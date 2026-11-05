@@ -649,3 +649,289 @@ async fn comments_crud() {
     assert_eq!(s.list_comments(&t1.id, None).await.unwrap().len(), 1);
     assert_eq!(s.list_comments(&t2.id, None).await.unwrap().len(), 1);
 }
+
+fn mk_pr(owner: &str, repo: &str, n: u64, author: &str, role: PrRole) -> PullRequest {
+    PullRequest {
+        forge: "github".into(),
+        owner: owner.into(),
+        repo: repo.into(),
+        number: n,
+        title: format!("pr {n}"),
+        author: author.into(),
+        my_role: role,
+        state: PrState::Open,
+        draft: false,
+        review_state: ReviewDecision::None,
+        ci_state: CiState::None,
+        review_requested: false,
+        html_url: format!("https://x/{owner}/{repo}/pull/{n}"),
+        head_sha: "abc".into(),
+        head_ref: "feat".into(),
+        base_ref: "main".into(),
+        last_activity: now(),
+        attention_since: None,
+        last_seen: None,
+        snoozed_until: None,
+        snooze_until_activity: false,
+    }
+}
+
+#[tokio::test]
+async fn pr_mirror_upsert_keeps_user_columns() {
+    let (s, _) = setup().await;
+    let mut p = mk_pr("Acme", "Widgets", 1, "alice", PrRole::Reviewer);
+    p.review_requested = true;
+    p.attention_since = Some(now());
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p.clone(),
+            detail: json!({"title": "v1"}),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    // Case-insensitive lookup.
+    let key = PrKey::new("github", "acme", "widgets", 1);
+    let got = s.get_pr_row(&key).await.unwrap();
+    assert_eq!(got.pr.title, "pr 1");
+    assert_eq!(got.detail["title"], "v1");
+
+    let seen = now();
+    s.set_pr_seen(&key, Some(seen)).await.unwrap();
+    s.set_pr_snooze(&key, None, true).await.unwrap();
+
+    // A poll update keeps last_seen and snooze...
+    let mut p2 = p.clone();
+    p2.title = "renamed".into();
+    p2.last_seen = None;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p2.clone(),
+            detail: json!({"title": "v2"}),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    let got = s.get_pr(&key).await.unwrap();
+    assert_eq!(got.title, "renamed");
+    assert_eq!(got.last_seen, Some(seen));
+    assert!(got.snooze_until_activity);
+    // ...and wake clears the until-activity snooze.
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p2,
+            detail: json!(null),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    let got = s.get_pr(&key).await.unwrap();
+    assert!(!got.snooze_until_activity);
+    assert!(got.snoozed_until.is_none());
+    assert_eq!(s.list_pr_details("github").await.unwrap().len(), 1);
+    assert_eq!(s.count_open_prs("github").await.unwrap(), 1);
+    assert!(matches!(
+        s.set_pr_seen(&PrKey::new("github", "x", "y", 9), None)
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn people_tags_roundtrip() {
+    let (s, _) = setup().await;
+    assert!(s.list_people().await.unwrap().is_empty());
+    let p = s
+        .set_person_tags(
+            "@Alice",
+            &[PersonTag::Watch, PersonTag::Watch, PersonTag::Priority],
+        )
+        .await
+        .unwrap();
+    assert_eq!(p.login, "alice");
+    assert_eq!(p.tags, vec![PersonTag::Watch, PersonTag::Priority]);
+    s.set_person_tags("bob", &[PersonTag::Mute]).await.unwrap();
+    let all = s.list_people().await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].login, "alice");
+    s.set_person_tags("alice", &[]).await.unwrap();
+    assert_eq!(s.list_people().await.unwrap().len(), 1);
+    assert_eq!(s.people_tags().await.unwrap()["bob"], vec![PersonTag::Mute]);
+}
+
+#[tokio::test]
+async fn forge_state_and_event_log() {
+    let (s, _) = setup().await;
+    assert!(s.get_forge_state("github").await.unwrap().is_none());
+    let st = ForgeState {
+        forge: "github".into(),
+        me: Some("me".into()),
+        notifications_since: Some(now()),
+    };
+    s.set_forge_state(&st).await.unwrap();
+    assert_eq!(s.get_forge_state("github").await.unwrap(), Some(st));
+    let key = PrKey::new("github", "o", "r", 3);
+    s.append_forge_event(
+        &key,
+        "review_requested",
+        &json!({"type": "review_requested"}),
+    )
+    .await
+    .unwrap();
+    s.append_forge_event(&key, "pr_merged", &json!({"type": "pr_merged"}))
+        .await
+        .unwrap();
+    let ev = s.list_forge_events(&key, 10).await.unwrap();
+    assert_eq!(ev.len(), 2);
+    assert_eq!(ev[0].kind, "pr_merged");
+    assert_eq!(
+        s.list_forge_events(&PrKey::new("github", "o", "r", 4), 10)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn inbox_pr_groups_order_and_snooze() {
+    let (s, repo) = setup().await;
+    let t = now();
+    let ago = |m: i64| t - chrono::Duration::minutes(m);
+    // Review requests: carol (no tag, oldest), dave (priority, newer).
+    for (n, author, mins) in [(1, "carol", 60), (2, "dave", 5)] {
+        let mut p = mk_pr("o", "r", n, author, PrRole::Reviewer);
+        p.review_requested = true;
+        p.attention_since = Some(ago(mins));
+        s.upsert_pr_from_poll(
+            &PrRow {
+                pr: p,
+                detail: json!(null),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    s.set_person_tags("dave", &[PersonTag::Priority])
+        .await
+        .unwrap();
+    // My PR with attention.
+    let mut mine = mk_pr("o", "r", 3, "me", PrRole::Author);
+    mine.attention_since = Some(ago(30));
+    mine.review_state = ReviewDecision::ChangesRequested;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: mine,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    // Watched author PR with activity; muted author PR does not show.
+    s.set_person_tags("erin", &[PersonTag::Watch])
+        .await
+        .unwrap();
+    s.set_person_tags("frank", &[PersonTag::Watch, PersonTag::Mute])
+        .await
+        .unwrap();
+    for (n, a) in [(4, "erin"), (5, "frank"), (6, "gina")] {
+        s.upsert_pr_from_poll(
+            &PrRow {
+                pr: mk_pr("o", "r", n, a, PrRole::Watching),
+                detail: json!(null),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    // Closed PRs never show.
+    let mut closed = mk_pr("o", "r", 7, "carol", PrRole::Reviewer);
+    closed.review_requested = true;
+    closed.state = PrState::Merged;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: closed,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    // A task item too.
+    let mut nt = NewTask::new(repo.id.clone(), "agent done", TaskKind::Work);
+    let slots = mk_slots(&s, &repo, 1).await;
+    nt.slot_id = Some(slots[0].id.clone());
+    let task = s.create_task(&nt).await.unwrap();
+    let sess = s.create_session(&task.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, AgentState::Idle)
+        .await
+        .unwrap();
+
+    let inbox = s.inbox().await.unwrap();
+    let got: Vec<(InboxGroup, Option<u64>)> = inbox
+        .iter()
+        .map(|i| (i.group, i.pr.as_ref().map(|k| k.number)))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (InboxGroup::AgentNeedsMe, None),
+            (InboxGroup::MyPrs, Some(3)),
+            (InboxGroup::ReviewRequests, Some(2)), // priority author first despite being newer
+            (InboxGroup::ReviewRequests, Some(1)),
+            (InboxGroup::Watching, Some(4)),
+        ]
+    );
+    let mine = &inbox[1];
+    assert_eq!(mine.kind, InboxKind::PrActivity);
+    assert_eq!(mine.reason.as_deref(), Some("changes_requested"));
+    assert_eq!(inbox[2].author_tags, vec![PersonTag::Priority]);
+
+    // Seen clears my_prs and watching but not the review request.
+    let k = |n| PrKey::new("github", "o", "r", n);
+    for n in [1, 3, 4] {
+        s.set_pr_seen(&k(n), Some(now())).await.unwrap();
+    }
+    let groups: Vec<_> = s.inbox().await.unwrap().iter().map(|i| i.group).collect();
+    assert_eq!(
+        groups,
+        vec![
+            InboxGroup::AgentNeedsMe,
+            InboxGroup::ReviewRequests,
+            InboxGroup::ReviewRequests
+        ]
+    );
+    // Snooze removes a review request.
+    s.set_pr_snooze(&k(2), Some(now() + chrono::Duration::hours(1)), false)
+        .await
+        .unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 2);
+    s.set_pr_snooze(&k(2), None, false).await.unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 3);
+    // Task snooze until activity, then wake.
+    s.update_task(
+        &task.id,
+        &TaskPatch {
+            snooze_until_activity: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 2);
+    assert!(
+        s.get_task_view(&task.id)
+            .await
+            .unwrap()
+            .snooze_until_activity
+    );
+    assert!(s.wake_task_snooze(&task.id).await.unwrap());
+    assert!(!s.wake_task_snooze(&task.id).await.unwrap());
+    assert_eq!(s.inbox().await.unwrap().len(), 3);
+}

@@ -7,7 +7,9 @@ pub mod bus;
 pub mod client;
 mod comments;
 pub mod error;
+pub mod forge;
 pub mod mcp;
+pub mod notify;
 mod permissions;
 mod repos;
 mod snapshots;
@@ -200,6 +202,14 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.recover().await.context("recovering sessions")?;
     state.dispatch_all_queues().await;
     spawn_maintenance(state.clone());
+    let hub = notify::hub_from_config(&state.config.notifications);
+    state.set_notifier(hub.clone());
+    notify::spawn_task_watcher(
+        state.clone(),
+        hub,
+        Duration::from_secs(state.config.notifications.long_run_secs),
+    );
+    state.start_forges();
 
     if unix.is_some() {
         tracing::info!(

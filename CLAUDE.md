@@ -1,6 +1,6 @@
 # Conventions for agents working on orch
 
-Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `docs/api.md` (HTTP/WS contract) first. Target: milestone M1.
+Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `docs/api.md` (HTTP/WS contract) first. Target: milestone M3 (PR inbox; `docs/api-m2.md`, `docs/api-m3.md` are API addenda).
 
 ## Crates
 
@@ -10,7 +10,7 @@ Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `
 | `orch-store` | SQLite via sqlx (runtime queries, embedded migrations in `crates/orch-store/migrations`). Persists repos, slots, tasks, sessions, turns, transcript, permissions. |
 | `orch-git` | `git` CLI wrapper: bare clone, worktree slot pool, lease/release, snapshot refs (`refs/orch/<task>/<n>`), structured diffs. |
 | `orch-harness` | `Harness`/`HarnessSession` traits + Claude Code stream-json adapter. |
-| `orch-forge` | Forge trait + GitHub (stub until M3). |
+| `orch-forge` | `Forge` trait, GitHub/GHE client, `Poller`, event normalization, in-memory `fake::FakeForge` for tests. |
 | `orch-daemon` | Supervisor, event bus, axum HTTP/WS API, `orch mcp-approve` MCP server implementation. |
 | `orch-cli` | The `orch` binary (clap): `daemon`, `task new`, `snapshot`, `mcp-approve`, `token`. Thin; logic lives in libs. |
 | `orch-tui` | ratatui client (stub until M5). |

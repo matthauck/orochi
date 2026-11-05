@@ -1,0 +1,325 @@
+//! M3 wire types for the PR mirror, inbox groups and forge status (docs/api-m3.md).
+
+use crate::ids::{RepoId, TaskId};
+use crate::model::PersonTag;
+use crate::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// My relationship to a PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrRole {
+    Author,
+    Reviewer,
+    Mentioned,
+    Watching,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrState {
+    #[default]
+    Open,
+    Closed,
+    Merged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision {
+    #[default]
+    None,
+    Approved,
+    ChangesRequested,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiState {
+    #[default]
+    None,
+    Pending,
+    Success,
+    Failure,
+}
+
+/// Inbox groups, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxGroup {
+    AgentNeedsMe,
+    DraftsToApprove,
+    MyPrs,
+    ReviewRequests,
+    Watching,
+}
+
+/// Identity of a PR in the mirror.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PrKey {
+    pub forge: String,
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+}
+
+impl PrKey {
+    pub fn new(
+        forge: impl Into<String>,
+        owner: impl Into<String>,
+        repo: impl Into<String>,
+        number: u64,
+    ) -> Self {
+        Self {
+            forge: forge.into(),
+            owner: owner.into(),
+            repo: repo.into(),
+            number,
+        }
+    }
+
+    /// `owner/repo`.
+    pub fn full_repo(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+}
+
+impl std::fmt::Display for PrKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}#{}", self.owner, self.repo, self.number)
+    }
+}
+
+/// The persisted summary of a mirrored PR.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub forge: String,
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub my_role: PrRole,
+    pub state: PrState,
+    pub draft: bool,
+    pub review_state: ReviewDecision,
+    pub ci_state: CiState,
+    /// A review is requested of me personally.
+    pub review_requested: bool,
+    pub html_url: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    /// Forge `updated_at`.
+    pub last_activity: Timestamp,
+    /// When something needing me last happened (see docs/api-m3.md).
+    pub attention_since: Option<Timestamp>,
+    pub last_seen: Option<Timestamp>,
+    pub snoozed_until: Option<Timestamp>,
+    pub snooze_until_activity: bool,
+}
+
+/// Is a snooze (time and/or until-activity) currently hiding the item?
+pub fn snooze_active(until: Option<Timestamp>, until_activity: bool, at: Timestamp) -> bool {
+    if until_activity {
+        until.map_or(true, |u| u > at)
+    } else {
+        until.is_some_and(|u| u > at)
+    }
+}
+
+/// Sort rank of an author: `priority` first, then `watch`, then everyone else.
+pub fn author_rank(tags: &[PersonTag]) -> u8 {
+    if tags.contains(&PersonTag::Priority) {
+        0
+    } else if tags.contains(&PersonTag::Watch) {
+        1
+    } else {
+        2
+    }
+}
+
+impl PullRequest {
+    pub fn key(&self) -> PrKey {
+        PrKey::new(&self.forge, &self.owner, &self.repo, self.number)
+    }
+
+    /// Never opened, or forge activity since the last time I opened it.
+    pub fn unseen(&self) -> bool {
+        self.last_seen.map_or(true, |s| s < self.last_activity)
+    }
+
+    /// `attention_since` is set and I have not opened the PR since.
+    pub fn attention_unseen(&self) -> bool {
+        self.attention_since
+            .is_some_and(|a| self.last_seen.map_or(true, |s| s < a))
+    }
+
+    pub fn snoozed(&self, at: Timestamp) -> bool {
+        snooze_active(self.snoozed_until, self.snooze_until_activity, at)
+    }
+
+    /// The inbox group this PR belongs to right now (ignoring snooze), given the author's tags.
+    pub fn group(&self, author_tags: &[PersonTag]) -> Option<InboxGroup> {
+        if self.state != PrState::Open {
+            return None;
+        }
+        if self.my_role == PrRole::Author {
+            return self.attention_unseen().then_some(InboxGroup::MyPrs);
+        }
+        if self.review_requested {
+            return Some(InboxGroup::ReviewRequests);
+        }
+        let watched =
+            author_tags.contains(&PersonTag::Watch) && !author_tags.contains(&PersonTag::Mute);
+        (watched && self.unseen()).then_some(InboxGroup::Watching)
+    }
+
+    /// Why a PR inbox item exists (for `InboxItem.reason`).
+    pub fn reason(&self, group: InboxGroup) -> &'static str {
+        match group {
+            InboxGroup::MyPrs => {
+                if self.review_state == ReviewDecision::ChangesRequested {
+                    "changes_requested"
+                } else if self.ci_state == CiState::Failure {
+                    "ci_failed"
+                } else if self.review_state == ReviewDecision::Approved {
+                    "approved"
+                } else {
+                    "activity"
+                }
+            }
+            InboxGroup::ReviewRequests => "review_requested",
+            InboxGroup::Watching => "new_activity",
+            _ => "activity",
+        }
+    }
+}
+
+/// A PR as served by `/api/prs` and carried by `pr_updated`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrView {
+    #[serde(flatten)]
+    pub pr: PullRequest,
+    pub repo_id: Option<RepoId>,
+    pub author_tags: Vec<PersonTag>,
+    pub group: Option<InboxGroup>,
+    pub unseen: bool,
+    pub snoozed: bool,
+    pub task_ids: Vec<TaskId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForgeRateLimit {
+    pub limit: u32,
+    pub remaining: u32,
+    pub reset: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForgePollError {
+    pub pr: String,
+    pub message: String,
+}
+
+/// State of one forge connection (`GET /api/forge/status`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForgeStatus {
+    pub id: String,
+    pub kind: String,
+    pub host: String,
+    pub enabled: bool,
+    pub me: Option<String>,
+    pub interval_secs: u64,
+    pub polling: bool,
+    pub last_poll_at: Option<Timestamp>,
+    pub last_poll_ok: Option<bool>,
+    pub last_error: Option<String>,
+    pub last_poll_ms: Option<u64>,
+    pub next_poll_at: Option<Timestamp>,
+    pub rate_limit: Option<ForgeRateLimit>,
+    pub pr_count: u32,
+    pub poll_errors: Vec<ForgePollError>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+
+    fn pr(role: PrRole) -> PullRequest {
+        let now = Utc::now();
+        PullRequest {
+            forge: "github".into(),
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 1,
+            title: "t".into(),
+            author: "a".into(),
+            my_role: role,
+            state: PrState::Open,
+            draft: false,
+            review_state: ReviewDecision::None,
+            ci_state: CiState::None,
+            review_requested: false,
+            html_url: String::new(),
+            head_sha: String::new(),
+            head_ref: String::new(),
+            base_ref: "main".into(),
+            last_activity: now,
+            attention_since: None,
+            last_seen: None,
+            snoozed_until: None,
+            snooze_until_activity: false,
+        }
+    }
+
+    #[test]
+    fn snooze_rules() {
+        let now = Utc::now();
+        let later = now + Duration::hours(1);
+        let earlier = now - Duration::hours(1);
+        assert!(!snooze_active(None, false, now));
+        assert!(snooze_active(Some(later), false, now));
+        assert!(!snooze_active(Some(earlier), false, now));
+        assert!(snooze_active(None, true, now));
+        assert!(snooze_active(Some(later), true, now));
+        assert!(!snooze_active(Some(earlier), true, now));
+    }
+
+    #[test]
+    fn groups() {
+        let now = Utc::now();
+        let mut p = pr(PrRole::Author);
+        assert_eq!(p.group(&[]), None);
+        p.attention_since = Some(now);
+        assert_eq!(p.group(&[]), Some(InboxGroup::MyPrs));
+        p.last_seen = Some(now + Duration::seconds(1));
+        assert_eq!(p.group(&[]), None);
+        p.state = PrState::Merged;
+        p.last_seen = None;
+        assert_eq!(p.group(&[]), None);
+
+        let mut p = pr(PrRole::Reviewer);
+        p.review_requested = true;
+        p.last_seen = Some(now + Duration::seconds(5));
+        assert_eq!(p.group(&[]), Some(InboxGroup::ReviewRequests));
+
+        let mut p = pr(PrRole::Watching);
+        assert_eq!(p.group(&[]), None);
+        assert_eq!(p.group(&[PersonTag::Watch]), Some(InboxGroup::Watching));
+        assert_eq!(
+            p.group(&[PersonTag::Watch, PersonTag::Mute]),
+            None,
+            "mute hides from watching"
+        );
+        p.last_seen = Some(now + Duration::seconds(5));
+        assert_eq!(p.group(&[PersonTag::Watch]), None, "seen after activity");
+    }
+
+    #[test]
+    fn ranks() {
+        assert!(author_rank(&[PersonTag::Priority]) < author_rank(&[PersonTag::Watch]));
+        assert!(author_rank(&[PersonTag::Watch]) < author_rank(&[]));
+    }
+}

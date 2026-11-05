@@ -58,6 +58,65 @@ pub async fn prepare_slot(
     })
 }
 
+/// Local ref that holds the fetched head of PR `number` (outside `refs/remotes/origin/*` so
+/// `fetch --prune` never removes it).
+pub fn pr_head_ref(number: u64) -> String {
+    format!("refs/orch/pr/{number}")
+}
+
+/// Fetch `refs/pull/<number>/head` from `origin` into [`pr_head_ref`]; returns the commit sha.
+/// Works from a slot or the bare repo. Unlike the default-branch fetch, failure is an error.
+pub async fn fetch_pr_head(dir: &Path, number: u64) -> Result<String> {
+    let local = pr_head_ref(number);
+    let spec = format!("+refs/pull/{number}/head:{local}");
+    run(dir, &["fetch", "origin", &spec]).await?;
+    run(
+        dir,
+        &["rev-parse", "--verify", &format!("{local}^{{commit}}")],
+    )
+    .await
+}
+
+/// Like [`prepare_slot`] but the branch starts at the head of PR `number`
+/// (`refs/pull/<n>/head`, fetched fresh). An existing `branch` is reset to the PR head.
+pub async fn prepare_slot_for_pr(
+    slot_path: &Path,
+    branch: &str,
+    number: u64,
+    default_branch: &str,
+    config: &RepoConfig,
+) -> Result<PrepareResult> {
+    if let Err(e) = fetch(slot_path).await {
+        tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
+    }
+    fetch_pr_head(slot_path, number).await?;
+    let local = format!("refs/heads/{branch}");
+    let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
+    run(
+        slot_path,
+        &["switch", "--no-track", "-C", branch, &pr_head_ref(number)],
+    )
+    .await?;
+    let base_commit = merge_base(slot_path, branch, default_branch).await?;
+    if let Some(setup) = &config.hooks.setup {
+        run_hook(
+            "setup",
+            setup,
+            slot_path,
+            &[
+                ("ORCH_BRANCH", branch),
+                ("ORCH_DEFAULT_BRANCH", default_branch),
+            ],
+        )
+        .await?;
+    }
+    Ok(PrepareResult {
+        branch: branch.to_string(),
+        base_commit,
+        created: !exists,
+    })
+}
+
 /// `git fetch origin --prune` (works from a slot or the bare repo).
 pub async fn fetch(dir: &Path) -> Result<()> {
     run(dir, &["fetch", "origin", "--prune"]).await?;

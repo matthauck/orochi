@@ -8,6 +8,7 @@ pub mod config;
 pub mod event;
 pub mod ids;
 pub mod model;
+pub mod pr;
 pub mod transcript;
 pub mod turn;
 
@@ -16,6 +17,7 @@ pub use config::Config;
 pub use event::Event;
 pub use ids::*;
 pub use model::*;
+pub use pr::*;
 pub use transcript::{TranscriptEntry, TranscriptKind};
 pub use turn::{derive_turn, TurnInputs};
 

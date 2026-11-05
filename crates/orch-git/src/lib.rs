@@ -21,8 +21,8 @@ pub use repo::{
     RepoInfo, SlotInfo, REFSPEC,
 };
 pub use slot::{
-    fetch, merge_base, prepare_slot, release_slot, slot_status, PrepareResult, ReleaseOutcome,
-    SlotStatus,
+    fetch, fetch_pr_head, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr, release_slot,
+    slot_status, PrepareResult, ReleaseOutcome, SlotStatus,
 };
 pub use snapshot::{
     list_snapshots, prune_snapshots, show_file, snapshot, snapshot_if_changed, snapshot_ref,

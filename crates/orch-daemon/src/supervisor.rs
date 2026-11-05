@@ -112,6 +112,9 @@ impl AppState {
             tracing::warn!(%session_id, error = %e, "update session state failed");
             return;
         }
+        if let Err(e) = self.store.wake_task_snooze(task_id).await {
+            tracing::warn!(%task_id, error = %e, "wake task snooze failed");
+        }
         match self.store.get_task_view(task_id).await {
             Ok(view) => {
                 self.publish(Event::SessionStateChanged {

@@ -35,6 +35,105 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     /// Data dir override (normally derived from ORCH_DATA_DIR / default).
     pub data_dir: Option<PathBuf>,
+    /// Forges to poll (`[[forge]]` tables). Empty = no forge integration.
+    #[serde(rename = "forge")]
+    pub forges: Vec<ForgeConfig>,
+    /// Push notifications (`[notifications]`).
+    pub notifications: NotificationsConfig,
+}
+
+/// One configured forge (`[[forge]]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForgeConfig {
+    /// Identifier used in URLs and as the PR mirror key, e.g. `github`.
+    pub id: String,
+    /// Only `github` today.
+    pub kind: String,
+    /// `github.com` or a GHE host.
+    pub host: String,
+    /// REST base URL override.
+    pub api_url: Option<String>,
+    /// GraphQL URL override.
+    pub graphql_url: Option<String>,
+    /// Explicit token; otherwise env vars / `gh auth token`.
+    pub token: Option<String>,
+    pub poll_interval_secs: u64,
+    pub enabled: bool,
+}
+
+impl Default for ForgeConfig {
+    fn default() -> Self {
+        Self {
+            id: "github".into(),
+            kind: "github".into(),
+            host: "github.com".into(),
+            api_url: None,
+            graphql_url: None,
+            token: None,
+            poll_interval_secs: 60,
+            enabled: true,
+        }
+    }
+}
+
+/// Notification backend selection and policy (`[notifications]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    /// `ntfy` or `none`.
+    pub backend: String,
+    pub ntfy_url: String,
+    pub topic: String,
+    pub token: Option<String>,
+    /// Local-time window like `22:00-07:00` in which nothing is pushed.
+    pub quiet_hours: Option<String>,
+    /// Base URL of the web client, for deep links.
+    pub web_base_url: Option<String>,
+    /// "Turn finished" only notifies after a run at least this long.
+    pub long_run_secs: u64,
+    /// Bursts within this window are combined into one push.
+    pub coalesce_secs: u64,
+    pub kinds: NotifyKinds,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            backend: "none".into(),
+            ntfy_url: "https://ntfy.sh".into(),
+            topic: String::new(),
+            token: None,
+            quiet_hours: None,
+            web_base_url: None,
+            long_run_secs: 60,
+            coalesce_secs: 10,
+            kinds: NotifyKinds::default(),
+        }
+    }
+}
+
+/// Per-kind notification toggles (all on by default).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyKinds {
+    pub permission: bool,
+    pub turn_finished: bool,
+    pub changes_requested: bool,
+    pub ci_failed: bool,
+    pub review_requested: bool,
+}
+
+impl Default for NotifyKinds {
+    fn default() -> Self {
+        Self {
+            permission: true,
+            turn_finished: true,
+            changes_requested: true,
+            ci_failed: true,
+            review_requested: true,
+        }
+    }
 }
 
 impl Default for Config {
@@ -56,6 +155,8 @@ impl Default for Config {
             snapshot_retention_days: 7,
             web_dir: None,
             data_dir: None,
+            forges: Vec::new(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -128,6 +229,44 @@ mod tests {
         let c = Config::from_toml("pool_size = 5\nbind = \"0.0.0.0:1\"").unwrap();
         assert_eq!(c.pool_size, 5);
         assert_eq!(c.max_sessions, 6);
+    }
+
+    #[test]
+    fn forge_and_notifications_sections() {
+        let c = Config::from_toml("").unwrap();
+        assert!(c.forges.is_empty());
+        assert_eq!(c.notifications.backend, "none");
+        let c = Config::from_toml(
+            r#"
+[[forge]]
+id = "gh"
+host = "github.com"
+poll_interval_secs = 30
+
+[[forge]]
+id = "ghe"
+host = "ghe.example.com"
+enabled = false
+
+[notifications]
+backend = "ntfy"
+topic = "t"
+quiet_hours = "22:00-07:00"
+
+[notifications.kinds]
+ci_failed = false
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.forges.len(), 2);
+        assert_eq!(c.forges[0].poll_interval_secs, 30);
+        assert!(c.forges[0].enabled);
+        assert_eq!(c.forges[0].kind, "github");
+        assert!(!c.forges[1].enabled);
+        assert_eq!(c.notifications.backend, "ntfy");
+        assert_eq!(c.notifications.ntfy_url, "https://ntfy.sh");
+        assert!(!c.notifications.kinds.ci_failed);
+        assert!(c.notifications.kinds.permission);
     }
 
     #[test]

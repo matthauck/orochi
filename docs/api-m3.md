@@ -1,0 +1,257 @@
+# orch API: M3 PR inbox
+
+Addendum to `docs/api.md` (same conventions: JSON, snake_case, RFC 3339 UTC timestamps, bearer auth, error shape `{"error":{"code","message"}}`, lists returned bare). Wire types live in `orch-core` (`crates/orch-core/src/pr.rs`, `event.rs`, `model.rs`); the daemon side is `crates/orch-daemon/src/{forge,notify}.rs` and `src/api/{prs,forge,people}.rs`.
+
+Everything here is **backward compatible**: existing endpoints keep their shape, only new fields are added. With no `[[forge]]` configured the daemon behaves exactly as in M2 (`/api/prs` is `[]`, `/api/forge/status` is `[]`).
+
+## Concepts
+
+- A **forge** is a configured connection (`[[forge]]` in config; M3 supports `kind = "github"`, github.com and GHE). Each has an `id` (e.g. `"github"`) used in URLs.
+- The daemon **polls** each enabled forge every `poll_interval_secs` (and on `POST /api/forge/poll`), mirrors PRs into SQLite, turns changes into normalized events (`ReviewRequested`, `ReviewSubmitted`, `CommentAdded`, `ChecksCompleted`, `PushedToPr`, `PrMerged`, `PrClosed`), appends them to a `forge_events` log, recomputes the inbox and emits WS events.
+- A PR is identified by `(forge, owner, repo, number)`. In URLs: `/api/prs/:forge/:owner/:repo/:number` (owner/repo matched case-insensitively).
+- **My role** on a PR: `author` | `reviewer` (requested or already reviewed) | `mentioned` | `watching` (anything else: involved some other way, or discovered via a watched author).
+- **Repo association**: `repo_id` is set when `owner/repo` equals the `full_name` of a registered repo (case-insensitive; if several match, the one whose remote host equals the forge host wins). Otherwise `null`; such PRs still appear everywhere, but "open task for PR" returns `409`.
+
+## Shapes
+
+```jsonc
+// PrView  (list items, and the base of the detail response)
+{
+  "forge": "github", "owner": "acme", "repo": "widgets", "number": 42,
+  "title": "Add retry to uploader", "author": "alice",
+  "my_role": "author",                  // author | reviewer | mentioned | watching
+  "state": "open",                      // open | closed | merged
+  "draft": false,
+  "review_state": "changes_requested",  // none | approved | changes_requested   (latest decisive review per reviewer; any changes_requested wins)
+  "ci_state": "failure",                // none | pending | success | failure
+  "review_requested": false,            // true while a review is requested from ME personally (not a team)
+  "html_url": "https://github.com/acme/widgets/pull/42",
+  "head_sha": "abc123", "head_ref": "alice/retry", "base_ref": "main",
+  "last_activity": "2026-11-05T12:00:00.000Z",  // forge `updated_at` of the PR
+  "attention_since": "2026-11-05T11:00:00.000Z|null", // when something needing me last happened (see "Inbox semantics")
+  "last_seen": "...|null",              // set by POST .../seen
+  "snoozed_until": "...|null",
+  "snooze_until_activity": false,
+  "repo_id": "01J...|null",             // registered repo this PR belongs to
+  "author_tags": ["watch"],             // tags on `author` (see People); [] if none
+  "group": "my_prs",                    // inbox group the PR belongs to right now, ignoring snooze: "my_prs" | "review_requests" | "watching" | null
+  "unseen": true,                       // last_seen is null or older than last_activity
+  "snoozed": false,                     // snooze currently active
+  "task_ids": ["01J..."]                // not-done tasks linked to this PR (tasks.pr_number + repo)
+}
+
+// PrDetailView = PrView fields plus:
+{
+  ...PrView,
+  "detail": {                           // forge detail as last fetched (orch-forge `PrDetail`, field names exactly as below)
+    "pr": { "owner": "acme", "repo": "widgets", "number": 42 },
+    "title": "...", "body": "markdown", "author": "alice",
+    "state": "open", "draft": false,
+    "mergeable": true, "mergeable_state": "clean",       // null while the forge computes it
+    "head_sha": "abc123", "head_ref": "alice/retry", "base_ref": "main",
+    "updated_at": "...", "html_url": "...",
+    "requested_reviewers": ["mhauck"], "requested_teams": ["core"],
+    "reviews": [ { "id": 1, "author": "bob", "state": "changes_requested",   // approved | changes_requested | commented | dismissed | pending
+                   "body": "...", "submitted_at": "...|null", "commit_id": "abc|null" } ],
+    "threads": [ { "id": "PRRT_..", "path": "src/a.rs", "line": 14, "is_resolved": false, "is_outdated": false,
+                   "comments": [ { "id": 9, "author": "bob", "body": "...", "created_at": "...", "review_id": 1 } ] } ],
+    "comments": [ { "id": 5, "author": "carol", "body": "...", "created_at": "..." } ],   // conversation comments
+    "checks": { "total": 3, "passed": 2, "failed": 1, "pending": 0, "conclusion": "failure",  // none | pending | success | failure
+                "failed_names": ["ci/test"] }
+  },
+  "events": [                           // newest first, last 50 from the forge_events log
+    { "id": 17, "at": "...", "kind": "review_submitted",
+      "event": { "type": "review_submitted", "pr": {...}, "state": "changes_requested", "author": "bob", "review_id": 1 } }
+  ]
+}
+
+// Person
+{ "login": "alice", "tags": ["watch", "priority"] }      // tags: watch | mute | priority
+
+// InboxItem (extended; old fields unchanged)
+{
+  "id": "...", "kind": "permission|turn_finished|error|draft|pr_activity|review_request|watching",
+  "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null,
+  // new in M3:
+  "group": "agent_needs_me",            // agent_needs_me | drafts_to_approve | my_prs | review_requests | watching
+  "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 42 } ,   // null for task items
+  "author": "alice",                    // PR author, null for task items
+  "author_tags": ["priority"],          // [] for task items
+  "reason": "changes_requested"         // PR items only: changes_requested | ci_failed | approved | activity | review_requested | new_activity ; null for task items
+}
+
+// ForgeStatus
+{
+  "id": "github", "kind": "github", "host": "github.com", "enabled": true,
+  "me": "mhauck|null",                  // authenticated login; null until the first successful connect
+  "interval_secs": 60,
+  "polling": false,                     // a poll is running right now
+  "last_poll_at": "...|null",           // when the last attempt finished
+  "last_poll_ok": true,                 // null before the first attempt
+  "last_error": null,                   // message of the last failed attempt (auth, rate limit, transport), cleared on success
+  "last_poll_ms": 812,                  // duration of the last attempt
+  "next_poll_at": "...|null",
+  "rate_limit": { "limit": 5000, "remaining": 4890, "reset": "...|null" },   // null if unknown
+  "pr_count": 12,                       // open PRs mirrored
+  "poll_errors": [ { "pr": "acme/widgets#42", "message": "..." } ]            // per-PR failures of the last poll (the cycle still succeeded, e.g. a 403 from org SAML enforcement); at most 20, messages truncated to 300 chars
+}
+
+// TaskView gains (additive):
+{ ..., "snoozed_until": "...|null", "snooze_until_activity": false }
+```
+
+## Inbox
+
+### `GET /api/inbox`
+`200 -> InboxItem[]`. Same endpoint as M1; now also contains PR items. Snoozed items are excluded. Order:
+
+1. By group: `agent_needs_me`, `drafts_to_approve` (always empty until M4), `my_prs`, `review_requests`, `watching`.
+2. Within a group:
+   - `agent_needs_me`, `my_prs`: `since` ascending (waited longest first).
+   - `review_requests`, `watching`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first).
+
+Clients that ignore `group` keep working (task items are unchanged and still `kind` permission/turn_finished/error).
+
+### Inbox semantics (PR items)
+
+Only `open` PRs. `snoozed` PRs/tasks are excluded.
+
+| Group | A PR is in it when | `since` | `kind` |
+|---|---|---|---|
+| `my_prs` | `my_role == author` and `attention_since` is set and (`last_seen` is null or `< attention_since`) | `attention_since` | `pr_activity` |
+| `review_requests` | `review_requested == true` (stays until I submit a review or the request is removed, even after I open it) | `attention_since` (when requested) | `review_request` |
+| `watching` | not mine, not review-requested, author has tag `watch` and not `mute`, and (`last_seen` null or `< last_activity`) | `last_activity` | `watching` |
+
+`attention_since` is bumped to the poll time when, for a PR I authored: a review is submitted by someone else, a comment is added by someone else, or checks complete with a failure. For other PRs: a review is requested of me, a push, a review, or a comment. On first sight of a PR it is initialised from the PR state (author PR with `changes_requested` or `ci_state == failure`; review requested of me) using the forge `updated_at`. My own activity never counts. Opening the PR in the UI calls `POST .../seen`, which clears `my_prs`/`watching` items until new attention arrives.
+
+Snooze (PRs and tasks): `snoozed_until` (a time) and/or `snooze_until_activity`. Active when `snooze_until_activity` is true and (`snoozed_until` is null or still in the future), or when only `snoozed_until` is set and in the future. So `{until, until_activity:true}` ends at whichever comes first: the time, or new activity. **Activity** for a PR = any normalized event for it from a poll (this clears both fields); for a task = the agent's state changing (it starts running, asks for permission, finishes...), which also clears both.
+
+## PRs
+
+### `GET /api/prs?group=&role=&state=&forge=&repo_id=&author=&snoozed=`
+All optional.
+- `group`: `my_prs` | `review_requests` | `watching` (matches `PrView.group`; snoozed PRs are included unless `snoozed=exclude`).
+- `role`: `author` | `reviewer` | `mentioned` | `watching`.
+- `state`: `open` (default) | `closed` | `merged` | `all`.
+- `forge`: forge id. `repo_id`: only PRs mapped to that registered repo. `author`: login, case-insensitive.
+- `snoozed`: `exclude` hides snoozed PRs, `only` shows only snoozed ones.
+
+`200 -> PrView[]`, sorted by `last_activity` descending. `400` for an unknown enum value.
+
+### `GET /api/prs/:forge/:owner/:repo/:number`
+`200 -> PrDetailView`. `404` unknown PR (only PRs seen by a poll exist).
+
+### `POST /api/prs/:forge/:owner/:repo/:number/seen`
+Sets `last_seen = now`. Empty body. `200 -> PrView`. Emits `pr_updated` and `inbox_changed`.
+
+### `POST /api/prs/:forge/:owner/:repo/:number/snooze`
+Request: `{ "until": "2026-11-06T09:00:00Z", "until_activity": false }`. At least one of `until` (must be in the future) or `until_activity: true` is required, else `400`.
+`200 -> PrView`. Emits `pr_updated`, `inbox_changed`.
+
+### `DELETE /api/prs/:forge/:owner/:repo/:number/snooze`
+Clears both snooze fields. `200 -> PrView` (no-op if not snoozed). Emits `pr_updated`, `inbox_changed`.
+
+### `POST /api/prs/:forge/:owner/:repo/:number/task`  -- open a task for a PR
+Request: `{ "kind": "review", "prompt": "optional" }` (`kind`: `review` | `work`; `prompt` optional).
+
+- Requires `repo_id != null` (else `409`, message says to register the repo) and no existing not-done task of the same kind linked to the PR (`409`, message names the task id; use `task_ids` in the PR to navigate).
+- Creates a task with `pr_number` set, title `Review owner/repo#42: <pr title>` (review) or `PR owner/repo#42: <pr title>` (work), leases a slot (queued if none is free, like `POST /api/tasks`), fetches `refs/pull/<n>/head` from `origin` into `refs/orch/pr/<n>` and switches the slot to a local branch at that commit:
+  - `review`: branch `<branch_prefix>/review-pr-<n>-<slug>`-style unique name (see `branch_prefix`), permission mode = `permission_modes.review` (default `plan`, read-only).
+  - `work`: branch = the PR's `head_ref` when it is a branch of the same repo, so pushes update the PR; permission mode = `permission_modes.work`/`permission_mode`.
+- Default prompt when none is given: for `review` a read-only review instruction that names the PR, base ref, and says to produce review findings without modifying files or posting anything; for `work` an instruction to continue work on the PR and address feedback. If the PR has open review feedback it is summarised into the prompt only for `work`.
+- `201 -> TaskView` (`pr_number` set, `kind` as requested). `404` unknown PR. `400` bad kind. A checkout failure (e.g. the ref is missing) is reported as a `system` transcript error entry and the session is `errored`, like other activation failures.
+
+## People (author tags)
+
+### `GET /api/people`
+`200 -> Person[]` (only logins that currently have at least one tag), sorted by login.
+
+### `PUT /api/people/:login`
+Request: `{ "tags": ["watch", "priority"] }` — replaces the tag set (deduplicated). Empty list removes the person. Logins are case-insensitive and returned lowercased. `400` for unknown tags.
+`200 -> Person`. Emits `inbox_changed` and a `pr_updated` for each mirrored PR by that author (their `author_tags`/`group` changed).
+Notes: `watch` makes the author's open PRs appear in `watching` on new activity and makes the poller search `author:<login>` so PRs I am not otherwise involved in are discovered; `mute` hides from `watching` (a review request from a muted author still shows in `review_requests`); `priority` sorts first.
+
+## Task snooze
+
+### `POST /api/tasks/:id/snooze`
+Request `{ "until": ts?, "until_activity": bool? }` (same rules as for PRs). `200 -> TaskView`. Emits `task_updated`, `inbox_changed`. `404` unknown task, `409` task done.
+### `DELETE /api/tasks/:id/snooze`
+`200 -> TaskView`.
+
+## Reports
+
+### `GET /api/reports/ignoring`
+Review requests I have not opened, oldest first, so neglect is visible: open PRs with `review_requested == true` and (`last_seen` null or `< requested_since`). Includes snoozed ones (flagged by `snoozed`).
+`200 -> IgnoringEntry[]`:
+```json
+{ "pr": PrView, "requested_since": "...", "age_secs": 93784 }
+```
+`requested_since` is `attention_since` (falls back to `last_activity`; on first sight it is the forge `updated_at`, so very old requests show their real age); `age_secs` is relative to the server clock.
+
+## Forge status and polling
+
+### `GET /api/forge/status`
+`200 -> ForgeStatus[]` (one per enabled forge; `[]` when none are configured).
+
+### `POST /api/forge/poll`
+Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs the poll(s) now and **returns when they finish** (a poll already in progress is awaited, not duplicated).
+`200 -> ForgeStatus[]` (post-poll status of the polled forges). A failed poll is not an HTTP error: look at `last_poll_ok`/`last_error`. `404` if `forge` is not an enabled forge id.
+
+## WebSocket events (additions to `docs/api.md`)
+
+| type | payload |
+|---|---|
+| `pr_updated` | `{ "pr": PrView }` — PR created/changed by a poll, seen, snoozed, retagged. Clients upsert by `(forge, owner, repo, number)`. |
+| `forge_status` | `{ "status": ForgeStatus }` — poll started/finished, errors, rate limit changes |
+| `inbox_changed` | `{}` (existing) — also emitted whenever PR inbox membership may have changed |
+
+Events are not replayed: refetch `/api/prs`, `/api/inbox`, `/api/forge/status` on (re)connect.
+
+## Config (`~/.config/orch/config.toml`)
+
+```toml
+[[forge]]                      # repeat for several forges; absent = no forge integration
+id = "github"                  # used in URLs and as the forge key
+kind = "github"                # only "github" in M3
+host = "github.com"            # or a GHE host, e.g. "ghe.example.com"
+# api_url = "https://ghe.example.com/api/v3"        # REST override (default derived from host)
+# graphql_url = "https://ghe.example.com/api/graphql"
+# token = "ghp_..."            # optional; else GH_TOKEN/GITHUB_TOKEN (GH_ENTERPRISE_TOKEN for GHE), else `gh auth token --hostname <host>`
+poll_interval_secs = 60        # default 60
+enabled = true                 # default true; set false to keep the entry but not poll
+
+[notifications]
+backend = "ntfy"               # "ntfy" | "none" (default "none")
+ntfy_url = "https://ntfy.sh"   # server base URL (self-hosted OK)
+topic = "orch-my-secret-topic"
+# token = "tk_..."             # sent as `Authorization: Bearer`
+quiet_hours = "22:00-07:00"    # local time, may wrap midnight; pushes in this window are dropped (the inbox still has them). Empty/absent = never quiet
+web_base_url = "http://my-box.tailnet.ts.net:7878"   # used for deep links
+long_run_secs = 60             # "turn finished" only notifies after a run at least this long
+coalesce_secs = 10             # bursts within this window become one push
+
+[notifications.kinds]          # per-kind toggles, all default true
+permission = true
+turn_finished = true
+changes_requested = true
+ci_failed = true
+review_requested = true
+```
+
+The token is never returned by any endpoint.
+
+## Notifications
+
+Pushes fire on transitions into "my move": a permission is requested; an agent turn ends (idle/waiting) after a run of at least `long_run_secs`; changes are requested on a PR I authored; checks fail on a PR I authored; a review is requested of me. Nothing is pushed for the first sync of a forge (existing review requests are not announced after a fresh start) or for my own activity.
+
+- Candidates are collected for `coalesce_secs`; the batch (de-duplicated) is filtered by the per-kind toggles and quiet hours, then sent as ONE push: the single item itself, or a summary ("3 items need you", body = one line per item) for several.
+- ntfy request: `POST {ntfy_url}/{topic}`, body = message text, headers `Title`, `Click`, `Priority` (1-5), `Tags` (comma separated), and `Authorization: Bearer <token>` when configured. Non-ASCII header values are RFC 2047 base64-encoded (`=?UTF-8?B?...?=`), which ntfy decodes.
+- Deep links (`Click`): `{web_base_url}/#/task/<task_id>`, `{web_base_url}/#/pr/<forge>/<owner>/<repo>/<number>`, and `{web_base_url}/#/inbox` for summaries. **The web client must route these hash URLs.** Without `web_base_url` no `Click` header is sent.
+- Kinds -> priority/tags: permission 4 `raised_hand`; turn_finished 3 `white_check_mark`; changes_requested 4 `warning`; ci_failed 4 `x`; review_requested 3 `eyes`. A summary uses the highest priority of its members.
+- Permission pushes contain the task title and tool name only (never tool input). Delivery failures are logged and never block the daemon.
+
+## Implementation notes (no wire deviations)
+
+- Poll state: the PR mirror's last fetched `detail` is the poller's diff baseline (restarts do not replay history). `forge_state` keeps the notifications cursor; HTTP ETag caches are in-memory only.
+- Merged/closed PRs stay in the mirror (`state` set) but leave the inbox.
+- `drafts_to_approve` exists in the enum and ordering but nothing produces it before M4.

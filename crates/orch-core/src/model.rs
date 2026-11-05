@@ -145,30 +145,6 @@ pub struct TurnRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PrRole {
-    Author,
-    Reviewer,
-    Watching,
-}
-
-/// Minimal forge PR mirror (filled in M3).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PullRequest {
-    pub forge: String,
-    pub number: u64,
-    pub repo: String,
-    pub author: String,
-    pub my_role: PrRole,
-    /// open | merged | closed
-    pub state: String,
-    pub review_state: Option<String>,
-    pub ci_state: Option<String>,
-    pub last_activity: Option<Timestamp>,
-    pub last_seen: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum InboxKind {
     /// Agent needs a permission decision.
     Permission,
@@ -197,6 +173,19 @@ pub struct InboxItem {
     /// When the item started waiting on me.
     pub since: Timestamp,
     pub snoozed_until: Option<Timestamp>,
+    /// Inbox group (M3).
+    pub group: crate::pr::InboxGroup,
+    /// Set for PR items.
+    #[serde(default)]
+    pub pr: Option<crate::pr::PrKey>,
+    /// PR author (PR items).
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub author_tags: Vec<PersonTag>,
+    /// Why a PR item is here (PR items), e.g. `changes_requested`.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// Minimal rule (M4): event -> action.

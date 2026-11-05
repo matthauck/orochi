@@ -59,6 +59,7 @@ pub async fn create(
             title: req.title,
             prompt: req.prompt,
             kind: req.kind,
+            pr_number: None,
         })
         .await?;
     Ok((StatusCode::CREATED, Json(view)))
@@ -165,4 +166,48 @@ pub async fn turns(
     let id = TaskId(id);
     s.store.get_task(&id).await?;
     Ok(Json(s.store.list_turns(&id).await?))
+}
+
+pub async fn snooze(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<TaskView>> {
+    let id = TaskId(id);
+    let req: super::prs::SnoozeReq = parse_body(&body)?;
+    let (until, until_activity) = super::prs::check_snooze(&req)?;
+    s.task_not_done(&id).await?;
+    s.store
+        .update_task(
+            &id,
+            &TaskPatch {
+                snoozed_until: Some(until),
+                snooze_until_activity: Some(until_activity),
+                ..Default::default()
+            },
+        )
+        .await?;
+    s.emit_task_updated_quiet(&id).await;
+    s.publish(Event::InboxChanged);
+    Ok(Json(s.store.get_task_view(&id).await?))
+}
+
+pub async fn unsnooze(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<TaskView>> {
+    let id = TaskId(id);
+    s.store
+        .update_task(
+            &id,
+            &TaskPatch {
+                snoozed_until: Some(None),
+                snooze_until_activity: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    s.emit_task_updated_quiet(&id).await;
+    s.publish(Event::InboxChanged);
+    Ok(Json(s.store.get_task_view(&id).await?))
 }

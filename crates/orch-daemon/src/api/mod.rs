@@ -4,6 +4,7 @@ mod comments;
 mod diff;
 mod internal;
 mod misc;
+mod prs;
 mod repos;
 mod tasks;
 mod ws;
@@ -16,7 +17,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -89,6 +90,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
         .route("/api/tasks/{id}/done", post(tasks::done))
         .route("/api/tasks/{id}/seen", post(tasks::seen))
+        .route(
+            "/api/tasks/{id}/snooze",
+            post(tasks::snooze).delete(tasks::unsnooze),
+        )
         .route("/api/tasks/{id}/transcript", get(tasks::transcript))
         .route("/api/tasks/{id}/turns", get(tasks::turns))
         .route("/api/tasks/{id}/diff", get(diff::diff))
@@ -105,6 +110,26 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/permissions", get(misc::pending_permissions))
         .route("/api/permissions/{id}", post(misc::decide))
         .route("/api/inbox", get(misc::inbox))
+        // M3: PRs, people, reports, forge
+        .route("/api/prs", get(prs::list))
+        .route("/api/prs/{forge}/{owner}/{repo}/{number}", get(prs::detail))
+        .route(
+            "/api/prs/{forge}/{owner}/{repo}/{number}/seen",
+            post(prs::seen),
+        )
+        .route(
+            "/api/prs/{forge}/{owner}/{repo}/{number}/snooze",
+            post(prs::snooze).delete(prs::unsnooze),
+        )
+        .route(
+            "/api/prs/{forge}/{owner}/{repo}/{number}/task",
+            post(prs::open_task),
+        )
+        .route("/api/people", get(prs::people))
+        .route("/api/people/{login}", put(prs::put_person))
+        .route("/api/reports/ignoring", get(prs::ignoring))
+        .route("/api/forge/status", get(prs::forge_status))
+        .route("/api/forge/poll", post(prs::forge_poll))
         .route("/api/usage", get(misc::usage))
         .route("/api/events", get(ws::events))
         // internal

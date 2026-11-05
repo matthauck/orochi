@@ -363,6 +363,32 @@ impl Forge for GitHubForge {
             .collect()
     }
 
+    async fn search_by_author(&self, login: &str) -> Result<Vec<PrSummary>> {
+        // Logins are alphanumerics and hyphens; refuse anything that could inject qualifiers.
+        if login.is_empty()
+            || !login
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(ForgeError::Config(format!("bad login {login:?}")));
+        }
+        let q = format!("is:pr is:open author:{login} archived:false");
+        let url = self.url(
+            "/search/issues",
+            &[
+                ("q", q.as_str()),
+                ("sort", "updated"),
+                ("order", "desc"),
+                ("per_page", "100"),
+            ],
+        )?;
+        let items = self.get_all(&url, Some("items"), true).await?;
+        items
+            .into_iter()
+            .map(|v| parse::<RawSearchItem>(v).and_then(RawSearchItem::into_summary))
+            .collect()
+    }
+
     async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail> {
         let base = format!("/repos/{}/{}", pr.owner, pr.repo);
         let pull_url = self.url(&format!("{base}/pulls/{}", pr.number), &[])?;

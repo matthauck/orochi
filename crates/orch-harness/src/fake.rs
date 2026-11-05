@@ -30,6 +30,7 @@ struct Shared {
     interrupts: AtomicUsize,
     started: AtomicUsize,
     resumed: Mutex<Vec<String>>,
+    specs: Mutex<Vec<SessionSpec>>,
 }
 
 /// Scripted harness. Cloning shares state, so tests can keep a handle for assertions
@@ -85,7 +86,21 @@ impl FakeHarness {
             .clone()
     }
 
+    /// Every `SessionSpec` passed to `start`/`resume`, in order.
+    pub fn specs(&self) -> Vec<SessionSpec> {
+        self.shared
+            .specs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn open(&self, spec: SessionSpec, harness_id: String) -> Box<dyn HarnessSession> {
+        self.shared
+            .specs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(spec.clone());
         let (tx, rx) = mpsc::unbounded_channel();
         let _ = tx.send(HarnessEvent::Init {
             harness_id: harness_id.clone(),

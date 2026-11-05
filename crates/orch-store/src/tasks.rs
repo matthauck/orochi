@@ -46,6 +46,22 @@ pub struct TaskPatch {
     /// "Last seen" snapshot turn number.
     pub seen_turn: Option<Option<u32>>,
     pub snoozed_until: Option<Option<Timestamp>>,
+    pub snooze_until_activity: Option<bool>,
+}
+
+impl Store {
+    /// Clear an "until activity" snooze (the agent did something). Returns true if one was cleared.
+    pub async fn wake_task_snooze(&self, id: &TaskId) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE tasks SET snooze_until_activity = 0, snoozed_until = NULL
+             WHERE id = ? AND snooze_until_activity = 1",
+        )
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
 }
 
 /// Filter for `list_task_views` (mirrors `GET /api/tasks`).
@@ -77,6 +93,7 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
 pub(crate) struct ViewRow {
     pub view: TaskView,
     pub snoozed_until: Option<Timestamp>,
+    pub snooze_until_activity: bool,
 }
 
 const VIEW_SQL: &str = "
@@ -111,9 +128,14 @@ fn view_from_row(r: &SqliteRow) -> Result<ViewRow> {
     } else {
         None
     };
+    let snoozed_until = parse_ts_opt(r.try_get("snoozed_until")?)?;
+    let snooze_until_activity = r.try_get::<i64, _>("snooze_until_activity")? != 0;
     Ok(ViewRow {
-        snoozed_until: parse_ts_opt(r.try_get("snoozed_until")?)?,
+        snoozed_until,
+        snooze_until_activity,
         view: TaskView {
+            snoozed_until,
+            snooze_until_activity,
             turn,
             agent_state,
             pending_permissions: pending,
@@ -175,8 +197,9 @@ impl Store {
                done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
                seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
                snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,
-               updated_at    = ?16
-             WHERE id = ?17 RETURNING *",
+               snooze_until_activity = COALESCE(?16, snooze_until_activity),
+               updated_at    = ?17
+             WHERE id = ?18 RETURNING *",
         )
         .bind(&p.title)
         .bind(p.slot_id.is_some())
@@ -193,6 +216,7 @@ impl Store {
         .bind(p.seen_turn.flatten().map(|n| n as i64))
         .bind(p.snoozed_until.is_some())
         .bind(p.snoozed_until.flatten().map(|t| ts(&t)))
+        .bind(p.snooze_until_activity)
         .bind(ts(&now()))
         .bind(id.as_str())
         .fetch_optional(&self.pool)

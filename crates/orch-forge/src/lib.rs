@@ -3,6 +3,7 @@
 mod auth;
 mod error;
 mod events;
+pub mod fake;
 mod github;
 mod poller;
 mod types;
@@ -21,6 +22,10 @@ use orch_core::Timestamp;
 pub trait Forge: Send + Sync {
     /// Open PRs matching one of the three inbox searches (all relative to the token's user).
     async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>>;
+    /// Open PRs authored by `login` (used for watched authors). Default: none.
+    async fn search_by_author(&self, _login: &str) -> Result<Vec<PrSummary>> {
+        Ok(Vec::new())
+    }
     /// Full detail: reviews, threads, checks, head sha.
     async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail>;
     async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>>;

@@ -2,6 +2,7 @@
 
 use crate::bus::EventBus;
 use crate::error::{ApiError, ApiResult};
+use crate::notify::NotifyHub;
 use crate::supervisor::SessionHandle;
 use orch_core::{Config, Decision, Event, PermissionId, TaskId};
 use orch_harness::Harness;
@@ -53,6 +54,10 @@ pub struct AppState {
     pub(crate) spawn_lock: tokio::sync::Mutex<()>,
     /// Serializes `POST /comments/send` so a comment is never sent twice.
     pub(crate) comment_send_lock: tokio::sync::Mutex<()>,
+    /// Enabled forges (M3).
+    pub(crate) forges: Mutex<Vec<Arc<crate::forge::ForgeRuntime>>>,
+    /// Push notification hub (M3), if started.
+    pub(crate) notify: Mutex<Option<NotifyHub>>,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
     pub shutdown: watch::Sender<bool>,
@@ -80,9 +85,20 @@ impl AppState {
             queue_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),
             comment_send_lock: tokio::sync::Mutex::new(()),
+            forges: Mutex::new(Vec::new()),
+            notify: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
         })
+    }
+
+    /// Install the notification hub (producers find it via [`AppState::notifier`]).
+    pub fn set_notifier(&self, hub: NotifyHub) {
+        *lock(&self.notify) = Some(hub);
+    }
+
+    pub fn notifier(&self) -> Option<NotifyHub> {
+        lock(&self.notify).clone()
     }
 
     pub fn publish(&self, ev: Event) {

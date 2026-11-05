@@ -53,7 +53,12 @@ pub struct Poller {
     /// How far back the very first notifications request looks.
     pub initial_lookback: Duration,
     pub concurrency: usize,
+    /// Also search `author:<login>` for these (watched authors), at most [`MAX_WATCHED`].
+    pub watched_authors: Vec<String>,
 }
+
+/// Cap on `author:` searches per cycle (each costs a search request).
+pub const MAX_WATCHED: usize = 20;
 
 impl Poller {
     pub fn new(forge: Arc<dyn Forge>, me: impl Into<String>, state: PollState) -> Self {
@@ -63,6 +68,7 @@ impl Poller {
             state,
             initial_lookback: Duration::days(1),
             concurrency: 4,
+            watched_authors: Vec::new(),
         }
     }
 
@@ -80,6 +86,18 @@ impl Poller {
         for q in PrQuery::ALL {
             for s in self.forge.search_prs(q).await? {
                 bump(&mut cands, s.pr, Some(s.updated_at));
+            }
+        }
+
+        for login in self.watched_authors.iter().take(MAX_WATCHED) {
+            match self.forge.search_by_author(login).await {
+                Ok(found) => {
+                    for s in found {
+                        bump(&mut cands, s.pr, Some(s.updated_at));
+                    }
+                }
+                Err(e @ ForgeError::RateLimited { .. }) => return Err(e),
+                Err(e) => tracing::warn!(%login, error = %e, "author search failed"),
             }
         }
 

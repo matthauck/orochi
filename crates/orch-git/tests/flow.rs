@@ -306,3 +306,45 @@ async fn clean_release_without_force_and_watcher() {
         .unwrap()
         .is_some());
 }
+
+#[tokio::test]
+async fn prepare_slot_for_pr_checks_out_pull_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    // A "pull request": a commit on a side branch exposed as refs/pull/7/head.
+    git(&remote, &["switch", "-q", "-c", "feature"]);
+    write(&remote.join("src/new.rs"), "fn pr() {}\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "pr change"]);
+    let pr_sha = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["update-ref", "refs/pull/7/head", &pr_sha]);
+    git(&remote, &["switch", "-q", "main"]);
+    git(&remote, &["branch", "-q", "-D", "feature"]);
+
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let slot = &repo.slots[0].path;
+    let r = prepare_slot_for_pr(slot, "review/pr-7", 7, "main", &repo.config)
+        .await
+        .unwrap();
+    assert_eq!(r.branch, "review/pr-7");
+    assert!(r.created);
+    assert_eq!(git(slot, &["rev-parse", "HEAD"]), pr_sha);
+    assert!(slot.join("src/new.rs").is_file());
+    assert_eq!(
+        r.base_commit,
+        git(&remote, &["rev-parse", "main"]),
+        "base is the merge-base with the default branch"
+    );
+    assert_eq!(
+        git(slot, &["rev-parse", &pr_head_ref(7)]),
+        pr_sha,
+        "fetched into refs/orch/pr/7"
+    );
+    // A missing PR ref is an error, not silently the default branch.
+    assert!(
+        prepare_slot_for_pr(slot, "review/pr-8", 8, "main", &repo.config)
+            .await
+            .is_err()
+    );
+}

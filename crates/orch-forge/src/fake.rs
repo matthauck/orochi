@@ -1,0 +1,166 @@
+//! In-memory [`Forge`] for tests (daemon integration tests, poller tests). Cloning shares state.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use orch_core::Timestamp;
+
+use crate::error::{ForgeError, Result};
+use crate::types::*;
+use crate::{my_role, Forge};
+
+#[derive(Default)]
+struct Inner {
+    prs: HashMap<PrRef, PrDetail>,
+    me: String,
+    fail: Option<String>,
+    posted: Vec<(PrRef, DraftReview)>,
+}
+
+/// A scripted forge: set PR details, the searches derive from them relative to `me`.
+#[derive(Clone, Default)]
+pub struct FakeForge {
+    inner: Arc<Mutex<Inner>>,
+}
+
+fn lock(m: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl FakeForge {
+    pub fn new(me: impl Into<String>) -> Self {
+        let f = Self::default();
+        lock(&f.inner).me = me.into();
+        f
+    }
+
+    pub fn me(&self) -> String {
+        lock(&self.inner).me.clone()
+    }
+
+    /// Insert or replace a PR.
+    pub fn set_pr(&self, d: PrDetail) {
+        lock(&self.inner).prs.insert(d.pr.clone(), d);
+    }
+
+    /// Mutate a PR in place (no-op if unknown).
+    pub fn update_pr(&self, pr: &PrRef, f: impl FnOnce(&mut PrDetail)) {
+        if let Some(d) = lock(&self.inner).prs.get_mut(pr) {
+            f(d);
+        }
+    }
+
+    /// Make every call fail with an auth error (None restores).
+    pub fn set_failure(&self, msg: Option<&str>) {
+        lock(&self.inner).fail = msg.map(str::to_string);
+    }
+
+    /// Reviews posted through `post_review`.
+    pub fn posted(&self) -> Vec<(PrRef, DraftReview)> {
+        lock(&self.inner).posted.clone()
+    }
+
+    fn check(&self) -> Result<()> {
+        match &lock(&self.inner).fail {
+            Some(m) => Err(ForgeError::Auth(m.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn summary(d: &PrDetail) -> PrSummary {
+        PrSummary {
+            pr: d.pr.clone(),
+            title: d.title.clone(),
+            author: d.author.clone(),
+            state: d.state,
+            draft: d.draft,
+            updated_at: d.updated_at,
+            html_url: d.html_url.clone(),
+        }
+    }
+}
+
+/// A minimal open PR for tests.
+pub fn sample_pr(pr: PrRef, author: &str, updated_at: Timestamp) -> PrDetail {
+    PrDetail {
+        title: format!("PR {}", pr.number),
+        author: author.to_string(),
+        head_sha: format!("sha{}", pr.number),
+        head_ref: format!("branch-{}", pr.number),
+        base_ref: "main".into(),
+        updated_at,
+        html_url: format!("https://example.test/{}/pull/{}", pr.full_repo(), pr.number),
+        pr,
+        ..PrDetail::default()
+    }
+}
+
+#[async_trait]
+impl Forge for FakeForge {
+    async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>> {
+        self.check()?;
+        let g = lock(&self.inner);
+        let me = g.me.clone();
+        let mut out: Vec<PrSummary> = g
+            .prs
+            .values()
+            .filter(|d| d.state == PrState::Open)
+            .filter(|d| match q {
+                PrQuery::Author => d.author.eq_ignore_ascii_case(&me),
+                PrQuery::ReviewRequested => d
+                    .requested_reviewers
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(&me)),
+                PrQuery::Involves => my_role(d, &me) != MyRole::Watching,
+            })
+            .map(Self::summary)
+            .collect();
+        out.sort_by(|a, b| a.pr.cmp(&b.pr));
+        Ok(out)
+    }
+
+    async fn search_by_author(&self, login: &str) -> Result<Vec<PrSummary>> {
+        self.check()?;
+        let g = lock(&self.inner);
+        let mut out: Vec<PrSummary> = g
+            .prs
+            .values()
+            .filter(|d| d.state == PrState::Open && d.author.eq_ignore_ascii_case(login))
+            .map(Self::summary)
+            .collect();
+        out.sort_by(|a, b| a.pr.cmp(&b.pr));
+        Ok(out)
+    }
+
+    async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail> {
+        self.check()?;
+        lock(&self.inner)
+            .prs
+            .get(pr)
+            .cloned()
+            .ok_or_else(|| ForgeError::Status {
+                status: 404,
+                url: pr.to_string(),
+                body: "not found".into(),
+            })
+    }
+
+    async fn notifications(&self, _since: Timestamp) -> Result<Vec<Notification>> {
+        self.check()?;
+        Ok(Vec::new())
+    }
+
+    async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()> {
+        self.check()?;
+        lock(&self.inner).posted.push((pr.clone(), review));
+        Ok(())
+    }
+
+    async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {
+        self.check()?;
+        let g = lock(&self.inner);
+        let number = g.prs.keys().map(|p| p.number).max().unwrap_or(0) + 1;
+        Ok(PrRef::new(spec.owner, spec.repo, number))
+    }
+}

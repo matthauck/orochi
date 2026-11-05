@@ -139,7 +139,7 @@ Request:
 ## Inbox
 
 ### `GET /api/inbox`
-Items for tasks with `turn == me`, plus (later milestones) PR/draft items; sorted by wait time (oldest `since` first). Snoozed items excluded.
+Items for tasks with `turn == me`, plus PR items (M3, see `docs/api-m3.md`: each item has a `group`; ordered by group, then wait time / author priority). Snoozed items excluded.
 `200` -> `InboxItem[]`
 
 ## Snapshots and diffs
@@ -217,6 +217,7 @@ Event types (`type`) and payloads:
 | `diff_changed` | `{ "task_id" }` (live diff changed; debounced ~500ms; refetch) |
 | `inbox_changed` | `{}` |
 | `repo_updated` | `{ "repo": Repo }` |
+| `pr_updated`, `forge_status` | M3, see `docs/api-m3.md` |
 
 Example: `{"type":"diff_changed","task_id":"01J..."}`
 
@@ -247,3 +248,7 @@ The hook command installed by the Claude adapter is `orch snapshot --task <id>` 
 ## M2: line comments
 
 See `docs/api-m2.md` for the comments endpoints (`/api/tasks/:id/comments*`), the steering-message format and the `comment_*` WebSocket events.
+
+## M3: PR inbox
+
+See `docs/api-m3.md` for `/api/prs*`, `/api/people*`, `/api/reports/ignoring`, `/api/forge/*`, task snooze, the extended `GET /api/inbox` (`group` etc.), the `pr_updated` / `forge_status` WebSocket events, the `[[forge]]` / `[notifications]` config and push notifications.

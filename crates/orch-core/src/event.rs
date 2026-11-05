@@ -68,6 +68,14 @@ pub enum Event {
         message_text: String,
         queued: bool,
     },
+    /// M3 (docs/api-m3.md): a mirrored PR changed. Clients upsert by (forge, owner, repo, number).
+    PrUpdated {
+        pr: crate::pr::PrView,
+    },
+    /// M3: forge poll state changed.
+    ForgeStatus {
+        status: crate::pr::ForgeStatus,
+    },
 }
 
 /// Task plus derived status, as served by `GET /api/tasks`.
@@ -85,6 +93,12 @@ pub struct TaskView {
     pub slot_name: Option<String>,
     /// How long (since) the task has been waiting on me, when `turn == me`.
     pub waiting_since: Option<crate::Timestamp>,
+    /// Snooze (M3): hidden from the inbox until this time.
+    #[serde(default)]
+    pub snoozed_until: Option<crate::Timestamp>,
+    /// Snooze (M3): hidden until the agent next does something.
+    #[serde(default)]
+    pub snooze_until_activity: bool,
 }
 
 #[cfg(test)]

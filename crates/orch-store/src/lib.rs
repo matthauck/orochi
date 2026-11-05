@@ -11,6 +11,7 @@ mod audit;
 mod comments;
 mod inbox;
 mod permissions;
+mod pr;
 mod repos;
 mod sessions;
 mod slots;
@@ -29,6 +30,7 @@ use sqlx::SqlitePool;
 
 pub use audit::AuditEntry;
 pub use permissions::{AllowRule, PermissionRecord};
+pub use pr::{ForgeEventRow, ForgeState, PrFilter, PrRow};
 pub use tasks::{NewTask, TaskFilter, TaskPatch};
 pub use usage::{DailyUsage, UsageReport};
 

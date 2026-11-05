@@ -1,0 +1,388 @@
+//! M3: PR mirror, people (author tags), forge poll cursor and the forge event log.
+
+use crate::util::*;
+use crate::{Result, Store, StoreError};
+use orch_core::{
+    now, CiState, Person, PersonTag, PrKey, PrRole, PrState, PullRequest, ReviewDecision, Timestamp,
+};
+use sqlx::sqlite::SqliteRow;
+use sqlx::Row;
+use std::collections::HashMap;
+
+/// A mirrored PR plus the last forge detail JSON (orch-forge `PrDetail`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrRow {
+    pub pr: PullRequest,
+    pub detail: serde_json::Value,
+}
+
+/// Filter for [`Store::list_prs`].
+#[derive(Debug, Clone, Default)]
+pub struct PrFilter {
+    pub forge: Option<String>,
+    /// `None` = any state.
+    pub state: Option<PrState>,
+}
+
+/// Persisted per-forge poll cursor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForgeState {
+    pub forge: String,
+    pub me: Option<String>,
+    pub notifications_since: Option<Timestamp>,
+}
+
+/// One row of the append-only forge event log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForgeEventRow {
+    pub id: i64,
+    pub pr: PrKey,
+    pub kind: String,
+    pub event: serde_json::Value,
+    pub at: Timestamp,
+}
+
+pub(crate) fn pr_from_row(r: &SqliteRow) -> Result<PullRequest> {
+    Ok(PullRequest {
+        forge: r.try_get("forge")?,
+        owner: r.try_get("owner")?,
+        repo: r.try_get("repo")?,
+        number: r.try_get::<i64, _>("number")? as u64,
+        title: r.try_get("title")?,
+        author: r.try_get("author")?,
+        my_role: parse_enum::<PrRole>(&r.try_get::<String, _>("my_role")?)?,
+        state: parse_enum::<PrState>(&r.try_get::<String, _>("state")?)?,
+        draft: r.try_get::<i64, _>("draft")? != 0,
+        review_state: parse_enum::<ReviewDecision>(&r.try_get::<String, _>("review_state")?)?,
+        ci_state: parse_enum::<CiState>(&r.try_get::<String, _>("ci_state")?)?,
+        review_requested: r.try_get::<i64, _>("review_requested")? != 0,
+        html_url: r.try_get("html_url")?,
+        head_sha: r.try_get("head_sha")?,
+        head_ref: r.try_get("head_ref")?,
+        base_ref: r.try_get("base_ref")?,
+        last_activity: parse_ts(&r.try_get::<String, _>("last_activity")?)?,
+        attention_since: parse_ts_opt(r.try_get("attention_since")?)?,
+        last_seen: parse_ts_opt(r.try_get("last_seen")?)?,
+        snoozed_until: parse_ts_opt(r.try_get("snoozed_until")?)?,
+        snooze_until_activity: r.try_get::<i64, _>("snooze_until_activity")? != 0,
+    })
+}
+
+const LIST_COLS: &str = "forge, owner, repo, number, title, author, my_role, state, draft, review_state, ci_state, review_requested, html_url, head_sha, head_ref, base_ref, last_activity, attention_since, last_seen, snoozed_until, snooze_until_activity";
+
+pub(crate) fn normalize_login(login: &str) -> String {
+    login.trim().trim_start_matches('@').to_ascii_lowercase()
+}
+
+impl Store {
+    /// Insert or update a PR from a poll. The user-owned columns (`last_seen`, snooze) of an
+    /// existing row are kept; when `wake` is true an "until activity" snooze is cleared.
+    pub async fn upsert_pr_from_poll(&self, row: &PrRow, wake: bool) -> Result<()> {
+        let p = &row.pr;
+        sqlx::query(
+            "INSERT INTO prs (forge, owner, repo, number, title, author, my_role, state, draft,
+               review_state, ci_state, review_requested, html_url, head_sha, head_ref, base_ref,
+               last_activity, attention_since, last_seen, snoozed_until, snooze_until_activity,
+               detail, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)
+             ON CONFLICT (forge, owner, repo, number) DO UPDATE SET
+               title = excluded.title, author = excluded.author, my_role = excluded.my_role,
+               state = excluded.state, draft = excluded.draft,
+               review_state = excluded.review_state, ci_state = excluded.ci_state,
+               review_requested = excluded.review_requested, html_url = excluded.html_url,
+               head_sha = excluded.head_sha, head_ref = excluded.head_ref, base_ref = excluded.base_ref,
+               last_activity = excluded.last_activity, attention_since = excluded.attention_since,
+               snoozed_until = CASE WHEN ?24 AND prs.snooze_until_activity = 1 THEN NULL ELSE prs.snoozed_until END,
+               snooze_until_activity = CASE WHEN ?24 THEN 0 ELSE prs.snooze_until_activity END,
+               detail = excluded.detail, updated_at = excluded.updated_at",
+        )
+        .bind(&p.forge)
+        .bind(&p.owner)
+        .bind(&p.repo)
+        .bind(p.number as i64)
+        .bind(&p.title)
+        .bind(&p.author)
+        .bind(enum_str(&p.my_role))
+        .bind(enum_str(&p.state))
+        .bind(p.draft)
+        .bind(enum_str(&p.review_state))
+        .bind(enum_str(&p.ci_state))
+        .bind(p.review_requested)
+        .bind(&p.html_url)
+        .bind(&p.head_sha)
+        .bind(&p.head_ref)
+        .bind(&p.base_ref)
+        .bind(ts(&p.last_activity))
+        .bind(ts_opt(&p.attention_since))
+        .bind(ts_opt(&p.last_seen))
+        .bind(ts_opt(&p.snoozed_until))
+        .bind(p.snooze_until_activity)
+        .bind(json_str(&row.detail)?)
+        .bind(ts(&now()))
+        .bind(wake)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn find_pr(&self, key: &PrKey) -> Result<Option<PullRequest>> {
+        let sql = format!(
+            "SELECT {LIST_COLS} FROM prs WHERE forge = ? AND owner = ? AND repo = ? AND number = ?"
+        );
+        let row = sqlx::query(&sql)
+            .bind(&key.forge)
+            .bind(&key.owner)
+            .bind(&key.repo)
+            .bind(key.number as i64)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(pr_from_row).transpose()
+    }
+
+    pub async fn get_pr(&self, key: &PrKey) -> Result<PullRequest> {
+        self.find_pr(key)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("pr {}:{key}", key.forge)))
+    }
+
+    /// Summary plus the stored forge detail JSON.
+    pub async fn get_pr_row(&self, key: &PrKey) -> Result<PrRow> {
+        let pr = self.get_pr(key).await?;
+        let d: String = sqlx::query_scalar(
+            "SELECT detail FROM prs WHERE forge = ? AND owner = ? AND repo = ? AND number = ?",
+        )
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(PrRow {
+            pr,
+            detail: parse_json(&d)?,
+        })
+    }
+
+    /// Mirrored PRs (without detail), newest forge activity first.
+    pub async fn list_prs(&self, filter: &PrFilter) -> Result<Vec<PullRequest>> {
+        let sql = format!(
+            "SELECT {LIST_COLS} FROM prs
+             WHERE (?1 IS NULL OR forge = ?1) AND (?2 IS NULL OR state = ?2)
+             ORDER BY last_activity DESC, forge, owner, repo, number DESC"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(&filter.forge)
+            .bind(filter.state.as_ref().map(enum_str))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(pr_from_row).collect()
+    }
+
+    /// Stored forge detail JSON of every mirrored PR of a forge (seeds the poller baseline).
+    pub async fn list_pr_details(&self, forge: &str) -> Result<Vec<serde_json::Value>> {
+        let rows: Vec<String> = sqlx::query_scalar("SELECT detail FROM prs WHERE forge = ?")
+            .bind(forge)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(|s| parse_json(s)).collect()
+    }
+
+    /// Number of open PRs mirrored for a forge.
+    pub async fn count_open_prs(&self, forge: &str) -> Result<u32> {
+        let n: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM prs WHERE forge = ? AND state = 'open'")
+                .bind(forge)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(n as u32)
+    }
+
+    /// Set `last_seen` (None clears it).
+    pub async fn set_pr_seen(&self, key: &PrKey, at: Option<Timestamp>) -> Result<PullRequest> {
+        let n = sqlx::query(
+            "UPDATE prs SET last_seen = ? WHERE forge = ? AND owner = ? AND repo = ? AND number = ?",
+        )
+        .bind(ts_opt(&at))
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("pr {}:{key}", key.forge)));
+        }
+        self.get_pr(key).await
+    }
+
+    /// Set (or clear, with `None`/`false`) the snooze of a PR.
+    pub async fn set_pr_snooze(
+        &self,
+        key: &PrKey,
+        until: Option<Timestamp>,
+        until_activity: bool,
+    ) -> Result<PullRequest> {
+        let n = sqlx::query(
+            "UPDATE prs SET snoozed_until = ?, snooze_until_activity = ?
+             WHERE forge = ? AND owner = ? AND repo = ? AND number = ?",
+        )
+        .bind(ts_opt(&until))
+        .bind(until_activity)
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("pr {}:{key}", key.forge)));
+        }
+        self.get_pr(key).await
+    }
+
+    // ---- people ----
+
+    /// Tagged people, sorted by login.
+    pub async fn list_people(&self) -> Result<Vec<Person>> {
+        let rows = sqlx::query("SELECT login, tags FROM people ORDER BY login")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(Person {
+                    login: r.try_get("login")?,
+                    tags: parse_json(&r.try_get::<String, _>("tags")?)?,
+                })
+            })
+            .collect()
+    }
+
+    /// login (lowercased) -> tags.
+    pub async fn people_tags(&self) -> Result<HashMap<String, Vec<PersonTag>>> {
+        Ok(self
+            .list_people()
+            .await?
+            .into_iter()
+            .map(|p| (p.login, p.tags))
+            .collect())
+    }
+
+    /// Replace a person's tags (deduplicated, order kept). Empty removes the person.
+    pub async fn set_person_tags(&self, login: &str, tags: &[PersonTag]) -> Result<Person> {
+        let login = normalize_login(login);
+        if login.is_empty() {
+            return Err(StoreError::Corrupt("empty login".into()));
+        }
+        let mut dedup: Vec<PersonTag> = Vec::new();
+        for t in tags {
+            if !dedup.contains(t) {
+                dedup.push(*t);
+            }
+        }
+        if dedup.is_empty() {
+            sqlx::query("DELETE FROM people WHERE login = ?")
+                .bind(&login)
+                .execute(&self.pool)
+                .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO people (login, tags) VALUES (?, ?)
+                 ON CONFLICT (login) DO UPDATE SET tags = excluded.tags",
+            )
+            .bind(&login)
+            .bind(json_str(&dedup)?)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(Person { login, tags: dedup })
+    }
+
+    // ---- forge poll cursor ----
+
+    pub async fn get_forge_state(&self, forge: &str) -> Result<Option<ForgeState>> {
+        let row = sqlx::query("SELECT * FROM forge_state WHERE forge = ?")
+            .bind(forge)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| {
+            Ok(ForgeState {
+                forge: r.try_get("forge")?,
+                me: r.try_get("me")?,
+                notifications_since: parse_ts_opt(r.try_get("notifications_since")?)?,
+            })
+        })
+        .transpose()
+    }
+
+    pub async fn set_forge_state(&self, st: &ForgeState) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO forge_state (forge, me, notifications_since, updated_at) VALUES (?,?,?,?)
+             ON CONFLICT (forge) DO UPDATE SET me = excluded.me,
+               notifications_since = excluded.notifications_since, updated_at = excluded.updated_at",
+        )
+        .bind(&st.forge)
+        .bind(&st.me)
+        .bind(ts_opt(&st.notifications_since))
+        .bind(ts(&now()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    // ---- forge event log ----
+
+    pub async fn append_forge_event(
+        &self,
+        key: &PrKey,
+        kind: &str,
+        event: &serde_json::Value,
+    ) -> Result<i64> {
+        let row = sqlx::query(
+            "INSERT INTO forge_events (forge, owner, repo, number, kind, event, at)
+             VALUES (?,?,?,?,?,?,?) RETURNING id",
+        )
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .bind(kind)
+        .bind(json_str(event)?)
+        .bind(ts(&now()))
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.try_get("id")?)
+    }
+
+    /// Events of one PR, newest first.
+    pub async fn list_forge_events(&self, key: &PrKey, limit: u32) -> Result<Vec<ForgeEventRow>> {
+        let rows = sqlx::query(
+            "SELECT * FROM forge_events WHERE forge = ? AND owner = ? AND repo = ? AND number = ?
+             ORDER BY id DESC LIMIT ?",
+        )
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(ForgeEventRow {
+                    id: r.try_get("id")?,
+                    pr: PrKey::new(
+                        key.forge.clone(),
+                        r.try_get::<String, _>("owner")?,
+                        r.try_get::<String, _>("repo")?,
+                        r.try_get::<i64, _>("number")? as u64,
+                    ),
+                    kind: r.try_get("kind")?,
+                    event: parse_json(&r.try_get::<String, _>("event")?)?,
+                    at: parse_ts(&r.try_get::<String, _>("at")?)?,
+                })
+            })
+            .collect()
+    }
+}

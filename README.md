@@ -33,6 +33,37 @@ Then open the URL from `orch token --url` in a browser to watch the transcript, 
 
 Config is optional: `~/.config/orch/config.toml` (override with `ORCH_CONFIG`), data in `~/.local/share/orch` (`ORCH_DATA_DIR`): `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `idle_reap_minutes`, `snapshot_retention_days`, `web_dir` (or `ORCH_WEB_DIR`). See `crates/orch-core/src/config.rs`.
 
+### PR inbox and notifications (M3)
+
+Off by default. Add a forge (uses `GH_TOKEN`/`GITHUB_TOKEN` or your `gh auth login` unless `token` is set) and, optionally, push notifications via [ntfy](https://ntfy.sh):
+
+```toml
+[[forge]]
+id = "github"
+kind = "github"
+host = "github.com"          # or a GHE host; optional api_url / graphql_url overrides
+poll_interval_secs = 60
+
+[notifications]
+backend = "ntfy"             # "none" (default) | "ntfy"
+ntfy_url = "https://ntfy.sh" # or your self-hosted server
+topic = "orch-some-long-random-topic"
+# token = "tk_..."           # for protected topics
+quiet_hours = "22:00-07:00"  # local time; nothing is pushed in this window
+web_base_url = "http://my-box.tailnet.ts.net:7878"  # deep links: /#/task/<id>, /#/pr/<forge>/<owner>/<repo>/<n>
+long_run_secs = 60           # "turn finished" pushes only after runs at least this long
+coalesce_secs = 10           # bursts become one push
+
+[notifications.kinds]        # all default to true
+permission = true
+turn_finished = true
+changes_requested = true
+ci_failed = true
+review_requested = true
+```
+
+`POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orch repo add` for the PRs' `owner/repo` to open review tasks from a PR.
+
 ## Layout
 
 See [CLAUDE.md](CLAUDE.md) for crate responsibilities and conventions, and [docs/decisions.md](docs/decisions.md) for the decisions made so far.

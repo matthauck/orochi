@@ -16,6 +16,8 @@ pub struct CreateTask {
     pub title: Option<String>,
     pub prompt: String,
     pub kind: Option<TaskKind>,
+    /// Link the task to a PR of the repo and check out its head (M3).
+    pub pr_number: Option<u64>,
 }
 
 fn derive_title(prompt: &str) -> String {
@@ -66,14 +68,13 @@ impl AppState {
             .title
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| derive_title(&req.prompt));
-        let task = self
-            .store
-            .create_task(&NewTask::new(
-                req.repo_id.clone(),
-                title,
-                req.kind.unwrap_or(TaskKind::Work),
-            ))
-            .await?;
+        let mut new = NewTask::new(
+            req.repo_id.clone(),
+            title,
+            req.kind.unwrap_or(TaskKind::Work),
+        );
+        new.pr_number = req.pr_number;
+        let task = self.store.create_task(&new).await?;
         let entry = self
             .store
             .append_transcript(
@@ -192,6 +193,33 @@ impl AppState {
         Ok(format!("{name}-{suffix}"))
     }
 
+    /// Branch for a PR task: work tasks use the PR's head branch (so pushes update the PR),
+    /// review tasks a unique throwaway name.
+    async fn pick_pr_branch(
+        &self,
+        task: &Task,
+        repo: &orch_core::Repo,
+        number: u64,
+    ) -> ApiResult<String> {
+        if task.kind == TaskKind::Work {
+            let full = repo
+                .full_name
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let prs = self.store.list_prs(&Default::default()).await?;
+            let head = prs
+                .iter()
+                .find(|p| p.number == number && p.key().full_repo().to_ascii_lowercase() == full)
+                .map(|p| p.head_ref.clone())
+                .filter(|h| !h.is_empty());
+            if let Some(h) = head {
+                return Ok(h);
+            }
+        }
+        self.pick_branch(task).await
+    }
+
     async fn activate(
         self: &Arc<Self>,
         task: &Task,
@@ -203,8 +231,17 @@ impl AppState {
             tracing::warn!(error = %e, "bad .orch/repo.toml; using defaults");
             Default::default()
         });
-        let branch = self.pick_branch(task).await?;
-        let prep = orch_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await?;
+        let prep = match task.pr_number {
+            Some(n) => {
+                let branch = self.pick_pr_branch(task, &repo, n).await?;
+                orch_git::prepare_slot_for_pr(&slot.path, &branch, n, &repo.default_branch, &cfg)
+                    .await?
+            }
+            None => {
+                let branch = self.pick_branch(task).await?;
+                orch_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await?
+            }
+        };
         let task = self
             .store
             .update_task(
