@@ -8,6 +8,7 @@ pub mod fuzzy;
 pub mod keymap;
 pub mod model;
 pub mod review;
+pub mod settings;
 pub mod term;
 pub mod transcript;
 pub mod ui;

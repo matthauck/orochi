@@ -304,8 +304,19 @@ pub enum ConfirmAction {
     DeleteTask(String),
 }
 
+/// The mode / model / effort picker overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingPicker {
+    pub field: crate::settings::SettingField,
+    pub task: String,
+    pub sel: usize,
+    /// Typing a free-text model name (the "Other…" row).
+    pub typing: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Overlay {
+    Setting(SettingPicker),
     Palette(PaletteState),
     Help {
         scroll: usize,
@@ -391,6 +402,8 @@ pub struct Model {
     pub list: ListState,
     pub screen: Screen,
     pub overlay: Option<Overlay>,
+    /// `GET /api/options` (allowed modes / efforts / suggested models / defaults).
+    pub options: Option<serde_json::Value>,
     pub bindings: Vec<Binding>,
     pub matcher: SequenceMatcher,
     pub pending_ticks: u32,
@@ -433,6 +446,7 @@ impl Model {
             },
             screen: Screen::List,
             overlay: None,
+            options: None,
             matcher: SequenceMatcher::new(bindings.clone()),
             bindings,
             pending_ticks: 0,

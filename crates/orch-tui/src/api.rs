@@ -309,6 +309,25 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 .await?;
             Ok(vec![Msg::TaskCreated(Box::new(serde_json::from_value(v)?))])
         }
+        Effect::LoadOptions => {
+            // Older daemons have no /api/options: keep the built-in lists.
+            Ok(match env.get::<Value>("/api/options").await {
+                Ok(v) => vec![Msg::Options(v)],
+                Err(_) => vec![],
+            })
+        }
+        Effect::SetSetting { task, field, value } => {
+            let v = env
+                .send(
+                    "PATCH",
+                    &format!("/api/tasks/{task}"),
+                    Some(json!({ field.patch_key(): value })),
+                )
+                .await?;
+            let t: TaskView = serde_json::from_value(v)?;
+            let d = crate::settings::header_chips(&t).unwrap_or_default();
+            note(&format!("{d}; applies from the next turn"))
+        }
         Effect::Snooze { target, choice } => {
             let base = match &target {
                 Target::Task(id) => format!("/api/tasks/{id}/snooze"),

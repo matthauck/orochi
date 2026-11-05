@@ -47,6 +47,7 @@ pub enum Msg {
         render: DiffRender,
     },
     Notice(String),
+    Options(serde_json::Value),
     Failure(String),
     /// Dry-run summary of deleting a task: opens the confirm overlay.
     DeletePreview(Box<orch_core::TaskDeleteSummary>),
@@ -122,6 +123,14 @@ pub enum Effect {
         target: Target,
         choice: SnoozeChoice,
     },
+    /// Fetch `GET /api/options` once.
+    LoadOptions,
+    /// `PATCH /api/tasks/:id` with one setting (`None` clears it back to the default).
+    SetSetting {
+        task: String,
+        field: crate::settings::SettingField,
+        value: Option<String>,
+    },
     SetTags {
         login: String,
         tags: Vec<PersonTag>,
@@ -189,7 +198,13 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Server(ev) => server_event(m, ev, &mut fx),
         Msg::Conn(c) => m.conn = c,
-        Msg::Snapshot(s) => apply_snapshot(m, *s),
+        Msg::Snapshot(s) => {
+            apply_snapshot(m, *s);
+            if m.options.is_none() {
+                fx.push(Effect::LoadOptions);
+            }
+        }
+        Msg::Options(v) => m.options = Some(v),
         Msg::InboxLoaded(items) => {
             m.inbox = items;
             m.clamp_cursor();
@@ -1285,6 +1300,34 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 });
             }
         }
+        "task.set_mode" | "task.set_model" | "task.set_effort" => {
+            use crate::settings::{choices, current_index, own_value, SettingField};
+            let field = match id {
+                "task.set_mode" => SettingField::Mode,
+                "task.set_model" => SettingField::Model,
+                _ => SettingField::Effort,
+            };
+            match focus {
+                Some(Target::Task(tid)) => match m.task(&tid) {
+                    Some(t) if t.task.done_at.is_none() => {
+                        let kind = serde_json::to_value(t.task.kind)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_default();
+                        let rows = choices(field, &kind, m.options.as_ref());
+                        let sel = current_index(&rows, own_value(field, t));
+                        m.overlay = Some(Overlay::Setting(SettingPicker {
+                            field,
+                            task: tid,
+                            sel,
+                            typing: None,
+                        }));
+                    }
+                    _ => m.set_toast("task is done", true),
+                },
+                _ => m.set_toast("open or select a task first", true),
+            }
+        }
         "task.snooze" => {
             if let Some(t) = focus {
                 m.overlay = Some(Overlay::Snooze(t));
@@ -1787,6 +1830,69 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
             Some('s') => m.overlay = Some(Overlay::Snooze(Target::Pr(key))),
             _ => m.overlay = Some(Overlay::Pr(key)),
         },
+        Overlay::Setting(mut st) => {
+            use crate::settings::choices;
+            let kind = match m.task(&st.task) {
+                Some(t) => serde_json::to_value(t.task.kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                None => return,
+            };
+            let rows = choices(st.field, &kind, m.options.as_ref());
+            if let Some(buf) = st.typing.as_mut() {
+                match k.code {
+                    KeyCode::Esc => st.typing = None,
+                    KeyCode::Enter => {
+                        let v = buf.trim().to_string();
+                        if v.is_empty() || v.chars().any(char::is_whitespace) {
+                            m.set_toast("model: a non-empty name without spaces", true);
+                        } else {
+                            fx.push(Effect::SetSetting {
+                                task: st.task,
+                                field: st.field,
+                                value: Some(v),
+                            });
+                            return;
+                        }
+                    }
+                    _ => {
+                        edit(buf, &k);
+                    }
+                }
+                m.overlay = Some(Overlay::Setting(st));
+                return;
+            }
+            let last = rows.len().saturating_sub(1);
+            let mut pick: Option<usize> = None;
+            match (k.code, is_char(&k)) {
+                (KeyCode::Esc, _) | (_, Some('q')) => return,
+                (KeyCode::Down, _) | (_, Some('j')) => st.sel = (st.sel + 1).min(last),
+                (KeyCode::Up, _) | (_, Some('k')) => st.sel = st.sel.saturating_sub(1),
+                (KeyCode::Enter, _) => pick = Some(st.sel),
+                (_, Some(c)) if c.is_ascii_digit() => {
+                    let n = c as usize - '0' as usize;
+                    if n <= last {
+                        pick = Some(n);
+                    }
+                }
+                _ => {}
+            }
+            match pick.and_then(|i| rows.get(i)) {
+                Some(row) if !row.enabled => m.set_toast(&row.note, true),
+                Some(row) if row.custom => st.typing = Some(String::new()),
+                Some(row) => {
+                    fx.push(Effect::SetSetting {
+                        task: st.task,
+                        field: st.field,
+                        value: row.value.clone(),
+                    });
+                    return;
+                }
+                None => {}
+            }
+            m.overlay = Some(Overlay::Setting(st));
+        }
         Overlay::Snooze(target) => {
             let choice = match is_char(&k) {
                 Some('1') => Some(SnoozeChoice::Hour),
@@ -2284,6 +2390,56 @@ pub(crate) mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn setting_picker_sets_and_clears_task_settings() {
+        use crate::settings::SettingField;
+        let mut m = sample_model();
+        // Open the first task (an inbox row for T1).
+        press(&mut m, "enter");
+        assert!(matches!(m.screen, Screen::Task(_)), "task screen open");
+        press(&mut m, "space m");
+        let Some(Overlay::Setting(st)) = &m.overlay else {
+            panic!("picker should be open")
+        };
+        assert_eq!(st.field, SettingField::Mode);
+        let tid = st.task.clone();
+        // Fallback list: 0 Default, 1 manual, 2 acceptEdits, 3 plan, 4 auto.
+        let fx = press(&mut m, "4");
+        assert!(matches!(
+            &fx[..],
+            [Effect::SetSetting { task, field: SettingField::Mode, value: Some(v) }]
+                if *task == tid && v == "auto"
+        ));
+        assert!(m.overlay.is_none());
+        // The default row clears.
+        press(&mut m, "space e");
+        let fx = press(&mut m, "0");
+        assert!(matches!(
+            &fx[..],
+            [Effect::SetSetting { field: SettingField::Effort, value: None, .. }]
+        ));
+        // Model: "Other..." opens free text; bad names are refused, good ones sent.
+        press(&mut m, "space M");
+        for _ in 0..8 {
+            press(&mut m, "j");
+        }
+        press(&mut m, "enter");
+        assert!(matches!(&m.overlay, Some(Overlay::Setting(s)) if s.typing.is_some()));
+        for c in "claude-x".chars() {
+            press(&mut m, &c.to_string());
+        }
+        let fx = press(&mut m, "enter");
+        assert!(matches!(
+            &fx[..],
+            [Effect::SetSetting { value: Some(v), .. }] if v == "claude-x"
+        ));
+        // Bypass is listed but cannot be picked without the config opt-in.
+        press(&mut m, "space m");
+        let fx = press(&mut m, "6");
+        assert!(fx.is_empty());
+        assert!(matches!(m.overlay, Some(Overlay::Setting(_))));
     }
 
     #[test]

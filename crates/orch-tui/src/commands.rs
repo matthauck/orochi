@@ -82,6 +82,9 @@ pub static COMMANDS: &[Command] = &[
         "Archive done tasks in this repo",
         "Task",
     ),
+    c("task.set_mode", "Task: set permission mode…", "Task"),
+    c("task.set_model", "Task: set model…", "Task"),
+    c("task.set_effort", "Task: set effort…", "Task"),
     c("task.snooze", "Snooze…", "Inbox"),
     c("author.watch", "Watch / unwatch PR author", "Inbox"),
     c("author.mute", "Mute / unmute PR author", "Inbox"),
@@ -222,6 +225,9 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "tasks.archive_done_repo" => target_task(m).is_some(),
         "task.openHelix" => target_task(m).is_some(),
         "task.openWeb" => m.focus_target().is_some() || m.overlay.is_some(),
+        "task.set_mode" | "task.set_model" | "task.set_effort" => {
+            target_task(m).is_some_and(|t| t.task.done_at.is_none())
+        }
         "task.snooze" => matches!(m.focus_target(), Some(Target::Task(_) | Target::Pr(_))),
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
         "draft.approve" | "draft.discard" => m.focused_draft().is_some(),

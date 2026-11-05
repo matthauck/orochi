@@ -277,6 +277,20 @@ fn draw_task(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
         Span::styled(badge, tone_style(tone)),
         Span::styled(format!("  turn: {:?}", t.turn).to_lowercase(), DIM),
     ]);
+    let mut l1 = l1;
+    if let Some(chips) = crate::settings::header_chips(t) {
+        let risk = t
+            .effective
+            .as_ref()
+            .and_then(|e| e.permission_mode.value.as_deref())
+            .map_or(crate::settings::Risk::Normal, crate::settings::mode_risk);
+        let color = match risk {
+            crate::settings::Risk::Dangerous => Color::Red,
+            crate::settings::Risk::Auto => Color::Magenta,
+            crate::settings::Risk::Normal => Color::DarkGray,
+        };
+        l1.spans.push(Span::styled(format!("  [{chips}]"), Style::new().fg(color)));
+    }
     let tab = |label: &str, on: bool| {
         Span::styled(
             format!(" {label} "),
@@ -874,6 +888,53 @@ fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                 f,
                 centered(area, w, h),
                 &format!("pending comments ({})", pending.len()),
+                lines,
+            );
+        }
+        Overlay::Setting(st) => {
+            use crate::settings::{choices, Risk};
+            let Some(t) = m.task(&st.task) else { return };
+            let kind = serde_json::to_value(t.task.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            let rows = choices(st.field, &kind, m.options.as_ref());
+            let mut lines: Vec<Line<'static>> = vec![];
+            for (i, r) in rows.iter().enumerate() {
+                let color = match (r.enabled, r.risk) {
+                    (false, _) => Color::DarkGray,
+                    (_, Risk::Dangerous) => Color::Red,
+                    (_, Risk::Auto) => Color::Magenta,
+                    _ => Color::Reset,
+                };
+                let mark = if i == st.sel { "▸" } else { " " };
+                let mut style = Style::new().fg(color);
+                if i == st.sel {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{mark}{i} {}", r.label), style),
+                    Span::styled(format!("  {}", truncate(&r.note, 60)), DIM),
+                ]));
+            }
+            if let Some(buf) = &st.typing {
+                lines.push(Line::raw(""));
+                lines.push(Line::raw(format!("model name: {buf}▏")));
+            } else if st.field == crate::settings::SettingField::Mode {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(
+                    "auto: Claude's classifier decides; blocked actions are denied, not sent to your inbox",
+                    DIM,
+                ));
+            }
+            let h = (lines.len() as u16 + 2).min(area.height);
+            popup(
+                f,
+                centered(area, 100.min(area.width), h),
+                &format!(
+                    "task {}  (j/k, enter, 0-9, esc)",
+                    st.field.label()
+                ),
                 lines,
             );
         }
