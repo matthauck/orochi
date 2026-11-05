@@ -2,9 +2,9 @@
 
 import { prKey } from './reduce';
 import { isSnoozed } from './snooze';
-import type { IgnoringEntry, InboxGroup, InboxItem, PersonTag, PrRef, PrView, Repo, TaskView, Turn } from './types';
+import type { Draft, IgnoringEntry, InboxGroup, InboxItem, PersonTag, PrRef, PrView, Repo, TaskView, Turn } from './types';
 
-export type ListMode = 'inbox' | 'tasks' | 'board' | 'tree' | 'ignoring';
+export type ListMode = 'inbox' | 'tasks' | 'board' | 'tree' | 'ignoring' | 'drafts';
 
 export interface ListItem {
   key: string;
@@ -14,6 +14,9 @@ export interface ListItem {
   /** M3: PR this row opens (inbox PR items, snoozed PRs, ignoring report). */
   pr: PrRef | null;
   prView: PrView | null;
+  /** M4: draft this row opens (inbox draft items, Drafts view). */
+  draftId: string | null;
+  draft: Draft | null;
   /** Timestamp the item has been waiting since (for the "waiting time" column). */
   since: string | null;
 }
@@ -73,7 +76,7 @@ const TURN_ORDER: Turn[] = ['me', 'agent', 'others', 'nobody'];
 const byUpdated = (a: TaskView, b: TaskView) => (a.updated_at < b.updated_at ? 1 : -1);
 
 function taskItem(t: TaskView): ListItem {
-  return { key: `t:${t.id}`, taskId: t.id, task: t, inbox: null, pr: null, prView: null, since: t.waiting_since };
+  return { key: `t:${t.id}`, taskId: t.id, task: t, inbox: null, pr: null, prView: null, draftId: null, draft: null, since: t.waiting_since };
 }
 
 export interface ListExtras {
@@ -83,6 +86,8 @@ export interface ListExtras {
   showSnoozed?: boolean;
   /** Ignoring report entries (list mode `ignoring`). */
   ignoring?: IgnoringEntry[];
+  /** M4: drafts by id (inbox rows and the Drafts view). */
+  drafts?: Record<string, Draft>;
   now?: number;
 }
 
@@ -122,7 +127,13 @@ export function buildSections(
     inbox: i,
     pr: i.pr ?? null,
     prView: i.pr ? (prs[prKey(i.pr)] ?? null) : null,
+    draftId: i.draft_id ?? null,
+    draft: i.draft_id ? (extra.drafts?.[i.draft_id] ?? null) : null,
     since: i.since,
+  });
+  const draftRow = (d: Draft): ListItem => ({
+    key: `d:${d.id}`, taskId: d.task_id, task: d.task_id ? (tasks[d.task_id] ?? null) : null, inbox: null,
+    pr: d.pr, prView: d.pr ? (prs[prKey(d.pr)] ?? null) : null, draftId: d.id, draft: d, since: d.created_at,
   });
   const all = Object.values(tasks).filter((t) => showDone || !t.done_at);
   const f = filter.trim().toLowerCase();
@@ -149,6 +160,14 @@ export function buildSections(
         .map((p) => rowOf(prAsInboxItem(p, p.attention_since ?? p.last_activity)));
       sections.push({ id: 'snoozed', label: 'Snoozed', items: [...snoozedTasks, ...snoozedPrs] });
     }
+  } else if (mode === 'drafts') {
+    const all = Object.values(extra.drafts ?? {});
+    const pending = all.filter((d) => d.status === 'pending' || d.status === 'approving');
+    const decided = all.filter((d) => d.status === 'approved' || d.status === 'discarded');
+    sections = [
+      { id: 'pending', label: 'Pending approval', items: pending.sort((a, b) => (a.created_at < b.created_at ? -1 : 1)).map(draftRow) },
+      { id: 'decided', label: 'Decided', items: decided.sort((a, b) => ((a.decided_at ?? a.updated_at) < (b.decided_at ?? b.updated_at) ? 1 : -1)).slice(0, 30).map(draftRow) },
+    ];
   } else if (mode === 'ignoring') {
     sections = [
       {
@@ -183,7 +202,7 @@ export function buildSections(
     sections = sections.map((s) => ({
       ...s,
       items: s.items.filter((i) =>
-        i.task ? match(i.task) : `${i.inbox?.title ?? ''} ${i.inbox?.author ?? ''} ${i.pr ? `${i.pr.owner}/${i.pr.repo}#${i.pr.number}` : ''}`.toLowerCase().includes(f),
+        i.draft ? `${i.draft.title} ${i.draft.kind} ${i.draft.source}`.toLowerCase().includes(f) : i.task ? match(i.task) : `${i.inbox?.title ?? ''} ${i.inbox?.author ?? ''} ${i.pr ? `${i.pr.owner}/${i.pr.repo}#${i.pr.number}` : ''}`.toLowerCase().includes(f),
       ),
     }));
   }

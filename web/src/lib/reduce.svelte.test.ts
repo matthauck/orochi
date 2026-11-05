@@ -31,3 +31,13 @@ describe('applyEvent on a $state proxy', () => {
     expect(s.forge).toHaveLength(1);
   });
 });
+
+describe('M4 events on a $state proxy', () => {
+  it('records drafts and firings visibly', () => {
+    const s = $state(emptyState());
+    applyEvent(s, { type: 'draft_created', draft: { id: 'D', status: 'pending' } as never });
+    applyEvent(s, { type: 'rule_fired', firing: { id: 1 } as never });
+    expect(s.drafts.D.status).toBe('pending');
+    expect(s.firings).toHaveLength(1);
+  });
+});

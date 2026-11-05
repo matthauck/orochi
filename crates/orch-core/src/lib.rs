@@ -5,6 +5,7 @@
 
 pub mod comment;
 pub mod config;
+pub mod draft;
 pub mod event;
 pub mod ids;
 pub mod model;
@@ -14,6 +15,7 @@ pub mod turn;
 
 pub use comment::{Comment, CommentAnchor, CommentSide, CommentStatus};
 pub use config::Config;
+pub use draft::*;
 pub use event::Event;
 pub use ids::*;
 pub use model::*;

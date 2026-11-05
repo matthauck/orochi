@@ -1,0 +1,89 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api, openTask, refetchRules, reloadRules, store, toggleRule, ui } from '../lib/app.svelte';
+  import { relTime } from '../lib/format';
+  import type { RulesStatus } from '../lib/types';
+
+  let status = $state<RulesStatus | null>(null);
+  onMount(() => {
+    void refetchRules(true);
+    api.rulesStatus().then((s) => (status = s)).catch(() => {});
+  });
+  const fmt = (o: Record<string, unknown>) =>
+    Object.entries(o).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' ');
+  const doName = (o: Record<string, unknown>) => Object.keys(o)[0] ?? '';
+  const outcomeClass = (o: string) => (o === 'fired' ? 'ok' : o === 'failed' ? 'bad' : 'skip');
+</script>
+
+<div class="rules" data-scroll>
+  <header>
+    <h2>Rules</h2>
+    <button class="ghost" onclick={() => void reloadRules()}>Reload rules.toml</button>
+  </header>
+  <p class="dim">
+    {#if status}<span class="mono">{status.path}</span> · {status.rule_count} rule{status.rule_count === 1 ? '' : 's'}{#if status.loaded_at} · loaded {relTime(status.loaded_at, ui.now)} ago{/if}{/if}
+    Rules start and wake agents, notify and tag. They can never approve anything: output aimed outward becomes a draft you approve.
+  </p>
+  {#if status?.error}<div class="err" role="alert">Last reload failed (previous rules kept): {status.error}</div>{/if}
+
+  {#each store.rules as r (r.name)}
+    <div class="rule" class:off={!r.enabled} class:invalid={!!r.error}>
+      <div class="r1">
+        <label class="toggle" title={r.error ? 'Invalid rules cannot be enabled' : 'Enable / disable (stored locally; rules.toml is not changed)'}>
+          <input type="checkbox" checked={r.enabled} disabled={!!r.error} onchange={() => void toggleRule(r.name)} />
+          <strong>{r.name}</strong>
+        </label>
+        {#if r.overridden}<span class="chip">overridden</span>{/if}
+        <span class="grow"></span>
+        <span class="dim">{r.fired_last_hour}/{r.max_per_hour} per hour{#if r.last_fired_at} · last {relTime(r.last_fired_at, ui.now)} ago{/if}</span>
+      </div>
+      {#if r.error}
+        <div class="err">{r.error}</div>
+      {:else}
+        <div class="r2"><span class="mono">on {r.on}</span> <span class="mono dim">when {fmt(r.when) || '(always)'}</span> <span class="mono">do {doName(r.do)}</span></div>
+      {/if}
+      {#each r.warnings as w}<div class="warn">⚠ {w}</div>{/each}
+    </div>
+  {:else}
+    <p class="dim">No rules. Copy <span class="mono">docs/examples/rules.toml</span> next to your config to get started.</p>
+  {/each}
+
+  <h3>Recent firings</h3>
+  <table>
+    <tbody>
+      {#each store.firings as f (f.id)}
+        <tr>
+          <td class="dim" title={f.at}>{relTime(f.at, ui.now)}</td>
+          <td>{f.rule}</td>
+          <td class="mono">{f.event}</td>
+          <td class="mono dim">{f.pr ? `${f.pr.owner}/${f.pr.repo}#${f.pr.number}` : ''}</td>
+          <td><span class="o {outcomeClass(f.outcome)}">{f.outcome.replace('skipped_', 'skipped: ').replace('_', ' ')}</span></td>
+          <td class="dim">{f.detail}{#if f.task_id && store.tasks[f.task_id]} · <button class="link" onclick={() => openTask(f.task_id!)}>task</button>{/if}</td>
+        </tr>
+      {:else}
+        <tr><td class="dim">Nothing has fired yet.</td></tr>
+      {/each}
+    </tbody>
+  </table>
+</div>
+
+<style>
+  .rules { flex: 1; overflow-y: auto; padding: 14px 18px 40px; min-height: 0; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  h2 { margin: 0; font-size: 16px; }
+  h3 { margin: 22px 0 6px; font-size: 13px; }
+  .dim { color: var(--fg-faint); font-size: 11.5px; }
+  .rule { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
+  .rule.off { opacity: 0.7; }
+  .rule.invalid { border-color: var(--err); }
+  .r1 { display: flex; align-items: center; gap: 8px; }
+  .toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .grow { flex: 1; }
+  .r2 { margin-top: 4px; font-size: 11.5px; display: flex; gap: 12px; flex-wrap: wrap; }
+  .chip { font-size: 10.5px; border: 1px solid var(--border-strong); border-radius: 9px; padding: 0 6px; color: var(--fg-dim); }
+  .err { color: var(--err); font-size: 12px; margin: 6px 0; }
+  .warn { color: var(--warn); font-size: 11.5px; margin-top: 3px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  td { padding: 3px 10px 3px 0; vertical-align: top; }
+  .o.ok { color: var(--ok); } .o.bad { color: var(--err); } .o.skip { color: var(--warn); }
+</style>

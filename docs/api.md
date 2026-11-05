@@ -218,12 +218,13 @@ Event types (`type`) and payloads:
 | `inbox_changed` | `{}` |
 | `repo_updated` | `{ "repo": Repo }` |
 | `pr_updated`, `forge_status` | M3, see `docs/api-m3.md` |
+| `draft_created`, `draft_updated`, `rule_fired` | M4, see `docs/api-m4.md` |
 
 Example: `{"type":"diff_changed","task_id":"01J..."}`
 
 ## Internal endpoints (not for the web client)
 
-Same bearer auth. Used by processes the daemon spawns/installs.
+Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md` "The gate"). Used by processes the daemon spawns/installs. `POST /internal/drafts` (M4) creates drafts from the agent's MCP tools.
 
 ### `POST /internal/permissions`  -- long-poll from `orch mcp-approve`
 Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orch__approve`):
@@ -252,3 +253,8 @@ See `docs/api-m2.md` for the comments endpoints (`/api/tasks/:id/comments*`), th
 ## M3: PR inbox
 
 See `docs/api-m3.md` for `/api/prs*`, `/api/people*`, `/api/reports/ignoring`, `/api/forge/*`, task snooze, the extended `GET /api/inbox` (`group` etc.), the `pr_updated` / `forge_status` WebSocket events, the `[[forge]]` / `[notifications]` config and push notifications.
+
+
+## M4: rules and drafts
+
+See `docs/api-m4.md` for `/api/drafts*`, `/api/rules*`, `/api/tasks/:id/drafts/{push,open_pr}`, `POST /internal/drafts`, the `draft_created` / `draft_updated` / `rule_fired` WebSocket events, `rules.toml`, prompt templates and the approval gate. The inbox group `drafts_to_approve` now lists pending drafts.

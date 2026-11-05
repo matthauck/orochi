@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { currentTask, interrupt, markDone, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
+  import { currentTask, draftOpenPr, draftPush, interrupt, markDone, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import Transcript from './Transcript.svelte';
   import DiffView from './DiffView.svelte';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
+  import DraftDetail from './DraftDetail.svelte';
+  import RulesView from './RulesView.svelte';
 
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
@@ -12,7 +14,23 @@
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
 </script>
 
-{#if ui.prRef}
+{#if ui.rulesOpen}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    <div class="head">
+      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
+      <div class="titles"><div class="title">Rules</div><div class="sub"><span>rules.toml</span></div></div>
+    </div>
+    <div class="body"><RulesView /></div>
+  </div>
+{:else if ui.draftId}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    <div class="head">
+      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
+      <div class="titles"><div class="title">Draft</div><div class="sub"><span>needs your approval</span></div></div>
+    </div>
+    <div class="body">{#key ui.draftId}<DraftDetail id={ui.draftId} />{/key}</div>
+  </div>
+{:else if ui.prRef}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
     <div class="head">
       <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
@@ -44,6 +62,8 @@
           {#if task.agent_state === 'running'}
             <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
           {/if}
+          <button class="ghost" onclick={() => draftPush(task.id)} title="Draft a push of this branch (:push)">Push…</button>
+          <button class="ghost" onclick={() => draftOpenPr(task.id)} title="Draft a pull request (:pr open)">Open PR…</button>
           <button class="ghost" onclick={() => markDone(task.id)} title="Mark done (D)">Done</button>
         {/if}
       </div>

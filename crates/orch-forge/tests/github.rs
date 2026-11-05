@@ -228,6 +228,29 @@ async fn post_review_sends_expected_payload() {
 }
 
 #[tokio::test]
+async fn post_reply_targets_thread_or_conversation() {
+    let m = Mock::start().await;
+    m.on(
+        "POST",
+        "/repos/acme/widgets/pulls/42/comments/9/replies",
+        Reply::json(r#"{"id": 2}"#).status(201),
+    );
+    m.on(
+        "POST",
+        "/repos/acme/widgets/issues/42/comments",
+        Reply::json(r#"{"id": 3}"#).status(201),
+    );
+    let f = forge(&m);
+    let pr = PrRef::new("acme", "widgets", 42);
+    f.post_reply(&pr, Some(9), "in thread").await.unwrap();
+    f.post_reply(&pr, None, "top level").await.unwrap();
+    let hits = m.hits();
+    assert_eq!(hits.len(), 2);
+    let b: serde_json::Value = serde_json::from_str(&hits[0].body).unwrap();
+    assert_eq!(b["body"], "in thread");
+}
+
+#[tokio::test]
 async fn open_pr_returns_ref() {
     let m = Mock::start().await;
     m.on(

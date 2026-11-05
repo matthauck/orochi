@@ -4,7 +4,7 @@ A personal, keyboard-first control plane for agent-driven development: a long-ru
 
 ## Status
 
-M1 daemon + CLI implemented: repo registry (bare clones + worktree pool), tasks leased to slots, Claude Code sessions over stream-json with permission routing, turn snapshots and diffs, HTTP/WS/Unix-socket API ([docs/api.md](docs/api.md)). The web client in `web/` is built separately.
+M1-M4 implemented (M4: rules, drafts and approval gates; see below). M1 daemon + CLI: repo registry (bare clones + worktree pool), tasks leased to slots, Claude Code sessions over stream-json with permission routing, turn snapshots and diffs, HTTP/WS/Unix-socket API ([docs/api.md](docs/api.md)). The web client in `web/` is built separately.
 
 ## Build
 
@@ -63,6 +63,22 @@ review_requested = true
 ```
 
 `POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orch repo add` for the PRs' `owner/repo` to open review tasks from a PR.
+
+### Rules and drafts (M4)
+
+Rules map forge events to actions in `~/.config/orch/rules.toml` (path: `[rules] path`; nothing is created for you). Examples that ship **disabled** are in `docs/examples/` (`rules.toml` plus `prompts/pre-review.md`, `address-feedback.md`, `ci-triage.md`); copy what you want and enable it per rule.
+
+```toml
+[[rule]]
+name = "pre-review watched authors"
+on = "ReviewRequested"
+when = { author_tag = "watch", repo = "*" }
+do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_only = true } }
+```
+
+Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{pr.title}}`, `{{checks.failed}}`, ...; full list in [docs/api-m4.md](docs/api-m4.md)). Edit the file and it reloads within a few seconds (or `POST /api/rules/reload`); the web Rules view (`space u`) toggles rules and shows recent firings. Limits: `max_per_hour` per rule (default 5), `max_sessions` globally, and one firing per rule + PR + event + head sha.
+
+**Nothing leaves your machine without your approval.** Agents propose reviews, replies, pushes and PRs through the `orch` MCP tools; each becomes a draft in the inbox group "Drafts to approve" (web: `space d`). Review and edit it, then `y` approves (a confirm step shows exactly what will be sent; `y` again confirms) or `x` discards. Rules can create drafts but never approve them, and agent sessions use a token that cannot call the approval endpoint. `POST /api/tasks/:id/drafts/push` and `.../drafts/open_pr` (`:push`, `:pr open` in the web command line) make your own pushes go through the same view. Every approval and outward action is in the audit log.
 
 ## Layout
 

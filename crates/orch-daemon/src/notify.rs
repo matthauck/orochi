@@ -23,6 +23,10 @@ pub enum NotifyKind {
     ChangesRequested,
     CiFailed,
     ReviewRequested,
+    /// A draft is waiting for approval (M4).
+    Draft,
+    /// A `notify` rule action (M4).
+    Rule,
 }
 
 impl NotifyKind {
@@ -30,7 +34,10 @@ impl NotifyKind {
     pub fn priority(self) -> u8 {
         match self {
             NotifyKind::Permission | NotifyKind::ChangesRequested | NotifyKind::CiFailed => 4,
-            NotifyKind::TurnFinished | NotifyKind::ReviewRequested => 3,
+            NotifyKind::TurnFinished
+            | NotifyKind::ReviewRequested
+            | NotifyKind::Draft
+            | NotifyKind::Rule => 3,
         }
     }
 
@@ -42,6 +49,8 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => "warning",
             NotifyKind::CiFailed => "x",
             NotifyKind::ReviewRequested => "eyes",
+            NotifyKind::Draft => "memo",
+            NotifyKind::Rule => "gear",
         }
     }
 
@@ -52,6 +61,8 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => k.changes_requested,
             NotifyKind::CiFailed => k.ci_failed,
             NotifyKind::ReviewRequested => k.review_requested,
+            NotifyKind::Draft => k.draft,
+            NotifyKind::Rule => k.rule,
         }
     }
 }
@@ -61,6 +72,7 @@ impl NotifyKind {
 pub enum Link {
     Task(TaskId),
     Pr(PrKey),
+    Draft(orch_core::DraftId),
 }
 
 impl Link {
@@ -68,6 +80,7 @@ impl Link {
         let base = base.trim_end_matches('/');
         match self {
             Link::Task(id) => format!("{base}/#/task/{id}"),
+            Link::Draft(id) => format!("{base}/#/drafts/{id}"),
             Link::Pr(k) => format!(
                 "{base}/#/pr/{}/{}/{}/{}",
                 k.forge, k.owner, k.repo, k.number
@@ -457,6 +470,18 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                         title: format!("Permission needed: {title}"),
                         body: format!("The agent wants to use {}.", permission.tool),
                         link: Some(Link::Task(permission.task_id)),
+                    });
+                }
+                Event::DraftCreated { draft } => {
+                    hub.submit(Candidate {
+                        kind: NotifyKind::Draft,
+                        key: draft.id.to_string(),
+                        title: format!("Draft ready: {}", draft.title),
+                        body: format!(
+                            "A {} draft is waiting for your approval.",
+                            draft.kind().as_str()
+                        ),
+                        link: Some(Link::Draft(draft.id)),
                     });
                 }
                 _ => {}

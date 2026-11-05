@@ -125,6 +125,8 @@ export interface InboxItem {
   author?: string | null;
   author_tags?: PersonTag[];
   reason?: InboxReason | null;
+  // M4: set for draft items (kind 'draft').
+  draft_id?: string | null;
 }
 
 // ---------- M3: PR inbox (docs/api-m3.md) ----------
@@ -372,6 +374,120 @@ export interface SendCommentsResult {
   entry: TranscriptEntry;
 }
 
+// ---------- M4: drafts and rules (docs/api-m4.md) ----------
+
+export type DraftKind = 'review' | 'reply' | 'push' | 'open_pr';
+export type DraftStatus = 'pending' | 'approving' | 'approved' | 'discarded';
+export type ReviewVerdict = 'comment' | 'approve' | 'request_changes';
+
+export interface DraftComment {
+  path: string;
+  line: number;
+  side: 'left' | 'right';
+  body: string;
+}
+export interface ReviewPayload {
+  event: ReviewVerdict;
+  body: string;
+  comments: DraftComment[];
+  commit_id: string | null;
+}
+export interface ReplyPayload {
+  body: string;
+  in_reply_to: number | null;
+}
+export interface PushPayload {
+  branch: string;
+  remote: string;
+  base: string;
+  head_sha: string;
+  ahead: number;
+  commits: Array<{ sha: string; subject: string }>;
+  files: Array<{ path: string; additions: number; deletions: number }>;
+  additions: number;
+  deletions: number;
+}
+export interface OpenPrPayload {
+  owner: string;
+  repo: string;
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+  draft: boolean;
+}
+
+interface DraftBase {
+  id: string;
+  status: DraftStatus;
+  rev: number;
+  task_id: string | null;
+  pr: PrRef | null;
+  title: string;
+  source: 'agent' | 'rule' | 'user';
+  rule: string | null;
+  created_at: string;
+  updated_at: string;
+  decided_at: string | null;
+  error: string | null;
+  result: Record<string, unknown> | null;
+}
+export type Draft = DraftBase &
+  (
+    | { kind: 'review'; payload: ReviewPayload }
+    | { kind: 'reply'; payload: ReplyPayload }
+    | { kind: 'push'; payload: PushPayload }
+    | { kind: 'open_pr'; payload: OpenPrPayload }
+  );
+
+/** Fields accepted by `PATCH /api/drafts/:id`. */
+export interface DraftPatch {
+  rev?: number;
+  title?: string;
+  body?: string;
+  event?: ReviewVerdict;
+  comments?: DraftComment[];
+  commit_id?: string;
+  base?: string;
+  draft?: boolean;
+}
+
+export type FiringOutcome =
+  | 'fired' | 'skipped_rate_limit' | 'skipped_dedupe' | 'skipped_capacity' | 'skipped_no_repo'
+  | 'skipped_existing_task' | 'skipped_no_task' | 'failed';
+export interface RuleFiring {
+  id: number;
+  rule: string;
+  event: string;
+  pr: PrRef | null;
+  head_sha: string | null;
+  outcome: FiringOutcome;
+  action: string;
+  task_id: string | null;
+  detail: string;
+  at: string;
+}
+export interface RuleView {
+  name: string;
+  enabled: boolean;
+  file_enabled: boolean;
+  overridden: boolean;
+  on: string;
+  when: Record<string, unknown>;
+  do: Record<string, unknown>;
+  max_per_hour: number;
+  error: string | null;
+  warnings: string[];
+  fired_last_hour: number;
+  last_fired_at: string | null;
+}
+export interface RulesStatus {
+  path: string;
+  loaded_at: string | null;
+  rule_count: number;
+  error: string | null;
+}
+
 export type OrchEvent =
   | { type: 'hello'; version: string }
   | { type: 'task_updated'; task: TaskView }
@@ -392,6 +508,9 @@ export type OrchEvent =
   | { type: 'pr_updated'; pr: PrView }
   | { type: 'forge_status'; status: ForgeStatus }
   | { type: 'repo_updated'; repo: Repo }
+  | { type: 'draft_created'; draft: Draft }
+  | { type: 'draft_updated'; draft: Draft }
+  | { type: 'rule_fired'; firing: RuleFiring }
   | { type: 'comment_created'; comment: Comment }
   | { type: 'comment_updated'; comment: Comment }
   | { type: 'comment_deleted'; task_id: string; comment_id: string }

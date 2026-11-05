@@ -2,6 +2,7 @@
 
 mod comments;
 mod diff;
+mod drafts;
 mod internal;
 mod misc;
 mod prs;
@@ -17,7 +18,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{any, get, post, put};
+use axum::routing::{any, get, patch, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -130,11 +131,24 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/reports/ignoring", get(prs::ignoring))
         .route("/api/forge/status", get(prs::forge_status))
         .route("/api/forge/poll", post(prs::forge_poll))
+        // M4: drafts, rules
+        .route("/api/drafts", get(drafts::list))
+        .route("/api/drafts/{id}", get(drafts::get).patch(drafts::patch))
+        .route("/api/drafts/{id}/approve", post(drafts::approve))
+        .route("/api/drafts/{id}/discard", post(drafts::discard))
+        .route("/api/tasks/{id}/drafts/push", post(drafts::task_push))
+        .route("/api/tasks/{id}/drafts/open_pr", post(drafts::task_open_pr))
+        .route("/api/rules", get(drafts::rules_list))
+        .route("/api/rules/status", get(drafts::rules_status))
+        .route("/api/rules/reload", post(drafts::rules_reload))
+        .route("/api/rules/firings", get(drafts::rules_firings))
+        .route("/api/rules/{name}", patch(drafts::rules_patch))
         .route("/api/usage", get(misc::usage))
         .route("/api/events", get(ws::events))
         // internal
         .route("/internal/permissions", post(internal::permissions))
         .route("/internal/snapshot", post(internal::snapshot))
+        .route("/internal/drafts", post(drafts::internal_create))
         .route("/api/{*rest}", any(api_not_found))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()

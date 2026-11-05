@@ -27,3 +27,13 @@ describe('router', () => {
     expect(formatRoute({ kind: 'none' })).toBe('');
   });
 });
+
+describe('router M4', () => {
+  it('parses draft and rules links and round-trips them', () => {
+    expect(parseHash('#/drafts/01JD')).toEqual({ kind: 'draft', id: '01JD' });
+    expect(parseHash('#/rules')).toEqual({ kind: 'rules' });
+    expect(parseHash('#/drafts')).toEqual({ kind: 'none' });
+    expect(formatRoute({ kind: 'draft', id: 'D 1' })).toBe('#/drafts/D%201');
+    expect(formatRoute({ kind: 'rules' })).toBe('#/rules');
+  });
+});

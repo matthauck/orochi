@@ -6,12 +6,15 @@ pub mod auth;
 pub mod bus;
 pub mod client;
 mod comments;
+mod drafts;
 pub mod error;
 pub mod forge;
 pub mod mcp;
 pub mod notify;
 mod permissions;
 mod repos;
+pub mod rule_engine;
+pub mod rules;
 mod snapshots;
 pub mod state;
 mod supervisor;
@@ -177,7 +180,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .map(PathBuf::from)
         .or_else(|| std::env::current_exe().ok())
         .unwrap_or_else(|| PathBuf::from("orch"));
-    let mut cc = ClaudeConfig::new(orch_bin, url.clone(), token_path.clone());
+    let agent_token_path = data_dir.join("agent-token");
+    let mut cc = ClaudeConfig::new(orch_bin, url.clone(), agent_token_path.clone());
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
     let adapter = ClaudeAdapter::new(cc);
@@ -199,6 +203,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         None => tracing::info!("no web client found (run `npm run build` in web/)"),
     }
     let state = AppState::new(config, store, harness, token, info);
+    auth::write_token(&agent_token_path, &state.agent_token).context("agent token file")?;
     state.recover().await.context("recovering sessions")?;
     state.dispatch_all_queues().await;
     spawn_maintenance(state.clone());
@@ -209,6 +214,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         hub,
         Duration::from_secs(state.config.notifications.long_run_secs),
     );
+    let rules = state.reload_rules().await;
+    tracing::info!(path = %rules.path.display(), rules = rules.rules.len(), "rules loaded");
+    state.start_rule_engine();
     state.start_forges();
 
     if unix.is_some() {

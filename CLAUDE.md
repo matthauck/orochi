@@ -1,6 +1,6 @@
 # Conventions for agents working on orch
 
-Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `docs/api.md` (HTTP/WS contract) first. Target: milestone M3 (PR inbox; `docs/api-m2.md`, `docs/api-m3.md` are API addenda).
+Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `docs/api.md` (HTTP/WS contract) first. Target: milestone M4 (rules and drafts; `docs/api-m2.md`, `docs/api-m3.md`, `docs/api-m4.md` are API addenda).
 
 ## Crates
 

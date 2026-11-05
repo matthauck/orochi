@@ -22,6 +22,16 @@ fn args_pin_required_flags() {
     assert!(has(&["--permission-prompt-tool", "mcp__orch__approve"]));
     assert!(has(&["--mcp-config", "/run/sess1.mcp.json"]));
     assert!(has(&["--resume", "abc"]));
+    assert!(has(&[
+        "--allowedTools",
+        "mcp__orch__draft_review,mcp__orch__draft_reply,mcp__orch__propose_push,mcp__orch__propose_pr"
+    ]));
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.contains("mcp__orch__approve,") || a.ends_with(",mcp__orch__approve")),
+        "approve must not be pre-allowed"
+    );
     assert!(has(&["--model", "haiku"]));
     assert!(has(&["--append-system-prompt", "be brief"]));
     assert!(has(&["--permission-mode", "default"]));

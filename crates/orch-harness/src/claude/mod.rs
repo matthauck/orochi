@@ -26,6 +26,16 @@ pub const MIN_CLAUDE_VERSION: (u32, u32, u32) = (2, 1, 0);
 /// Name of the MCP server / tool used for permission routing (`mcp__orch__approve`).
 pub const APPROVE_TOOL: &str = "mcp__orch__approve";
 
+/// `orch` MCP tools that only create drafts (nothing leaves the machine until the user approves
+/// the draft in the daemon). Pre-allowed so they never raise a permission prompt, even in the
+/// read-only review/triage permission modes.
+pub const DRAFT_TOOLS: [&str; 4] = [
+    "mcp__orch__draft_review",
+    "mcp__orch__draft_reply",
+    "mcp__orch__propose_push",
+    "mcp__orch__propose_pr",
+];
+
 #[derive(Debug, Clone)]
 pub struct ClaudeConfig {
     /// Path or name of the `claude` binary.
@@ -121,6 +131,7 @@ impl ClaudeAdapter {
         a.extend(["--permission-mode".into(), spec.permission_mode.clone()]);
         a.extend(["--permission-prompt-tool".into(), APPROVE_TOOL.into()]);
         a.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
+        a.extend(["--allowedTools".into(), DRAFT_TOOLS.join(",")]);
         if let Some(id) = resume {
             a.extend(["--resume".into(), id.into()]);
         }

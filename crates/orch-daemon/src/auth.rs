@@ -10,6 +10,21 @@ use rand::RngCore;
 use std::path::Path;
 use std::sync::Arc;
 
+/// A fresh random 64-hex-char token.
+pub fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Write `token` to `path` (0600), replacing any existing file.
+pub fn write_token(path: &Path, token: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_private(path, token.as_bytes())
+}
+
 /// Read the token from `path`, creating a fresh random one (mode 0600) if it does not exist.
 pub fn load_or_create_token(path: &Path) -> std::io::Result<String> {
     if let Ok(s) = std::fs::read_to_string(path) {
@@ -77,6 +92,12 @@ pub async fn require_token(
     let supplied = header.or_else(|| query_token(req.uri().query()));
     match supplied {
         Some(t) if token_eq(&t, &state.token) => Ok(next.run(req).await),
+        // The agent token only opens `/internal/*` (hooks, MCP tools).
+        Some(t)
+            if req.uri().path().starts_with("/internal/") && token_eq(&t, &state.agent_token) =>
+        {
+            Ok(next.run(req).await)
+        }
         _ => Err(ApiError::Unauthorized("missing or invalid token".into())),
     }
 }

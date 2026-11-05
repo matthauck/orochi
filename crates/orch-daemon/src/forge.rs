@@ -41,6 +41,8 @@ pub struct ForgeRuntime {
     connector: Connector,
     conn: tokio::sync::Mutex<Option<Conn>>,
     status: Mutex<ForgeStatus>,
+    /// Connected client, shared with the draft executor (M4).
+    client: Mutex<Option<Arc<dyn Forge>>>,
 }
 
 impl ForgeRuntime {
@@ -305,9 +307,25 @@ impl AppState {
             connector,
             conn: tokio::sync::Mutex::new(None),
             status: Mutex::new(status),
+            client: Mutex::new(None),
         });
         lock(&self.forges).push(rt.clone());
         rt
+    }
+
+    /// Connected client of forge `id` (connecting now if no poll has yet).
+    pub async fn forge_client(&self, id: &str) -> ApiResult<Arc<dyn Forge>> {
+        let rt = self
+            .forge_runtime(id)
+            .ok_or_else(|| ApiError::NotFound(format!("forge {id} is not configured")))?;
+        if let Some(c) = lock(&rt.client).clone() {
+            return Ok(c);
+        }
+        let (f, _me) = (rt.connector)()
+            .await
+            .map_err(|e| ApiError::Conflict(format!("forge {id} is not connected: {e}")))?;
+        *lock(&rt.client) = Some(f.clone());
+        Ok(f)
     }
 
     pub fn forge_runtimes(&self) -> Vec<Arc<ForgeRuntime>> {
@@ -425,6 +443,7 @@ impl AppState {
         let fail = |m: String| (m, None);
         if conn.is_none() {
             let (forge, me) = (rt.connector)().await.map_err(fail)?;
+            *lock(&rt.client) = Some(forge.clone());
             let stored = self
                 .store
                 .get_forge_state(&rt.cfg.id)
@@ -572,6 +591,15 @@ impl AppState {
                 let v = serde_json::to_value(ev).map_err(ApiError::internal)?;
                 let kind = v["type"].as_str().unwrap_or("event").to_string();
                 self.store.append_forge_event(&key, &kind, &v).await?;
+                if !suppress_notify {
+                    self.feed_rules(crate::rule_engine::ForgeNote {
+                        key: key.clone(),
+                        event: ev.clone(),
+                        detail: d.clone(),
+                        role,
+                        me: me.to_string(),
+                    });
+                }
                 if suppress_notify || time_snoozed {
                     continue;
                 }
@@ -714,7 +742,7 @@ impl AppState {
         let pr = &row.pr;
         let name = format!("{}/{}#{}", key.owner, key.repo, key.number);
         let (title, default_prompt) = match kind {
-            orch_core::TaskKind::Review => (
+            orch_core::TaskKind::Review | orch_core::TaskKind::Triage => (
                 format!("Review {name}: {}", pr.title),
                 format!(
                     "Review pull request {name}: \"{}\" (by @{}).\n\nThe PR head is checked out in this worktree; the base is origin/{}. \

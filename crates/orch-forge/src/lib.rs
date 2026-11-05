@@ -31,6 +31,10 @@ pub trait Forge: Send + Sync {
     async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>>;
     /// Submit a review. Callers must only do this after the user approved the draft.
     async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()>;
+    /// Post a comment: a reply to review comment `in_reply_to`, or (None) a conversation
+    /// comment on the PR. Callers must only do this after the user approved the draft.
+    async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()>;
+    /// Open a PR. Callers must only do this after the user approved the draft.
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef>;
     /// Last observed API budget, if the forge reports one.
     fn rate_limit(&self) -> Option<RateLimit> {

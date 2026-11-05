@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { items, openPr, openTask, sections, setListMode, setShowSnoozed, toggleShowDone, ui } from '../lib/app.svelte';
+  import { items, openDraft, openPr, openTask, sections, setListMode, setShowSnoozed, toggleShowDone, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import type { ListMode } from '../lib/lists';
   import { prKey } from '../lib/reduce';
   import PrTags from './PrTags.svelte';
   import StateBadge from './StateBadge.svelte';
 
-  const modes: Array<[ListMode, string]> = [['inbox', 'Inbox'], ['tasks', 'Tasks'], ['board', 'Board'], ['tree', 'Tree'], ['ignoring', 'Ignoring']];
+  const modes: Array<[ListMode, string]> = [['inbox', 'Inbox'], ['tasks', 'Tasks'], ['board', 'Board'], ['tree', 'Tree'], ['ignoring', 'Ignoring'], ['drafts', 'Drafts']];
   const secs = $derived(sections());
   const flat = $derived(items());
   // Clamp the cursor if the list shrinks.
@@ -23,7 +23,8 @@
   };
   const open = (idx: number, it: (typeof flat)[number]) => {
     ui.cursor = idx;
-    if (it.pr) openPr(it.pr);
+    if (it.draftId) openDraft(it.draftId);
+    else if (it.pr) openPr(it.pr);
     else if (it.taskId) openTask(it.taskId);
   };
   const ageOf = (ts: string | null) => (ui.now ? relTime(ts, ui.now) : '');
@@ -55,19 +56,24 @@
       <div class="sec"><span>{s.label}</span><span class="count">{s.items.length}</span></div>
       {#each s.items as it (it.key)}
         {@const idx = flat.indexOf(it)}
-        {@const t = it.task}
-        {@const p = it.prView}
+        {@const t = it.draftId ? null : it.task}
+        {@const p = it.draftId ? null : it.prView}
         {@const ib = it.inbox}
+        {@const dr = it.draft}
         <button class="row" class:cursor={ui.cursor === idx && ui.focus === 'list'}
-          class:open={(it.taskId && it.taskId === ui.taskId) || (it.pr && ui.prRef && prKey(it.pr) === prKey(ui.prRef))}
-          data-cursor={ui.cursor === idx} disabled={!it.taskId && !it.pr}
+          class:open={(it.draftId && it.draftId === ui.draftId) || (!it.draftId && it.taskId && it.taskId === ui.taskId) || (it.pr && ui.prRef && prKey(it.pr) === prKey(ui.prRef))}
+          data-cursor={ui.cursor === idx} disabled={!it.taskId && !it.pr && !it.draftId}
           onclick={() => open(idx, it)}>
           <div class="l1">
-            <span class="title">{#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}{t?.title ?? ib?.title}</span>
+            <span class="title">{#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}{dr ? dr.title : (t?.title ?? ib?.title)}</span>
             <span class="wait" title={it.since ?? ''}>{ageOf(it.since)}</span>
           </div>
           <div class="l2">
-            {#if t}
+            {#if dr}
+              <span class="meta">{dr.kind.replace('_', ' ')} · from {dr.source}{dr.rule ? ` (${dr.rule})` : ''}{#if dr.pr} · {dr.pr.owner}/{dr.pr.repo}#{dr.pr.number}{/if}</span>
+            {:else if ib?.draft_id}
+              <span class="meta">{ib.reason?.replace('_', ' ')} draft{#if ib.pr} · {ib.pr.owner}/{ib.pr.repo}#{ib.pr.number}{/if}</span>
+            {:else if t}
               <span class="meta">{t.repo_name}{t.branch ? ` · ${t.branch}` : ''}{t.pr_number ? ` · #${t.pr_number}` : ''}</span>
             {:else if it.pr}
               <span class="meta">{it.pr.owner}/{it.pr.repo}#{it.pr.number}{#if ib?.author} · @{ib.author}{/if}</span>
@@ -75,9 +81,10 @@
             {/if}
           </div>
           <div class="l3">
-            {#if t?.done_at}<span class="donechip">done</span>{:else if t}<StateBadge state={t.agent_state} turn={t.turn} />{/if}
-            {#if ib?.reason}<span class="reason r-{ib.reason}">{reasonLabel[ib.reason] ?? ib.reason}</span>
-            {:else if ib && ui.listMode === 'inbox'}<span class="kind">{kindLabel[ib.kind]}</span>{/if}
+            {#if dr}<span class="kind st-{dr.status}">{dr.status}</span>{#if dr.error}<span class="reason r-ci_failed" title={dr.error}>last attempt failed</span>{/if}
+            {:else if t && !ib?.draft_id}{#if t.done_at}<span class="donechip">done</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} />{/if}{/if}
+            {#if ib?.reason && !ib.draft_id}<span class="reason r-{ib.reason}">{reasonLabel[ib.reason] ?? ib.reason}</span>
+            {:else if ib && !ib.draft_id && ui.listMode === 'inbox'}<span class="kind">{kindLabel[ib.kind]}</span>{/if}
             {#if p?.draft}<span class="kind">draft</span>{/if}
             {#if p && p.ci_state !== 'none'}<span class="kind ci-{p.ci_state}">CI {p.ci_state}</span>{/if}
             {#if t && t.pending_permissions > 0}<span class="perm">{t.pending_permissions} pending</span>{/if}
@@ -125,6 +132,7 @@
   .reason { font-size: 10.5px; color: var(--warn); }
   .r-changes_requested, .r-ci_failed { color: var(--err); }
   .r-approved { color: var(--ok); }
+  .st-pending { color: var(--warn); } .st-approved { color: var(--ok); }
   .ci-failure { color: var(--err); } .ci-success { color: var(--ok); }
   .l2 { display: flex; gap: 6px; align-items: center; }
   .empty { padding: 24px 16px; color: var(--fg-faint); }

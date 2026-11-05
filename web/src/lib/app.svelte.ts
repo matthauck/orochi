@@ -9,7 +9,7 @@ import { fetchAllEntries } from './paginate';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
 import { formatRoute, parseHash, type Route } from './router';
 import type {
-  Comment, CommentAnchor, Decision, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskView,
+  Comment, CommentAnchor, Decision, Draft, DraftPatch, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskView,
 } from './types';
 
 initFromUrl();
@@ -42,6 +42,12 @@ export const ui = $state({
   taskId: null as string | null,
   /** M3: PR detail open in the pane (mutually exclusive with `taskId`). */
   prRef: null as PrRef | null,
+  /** M4: draft open in the pane (mutually exclusive with `taskId` / `prRef`). */
+  draftId: null as string | null,
+  /** M4: the Rules view is open in the pane. */
+  rulesOpen: false,
+  /** M4: approve confirm step: shows exactly what will be sent; `rev` pins the revision shown. */
+  draftConfirm: null as null | { id: string; rev: number; busy: boolean },
   /** M3: show the "Snoozed" section in the inbox. */
   showSnoozed: lsGet('orch.showSnoozed') === '1',
   /** M3: snooze picker modal. */
@@ -137,6 +143,7 @@ export function startSync(): () => void {
     onEvent(e) {
       const fx = applyEvent(store, e);
       if (fx.refetchInbox) scheduleInbox();
+      if (fx.refetchRules) void refetchRules();
       if (e.type === 'inbox_changed' && ui.listMode === 'ignoring') void refetchIgnoring();
     },
   });
@@ -159,9 +166,10 @@ export async function refetchInbox() {
 
 export async function refetchAll() {
   try {
-    const [tasks, repos, inbox, perms, prs, people, forge] = await Promise.all([
+    const [tasks, repos, inbox, perms, prs, people, forge, drafts] = await Promise.all([
       api.listTasks({ include_done: ui.showDone }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
+      api.listDrafts({ status: 'all' }).catch(() => [] as Draft[]),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -173,6 +181,8 @@ export async function refetchAll() {
     store.prs = Object.fromEntries(prs.map((p) => [prKey(p), p]));
     store.people = people;
     store.forge = forge;
+    store.drafts = Object.fromEntries(drafts.map((d) => [d.id, d]));
+    if (ui.rulesOpen) void refetchRules(true);
     if (ui.listMode === 'ignoring') void refetchIgnoring();
     if (ui.prRef) void loadPr(ui.prRef, false);
     if (ui.taskId) await loadTask(ui.taskId, true);
@@ -207,7 +217,7 @@ export function saveToken(t: string) {
 // ---------- derived helpers ----------
 export function sections(): Section[] {
   return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
-    prs: store.prs, showSnoozed: ui.showSnoozed, ignoring: ui.ignoring, now: ui.now,
+    prs: store.prs, showSnoozed: ui.showSnoozed, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now,
   });
 }
 export const items = (): ListItem[] => flatItems(sections());
@@ -285,10 +295,14 @@ export function applyRoute(r: Route) {
   try {
     if (r.kind === 'task') openTask(r.id);
     else if (r.kind === 'pr') openPr(r.ref);
+    else if (r.kind === 'draft') openDraft(r.id);
+    else if (r.kind === 'rules') openRules();
     else if (r.kind === 'inbox') {
       setListMode('inbox');
       ui.taskId = null;
       ui.prRef = null;
+      ui.draftId = null;
+      ui.rulesOpen = false;
       ui.focus = 'list';
       ui.mobilePane = false;
     }
@@ -308,6 +322,8 @@ export const prLabel = (p: PrRef) => `${p.owner}/${p.repo}#${p.number}`;
 export function openPr(ref: PrRef, opts: { focusPane?: boolean } = {}) {
   ui.prRef = refOf(ref);
   ui.taskId = null;
+  ui.draftId = null;
+  ui.rulesOpen = false;
   ui.mobilePane = true;
   if (opts.focusPane ?? true) ui.focus = 'pane';
   const k = prKey(ref);
@@ -425,6 +441,8 @@ export async function pollNow() {
 
 export function openTask(id: string, opts: { focusPane?: boolean } = {}) {
   ui.prRef = null;
+  ui.draftId = null;
+  ui.rulesOpen = false;
   pushRoute({ kind: 'task', id });
   if (ui.taskId !== id) {
     ui.taskId = id;
@@ -439,6 +457,147 @@ export function openTask(id: string, opts: { focusPane?: boolean } = {}) {
   void loadTask(id);
   const idx = items().findIndex((i) => i.taskId === id);
   if (idx >= 0) ui.cursor = idx;
+}
+
+// ---------- M4: drafts and rules ----------
+export const draftFor = (id: string | null): Draft | null => (id ? (store.drafts[id] ?? null) : null);
+export const pendingDrafts = (): Draft[] =>
+  Object.values(store.drafts).filter((d) => d.status === 'pending' || d.status === 'approving');
+
+export function openDraft(id: string, opts: { focusPane?: boolean } = {}) {
+  ui.draftId = id;
+  ui.rulesOpen = false;
+  ui.taskId = null;
+  ui.prRef = null;
+  ui.mobilePane = true;
+  if (opts.focusPane ?? true) ui.focus = 'pane';
+  const idx = items().findIndex((i) => i.draftId === id);
+  if (idx >= 0) ui.cursor = idx;
+  pushRoute({ kind: 'draft', id });
+  if (!store.drafts[id]) void api.getDraft(id).then((d) => (store.drafts[d.id] = d)).catch((e) => toast(errMsg(e), 'error'));
+}
+
+export function openRules() {
+  ui.rulesOpen = true;
+  ui.draftId = null;
+  ui.taskId = null;
+  ui.prRef = null;
+  ui.mobilePane = true;
+  ui.focus = 'pane';
+  pushRoute({ kind: 'rules' });
+  void refetchRules(true);
+}
+
+/** The draft `y` / `x` / `e` act on: list cursor on a draft row, else the open draft. */
+export function focusedDraftId(): string | null {
+  const id =
+    ui.focus === 'list' ? (items()[ui.cursor]?.draftId ?? null) : ui.draftId;
+  const d = draftFor(id);
+  return d && d.status === 'pending' ? d.id : null;
+}
+
+let rulesTimer: ReturnType<typeof setTimeout> | undefined;
+export async function refetchRules(now = false) {
+  if (!now) {
+    clearTimeout(rulesTimer);
+    rulesTimer = setTimeout(() => void refetchRules(true), 200);
+    return;
+  }
+  try {
+    const [rules, firings] = await Promise.all([api.listRules(), api.ruleFirings({ limit: 50 })]);
+    store.rules = rules;
+    store.firings = firings;
+  } catch { /* surfaced elsewhere */ }
+}
+
+export async function reloadRules() {
+  const r = await guard(api.reloadRules());
+  if (r) {
+    store.rules = r.rules;
+    toast(r.error ? `Reload failed, keeping previous rules: ${r.error}` : `Reloaded ${r.rule_count} rule${r.rule_count === 1 ? '' : 's'}`, r.error ? 'error' : 'info');
+    void refetchRules(true);
+  }
+}
+
+export async function toggleRule(name: string) {
+  const cur = store.rules.find((r) => r.name === name);
+  if (!cur) return;
+  const r = await guard(api.setRuleEnabled(name, !cur.enabled));
+  if (r) {
+    store.rules = store.rules.map((x) => (x.name === name ? r : x));
+    toast(`${r.enabled ? 'Enabled' : 'Disabled'} "${name}"`);
+  }
+}
+
+/** Start the approval flow: show exactly what will be sent and wait for confirmation. */
+export function requestApprove(id: string | null = focusedDraftId()) {
+  const d = draftFor(id);
+  if (!d) return toast('No draft selected');
+  if (d.status !== 'pending') return toast(`Draft is ${d.status}`);
+  ui.draftConfirm = { id: d.id, rev: d.rev, busy: false };
+}
+export const cancelApprove = () => (ui.draftConfirm = null);
+
+export async function confirmApprove() {
+  const c = ui.draftConfirm;
+  if (!c || c.busy) return;
+  c.busy = true;
+  try {
+    const d = await api.approveDraft(c.id, c.rev);
+    store.drafts[d.id] = d;
+    toast(approvedMessage(d));
+    ui.draftConfirm = null;
+  } catch (e) {
+    ui.draftConfirm = null;
+    toast(errMsg(e), 'error');
+    // Pick up the error / new revision the daemon recorded.
+    void api.getDraft(c.id).then((d) => (store.drafts[d.id] = d)).catch(() => {});
+  }
+}
+
+function approvedMessage(d: Draft): string {
+  switch (d.kind) {
+    case 'review': return 'Review posted';
+    case 'reply': return 'Reply posted';
+    case 'push': return `Pushed ${d.payload.branch}`;
+    case 'open_pr': return 'Pull request opened';
+  }
+}
+
+export async function discardDraft(id: string | null = focusedDraftId()) {
+  const d = draftFor(id);
+  if (!d || d.status !== 'pending') return toast('No pending draft selected');
+  const r = await guard(api.discardDraft(d.id));
+  if (r) {
+    store.drafts[r.id] = r;
+    toast('Draft discarded, nothing was sent');
+  }
+}
+
+export async function editDraft(id: string, patch: DraftPatch): Promise<boolean> {
+  const d = draftFor(id);
+  if (!d) return false;
+  const r = await guard(api.patchDraft(id, { ...patch, rev: d.rev }));
+  if (r) store.drafts[r.id] = r;
+  return !!r;
+}
+
+/** `:push` / `:pr open`: even your own pushes go through the drafts view. */
+export async function draftPush(taskId: string) {
+  const d = await guard(api.taskPushDraft(taskId));
+  if (d) {
+    store.drafts[d.id] = d;
+    toast('Push draft ready for approval');
+    openDraft(d.id);
+  }
+}
+export async function draftOpenPr(taskId: string) {
+  const d = await guard(api.taskOpenPrDraft(taskId));
+  if (d) {
+    store.drafts[d.id] = d;
+    toast('PR draft ready for approval');
+    openDraft(d.id);
+  }
 }
 
 export function setTab(t: Tab) {

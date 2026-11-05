@@ -62,6 +62,8 @@ id_type!(/// Inbox item identifier.
     InboxId);
 id_type!(/// Line comment identifier.
     CommentId);
+id_type!(/// Draft (to approve) identifier.
+    DraftId);
 
 #[cfg(test)]
 mod tests {

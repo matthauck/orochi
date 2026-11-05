@@ -76,6 +76,18 @@ pub enum Event {
     ForgeStatus {
         status: crate::pr::ForgeStatus,
     },
+    /// M4 (docs/api-m4.md): a draft was created. Clients upsert by `id`.
+    DraftCreated {
+        draft: crate::Draft,
+    },
+    /// M4: a draft changed (edited, approved, discarded, approval failed).
+    DraftUpdated {
+        draft: crate::Draft,
+    },
+    /// M4: a rule matched an event (or was skipped by a limit); see `RuleFiring.outcome`.
+    RuleFired {
+        firing: crate::RuleFiring,
+    },
 }
 
 /// Task plus derived status, as served by `GET /api/tasks`.

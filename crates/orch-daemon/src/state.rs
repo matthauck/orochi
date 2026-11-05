@@ -37,6 +37,13 @@ pub struct DaemonInfo {
     pub web_dir: Option<PathBuf>,
 }
 
+impl DaemonInfo {
+    /// File holding the agent token (`<data_dir>/agent-token`, 0600).
+    pub fn agent_token_path(&self) -> PathBuf {
+        self.data_dir.join("agent-token")
+    }
+}
+
 pub struct AppState {
     pub config: Config,
     pub store: Store,
@@ -58,6 +65,16 @@ pub struct AppState {
     pub(crate) forges: Mutex<Vec<Arc<crate::forge::ForgeRuntime>>>,
     /// Push notification hub (M3), if started.
     pub(crate) notify: Mutex<Option<NotifyHub>>,
+    /// Loaded `rules.toml` (M4); empty until [`AppState::reload_rules`].
+    pub(crate) rules: Mutex<Arc<crate::rule_engine::RuleSet>>,
+    /// Feed of forge events to the rule engine, once started.
+    pub(crate) rule_tx:
+        Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::rule_engine::ForgeNote>>>,
+    /// Serializes draft approvals/discards.
+    pub(crate) draft_lock: tokio::sync::Mutex<()>,
+    /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
+    /// so an agent can create drafts but cannot call `/api/*` (approve, discard, ...).
+    pub agent_token: String,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
     pub shutdown: watch::Sender<bool>,
@@ -87,6 +104,10 @@ impl AppState {
             comment_send_lock: tokio::sync::Mutex::new(()),
             forges: Mutex::new(Vec::new()),
             notify: Mutex::new(None),
+            rules: Mutex::new(Arc::new(Default::default())),
+            rule_tx: Mutex::new(None),
+            draft_lock: tokio::sync::Mutex::new(()),
+            agent_token: crate::auth::random_token(),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
         })

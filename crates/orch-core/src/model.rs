@@ -186,23 +186,9 @@ pub struct InboxItem {
     /// Why a PR item is here (PR items), e.g. `changes_requested`.
     #[serde(default)]
     pub reason: Option<String>,
-}
-
-/// Minimal rule (M4): event -> action.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Rule {
-    pub name: String,
-    pub on: String,
+    /// Draft id when `kind == draft` (M4).
     #[serde(default)]
-    pub when: serde_json::Value,
-    #[serde(rename = "do")]
-    pub action: serde_json::Value,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn default_true() -> bool {
-    true
+    pub draft_id: Option<DraftId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

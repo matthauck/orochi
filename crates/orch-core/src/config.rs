@@ -40,6 +40,34 @@ pub struct Config {
     pub forges: Vec<ForgeConfig>,
     /// Push notifications (`[notifications]`).
     pub notifications: NotificationsConfig,
+    /// Rule engine (`[rules]`, M4).
+    pub rules: RulesConfig,
+    /// Directory the config file was loaded from (not part of the file). Prompt templates
+    /// referenced by rules are resolved relative to it.
+    #[serde(skip)]
+    pub source_dir: Option<PathBuf>,
+}
+
+/// `[rules]` section (docs/api-m4.md).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RulesConfig {
+    /// Path of `rules.toml`; default `<config dir>/rules.toml`.
+    pub path: Option<PathBuf>,
+    /// Default per-rule rate limit (a rule can override with `max_per_hour`).
+    pub max_per_hour: u32,
+    /// Reload `rules.toml` automatically when its mtime changes.
+    pub watch_file: bool,
+}
+
+impl Default for RulesConfig {
+    fn default() -> Self {
+        Self {
+            path: None,
+            max_per_hour: 5,
+            watch_file: true,
+        }
+    }
 }
 
 /// One configured forge (`[[forge]]`).
@@ -122,6 +150,10 @@ pub struct NotifyKinds {
     pub changes_requested: bool,
     pub ci_failed: bool,
     pub review_requested: bool,
+    /// A draft is ready to approve.
+    pub draft: bool,
+    /// Pushes from `notify` rule actions.
+    pub rule: bool,
 }
 
 impl Default for NotifyKinds {
@@ -132,6 +164,8 @@ impl Default for NotifyKinds {
             changes_requested: true,
             ci_failed: true,
             review_requested: true,
+            draft: true,
+            rule: true,
         }
     }
 }
@@ -157,6 +191,8 @@ impl Default for Config {
             data_dir: None,
             forges: Vec::new(),
             notifications: NotificationsConfig::default(),
+            rules: RulesConfig::default(),
+            source_dir: None,
         }
     }
 }
@@ -182,11 +218,30 @@ impl Config {
 
     /// Load from a path; a missing file yields defaults.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        match std::fs::read_to_string(path) {
-            Ok(s) => Ok(Self::from_toml(&s)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
-        }
+        let mut c = match std::fs::read_to_string(path) {
+            Ok(s) => Self::from_toml(&s)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e.into()),
+        };
+        c.source_dir = path.parent().map(Path::to_path_buf);
+        Ok(c)
+    }
+
+    /// Directory holding the config file (and `rules.toml`, `prompts/`).
+    pub fn config_dir(&self) -> PathBuf {
+        self.source_dir
+            .clone()
+            .filter(|d| !d.as_os_str().is_empty())
+            .or_else(|| Self::default_path().parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// Where `rules.toml` lives.
+    pub fn rules_path(&self) -> PathBuf {
+        self.rules
+            .path
+            .clone()
+            .unwrap_or_else(|| self.config_dir().join("rules.toml"))
     }
 
     /// Data dir: config `data_dir`, else `ORCH_DATA_DIR`, else `~/.local/share/orch`.
@@ -270,8 +325,19 @@ ci_failed = false
     }
 
     #[test]
+    fn rules_section() {
+        let c = Config::from_toml("[rules]\npath = \"/x/rules.toml\"\nmax_per_hour = 2").unwrap();
+        assert_eq!(c.rules_path(), Path::new("/x/rules.toml"));
+        assert_eq!(c.rules.max_per_hour, 2);
+        assert!(c.rules.watch_file);
+        assert_eq!(Config::default().rules.max_per_hour, 5);
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
-        let c = Config::load(Path::new("/nonexistent/orch.toml")).unwrap();
+        let mut c = Config::load(Path::new("/nonexistent/orch.toml")).unwrap();
+        assert_eq!(c.config_dir(), Path::new("/nonexistent"));
+        c.source_dir = None;
         assert_eq!(c, Config::default());
     }
 }

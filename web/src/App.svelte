@@ -11,12 +11,13 @@
   import ConfirmDone from './components/ConfirmDone.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
+  import DraftConfirm from './components/DraftConfirm.svelte';
 
   const matcher = new SequenceMatcher(bindings);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tokenInput = $state('');
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open || !!ui.draftConfirm;
 
   function isTyping(t: EventTarget | null): boolean {
     const el = t as HTMLElement | null;
@@ -111,6 +112,7 @@
 {#if ui.newTask.open}<NewTask />{/if}
 {#if ui.confirm}<ConfirmDone />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
+{#if ui.draftConfirm}<DraftConfirm />{/if}
 
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">

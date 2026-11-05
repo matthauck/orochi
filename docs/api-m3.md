@@ -105,7 +105,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 ### `GET /api/inbox`
 `200 -> InboxItem[]`. Same endpoint as M1; now also contains PR items. Snoozed items are excluded. Order:
 
-1. By group: `agent_needs_me`, `drafts_to_approve` (always empty until M4), `my_prs`, `review_requests`, `watching`.
+1. By group: `agent_needs_me`, `drafts_to_approve` (pending drafts, M4), `my_prs`, `review_requests`, `watching`.
 2. Within a group:
    - `agent_needs_me`, `my_prs`: `since` ascending (waited longest first).
    - `review_requests`, `watching`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first).
@@ -254,4 +254,4 @@ Pushes fire on transitions into "my move": a permission is requested; an agent t
 
 - Poll state: the PR mirror's last fetched `detail` is the poller's diff baseline (restarts do not replay history). `forge_state` keeps the notifications cursor; HTTP ETag caches are in-memory only.
 - Merged/closed PRs stay in the mirror (`state` set) but leave the inbox.
-- `drafts_to_approve` exists in the enum and ordering but nothing produces it before M4.
+- `drafts_to_approve` is produced by M4 drafts (`docs/api-m4.md`).

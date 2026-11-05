@@ -9,10 +9,12 @@
 
 mod audit;
 mod comments;
+mod drafts;
 mod inbox;
 mod permissions;
 mod pr;
 mod repos;
+mod rules;
 mod sessions;
 mod slots;
 mod tasks;
@@ -29,8 +31,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::SqlitePool;
 
 pub use audit::AuditEntry;
+pub use drafts::DraftFilter;
 pub use permissions::{AllowRule, PermissionRecord};
 pub use pr::{ForgeEventRow, ForgeState, PrFilter, PrRow};
+pub use rules::NewFiring;
 pub use tasks::{NewTask, TaskFilter, TaskPatch};
 pub use usage::{DailyUsage, UsageReport};
 

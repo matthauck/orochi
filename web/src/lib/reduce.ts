@@ -2,6 +2,7 @@
 
 import type {
   Comment,
+  Draft,
   ForgeStatus,
   InboxItem,
   OrchEvent,
@@ -11,6 +12,8 @@ import type {
   PrRef,
   PrView,
   Repo,
+  RuleFiring,
+  RuleView,
   TaskView,
   TranscriptEntry,
   TurnRecord,
@@ -34,6 +37,11 @@ export interface State {
   prDetail: Record<string, PrDetailView>;
   forge: ForgeStatus[];
   people: Person[];
+  /** M4: drafts by id (all statuses loaded by the Drafts view; pending ones always). */
+  drafts: Record<string, Draft>;
+  rules: RuleView[];
+  /** M4: recent rule firings, newest first. */
+  firings: RuleFiring[];
 }
 
 /** Stable key for a PR (owner/repo are case-insensitive on the wire). */
@@ -56,6 +64,9 @@ export function emptyState(): State {
     prDetail: {},
     forge: [],
     people: [],
+    drafts: {},
+    rules: [],
+    firings: [],
   };
 }
 
@@ -100,6 +111,8 @@ export function upsertComment(s: State, c: Comment): void {
 export interface Effects {
   /** Inbox membership changed: caller should refetch `GET /api/inbox`. */
   refetchInbox?: boolean;
+  /** Rule counters changed: caller should refetch `GET /api/rules`. */
+  refetchRules?: boolean;
 }
 
 export function applyEvent(s: State, ev: OrchEvent): Effects {
@@ -174,6 +187,13 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
     case 'forge_status':
       upsertBy(s.forge, ev.status, (f) => f.id === ev.status.id);
       return {};
+    case 'draft_created':
+    case 'draft_updated':
+      s.drafts[ev.draft.id] = ev.draft;
+      return { refetchInbox: true };
+    case 'rule_fired':
+      s.firings = [ev.firing, ...s.firings.filter((f) => f.id !== ev.firing.id)].slice(0, 100);
+      return { refetchRules: true };
     case 'comment_created':
     case 'comment_updated':
       upsertComment(s, ev.comment);

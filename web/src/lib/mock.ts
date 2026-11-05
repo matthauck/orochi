@@ -4,6 +4,7 @@ import type { Api, EventHandlers, TaskQuery } from './api';
 import { ApiError } from './api';
 import { diffFile } from './mockdiff';
 import * as D from './mockdata';
+import { createMockDrafts } from './mockdrafts';
 import { createMockPrs } from './mockprs';
 import { isSnoozed } from './snooze';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
@@ -267,6 +268,9 @@ export function createMockApi(): Api {
     },
   });
 
+  // ---------------- M4: drafts and rules ----------------
+  const draftApi = createMockDrafts({ emit, tasks });
+
   // ---------------- Api ----------------
 
   const get = (tid: string) => {
@@ -288,7 +292,7 @@ export function createMockApi(): Api {
       }
     }
     out.sort((a, b) => (a.since < b.since ? -1 : 1));
-    return [...out, ...prApi.inboxItems()];
+    return [...out, ...draftApi.inboxItems(), ...prApi.inboxItems()];
   }
 
   function resolveVersion(tid: string, ref: string): Files {
@@ -310,6 +314,7 @@ export function createMockApi(): Api {
 
   return {
     ...(prApi as Required<typeof prApi>),
+    ...(draftApi as Required<typeof draftApi>),
     async snoozeTask(tid, b) {
       const t = get(tid);
       if (t.done_at) throw new ApiError(409, 'conflict', 'task is done');

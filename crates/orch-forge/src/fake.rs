@@ -16,6 +16,8 @@ struct Inner {
     me: String,
     fail: Option<String>,
     posted: Vec<(PrRef, DraftReview)>,
+    replies: Vec<(PrRef, Option<u64>, String)>,
+    opened: Vec<PrSpec>,
 }
 
 /// A scripted forge: set PR details, the searches derive from them relative to `me`.
@@ -59,6 +61,16 @@ impl FakeForge {
     /// Reviews posted through `post_review`.
     pub fn posted(&self) -> Vec<(PrRef, DraftReview)> {
         lock(&self.inner).posted.clone()
+    }
+
+    /// Replies posted through `post_reply`.
+    pub fn replies(&self) -> Vec<(PrRef, Option<u64>, String)> {
+        lock(&self.inner).replies.clone()
+    }
+
+    /// PRs opened through `open_pr`.
+    pub fn opened(&self) -> Vec<PrSpec> {
+        lock(&self.inner).opened.clone()
     }
 
     fn check(&self) -> Result<()> {
@@ -157,10 +169,20 @@ impl Forge for FakeForge {
         Ok(())
     }
 
+    async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()> {
+        self.check()?;
+        lock(&self.inner)
+            .replies
+            .push((pr.clone(), in_reply_to, body.to_string()));
+        Ok(())
+    }
+
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {
         self.check()?;
-        let g = lock(&self.inner);
+        let mut g = lock(&self.inner);
         let number = g.prs.keys().map(|p| p.number).max().unwrap_or(0) + 1;
-        Ok(PrRef::new(spec.owner, spec.repo, number))
+        let out = PrRef::new(spec.owner.clone(), spec.repo.clone(), number);
+        g.opened.push(spec);
+        Ok(out)
     }
 }

@@ -467,6 +467,23 @@ impl Forge for GitHubForge {
         self.post_json(&url, &body).await.map(|_| ())
     }
 
+    async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()> {
+        let path = match in_reply_to {
+            Some(id) => format!(
+                "/repos/{}/{}/pulls/{}/comments/{id}/replies",
+                pr.owner, pr.repo, pr.number
+            ),
+            None => format!(
+                "/repos/{}/{}/issues/{}/comments",
+                pr.owner, pr.repo, pr.number
+            ),
+        };
+        let url = self.url(&path, &[])?;
+        self.post_json(&url, &json!({ "body": body }))
+            .await
+            .map(|_| ())
+    }
+
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {
         let url = self.url(&format!("/repos/{}/{}/pulls", spec.owner, spec.repo), &[])?;
         let resp = self

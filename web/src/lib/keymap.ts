@@ -8,12 +8,12 @@ export interface Binding {
    * Optional context. A scoped binding is only live while its scope is in the active scope list passed to
    * `SequenceMatcher.feed`, and wins over an unscoped binding of the same keys. Scopes (see commands.ts
    * `activeScopes`): `list` (task list focused), `pane` (task pane focused), `diff` (Diff tab in the pane),
-   * `select` (line-select mode), `comment` (a comment card has DOM focus).
+   * `select` (line-select mode), `comment` (a comment card has DOM focus), `draft` (a pending draft is focused: list cursor on a draft row, or a draft open in the pane).
    */
   scope?: Scope;
 }
 
-export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment';
+export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'draft';
 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
@@ -26,6 +26,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space f', command: 'palette.tasks' },
   { keys: 'space r', command: 'palette.repos' },
   { keys: 'space p', command: 'palette.prs' },
+  { keys: 'space d', command: 'view.drafts' },
+  { keys: 'space u', command: 'rules.open' },
   { keys: 'j', command: 'nav.down' },
   { keys: 'k', command: 'nav.up' },
   { keys: 'down', command: 'nav.down' },
@@ -40,6 +42,10 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'i', command: 'composer.focus' },
   { keys: 'y', command: 'permission.allow' },
   { keys: 'x', command: 'permission.deny' },
+  // M4: with a pending draft focused, y / x approve (after a confirm step) / discard it.
+  { keys: 'y', command: 'draft.approve', scope: 'draft' },
+  { keys: 'x', command: 'draft.discard', scope: 'draft' },
+  { keys: 'e', command: 'draft.edit', scope: 'draft' },
   { keys: 'ctrl-c', command: 'task.interrupt' },
   { keys: '[ t', command: 'diff.prevTurn' },
   { keys: '] t', command: 'diff.nextTurn' },

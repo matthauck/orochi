@@ -1,6 +1,8 @@
-//! `orch mcp-approve`: a minimal stdio MCP server (JSON-RPC 2.0, newline-delimited) exposing one
-//! tool, `approve`, that forwards each call to the daemon's `POST /internal/permissions`
-//! long-poll and returns the daemon's JSON verbatim as a text content block.
+//! `orch mcp-approve`: a minimal stdio MCP server (JSON-RPC 2.0, newline-delimited) exposing
+//! `approve`, which forwards each call to the daemon's `POST /internal/permissions` long-poll and
+//! returns the daemon's JSON verbatim as a text content block, plus the draft tools
+//! (`draft_review`, `draft_reply`, `propose_push`, `propose_pr`) which POST to
+//! `/internal/drafts`. The draft tools only create drafts; nothing they do leaves the machine.
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -15,7 +17,17 @@ const DEFAULT_PROTOCOL: &str = "2024-11-05";
 pub trait Approver: Send + Sync {
     /// `args` = `{tool_name, input, tool_use_id}`. Returns the daemon's decision JSON.
     async fn approve(&self, args: Value) -> Result<Value, String>;
+    /// Create a draft: `kind` is `review` | `reply` | `push` | `open_pr`, `args` the tool input.
+    async fn draft(&self, kind: &str, args: Value) -> Result<Value, String>;
 }
+
+/// MCP tool name -> draft kind.
+pub const DRAFT_TOOL_KINDS: [(&str, &str); 4] = [
+    ("draft_review", "review"),
+    ("draft_reply", "reply"),
+    ("propose_push", "push"),
+    ("propose_pr", "open_pr"),
+];
 
 fn deny(message: impl Into<String>) -> Value {
     json!({"behavior": "deny", "message": message.into()})
@@ -41,6 +53,52 @@ fn tool_schema() -> Value {
     })
 }
 
+fn draft_tool_schemas() -> Vec<Value> {
+    let pr = json!({"type": ["string", "object"], "description":
+        "Optional. `owner/repo#N`; defaults to the PR this task is linked to."});
+    vec![
+        json!({
+            "name": "draft_review",
+            "description": "Propose a pull request review (summary plus inline comments). This only creates a DRAFT that the user reviews, edits and approves; nothing is posted. Use this instead of posting to the forge.",
+            "inputSchema": {"type": "object", "properties": {
+                "pr": pr,
+                "event": {"type": "string", "enum": ["comment", "approve", "request_changes"]},
+                "body": {"type": "string", "description": "Review summary (markdown)"},
+                "comments": {"type": "array", "items": {"type": "object", "properties": {
+                    "path": {"type": "string"},
+                    "line": {"type": "integer", "minimum": 1},
+                    "side": {"type": "string", "enum": ["left", "right"]},
+                    "body": {"type": "string"}
+                }, "required": ["path", "line", "body"]}}
+            }, "required": ["event", "body"]}
+        }),
+        json!({
+            "name": "draft_reply",
+            "description": "Propose a reply on a pull request thread (or a conversation comment). Only creates a DRAFT for the user to approve; nothing is posted.",
+            "inputSchema": {"type": "object", "properties": {
+                "pr": pr,
+                "body": {"type": "string"},
+                "in_reply_to": {"type": "integer", "description": "Id of the review comment to reply to; omit for a conversation comment"}
+            }, "required": ["body"]}
+        }),
+        json!({
+            "name": "propose_push",
+            "description": "Propose pushing this task's branch to origin. Commit your work locally first. Only creates a DRAFT showing the commits and diff summary; the user approves the actual push.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "propose_pr",
+            "description": "Propose opening a pull request for this task's branch. Only creates a DRAFT for the user to approve.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string"},
+                "body": {"type": "string"},
+                "base": {"type": "string", "description": "Base branch; defaults to the repo's default branch"},
+                "draft": {"type": "boolean", "description": "Open as a draft PR (default true)"}
+            }, "required": ["title"]}
+        }),
+    ]
+}
+
 /// Handle one JSON-RPC message. `None` for notifications (and anything without an id).
 pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Value> {
     let id = msg.get("id").cloned();
@@ -63,9 +121,26 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": [tool_schema()]}),
+        "tools/list" => {
+            let mut tools = vec![tool_schema()];
+            tools.extend(draft_tool_schemas());
+            json!({ "tools": tools })
+        }
         "tools/call" => {
-            if params.get("name").and_then(Value::as_str) != Some("approve") {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if let Some((_, kind)) = DRAFT_TOOL_KINDS.iter().find(|(n, _)| *n == name) {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = match approver.draft(kind, args).await {
+                    Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("draft not created: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name != "approve" {
                 return Some(rpc_error(id, -32602, "unknown tool"));
             }
             let mut args = params
@@ -127,6 +202,40 @@ impl Approver for HttpApprover {
             .post(&self.url)
             .bearer_auth(&self.token)
             .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("daemon unreachable: {e}"))?;
+        let status = resp.status();
+        let v: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("bad daemon response: {e}"))?;
+        if !status.is_success() {
+            let m = v
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("request failed");
+            return Err(format!("{status}: {m}"));
+        }
+        Ok(v)
+    }
+
+    async fn draft(&self, kind: &str, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        body.insert("kind".into(), json!(kind));
+        let resp = self
+            .client
+            .post(
+                self.url
+                    .replace("/internal/permissions", "/internal/drafts"),
+            )
+            .bearer_auth(&self.token)
+            .timeout(std::time::Duration::from_secs(30))
+            .json(&Value::Object(body))
             .send()
             .await
             .map_err(|e| format!("daemon unreachable: {e}"))?;
@@ -212,6 +321,13 @@ mod tests {
             self.0.lock().unwrap().push(args);
             self.1.clone()
         }
+        async fn draft(&self, kind: &str, args: Value) -> Result<Value, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(json!({"draft_kind": kind, "args": args}));
+            self.1.clone()
+        }
     }
 
     fn mock(r: Result<Value, String>) -> Mock {
@@ -260,7 +376,17 @@ mod tests {
             .await
             .unwrap();
         let tools = r["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
+        let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "approve",
+                "draft_review",
+                "draft_reply",
+                "propose_push",
+                "propose_pr"
+            ]
+        );
         assert_eq!(tools[0]["name"], "approve");
         assert_eq!(
             tools[0]["inputSchema"]["required"],
@@ -309,5 +435,52 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(r["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    async fn draft_tools_forward_kind_and_args() {
+        let m = mock(Ok(json!({"draft_id": "D1", "status": "pending"})));
+        for (tool, kind) in DRAFT_TOOL_KINDS {
+            let r = handle_message(
+                &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                    "name": tool, "arguments": {"body": "x"}}}),
+                &m,
+            )
+            .await
+            .unwrap();
+            assert!(r["result"]["isError"].is_null(), "{tool}");
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(text).unwrap()["draft_id"],
+                "D1"
+            );
+            let seen = m.0.lock().unwrap();
+            let last = seen.last().unwrap();
+            assert_eq!(last["draft_kind"], kind);
+            assert_eq!(last["args"]["body"], "x");
+        }
+        // Errors surface as tool errors, never as an approval.
+        let m = mock(Err("409: nothing to push".into()));
+        let r = handle_message(
+            &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"propose_push","arguments":{}}}),
+            &m,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to push"));
+    }
+
+    #[test]
+    fn draft_tool_names_match_daemon_allowlist() {
+        for (tool, _) in DRAFT_TOOL_KINDS {
+            assert!(crate::drafts::is_draft_tool(&format!("mcp__orch__{tool}")));
+        }
+        assert_eq!(crate::drafts::DRAFT_TOOLS.len(), DRAFT_TOOL_KINDS.len());
+        // `approve` itself must never be on the allowlist.
+        assert!(!crate::drafts::is_draft_tool("mcp__orch__approve"));
     }
 }
