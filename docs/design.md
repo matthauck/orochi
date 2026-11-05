@@ -1,0 +1,405 @@
+# Agent Workflow Orchestrator — Design
+
+2026-11-05 · @Matt
+
+## Summary
+
+A personal, keyboard-first control plane for agent-driven development: a long-running daemon that owns repos, worktrees, Claude Code sessions and a PR inbox, with a TUI and an optional web client on top. It runs on any always-on host, so work continues with the laptop closed, and every change is visible as a live diff before any PR exists.
+
+### Goals
+
+- **Never wait on the agent.** Stage work, get notified when it needs a decision, and react from anywhere.
+- **Always know whose move it is.** One inbox answers "what needs me" across sessions, permission prompts, review requests and feedback on my PRs.
+- **No folder picking.** Work starts from a repo and an intent; the tool leases a worktree.
+- **See the work as it happens.** Whole-change and per-turn diffs at any moment, with the ability to steer from a hunk.
+- **React to forge events.** Review requests, submitted reviews and CI failures can start or wake sessions, gated by rules.
+- **Keyboard everything.** Helix-flavored keymap and a global command palette (Zed-style ⌘K / `space space`).
+- **Harness-swappable.** Claude Code over stream-json first; pi, Codex or others behind the same trait later.
+- **General.** Nothing specific to one employer, forge host or plan; those are configuration.
+
+### Non-goals
+
+- Multi-user or team service. Single user, single daemon.
+- Replacing the forge's review UI for final review; posting goes through the forge.
+- Auto-merge or auto-push. Every outward action is gated by explicit approval.
+- Calling model APIs directly. The harness binary owns inference and auth.
+
+## Core concepts and data model
+
+The task, not the folder, is the unit you manage; folders are leased to tasks automatically.
+
+| Entity | What it is | Key fields |
+|---|---|---|
+| Repo | A bare clone plus its worktree pool | id, name, bare path, remote URL, default branch, forge id, pool size |
+| Slot | One worktree directory in a repo's pool | id, repo, path, state (free / leased / dirty), lease task, last reset |
+| Task | An intent and its history; may span days and sessions | id, title, repo, slot, branch, kind (work / review / triage / scratch), turn, PR link, created, done |
+| Session | One harness process run for a task | id, task, harness, harness session id, state, started, usage |
+| Turn | One agent turn inside a session | n, session, snapshot ref, summary, files touched, tokens |
+| PullRequest | Forge PR mirrored locally | forge, number, repo, author, my role, state, review state, CI state, last activity, last seen |
+| InboxItem | Something that wants attention | kind, subject (task / PR / permission / draft), since, snoozed until |
+| Rule | Event to action mapping | match, action, enabled |
+| Person | A forge author | login, tags (watch / mute / priority) |
+
+### Status: two axes, never one column
+
+```rust
+enum AgentState { Running, WaitingPermission, WaitingInput, Idle, Errored, Stopped }
+enum Turn { Me, Agent, Others, Nobody }
+```
+
+- **Agent state** comes from the harness event stream.
+- **Turn** is derived: a pending permission or finished agent turn means `Me`; CI running or a reviewer not yet responded means `Others`; merged, closed or archived means `Nobody`.
+- **Needs me** = `turn == Me`, sorted by how long it has waited. That one query powers the inbox.
+- **Done** is explicit: merged, closed or archived by me. An agent going quiet is `Idle`, not done.
+
+A task can exist without a session (a review request not yet acted on) and without a slot (a task waiting for a free worktree).
+
+## Architecture
+
+A single Rust daemon owns all state and processes; every UI is a thin client of its API, so closing a client never affects running work.
+
+_(architecture diagram lives in the source doc: https://claude.ai/artifact/PH947mU1TigtBatAMnGrK2)_
+
+The daemon runs on whatever host is always on (dev box, home server or laptop) and supervises one harness process per active session, each with its slot as cwd.
+
+- **API.** JSON over HTTP for commands, a WebSocket for the live event stream, and the same over a Unix socket for local clients and hooks.
+- **Event bus.** Harness events, fs changes, forge events and rule firings flow through one in-process bus; state changes are persisted, then broadcast.
+- **Storage.** SQLite (WAL) for tasks, sessions, inbox, comments and PR mirror; git refs for snapshots; transcripts stay in the harness's own files, referenced by session id.
+- **Supervision.** Sessions survive client disconnects. On daemon restart, sessions marked active are resumed with `--resume`; idle sessions are reaped after a configurable time and resumed on the next message.
+- **Runs as** a user service (systemd user unit or launchd agent).
+
+## Repo layout and the worktree pool
+
+Every repo is a bare clone with a fixed pool of worktree slots that are leased to tasks and reset on release, so build caches stay warm and no one ever picks a folder.
+
+```
+~/src/<forge-host>/<owner>/<repo>/
+  .bare/                 # git clone --bare
+  .git                   # file: "gitdir: ./.bare"
+  wt/
+    00/  01/  02/ ...    # pool slots (worktrees)
+    review-1234/         # optional named slot, e.g. for a PR under review
+  .orch/
+    repo.toml            # per-repo overrides: pool size, setup/teardown hooks, default harness
+```
+
+The root and layout are a template in config, so an existing structure can be adopted rather than migrated. Discovery imports existing bare repos and runs `git worktree list` to adopt slots already on disk.
+
+### Lease lifecycle
+
+1. **Lease.** A new task takes the first free slot, or the oldest dirty slot I approve resetting. No free slot → the task is queued with `turn = Others`.
+2. **Prepare.** `git fetch`, then `git switch -C <branch> origin/<default>` (or the PR head for reviews). Run the repo's `setup` hook (e.g. `cargo fetch`).
+3. **Work.** Sessions run with this slot as cwd. Turn snapshots are written to refs (see diffs).
+4. **Release.** On done: confirm nothing unpushed or unsaved, run `teardown`, `git switch --detach`, `git clean -fdx -e target -e node_modules` (exclusions configurable), mark free.
+
+### Branch naming
+
+`<user>/<task-slug>` by default, configurable. Branches outlive slots; a reopened task leases any free slot and switches to its branch.
+
+### Why a pool
+
+- Warm build directories make new tasks start fast.
+- A bounded slot count caps how much runs in parallel.
+- Slot names are stable, so terminals, editors and tmux windows can be pinned to them.
+
+## Harness adapter
+
+The first adapter drives the real `claude` binary over stream-json, so skills, hooks, CLAUDE.md, MCP servers and permission modes behave exactly as in an interactive session.
+
+### Trait
+
+```rust
+#[async_trait]
+trait Harness: Send + Sync {
+    async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>>;
+    async fn resume(&self, spec: SessionSpec, harness_id: &str) -> Result<Box<dyn HarnessSession>>;
+}
+
+#[async_trait]
+trait HarnessSession: Send {
+    fn harness_id(&self) -> Option<&str>;
+    async fn send(&mut self, msg: UserMessage) -> Result<()>;   // new turn or queued follow-up
+    async fn interrupt(&mut self) -> Result<()>;
+    fn events(&mut self) -> BoxStream<'static, HarnessEvent>;
+    async fn shutdown(&mut self) -> Result<()>;
+}
+
+enum HarnessEvent {
+    Init { harness_id, model, tools },
+    AssistantText { delta },
+    ToolUse { id, name, input },
+    ToolResult { id, ok, summary },
+    PermissionRequest { id, tool, input, reply: oneshot::Sender<Decision> },
+    TurnEnd { stop_reason, usage },
+    Error { message },
+    Exited { code },
+}
+```
+
+`SessionSpec` carries cwd (the slot), initial prompt, permission mode, model, extra system prompt, and the task id for hooks.
+
+### Claude Code adapter
+
+```
+claude -p --verbose \
+  --input-format stream-json --output-format stream-json \
+  --permission-mode <configured> \
+  --permission-prompt-tool mcp__orch__approve \
+  --mcp-config <daemon-generated.json> \
+  [--resume <session_id>] [--model …] [--append-system-prompt …]
+```
+
+- **One long-lived process per active session.** User turns are written to stdin as stream-json messages; steering mid-turn is a queued message.
+- **Resume.** Store the `session_id` from the init event; restart with `--resume` after a daemon restart or idle reap.
+- **Permission routing.** The daemon exposes a small MCP server (`orch`) whose `approve` tool blocks until I decide in a client. Each pending call becomes an inbox item. A per-task allowlist can auto-approve repeats.
+- **Pin behavior explicitly.** Never pass `--bare`; pass every flag the design depends on rather than relying on `-p` defaults, which may change.
+- **Hooks.** Install a `Stop`/`PostToolUse` hook (via `--settings` or project settings) that calls `orch snapshot <task>` so snapshots are taken even if stream parsing misses something.
+- **Usage.** Record usage from result events per session; show totals per day so a credit or quota limit is visible early.
+- **Process isolation.** Run each session in its own process group; `interrupt` sends the documented interrupt control message, and falls back to SIGINT.
+
+### Fallback and later adapters
+
+- **Claude interactive in tmux.** Same trait, events from hooks plus transcript JSONL tailing, `attach` opens the pane. Useful if headless behavior or billing diverges.
+- **pi** (`--mode rpc`) and others map onto the same events. Only use them with credentials they are allowed to use.
+
+## Turn snapshots, diffs and line comments
+
+The web client is the diff surface: a live, syntax-highlighted diff of the whole change or any single turn, where commenting on lines produces steering messages for the session.
+
+### Snapshots
+
+After every agent turn (and on demand), the daemon records the slot's full working tree without touching the branch, index or stash:
+
+```
+GIT_INDEX_FILE=$tmp git add -A        # temp index; respects .gitignore
+tree=$(GIT_INDEX_FILE=$tmp git write-tree)
+commit=$(git commit-tree $tree -p <prev snapshot or base> -m "turn N")
+git update-ref refs/orch/<task>/<N> $commit
+```
+
+- **Base** = merge-base of the branch with `origin/<default>`, recorded at lease time and refreshed on fetch.
+- **Turn 0** = the base, so every diff has a defined left side.
+- Snapshot refs are kept until the task is done, then pruned (configurable retention).
+
+### Diff views
+
+| View | Left | Right | Use |
+|---|---|---|---|
+| Whole change | base | live working tree | "What does this branch do right now?" No PR needed. |
+| Per turn | snapshot N-1 | snapshot N | Catch a wrong direction early; step with `[t` / `]t`. |
+| Since I looked | snapshot at my last view | live | What changed while I was away. |
+| Range | any snapshot | any snapshot | Compare two points in the session. |
+
+Live mode pushes updates over the event stream as files change (fs watch on the slot, debounced), so the whole-change view moves while the agent works.
+
+### Rendering
+
+- **Web:** server computes structured hunks (`git diff --patience` or gitoxide), client renders side-by-side or unified with tree-sitter highlighting, file tree, collapsed unchanged regions and per-file viewed state.
+- **TUI:** pipes the same diff through `delta` or `difftastic` for a quick look; `o` opens the file at the line in Helix.
+
+### Line comments become steering
+
+Comments work like a forge review, but aimed at the agent:
+
+1. Select a line or range in any view and write a comment. It is anchored to `(snapshot, path, line range)` plus the quoted lines.
+2. Comments collect as a pending batch for the task, like an unsubmitted review.
+3. **Send** (`ctrl-enter`) turns the batch into one user message: each comment with its file, lines and quoted code, plus an optional overall note.
+4. If the agent is mid-turn, the message is queued as a steer; otherwise it starts the next turn.
+5. After the next turn, each comment shows whether its lines changed, so I can resolve or reply.
+
+A single comment can also be sent immediately (`s` on the comment) for a quick redirect. Comments are stored per task and remain visible in later turns, anchored by quote when line numbers shift.
+
+## Forge integration, PR inbox and rules
+
+Polling is the baseline and webhooks are an optional accelerator, so the daemon works on hosts that cannot receive inbound traffic.
+
+*Forge* here means the code-hosting platform on top of git (GitHub, GitHub Enterprise, GitLab, Gitea): the layer that owns PRs, reviews, comments, CI checks and notifications. Git operations themselves go straight to the local bare repos.
+
+### Forge trait
+
+```rust
+trait Forge {
+    async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>>;   // involves:me, review-requested:me, author:me
+    async fn pr_detail(&self, pr: PrRef) -> Result<PrDetail>;           // reviews, threads, checks, head sha
+    async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>>;
+    async fn post_review(&self, pr: PrRef, review: DraftReview) -> Result<()>;
+    async fn open_pr(&self, spec: PrSpec) -> Result<PrRef>;
+}
+```
+
+The first implementation targets the GitHub REST/GraphQL API with a configurable base URL, which covers both github.com and GitHub Enterprise Server. Auth uses a token from the existing `gh` login or config. GitLab can be a second implementation later.
+
+### Ingest
+
+- **Poll** every 60 s (configurable) for notifications and the three PR searches; fetch detail only for PRs whose `updated_at` moved.
+- **Webhooks** (optional): an HTTP endpoint verifying the signature, enqueueing the same normalized events.
+- **Normalized events:** `ReviewRequested`, `ReviewSubmitted { state }`, `CommentAdded`, `ChecksCompleted { conclusion }`, `PushedToPr`, `PrMerged`, `PrClosed`.
+
+### Inbox
+
+The inbox is every item where `turn == Me`, grouped and aged:
+
+| Group | Examples |
+|---|---|
+| Agent needs me | permission request, turn finished, error |
+| Drafts to approve | draft review, draft reply, branch ready to push |
+| My PRs | changes requested, new comments, CI failed |
+| Review requests | requested of me, sorted by author priority then age |
+| Watching | PRs by watched authors with new activity |
+
+- **Author tags.** `watch` raises priority and shows activity even when I'm not requested; `mute` hides from Watching; `priority` sorts first.
+- **Ignoring report.** A view of review requests I haven't opened, by age, so neglect is visible rather than felt.
+- **Snooze** until a time or until new activity. **Last seen** is set when I open the item.
+
+### Rules
+
+Rules map events to actions and live in `rules.toml`:
+
+```toml
+[[rule]]
+name = "pre-review watched authors"
+on = "ReviewRequested"
+when = { author_tag = "watch", repo = "*" }
+do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_only = true } }
+
+[[rule]]
+name = "address requested changes"
+on = "ReviewSubmitted"
+when = { role = "author", state = "changes_requested" }
+do = { wake_task = { prompt = "prompts/address-feedback.md" } }
+
+[[rule]]
+name = "triage my CI failures"
+on = "ChecksCompleted"
+when = { role = "author", conclusion = "failure" }
+do = { wake_task = { prompt = "prompts/ci-triage.md" } }
+```
+
+- Actions: `start_task`, `wake_task` (send a message to the PR's existing task, starting it if needed), `notify`, `tag`.
+- **Gates.** Agent output aimed outward is always a draft: reviews, replies and pushes wait in "Drafts to approve".
+- **Limits.** A max-concurrent-sessions cap and per-rule rate limit prevent a busy repo from starting dozens of sessions.
+
+## Clients, command palette and keymap
+
+The web client is primary because it does rich diffs and line comments well; the TUI covers fast triage from a terminal, and both share one keymap and one command registry.
+
+### Web client (primary)
+
+- Served by the daemon on localhost; reached remotely over Tailscale or an SSH tunnel.
+- Layout: inbox / task list on the left, task pane on the right with tabs for **Transcript**, **Diff**, **PR**.
+- Transcript streams live: assistant text, collapsed tool calls with expandable input/output, pending permission prompts inline with approve / deny.
+- Diff view as described above, with line comments and a pending-comment tray.
+- Fully keyboard-driven; the mouse is optional. Mobile-width layout for approvals and quick reads.
+- Stack: a small SPA (Svelte or Solid) talking JSON over HTTP plus a WebSocket event stream. Leptos is an option for an all-Rust build; not required.
+
+### TUI client
+
+- ratatui, connects to the same daemon socket.
+- Inbox, board, tree, transcript tail, permission approvals, quick diff via `delta`.
+- `o` opens the slot or file in Helix (new tmux window if inside tmux); `w` opens the task in the web client.
+
+### Command palette
+
+Zed-style global finder: `⌘K` / `ctrl-k` in web, `space space` in both clients. One fuzzy list across:
+
+- **Commands** (every action is a named command with an id, so keys are just bindings)
+- **Tasks** by title, branch or PR number
+- **Repos** (selecting one starts "new task in repo")
+- **PRs** in the inbox
+- **Files** in the current task's slot (jump to that file's diff)
+
+Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files.
+
+### Keymap (Helix-flavored, shared)
+
+| Keys | Action |
+|---|---|
+| `j` `k` · `gg` `ge` · `/` | move · top / bottom · filter |
+| `space space` / `ctrl-k` | command palette |
+| `space i` · `space b` · `space t` | inbox · board · tree |
+| `space f` · `space r` · `space p` | task finder · repo picker · PR finder |
+| `n` | new task: repo picker, then prompt |
+| `enter` | open task |
+| `1` `2` `3` | transcript · diff · PR tab |
+| `i` … `esc` | write a message to the agent |
+| `y` · `x` | approve · deny the focused permission or draft |
+| `ctrl-c` | interrupt the agent |
+| `[t` `]t` · `[f` `]f` · `[h` `]h` | previous/next turn · file · hunk |
+| `v` then `c` | select lines, comment |
+| `ctrl-enter` | send pending comments as steering |
+| `o` · `w` | open in Helix · open in web |
+| `s` · `*` · `m` | snooze · watch author · mute author |
+| `D` | mark done and release slot |
+| `:` | command line (`:push`, `:pr open`, `:rules`, `:slot reset`) |
+
+Keybindings are configurable in `keys.toml`, mapping keys to command ids.
+
+## Notifications, remote access and security
+
+The daemon is reachable only from my own devices, never publicly, and every outward action requires an explicit approval.
+
+### Notifications
+
+- Push on transitions into `turn == Me`: permission needed, turn finished after a long run, draft ready, changes requested, CI failed on my PR.
+- Backends behind a trait: ntfy first (self-hostable, phone app), Pushover or Slack DM as alternatives.
+- Each notification deep-links to the task in the web client.
+- Quiet hours and per-kind toggles in config; coalesce bursts into one push.
+
+### Remote access
+
+- Daemon binds to localhost and a Unix socket by default.
+- Remote options: Tailscale (bind to the tailnet address or `tailscale serve`), or an SSH tunnel to the host.
+- Web client authenticates with a bearer token or device pairing, even on the tailnet.
+- Webhook endpoint, if enabled, is a separate listener with signature verification and nothing else on it.
+
+### Security and safety
+
+- **Credentials.** The daemon never handles model credentials; the harness binary uses its own login. Forge tokens live in the OS keychain or a 0600 file.
+- **Approval gates.** Pushing, opening PRs, posting reviews or comments, and deleting branches all go through "Drafts to approve". Rules can create drafts but never approve them.
+- **Permission modes.** Default permission mode per task kind is configured; review and triage tasks start read-only plus `gh` read commands.
+- **Prompt injection.** PR bodies, comments and diffs from others are untrusted input. Review tasks run with no write or network tools beyond reading the forge, and their output is a draft for me.
+- **Blast radius.** Sessions run as my user in their slot directory. Running each session in a container or sandbox is a later option, not v1.
+- **Audit log.** Every approval, outward action and rule firing is appended to a log I can review.
+
+## Milestones, open questions and risks
+
+M1 alone should replace the current agent view for daily use; each later milestone is useful on its own.
+
+### Milestones
+
+1. **M1 — Sessions and diffs.** Repo registry with bare clones and the slot pool; task and session model in SQLite; Claude stream-json adapter with resume; permission routing through the `orch` MCP tool; turn snapshots; web client with inbox, transcript and diff views; palette and core keymap.
+2. **M2 — Line-comment steering.** Comment on lines in any diff view, the pending tray, send-as-steer, comment status after the next turn.
+3. **M3 — PR inbox.** Forge trait and GitHub/GHE implementation, polling, inbox groups, author tags, ignoring report, snooze, notifications.
+4. **M4 — Rules.** `rules.toml`, start/wake actions, prompt templates, drafts to approve, posting reviews and pushing through gates.
+5. **M5 — TUI and polish.** ratatui client, Helix handoff, webhook ingest, interactive-tmux fallback adapter, retention and pruning.
+
+### Suggested crate layout
+
+```
+orch/
+  crates/
+    orch-core/      # domain types, state machine, turn derivation
+    orch-store/     # SQLite (sqlx), migrations
+    orch-git/       # bare repos, slot pool, snapshots, diffs (gix + git CLI)
+    orch-harness/   # Harness trait + claude adapter (+ later pi, tmux)
+    orch-forge/     # Forge trait + github impl
+    orch-daemon/    # supervisor, ingest, rules, HTTP/WS + socket API, orch MCP server
+    orch-cli/       # `orch` command: start daemon, new task, snapshot hook, etc.
+    orch-tui/       # ratatui client
+  web/              # SPA
+```
+
+### Open questions
+
+- Web stack: TypeScript SPA (Svelte/Solid) vs Leptos for an all-Rust build?
+- Where do prompts for rule-started tasks live: in this tool's config, or as skills in each repo so they also work in plain Claude Code?
+- Should review tasks check out the PR head in a named slot, or work from the diff alone via the forge API?
+- One daemon per host, or one daemon that drives sessions on several hosts (laptop and dev box) later?
+
+### Risks
+
+- **Headless behavior drift.** `-p` defaults and the stream-json schema can change between Claude Code releases. Pin flags, version-check at startup, and keep the tmux fallback adapter viable.
+- **Usage limits.** Programmatic use may draw on a separate credit or quota; per-session usage tracking makes this visible early.
+- **Snapshot cost on large repos.** `git add -A` into a temp index on every turn may be slow; mitigate with fsmonitor/untracked cache and snapshotting only on turn end.
+- **Inbox noise.** Too many inbox items makes the tool ignorable. Start with few groups and tune author tags and rules.
+
