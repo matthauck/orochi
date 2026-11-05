@@ -18,3 +18,9 @@ Everything below is web-side (not edited, per instructions).
    **FIXED: 409 now opens an in-app dialog (`ConfirmDone.svelte`) showing the reason; y/Enter forces, n/Esc cancels.**
 7. api.md ambiguity resolved in favour of the daemon: `seen_turn` is `null` until first `/seen` (types.ts already allows null); `last_seq` is the last returned entry's seq.
    **No web action needed (types already allow null).**
+
+## M2 end to end (line-comment steering)
+
+Run: fresh daemon (port 7898, haiku, file:// remote with a 29-line `calc.py`) + `web/dist` built from the current tree, driven in the browser pane. Verified: task creation and permission approval (key and button); Diff tab line cursor (click, `v` + `j`/`k` range, shift-click range); `c` editor, ctrl-enter save as pending (`POST /comments`); pending tray with overall note; ctrl-enter send (`POST /comments/send`). The composed user message in the transcript is byte-identical to the `docs/api-m2.md` format (checked against the raw transcript entry: fences, `7-8` / `11-13` ranges, `## Overall`). The agent's follow-up turn ran and edited the file; afterwards the server reported the first comment as moved (`current` 8-9, shown "moved to L8-9") and the second as `lines_changed_since_sent` ("lines changed"); resolving a comment (`PATCH`) works and updates the card. No console errors, no failed requests, no daemon warnings. Reload refetches comments.
+
+Fixed: nothing needed fixing; no web or daemon changes were made.
