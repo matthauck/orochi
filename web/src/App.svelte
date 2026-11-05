@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { dismissToast, mock, openPalette, saveToken, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { dismissToast, mock, openPalette, saveToken, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { activeScopes, bindings, REGISTRY } from './lib/commands';
   import { normalizeKey, SequenceMatcher } from './lib/keymap';
   import ListPanel from './components/ListPanel.svelte';
@@ -83,6 +83,36 @@
     }
   }
 
+  // ---- resizable list column ----
+  const MIN_W = 260;
+  let listEl: HTMLElement | undefined = $state();
+  let dragging = $state(false);
+  const maxW = () => Math.max(MIN_W, Math.floor(window.innerWidth * 0.6));
+  const clampW = (w: number) => Math.round(Math.max(MIN_W, Math.min(maxW(), w)));
+  const curW = () => listEl?.getBoundingClientRect().width ?? MIN_W;
+  function dragStart(e: PointerEvent) {
+    if (e.button !== 0) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragging = true;
+    e.preventDefault();
+  }
+  function dragMove(e: PointerEvent) {
+    if (!dragging || !listEl) return;
+    setListW(clampW(e.clientX - listEl.getBoundingClientRect().left));
+  }
+  function dragEnd() { dragging = false; }
+  function resizeKey(e: KeyboardEvent) {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === 'ArrowLeft') setListW(clampW(curW() - step));
+    else if (e.key === 'ArrowRight') setListW(clampW(curW() + step));
+    else if (e.key === 'Home') setListW(MIN_W);
+    else if (e.key === 'End') setListW(maxW());
+    else if (e.key === 'Enter') setListW(null);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
   onMount(() => {
     const stop = startSync();
     return stop;
@@ -91,7 +121,8 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="app" class:show-pane={ui.mobilePane} data-focus={ui.focus}>
+<div class="app" class:show-pane={ui.mobilePane} class:dragging data-focus={ui.focus}
+  style:--list-w={ui.listW ? `min(${ui.listW}px, 60vw)` : undefined}>
   <header class="topbar">
     <span class="logo">orch</span>
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
@@ -105,7 +136,14 @@
     <button class="ghost" onclick={() => (ui.help = true)} title="Keybindings (?)" aria-label="Keybindings">?</button>
   </header>
 
-  <aside class="list" aria-label="Work list"><ListPanel /></aside>
+  <aside class="list" aria-label="Work list" bind:this={listEl}>
+    <ListPanel />
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+    <div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize list (arrow keys; shift for larger steps; double-click resets)"
+      aria-valuemin={MIN_W} aria-valuenow={Math.round(ui.listW ?? listEl?.offsetWidth ?? MIN_W)} tabindex="0"
+      onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragEnd}
+      ondblclick={() => setListW(null)} onkeydown={resizeKey}></div>
+  </aside>
   <main class="pane"><TaskPane /></main>
 
   <footer class="status">
@@ -163,8 +201,15 @@
   .conn { width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
   .conn.ok { background: var(--ok); }
   .spacer { flex: 1; }
-  .list { grid-area: list; border-right: 1px solid var(--border); overflow: hidden; min-height: 0; background: var(--bg); box-shadow: inset 0 2px 0 transparent; }
+  .list { grid-area: list; border-right: 1px solid var(--border); overflow: hidden; min-height: 0; background: var(--bg); position: relative; box-shadow: inset 0 2px 0 transparent; }
   [data-focus='list'] .list { box-shadow: inset 0 2px 0 var(--accent); }
+  .resizer {
+    position: absolute; top: 0; bottom: 0; right: 0; width: 7px; cursor: col-resize; z-index: 6; touch-action: none;
+    background: transparent; transition: background 0.12s;
+  }
+  .resizer:hover, .resizer:focus-visible, .dragging .resizer { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .resizer:focus-visible { outline: none; }
+  .dragging { cursor: col-resize; user-select: none; }
   .pane { grid-area: pane; overflow: hidden; min-width: 0; min-height: 0; }
   .status {
     grid-area: status;
@@ -183,6 +228,7 @@
   @media (max-width: 800px) {
     .app { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'list' 'status'; grid-template-rows: var(--bar-h) minmax(0, 1fr) 0; }
     .pane { display: none; }
+    .resizer { display: none; }
     .show-pane .list { display: none; }
     .show-pane { grid-template-areas: 'top' 'pane' 'status'; }
     .show-pane .pane { display: block; grid-area: pane; }

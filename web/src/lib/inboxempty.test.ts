@@ -23,6 +23,11 @@ describe('inboxEmptyState', () => {
     const s = inboxEmptyState({ ...base, forges: [forge(), forge({ host: 'ghe.example', last_poll_at: null, last_poll_ok: null, polling: true })] });
     expect(s).toEqual({ kind: 'syncing', hosts: ['ghe.example'] });
   });
+  it('says not synced for an idle manual forge that never polled', () => {
+    const m = forge({ host: 'ghe.example', interval_secs: 0, last_poll_at: null, last_poll_ok: null });
+    expect(inboxEmptyState({ ...base, forges: [m] })).toEqual({ kind: 'not_synced', hosts: ['ghe.example'] });
+    expect(inboxEmptyState({ ...base, forges: [{ ...m, polling: true }] })).toEqual({ kind: 'syncing', hosts: ['ghe.example'] });
+  });
   it('reports a failed last sync instead of zero', () => {
     const s = inboxEmptyState({ ...base, forges: [forge({ last_poll_ok: false, last_error: 'HTTP 401' })] });
     expect(s).toEqual({ kind: 'sync_failed', hosts: ['github.com'], error: 'HTTP 401' });

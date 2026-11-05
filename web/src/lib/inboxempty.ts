@@ -5,6 +5,7 @@ export type InboxEmpty =
   | { kind: 'loading' }
   | { kind: 'offline' }
   | { kind: 'syncing'; hosts: string[] }
+  | { kind: 'not_synced'; hosts: string[] }
   | { kind: 'sync_failed'; hosts: string[]; error: string | null }
   | { kind: 'zero'; prs: boolean };
 
@@ -19,7 +20,11 @@ export function inboxEmptyState({ loaded, conn, forges }: InboxEmptyInput): Inbo
   if (conn !== 'open') return { kind: 'offline' };
   const enabled = forges.filter((f) => f.enabled);
   const neverSynced = enabled.filter((f) => !f.last_poll_at || f.last_poll_ok === null);
-  if (neverSynced.length) return { kind: 'syncing', hosts: neverSynced.map((f) => f.host) };
+  // Manual forges (interval 0) that are idle have simply not been asked to sync yet.
+  const manual = neverSynced.filter((f) => f.interval_secs === 0 && !f.polling);
+  const syncing = neverSynced.filter((f) => !manual.includes(f));
+  if (syncing.length) return { kind: 'syncing', hosts: syncing.map((f) => f.host) };
+  if (manual.length) return { kind: 'not_synced', hosts: manual.map((f) => f.host) };
   const failed = enabled.filter((f) => f.last_poll_ok === false);
   if (failed.length) {
     return { kind: 'sync_failed', hosts: failed.map((f) => f.host), error: failed[0].last_error };

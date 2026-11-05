@@ -4,7 +4,7 @@ import {
   api, cancelEditor, currentTask, discardDraft, draftOpenPr, draftPush, focusedDraftId, openRules, reloadRules, requestApprove, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
-  sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, unarchiveTask, setCommentStatus, setListMode, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
+  sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
   openSettingsPicker, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
@@ -143,6 +143,7 @@ export const COMMANDS: Command[] = [
     }),
   ),
   { id: 'view.showSnoozed', title: 'Toggle: show snoozed and muted PRs', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
+  { id: 'prs.table', title: 'Toggle: PR table in the main pane (PRs view)', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
   { id: 'view.sort', title: 'Cycle PR order (smart / newest / oldest activity)', category: 'View', run: cyclePrSort },
 
   { id: 'view.showDone', title: 'Toggle: show done tasks', category: 'View', run: () => { toggleShowDone(); toast(ui.showDone ? 'Showing done tasks' : 'Hiding done tasks'); } },
@@ -207,7 +208,7 @@ export const COMMANDS: Command[] = [
   { id: 'cmd.pr.open', title: ':pr open — draft a pull request for this task', category: 'Drafts', when: hasTask, run: () => void draftOpenPr(ui.taskId!) },
   { id: 'rules.open', title: ':rules — rules and recent firings', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
-  { id: 'forge.poll', title: 'Poll forges now', category: 'Forge', run: () => void pollNow() },
+  { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },
   { id: 'pr.review', title: 'PR: start review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },
   { id: 'pr.address', title: 'PR: address feedback (work task on the PR branch)', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },
   { id: 'pr.work', title: 'PR: start work task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },

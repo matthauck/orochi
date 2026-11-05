@@ -4,7 +4,7 @@ import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
-import { buildSections, flatItems, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrSort, type Section } from './lists';
+import { buildSections, flatItems, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { createMockApi } from './mock';
 import { fetchAllEntries } from './paginate';
 import { archiveCandidates, notDoneReason } from './archive';
@@ -75,6 +75,12 @@ export const ui = $state({
   ignoring: [] as IgnoringEntry[],
   /** PR rows order in the inbox and PRs views. */
   prSort: ((): PrSort => { const v = lsGet('orch.prSort'); return PR_SORTS.includes(v as PrSort) ? (v as PrSort) : 'default'; })(),
+  /** PRs view: order by a table column (null = role sections + `prSort`). */
+  prColSort: null as PrColSort | null,
+  /** Show the wide PR table in the main pane when the PRs list is active and no PR is open. */
+  prTable: lsGet('orch.prTable') !== '0',
+  /** Width in px of the list column on desktop layouts (null = default `--list-w`). */
+  listW: ((): number | null => { const v = Number(lsGet('orch.listW')); return Number.isFinite(v) && v > 0 ? v : null; })(),
   /** Tab of the open PR detail. */
   prTab: 'overview' as PrTab,
   /** `last_seen` of a PR as it was just before opening marked it seen: comments newer than this are "new". */
@@ -268,7 +274,7 @@ export function saveToken(t: string) {
 // ---------- derived helpers ----------
 export function sections(mode: ListMode = ui.listMode): Section[] {
   return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
-    prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort,
+    prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
   });
 }
 export const items = (): ListItem[] => flatItems(sections());
@@ -355,9 +361,28 @@ export function setListMode(m: ListMode, opts: { auto?: boolean } = {}) {
 
 export function setPrSort(v: PrSort) {
   ui.prSort = v;
+  ui.prColSort = null;
   resetCursor();
   lsSet('orch.prSort', v);
   toast(`PR order: ${PR_SORT_LABEL[v]}`);
+}
+/** PR table header click: Updated uses the PrSort modes; other columns toggle asc / desc / off. */
+export function sortTableBy(col: PrCol | 'updated') {
+  resetCursor();
+  if (col === 'updated') {
+    setPrSort(ui.prSort === 'newest' ? 'oldest' : 'newest');
+    return;
+  }
+  const cur = ui.prColSort;
+  ui.prColSort = !cur || cur.col !== col ? { col, dir: 'asc' } : cur.dir === 'asc' ? { col, dir: 'desc' } : null;
+}
+export function setPrTable(v: boolean) {
+  ui.prTable = v;
+  lsSet('orch.prTable', v ? '1' : '0');
+}
+export function setListW(w: number | null) {
+  ui.listW = w;
+  try { if (w == null) localStorage.removeItem('orch.listW'); else localStorage.setItem('orch.listW', String(Math.round(w))); } catch { /* ignore */ }
 }
 export function cyclePrSort() {
   setPrSort(PR_SORTS[(PR_SORTS.indexOf(ui.prSort) + 1) % PR_SORTS.length]);
@@ -665,7 +690,7 @@ export async function pollNow() {
   const r = await guard(api.forgePoll());
   if (r) {
     store.forge = r;
-    toast(r.length ? 'Polled forges' : 'No forges configured');
+    toast(r.length ? 'Synced with the forge' : 'No forges configured');
   }
 }
 

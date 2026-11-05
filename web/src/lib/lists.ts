@@ -98,9 +98,34 @@ export interface ListExtras {
   showArchived?: boolean;
   /** Sort of PR rows (inbox and PRs view). */
   sort?: PrSort;
+  /** PRs view only: order by a table column instead of the role sections (one flat section). */
+  colSort?: PrColSort | null;
 }
 
-// ---- filter language: free text plus `key:value` terms (author:, repo:, label:, is:, role:); `-` negates ----
+/** Sortable columns of the PR table (`updated` is the existing PrSort, see app.svelte `sortTableBy`). */
+export type PrCol = 'title' | 'repo' | 'author' | 'role' | 'size';
+export interface PrColSort { col: PrCol; dir: 'asc' | 'desc' }
+
+const ROLE_RANK: Record<string, number> = { author: 0, reviewer: 1, mentioned: 2, watching: 3 };
+export function prColValue(p: PrView | null, col: PrCol): string | number {
+  if (!p) return '';
+  switch (col) {
+    case 'title': return p.title.toLowerCase();
+    case 'repo': return `${p.owner}/${p.repo}`.toLowerCase();
+    case 'author': return p.author.toLowerCase();
+    case 'role': return ROLE_RANK[p.my_role] ?? 9;
+    case 'size': return (p.signals?.additions ?? 0) + (p.signals?.deletions ?? 0);
+  }
+}
+export function sortByCol(rows: ListItem[], cs: PrColSort): ListItem[] {
+  const m = cs.dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const x = prColValue(a.prView, cs.col), y = prColValue(b.prView, cs.col);
+    return (x < y ? -1 : x > y ? 1 : 0) * m;
+  });
+}
+
+// ---- filter language: free text plus `key:value` terms (author:, repo:, label:, is:, role:, host:); `-` negates ----
 
 export interface FilterTerm {
   key: string;
@@ -111,7 +136,7 @@ export interface ParsedFilter {
   text: string;
   terms: FilterTerm[];
 }
-export const FILTER_KEYS = ['author', 'repo', 'label', 'is', 'role'];
+export const FILTER_KEYS = ['author', 'repo', 'label', 'is', 'role', 'host'];
 export const IS_VALUES = [
   'draft', 'failing', 'passing', 'pending', 'approved', 'changes', 'unseen', 'seen', 'mine', 'review',
   'snoozed', 'conflicts', 'ready', 'new', 'muted',
@@ -129,6 +154,53 @@ export function parseFilter(raw: string): ParsedFilter {
   return { text: words.join(' ').toLowerCase(), terms };
 }
 
+/** Is the exact term (`key:value`, optionally negated) in the filter text? */
+export function hasTerm(raw: string, key: string, value: string, neg = false): boolean {
+  const want = `${neg ? '-' : ''}${key}:${value}`.toLowerCase();
+  return raw.trim().split(/\s+/).some((w) => w.toLowerCase() === want);
+}
+
+/** Remove every `key:value` / `-key:value` token, then add `key:value` (or `-key:value`) unless `set` is null. The text stays the single source of truth. */
+export function setTerm(raw: string, key: string, value: string, set: 'pos' | 'neg' | null): string {
+  const re = new RegExp(`^-?${key}:${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  const words = raw.trim().split(/\s+/).filter((w) => w && !re.test(w));
+  if (set) words.push(`${set === 'neg' ? '-' : ''}${key}:${value}`);
+  return words.join(' ');
+}
+
+/** Three-way state of `is:draft` in the filter text. */
+export function draftMode(raw: string): 'show' | 'hide' | 'only' {
+  return hasTerm(raw, 'is', 'draft') ? 'only' : hasTerm(raw, 'is', 'draft', true) ? 'hide' : 'show';
+}
+
+/** Hosts a filter currently requires (`host:x`, positive). */
+export function activeHost(raw: string): string | null {
+  const t = parseFilter(raw).terms.find((x) => x.key === 'host' && !x.neg);
+  return t ? t.value : null;
+}
+
+/** Host of a PR's forge: from its web URL, else the forge id (lower-case). */
+export function prHost(p: Pick<PrView, 'html_url' | 'forge'>): string {
+  try {
+    return new URL(p.html_url).host.toLowerCase();
+  } catch {
+    return (p.forge ?? '').toLowerCase();
+  }
+}
+
+/** Host of a git remote (`https://h/o/r.git`, `git@h:o/r.git`, `ssh://git@h:22/o/r`), or ''. */
+export function remoteHost(url: string | null | undefined): string {
+  if (!url) return '';
+  const u = url.trim();
+  const scp = /^[^@/\s]+@([^:/\s]+):/.exec(u);
+  if (scp) return scp[1].toLowerCase();
+  try {
+    return new URL(u).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 /** Does PR `p` satisfy one term? `now` decides snooze. */
 export function prTermMatches(p: PrView, t: FilterTerm, now = Date.now()): boolean {
   const s = p.signals;
@@ -138,6 +210,7 @@ export function prTermMatches(p: PrView, t: FilterTerm, now = Date.now()): boole
     case 'repo': r = `${p.owner}/${p.repo}`.toLowerCase().includes(t.value); break;
     case 'label': r = (s?.labels ?? []).some((l) => l.toLowerCase().includes(t.value)); break;
     case 'role': r = p.my_role === t.value; break;
+    case 'host': r = prHost(p).includes(t.value); break;
     case 'is':
       switch (t.value) {
         case 'draft': r = p.draft; break;
@@ -231,10 +304,10 @@ export function buildSections(
     pr: d.pr, prView: d.pr ? (prs[prKey(d.pr)] ?? null) : null, draftId: d.id, draft: d, since: d.created_at,
   });
   const all = Object.values(tasks).filter((t) => (t.archived_at ? !!extra.showArchived : showDone || !t.done_at));
-  const f = filter.trim().toLowerCase();
+  const pf = parseFilter(filter);
   const match = (t: TaskView) =>
-    !f ||
-    `${t.title} ${t.branch ?? ''} ${t.repo_name ?? ''} ${t.pr_number ?? ''}`.toLowerCase().includes(f);
+    !pf.text ||
+    `${t.title} ${t.branch ?? ''} ${t.repo_name ?? ''} ${t.pr_number ?? ''}`.toLowerCase().includes(pf.text);
 
   let sections: Section[];
   if (mode === 'inbox') {
@@ -275,6 +348,10 @@ export function buildSections(
       sections.push({ id: 'snoozed', label: 'Snoozed', items: rows(open.filter(isSnz)) });
       sections.push({ id: 'muted', label: 'Muted authors', items: rows(open.filter((p) => !isSnz(p) && isMuted(p))) });
     }
+    if (extra.colSort) {
+      const cs = extra.colSort;
+      sections = [{ id: 'all', label: 'Pull requests', items: sortByCol(sections.flatMap((x) => x.items), cs) }];
+    }
   } else if (mode === 'drafts') {
     const all = Object.values(extra.drafts ?? {});
     const pending = all.filter((d) => d.status === 'pending' || d.status === 'approving');
@@ -313,13 +390,20 @@ export function buildSections(
     const orphans = all.filter((t) => !known.some((r) => r.id === t.repo_id));
     if (orphans.length) sections.push({ id: 'other', label: 'Other', items: orphans.map(taskItem) });
   }
-  const pf = parseFilter(filter);
+  const repoHost = new Map(repos.map((r) => [r.id, remoteHost(r.remote_url)]));
+  // Tasks only carry a host (via their repo's remote); other term kinds never match a task (unless negated).
+  const taskMatches = (t: TaskView) =>
+    match(t) && pf.terms.every((term) => {
+      if (term.key !== 'host') return term.neg;
+      const hit = (repoHost.get(t.repo_id) ?? '').includes(term.value);
+      return term.neg ? !hit : hit;
+    });
   if (pf.text || pf.terms.length) {
     sections = sections.map((s) => ({
       ...s,
       items: s.items.filter((i) => {
         if (i.draft) return !pf.terms.length && `${i.draft.title} ${i.draft.kind} ${i.draft.source}`.toLowerCase().includes(pf.text);
-        if (i.task) return !pf.terms.length && match(i.task);
+        if (i.task) return taskMatches(i.task);
         const text = i.prView
           ? prText(i.prView)
           : `${i.inbox?.title ?? ''} ${i.inbox?.author ?? ''} ${i.pr ? `${i.pr.owner}/${i.pr.repo}#${i.pr.number}` : ''}`.toLowerCase();

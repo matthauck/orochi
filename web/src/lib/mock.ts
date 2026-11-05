@@ -51,6 +51,7 @@ export function createMockApi(): Api {
     mkRepo('R1', 'orch', 'mhauck/orch'),
     mkRepo('R2', 'webapp', 'acme/webapp'),
     mkRepo('R3', 'infra', 'acme/infra'),
+    mkRepo('R4', 'billing', 'platform/billing', 'ghe.corp.example'),
   ];
   const tasks: Record<string, TaskView> = {};
   const transcripts: Record<string, TranscriptEntry[]> = {};
@@ -59,10 +60,10 @@ export function createMockApi(): Api {
   const versions: Record<string, Versions> = {};
   const comments: Record<string, Comment[]> = {};
 
-  function mkRepo(rid: string, name: string, full: string): Repo {
+  function mkRepo(rid: string, name: string, full: string, host = 'github.com'): Repo {
     return {
-      id: rid, name, full_name: full, root_path: `/Users/me/src/github.com/${full}`,
-      bare_path: `/Users/me/src/github.com/${full}/.bare`, remote_url: `git@github.com:${full}.git`,
+      id: rid, name, full_name: full, root_path: `/Users/me/src/${host}/${full}`,
+      bare_path: `/Users/me/src/${host}/${full}/.bare`, remote_url: `git@${host}:${full}.git`,
       default_branch: 'main', forge_id: null, pool_size: 3, created_at: ago(86400 * 9),
     };
   }
@@ -246,6 +247,7 @@ export function createMockApi(): Api {
   }));
 
   // D: errored
+  mkTask('T8', 'Fix proration rounding', 'R4', 'mhauck/proration', 'agent', 'running', 600);
   mkTask('T4', 'Investigate slow CI cache restore', 'R3', 'mhauck/ci-cache', 'me', 'errored', 3700);
   put('T4', { type: 'user_message', text: 'Why is the cache restore step taking 4 minutes? Look at .github/workflows/ci.yml', queued: false }, ago(4000));
   put('T4', { type: 'system', level: 'error', text: 'claude process exited with status 1: API error (overloaded)' }, ago(3700));

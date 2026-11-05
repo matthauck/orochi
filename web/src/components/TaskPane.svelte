@@ -9,6 +9,7 @@
   import DraftDetail from './DraftDetail.svelte';
   import NotFound from './NotFound.svelte';
   import RulesView from './RulesView.svelte';
+  import PrTable from './PrTable.svelte';
 
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
@@ -75,6 +76,8 @@
     {@render head('Task', ui.taskId, true)}
     <div class="body"><div class="state">Loading task…</div></div>
   </div>
+{:else if !task && ui.prTable && ui.listMode === 'prs'}
+  <PrTable />
 {:else if !task}
   <div class="empty">
     <div class="glyph" aria-hidden="true">⌁</div>

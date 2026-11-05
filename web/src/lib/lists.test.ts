@@ -247,3 +247,56 @@ describe('PRs view and sort', () => {
     expect(order('oldest')).toEqual(['n', 'o']);
   });
 });
+
+// ---------- host: filter, draft term helpers ----------
+import { activeHost, draftMode, hasTerm, prHost, remoteHost, setTerm } from './lists';
+
+describe('host filter', () => {
+  const pv = (url: string) => ({ html_url: url, forge: 'x' }) as PrView;
+  it('parses host: and -host:', () => {
+    const f = parseFilter('foo host:GHE.corp -host:github.com');
+    expect(f.text).toBe('foo');
+    expect(f.terms).toEqual([
+      { key: 'host', value: 'ghe.corp', neg: false },
+      { key: 'host', value: 'github.com', neg: true },
+    ]);
+  });
+  it('matches the forge host case-insensitively as a substring', () => {
+    const p = pv('https://GHE.Corp.Example/a/b/pull/1');
+    expect(prHost(p)).toBe('ghe.corp.example');
+    expect(prTermMatches(p, { key: 'host', value: 'ghe.corp', neg: false })).toBe(true);
+    expect(prTermMatches(p, { key: 'host', value: 'github.com', neg: false })).toBe(false);
+    expect(prTermMatches(p, { key: 'host', value: 'github.com', neg: true })).toBe(true);
+  });
+  it('extracts hosts from git remotes', () => {
+    expect(remoteHost('git@github.com:a/b.git')).toBe('github.com');
+    expect(remoteHost('https://ghe.corp.example/a/b.git')).toBe('ghe.corp.example');
+    expect(remoteHost('ssh://git@ghe.corp:22/a/b')).toBe('ghe.corp:22');
+    expect(remoteHost('')).toBe('');
+  });
+  it('filters tasks by their repo remote host', () => {
+    const repos = [
+      { id: 'A', name: 'a', remote_url: 'git@github.com:x/a.git' },
+      { id: 'B', name: 'b', remote_url: 'git@ghe.corp.example:x/b.git' },
+    ] as never[];
+    const ts = { 1: { ...task('1', false), repo_id: 'A' }, 2: { ...task('2', false), repo_id: 'B' } } as Record<string, TaskView>;
+    const ids = (q: string) => buildSections('tasks', ts, [], repos, q).flatMap((s) => s.items).map((i) => i.taskId);
+    expect(ids('host:ghe')).toEqual(['2']);
+    expect(ids('-host:ghe')).toEqual(['1']);
+  });
+});
+
+describe('filter term helpers', () => {
+  it('cycles is:draft show / hide / only', () => {
+    expect(draftMode('foo')).toBe('show');
+    expect(draftMode(setTerm('foo', 'is', 'draft', 'neg'))).toBe('hide');
+    expect(setTerm('foo', 'is', 'draft', 'neg')).toBe('foo -is:draft');
+    expect(setTerm('foo -is:draft', 'is', 'draft', 'pos')).toBe('foo is:draft');
+    expect(setTerm('foo is:draft', 'is', 'draft', null)).toBe('foo');
+    expect(hasTerm('a IS:Draft', 'is', 'draft')).toBe(true);
+  });
+  it('reads the active host', () => {
+    expect(activeHost('x host:ghe.corp')).toBe('ghe.corp');
+    expect(activeHost('x -host:ghe.corp')).toBeNull();
+  });
+});

@@ -93,6 +93,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   // PR inbox: triage from the list or the open PR.
   { keys: 'u', command: 'pr.toggleSeen' },
   { keys: 'S', command: 'view.sort' },
+  { keys: 'g t', command: 'prs.table' },
+  { keys: 'g R', command: 'forge.poll' },
   { keys: 'g r', command: 'pr.refresh' },
   { keys: 'space v', command: 'pr.review' },
   { keys: 'space a', command: 'pr.address' },

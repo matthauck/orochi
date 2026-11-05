@@ -203,15 +203,35 @@ function seed(): MockPr[] {
     my_role: 'author', state: 'merged', last_activity: ago(4 * D), review_state: 'approved',
   }, { state: 'merged' });
   const p301 = mk('acme', 'webapp', 301, 'Try a different bundler', 'bob', { state: 'closed', last_activity: ago(12 * D) }, { state: 'closed' });
-  return [p482, p77, p512, p430, p501, p88, p497, p3, p510, p520, p12, p90, p455, p301];
+  // A second forge (GitHub Enterprise) so `host:` is demonstrable: one mine/draft, one review request, one watched draft.
+  const g = (over: Partial<Base> = {}): Partial<Base> => ({ forge: 'ghe', ...over });
+  const ghe = (n: number) => `https://ghe.corp.example/platform/billing/pull/${n}`;
+  const g214 = mk('platform', 'billing', 214, 'Invoice rounding: use banker\'s rounding', 'mhauck', g({
+    my_role: 'author', html_url: ghe(214), review_state: 'none', ci_state: 'failure', attention_since: ago(70 * 60), last_activity: ago(70 * 60),
+  }), { labels: ['billing'], additions: 64, deletions: 20, changed_files: 4, checks: checks(4, 1, 0, ['ci / unit']) });
+  const g220 = mk('platform', 'billing', 220, 'Add tax-exempt flag to customer model', 'gina', g({
+    html_url: ghe(220), review_requested: true, my_role: 'reviewer', attention_since: ago(6 * H), last_activity: ago(5 * H), ci_state: 'failure',
+  }), { requested_reviewers: ['mhauck'], labels: ['model'], additions: 210, deletions: 33, changed_files: 11, checks: checks(4, 1, 0, ['ci / migrations']) });
+  const g223 = mk('platform', 'billing', 223, 'WIP: proration engine', 'mhauck', g({
+    my_role: 'author', html_url: ghe(223), draft: true, ci_state: 'pending', last_activity: ago(9 * H), attention_since: ago(9 * H), last_seen: ago(8 * H),
+  }), { draft: true, mergeable_state: 'draft', labels: ['wip'], additions: 340, deletions: 12, changed_files: 8, checks: checks(3, 0, 2) });
+  const g225 = mk('platform', 'billing', 225, 'Spike: ledger event sourcing', 'dana', g({
+    html_url: ghe(225), draft: true, last_activity: ago(4 * H), ci_state: 'none',
+  }), { draft: true, mergeable_state: 'draft', labels: ['spike'], additions: 780, deletions: 0, changed_files: 15, checks: checks(0, 0, 0) });
+  return [p482, p77, p512, p430, p501, p88, p497, p3, p510, p520, p12, p90, p455, p301, g214, g220, g223, g225];
 }
 
 export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): InboxItem[] } {
   const prs = seed();
   const people = new Map<string, PersonTag[]>([['alice', ['watch', 'priority']], ['dana', ['watch']], ['erin', ['mute']]]);
+  const gheForge: ForgeStatus = {
+    id: 'ghe', kind: 'github', host: 'ghe.corp.example', enabled: true, me: 'mhauck', interval_secs: 0, polling: false,
+    last_poll_at: ago(75), last_poll_ok: true, last_error: null, last_poll_ms: 1210, next_poll_at: null,
+    rate_limit: { limit: 15000, remaining: 14820, reset: new Date(Date.now() + 30 * 60_000).toISOString() }, pr_count: 4, poll_errors: [],
+  };
   const forge: ForgeStatus = {
-    id: 'github', kind: 'github', host: 'github.com', enabled: true, me: 'mhauck', interval_secs: 60, polling: false,
-    last_poll_at: ago(42), last_poll_ok: true, last_error: null, last_poll_ms: 812, next_poll_at: new Date(Date.now() + 18_000).toISOString(),
+    id: 'github', kind: 'github', host: 'github.com', enabled: true, me: 'mhauck', interval_secs: 0, polling: false,
+    last_poll_at: ago(42), last_poll_ok: true, last_error: null, last_poll_ms: 812, next_poll_at: null,
     rate_limit: { limit: 5000, remaining: 4890, reset: new Date(Date.now() + 40 * 60_000).toISOString() }, pr_count: 12,
     poll_errors: [{ pr: 'vendor/sdk#3', message: '403 Resource protected by organization SAML enforcement' }],
   };
@@ -393,20 +413,25 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
         .sort((a, b) => (a.requested_since < b.requested_since ? -1 : 1));
     },
     async forgeStatus() {
-      return [structuredClone(forge)];
+      return [structuredClone(forge), structuredClone(gheForge)];
     },
     async forgePoll(id) {
-      if (id && id !== forge.id) throw new ApiError(404, 'not_found', `forge ${id} not found`);
-      forge.polling = true;
-      deps.emit({ type: 'forge_status', status: structuredClone(forge) });
-      await new Promise((res) => setTimeout(res, 600));
-      forge.polling = false;
-      forge.last_poll_at = now();
-      forge.last_poll_ms = 400 + Math.floor(Math.random() * 600);
-      forge.next_poll_at = new Date(Date.now() + 60_000).toISOString();
-      forge.rate_limit!.remaining -= 7;
-      deps.emit({ type: 'forge_status', status: structuredClone(forge) });
-      return [structuredClone(forge)];
+      if (id && id !== forge.id && id !== gheForge.id) throw new ApiError(404, 'not_found', `forge ${id} not found`);
+      const targets = [forge, gheForge].filter((f) => !id || f.id === id);
+      for (const f of targets) {
+        f.polling = true;
+        deps.emit({ type: 'forge_status', status: structuredClone(f) });
+      }
+      await new Promise((res) => setTimeout(res, 1200));
+      for (const f of targets) {
+        f.polling = false;
+        f.last_poll_at = now();
+        f.last_poll_ok = true;
+        f.last_poll_ms = 400 + Math.floor(Math.random() * 600);
+        if (f.rate_limit) f.rate_limit.remaining -= 7;
+        deps.emit({ type: 'forge_status', status: structuredClone(f) });
+      }
+      return [structuredClone(forge), structuredClone(gheForge)];
     },
   };
   return Object.assign(api, { inboxItems });

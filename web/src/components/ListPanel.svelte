@@ -1,14 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
-    currentRoute, cursorIndex, cyclePrSort, items, navigate, sections, setCursor, setCursorKey, setListMode, setShowSnoozed, store,
+    currentRoute, cursorIndex, cyclePrSort, items, navigate, sections, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
     toggleShowArchived, toggleShowDone, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
-  import { PR_SORT_LABEL, parseFilter, type ListMode } from '../lib/lists';
+  import { activeHost, draftMode, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
   import { isOpenRow, openTarget } from '../lib/nav';
   import { draftSignal, prSignal, taskSignal, type Signal } from '../lib/rowsignal';
+  import RefreshButton from './RefreshButton.svelte';
   import { isSnoozed } from '../lib/snooze';
 
   // Primary navigation: four places. Board/Tree are views of Tasks; Ignoring and the snooze/done/archive
@@ -108,6 +109,16 @@
   // ---- view menu ----
   let menuOpen = $state(false);
   let menuBtn: HTMLButtonElement | undefined = $state();
+  const hosts = $derived([...new Set(store.forge.filter((f) => f.enabled).map((f) => f.host.toLowerCase()))]);
+  const dMode = $derived(draftMode(ui.filter));
+  const curHost = $derived(activeHost(ui.filter));
+  function setDrafts(m: 'show' | 'hide' | 'only') {
+    ui.filter = setTerm(ui.filter, 'is', 'draft', m === 'only' ? 'pos' : m === 'hide' ? 'neg' : null);
+  }
+  function setHost(h: string | null) {
+    const rest = ui.filter.trim().split(/\s+/).filter((w) => w && !/^-?host:/i.test(w)).join(' ');
+    ui.filter = h ? `${rest} host:${h}`.trim() : rest;
+  }
   const menuDirty = $derived(prMode ? ui.showSnoozed || ui.prSort !== 'default' : ui.showDone || ui.showArchived);
   function closeMenu(refocus = false) {
     menuOpen = false;
@@ -161,8 +172,8 @@
   </nav>
 
   <div class="tools">
-    <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? 'Filter…  is:failing author:bob' : 'Filter…'} bind:value={ui.filter}
-      title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:. Prefix with - to negate.' : '/ to focus'}
+    <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? 'Filter…  is:failing -is:draft host:ghe' : 'Filter…  host:github.com'} bind:value={ui.filter}
+      title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:, host:. Prefix with - to negate (-is:draft hides drafts).' : '/ to focus. host: filters by the repo remote host (host:github.com).'}
       onkeydown={(e) => { if (e.key === 'Escape') { ui.filter = ''; (e.target as HTMLElement).blur(); e.stopPropagation(); } if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
     <div class="menuwrap">
       <button class="menu-btn" class:dirty={menuDirty} bind:this={menuBtn} aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)} title="View options">
@@ -177,10 +188,36 @@
             <label class="mi"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> Show snoozed and muted</label>
             <button class="mi" onclick={cyclePrSort}>Order: <strong>{PR_SORT_LABEL[ui.prSort]}</strong></button>
             <div class="sep"></div>
+            <div class="grp" role="group" aria-label="Draft PRs"><span class="lbl">Drafts</span>
+              {#each [['show', 'Show'], ['hide', 'Hide'], ['only', 'Only']] as [m, l]}
+                <button class="chipb" class:on={dMode === m} aria-pressed={dMode === m} onclick={() => setDrafts(m as 'show' | 'hide' | 'only')}>{l}</button>
+              {/each}
+            </div>
+            {#if ui.listMode === 'prs'}
+              <label class="mi"><input type="checkbox" checked={ui.prTable} onchange={() => setPrTable(!ui.prTable)} /> Table in the main pane <span class="sub">g t</span></label>
+            {/if}
+            {#if hosts.length > 1}
+              <div class="grp" role="group" aria-label="Host"><span class="lbl">Host</span>
+                <button class="chipb" class:on={!curHost} aria-pressed={!curHost} onclick={() => setHost(null)}>Any</button>
+                {#each hosts as h}
+                  <button class="chipb" class:on={curHost === h} aria-pressed={curHost === h} onclick={() => setHost(h)}>{h}</button>
+                {/each}
+              </div>
+            {/if}
+            <div class="sep"></div>
             <button class="mi" class:on={ui.listMode === 'ignoring'} onclick={() => { setListMode(ui.listMode === 'ignoring' ? 'inbox' : 'ignoring'); closeMenu(); }}>
               {ui.listMode === 'ignoring' ? 'Back to inbox' : 'Ignoring report'}<span class="sub">review requests you never opened</span>
             </button>
           {:else}
+            {#if hosts.length > 1}
+              <div class="grp" role="group" aria-label="Host"><span class="lbl">Host</span>
+                <button class="chipb" class:on={!curHost} aria-pressed={!curHost} onclick={() => setHost(null)}>Any</button>
+                {#each hosts as h}
+                  <button class="chipb" class:on={curHost === h} aria-pressed={curHost === h} onclick={() => setHost(h)}>{h}</button>
+                {/each}
+              </div>
+              <div class="sep"></div>
+            {/if}
             <label class="mi"><input type="checkbox" checked={ui.showDone} onchange={toggleShowDone} /> Show done tasks</label>
             <label class="mi"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> Show archived tasks</label>
           {/if}
@@ -190,6 +227,10 @@
       {/if}
     </div>
   </div>
+
+  {#if prMode && store.forge.some((f) => f.enabled)}
+    <div class="syncbar"><RefreshButton /></div>
+  {/if}
 
   {#if group === 'tasks'}
     <div class="seg" role="group" aria-label="Task view">
@@ -216,19 +257,23 @@
           {:else if emptyInbox.kind === 'offline'}
             <p class="lead">Not connected to the daemon.</p>
             <p class="hint">{ui.conn === 'connecting' ? 'Connecting…' : 'Reconnecting; the inbox fills in once it is back.'}</p>
+          {:else if emptyInbox.kind === 'not_synced'}
+            <p class="lead">Not synced yet.</p>
+            <p class="hint">GitHub ({emptyInbox.hosts.join(', ')}) only syncs when you ask. Refresh to pull your PRs and review requests.</p>
+            <RefreshButton />
           {:else if emptyInbox.kind === 'syncing'}
             <p class="lead">Syncing with {emptyInbox.hosts.join(', ')}…</p>
             <p class="hint">The first poll hasn't finished, so PRs may still show up here.</p>
           {:else if emptyInbox.kind === 'sync_failed'}
             <p class="lead">Can't confirm inbox zero.</p>
-            <p class="hint">The last sync with {emptyInbox.hosts.join(', ')} failed{emptyInbox.error ? `: ${emptyInbox.error}` : ''}. Retry with “Poll forges now” in the palette.</p>
+            <p class="hint">The last sync with {emptyInbox.hosts.join(', ')} failed{emptyInbox.error ? `: ${emptyInbox.error}` : ''}. Retry with Refresh (g R).</p>
           {:else}
             <p class="lead"><strong>Inbox zero.</strong> Nothing needs you right now.</p>
             <p class="hint">{#if emptyInbox.prs}Review requests, feedback on your PRs, failing CI and agents waiting on you land here. <kbd>space</kbd> <kbd>o</kbd> lists every open PR.{:else}Agents waiting on you land here. No forge is configured, so PRs aren't tracked (see the README).{/if}</p>
           {/if}
         {:else if ui.listMode === 'prs'}
           <p class="lead">No open pull requests mirrored yet.</p>
-          <p class="hint">{store.forge.length ? 'Poll the forge from the palette (“Poll forges now”).' : 'No forge is configured; see the README.'}</p>
+          <p class="hint">{store.forge.length ? 'Press Refresh (g R) to sync from the forge.' : 'No forge is configured; see the README.'}</p>
         {:else if ui.listMode === 'ignoring'}
           <p class="lead">Nothing ignored.</p><p class="hint">Every review request has been opened.</p>
         {:else if ui.listMode === 'drafts'}
@@ -254,6 +299,7 @@
           <span class="l1">
             {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
             <span class="title" class:unseen={p?.unseen}>{it.draft?.title ?? it.task?.title ?? it.inbox?.title ?? ''}</span>
+            {#if p?.draft}<span class="draftb" title="Draft pull request">Draft</span>{/if}
             <span class="age" title={it.since ?? ''}>{ageOf(it.since)}</span>
           </span>
           <span class="l2">
@@ -300,9 +346,15 @@
   .mi:hover { background: var(--bg-hover); }
   .mi .sub { font-size: var(--fs-xs); color: var(--fg-faint); }
   .mi.on { color: var(--accent); }
+  .grp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px; }
+  .grp .lbl { font-size: var(--fs-sm); color: var(--fg-dim); margin-right: 4px; min-width: 44px; }
+  .chipb { font-size: var(--fs-xs); padding: 1px 9px; border-radius: var(--r-pill); background: transparent; color: var(--fg-dim); }
+  .chipb.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); font-weight: 600; }
+  .draftb { flex: none; font-size: 11px; font-weight: 600; color: var(--fg-faint); border: 1px solid var(--border-strong); border-radius: var(--r-pill); padding: 0 6px; line-height: 15px; }
   .sep { height: 1px; background: var(--border); margin: var(--sp-1) 0; }
   .tip { padding: 4px 10px 6px; font-size: var(--fs-xs); color: var(--fg-faint); }
 
+  .syncbar { padding: 0 var(--sp-2) var(--sp-2); }
   .seg { display: flex; margin: 0 var(--sp-2) var(--sp-2); padding: 2px; background: var(--bg-sunk); border-radius: var(--r); gap: 2px; }
   .seg button { flex: 1; border: 0; background: transparent; padding: 2px 6px; font-size: var(--fs-sm); color: var(--fg-dim); border-radius: var(--r-sm); }
   .seg button.active { background: var(--bg-elev); color: var(--fg); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
