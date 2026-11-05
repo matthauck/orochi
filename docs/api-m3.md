@@ -217,7 +217,7 @@ host = "github.com"            # or a GHE host, e.g. "ghe.example.com"
 # api_url = "https://ghe.example.com/api/v3"        # REST override (default derived from host)
 # graphql_url = "https://ghe.example.com/api/graphql"
 # token = "ghp_..."            # optional; else GH_TOKEN/GITHUB_TOKEN (GH_ENTERPRISE_TOKEN for GHE), else `gh auth token --hostname <host>`
-poll_interval_secs = 60        # default 60
+poll_interval_secs = 300       # default 300 (5 minutes)
 enabled = true                 # default true; set false to keep the entry but not poll
 exclude_owners = ["example-org"]    # case-insensitive owner/org logins; default ["example-org"] when omitted.
                                # Setting it replaces the default; [] is allowed (no exclusion).

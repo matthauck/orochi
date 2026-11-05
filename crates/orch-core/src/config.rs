@@ -173,7 +173,7 @@ impl Default for ForgeConfig {
             api_url: None,
             graphql_url: None,
             token: None,
-            poll_interval_secs: 60,
+            poll_interval_secs: 300,
             enabled: true,
             exclude_owners: vec!["example-org".into()],
         }
@@ -323,7 +323,7 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 # id = "github"
 # kind = "github"
 # host = "github.com"
-# poll_interval_secs = 60
+# poll_interval_secs = 300
 # exclude_owners = ["example-org"]
 
 ## ---- Push notifications via ntfy (off until you uncomment this) ----
