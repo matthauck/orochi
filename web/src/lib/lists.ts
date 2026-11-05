@@ -46,8 +46,9 @@ export function buildSections(
   inbox: InboxItem[],
   repos: Repo[],
   filter = '',
+  showDone = false,
 ): Section[] {
-  const all = Object.values(tasks).filter((t) => !t.done_at);
+  const all = Object.values(tasks).filter((t) => showDone || !t.done_at);
   const f = filter.trim().toLowerCase();
   const match = (t: TaskView) =>
     !f ||

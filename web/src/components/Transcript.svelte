@@ -83,7 +83,7 @@
               <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
             </div>
           {:else if e.type === 'permission_prompt'}
-            {@const live = e.decision === null && pendingIds.has(e.permission_id)}
+            {@const live = e.decision === null && pendingIds.has(e.permission_id) && !task.done_at}
             <div class="perm" class:live class:focus={live && e.permission_id === firstPending}>
               <div class="phead">
                 <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>

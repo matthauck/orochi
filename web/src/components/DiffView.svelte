@@ -40,11 +40,16 @@
   const version = $derived(live ? (store.diffVersion[task.id] ?? 0) : 0);
   let reqSeq = 0;
   let wholeLoaded = false;
+  let lastKey = '';
 
   $effect(() => {
     const { from, to } = refs;
     version; // refetch on DiffChanged / turn_snapshotted while live
     const id = task.id;
+    // Dedupe: a re-run with the same request (e.g. ui.diff and the live version changing together) is a no-op.
+    const key = `${id}|${from}|${to}|${version}`;
+    if (key === lastKey) return;
+    lastKey = key;
     const my = ++reqSeq;
     untrack(() => { loading = true; });
     api.diff(id, { from, to }).then(
@@ -59,6 +64,7 @@
       (e) => {
         if (my !== reqSeq) return;
         error = errMsg(e);
+        lastKey = ''; // allow retry
         loading = false;
         data = null;
         ui.diffFiles = [];
@@ -319,7 +325,7 @@
 <div class="wrap">
   <div class="bar">
     <div class="seg" role="group" aria-label="Diff view">
-      <button class:on={ui.diff.mode === 'whole'} onclick={() => setMode('whole')} title="base → live working tree">Whole change</button>
+      <button class:on={ui.diff.mode === 'whole'} onclick={() => setMode('whole')} title={task.done_at ? 'base → final snapshot' : 'base → live working tree'}>Whole change</button>
       <button class:on={ui.diff.mode === 'turn'} disabled={nTurns === 0} onclick={() => setMode('turn')} title="One turn: [t / ]t">Per turn</button>
       <button class:on={ui.diff.mode === 'seen'} onclick={() => setMode('seen')} title="Changes since you last looked">Since I looked</button>
       <button class:on={ui.diff.mode === 'range'} disabled={nTurns === 0} onclick={() => setMode('range')} title="Any two snapshots">Range</button>
@@ -339,7 +345,7 @@
         </select>
         →
         <select bind:value={ui.diff.rangeTo} aria-label="To">
-          <option value={0}>live</option>
+          <option value={0}>{task.done_at ? 'latest' : 'live'}</option>
           {#each Array.from({ length: nTurns }, (_, i) => i + 1) as n}<option value={n}>{`turn ${n}`}</option>{/each}
         </select>
       </div>
@@ -352,7 +358,7 @@
         <button class="primary" onclick={openEditor} title="Comment on the selection or cursor line (c)">Comment{range ? ` ${range.start === range.end ? 'L' + range.start : `L${range.start}-${range.end}`}` : ''} <kbd>c</kbd></button>
       </span>
     {/if}
-    {#if live}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
+    {#if live && !task.done_at}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
     {#if data}<span class="stats dim">{data.stats.files} files <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span> · {viewedCount} viewed</span>{/if}
     <button class="ghost hide-sm" onclick={() => (showTree = !showTree)} title="Toggle file tree">Files</button>
     <button class="ghost hide-sm" onclick={toggleLayout} title="Side-by-side / unified">{ui.layout === 'split' ? 'Split' : 'Unified'}</button>

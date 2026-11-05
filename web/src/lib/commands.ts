@@ -3,8 +3,8 @@
 import {
   api, cancelEditor, currentTask, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openTask,
-  pendingComments, replyToComment, sendComments, sendPending, setCommentStatus, setListMode, setTab,
-  startNewTask, toast, toggleLayout, ui,
+  pendingComments, replyToComment, sendComments, sendPending, setCommentStatus, setListMode, setTab, toggleShowDone,
+  startNewTask, store, toast, toggleLayout, ui,
 } from './app.svelte';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
@@ -111,6 +111,8 @@ export const COMMANDS: Command[] = [
     }),
   ),
 
+  { id: 'view.showDone', title: 'Toggle: show done tasks', category: 'View', run: () => { toggleShowDone(); toast(ui.showDone ? 'Showing done tasks' : 'Hiding done tasks'); } },
+
   { id: 'nav.down', title: 'Move down', category: 'Navigate', hidden: true, run: () => move(1) },
   { id: 'nav.up', title: 'Move up', category: 'Navigate', hidden: true, run: () => move(-1) },
   { id: 'nav.top', title: 'Go to top', category: 'Navigate', run: () => jump(false) },
@@ -130,7 +132,7 @@ export const COMMANDS: Command[] = [
   { id: 'tab.pr', title: 'Tab: PR', category: 'Task', when: hasTask, run: () => setTab('pr') },
 
   {
-    id: 'composer.focus', title: 'Write a message to the agent', category: 'Task', when: hasTask,
+    id: 'composer.focus', title: 'Write a message to the agent', category: 'Task', when: () => hasTask() && !currentTask()?.done_at,
     run: () => { ui.tab = 'transcript'; ui.focus = 'pane'; ui.mobilePane = true; ui.composerTick++; },
   },
   { id: 'permission.allow', title: 'Approve permission', category: 'Task', when: () => !!focusedPermissionId(), run: () => void decide(focusedPermissionId()!, 'allow') },
@@ -138,10 +140,10 @@ export const COMMANDS: Command[] = [
   { id: 'permission.deny', title: 'Deny permission', category: 'Task', when: () => !!focusedPermissionId(), run: () => void decide(focusedPermissionId()!, 'deny') },
   {
     id: 'task.interrupt', title: 'Interrupt the agent', category: 'Task',
-    when: () => hasTask() && !window.getSelection()?.toString(),
+    when: () => hasTask() && !currentTask()?.done_at && !window.getSelection()?.toString(),
     run: () => void interrupt(ui.taskId!),
   },
-  { id: 'task.done', title: 'Mark done and release slot', category: 'Task', when: () => !!(ui.taskId ?? items()[ui.cursor]?.taskId), run: () => void markDone((ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId!) },
+  { id: 'task.done', title: 'Mark done and release slot', category: 'Task', when: () => { const id = (ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId; return !!id && !store.tasks[id]?.done_at; }, run: () => void markDone((ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId!) },
   { id: 'task.snooze', title: 'Snooze (not implemented until M3)', category: 'Task', run: () => toast('Snooze is not implemented yet') },
   { id: 'repo.discover', title: 'Discover repos', category: 'Repos', run: () => void discoverRepos() },
   { id: 'repo.add', title: 'Add repo by URL…', category: 'Repos', run: () => startNewTask() },

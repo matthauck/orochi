@@ -8,12 +8,13 @@
   import Palette from './components/Palette.svelte';
   import HelpOverlay from './components/HelpOverlay.svelte';
   import NewTask from './components/NewTask.svelte';
+  import ConfirmDone from './components/ConfirmDone.svelte';
 
   const matcher = new SequenceMatcher(bindings);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tokenInput = $state('');
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm;
 
   function isTyping(t: EventTarget | null): boolean {
     const el = t as HTMLElement | null;
@@ -103,6 +104,7 @@
 {#if ui.palette.open}<Palette />{/if}
 {#if ui.help}<HelpOverlay />{/if}
 {#if ui.newTask.open}<NewTask />{/if}
+{#if ui.confirm}<ConfirmDone />{/if}
 
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">

@@ -42,6 +42,9 @@
   }
 </script>
 
+{#if task.done_at}
+  <div class="composer doneState" role="status">This task is done. Messages, approvals and interrupts are disabled; the diff shows its final snapshots.</div>
+{:else}
 <div class="composer">
   <textarea
     bind:this={el}
@@ -56,9 +59,11 @@
     <button class="primary" disabled={!text.trim() || sending} onclick={send}>{running ? 'Steer' : 'Send'} <kbd>⏎</kbd></button>
   </div>
 </div>
+{/if}
 
 <style>
   .composer { display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--bg-elev); }
+  .doneState { color: var(--fg-dim); font-size: 12.5px; justify-content: center; }
   textarea { flex: 1; resize: none; max-height: 200px; line-height: 1.4; }
   .btns { display: flex; gap: 6px; }
   .btns kbd { background: transparent; border-color: color-mix(in srgb, currentColor 40%, transparent); color: inherit; }

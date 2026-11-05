@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { items, openTask, sections, setListMode, ui } from '../lib/app.svelte';
+  import { items, openTask, sections, setListMode, toggleShowDone, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import type { ListMode } from '../lib/lists';
   import StateBadge from './StateBadge.svelte';
@@ -22,6 +22,7 @@
     {#each modes as [m, label]}
       <button class="ghost" class:active={ui.listMode === m} role="tab" aria-selected={ui.listMode === m} onclick={() => setListMode(m)}>{label}</button>
     {/each}
+    <label class="done-toggle" title="Include done tasks in the list"><input type="checkbox" checked={ui.showDone} onchange={toggleShowDone} /> done</label>
   </div>
   <div class="filter">
     <input type="text" data-filter placeholder="Filter  (/)" bind:value={ui.filter}
@@ -52,7 +53,7 @@
             {/if}
           </div>
           <div class="l3">
-            {#if t}<StateBadge state={t.agent_state} turn={t.turn} />{/if}
+            {#if t?.done_at}<span class="donechip">done</span>{:else if t}<StateBadge state={t.agent_state} turn={t.turn} />{/if}
             {#if it.inbox && ui.listMode === 'inbox'}<span class="kind">{kindLabel[it.inbox.kind]}</span>{/if}
             {#if t && t.pending_permissions > 0}<span class="perm">{t.pending_permissions} pending</span>{/if}
             {#if t && t.turn_count > 0}<span class="turns">{t.turn_count} turn{t.turn_count === 1 ? '' : 's'}</span>{/if}
@@ -68,6 +69,9 @@
   .modes { display: flex; gap: 2px; padding: 6px 8px 0; }
   .modes button { padding: 2px 8px; color: var(--fg-dim); border-radius: 5px; }
   .modes button.active { background: var(--bg-sel); color: var(--fg); font-weight: 600; }
+  .done-toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--fg-dim); cursor: pointer; }
+  .donechip { font-size: 10.5px; color: var(--fg-faint); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; }
+  .modes { align-items: center; }
   .filter { padding: 6px 8px; }
   .filter input { width: 100%; }
   .scroll { flex: 1; overflow-y: auto; padding-bottom: 12px; }

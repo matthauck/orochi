@@ -5,6 +5,7 @@ import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { buildSections, flatItems, type ListItem, type ListMode, type Section } from './lists';
 import { createMockApi } from './mock';
+import { fetchAllEntries } from './paginate';
 import { applyEvent, emptyState, upsertEntry, type State } from './reduce';
 import type { Comment, CommentAnchor, Decision, TaskView } from './types';
 
@@ -31,6 +32,10 @@ export const ui = $state({
   listMode: (lsGet('orch.listMode') as ListMode | null) ?? ('inbox' as ListMode),
   cursor: 0,
   filter: '',
+  /** List done tasks too (passes include_done=true). */
+  showDone: lsGet('orch.showDone') === '1',
+  /** In-app confirm dialog (replaces window.confirm). */
+  confirm: null as null | { taskId: string; title: string; message: string },
   taskId: null as string | null,
   tab: 'transcript' as Tab,
   focus: 'list' as 'list' | 'pane',
@@ -138,9 +143,12 @@ export async function refetchInbox() {
 export async function refetchAll() {
   try {
     const [tasks, repos, inbox, perms] = await Promise.all([
-      api.listTasks(), api.listRepos(), api.inbox(), api.listPermissions(),
+      api.listTasks({ include_done: ui.showDone }), api.listRepos(), api.inbox(), api.listPermissions(),
     ]);
+    const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
+    // Keep the open task (e.g. a done one while "show done" is off) instead of letting it vanish.
+    if (open) store.tasks[open.id] = open;
     store.repos = repos;
     store.inbox = inbox;
     store.permissions = Object.fromEntries(perms.map((p) => [p.id, p]));
@@ -156,8 +164,10 @@ export async function loadTask(id: string, force = false) {
     store.transcripts[id] ??= [];
     const list = store.transcripts[id];
     const after = transcriptLoaded.has(id) ? Math.max(0, (list[list.length - 1]?.seq ?? 1) - 1) : 0;
-    const [tr, turns, comments] = await Promise.all([api.transcript(id, after), api.turns(id), api.listComments(id)]);
-    for (const e of tr.entries) upsertEntry(list, e);
+    const [entries, turns, comments] = await Promise.all([
+      fetchAllEntries((a, l) => api.transcript(id, a, l), after), api.turns(id), api.listComments(id),
+    ]);
+    for (const e of entries) upsertEntry(list, e);
     store.turns[id] = turns;
     store.comments[id] = comments;
     transcriptLoaded.add(id);
@@ -173,7 +183,7 @@ export function saveToken(t: string) {
 
 // ---------- derived helpers ----------
 export function sections(): Section[] {
-  return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter);
+  return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone);
 }
 export const items = (): ListItem[] => flatItems(sections());
 export const currentTask = (): TaskView | null => (ui.taskId ? (store.tasks[ui.taskId] ?? null) : null);
@@ -197,6 +207,14 @@ export function focusedPermissionId(): string | null {
 }
 
 // ---------- actions ----------
+export function setShowDone(v: boolean) {
+  ui.showDone = v;
+  ui.cursor = 0;
+  lsSet('orch.showDone', v ? '1' : '0');
+  void refetchAll();
+}
+export const toggleShowDone = () => setShowDone(!ui.showDone);
+
 export function setListMode(m: ListMode) {
   ui.listMode = m;
   ui.cursor = 0;
@@ -253,15 +271,25 @@ export async function interrupt(taskId: string) {
 }
 
 export async function markDone(taskId: string) {
+  if (store.tasks[taskId]?.done_at) return;
   try {
     await api.markDone(taskId, false);
     toast('Task marked done');
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
-      if (confirm(`${e.message}\n\nMark done anyway?`)) await guard(api.markDone(taskId, true));
+      ui.confirm = { taskId, title: store.tasks[taskId]?.title ?? taskId, message: e.message };
     } else toast(errMsg(e), 'error');
   }
 }
+
+export async function confirmForceDone() {
+  const c = ui.confirm;
+  ui.confirm = null;
+  if (!c) return;
+  const r = await guard(api.markDone(c.taskId, true));
+  if (r) toast('Task marked done (forced)');
+}
+export const cancelConfirm = () => (ui.confirm = null);
 
 export async function createTask(repoId: string, prompt: string, title?: string) {
   const t = await guard(api.createTask({ repo_id: repoId, prompt, title: title || undefined, kind: 'work' }));

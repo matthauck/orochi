@@ -28,12 +28,14 @@
           {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
         </div>
       </div>
-      <div class="badges"><StateBadge state={task.agent_state} turn={task.turn} /></div>
+      <div class="badges">{#if task.done_at}<span class="donechip">done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}</div>
       <div class="actions">
-        {#if task.agent_state === 'running'}
-          <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
+        {#if !task.done_at}
+          {#if task.agent_state === 'running'}
+            <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
+          {/if}
+          <button class="ghost" onclick={() => markDone(task.id)} title="Mark done (D)">Done</button>
         {/if}
-        <button class="ghost" onclick={() => markDone(task.id)} title="Mark done (D)">Done</button>
       </div>
     </div>
     <div class="tabs" role="tablist">
@@ -67,6 +69,7 @@
   .titles { flex: 1; min-width: 0; }
   .title { font-weight: 650; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sub { display: flex; gap: 10px; color: var(--fg-dim); font-size: 11.5px; overflow: hidden; white-space: nowrap; }
+  .donechip { font-size: 11px; color: var(--fg-dim); border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; }
   .badges { display: flex; gap: 5px; }
   .actions { display: flex; gap: 6px; }
   .tabs { display: flex; gap: 2px; padding: 4px 10px 0; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
