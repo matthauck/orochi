@@ -33,3 +33,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings   # keep clean
 cargo fmt --all
 ```
+
+## Hard rule: live GitHub
+
+Never run anything against the `example-org` GitHub org: no polls, API calls, live tests (`--ignored`), clones or pushes touching example-org/* repos. `involves:@me` searches reach example-org PRs, so do not run the forge live test or a forge-enabled daemon against github.com unless it is scoped to exclude that org. When in doubt, skip the live check and use the fakes.
