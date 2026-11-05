@@ -1,6 +1,4 @@
 /target
-node_modules/
-/web/dist/
-*.db
-*.db-*
+node_modules
+/web/dist
 .DS_Store

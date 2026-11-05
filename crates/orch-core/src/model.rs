@@ -1,0 +1,272 @@
+//! Domain model from docs/design.md "Core concepts and data model".
+
+use crate::ids::*;
+use crate::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Status axis 1: what the agent process is doing (from the harness event stream).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Running,
+    WaitingPermission,
+    WaitingInput,
+    Idle,
+    Errored,
+    Stopped,
+}
+
+/// Status axis 2: whose move it is (derived, see `turn::derive_turn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    Me,
+    Agent,
+    Others,
+    Nobody,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Repo {
+    pub id: RepoId,
+    /// Short name, e.g. `orch`.
+    pub name: String,
+    /// `<owner>/<name>` when known.
+    pub full_name: Option<String>,
+    /// Repo root dir (contains `.bare/`, `wt/`, `.orch/`).
+    pub root_path: PathBuf,
+    pub bare_path: PathBuf,
+    pub remote_url: String,
+    pub default_branch: String,
+    /// Forge config id (M3); `None` until a forge is attached.
+    pub forge_id: Option<String>,
+    pub pool_size: u32,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotState {
+    Free,
+    Leased,
+    Dirty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub id: SlotId,
+    pub repo_id: RepoId,
+    /// Slot name, e.g. `00` or `review-1234`.
+    pub name: String,
+    pub path: PathBuf,
+    pub state: SlotState,
+    pub leased_task: Option<TaskId>,
+    pub last_reset: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Work,
+    Review,
+    Triage,
+    Scratch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    pub title: String,
+    pub repo_id: RepoId,
+    pub slot_id: Option<SlotId>,
+    pub branch: Option<String>,
+    pub kind: TaskKind,
+    /// Merge-base commit recorded at lease time (turn 0 of snapshots).
+    pub base_commit: Option<String>,
+    pub pr_number: Option<u64>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    /// Set when the user marks the task done (slot released).
+    pub done_at: Option<Timestamp>,
+    /// Last time the user viewed the task's diff ("seen" snapshot), turn number.
+    pub seen_turn: Option<u32>,
+}
+
+/// One harness process run for a task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: SessionId,
+    pub task_id: TaskId,
+    /// Harness name, e.g. `claude`.
+    pub harness: String,
+    /// The harness's own session id (for `--resume`).
+    pub harness_session_id: Option<String>,
+    pub state: AgentState,
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    pub usage: Usage,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub cost_usd: f64,
+}
+
+impl Usage {
+    pub fn add(&mut self, o: &Usage) {
+        self.input_tokens += o.input_tokens;
+        self.output_tokens += o.output_tokens;
+        self.cache_read_tokens += o.cache_read_tokens;
+        self.cache_creation_tokens += o.cache_creation_tokens;
+        self.cost_usd += o.cost_usd;
+    }
+}
+
+/// One agent turn inside a session (the spec's `Turn` entity; named `TurnRecord`
+/// to avoid clashing with the `Turn` whose-move enum).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TurnRecord {
+    /// 1-based turn number within the task. Turn 0 is the base and has no record.
+    pub n: u32,
+    pub task_id: TaskId,
+    pub session_id: Option<SessionId>,
+    /// Snapshot commit sha under `refs/orch/<task>/<n>`.
+    pub snapshot_ref: Option<String>,
+    pub summary: Option<String>,
+    pub files_touched: Vec<String>,
+    pub usage: Usage,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrRole {
+    Author,
+    Reviewer,
+    Watching,
+}
+
+/// Minimal forge PR mirror (filled in M3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub forge: String,
+    pub number: u64,
+    pub repo: String,
+    pub author: String,
+    pub my_role: PrRole,
+    /// open | merged | closed
+    pub state: String,
+    pub review_state: Option<String>,
+    pub ci_state: Option<String>,
+    pub last_activity: Option<Timestamp>,
+    pub last_seen: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxKind {
+    /// Agent needs a permission decision.
+    Permission,
+    /// Agent finished a turn (idle) and awaits my next message.
+    TurnFinished,
+    /// Session errored.
+    Error,
+    /// Draft (review/reply/push) to approve (M4).
+    Draft,
+    /// Activity on my PR (M3).
+    PrActivity,
+    /// Review requested of me (M3).
+    ReviewRequest,
+    /// Watched-author activity (M3).
+    Watching,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InboxItem {
+    pub id: InboxId,
+    pub kind: InboxKind,
+    pub task_id: Option<TaskId>,
+    /// Pending permission id when `kind == permission`.
+    pub permission_id: Option<PermissionId>,
+    pub title: String,
+    /// When the item started waiting on me.
+    pub since: Timestamp,
+    pub snoozed_until: Option<Timestamp>,
+}
+
+/// Minimal rule (M4): event -> action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub name: String,
+    pub on: String,
+    #[serde(default)]
+    pub when: serde_json::Value,
+    #[serde(rename = "do")]
+    pub action: serde_json::Value,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonTag {
+    Watch,
+    Mute,
+    Priority,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub login: String,
+    pub tags: Vec<PersonTag>,
+}
+
+/// Decision on a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Deny,
+}
+
+/// A permission request from the harness awaiting the user's decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingPermission {
+    pub id: PermissionId,
+    pub task_id: TaskId,
+    pub session_id: SessionId,
+    pub tool: String,
+    pub input: serde_json::Value,
+    pub requested_at: Timestamp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enums_are_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&AgentState::WaitingPermission).unwrap(),
+            "\"waiting_permission\""
+        );
+        assert_eq!(serde_json::to_string(&Turn::Me).unwrap(), "\"me\"");
+        assert_eq!(
+            serde_json::to_string(&TaskKind::Review).unwrap(),
+            "\"review\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SlotState::Dirty).unwrap(),
+            "\"dirty\""
+        );
+    }
+}

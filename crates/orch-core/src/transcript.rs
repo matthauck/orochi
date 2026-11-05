@@ -1,0 +1,105 @@
+//! Stable JSON shape for transcript entries (stored, served over HTTP, pushed over WS).
+
+use crate::ids::*;
+use crate::model::Decision;
+use crate::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// One transcript entry. `seq` is monotonically increasing per task (starts at 1).
+///
+/// JSON: `{ "seq": 12, "task_id": "...", "session_id": "...", "ts": "...",
+///          "type": "assistant_text", "text": "..." }` -- the `type` tag and
+/// variant fields are flattened next to the envelope fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptEntry {
+    pub seq: u64,
+    pub task_id: TaskId,
+    pub session_id: Option<SessionId>,
+    pub ts: Timestamp,
+    #[serde(flatten)]
+    pub kind: TranscriptKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TranscriptKind {
+    /// Message from the user. `queued` = sent mid-turn as a steer.
+    UserMessage {
+        text: String,
+        #[serde(default)]
+        queued: bool,
+    },
+    /// Assistant prose. Streaming deltas are coalesced by the daemon into one
+    /// entry per assistant message; `partial` is true while it is still growing
+    /// (clients replace by `message_id`).
+    AssistantText {
+        message_id: String,
+        text: String,
+        #[serde(default)]
+        partial: bool,
+    },
+    ToolUse {
+        tool_use_id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        ok: bool,
+        /// Possibly truncated summary/output.
+        summary: String,
+    },
+    /// A permission prompt for the user; `decision` is filled once resolved.
+    PermissionPrompt {
+        permission_id: PermissionId,
+        tool: String,
+        input: serde_json::Value,
+        decision: Option<Decision>,
+    },
+    /// System notices and errors (init, interrupted, process exited, ...).
+    System { level: SystemLevel, text: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_shape_is_flat_and_tagged() {
+        let e = TranscriptEntry {
+            seq: 1,
+            task_id: TaskId::from("T1"),
+            session_id: None,
+            ts: crate::now(),
+            kind: TranscriptKind::AssistantText {
+                message_id: "m1".into(),
+                text: "hi".into(),
+                partial: false,
+            },
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["type"], "assistant_text");
+        assert_eq!(v["text"], "hi");
+        assert_eq!(v["seq"], 1);
+        let back: TranscriptEntry = serde_json::from_value(v).unwrap();
+        assert_eq!(back, e);
+    }
+
+    #[test]
+    fn user_message_defaults_queued() {
+        let v = serde_json::json!({"seq":2,"task_id":"T","session_id":null,"ts":"2026-01-01T00:00:00Z","type":"user_message","text":"yo"});
+        let e: TranscriptEntry = serde_json::from_value(v).unwrap();
+        assert!(matches!(
+            e.kind,
+            TranscriptKind::UserMessage { queued: false, .. }
+        ));
+    }
+}

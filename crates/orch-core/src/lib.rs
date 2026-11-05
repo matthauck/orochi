@@ -1,0 +1,26 @@
+//! orch-core: domain types, turn derivation, event/transcript wire types and config.
+//!
+//! Everything here is pure (no IO except config file parsing helpers) so every other
+//! crate and the web client contract (docs/api.md) can depend on it.
+
+pub mod config;
+pub mod event;
+pub mod ids;
+pub mod model;
+pub mod transcript;
+pub mod turn;
+
+pub use config::Config;
+pub use event::Event;
+pub use ids::*;
+pub use model::*;
+pub use transcript::{TranscriptEntry, TranscriptKind};
+pub use turn::{derive_turn, TurnInputs};
+
+/// All timestamps are UTC, serialized as RFC 3339 strings.
+pub type Timestamp = chrono::DateTime<chrono::Utc>;
+
+/// Current time helper.
+pub fn now() -> Timestamp {
+    chrono::Utc::now()
+}

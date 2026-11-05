@@ -1,0 +1,241 @@
+# orch HTTP + WebSocket API (v1)
+
+Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire types are defined in `orch-core` (`crates/orch-core/src`); this document gives the exact JSON.
+
+## Conventions
+
+- Base URL: `http://127.0.0.1:7878` (config `bind`). All endpoints are under `/api` except `/internal`.
+- JSON in/out, `Content-Type: application/json`. Field names and enum values are `snake_case`.
+- IDs are ULID strings. Timestamps are RFC 3339 UTC (`2026-11-05T12:34:56.789Z`).
+- **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. The WebSocket also accepts `?token=<token>`. Token lives in `<data_dir>/token` (0600), printed by `orch token`. Missing/invalid -> `401`.
+- **Errors**: non-2xx responses have body `{"error": {"code": "not_found", "message": "task X not found"}}`. Codes: `bad_request` (400), `unauthorized` (401), `not_found` (404), `conflict` (409), `internal` (500).
+- Lists are returned bare (JSON arrays) unless noted. No pagination in v1.
+- Web client static files are served at `/` from `web_dir` if configured (SPA fallback to `index.html`).
+
+## Shared shapes
+
+```jsonc
+// Turn = "me" | "agent" | "others" | "nobody"
+// AgentState = "running" | "waiting_permission" | "waiting_input" | "idle" | "errored" | "stopped"
+// TaskKind = "work" | "review" | "triage" | "scratch"
+// SlotState = "free" | "leased" | "dirty"
+
+// Repo
+{ "id": "01J...", "name": "orch", "full_name": "mhauck/orch", "root_path": "/Users/me/src/github.com/mhauck/orch",
+  "bare_path": ".../.bare", "remote_url": "git@github.com:mhauck/orch.git", "default_branch": "main",
+  "forge_id": null, "pool_size": 3, "created_at": "..." }
+
+// Slot
+{ "id": "01J...", "repo_id": "01J...", "name": "00", "path": ".../wt/00", "state": "leased",
+  "leased_task": "01J...", "last_reset": "..." }
+
+// TaskView  (Task fields + derived status). Served everywhere a task is returned.
+{ "id": "01J...", "title": "Fix flaky test", "repo_id": "01J...", "slot_id": "01J...|null",
+  "branch": "mhauck/fix-flaky-test|null", "kind": "work", "base_commit": "abc123|null",
+  "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "seen_turn": 2,
+  "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
+  "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null" }
+
+// TranscriptEntry (flat; `type` discriminates). seq is per-task, starts at 1.
+{ "seq": 1, "task_id": "...", "session_id": "...|null", "ts": "...", "type": "user_message", "text": "...", "queued": false }
+{ "seq": 2, "task_id": "...", "session_id": "...", "ts": "...", "type": "assistant_text", "message_id": "msg_1", "text": "...", "partial": false }
+{ "seq": 3, ..., "type": "tool_use", "tool_use_id": "toolu_1", "name": "Bash", "input": { "command": "ls" } }
+{ "seq": 4, ..., "type": "tool_result", "tool_use_id": "toolu_1", "ok": true, "summary": "..." }
+{ "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
+{ "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
+// Streaming: an assistant_text with partial=true is re-sent (same seq, same message_id, growing text)
+// via WS `transcript_appended` until partial=false. Clients replace by seq.
+
+// PendingPermission
+{ "id": "01J...", "task_id": "...", "session_id": "...", "tool": "Bash", "input": {...}, "requested_at": "..." }
+
+// InboxItem (see /api/inbox)
+{ "id": "...", "kind": "permission|turn_finished|error|draft|pr_activity|review_request|watching",
+  "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null }
+
+// TurnRecord
+{ "n": 3, "task_id": "...", "session_id": "...|null", "snapshot_ref": "<commit sha>|null",
+  "summary": "...|null", "files_touched": ["src/a.rs"],
+  "usage": { "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0 },
+  "created_at": "..." }
+```
+
+## Health
+
+### `GET /api/health` (no auth)
+`200` -> `{ "ok": true, "version": "0.1.0" }`
+
+## Repos
+
+### `GET /api/repos`
+`200` -> `Repo[]`
+
+### `POST /api/repos`  -- add by remote URL (bare clone + pool)
+Request: `{ "remote_url": "git@github.com:owner/repo.git", "pool_size": 3 }` (`pool_size` optional; default from config).
+Daemon clones bare into `<repos_root>/<host>/<owner>/<repo>/.bare`, writes the `.git` pointer file, creates `pool_size` worktree slots under `wt/00..`. Long-running: responds when finished.
+`201` -> `{ "repo": Repo, "slots": Slot[] }`. `409` if the remote is already registered. `400` on unparseable URL; `500` with git stderr in `message` on clone failure.
+
+### `POST /api/repos/discover`
+Scan `repos_root` for existing bare layouts (`.bare/` or bare repos), import them and adopt slots via `git worktree list`.
+Request: `{ "path": "/optional/override/root" }` (body may be `{}`).
+`200` -> `{ "imported": Repo[], "already_known": 2 }`
+
+### `GET /api/repos/:id/slots`
+`200` -> `Slot[]`
+
+## Tasks
+
+### `GET /api/tasks?include_done=false&repo_id=&turn=`
+Query params optional. Default hides done tasks. Sorted by `updated_at` desc.
+`200` -> `TaskView[]`
+
+### `POST /api/tasks`
+Request:
+```json
+{ "repo_id": "01J...", "title": "optional; derived from prompt if absent", "prompt": "Fix the flaky test in ...", "kind": "work" }
+```
+Daemon creates the task, leases a slot (or queues it with `turn = others` / `slot_id = null` if none free), prepares the branch, starts a session and sends `prompt` as the first user message. Returns immediately after the task row exists; progress arrives via WS.
+`201` -> `TaskView`
+
+### `GET /api/tasks/:id`
+`200` -> `TaskView`. `404` if unknown.
+
+### `POST /api/tasks/:id/messages`
+Request: `{ "text": "also handle the empty case" }`. If the agent is mid-turn the message is queued as a steer (`queued: true` in the transcript entry); if the session was reaped/stopped it is resumed (`--resume`) first.
+`202` -> `{ "queued": true|false, "entry": TranscriptEntry }`
+
+### `POST /api/tasks/:id/interrupt`
+Interrupt the running turn. `200` -> `{ "ok": true }` (no-op if idle).
+
+### `POST /api/tasks/:id/done`
+Mark done: stop the session, confirm nothing unpushed/unsaved (unless `force`), run teardown, reset and free the slot, prune snapshot refs per retention.
+Request: `{ "force": false }` (optional body).
+`200` -> `TaskView`. `409` with `{"error":{"code":"conflict","message":"unpushed commits ..."}}` if unsafe and not forced.
+
+### `POST /api/tasks/:id/seen`
+Record "since I looked": marks the latest snapshot as seen (`seen_turn = turn_count`).
+`200` -> `{ "seen_turn": 3 }`
+
+## Transcript
+
+### `GET /api/tasks/:id/transcript?after=<seq>&limit=500`
+Entries with `seq > after` (default 0), ascending. Live updates arrive via WS `transcript_appended`.
+`200` -> `{ "entries": TranscriptEntry[], "last_seq": 42 }`
+
+## Permissions
+
+### `GET /api/permissions`
+Pending (unresolved) permissions, oldest first. `200` -> `PendingPermission[]`
+
+### `POST /api/permissions/:id`
+Request:
+```json
+{ "decision": "allow", "message": "optional text shown to the agent on deny", "remember": false }
+```
+`remember: true` adds a per-task allowlist entry for this tool (+ exact input pattern for Bash) so repeats auto-approve.
+`200` -> `{ "ok": true }`. `404` if unknown, `409` if already resolved.
+
+## Inbox
+
+### `GET /api/inbox`
+Items for tasks with `turn == me`, plus (later milestones) PR/draft items; sorted by wait time (oldest `since` first). Snoozed items excluded.
+`200` -> `InboxItem[]`
+
+## Snapshots and diffs
+
+### `GET /api/tasks/:id/turns`
+`200` -> `TurnRecord[]` ascending by `n` (turn 0 = base is implicit and not listed).
+
+### `GET /api/tasks/:id/diff?from=<ref>&to=<ref>`
+`from` and `to` are refs:
+- `from`: `base` (default) | `turn N` as `turn:N` (snapshot N; `turn:0` == base) | `seen` (snapshot at last `POST /seen`, or base if never)
+- `to`: `live` (default; working tree including untracked non-ignored files) | `turn:N`
+
+Examples: whole change `from=base&to=live`; per turn N `from=turn:N-1&to=turn:N`; since I looked `from=seen&to=live`.
+
+`200`:
+```json
+{
+  "task_id": "01J...",
+  "from": "base", "to": "live",
+  "from_commit": "abc...", "to_commit": "def...|null",
+  "stats": { "files": 2, "additions": 14, "deletions": 3 },
+  "files": [
+    {
+      "path": "src/lib.rs",
+      "old_path": null,
+      "status": "modified",
+      "language": "rust",
+      "binary": false,
+      "additions": 10, "deletions": 3,
+      "hunks": [
+        {
+          "old_start": 10, "old_lines": 7, "new_start": 10, "new_lines": 14,
+          "header": "fn main() {",
+          "lines": [
+            { "kind": "ctx", "old": 10, "new": 10, "text": "    let a = 1;" },
+            { "kind": "del", "old": 11, "new": null, "text": "    old();" },
+            { "kind": "add", "old": null, "new": 11, "text": "    new();" }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+- `status`: `added | modified | deleted | renamed`. `old_path` set only for renames. `language` is a lowercase hint from the file extension (`rust`, `typescript`, `svelte`, `markdown`, `toml`, `json`, `python`, `go`, `shell`, ... or `null`) for client-side highlighting. `text` has no trailing newline. Binary files have `hunks: []`.
+- Context lines: 3 per hunk. Diff uses `--patience`; renames detected.
+- `400` for bad refs; `404` if the snapshot does not exist; `409` if the task has no slot yet.
+
+## Usage
+
+### `GET /api/usage`
+Per-day totals (UTC dates), newest first, last 30 days, plus overall totals.
+`200`:
+```json
+{ "days": [ { "date": "2026-11-05", "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0, "sessions": 3 } ],
+  "total": { "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0 } }
+```
+
+## WebSocket: `GET /api/events` (upgrade)
+
+Auth via `Authorization` header or `?token=<token>`. Server -> client text frames, each one JSON `Event` (`orch_core::Event`, internally tagged by `type`). Client -> server frames are ignored (ping/pong handled at protocol level). On connect the first frame is `hello`. Clients should refetch state (`/api/tasks`, `/api/inbox`) after (re)connecting; events are not replayed. Slow consumers may be dropped and should reconnect.
+
+Event types (`type`) and payloads:
+
+| type | payload |
+|---|---|
+| `hello` | `{ "version": "0.1.0" }` |
+| `task_updated` | `{ "task": TaskView }` (created or changed, including derived turn/agent state) |
+| `task_removed` | `{ "task_id" }` |
+| `session_state_changed` | `{ "task_id", "session_id", "state": AgentState, "turn": Turn }` |
+| `transcript_appended` | `{ "entry": TranscriptEntry }` (also used for in-place updates of partial entries / resolved permission prompts: same `seq` replaces) |
+| `permission_requested` | `{ "permission": PendingPermission }` |
+| `permission_resolved` | `{ "permission_id", "task_id", "decision": "allow"\|"deny" }` |
+| `turn_snapshotted` | `{ "task_id", "turn": TurnRecord }` |
+| `diff_changed` | `{ "task_id" }` (live diff changed; debounced ~500ms; refetch) |
+| `inbox_changed` | `{}` |
+| `repo_updated` | `{ "repo": Repo }` |
+
+Example: `{"type":"diff_changed","task_id":"01J..."}`
+
+## Internal endpoints (not for the web client)
+
+Same bearer auth. Used by processes the daemon spawns/installs.
+
+### `POST /internal/permissions`  -- long-poll from `orch mcp-approve`
+Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orch__approve`):
+```json
+{ "session_id": "01J... (orch session id from --session)", "tool_name": "Bash", "input": { "command": "rm -rf x" }, "tool_use_id": "toolu_01..." }
+```
+The daemon creates a `PendingPermission`, emits `permission_requested` + `inbox_changed`, sets the session `waiting_permission`, and **holds the HTTP response open** until the user decides via `POST /api/permissions/:id` (no server-side timeout; the client must use no read timeout; if the connection drops the permission is denied and resolved).
+`200` -> the JSON claude expects as the tool's text result:
+- allow: `{ "behavior": "allow", "updatedInput": { ...original or edited input... } }`
+- deny:  `{ "behavior": "deny", "message": "User denied" }` (message from the user's decision if given)
+
+`orch mcp-approve` returns this object, JSON-serialized, as the single text content block of the MCP `tools/call` result.
+
+### `POST /internal/snapshot`  -- from the `Stop`/`PostToolUse` hook (`orch snapshot <task>`)
+Request: `{ "task_id": "01J...", "reason": "stop|post_tool_use|manual" }`
+Daemon snapshots the slot working tree (see design.md "Snapshots"); idempotent: if the tree is identical to the latest snapshot and `reason != "stop"`, no new turn is created.
+`200` -> `{ "created": true, "turn": TurnRecord|null }`

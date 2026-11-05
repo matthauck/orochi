@@ -1,0 +1,11 @@
+[package]
+name = "orch-forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+orch-core.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true

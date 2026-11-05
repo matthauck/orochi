@@ -1,0 +1,89 @@
+//! Harness-agnostic events carried on the in-process bus and over `WS /api/events`.
+
+use crate::ids::*;
+use crate::model::*;
+use crate::transcript::TranscriptEntry;
+use serde::{Deserialize, Serialize};
+
+/// JSON: `{ "type": "task_updated", ... }` (internally tagged, snake_case).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// Sent once on WS connect, before any other event.
+    Hello {
+        version: String,
+    },
+    /// Task created or any field / derived status changed. Carries the full view.
+    TaskUpdated {
+        task: TaskView,
+    },
+    TaskRemoved {
+        task_id: TaskId,
+    },
+    SessionStateChanged {
+        task_id: TaskId,
+        session_id: SessionId,
+        state: AgentState,
+        turn: Turn,
+    },
+    TranscriptAppended {
+        entry: TranscriptEntry,
+    },
+    PermissionRequested {
+        permission: PendingPermission,
+    },
+    PermissionResolved {
+        permission_id: PermissionId,
+        task_id: TaskId,
+        decision: Decision,
+    },
+    TurnSnapshotted {
+        task_id: TaskId,
+        turn: TurnRecord,
+    },
+    /// Live working tree diff changed (debounced); clients refetch the diff.
+    DiffChanged {
+        task_id: TaskId,
+    },
+    /// Inbox membership/order changed; clients refetch `GET /api/inbox`.
+    InboxChanged,
+    RepoUpdated {
+        repo: Repo,
+    },
+}
+
+/// Task plus derived status, as served by `GET /api/tasks`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskView {
+    #[serde(flatten)]
+    pub task: Task,
+    pub turn: Turn,
+    /// `None` when the task has no session yet.
+    pub agent_state: Option<AgentState>,
+    pub pending_permissions: u32,
+    /// Number of snapshotted turns.
+    pub turn_count: u32,
+    pub repo_name: Option<String>,
+    pub slot_name: Option<String>,
+    /// How long (since) the task has been waiting on me, when `turn == me`.
+    pub waiting_since: Option<crate::Timestamp>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_is_tagged() {
+        let v = serde_json::to_value(Event::InboxChanged).unwrap();
+        assert_eq!(v["type"], "inbox_changed");
+        let v = serde_json::to_value(Event::DiffChanged {
+            task_id: "T".into(),
+        })
+        .unwrap();
+        assert_eq!(v["type"], "diff_changed");
+        assert_eq!(v["task_id"], "T");
+        let e: Event = serde_json::from_value(v).unwrap();
+        assert!(matches!(e, Event::DiffChanged { .. }));
+    }
+}
