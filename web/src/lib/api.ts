@@ -5,7 +5,15 @@ import type {
   CommentStatus,
   Decision,
   DiffResponse,
+  ForgeStatus,
+  IgnoringEntry,
   InboxItem,
+  Person,
+  PersonTag,
+  PrDetailView,
+  PrRef,
+  PrView,
+  SnoozeBody,
   NewComment,
   OrchEvent,
   PendingPermission,
@@ -83,6 +91,15 @@ export interface TaskQuery {
   repo_id?: string;
   turn?: string;
 }
+export interface PrQuery {
+  group?: string;
+  role?: string;
+  state?: string;
+  forge?: string;
+  repo_id?: string;
+  author?: string;
+  snoozed?: 'exclude' | 'only';
+}
 export interface DiffQuery {
   from?: string;
   to?: string;
@@ -133,6 +150,20 @@ export interface Api {
     taskId: string,
     req: { comment_ids?: string[]; note?: string },
   ): Promise<SendCommentsResult>;
+  // M3: PR inbox (docs/api-m3.md)
+  listPrs(q?: PrQuery): Promise<PrView[]>;
+  getPr(ref: PrRef): Promise<PrDetailView>;
+  prSeen(ref: PrRef): Promise<PrView>;
+  prSnooze(ref: PrRef, body: SnoozeBody): Promise<PrView>;
+  prUnsnooze(ref: PrRef): Promise<PrView>;
+  prTask(ref: PrRef, req: { kind: 'review' | 'work'; prompt?: string }): Promise<TaskView>;
+  listPeople(): Promise<Person[]>;
+  setPerson(login: string, tags: PersonTag[]): Promise<Person>;
+  snoozeTask(id: string, body: SnoozeBody): Promise<TaskView>;
+  unsnoozeTask(id: string): Promise<TaskView>;
+  ignoring(): Promise<IgnoringEntry[]>;
+  forgeStatus(): Promise<ForgeStatus[]>;
+  forgePoll(forge?: string): Promise<ForgeStatus[]>;
   /** Subscribe to the event stream. Returns an unsubscribe function. */
   connectEvents(h: EventHandlers): () => void;
 }
@@ -187,6 +218,11 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   authHooks.onUnauthorized(false);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+export function prPath(r: PrRef): string {
+  const e = encodeURIComponent;
+  return `/api/prs/${e(r.forge)}/${e(r.owner)}/${e(r.repo)}/${r.number}`;
 }
 
 export function eventsUrl(): string {
@@ -260,6 +296,19 @@ export function createHttpApi(): Api {
     updateComment: (id, cid, patch) => req('PATCH', `/api/tasks/${id}/comments/${cid}`, patch),
     deleteComment: (id, cid) => req('DELETE', `/api/tasks/${id}/comments/${cid}`),
     sendComments: (id, r) => req('POST', `/api/tasks/${id}/comments/send`, r),
+    listPrs: (q = {}) => req('GET', `/api/prs${qs({ ...q })}`),
+    getPr: (r) => req('GET', prPath(r)),
+    prSeen: (r) => req('POST', `${prPath(r)}/seen`),
+    prSnooze: (r, b) => req('POST', `${prPath(r)}/snooze`, b),
+    prUnsnooze: (r) => req('DELETE', `${prPath(r)}/snooze`),
+    prTask: (r, b) => req('POST', `${prPath(r)}/task`, b),
+    listPeople: () => req('GET', '/api/people'),
+    setPerson: (login, tags) => req('PUT', `/api/people/${encodeURIComponent(login)}`, { tags }),
+    snoozeTask: (id, b) => req('POST', `/api/tasks/${id}/snooze`, b),
+    unsnoozeTask: (id) => req('DELETE', `/api/tasks/${id}/snooze`),
+    ignoring: () => req('GET', '/api/reports/ignoring'),
+    forgeStatus: () => req('GET', '/api/forge/status'),
+    forgePoll: (forge) => req('POST', '/api/forge/poll', forge ? { forge } : {}),
     connectEvents: connectWs,
   };
 }

@@ -2,9 +2,14 @@
 
 import type {
   Comment,
+  ForgeStatus,
   InboxItem,
   OrchEvent,
+  Person,
   PendingPermission,
+  PrDetailView,
+  PrRef,
+  PrView,
   Repo,
   TaskView,
   TranscriptEntry,
@@ -23,6 +28,17 @@ export interface State {
   diffVersion: Record<string, number>;
   /** M2: line comments per task, ascending by created_at. */
   comments: Record<string, Comment[]>;
+  /** M3: mirrored PRs keyed by `prKey`. */
+  prs: Record<string, PrView>;
+  /** M3: last fetched PR detail per `prKey`. */
+  prDetail: Record<string, PrDetailView>;
+  forge: ForgeStatus[];
+  people: Person[];
+}
+
+/** Stable key for a PR (owner/repo are case-insensitive on the wire). */
+export function prKey(r: PrRef): string {
+  return `${r.forge}/${r.owner}/${r.repo}#${r.number}`.toLowerCase();
 }
 
 export function emptyState(): State {
@@ -36,6 +52,10 @@ export function emptyState(): State {
     turns: {},
     diffVersion: {},
     comments: {},
+    prs: {},
+    prDetail: {},
+    forge: [],
+    people: [],
   };
 }
 
@@ -143,6 +163,16 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
       return { refetchInbox: true };
     case 'repo_updated':
       upsertBy(s.repos, ev.repo, (r) => r.id === ev.repo.id);
+      return {};
+    case 'pr_updated': {
+      const k = prKey(ev.pr);
+      s.prs[k] = ev.pr;
+      const d = s.prDetail[k];
+      if (d) s.prDetail[k] = { ...d, ...ev.pr };
+      return {};
+    }
+    case 'forge_status':
+      upsertBy(s.forge, ev.status, (f) => f.id === ev.status.id);
       return {};
     case 'comment_created':
     case 'comment_updated':

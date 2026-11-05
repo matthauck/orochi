@@ -4,6 +4,8 @@ import type { Api, EventHandlers, TaskQuery } from './api';
 import { ApiError } from './api';
 import { diffFile } from './mockdiff';
 import * as D from './mockdata';
+import { createMockPrs } from './mockprs';
+import { isSnoozed } from './snooze';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
   AgentState,
@@ -70,7 +72,7 @@ export function createMockApi(): Api {
       id: tid, title, repo_id: repo, slot_id: `S-${tid}`, branch, kind: 'work', base_commit: 'a1b2c3d',
       pr_number: null, created_at: ago(age + 3600), updated_at: ago(age), done_at: null, seen_turn: 0,
       turn, agent_state: state, pending_permissions: 0, turn_count: 0, repo_name: r.name, slot_name: '00',
-      waiting_since: turn === 'me' ? ago(age) : null, ...extra,
+      waiting_since: turn === 'me' ? ago(age) : null, snoozed_until: null, snooze_until_activity: false, ...extra,
     };
     tasks[tid] = t;
     transcripts[tid] = [];
@@ -93,6 +95,7 @@ export function createMockApi(): Api {
   function setTask(tid: string, patch: Partial<TaskView>) {
     const t = tasks[tid];
     Object.assign(t, patch, { updated_at: now() });
+    if (('agent_state' in patch || 'turn' in patch) && t.snooze_until_activity) Object.assign(t, { snoozed_until: null, snooze_until_activity: false });
     t.waiting_since = t.turn === 'me' ? (patch.waiting_since ?? t.waiting_since ?? now()) : null;
     emit({ type: 'task_updated', task: { ...t } });
     emit({ type: 'inbox_changed' });
@@ -250,6 +253,20 @@ export function createMockApi(): Api {
     await finishTurn('T1');
   })();
 
+  // ---------------- M3: PRs ----------------
+  const prApi = createMockPrs({
+    emit, repos, tasks,
+    startTask(kind, title, repoId, prNumber, prompt) {
+      const tid = id('T');
+      mkTask(tid, title, repoId, kind === 'review' ? `me/review-pr-${prNumber}` : `me/pr-${prNumber}`, 'agent', 'running', 0, { kind, pr_number: prNumber });
+      versions[tid] = { '0': {}, live: {} };
+      emit({ type: 'task_updated', task: { ...tasks[tid] } });
+      push(tid, { type: 'user_message', text: prompt, queued: false });
+      void reply(tid, prompt);
+      return { ...tasks[tid] };
+    },
+  });
+
   // ---------------- Api ----------------
 
   const get = (tid: string) => {
@@ -261,16 +278,17 @@ export function createMockApi(): Api {
   function inbox(): InboxItem[] {
     const out: InboxItem[] = [];
     for (const t of Object.values(tasks)) {
-      if (t.done_at || t.turn !== 'me') continue;
+      if (t.done_at || t.turn !== 'me' || isSnoozed(t)) continue;
       const pend = Object.values(perms).filter((x) => x.task_id === t.id);
       if (pend.length) {
-        for (const x of pend) out.push({ id: `inb-${x.id}`, kind: 'permission', task_id: t.id, permission_id: x.id, title: `${x.tool}: ${t.title}`, since: x.requested_at, snoozed_until: null });
+        for (const x of pend) out.push({ id: `inb-${x.id}`, kind: 'permission', task_id: t.id, permission_id: x.id, title: `${x.tool}: ${t.title}`, since: x.requested_at, snoozed_until: null, group: 'agent_needs_me', pr: null, author: null, author_tags: [], reason: null });
       } else {
         const kind = t.agent_state === 'errored' ? 'error' : 'turn_finished';
-        out.push({ id: `inb-${t.id}`, kind, task_id: t.id, permission_id: null, title: t.title, since: t.waiting_since ?? t.updated_at, snoozed_until: null });
+        out.push({ id: `inb-${t.id}`, kind, task_id: t.id, permission_id: null, title: t.title, since: t.waiting_since ?? t.updated_at, snoozed_until: null, group: 'agent_needs_me', pr: null, author: null, author_tags: [], reason: null });
       }
     }
-    return out.sort((a, b) => (a.since < b.since ? -1 : 1));
+    out.sort((a, b) => (a.since < b.since ? -1 : 1));
+    return [...out, ...prApi.inboxItems()];
   }
 
   function resolveVersion(tid: string, ref: string): Files {
@@ -291,6 +309,24 @@ export function createMockApi(): Api {
   }
 
   return {
+    ...(prApi as Required<typeof prApi>),
+    async snoozeTask(tid, b) {
+      const t = get(tid);
+      if (t.done_at) throw new ApiError(409, 'conflict', 'task is done');
+      if (b.until && Date.parse(b.until) <= Date.now()) throw new ApiError(400, 'bad_request', '`until` must be in the future');
+      if (!b.until && !b.until_activity) throw new ApiError(400, 'bad_request', 'need `until` or `until_activity`');
+      Object.assign(t, { snoozed_until: b.until ?? null, snooze_until_activity: !!b.until_activity });
+      emit({ type: 'task_updated', task: { ...t } });
+      emit({ type: 'inbox_changed' });
+      return { ...t };
+    },
+    async unsnoozeTask(tid) {
+      const t = get(tid);
+      Object.assign(t, { snoozed_until: null, snooze_until_activity: false });
+      emit({ type: 'task_updated', task: { ...t } });
+      emit({ type: 'inbox_changed' });
+      return { ...t };
+    },
     async health() { return { ok: true, version: 'mock' }; },
     async listRepos() { return repos.map((r) => ({ ...r })); },
     async addRepo(url) {

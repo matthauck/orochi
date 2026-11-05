@@ -1,22 +1,26 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { diffCtl, items, openTask, startNewTask, store, ui, setTab } from '../lib/app.svelte';
+  import { diffCtl, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui, setTab } from '../lib/app.svelte';
   import { COMMANDS, keysFor, runCommand } from '../lib/commands';
   import { fuzzyFilter } from '../lib/fuzzy';
   import { formatKeys } from '../lib/keymap';
   import type { PaletteScope } from '../lib/app.svelte';
 
   interface Entry {
-    kind: 'command' | 'task' | 'repo' | 'file';
+    kind: 'command' | 'task' | 'repo' | 'file' | 'pr' | 'person' | 'action';
     label: string;
     detail: string;
     keys?: string;
+    /** Run without closing the palette (person toggles). */
+    keepOpen?: boolean;
     run: () => void;
   }
 
   let query = $state('');
   let scope: PaletteScope = $state(ui.palette.scope);
   let sel = $state(0);
+  /** `@` scope, second step: the person whose tags are being edited. */
+  let person: string | null = $state(null);
   let input: HTMLInputElement | undefined = $state();
   let list: HTMLElement | undefined = $state();
 
@@ -50,6 +54,34 @@
       : [],
   );
 
+  const prEntries = $derived(
+    Object.values(store.prs)
+      .filter((p) => p.state === 'open')
+      .sort((a, b) => (a.last_activity < b.last_activity ? 1 : -1))
+      .map((p): Entry => ({
+        kind: 'pr', label: `#${p.number} ${p.title}`,
+        detail: `${p.owner}/${p.repo} · @${p.author}${p.group ? ` · ${p.group.replace('_', ' ')}` : ''}`,
+        run: () => openPr(p),
+      })),
+  );
+  const peopleEntries = $derived.by((): Entry[] => {
+    const logins = new Set<string>(store.people.map((p) => p.login));
+    for (const p of Object.values(store.prs)) logins.add(p.author.toLowerCase());
+    return [...logins].sort().map((l): Entry => ({
+      kind: 'person', label: `@${l}`, detail: tagsOf(l).join(', ') || 'no tags',
+      keepOpen: true, run: () => { person = l; query = ''; },
+    }));
+  });
+  const personActions = $derived.by((): Entry[] => {
+    if (!person) return [];
+    const login = person;
+    const cur = tagsOf(login);
+    return (['watch', 'mute', 'priority'] as const).map((t): Entry => ({
+      kind: 'action', label: `${cur.includes(t) ? 'Remove' : 'Add'} ${t}`, detail: `@${login}${cur.includes(t) ? ' (currently on)' : ''}`,
+      keepOpen: true, run: () => void toggleTag(login, t),
+    }));
+  });
+
   const text = (e: Entry) => `${e.label} ${e.detail}`;
   const results = $derived.by((): Entry[] => {
     const q = query.trim();
@@ -58,10 +90,12 @@
       case 'tasks': return fuzzyFilter(taskEntries, q, text, 80).map((r) => r.item);
       case 'repos': return fuzzyFilter(repoEntries, q, text, 80).map((r) => r.item);
       case 'files': return fuzzyFilter(fileEntries, q, (e) => e.label, 80).map((r) => r.item);
-      case 'prs': return [];
+      case 'prs': return fuzzyFilter(prEntries, q, (e) => `${e.label} ${e.detail}`, 80).map((r) => r.item);
+      case 'people':
+        return person ? personActions : fuzzyFilter(peopleEntries, q, (e) => e.label, 80).map((r) => r.item);
       default: {
         if (!q) return [...commandEntries.slice(0, 8), ...taskEntries.slice(0, 8), ...repoEntries.slice(0, 4)];
-        return fuzzyFilter([...commandEntries, ...taskEntries, ...repoEntries], q, text, 60).map((r) => r.item);
+        return fuzzyFilter([...commandEntries, ...taskEntries, ...repoEntries, ...prEntries], q, text, 60).map((r) => r.item);
       }
     }
   });
@@ -72,22 +106,26 @@
   });
 
   const scopeLabel: Record<PaletteScope, string> = {
-    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in task', prs: 'PRs (M3)',
+    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in task', prs: 'PRs', people: 'People',
   };
 
   function close() { ui.palette.open = false; }
   function choose(e: Entry | undefined) {
     if (!e) return;
+    if (e.keepOpen) {
+      e.run();
+      return;
+    }
     close();
     // Run after the modal unmounts so focus-sensitive commands (composer) work.
     setTimeout(() => e.run(), 0);
   }
   function oninput() {
-    if (scope === 'all' && query.length === 1) {
-      const m: Record<string, PaletteScope> = { '>': 'commands', '/': 'files', '#': 'prs' };
-      if (m[query]) {
-        scope = m[query];
-        query = '';
+    if (scope === 'all' && query.length > 0) {
+      const m: Record<string, PaletteScope> = { '>': 'commands', '/': 'files', '#': 'prs', '@': 'people' };
+      if (m[query[0]]) {
+        scope = m[query[0]];
+        query = query.slice(1).trimStart();
       }
     }
   }
@@ -96,6 +134,7 @@
     else if (e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'))) { e.preventDefault(); sel = Math.min(results.length - 1, sel + 1); scrollSel(); }
     else if (e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'))) { e.preventDefault(); sel = Math.max(0, sel - 1); scrollSel(); }
     else if (e.key === 'Enter') { e.preventDefault(); choose(results[sel]); }
+    else if (e.key === 'Backspace' && query === '' && person) { person = null; }
     else if (e.key === 'Backspace' && query === '' && scope !== 'all' && ui.palette.scope === 'all') { scope = 'all'; }
   }
   async function scrollSel() {
@@ -109,8 +148,8 @@
 <div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
-      <span class="scope">{scopeLabel[scope]}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? 'Type to search commands, tasks, repos…   > commands   / files' : 'Type to filter…'} spellcheck="false" autocomplete="off" />
+      <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? 'Search commands, tasks, repos, PRs…   > commands  # PRs  @ people  / files' : person ? 'Choose an action (backspace to go back)' : 'Type to filter…'} spellcheck="false" autocomplete="off" />
     </div>
     <div class="list" bind:this={list} role="listbox">
       {#each results as r, i}
@@ -121,7 +160,7 @@
           {#if r.keys}<kbd>{r.keys}</kbd>{/if}
         </div>
       {:else}
-        <div class="none">{scope === 'prs' ? 'PR inbox arrives in M3.' : scope === 'files' && !ui.taskId ? 'Open a task first.' : 'No matches.'}</div>
+        <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'files' && !ui.taskId ? 'Open a task first.' : 'No matches.'}</div>
       {/each}
     </div>
   </div>
@@ -136,6 +175,7 @@
   .item { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
   .item[aria-selected='true'] { background: var(--bg-sel); }
   .kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; width: 52px; color: var(--fg-faint); flex-shrink: 0; }
+  .k-pr { color: #8250df; } .k-person, .k-action { color: var(--accent); }
   .k-command { color: var(--accent); } .k-task { color: var(--ok); } .k-repo { color: var(--warn); }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { color: var(--fg-faint); font-size: 11.5px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

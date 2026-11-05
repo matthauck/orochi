@@ -80,7 +80,8 @@ describe('scoped bindings', () => {
   it('`s` snoozes in the list but sends a comment on a focused comment', () => {
     expect(m().feed('s', ['list'])).toMatchObject({ kind: 'match', command: 'task.snooze' });
     expect(m().feed('s', ['comment', 'diff', 'pane'])).toMatchObject({ kind: 'match', command: 'comment.send' });
-    expect(m().feed('s', ['pane'])).toMatchObject({ kind: 'none' });
+    expect(m().feed('s', ['pane'])).toMatchObject({ kind: 'match', command: 'task.snooze' });
+    expect(m().feed('s', ['diff'])).toMatchObject({ kind: 'none' });
     expect(m().feed('s', [])).toMatchObject({ kind: 'none' });
   });
   it('v / c only exist in the diff scope', () => {

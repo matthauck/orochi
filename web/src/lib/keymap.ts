@@ -63,6 +63,10 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space n', command: 'comments.note' },
   { keys: 'D', command: 'task.done' },
   { keys: 's', command: 'task.snooze', scope: 'list' },
+  { keys: 's', command: 'task.snooze', scope: 'pane' },
+  { keys: '*', command: 'author.watch' },
+  { keys: 'm', command: 'author.mute' },
+  { keys: ':', command: 'cmdline.open' },
   { keys: 'esc', command: 'pane.back' },
   { keys: '?', command: 'help.toggle' },
 ];

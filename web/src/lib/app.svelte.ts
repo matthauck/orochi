@@ -6,8 +6,11 @@ import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { buildSections, flatItems, type ListItem, type ListMode, type Section } from './lists';
 import { createMockApi } from './mock';
 import { fetchAllEntries } from './paginate';
-import { applyEvent, emptyState, upsertEntry, type State } from './reduce';
-import type { Comment, CommentAnchor, Decision, TaskView } from './types';
+import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
+import { formatRoute, parseHash, type Route } from './router';
+import type {
+  Comment, CommentAnchor, Decision, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskView,
+} from './types';
 
 initFromUrl();
 export const mock = isMock();
@@ -21,7 +24,7 @@ function lsSet(k: string, v: string) {
 }
 
 export type Tab = 'transcript' | 'diff' | 'pr';
-export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs';
+export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people';
 
 /** Server-derived state, updated by the event reducer. */
 export const store: State = $state(emptyState());
@@ -37,6 +40,13 @@ export const ui = $state({
   /** In-app confirm dialog (replaces window.confirm). */
   confirm: null as null | { taskId: string; title: string; message: string },
   taskId: null as string | null,
+  /** M3: PR detail open in the pane (mutually exclusive with `taskId`). */
+  prRef: null as PrRef | null,
+  /** M3: show the "Snoozed" section in the inbox. */
+  showSnoozed: lsGet('orch.showSnoozed') === '1',
+  /** M3: snooze picker modal. */
+  snooze: { open: false, target: null as null | { kind: 'task'; id: string } | { kind: 'pr'; ref: PrRef } },
+  ignoring: [] as IgnoringEntry[],
   tab: 'transcript' as Tab,
   focus: 'list' as 'list' | 'pane',
   mobilePane: false,
@@ -114,7 +124,9 @@ export const diffSel = $state({
 const transcriptLoaded = new Set<string>();
 
 export function startSync(): () => void {
-  return api.connectEvents({
+  applyRoute(parseHash(location.hash));
+  window.addEventListener('hashchange', onHashChange);
+  const stop = api.connectEvents({
     onOpen() {
       ui.conn = 'open';
       void refetchAll();
@@ -125,8 +137,13 @@ export function startSync(): () => void {
     onEvent(e) {
       const fx = applyEvent(store, e);
       if (fx.refetchInbox) scheduleInbox();
+      if (e.type === 'inbox_changed' && ui.listMode === 'ignoring') void refetchIgnoring();
     },
   });
+  return () => {
+    window.removeEventListener('hashchange', onHashChange);
+    stop();
+  };
 }
 
 let inboxTimer: ReturnType<typeof setTimeout> | undefined;
@@ -142,8 +159,9 @@ export async function refetchInbox() {
 
 export async function refetchAll() {
   try {
-    const [tasks, repos, inbox, perms] = await Promise.all([
+    const [tasks, repos, inbox, perms, prs, people, forge] = await Promise.all([
       api.listTasks({ include_done: ui.showDone }), api.listRepos(), api.inbox(), api.listPermissions(),
+      api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -152,6 +170,11 @@ export async function refetchAll() {
     store.repos = repos;
     store.inbox = inbox;
     store.permissions = Object.fromEntries(perms.map((p) => [p.id, p]));
+    store.prs = Object.fromEntries(prs.map((p) => [prKey(p), p]));
+    store.people = people;
+    store.forge = forge;
+    if (ui.listMode === 'ignoring') void refetchIgnoring();
+    if (ui.prRef) void loadPr(ui.prRef, false);
     if (ui.taskId) await loadTask(ui.taskId, true);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) toast(errMsg(e), 'error');
@@ -183,7 +206,9 @@ export function saveToken(t: string) {
 
 // ---------- derived helpers ----------
 export function sections(): Section[] {
-  return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone);
+  return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
+    prs: store.prs, showSnoozed: ui.showSnoozed, ignoring: ui.ignoring, now: ui.now,
+  });
 }
 export const items = (): ListItem[] => flatItems(sections());
 export const currentTask = (): TaskView | null => (ui.taskId ? (store.tasks[ui.taskId] ?? null) : null);
@@ -219,9 +244,188 @@ export function setListMode(m: ListMode) {
   ui.listMode = m;
   ui.cursor = 0;
   lsSet('orch.listMode', m);
+  if (m === 'ignoring') void refetchIgnoring();
+}
+
+export function setShowSnoozed(v: boolean) {
+  ui.showSnoozed = v;
+  lsSet('orch.showSnoozed', v ? '1' : '0');
+}
+
+export async function refetchIgnoring() {
+  try {
+    ui.ignoring = await api.ignoring();
+  } catch { /* surfaced elsewhere */ }
+}
+
+// ---------- hash routing (deep links: #/inbox, #/task/<id>, #/pr/<forge>/<owner>/<repo>/<n>) ----------
+let applyingRoute = false;
+let selfHash: string | null = null;
+
+/** Reflect the current navigation in the URL (a new history entry, so back/forward work). */
+export function pushRoute(r: Route) {
+  if (applyingRoute || typeof location === 'undefined') return;
+  const h = formatRoute(r);
+  if (!h || location.hash === h) return;
+  selfHash = h;
+  location.hash = h;
+}
+
+function onHashChange() {
+  if (selfHash !== null && selfHash === location.hash) {
+    selfHash = null;
+    return;
+  }
+  selfHash = null;
+  applyRoute(parseHash(location.hash));
+}
+
+export function applyRoute(r: Route) {
+  applyingRoute = true;
+  try {
+    if (r.kind === 'task') openTask(r.id);
+    else if (r.kind === 'pr') openPr(r.ref);
+    else if (r.kind === 'inbox') {
+      setListMode('inbox');
+      ui.taskId = null;
+      ui.prRef = null;
+      ui.focus = 'list';
+      ui.mobilePane = false;
+    }
+  } finally {
+    applyingRoute = false;
+  }
+}
+
+// ---------- M3: PRs ----------
+export const prFor = (ref: PrRef | null): PrView | null => (ref ? (store.prs[prKey(ref)] ?? null) : null);
+export const refOf = (p: PrRef): PrRef => ({ forge: p.forge, owner: p.owner, repo: p.repo, number: p.number });
+/** PR linked to a task (tasks.pr_number + repo), via `PrView.task_ids`. */
+export const prForTask = (taskId: string): PrView | null =>
+  Object.values(store.prs).find((p) => p.task_ids.includes(taskId)) ?? null;
+export const prLabel = (p: PrRef) => `${p.owner}/${p.repo}#${p.number}`;
+
+export function openPr(ref: PrRef, opts: { focusPane?: boolean } = {}) {
+  ui.prRef = refOf(ref);
+  ui.taskId = null;
+  ui.mobilePane = true;
+  if (opts.focusPane ?? true) ui.focus = 'pane';
+  const k = prKey(ref);
+  const idx = items().findIndex((i) => i.pr && prKey(i.pr) === k);
+  if (idx >= 0) ui.cursor = idx;
+  pushRoute({ kind: 'pr', ref: refOf(ref) });
+  void loadPr(ref, true);
+}
+
+/** Fetch PR detail into the store. `markSeen` also calls POST .../seen (opening a PR counts as looking at it). */
+export async function loadPr(ref: PrRef, markSeen: boolean) {
+  const k = prKey(ref);
+  try {
+    const d = await api.getPr(ref);
+    store.prDetail[k] = d;
+    const { detail: _d, events: _e, ...view } = d;
+    store.prs[k] = view;
+  } catch (e) {
+    toast(errMsg(e), 'error');
+    return;
+  }
+  if (markSeen) {
+    const v = await api.prSeen(ref).catch(() => null);
+    if (v) store.prs[k] = v;
+  }
+}
+
+export async function startPrTask(ref: PrRef, kind: 'review' | 'work', prompt?: string) {
+  const t = await guard(api.prTask(ref, { kind, prompt: prompt || undefined }));
+  if (t) {
+    store.tasks[t.id] = t;
+    toast(`${kind === 'review' ? 'Review' : 'Work'} task started`);
+    openTask(t.id);
+    ui.tab = 'transcript';
+  }
+  return t;
+}
+
+// ---------- M3: snooze ----------
+export function snoozeTarget(): NonNullable<typeof ui.snooze.target> | null {
+  if (ui.focus === 'list') {
+    const it = items()[ui.cursor];
+    if (it?.pr) return { kind: 'pr', ref: refOf(it.pr) };
+    if (it?.taskId) return { kind: 'task', id: it.taskId };
+    return null;
+  }
+  if (ui.prRef) return { kind: 'pr', ref: ui.prRef };
+  if (ui.taskId) return { kind: 'task', id: ui.taskId };
+  return null;
+}
+
+export function openSnoozePicker() {
+  const target = snoozeTarget();
+  if (!target) return toast('Nothing to snooze here');
+  ui.snooze = { open: true, target };
+}
+
+export async function snooze(target: NonNullable<typeof ui.snooze.target>, body: SnoozeBody | null) {
+  if (target.kind === 'pr') {
+    const r = await guard(body ? api.prSnooze(target.ref, body) : api.prUnsnooze(target.ref));
+    if (r) store.prs[prKey(r)] = r;
+  } else {
+    const r = await guard(body ? api.snoozeTask(target.id, body) : api.unsnoozeTask(target.id));
+    if (r) store.tasks[r.id] = r;
+  }
+  toast(body ? 'Snoozed' : 'Snooze cleared');
+  void refetchInbox();
+}
+
+// ---------- M3: people ----------
+export const tagsOf = (login: string): PersonTag[] =>
+  store.people.find((p) => p.login === login.toLowerCase())?.tags ?? [];
+
+export async function setTags(login: string, tags: PersonTag[]) {
+  const p = await guard(api.setPerson(login, tags));
+  if (p) {
+    store.people = store.people.filter((x) => x.login !== p.login);
+    if (p.tags.length) store.people = [...store.people, p].sort((a, b) => (a.login < b.login ? -1 : 1));
+  }
+  return p;
+}
+
+export async function toggleTag(login: string, tag: PersonTag) {
+  const cur = tagsOf(login);
+  const on = cur.includes(tag);
+  let next = cur.filter((t) => t !== tag);
+  if (!on) {
+    next.push(tag);
+    // watch and mute are opposites.
+    if (tag === 'watch') next = next.filter((t) => t !== 'mute');
+    if (tag === 'mute') next = next.filter((t) => t !== 'watch');
+  }
+  const p = await setTags(login, next);
+  if (p) toast(`${on ? 'Removed' : 'Added'} ${tag} ${on ? 'from' : 'for'} @${login}`);
+}
+
+/** Author the `*` / `m` keys act on: the list cursor's PR author, or the open PR's. */
+export function focusedAuthor(): string | null {
+  if (ui.focus === 'list') {
+    const it = items()[ui.cursor];
+    return it?.inbox?.author ?? it?.prView?.author ?? null;
+  }
+  if (ui.prRef) return prFor(ui.prRef)?.author ?? null;
+  return null;
+}
+
+// ---------- M3: forge ----------
+export async function pollNow() {
+  const r = await guard(api.forgePoll());
+  if (r) {
+    store.forge = r;
+    toast(r.length ? 'Polled forges' : 'No forges configured');
+  }
 }
 
 export function openTask(id: string, opts: { focusPane?: boolean } = {}) {
+  ui.prRef = null;
+  pushRoute({ kind: 'task', id });
   if (ui.taskId !== id) {
     ui.taskId = id;
     ui.diff = { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 };

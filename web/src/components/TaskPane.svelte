@@ -1,16 +1,26 @@
 <script lang="ts">
-  import { currentTask, interrupt, markDone, pendingComments, setTab, ui } from '../lib/app.svelte';
+  import { currentTask, interrupt, markDone, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import Transcript from './Transcript.svelte';
   import DiffView from './DiffView.svelte';
   import CommentTray from './CommentTray.svelte';
+  import PrDetail from './PrDetail.svelte';
 
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
+  const linkedPr = $derived(task ? prForTask(task.id) : null);
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
 </script>
 
-{#if !task}
+{#if ui.prRef}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    <div class="head">
+      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
+      <div class="titles"><div class="title">Pull request</div><div class="sub"><span class="mono">{ui.prRef.owner}/{ui.prRef.repo}#{ui.prRef.number}</span></div></div>
+    </div>
+    <div class="body">{#key `${ui.prRef.forge}/${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`}<PrDetail ref={ui.prRef} />{/key}</div>
+  </div>
+{:else if !task}
   <div class="empty">
     <p>Select a task, or press <kbd>n</kbd> to start one.</p>
     <p class="dim"><kbd>⌘K</kbd> command palette · <kbd>?</kbd> keybindings</p>
@@ -51,11 +61,15 @@
       {:else if ui.tab === 'diff'}
         {#key task.id}<DiffView {task} />{/key}
       {:else}
-        <div class="placeholder">
-          <h3>Pull request</h3>
-          <p>PR status, checks and review threads arrive in M3.</p>
-          {#if task.pr_number}<p class="mono">PR #{task.pr_number} is linked to this task.</p>{/if}
-        </div>
+        {#if linkedPr}
+          {#key task.id}<PrDetail ref={linkedPr} />{/key}
+        {:else}
+          <div class="placeholder">
+            <h3>Pull request</h3>
+            {#if task.pr_number}<p>PR #{task.pr_number} is linked to this task, but the forge has not reported it yet.</p>
+            {:else}<p>No pull request is linked to this task.</p>{/if}
+          </div>
+        {/if}
       {/if}
     </div>
     {#key task.id}<CommentTray {task} />{/key}

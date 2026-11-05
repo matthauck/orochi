@@ -23,4 +23,11 @@ describe('applyEvent on a $state proxy', () => {
     applyEvent(s, { type: 'comment_created', comment: { id: 'C', task_id: 'T', created_at: '1' } as never });
     expect(s.comments.T).toHaveLength(1);
   });
+  it('applies pr_updated and forge_status visibly', () => {
+    const s = $state(emptyState());
+    applyEvent(s, { type: 'pr_updated', pr: { forge: 'g', owner: 'o', repo: 'r', number: 1 } as never });
+    applyEvent(s, { type: 'forge_status', status: { id: 'g' } as never });
+    expect(Object.keys(s.prs)).toEqual(['g/o/r#1']);
+    expect(s.forge).toHaveLength(1);
+  });
 });

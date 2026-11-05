@@ -1,0 +1,41 @@
+// Hash routes for deep links (also used by ntfy notifications, docs/api-m3.md "Notifications").
+//   #/inbox   #/task/<id>   #/pr/<forge>/<owner>/<repo>/<number>
+
+import type { PrRef } from './types';
+
+export type Route =
+  | { kind: 'inbox' }
+  | { kind: 'task'; id: string }
+  | { kind: 'pr'; ref: PrRef }
+  | { kind: 'none' };
+
+export function parseHash(hash: string): Route {
+  const h = hash.replace(/^#/, '').replace(/^\/+/, '').replace(/[?].*$/, '');
+  if (!h) return { kind: 'none' };
+  let seg: string[];
+  try {
+    seg = h.split('/').map(decodeURIComponent);
+  } catch {
+    return { kind: 'none' };
+  }
+  while (seg.length && seg[seg.length - 1] === '') seg.pop();
+  if (seg[0] === 'inbox' && seg.length === 1) return { kind: 'inbox' };
+  if (seg[0] === 'task' && seg.length === 2 && seg[1]) return { kind: 'task', id: seg[1] };
+  if (seg[0] === 'pr' && seg.length === 5) {
+    const number = Number(seg[4]);
+    if (seg[1] && seg[2] && seg[3] && Number.isInteger(number) && number > 0) {
+      return { kind: 'pr', ref: { forge: seg[1], owner: seg[2], repo: seg[3], number } };
+    }
+  }
+  return { kind: 'none' };
+}
+
+export function formatRoute(r: Route): string {
+  const e = encodeURIComponent;
+  switch (r.kind) {
+    case 'inbox': return '#/inbox';
+    case 'task': return `#/task/${e(r.id)}`;
+    case 'pr': return `#/pr/${e(r.ref.forge)}/${e(r.ref.owner)}/${e(r.ref.repo)}/${r.ref.number}`;
+    default: return '';
+  }
+}

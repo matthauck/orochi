@@ -44,7 +44,7 @@
         <div class="r"><span>Leave field</span><span class="ks"><kbd>esc</kbd></span></div>
         <div class="r"><span>Save comment (comment editor)</span><span class="ks"><kbd>⌃enter</kbd></span></div>
         <div class="r"><span>Cancel comment editor</span><span class="ks"><kbd>esc</kbd></span></div>
-        <div class="r"><span>Palette prefixes</span><span class="ks"><kbd>&gt;</kbd><kbd>/</kbd></span></div>
+        <div class="r"><span>Palette prefixes</span><span class="ks"><kbd>&gt;</kbd><kbd>#</kbd><kbd>@</kbd><kbd>/</kbd></span></div>
       </section>
     </div>
   </div>

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent, emptyState, upsertEntry } from './reduce';
+import { applyEvent, emptyState, prKey, upsertEntry } from './reduce';
 import type { TaskView, TranscriptEntry, TurnRecord } from './types';
 
 const task = (over: Partial<TaskView> = {}): TaskView => ({
   id: 'T1', title: 't', repo_id: 'R', slot_id: null, branch: null, kind: 'work', base_commit: null,
   pr_number: null, created_at: '', updated_at: '', done_at: null, seen_turn: null, turn: 'agent',
   agent_state: 'running', pending_permissions: 0, turn_count: 0, repo_name: 'r', slot_name: null,
-  waiting_since: null, ...over,
+  waiting_since: null, snoozed_until: null, snooze_until_activity: false, ...over,
 });
 const asst = (seq: number, text: string, partial = false): TranscriptEntry => ({
   seq, task_id: 'T1', session_id: 'S', ts: '', type: 'assistant_text', message_id: 'm', text, partial,
@@ -123,5 +123,48 @@ describe('comment events', () => {
     expect(s.comments.T1[0].status).toBe('sent');
     applyEvent(s, { type: 'task_removed', task_id: 'T1' });
     expect(s.comments.T1).toBeUndefined();
+  });
+});
+
+describe('M3 events', () => {
+  const pr = (over: Record<string, unknown> = {}) =>
+    ({ forge: 'github', owner: 'Acme', repo: 'Widgets', number: 42, title: 't', ...over }) as never;
+  const status = (over: Record<string, unknown> = {}) => ({ id: 'github', pr_count: 1, poll_errors: [], ...over }) as never;
+
+  it('prKey is case-insensitive on owner/repo', () => {
+    expect(prKey({ forge: 'github', owner: 'ACME', repo: 'widgets', number: 1 })).toBe(prKey({ forge: 'github', owner: 'acme', repo: 'Widgets', number: 1 }));
+  });
+
+  it('pr_updated upserts by (forge, owner, repo, number)', () => {
+    const s = emptyState();
+    applyEvent(s, { type: 'pr_updated', pr: pr() });
+    applyEvent(s, { type: 'pr_updated', pr: pr({ owner: 'acme', repo: 'widgets', title: 'new' }) });
+    applyEvent(s, { type: 'pr_updated', pr: pr({ number: 43 }) });
+    expect(Object.keys(s.prs)).toHaveLength(2);
+    expect(s.prs['github/acme/widgets#42'].title).toBe('new');
+  });
+
+  it('pr_updated refreshes the view fields of a loaded detail', () => {
+    const s = emptyState();
+    s.prDetail['github/acme/widgets#42'] = { ...(pr() as object), detail: { checks: 1 }, events: [], unseen: true } as never;
+    applyEvent(s, { type: 'pr_updated', pr: pr({ unseen: false }) });
+    const d = s.prDetail['github/acme/widgets#42'] as unknown as { unseen: boolean; detail: unknown };
+    expect(d.unseen).toBe(false);
+    expect(d.detail).toEqual({ checks: 1 });
+  });
+
+  it('forge_status upserts by id', () => {
+    const s = emptyState();
+    applyEvent(s, { type: 'forge_status', status: status() });
+    applyEvent(s, { type: 'forge_status', status: status({ pr_count: 5 }) });
+    applyEvent(s, { type: 'forge_status', status: status({ id: 'ghe' }) });
+    expect(s.forge).toHaveLength(2);
+    expect(s.forge[0].pr_count).toBe(5);
+  });
+
+  it('inbox_changed asks for an inbox refetch; pr_updated does not', () => {
+    const s = emptyState();
+    expect(applyEvent(s, { type: 'inbox_changed' }).refetchInbox).toBe(true);
+    expect(applyEvent(s, { type: 'pr_updated', pr: pr() }).refetchInbox).toBeUndefined();
   });
 });

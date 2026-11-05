@@ -55,6 +55,9 @@ export interface TaskView {
   repo_name: string | null;
   slot_name: string | null;
   waiting_since: string | null;
+  // M3 (docs/api-m3.md)
+  snoozed_until: string | null;
+  snooze_until_activity: boolean;
 }
 
 export type SystemLevel = 'info' | 'warning' | 'error';
@@ -99,6 +102,15 @@ export type InboxKind =
   | 'review_request'
   | 'watching';
 
+export type InboxGroup = 'agent_needs_me' | 'drafts_to_approve' | 'my_prs' | 'review_requests' | 'watching';
+export type InboxReason =
+  | 'changes_requested'
+  | 'ci_failed'
+  | 'approved'
+  | 'activity'
+  | 'review_requested'
+  | 'new_activity';
+
 export interface InboxItem {
   id: string;
   kind: InboxKind;
@@ -107,6 +119,150 @@ export interface InboxItem {
   title: string;
   since: string;
   snoozed_until: string | null;
+  // M3: always sent by the daemon; optional so older payloads still type-check.
+  group?: InboxGroup;
+  pr?: PrRef | null;
+  author?: string | null;
+  author_tags?: PersonTag[];
+  reason?: InboxReason | null;
+}
+
+// ---------- M3: PR inbox (docs/api-m3.md) ----------
+
+export interface PrRef {
+  forge: string;
+  owner: string;
+  repo: string;
+  number: number;
+}
+export type PersonTag = 'watch' | 'mute' | 'priority';
+export type PrRole = 'author' | 'reviewer' | 'mentioned' | 'watching';
+export type PrState = 'open' | 'closed' | 'merged';
+export type ReviewState = 'none' | 'approved' | 'changes_requested';
+export type CiState = 'none' | 'pending' | 'success' | 'failure';
+
+export interface PrView extends PrRef {
+  title: string;
+  author: string;
+  my_role: PrRole;
+  state: PrState;
+  draft: boolean;
+  review_state: ReviewState;
+  ci_state: CiState;
+  review_requested: boolean;
+  html_url: string;
+  head_sha: string;
+  head_ref: string;
+  base_ref: string;
+  last_activity: string;
+  attention_since: string | null;
+  last_seen: string | null;
+  snoozed_until: string | null;
+  snooze_until_activity: boolean;
+  repo_id: string | null;
+  author_tags: PersonTag[];
+  group: 'my_prs' | 'review_requests' | 'watching' | null;
+  unseen: boolean;
+  snoozed: boolean;
+  task_ids: string[];
+}
+
+export type PrReviewState = 'approved' | 'changes_requested' | 'commented' | 'dismissed' | 'pending';
+export interface PrReview {
+  id: number;
+  author: string;
+  state: PrReviewState;
+  body: string;
+  submitted_at: string | null;
+  commit_id: string | null;
+}
+export interface PrThreadComment {
+  id: number;
+  author: string;
+  body: string;
+  created_at: string;
+  review_id?: number | null;
+}
+export interface PrThread {
+  id: string;
+  path: string;
+  line: number | null;
+  is_resolved: boolean;
+  is_outdated: boolean;
+  comments: PrThreadComment[];
+}
+export interface PrChecks {
+  total: number;
+  passed: number;
+  failed: number;
+  pending: number;
+  conclusion: CiState;
+  failed_names: string[];
+}
+export interface PrDetail {
+  pr: { owner: string; repo: string; number: number };
+  title: string;
+  body: string;
+  author: string;
+  state: PrState;
+  draft: boolean;
+  mergeable: boolean | null;
+  mergeable_state: string | null;
+  head_sha: string;
+  head_ref: string;
+  base_ref: string;
+  updated_at: string;
+  html_url: string;
+  requested_reviewers: string[];
+  requested_teams: string[];
+  reviews: PrReview[];
+  threads: PrThread[];
+  comments: Array<{ id: number; author: string; body: string; created_at: string }>;
+  checks: PrChecks;
+}
+export interface PrEvent {
+  id: number;
+  at: string;
+  kind: string;
+  event: Record<string, unknown>;
+}
+export interface PrDetailView extends PrView {
+  detail: PrDetail;
+  events: PrEvent[];
+}
+
+export interface Person {
+  login: string;
+  tags: PersonTag[];
+}
+
+export interface ForgeStatus {
+  id: string;
+  kind: string;
+  host: string;
+  enabled: boolean;
+  me: string | null;
+  interval_secs: number;
+  polling: boolean;
+  last_poll_at: string | null;
+  last_poll_ok: boolean | null;
+  last_error: string | null;
+  last_poll_ms: number | null;
+  next_poll_at: string | null;
+  rate_limit: { limit: number; remaining: number; reset: string | null } | null;
+  pr_count: number;
+  poll_errors: Array<{ pr: string; message: string }>;
+}
+
+export interface IgnoringEntry {
+  pr: PrView;
+  requested_since: string;
+  age_secs: number;
+}
+
+export interface SnoozeBody {
+  until?: string;
+  until_activity?: boolean;
 }
 
 export interface Usage {
@@ -233,6 +389,8 @@ export type OrchEvent =
   | { type: 'turn_snapshotted'; task_id: string; turn: TurnRecord }
   | { type: 'diff_changed'; task_id: string }
   | { type: 'inbox_changed' }
+  | { type: 'pr_updated'; pr: PrView }
+  | { type: 'forge_status'; status: ForgeStatus }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'comment_created'; comment: Comment }
   | { type: 'comment_updated'; comment: Comment }

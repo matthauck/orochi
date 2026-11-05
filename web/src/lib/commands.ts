@@ -2,9 +2,10 @@
 
 import {
   api, cancelEditor, currentTask, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
-  findComment, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openTask,
-  pendingComments, replyToComment, sendComments, sendPending, setCommentStatus, setListMode, setTab, toggleShowDone,
-  startNewTask, store, toast, toggleLayout, ui,
+  findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
+  openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, pushRoute, replyToComment, sendComments,
+  sendPending, setCommentStatus, setListMode, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
+  startNewTask, store, toast, toggleLayout, toggleTag, ui,
 } from './app.svelte';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
@@ -20,6 +21,17 @@ export interface Command {
 }
 
 const hasTask = () => !!ui.taskId;
+
+/** PR the PR commands act on: list cursor, else the open PR, else the open task's linked PR. */
+function currentPr() {
+  if (ui.focus === 'list') {
+    const it = items()[ui.cursor];
+    if (it?.pr) return prFor(it.pr);
+  }
+  if (ui.prRef) return prFor(ui.prRef);
+  if (ui.taskId) return prForTask(ui.taskId);
+  return null;
+}
 const inDiff = () => !!ui.taskId && ui.tab === 'diff';
 
 /**
@@ -30,8 +42,8 @@ export function activeScopes(): Scope[] {
   const s: Scope[] = [];
   if (focusedCommentId()) s.push('comment');
   if (diffSel.select) s.push('select');
-  if (ui.focus === 'pane' && ui.taskId) {
-    if (ui.tab === 'diff') s.push('diff');
+  if (ui.focus === 'pane' && (ui.taskId || ui.prRef)) {
+    if (ui.taskId && ui.tab === 'diff') s.push('diff');
     s.push('pane');
   }
   if (ui.focus === 'list') s.push('list');
@@ -97,19 +109,30 @@ export const COMMANDS: Command[] = [
   { id: 'palette.commands', title: 'Run command…', category: 'Global', run: () => openPalette('commands') },
   { id: 'palette.tasks', title: 'Find task…', category: 'Global', run: () => openPalette('tasks') },
   { id: 'palette.repos', title: 'Repo picker (new task in repo)…', category: 'Global', run: () => openPalette('repos') },
-  { id: 'palette.prs', title: 'Find PR… (M3)', category: 'Global', run: () => toast('PR inbox arrives in M3') },
+  { id: 'palette.prs', title: 'Find PR…', category: 'Global', run: () => openPalette('prs') },
+  { id: 'palette.people', title: 'Find person (watch / mute / priority)…', category: 'Global', run: () => openPalette('people') },
+  { id: 'cmdline.open', title: 'Command line', category: 'Global', hidden: true, run: () => openPalette('commands') },
   { id: 'palette.files', title: 'Find file in current task…', category: 'Global', when: hasTask, run: () => openPalette('files') },
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', run: () => (ui.help = !ui.help) },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 
-  ...(['inbox', 'tasks', 'board', 'tree'] as ListMode[]).map(
+  ...(['inbox', 'tasks', 'board', 'tree', 'ignoring'] as ListMode[]).map(
     (m): Command => ({
       id: m === 'tasks' ? 'view.tasks' : `view.${m}`,
-      title: { inbox: 'Inbox', tasks: 'All tasks', board: 'Board (by turn)', tree: 'Tree (by repo)' }[m],
+      title: {
+        inbox: 'Inbox', tasks: 'All tasks', board: 'Board (by turn)', tree: 'Tree (by repo)',
+        ignoring: 'Ignoring report (review requests not opened)',
+      }[m],
       category: 'View',
-      run: () => { setListMode(m); ui.focus = 'list'; ui.mobilePane = false; },
+      run: () => {
+        setListMode(m);
+        ui.focus = 'list';
+        ui.mobilePane = false;
+        if (m === 'inbox' && !ui.taskId && !ui.prRef) pushRoute({ kind: 'inbox' });
+      },
     }),
   ),
+  { id: 'view.showSnoozed', title: 'Toggle: show snoozed in inbox', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed' : 'Hiding snoozed'); } },
 
   { id: 'view.showDone', title: 'Toggle: show done tasks', category: 'View', run: () => { toggleShowDone(); toast(ui.showDone ? 'Showing done tasks' : 'Hiding done tasks'); } },
 
@@ -118,9 +141,9 @@ export const COMMANDS: Command[] = [
   { id: 'nav.top', title: 'Go to top', category: 'Navigate', run: () => jump(false) },
   { id: 'nav.bottom', title: 'Go to bottom', category: 'Navigate', run: () => jump(true) },
   {
-    id: 'task.open', title: 'Open task', category: 'Navigate', hidden: true,
-    when: () => ui.focus === 'list' && !!items()[ui.cursor]?.taskId,
-    run: () => openTask(items()[ui.cursor].taskId!),
+    id: 'task.open', title: 'Open task / PR', category: 'Navigate', hidden: true,
+    when: () => ui.focus === 'list' && !!(items()[ui.cursor]?.taskId || items()[ui.cursor]?.pr),
+    run: () => { const it = items()[ui.cursor]; if (it.pr) openPr(it.pr); else openTask(it.taskId!); },
   },
   { id: 'task.new', title: 'New task…', category: 'Task', run: () => startNewTask() },
   { id: 'pane.back', title: 'Back to list', category: 'Navigate', hidden: true,
@@ -144,7 +167,14 @@ export const COMMANDS: Command[] = [
     run: () => void interrupt(ui.taskId!),
   },
   { id: 'task.done', title: 'Mark done and release slot', category: 'Task', when: () => { const id = (ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId; return !!id && !store.tasks[id]?.done_at; }, run: () => void markDone((ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId!) },
-  { id: 'task.snooze', title: 'Snooze (not implemented until M3)', category: 'Task', run: () => toast('Snooze is not implemented yet') },
+  { id: 'task.snooze', title: 'Snooze…', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
+  { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },
+  { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },
+  { id: 'author.priority', title: 'Toggle priority for PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'priority') },
+  { id: 'forge.poll', title: 'Poll forges now', category: 'Forge', run: () => void pollNow() },
+  { id: 'pr.review', title: 'PR: start review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },
+  { id: 'pr.work', title: 'PR: start work task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },
+  { id: 'pr.forge', title: 'PR: open on forge', category: 'PR', when: () => !!currentPr(), run: () => { window.open(currentPr()!.html_url, '_blank', 'noopener'); } },
   { id: 'repo.discover', title: 'Discover repos', category: 'Repos', run: () => void discoverRepos() },
   { id: 'repo.add', title: 'Add repo by URL…', category: 'Repos', run: () => startNewTask() },
 

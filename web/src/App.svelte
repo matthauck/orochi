@@ -9,12 +9,14 @@
   import HelpOverlay from './components/HelpOverlay.svelte';
   import NewTask from './components/NewTask.svelte';
   import ConfirmDone from './components/ConfirmDone.svelte';
+  import SnoozePicker from './components/SnoozePicker.svelte';
+  import ForgeChip from './components/ForgeChip.svelte';
 
   const matcher = new SequenceMatcher(bindings);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tokenInput = $state('');
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open;
 
   function isTyping(t: EventTarget | null): boolean {
     const el = t as HTMLElement | null;
@@ -85,6 +87,7 @@
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`}></span>
     <span class="spacer"></span>
+    <ForgeChip />
     <button class="ghost" onclick={() => openPalette('all')} title="Command palette">
       <span class="hide-sm">Search</span> <kbd>⌘K</kbd>
     </button>
@@ -97,7 +100,9 @@
 
   <footer class="status">
     {#if ui.pendingKeys}<kbd>{ui.pendingKeys}</kbd> <span class="dim">waiting for next key…</span>
-    {:else}<span class="dim"><kbd>⌘K</kbd> palette · <kbd>n</kbd> new · <kbd>j</kbd><kbd>k</kbd> move · <kbd>?</kbd> help</span>{/if}
+    {:else}<span class="dim"><kbd>⌘K</kbd> palette · <kbd>n</kbd> new · <kbd>j</kbd><kbd>k</kbd> move · <kbd>s</kbd> snooze · <kbd>?</kbd> help</span>{/if}
+    <span class="spacer"></span>
+    <ForgeChip full />
   </footer>
 </div>
 
@@ -105,6 +110,7 @@
 {#if ui.help}<HelpOverlay />{/if}
 {#if ui.newTask.open}<NewTask />{/if}
 {#if ui.confirm}<ConfirmDone />{/if}
+{#if ui.snooze.open}<SnoozePicker />{/if}
 
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">
