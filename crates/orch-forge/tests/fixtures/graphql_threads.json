@@ -1,0 +1,39 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "pageInfo": {"hasNextPage": false, "endCursor": "Y3Vyc29yOjE="},
+          "nodes": [
+            {
+              "id": "PRRT_kwDOA",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "src/upload.rs",
+              "line": 88,
+              "originalLine": 85,
+              "comments": {
+                "nodes": [
+                  {
+                    "databaseId": 7001,
+                    "body": "What about timeouts here?",
+                    "createdAt": "2026-11-03T11:00:00Z",
+                    "author": {"login": "reviewer2"},
+                    "pullRequestReview": {"databaseId": 802}
+                  },
+                  {
+                    "databaseId": 7002,
+                    "body": "Good point, adding.",
+                    "createdAt": "2026-11-03T11:40:00Z",
+                    "author": {"login": "octocat"},
+                    "pullRequestReview": null
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

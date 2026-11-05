@@ -1,0 +1,358 @@
+mod mock;
+
+use std::sync::Arc;
+
+use mock::{Mock, Reply};
+use orch_forge::*;
+
+fn fx(name: &str) -> String {
+    std::fs::read_to_string(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+fn forge(m: &Mock) -> GitHubForge {
+    GitHubForge::with_urls(&m.base, format!("{}/graphql", m.base), "tok123").unwrap()
+}
+
+fn register_search(m: &Mock) {
+    m.on(
+        "GET",
+        "/search/issues",
+        Reply::json(&fx("search_page1.json"))
+            .header("link", "<{BASE}/search/issues?q=x&page=2>; rel=\"next\", <{BASE}/search/issues?q=x&page=2>; rel=\"last\"")
+            .etag("\"s1\""),
+    );
+    m.on(
+        "GET",
+        "/search/issues",
+        Reply::json(&fx("search_page2.json")).when_query("page=2"),
+    );
+}
+
+fn register_detail(m: &Mock) {
+    m.on(
+        "GET",
+        "/repos/acme/widgets/pulls/42",
+        Reply::json(&fx("pull.json")),
+    );
+    m.on(
+        "GET",
+        "/repos/acme/widgets/pulls/42/reviews",
+        Reply::json(&fx("reviews.json")),
+    );
+    m.on(
+        "GET",
+        "/repos/acme/widgets/issues/42/comments",
+        Reply::json(&fx("issue_comments.json")),
+    );
+    let sha = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    m.on(
+        "GET",
+        &format!("/repos/acme/widgets/commits/{sha}/check-runs"),
+        Reply::json(&fx("check_runs.json")),
+    );
+    m.on(
+        "GET",
+        &format!("/repos/acme/widgets/commits/{sha}/status"),
+        Reply::json(&fx("status.json")),
+    );
+    m.on("POST", "/graphql", Reply::json(&fx("graphql_threads.json")));
+}
+
+#[tokio::test]
+async fn search_paginates_and_maps_state() {
+    let m = Mock::start().await;
+    register_search(&m);
+    let f = forge(&m);
+    let prs = f.search_prs(PrQuery::Involves).await.unwrap();
+    assert_eq!(prs.len(), 3);
+    assert_eq!(prs[0].pr, PrRef::new("acme", "widgets", 42));
+    assert_eq!(prs[0].author, "octocat");
+    assert!(prs[1].draft);
+    assert_eq!(prs[2].pr, PrRef::new("acme", "gadgets", 7));
+    assert_eq!(prs[2].state, PrState::Merged);
+    assert_eq!(prs[2].author, "ghost");
+
+    let hits = m.hits();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].auth.as_deref(), Some("Bearer tok123"));
+    assert!(
+        hits[0].query.contains("involves%3A%40me")
+            || hits[0].query.contains("involves:%40me")
+            || hits[0].query.contains("involves")
+    );
+
+    let rl = f.rate_limit().unwrap();
+    assert_eq!((rl.limit, rl.remaining), (5000, 4990));
+    assert!(rl.reset.is_some());
+}
+
+#[tokio::test]
+async fn search_uses_etag_for_conditional_requests() {
+    let m = Mock::start().await;
+    register_search(&m);
+    let f = forge(&m);
+    let first = f.search_prs(PrQuery::Author).await.unwrap();
+    // Page 2 has no etag configured; the first page does and must be revalidated.
+    let second = f.search_prs(PrQuery::Author).await.unwrap();
+    assert_eq!(first, second);
+    let hits = m.hits();
+    let page1: Vec<_> = hits
+        .iter()
+        .filter(|h| !h.query.contains("page=2"))
+        .collect();
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1[0].if_none_match, None);
+    assert_eq!(page1[1].if_none_match.as_deref(), Some("\"s1\""));
+}
+
+#[tokio::test]
+async fn pr_detail_parses_everything() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    let f = forge(&m);
+    let d = f
+        .pr_detail(&PrRef::new("acme", "widgets", 42))
+        .await
+        .unwrap();
+    assert_eq!(d.title, "Add retry to the uploader");
+    assert_eq!(d.author, "octocat");
+    assert_eq!(d.state, PrState::Open);
+    assert_eq!(d.mergeable, Some(true));
+    assert_eq!(d.mergeable_state.as_deref(), Some("clean"));
+    assert_eq!(d.head_sha, "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111");
+    assert_eq!(d.head_ref, "retry");
+    assert_eq!(d.base_ref, "main");
+    assert_eq!(d.updated_at.to_rfc3339(), "2026-11-03T12:00:00+00:00");
+    assert_eq!(d.requested_reviewers, vec!["mattmine"]);
+    assert_eq!(d.requested_teams, vec!["platform"]);
+    assert_eq!(d.reviews.len(), 2);
+    assert_eq!(d.reviews[1].state, ReviewState::ChangesRequested);
+    assert_eq!(d.comments.len(), 1);
+    assert_eq!(d.threads.len(), 1);
+    let t = &d.threads[0];
+    assert_eq!(
+        (t.path.as_str(), t.line, t.is_resolved),
+        ("src/upload.rs", Some(88), false)
+    );
+    assert_eq!(t.comments.len(), 2);
+    assert_eq!(t.comments[0].review_id, Some(802));
+    assert_eq!(t.comments[1].review_id, None);
+    // 2 passed/skipped + 1 failed run + 1 pending legacy status.
+    assert_eq!(
+        (
+            d.checks.total,
+            d.checks.passed,
+            d.checks.failed,
+            d.checks.pending
+        ),
+        (4, 2, 1, 1)
+    );
+    assert_eq!(d.checks.conclusion, ChecksConclusion::Pending);
+    assert_eq!(d.checks.failed_names, vec!["test"]);
+    assert_eq!(my_role(&d, "mattmine"), MyRole::Reviewer);
+}
+
+#[tokio::test]
+async fn checks_conclusion_failure_once_nothing_pending() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    let sha = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    m.on(
+        "GET",
+        &format!("/repos/acme/widgets/commits/{sha}/status"),
+        Reply::json(r#"{"state":"success","total_count":0,"statuses":[]}"#),
+    );
+    let d = forge(&m)
+        .pr_detail(&PrRef::new("acme", "widgets", 42))
+        .await
+        .unwrap();
+    assert_eq!(d.checks.conclusion, ChecksConclusion::Failure);
+}
+
+#[tokio::test]
+async fn notifications_parse_pr_subjects() {
+    let m = Mock::start().await;
+    m.on(
+        "GET",
+        "/notifications",
+        Reply::json(&fx("notifications.json")),
+    );
+    let since = "2026-11-01T00:00:00Z".parse().unwrap();
+    let ns = forge(&m).notifications(since).await.unwrap();
+    assert_eq!(ns.len(), 2);
+    assert_eq!(ns[0].reason, "review_requested");
+    assert_eq!(ns[0].pr, Some(PrRef::new("acme", "widgets", 42)));
+    assert_eq!(ns[1].pr, None);
+    let h = &m.hits()[0];
+    assert!(
+        h.query.contains("since=2026-11-01T00%3A00%3A00Z"),
+        "{}",
+        h.query
+    );
+}
+
+#[tokio::test]
+async fn post_review_sends_expected_payload() {
+    let m = Mock::start().await;
+    m.on(
+        "POST",
+        "/repos/acme/widgets/pulls/42/reviews",
+        Reply::json(r#"{"id": 1}"#),
+    );
+    forge(&m)
+        .post_review(
+            &PrRef::new("acme", "widgets", 42),
+            DraftReview {
+                event: ReviewEvent::RequestChanges,
+                body: "see inline".into(),
+                comments: vec![DraftReviewComment {
+                    path: "src/a.rs".into(),
+                    line: 10,
+                    side: DiffSide::Right,
+                    body: "nit".into(),
+                }],
+                commit_id: Some("abc".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&m.hits()[0].body).unwrap();
+    assert_eq!(body["event"], "REQUEST_CHANGES");
+    assert_eq!(body["commit_id"], "abc");
+    assert_eq!(body["comments"][0]["side"], "RIGHT");
+    assert_eq!(body["comments"][0]["line"], 10);
+}
+
+#[tokio::test]
+async fn open_pr_returns_ref() {
+    let m = Mock::start().await;
+    m.on(
+        "POST",
+        "/repos/acme/widgets/pulls",
+        Reply::json(r#"{"number": 77}"#).status(201),
+    );
+    let r = forge(&m)
+        .open_pr(PrSpec {
+            owner: "acme".into(),
+            repo: "widgets".into(),
+            title: "t".into(),
+            body: "b".into(),
+            head: "feature".into(),
+            base: "main".into(),
+            draft: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(r, PrRef::new("acme", "widgets", 77));
+    let body: serde_json::Value = serde_json::from_str(&m.hits()[0].body).unwrap();
+    assert_eq!(body["draft"], true);
+}
+
+#[tokio::test]
+async fn rate_limit_exhaustion_is_typed() {
+    let m = Mock::start().await;
+    m.on(
+        "GET",
+        "/user",
+        Reply::json(r#"{"message":"API rate limit exceeded"}"#)
+            .status(403)
+            .header("x-ratelimit-limit", "60")
+            .header("x-ratelimit-remaining", "0")
+            .header("x-ratelimit-reset", "1793700000"),
+    );
+    let err = forge(&m).current_user().await.unwrap_err();
+    assert!(
+        matches!(err, ForgeError::RateLimited { reset: Some(_) }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn current_user_and_auth_error() {
+    let m = Mock::start().await;
+    m.on("GET", "/user", Reply::json(&fx("user.json")));
+    assert_eq!(forge(&m).current_user().await.unwrap(), "mattmine");
+    m.on(
+        "GET",
+        "/user",
+        Reply::json(r#"{"message":"Bad credentials"}"#).status(401),
+    );
+    assert!(matches!(
+        forge(&m).current_user().await,
+        Err(ForgeError::Auth(_))
+    ));
+}
+
+#[tokio::test]
+async fn poller_end_to_end_fetches_only_moved_prs() {
+    let m = Mock::start().await;
+    register_search(&m);
+    register_detail(&m);
+    m.on(
+        "GET",
+        "/notifications",
+        Reply::json(&fx("notifications.json")),
+    );
+    let f: Arc<dyn Forge> = Arc::new(forge(&m));
+    let mut p = Poller::new(f, "mattmine", PollState::default());
+
+    let r1 = p.poll().await.unwrap();
+    // 42 fetched fine; 40 and gadgets#7 have no detail route (404) and are reported, not fatal.
+    assert_eq!(r1.updated.len(), 1);
+    assert_eq!(r1.errors.len(), 2);
+    assert_eq!(
+        r1.events,
+        vec![ForgeEvent::ReviewRequested {
+            pr: PrRef::new("acme", "widgets", 42)
+        }]
+    );
+    assert_eq!(r1.notifications.len(), 2);
+    assert_eq!(r1.rate_limit.unwrap().remaining, 4990);
+    assert_eq!(m.count("GET", "/repos/acme/widgets/pulls/42"), 1);
+
+    let r2 = p.poll().await.unwrap();
+    assert!(r2.updated.is_empty() || r2.updated.iter().all(|d| d.pr.number != 42));
+    assert!(r2.events.is_empty());
+    assert_eq!(
+        m.count("GET", "/repos/acme/widgets/pulls/42"),
+        1,
+        "unmoved PR must not be refetched"
+    );
+}
+
+#[tokio::test]
+async fn token_resolution_order() {
+    let env = |k: &str| match k {
+        "GH_TOKEN" => Some("from-gh-token".to_string()),
+        "GITHUB_TOKEN" => Some("from-github-token".to_string()),
+        "GH_ENTERPRISE_TOKEN" => Some("from-ghe".to_string()),
+        _ => None,
+    };
+    assert_eq!(
+        resolve_token_with("github.com", Some("cfg"), env)
+            .await
+            .unwrap(),
+        "cfg"
+    );
+    assert_eq!(
+        resolve_token_with("github.com", None, env).await.unwrap(),
+        "from-gh-token"
+    );
+    assert_eq!(
+        resolve_token_with("ghe.corp.example", None, env)
+            .await
+            .unwrap(),
+        "from-ghe"
+    );
+    assert_eq!(
+        api_urls("ghe.corp.example"),
+        (
+            "https://ghe.corp.example/api/v3".to_string(),
+            "https://ghe.corp.example/api/graphql".to_string()
+        )
+    );
+}

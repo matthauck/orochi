@@ -1,0 +1,153 @@
+//! One poll cycle: searches + notifications, detail only for PRs that moved, normalized events.
+//! No timers here; the daemon decides cadence.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::{Duration, Utc};
+use futures::{stream, StreamExt};
+use orch_core::Timestamp;
+
+use crate::error::{ForgeError, Result};
+use crate::events::{diff_to_events, ForgeEvent};
+use crate::types::*;
+use crate::Forge;
+
+/// Last-seen state. Persist via [`PollState::to_details`] / [`PollState::from_details`].
+#[derive(Debug, Clone, Default)]
+pub struct PollState {
+    pub seen: HashMap<PrRef, PrDetail>,
+    pub notifications_since: Option<Timestamp>,
+}
+
+impl PollState {
+    pub fn from_details(details: impl IntoIterator<Item = PrDetail>) -> Self {
+        Self {
+            seen: details.into_iter().map(|d| (d.pr.clone(), d)).collect(),
+            notifications_since: None,
+        }
+    }
+
+    pub fn to_details(&self) -> Vec<PrDetail> {
+        let mut v: Vec<_> = self.seen.values().cloned().collect();
+        v.sort_by(|a, b| a.pr.cmp(&b.pr));
+        v
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PollResult {
+    /// Details fetched this cycle (new or moved PRs).
+    pub updated: Vec<PrDetail>,
+    pub events: Vec<ForgeEvent>,
+    pub notifications: Vec<Notification>,
+    pub rate_limit: Option<RateLimit>,
+    /// Per-PR failures that did not abort the cycle (state for those PRs is unchanged).
+    pub errors: Vec<(PrRef, String)>,
+}
+
+pub struct Poller {
+    forge: Arc<dyn Forge>,
+    me: String,
+    pub state: PollState,
+    /// How far back the very first notifications request looks.
+    pub initial_lookback: Duration,
+    pub concurrency: usize,
+}
+
+impl Poller {
+    pub fn new(forge: Arc<dyn Forge>, me: impl Into<String>, state: PollState) -> Self {
+        Self {
+            forge,
+            me: me.into(),
+            state,
+            initial_lookback: Duration::days(1),
+            concurrency: 4,
+        }
+    }
+
+    pub async fn poll(&mut self) -> Result<PollResult> {
+        let started = Utc::now();
+        // Candidates: PR -> latest known updated_at (None forces a refresh).
+        let mut cands: HashMap<PrRef, Option<Timestamp>> = HashMap::new();
+        let bump = |m: &mut HashMap<PrRef, Option<Timestamp>>, pr: PrRef, ts: Option<Timestamp>| {
+            let e = m.entry(pr).or_insert(ts);
+            if let (Some(old), Some(new)) = (*e, ts) {
+                *e = Some(old.max(new));
+            }
+        };
+
+        for q in PrQuery::ALL {
+            for s in self.forge.search_prs(q).await? {
+                bump(&mut cands, s.pr, Some(s.updated_at));
+            }
+        }
+
+        let since = self
+            .state
+            .notifications_since
+            .unwrap_or(started - self.initial_lookback);
+        let notifications = self.forge.notifications(since).await?;
+        for n in &notifications {
+            if let Some(pr) = &n.pr {
+                bump(&mut cands, pr.clone(), Some(n.updated_at));
+            }
+        }
+
+        // Open PRs we track that fell out of the searches (merged/closed/uninvolved): refresh.
+        for (pr, d) in &self.state.seen {
+            if d.state == PrState::Open && !cands.contains_key(pr) {
+                cands.insert(pr.clone(), None);
+            }
+        }
+
+        let mut to_fetch: Vec<PrRef> = cands
+            .into_iter()
+            .filter(|(pr, ts)| match (self.state.seen.get(pr), ts) {
+                (None, _) | (Some(_), None) => true,
+                (Some(seen), Some(ts)) => *ts > seen.updated_at,
+            })
+            .map(|(pr, _)| pr)
+            .collect();
+        to_fetch.sort();
+
+        let forge = self.forge.clone();
+        let fetched: Vec<(PrRef, Result<PrDetail>)> = stream::iter(to_fetch)
+            .map(|pr| {
+                let forge = forge.clone();
+                async move {
+                    let r = forge.pr_detail(&pr).await;
+                    (pr, r)
+                }
+            })
+            .buffered(self.concurrency.max(1))
+            .collect()
+            .await;
+
+        let mut result = PollResult {
+            notifications,
+            ..PollResult::default()
+        };
+        for (pr, r) in fetched {
+            match r {
+                Ok(detail) => {
+                    result.events.extend(diff_to_events(
+                        self.state.seen.get(&pr),
+                        &detail,
+                        &self.me,
+                    ));
+                    self.state.seen.insert(pr, detail.clone());
+                    result.updated.push(detail);
+                }
+                Err(e @ ForgeError::RateLimited { .. }) => return Err(e),
+                Err(e) => {
+                    tracing::warn!(%pr, error = %e, "pr_detail failed");
+                    result.errors.push((pr, e.to_string()));
+                }
+            }
+        }
+        self.state.notifications_since = Some(started);
+        result.rate_limit = self.forge.rate_limit();
+        Ok(result)
+    }
+}

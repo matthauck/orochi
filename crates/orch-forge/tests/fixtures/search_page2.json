@@ -1,0 +1,17 @@
+{
+  "total_count": 3,
+  "incomplete_results": false,
+  "items": [
+    {
+      "repository_url": "https://api.github.com/repos/acme/gadgets",
+      "html_url": "https://github.com/acme/gadgets/pull/7",
+      "number": 7,
+      "title": "Bump deps",
+      "user": null,
+      "state": "closed",
+      "created_at": "2026-10-01T09:00:00Z",
+      "updated_at": "2026-10-05T08:30:00Z",
+      "pull_request": {"merged_at": "2026-10-05T08:30:00Z"}
+    }
+  ]
+}

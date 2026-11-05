@@ -1,0 +1,18 @@
+[
+  {
+    "id": 801,
+    "user": {"login": "reviewer1", "id": 3},
+    "body": "Looks mostly good",
+    "state": "COMMENTED",
+    "submitted_at": "2026-11-02T10:00:00Z",
+    "commit_id": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"
+  },
+  {
+    "id": 802,
+    "user": {"login": "reviewer2", "id": 4},
+    "body": "Please handle the timeout case.",
+    "state": "CHANGES_REQUESTED",
+    "submitted_at": "2026-11-03T11:00:00Z",
+    "commit_id": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"
+  }
+]

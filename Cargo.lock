@@ -1415,8 +1415,16 @@ name = "orch-forge"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
+ "chrono",
+ "futures",
  "orch-core",
+ "reqwest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

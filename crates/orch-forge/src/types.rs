@@ -1,0 +1,273 @@
+//! Forge-agnostic types shared by the trait, the GitHub client and the poller.
+
+use std::fmt;
+
+use orch_core::Timestamp;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub struct PrRef {
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+}
+
+impl PrRef {
+    pub fn new(owner: impl Into<String>, repo: impl Into<String>, number: u64) -> Self {
+        Self {
+            owner: owner.into(),
+            repo: repo.into(),
+            number,
+        }
+    }
+
+    /// `owner/repo`.
+    pub fn full_repo(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+}
+
+impl fmt::Display for PrRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}#{}", self.owner, self.repo, self.number)
+    }
+}
+
+/// The three searches the inbox needs. All are relative to the authenticated user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrQuery {
+    /// `involves:@me` (author, assignee, mentioned, commenter, reviewer).
+    Involves,
+    /// `review-requested:@me`
+    ReviewRequested,
+    /// `author:@me`
+    Author,
+}
+
+impl PrQuery {
+    pub const ALL: [PrQuery; 3] = [PrQuery::Involves, PrQuery::ReviewRequested, PrQuery::Author];
+
+    /// GitHub search qualifier string (open PRs only).
+    pub fn search_string(self) -> &'static str {
+        match self {
+            PrQuery::Involves => "is:pr is:open involves:@me archived:false",
+            PrQuery::ReviewRequested => "is:pr is:open review-requested:@me archived:false",
+            PrQuery::Author => "is:pr is:open author:@me archived:false",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrState {
+    #[default]
+    Open,
+    Closed,
+    Merged,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PrSummary {
+    pub pr: PrRef,
+    pub title: String,
+    pub author: String,
+    pub state: PrState,
+    pub draft: bool,
+    pub updated_at: Timestamp,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    #[default]
+    Commented,
+    Dismissed,
+    Pending,
+}
+
+impl ReviewState {
+    pub fn parse(s: &str) -> Self {
+        match s.to_ascii_uppercase().as_str() {
+            "APPROVED" => ReviewState::Approved,
+            "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
+            "DISMISSED" => ReviewState::Dismissed,
+            "PENDING" => ReviewState::Pending,
+            _ => ReviewState::Commented,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Review {
+    pub id: u64,
+    pub author: String,
+    pub state: ReviewState,
+    pub body: String,
+    pub submitted_at: Option<Timestamp>,
+    pub commit_id: Option<String>,
+}
+
+/// A top-level (issue) comment on the PR conversation.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct IssueComment {
+    pub id: u64,
+    pub author: String,
+    pub body: String,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ThreadComment {
+    pub id: u64,
+    pub author: String,
+    pub body: String,
+    pub created_at: Timestamp,
+    /// The review this comment was submitted as part of, if any.
+    pub review_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ReviewThread {
+    pub id: String,
+    pub path: String,
+    pub line: Option<u32>,
+    pub is_resolved: bool,
+    pub is_outdated: bool,
+    pub comments: Vec<ThreadComment>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksConclusion {
+    /// No checks configured.
+    #[default]
+    None,
+    /// At least one check still running/queued.
+    Pending,
+    Success,
+    Failure,
+}
+
+impl ChecksConclusion {
+    /// Success or failure (i.e. all checks finished).
+    pub fn is_terminal(self) -> bool {
+        matches!(self, ChecksConclusion::Success | ChecksConclusion::Failure)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ChecksSummary {
+    pub total: u32,
+    pub passed: u32,
+    pub failed: u32,
+    pub pending: u32,
+    pub conclusion: ChecksConclusion,
+    pub failed_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PrDetail {
+    pub pr: PrRef,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    pub state: PrState,
+    pub draft: bool,
+    /// `None` while GitHub is still computing it.
+    pub mergeable: Option<bool>,
+    /// e.g. clean, dirty, blocked, behind, unstable.
+    pub mergeable_state: Option<String>,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub updated_at: Timestamp,
+    pub html_url: String,
+    pub requested_reviewers: Vec<String>,
+    pub requested_teams: Vec<String>,
+    pub reviews: Vec<Review>,
+    pub threads: Vec<ReviewThread>,
+    pub comments: Vec<IssueComment>,
+    pub checks: ChecksSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Notification {
+    pub id: String,
+    /// GitHub reason: review_requested, mention, author, comment, ...
+    pub reason: String,
+    pub unread: bool,
+    pub updated_at: Timestamp,
+    pub title: String,
+    pub repo: String,
+    /// Subject type as reported by the forge (PullRequest, Issue, ...).
+    pub subject_type: String,
+    /// Set when the subject is a pull request.
+    pub pr: Option<PrRef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewEvent {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftReviewComment {
+    pub path: String,
+    pub line: u32,
+    pub side: DiffSide,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftReview {
+    pub event: ReviewEvent,
+    pub body: String,
+    pub comments: Vec<DraftReviewComment>,
+    /// Pin the review to a commit (recommended: the head sha that was reviewed).
+    #[serde(default)]
+    pub commit_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSpec {
+    pub owner: String,
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    /// Head branch (`branch` or `fork-owner:branch`).
+    pub head: String,
+    pub base: String,
+    pub draft: bool,
+}
+
+/// Remaining API budget as reported by the forge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimit {
+    pub limit: u32,
+    pub remaining: u32,
+    pub reset: Option<Timestamp>,
+}
+
+/// My relationship to a PR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MyRole {
+    Author,
+    Reviewer,
+    Mentioned,
+    Watching,
+}

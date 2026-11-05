@@ -1,0 +1,809 @@
+//! GitHub (github.com and GitHub Enterprise Server) implementation of [`Forge`].
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use chrono::{TimeZone, Utc};
+use orch_core::Timestamp;
+use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, ETAG, IF_NONE_MATCH};
+use reqwest::{RequestBuilder, StatusCode, Url};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::auth::{api_urls, resolve_token};
+use crate::error::{ForgeError, Result};
+use crate::types::*;
+use crate::Forge;
+
+/// Configuration for [`GitHubForge::from_config`].
+#[derive(Debug, Clone)]
+pub struct GitHubConfig {
+    /// `github.com` or a GHE hostname.
+    pub host: String,
+    /// Explicit token (highest priority). Otherwise env, then `gh auth token`.
+    pub token: Option<String>,
+    /// Override the REST base URL (default derived from `host`).
+    pub api_base: Option<String>,
+    /// Override the GraphQL URL (default derived from `host`).
+    pub graphql_url: Option<String>,
+    /// Safety cap on pages followed per listing.
+    pub max_pages: usize,
+}
+
+impl GitHubConfig {
+    pub fn new(host: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            token: None,
+            api_base: None,
+            graphql_url: None,
+            max_pages: 10,
+        }
+    }
+}
+
+struct CacheEntry {
+    etag: String,
+    body: Value,
+    next: Option<String>,
+}
+
+struct Page {
+    body: Value,
+    next: Option<String>,
+}
+
+pub struct GitHubForge {
+    client: reqwest::Client,
+    rest_base: String,
+    graphql_url: String,
+    token: String,
+    max_pages: usize,
+    rate: Mutex<Option<RateLimit>>,
+    cache: Mutex<HashMap<String, CacheEntry>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn parse<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| ForgeError::Parse(e.to_string()))
+}
+
+impl GitHubForge {
+    /// Resolve the token (config, env, `gh`) and build a client for `cfg.host`.
+    pub async fn from_config(cfg: &GitHubConfig) -> Result<Self> {
+        let token = resolve_token(&cfg.host, cfg.token.as_deref()).await?;
+        let (rest, gql) = api_urls(&cfg.host);
+        let mut f = Self::with_urls(
+            cfg.api_base.clone().unwrap_or(rest),
+            cfg.graphql_url.clone().unwrap_or(gql),
+            token,
+        )?;
+        f.max_pages = cfg.max_pages.max(1);
+        Ok(f)
+    }
+
+    /// Build a client against explicit REST/GraphQL URLs (used for GHE overrides and tests).
+    pub fn with_urls(
+        rest_base: impl Into<String>,
+        graphql_url: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("orch-forge/", env!("CARGO_PKG_VERSION")))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?;
+        Ok(Self {
+            client,
+            rest_base: rest_base.into().trim_end_matches('/').to_string(),
+            graphql_url: graphql_url.into(),
+            token: token.into(),
+            max_pages: 10,
+            rate: Mutex::new(None),
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn apply(&self, req: RequestBuilder) -> RequestBuilder {
+        req.header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+    }
+
+    fn record_rate(&self, h: &HeaderMap) {
+        let num = |k: &str| h.get(k)?.to_str().ok()?.parse::<i64>().ok();
+        if let (Some(limit), Some(remaining)) =
+            (num("x-ratelimit-limit"), num("x-ratelimit-remaining"))
+        {
+            let reset = num("x-ratelimit-reset").and_then(|s| Utc.timestamp_opt(s, 0).single());
+            *lock(&self.rate) = Some(RateLimit {
+                limit: limit.max(0) as u32,
+                remaining: remaining.max(0) as u32,
+                reset,
+            });
+        }
+    }
+
+    fn map_error(&self, status: StatusCode, url: &str, body: String) -> ForgeError {
+        let rate = lock(&self.rate).clone();
+        if status == StatusCode::UNAUTHORIZED {
+            return ForgeError::Auth(format!("{url}: {body}"));
+        }
+        let exhausted = rate.as_ref().is_some_and(|r| r.remaining == 0);
+        if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
+            && (exhausted || body.to_ascii_lowercase().contains("rate limit"))
+        {
+            return ForgeError::RateLimited {
+                reset: rate.and_then(|r| r.reset),
+            };
+        }
+        ForgeError::Status {
+            status: status.as_u16(),
+            url: url.to_string(),
+            body,
+        }
+    }
+
+    async fn get_page(&self, url: &str, cached: bool) -> Result<Page> {
+        let mut req = self.client.get(url);
+        if cached {
+            if let Some(e) = lock(&self.cache).get(url) {
+                req = req.header(IF_NONE_MATCH, e.etag.clone());
+            }
+        }
+        let resp = self.apply(req).send().await?;
+        self.record_rate(resp.headers());
+        let status = resp.status();
+        if status == StatusCode::NOT_MODIFIED {
+            if let Some(e) = lock(&self.cache).get(url) {
+                return Ok(Page {
+                    body: e.body.clone(),
+                    next: e.next.clone(),
+                });
+            }
+            return Err(ForgeError::Parse(format!(
+                "304 without cached body for {url}"
+            )));
+        }
+        let next = next_link(resp.headers());
+        let etag = resp
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            return Err(self.map_error(status, url, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+        let body: Value =
+            serde_json::from_slice(&bytes).map_err(|e| ForgeError::Parse(format!("{url}: {e}")))?;
+        if cached {
+            if let Some(etag) = etag {
+                lock(&self.cache).insert(
+                    url.to_string(),
+                    CacheEntry {
+                        etag,
+                        body: body.clone(),
+                        next: next.clone(),
+                    },
+                );
+            }
+        }
+        Ok(Page { body, next })
+    }
+
+    /// Follow `Link: rel="next"`; flatten arrays (or the array under `key`).
+    async fn get_all(&self, url: &str, key: Option<&str>, cached: bool) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut next = Some(url.to_string());
+        let mut pages = 0;
+        while let Some(u) = next {
+            if pages >= self.max_pages {
+                tracing::warn!(url, "pagination cap reached");
+                break;
+            }
+            pages += 1;
+            let page = self.get_page(&u, cached).await?;
+            let items = match key {
+                Some(k) => page.body.get(k).cloned().unwrap_or(Value::Null),
+                None => page.body,
+            };
+            match items {
+                Value::Array(a) => out.extend(a),
+                Value::Null => {}
+                other => {
+                    return Err(ForgeError::Parse(format!(
+                        "expected array from {u}, got {other}"
+                    )))
+                }
+            }
+            next = page.next;
+        }
+        Ok(out)
+    }
+
+    async fn post_json(&self, url: &str, body: &Value) -> Result<Value> {
+        let resp = self.apply(self.client.post(url).json(body)).send().await?;
+        self.record_rate(resp.headers());
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            return Err(self.map_error(status, url, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).map_err(|e| ForgeError::Parse(format!("{url}: {e}")))
+    }
+
+    fn url(&self, path: &str, params: &[(&str, &str)]) -> Result<String> {
+        let full = format!("{}{}", self.rest_base, path);
+        if params.is_empty() {
+            return Ok(full);
+        }
+        Url::parse_with_params(&full, params)
+            .map(String::from)
+            .map_err(|e| ForgeError::Config(e.to_string()))
+    }
+
+    /// Login of the authenticated user.
+    pub async fn current_user(&self) -> Result<String> {
+        let url = self.url("/user", &[])?;
+        let page = self.get_page(&url, false).await?;
+        page.body
+            .get("login")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| ForgeError::Parse("missing login in /user".into()))
+    }
+
+    async fn review_threads(&self, pr: &PrRef) -> Result<Vec<ReviewThread>> {
+        const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line originalLine comments(first:100){nodes{databaseId body createdAt author{login} pullRequestReview{databaseId}}}}}}}}";
+        let mut threads = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..self.max_pages {
+            let resp = self
+                .post_json(
+                    &self.graphql_url,
+                    &json!({"query": QUERY, "variables": {
+                        "owner": pr.owner, "repo": pr.repo, "number": pr.number, "after": after
+                    }}),
+                )
+                .await?;
+            if let Some(errs) = resp.get("errors") {
+                return Err(ForgeError::Graphql(errs.to_string()));
+            }
+            let conn = resp
+                .pointer("/data/repository/pullRequest/reviewThreads")
+                .cloned()
+                .ok_or_else(|| ForgeError::Graphql("missing reviewThreads".into()))?;
+            let conn: GqlThreads = parse(conn)?;
+            threads.extend(conn.nodes.into_iter().map(GqlThread::into_thread));
+            if conn.page_info.has_next_page && conn.page_info.end_cursor.is_some() {
+                after = conn.page_info.end_cursor;
+            } else {
+                break;
+            }
+        }
+        Ok(threads)
+    }
+
+    async fn checks(&self, pr: &PrRef, sha: &str) -> Result<ChecksSummary> {
+        if sha.is_empty() {
+            return Ok(ChecksSummary::default());
+        }
+        let base = format!("/repos/{}/{}/commits/{}", pr.owner, pr.repo, sha);
+        let runs = self
+            .get_all(
+                &self.url(&format!("{base}/check-runs"), &[("per_page", "100")])?,
+                Some("check_runs"),
+                false,
+            )
+            .await?;
+        let statuses = self
+            .get_all(
+                &self.url(&format!("{base}/status"), &[("per_page", "100")])?,
+                Some("statuses"),
+                false,
+            )
+            .await?;
+        let mut s = ChecksSummary::default();
+        let mut add = |name: String, class: CheckClass| {
+            s.total += 1;
+            match class {
+                CheckClass::Passed => s.passed += 1,
+                CheckClass::Failed => {
+                    s.failed += 1;
+                    s.failed_names.push(name);
+                }
+                CheckClass::Pending => s.pending += 1,
+            }
+        };
+        for r in runs {
+            let r: RawCheckRun = parse(r)?;
+            add(r.name, classify_run(&r.status, r.conclusion.as_deref()));
+        }
+        for st in statuses {
+            let st: RawStatus = parse(st)?;
+            add(st.context, classify_status(&st.state));
+        }
+        s.conclusion = if s.total == 0 {
+            ChecksConclusion::None
+        } else if s.pending > 0 {
+            ChecksConclusion::Pending
+        } else if s.failed > 0 {
+            ChecksConclusion::Failure
+        } else {
+            ChecksConclusion::Success
+        };
+        Ok(s)
+    }
+}
+
+#[async_trait]
+impl Forge for GitHubForge {
+    async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>> {
+        let url = self.url(
+            "/search/issues",
+            &[
+                ("q", q.search_string()),
+                ("sort", "updated"),
+                ("order", "desc"),
+                ("per_page", "100"),
+            ],
+        )?;
+        let items = self.get_all(&url, Some("items"), true).await?;
+        items
+            .into_iter()
+            .map(|v| parse::<RawSearchItem>(v).and_then(RawSearchItem::into_summary))
+            .collect()
+    }
+
+    async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail> {
+        let base = format!("/repos/{}/{}", pr.owner, pr.repo);
+        let pull_url = self.url(&format!("{base}/pulls/{}", pr.number), &[])?;
+        let reviews_url = self.url(
+            &format!("{base}/pulls/{}/reviews", pr.number),
+            &[("per_page", "100")],
+        )?;
+        let comments_url = self.url(
+            &format!("{base}/issues/{}/comments", pr.number),
+            &[("per_page", "100")],
+        )?;
+        let (pull, reviews, comments, threads) = tokio::try_join!(
+            self.get_page(&pull_url, false),
+            self.get_all(&reviews_url, None, false),
+            self.get_all(&comments_url, None, false),
+            self.review_threads(pr),
+        )?;
+        let pull: RawPull = parse(pull.body)?;
+        let checks = self.checks(pr, &pull.head.sha).await?;
+        let mut d = pull.into_detail(pr.clone());
+        d.reviews = reviews
+            .into_iter()
+            .map(|v| parse::<RawReview>(v).map(RawReview::into_review))
+            .collect::<Result<_>>()?;
+        d.comments = comments
+            .into_iter()
+            .map(|v| parse::<RawComment>(v).map(RawComment::into_comment))
+            .collect::<Result<_>>()?;
+        d.threads = threads;
+        d.checks = checks;
+        Ok(d)
+    }
+
+    async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>> {
+        let since = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let url = self.url(
+            "/notifications",
+            &[("all", "true"), ("since", &since), ("per_page", "50")],
+        )?;
+        let items = self.get_all(&url, None, true).await?;
+        items
+            .into_iter()
+            .map(|v| parse::<RawNotification>(v).map(RawNotification::into_notification))
+            .collect()
+    }
+
+    async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()> {
+        let url = self.url(
+            &format!(
+                "/repos/{}/{}/pulls/{}/reviews",
+                pr.owner, pr.repo, pr.number
+            ),
+            &[],
+        )?;
+        let event = match review.event {
+            ReviewEvent::Comment => "COMMENT",
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+        };
+        let comments: Vec<Value> = review
+            .comments
+            .iter()
+            .map(|c| {
+                json!({
+                    "path": c.path,
+                    "line": c.line,
+                    "side": match c.side { DiffSide::Left => "LEFT", DiffSide::Right => "RIGHT" },
+                    "body": c.body,
+                })
+            })
+            .collect();
+        let mut body = json!({"event": event, "body": review.body, "comments": comments});
+        if let Some(sha) = review.commit_id {
+            body["commit_id"] = Value::String(sha);
+        }
+        self.post_json(&url, &body).await.map(|_| ())
+    }
+
+    async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {
+        let url = self.url(&format!("/repos/{}/{}/pulls", spec.owner, spec.repo), &[])?;
+        let resp = self
+            .post_json(
+                &url,
+                &json!({
+                    "title": spec.title, "body": spec.body, "head": spec.head,
+                    "base": spec.base, "draft": spec.draft,
+                }),
+            )
+            .await?;
+        let number = resp
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ForgeError::Parse("missing number in create-PR response".into()))?;
+        Ok(PrRef::new(spec.owner, spec.repo, number))
+    }
+
+    fn rate_limit(&self) -> Option<RateLimit> {
+        lock(&self.rate).clone()
+    }
+}
+
+fn next_link(h: &HeaderMap) -> Option<String> {
+    let link = h.get("link")?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (url, rel) = part.split_once(';')?;
+        if rel.contains("rel=\"next\"") {
+            Some(
+                url.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_string(),
+            )
+        } else {
+            None
+        }
+    })
+}
+
+enum CheckClass {
+    Passed,
+    Failed,
+    Pending,
+}
+
+fn classify_run(status: &str, conclusion: Option<&str>) -> CheckClass {
+    if status != "completed" {
+        return CheckClass::Pending;
+    }
+    match conclusion.unwrap_or("") {
+        "success" | "neutral" | "skipped" => CheckClass::Passed,
+        _ => CheckClass::Failed,
+    }
+}
+
+fn classify_status(state: &str) -> CheckClass {
+    match state {
+        "success" => CheckClass::Passed,
+        "pending" => CheckClass::Pending,
+        _ => CheckClass::Failed,
+    }
+}
+
+// ---- raw GitHub shapes ------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RawUser {
+    login: String,
+}
+
+fn login(u: Option<RawUser>) -> String {
+    u.map(|u| u.login).unwrap_or_else(|| "ghost".into())
+}
+
+#[derive(Deserialize)]
+struct RawSearchItem {
+    number: u64,
+    title: String,
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    user: Option<RawUser>,
+    updated_at: Timestamp,
+    html_url: String,
+    repository_url: String,
+    pull_request: Option<RawSearchPr>,
+}
+
+#[derive(Deserialize)]
+struct RawSearchPr {
+    merged_at: Option<Timestamp>,
+}
+
+impl RawSearchItem {
+    fn into_summary(self) -> Result<PrSummary> {
+        let mut segs = self.repository_url.trim_end_matches('/').rsplit('/');
+        let (repo, owner) = (segs.next(), segs.next());
+        let (Some(repo), Some(owner)) = (repo, owner) else {
+            return Err(ForgeError::Parse(format!(
+                "bad repository_url {}",
+                self.repository_url
+            )));
+        };
+        let merged = self
+            .pull_request
+            .as_ref()
+            .is_some_and(|p| p.merged_at.is_some());
+        Ok(PrSummary {
+            pr: PrRef::new(owner, repo, self.number),
+            title: self.title,
+            author: login(self.user),
+            state: if merged {
+                PrState::Merged
+            } else if self.state == "closed" {
+                PrState::Closed
+            } else {
+                PrState::Open
+            },
+            draft: self.draft,
+            updated_at: self.updated_at,
+            html_url: self.html_url,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawTeam {
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct RawBranch {
+    sha: String,
+    #[serde(rename = "ref")]
+    ref_: String,
+}
+
+#[derive(Deserialize)]
+struct RawPull {
+    title: String,
+    body: Option<String>,
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    merged: bool,
+    mergeable: Option<bool>,
+    mergeable_state: Option<String>,
+    user: Option<RawUser>,
+    head: RawBranch,
+    base: RawBranch,
+    updated_at: Timestamp,
+    html_url: String,
+    #[serde(default)]
+    requested_reviewers: Vec<RawUser>,
+    #[serde(default)]
+    requested_teams: Vec<RawTeam>,
+}
+
+impl RawPull {
+    fn into_detail(self, pr: PrRef) -> PrDetail {
+        PrDetail {
+            pr,
+            title: self.title,
+            body: self.body.unwrap_or_default(),
+            author: login(self.user),
+            state: if self.merged {
+                PrState::Merged
+            } else if self.state == "closed" {
+                PrState::Closed
+            } else {
+                PrState::Open
+            },
+            draft: self.draft,
+            mergeable: self.mergeable,
+            mergeable_state: self.mergeable_state,
+            head_sha: self.head.sha,
+            head_ref: self.head.ref_,
+            base_ref: self.base.ref_,
+            updated_at: self.updated_at,
+            html_url: self.html_url,
+            requested_reviewers: self
+                .requested_reviewers
+                .into_iter()
+                .map(|u| u.login)
+                .collect(),
+            requested_teams: self.requested_teams.into_iter().map(|t| t.slug).collect(),
+            ..PrDetail::default()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawReview {
+    id: u64,
+    user: Option<RawUser>,
+    state: String,
+    body: Option<String>,
+    submitted_at: Option<Timestamp>,
+    commit_id: Option<String>,
+}
+
+impl RawReview {
+    fn into_review(self) -> Review {
+        Review {
+            id: self.id,
+            author: login(self.user),
+            state: ReviewState::parse(&self.state),
+            body: self.body.unwrap_or_default(),
+            submitted_at: self.submitted_at,
+            commit_id: self.commit_id,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawComment {
+    id: u64,
+    user: Option<RawUser>,
+    body: Option<String>,
+    created_at: Timestamp,
+}
+
+impl RawComment {
+    fn into_comment(self) -> IssueComment {
+        IssueComment {
+            id: self.id,
+            author: login(self.user),
+            body: self.body.unwrap_or_default(),
+            created_at: self.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawCheckRun {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawStatus {
+    context: String,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct RawSubject {
+    title: String,
+    url: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct RawNotifRepo {
+    full_name: String,
+}
+
+#[derive(Deserialize)]
+struct RawNotification {
+    id: String,
+    reason: String,
+    unread: bool,
+    updated_at: Timestamp,
+    subject: RawSubject,
+    repository: RawNotifRepo,
+}
+
+impl RawNotification {
+    fn into_notification(self) -> Notification {
+        let pr = if self.subject.kind == "PullRequest" {
+            self.subject.url.as_deref().and_then(|u| {
+                let mut segs = u.trim_end_matches('/').rsplit('/');
+                let number = segs.next()?.parse().ok()?;
+                let (owner, repo) = self.repository.full_name.split_once('/')?;
+                Some(PrRef::new(owner, repo, number))
+            })
+        } else {
+            None
+        };
+        Notification {
+            id: self.id,
+            reason: self.reason,
+            unread: self.unread,
+            updated_at: self.updated_at,
+            title: self.subject.title,
+            repo: self.repository.full_name,
+            subject_type: self.subject.kind,
+            pr,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GqlThreads {
+    #[serde(rename = "pageInfo")]
+    page_info: GqlPageInfo,
+    nodes: Vec<GqlThread>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlThread {
+    id: String,
+    is_resolved: bool,
+    is_outdated: bool,
+    path: String,
+    line: Option<u32>,
+    original_line: Option<u32>,
+    comments: GqlComments,
+}
+
+#[derive(Deserialize)]
+struct GqlComments {
+    nodes: Vec<GqlComment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlComment {
+    database_id: u64,
+    body: String,
+    created_at: Timestamp,
+    author: Option<RawUser>,
+    pull_request_review: Option<GqlReviewRef>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlReviewRef {
+    database_id: u64,
+}
+
+impl GqlThread {
+    fn into_thread(self) -> ReviewThread {
+        ReviewThread {
+            id: self.id,
+            path: self.path,
+            line: self.line.or(self.original_line),
+            is_resolved: self.is_resolved,
+            is_outdated: self.is_outdated,
+            comments: self
+                .comments
+                .nodes
+                .into_iter()
+                .map(|c| ThreadComment {
+                    id: c.database_id,
+                    author: login(c.author),
+                    body: c.body,
+                    created_at: c.created_at,
+                    review_id: c.pull_request_review.map(|r| r.database_id),
+                })
+                .collect(),
+        }
+    }
+}

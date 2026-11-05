@@ -1,0 +1,18 @@
+{
+  "url": "https://api.github.com/repos/acme/widgets/pulls/42",
+  "html_url": "https://github.com/acme/widgets/pull/42",
+  "number": 42,
+  "state": "open",
+  "draft": false,
+  "title": "Add retry to the uploader",
+  "user": {"login": "octocat", "id": 1},
+  "body": "Retries with backoff. cc @mattmine",
+  "updated_at": "2026-11-03T12:00:00Z",
+  "merged": false,
+  "mergeable": true,
+  "mergeable_state": "clean",
+  "requested_reviewers": [{"login": "mattmine", "id": 2}],
+  "requested_teams": [{"slug": "platform", "name": "Platform"}],
+  "head": {"label": "acme:retry", "ref": "retry", "sha": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"},
+  "base": {"label": "acme:main", "ref": "main", "sha": "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"}
+}

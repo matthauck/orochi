@@ -1,1 +1,34 @@
-//! orch-forge: Forge trait + GitHub impl. Stub until M3.
+//! orch-forge: the `Forge` trait, a GitHub/GHE implementation, event normalization and a poller.
+
+mod auth;
+mod error;
+mod events;
+mod github;
+mod poller;
+mod types;
+
+pub use auth::{api_urls, gh_auth_token, resolve_token, resolve_token_with};
+pub use error::{ForgeError, Result};
+pub use events::{diff_to_events, my_role, ForgeEvent};
+pub use github::{GitHubConfig, GitHubForge};
+pub use poller::{PollResult, PollState, Poller};
+pub use types::*;
+
+use async_trait::async_trait;
+use orch_core::Timestamp;
+
+#[async_trait]
+pub trait Forge: Send + Sync {
+    /// Open PRs matching one of the three inbox searches (all relative to the token's user).
+    async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>>;
+    /// Full detail: reviews, threads, checks, head sha.
+    async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail>;
+    async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>>;
+    /// Submit a review. Callers must only do this after the user approved the draft.
+    async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()>;
+    async fn open_pr(&self, spec: PrSpec) -> Result<PrRef>;
+    /// Last observed API budget, if the forge reports one.
+    fn rate_limit(&self) -> Option<RateLimit> {
+        None
+    }
+}

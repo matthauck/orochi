@@ -1,0 +1,8 @@
+{
+  "state": "pending",
+  "sha": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+  "total_count": 1,
+  "statuses": [
+    {"id": 5, "context": "ci/legacy", "state": "pending", "description": "Queued"}
+  ]
+}
