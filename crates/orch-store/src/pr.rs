@@ -187,6 +187,45 @@ impl Store {
         rows.iter().map(pr_from_row).collect()
     }
 
+    /// Stored forge detail JSON by PR: every mirrored PR, or just `only`.
+    pub async fn pr_details(
+        &self,
+        only: Option<&PrKey>,
+    ) -> Result<HashMap<PrKey, serde_json::Value>> {
+        let rows = match only {
+            Some(k) => {
+                sqlx::query(
+                    "SELECT forge, owner, repo, number, detail FROM prs
+                     WHERE forge = ? AND owner = ? AND repo = ? AND number = ?",
+                )
+                .bind(&k.forge)
+                .bind(&k.owner)
+                .bind(&k.repo)
+                .bind(k.number as i64)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            None => {
+                sqlx::query("SELECT forge, owner, repo, number, detail FROM prs")
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        };
+        let mut out = HashMap::new();
+        for r in rows {
+            let key = PrKey::new(
+                r.try_get::<String, _>("forge")?,
+                r.try_get::<String, _>("owner")?,
+                r.try_get::<String, _>("repo")?,
+                r.try_get::<i64, _>("number")? as u64,
+            );
+            if let Ok(v) = parse_json(&r.try_get::<String, _>("detail")?) {
+                out.insert(key, v);
+            }
+        }
+        Ok(out)
+    }
+
     /// Stored forge detail JSON of every mirrored PR of a forge (seeds the poller baseline).
     pub async fn list_pr_details(&self, forge: &str) -> Result<Vec<serde_json::Value>> {
         let rows: Vec<String> = sqlx::query_scalar("SELECT detail FROM prs WHERE forge = ?")

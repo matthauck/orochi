@@ -30,6 +30,11 @@ pub trait Forge: Send + Sync {
     }
     /// Full detail: reviews, threads, checks, head sha.
     async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail>;
+    /// Files changed by the PR with their patches (read-only; fetched on demand, not polled).
+    /// Default: none.
+    async fn pr_files(&self, _pr: &PrRef) -> Result<Vec<PrFile>> {
+        Ok(Vec::new())
+    }
     async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>>;
     /// Submit a review. Callers must only do this after the user approved the draft.
     async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()>;

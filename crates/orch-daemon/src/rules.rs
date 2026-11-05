@@ -836,6 +836,7 @@ mod tests {
                 pending: 0,
                 conclusion: ChecksConclusion::Failure,
                 failed_names: vec!["ci/test".into(), "ci/lint".into()],
+                ..Default::default()
             },
             ..Default::default()
         }

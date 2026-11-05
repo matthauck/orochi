@@ -47,6 +47,11 @@ impl Forge for ExcludingForge {
         self.inner.pr_detail(pr).await
     }
 
+    async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
+        self.exclude.check(&pr.owner)?;
+        self.inner.pr_files(pr).await
+    }
+
     async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>> {
         let mut v = self.inner.notifications(since).await?;
         v.retain(|n| !self.exclude.contains_repo(&n.repo));

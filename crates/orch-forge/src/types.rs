@@ -215,6 +215,31 @@ impl ChecksConclusion {
     }
 }
 
+/// Classification of one check run / commit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    #[default]
+    Pending,
+    Passed,
+    Failed,
+    /// Ran but is not a pass or a fail (skipped, neutral, cancelled).
+    Skipped,
+}
+
+/// One check run or commit status, for the PR detail's checks list.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CheckItem {
+    pub name: String,
+    pub status: CheckStatus,
+    /// Raw forge conclusion/state (`success`, `failure`, `timed_out`, `in_progress`, ...).
+    #[serde(default)]
+    pub detail: String,
+    /// Link to the run (details page) when the forge provides one.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ChecksSummary {
     pub total: u32,
@@ -223,6 +248,22 @@ pub struct ChecksSummary {
     pub pending: u32,
     pub conclusion: ChecksConclusion,
     pub failed_names: Vec<String>,
+    /// Every check, failures first. Older stored details lack it.
+    #[serde(default)]
+    pub items: Vec<CheckItem>,
+}
+
+/// One changed file of a PR as the forge reports it (`patch` is a unified diff body without
+/// the `diff --git` header; absent for binary or very large files).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PrFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    /// added | removed | modified | renamed | copied | changed | unchanged
+    pub status: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub patch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -244,6 +285,14 @@ pub struct PrDetail {
     pub html_url: String,
     pub requested_reviewers: Vec<String>,
     pub requested_teams: Vec<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
+    #[serde(default)]
+    pub changed_files: u32,
     pub reviews: Vec<Review>,
     pub threads: Vec<ReviewThread>,
     pub comments: Vec<IssueComment>,

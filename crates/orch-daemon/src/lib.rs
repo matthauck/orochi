@@ -12,6 +12,7 @@ pub mod forge;
 pub mod mcp;
 pub mod notify;
 mod permissions;
+pub mod pr_signals;
 mod repos;
 pub mod rule_engine;
 pub mod rules;

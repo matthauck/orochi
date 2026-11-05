@@ -282,6 +282,54 @@ fn parse_patch(patch: &str) -> Vec<ParsedFile> {
     files
 }
 
+/// A [`FileDiff`] from a forge-supplied per-file patch (hunks only, no `diff --git` header, as
+/// GitHub's `pulls/:n/files` returns). `None` means the forge withheld the patch (binary or
+/// too large): the file is reported as `binary` without hunks. Counts come from the hunks
+/// when there are any, else from the forge's numbers.
+pub fn file_diff_from_patch(
+    path: &str,
+    old_path: Option<&str>,
+    status: FileStatus,
+    patch: Option<&str>,
+    additions: u32,
+    deletions: u32,
+) -> FileDiff {
+    let (hunks, binary) = match patch.filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let framed = format!("diff --git a/{path} b/{path}\n{p}");
+            let hunks = parse_patch(&framed)
+                .into_iter()
+                .next()
+                .map(|f| f.hunks)
+                .unwrap_or_default();
+            (hunks, false)
+        }
+        None => (Vec::new(), additions + deletions > 0),
+    };
+    let count = |k: LineKind| {
+        hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .filter(|l| l.kind == k)
+            .count() as u32
+    };
+    let (add, del) = if hunks.is_empty() {
+        (additions, deletions)
+    } else {
+        (count(LineKind::Add), count(LineKind::Del))
+    };
+    FileDiff {
+        language: language_for(path),
+        additions: add,
+        deletions: del,
+        path: path.to_string(),
+        old_path: old_path.map(str::to_string),
+        status,
+        binary,
+        hunks,
+    }
+}
+
 fn build_files(raw: &[u8], patch: &str) -> Result<Vec<FileDiff>> {
     let entries = parse_name_status_z(raw)?;
     let parsed = parse_patch(patch);
@@ -376,6 +424,23 @@ mod tests {
         let h = parse_hunk_header("@@ -0,0 +1 @@").unwrap();
         assert_eq!((h.new_start, h.new_lines), (1, 1));
         assert_eq!(h.header, "");
+    }
+
+    #[test]
+    fn forge_patch_to_file_diff() {
+        let p = "@@ -1,3 +1,3 @@ fn a\n x\n-y\n+z\n w\n@@ -10 +10,2 @@\n k\n+n";
+        let f = file_diff_from_patch("src/a.rs", None, FileStatus::Modified, Some(p), 9, 9);
+        assert_eq!((f.additions, f.deletions, f.binary), (2, 1, false));
+        assert_eq!(f.hunks.len(), 2);
+        assert_eq!(f.hunks[0].header, "fn a");
+        assert_eq!(f.hunks[1].lines[1].new, Some(11));
+        assert_eq!(f.language.as_deref(), Some("rust"));
+        // Withheld patch: counts come from the forge and the file is marked binary.
+        let b = file_diff_from_patch("img.png", None, FileStatus::Added, None, 0, 0);
+        assert!(!b.binary && b.hunks.is_empty());
+        let big = file_diff_from_patch("big.json", None, FileStatus::Modified, None, 5000, 10);
+        assert!(big.binary);
+        assert_eq!((big.additions, big.deletions), (5000, 10));
     }
 
     #[test]

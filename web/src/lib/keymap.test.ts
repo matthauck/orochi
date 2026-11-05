@@ -114,8 +114,9 @@ describe('scoped bindings', () => {
     for (const b of DEFAULT_BINDINGS) seen.set(b.keys, [...(seen.get(b.keys) ?? []), b.scope ?? '*']);
     for (const [keys, scopes] of seen) {
       expect(new Set(scopes).size, `${keys}: ${scopes}`).toBe(scopes.length);
-      // an unscoped binding must not be shadowed by a scoped one unless intended (esc; y / x on a focused draft)
-      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x'], keys).toContain(keys);
+      // an unscoped binding must not be shadowed by a scoped one unless intended (esc; y / x on a focused draft;
+      // 1 / 2 and [f / ]f inside an open PR, where no task is open so the task meaning is moot)
+      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', '[ f', '] f'], keys).toContain(keys);
     }
   });
 });

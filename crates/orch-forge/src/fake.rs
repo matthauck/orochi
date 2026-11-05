@@ -13,6 +13,7 @@ use crate::{my_role, Forge};
 #[derive(Default)]
 struct Inner {
     prs: HashMap<PrRef, PrDetail>,
+    files: HashMap<PrRef, Vec<PrFile>>,
     me: String,
     fail: Option<String>,
     posted: Vec<(PrRef, DraftReview)>,
@@ -44,6 +45,11 @@ impl FakeForge {
     /// Insert or replace a PR.
     pub fn set_pr(&self, d: PrDetail) {
         lock(&self.inner).prs.insert(d.pr.clone(), d);
+    }
+
+    /// Set the files `pr_files` returns for a PR.
+    pub fn set_files(&self, pr: PrRef, files: Vec<PrFile>) {
+        lock(&self.inner).files.insert(pr, files);
     }
 
     /// Mutate a PR in place (no-op if unknown).
@@ -156,6 +162,11 @@ impl Forge for FakeForge {
                 url: pr.to_string(),
                 body: "not found".into(),
             })
+    }
+
+    async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
+        self.check()?;
+        Ok(lock(&self.inner).files.get(pr).cloned().unwrap_or_default())
     }
 
     async fn notifications(&self, _since: Timestamp) -> Result<Vec<Notification>> {

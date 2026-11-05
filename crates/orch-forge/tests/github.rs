@@ -178,6 +178,73 @@ async fn pr_detail_parses_everything() {
     assert_eq!(d.checks.conclusion, ChecksConclusion::Pending);
     assert_eq!(d.checks.failed_names, vec!["test"]);
     assert_eq!(my_role(&d, "mattmine"), MyRole::Reviewer);
+    assert_eq!(d.labels, vec!["bug", "needs-docs"]);
+    assert_eq!((d.additions, d.deletions, d.changed_files), (120, 7, 4));
+    // Checks list: failures first, then pending, passed, skipped; links carried through.
+    let items: Vec<_> = d
+        .checks
+        .items
+        .iter()
+        .map(|i| (i.name.as_str(), i.status, i.url.as_deref()))
+        .collect();
+    assert_eq!(
+        items,
+        vec![
+            (
+                "test",
+                CheckStatus::Failed,
+                Some("https://ci.example/test/2")
+            ),
+            (
+                "ci/legacy",
+                CheckStatus::Pending,
+                Some("https://legacy.example/5")
+            ),
+            (
+                "build",
+                CheckStatus::Passed,
+                Some("https://ci.example/build/1")
+            ),
+            ("lint", CheckStatus::Skipped, None),
+        ]
+    );
+    assert_eq!(d.checks.items[0].detail, "failure");
+}
+
+#[tokio::test]
+async fn pr_files_returns_patches_and_follows_pages() {
+    let m = Mock::start().await;
+    m.on(
+        "GET",
+        "/repos/acme/widgets/pulls/42/files",
+        Reply::json(
+            r#"[{"filename":"src/a.rs","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-a\n+b"},
+                {"filename":"new/name.rs","previous_filename":"old/name.rs","status":"renamed","additions":0,"deletions":0}]"#,
+        )
+        .header("link", "<{BASE}/repos/acme/widgets/pulls/42/files?page=2>; rel=\"next\""),
+    );
+    m.on(
+        "GET",
+        "/repos/acme/widgets/pulls/42/files",
+        Reply::json(r#"[{"filename":"logo.png","status":"added","additions":0,"deletions":0}]"#)
+            .when_query("page=2"),
+    );
+    let files = forge(&m)
+        .pr_files(&PrRef::new("acme", "widgets", 42))
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].patch.as_deref(), Some("@@ -1 +1 @@\n-a\n+b"));
+    assert_eq!(files[1].old_path.as_deref(), Some("old/name.rs"));
+    assert_eq!(files[2].patch, None);
+    // Excluded owners never produce a request.
+    let before = m.hits().len();
+    let f = excluding(&m, &["acme"]);
+    assert!(matches!(
+        f.pr_files(&PrRef::new("Acme", "widgets", 42)).await,
+        Err(ForgeError::Excluded(_))
+    ));
+    assert_eq!(m.hits().len(), before);
 }
 
 #[tokio::test]

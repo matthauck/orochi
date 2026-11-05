@@ -267,3 +267,7 @@ See `docs/api-m3.md` for `/api/prs*`, `/api/people*`, `/api/reports/ignoring`, `
 ## M4: rules and drafts
 
 See `docs/api-m4.md` for `/api/drafts*`, `/api/rules*`, `/api/tasks/:id/drafts/{push,open_pr}`, `POST /internal/drafts`, the `draft_created` / `draft_updated` / `rule_fired` WebSocket events, `rules.toml`, prompt templates and the approval gate. The inbox group `drafts_to_approve` now lists pending drafts.
+
+## PR inbox additions
+
+See `docs/api-inbox.md` for `PrView.signals` (why a PR is in the inbox: reasons, new comments, failing checks, labels), the checks list and labels in the PR detail, `GET /api/prs/:forge/:owner/:repo/:number/diff`, `POST .../refresh` and `DELETE .../seen`.

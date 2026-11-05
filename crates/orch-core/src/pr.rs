@@ -196,11 +196,56 @@ impl PullRequest {
     }
 }
 
+/// Why a PR wants (or deserves) a look, shown as chips on inbox rows. Order = priority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrReason {
+    ChangesRequested,
+    CiFailed,
+    ReviewRequested,
+    NewComments,
+    Conflicts,
+    ReadyToMerge,
+    Approved,
+    CiPending,
+}
+
+/// Facts derived from the stored forge detail, so list rows can say why a PR is where it is
+/// without fetching the detail (`PrView.signals`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSignals {
+    pub labels: Vec<String>,
+    /// `None` while the forge computes it.
+    pub mergeable: Option<bool>,
+    pub mergeable_state: Option<String>,
+    pub checks_total: u32,
+    pub checks_passed: u32,
+    pub checks_failed: u32,
+    pub checks_pending: u32,
+    /// Names of failing checks (at most 5).
+    pub failed_checks: Vec<String>,
+    /// Reviewers whose latest decisive review is an approval / a change request.
+    pub approvals: Vec<String>,
+    pub changes_requested_by: Vec<String>,
+    /// Unresolved review threads.
+    pub open_threads: u32,
+    /// All comments (conversation + review threads) and reviews with a body, by anyone.
+    pub comment_count: u32,
+    /// Comments/reviews by others since `last_seen` (all of them when never seen).
+    pub new_comments: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    pub changed_files: u32,
+    pub reasons: Vec<PrReason>,
+}
+
 /// A PR as served by `/api/prs` and carried by `pr_updated`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrView {
     #[serde(flatten)]
     pub pr: PullRequest,
+    #[serde(default)]
+    pub signals: PrSignals,
     pub repo_id: Option<RepoId>,
     pub author_tags: Vec<PersonTag>,
     pub group: Option<InboxGroup>,

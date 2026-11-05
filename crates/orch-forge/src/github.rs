@@ -364,25 +364,49 @@ impl GitHubForge {
             )
             .await?;
         let mut s = ChecksSummary::default();
-        let mut add = |name: String, class: CheckClass| {
+        let mut add = |name: String, class: CheckClass, detail: String, url: Option<String>| {
             s.total += 1;
+            let status = item_status(&class, &detail);
             match class {
                 CheckClass::Passed => s.passed += 1,
                 CheckClass::Failed => {
                     s.failed += 1;
-                    s.failed_names.push(name);
+                    s.failed_names.push(name.clone());
                 }
                 CheckClass::Pending => s.pending += 1,
             }
+            s.items.push(CheckItem {
+                name,
+                status,
+                detail,
+                url,
+            });
         };
         for r in runs {
             let r: RawCheckRun = parse(r)?;
-            add(r.name, classify_run(&r.status, r.conclusion.as_deref()));
+            let class = classify_run(&r.status, r.conclusion.as_deref());
+            let detail = match (&class, r.conclusion) {
+                (CheckClass::Pending, _) | (_, None) => r.status,
+                (_, Some(c)) => c,
+            };
+            add(r.name, class, detail, r.details_url.or(r.html_url));
         }
         for st in statuses {
             let st: RawStatus = parse(st)?;
-            add(st.context, classify_status(&st.state));
+            add(
+                st.context,
+                classify_status(&st.state),
+                st.state,
+                st.target_url.filter(|u| !u.is_empty()),
+            );
         }
+        // Failures first, then pending, then the rest; stable within a class.
+        s.items.sort_by_key(|i| match i.status {
+            CheckStatus::Failed => 0,
+            CheckStatus::Pending => 1,
+            CheckStatus::Passed => 2,
+            CheckStatus::Skipped => 3,
+        });
         s.conclusion = if s.total == 0 {
             ChecksConclusion::None
         } else if s.pending > 0 {
@@ -476,6 +500,28 @@ impl Forge for GitHubForge {
         d.threads = threads;
         d.checks = checks;
         Ok(d)
+    }
+
+    async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
+        self.exclude.check(&pr.owner)?;
+        let url = self.url(
+            &format!("/repos/{}/{}/pulls/{}/files", pr.owner, pr.repo, pr.number),
+            &[("per_page", "100")],
+        )?;
+        self.get_all(&url, None, false)
+            .await?
+            .into_iter()
+            .map(|v| {
+                parse::<RawFile>(v).map(|f| PrFile {
+                    path: f.filename,
+                    old_path: f.previous_filename,
+                    status: f.status,
+                    additions: f.additions,
+                    deletions: f.deletions,
+                    patch: f.patch,
+                })
+            })
+            .collect()
     }
 
     async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>> {
@@ -633,6 +679,17 @@ fn classify_run(status: &str, conclusion: Option<&str>) -> CheckClass {
     }
 }
 
+/// What the checks list shows for a run (skipped/neutral/cancelled are not "passed").
+fn item_status(class: &CheckClass, detail: &str) -> CheckStatus {
+    match class {
+        CheckClass::Failed if detail == "cancelled" => CheckStatus::Skipped,
+        CheckClass::Failed => CheckStatus::Failed,
+        CheckClass::Pending => CheckStatus::Pending,
+        CheckClass::Passed if matches!(detail, "neutral" | "skipped") => CheckStatus::Skipped,
+        CheckClass::Passed => CheckStatus::Passed,
+    }
+}
+
 fn classify_status(state: &str) -> CheckClass {
     match state {
         "success" => CheckClass::Passed,
@@ -735,6 +792,14 @@ struct RawPull {
     requested_reviewers: Vec<RawUser>,
     #[serde(default)]
     requested_teams: Vec<RawTeam>,
+    #[serde(default)]
+    labels: Vec<RawLabel>,
+    #[serde(default)]
+    additions: u32,
+    #[serde(default)]
+    deletions: u32,
+    #[serde(default)]
+    changed_files: u32,
 }
 
 impl RawPull {
@@ -765,6 +830,10 @@ impl RawPull {
                 .map(|u| u.login)
                 .collect(),
             requested_teams: self.requested_teams.into_iter().map(|t| t.slug).collect(),
+            labels: self.labels.into_iter().map(|l| l.name).collect(),
+            additions: self.additions,
+            deletions: self.deletions,
+            changed_files: self.changed_files,
             ..PrDetail::default()
         }
     }
@@ -817,12 +886,37 @@ struct RawCheckRun {
     name: String,
     status: String,
     conclusion: Option<String>,
+    #[serde(default)]
+    details_url: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawStatus {
     context: String,
     state: String,
+    #[serde(default)]
+    target_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawLabel {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RawFile {
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+    status: String,
+    #[serde(default)]
+    additions: u32,
+    #[serde(default)]
+    deletions: u32,
+    #[serde(default)]
+    patch: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -4,8 +4,10 @@ import type { Api } from './api';
 import { ApiError } from './api';
 import { compareInbox, GROUP_ORDER } from './lists';
 import { isSnoozed } from './snooze';
+import { mockPrFiles } from './mockprfiles';
+import { computeSignals } from './prsignals';
 import type {
-  ForgeStatus, InboxItem, InboxReason, OrchEvent, PersonTag, PrDetail, PrDetailView, PrEvent, PrRef, PrView,
+  ForgeStatus, InboxItem, InboxReason, OrchEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
   Repo, SnoozeBody, TaskKind, TaskView,
 } from './types';
 
@@ -14,7 +16,7 @@ const now = () => new Date().toISOString();
 const H = 3600;
 const D = 86400;
 
-type Base = Omit<PrView, 'author_tags' | 'group' | 'unseen' | 'snoozed' | 'task_ids' | 'repo_id'>;
+type Base = Omit<PrView, 'author_tags' | 'group' | 'unseen' | 'snoozed' | 'task_ids' | 'repo_id' | 'signals'>;
 interface MockPr {
   v: Base;
   detail: PrDetail;
@@ -29,12 +31,37 @@ export interface MockPrDeps {
   startTask(kind: TaskKind, title: string, repoId: string, prNumber: number, prompt: string): TaskView;
 }
 
-function checks(passed: number, failed: number, pending: number, names: string[] = []) {
-  const total = passed + failed + pending;
+function checks(passed: number, failed: number, pending: number, names: string[] = [], skipped = 0) {
+  const total = passed + failed + pending + skipped;
+  const urlFor = (n: string) => `https://ci.example.com/runs/${encodeURIComponent(n.replace(/\W+/g, '-'))}`;
+  const items: PrCheckItem[] = [
+    ...names.map((n, i): PrCheckItem => ({ name: n, status: 'failed', detail: i % 2 ? 'timed_out' : 'failure', url: urlFor(n) })),
+    ...Array.from({ length: failed - names.length }, (_, i): PrCheckItem => ({ name: `ci / job-${i + 1}`, status: 'failed', detail: 'failure', url: null })),
+    ...Array.from({ length: pending }, (_, i): PrCheckItem => ({ name: ['ci / e2e', 'deploy / preview', 'ci / bench'][i % 3], status: 'pending', detail: i ? 'queued' : 'in_progress', url: urlFor(`pending-${i}`) })),
+    ...['build', 'ci / fmt', 'ci / clippy', 'ci / test (macos)', 'ci / docs', 'security / audit'].slice(0, passed).map((n): PrCheckItem => ({ name: n, status: 'passed', detail: 'success', url: urlFor(n) })),
+    ...Array.from({ length: skipped }, (_, i): PrCheckItem => ({ name: `optional / lint-${i + 1}`, status: 'skipped', detail: 'skipped', url: null })),
+  ];
   return {
-    total, passed, failed, pending, failed_names: names,
+    total, passed, failed, pending, failed_names: names, items,
     conclusion: (total === 0 ? 'none' : failed ? 'failure' : pending ? 'pending' : 'success') as 'none' | 'pending' | 'success' | 'failure',
   };
+}
+
+/** `n` conversation comments from a rotating cast, oldest first, ending `endAgo` seconds ago. */
+function chatter(n: number, endAgo: number, startId = 100): PrDetail['comments'] {
+  const who = ['carol', 'bob', 'alice', 'dave'];
+  const text = [
+    'Can we cover the timeout path with a test?',
+    'I think this races with the **session reaper**. See `reap()`:\n\n```rust\nif idle > ttl { drop(session) }\n```',
+    'Agreed, moving the lock above the check.',
+    'LGTM overall. One question on naming.',
+    'Rebased and re-ran; the flake is gone.',
+    'Benchmarks attached: https://perf.example.com/run/881 (p99 down 12%).',
+    '> can we drop the retry cap?\n\nNo, the cap protects the upstream.',
+  ];
+  return Array.from({ length: n }, (_, i) => ({
+    id: startId + i, author: who[i % who.length], body: text[i % text.length], created_at: ago(endAgo + (n - 1 - i) * 1800),
+  }));
 }
 
 function seed(): MockPr[] {
@@ -51,9 +78,12 @@ function seed(): MockPr[] {
       ...over,
     };
     const detail: PrDetail = {
-      pr: { owner, repo, number }, title, body: `${title}.\n\n- changes the retry path\n- adds \`tests\`\n\nCloses #${number - 3}.`, author, state: v.state, draft: v.draft,
+      pr: { owner, repo, number }, title,
+      body: `## Summary\n\n${title}.\n\n- changes the retry path\n- adds \`tests\` for the **timeout** case\n- [x] docs updated\n- [ ] follow-up for the CLI\n\n## Testing\n\n\`cargo test --workspace\` passes locally. See https://ci.example.com/dashboard for the run.\n\n<!-- Please do not delete the template below -->\n\nCloses #${number - 3}.`,
+      author, state: v.state, draft: v.draft,
       mergeable: true, mergeable_state: 'clean', head_sha: v.head_sha, head_ref: v.head_ref, base_ref: v.base_ref,
       updated_at: v.last_activity, html_url: v.html_url, requested_reviewers: v.review_requested ? ['mhauck'] : [], requested_teams: [],
+      labels: [], additions: 42, deletions: 9, changed_files: 3,
       reviews: [], threads: [], comments: [], checks: checks(3, 0, 0), ...d,
     };
     return { v, detail, events: [] };
@@ -62,9 +92,11 @@ function seed(): MockPr[] {
     id, at: ago(secs), kind, event: { type: kind, ...extra },
   });
 
+  // Mine: changes requested, two threads (one resolved), a new comment since I last looked.
   const p482 = mk('acme', 'webapp', 482, 'Docs: API examples for tasks endpoint', 'mhauck', {
-    my_role: 'author', review_state: 'changes_requested', attention_since: ago(50 * 60), last_activity: ago(50 * 60),
+    my_role: 'author', review_state: 'changes_requested', attention_since: ago(50 * 60), last_activity: ago(20 * 60), last_seen: ago(3 * H),
   }, {
+    labels: ['docs', 'api'], additions: 31, deletions: 12, changed_files: 2,
     reviews: [
       { id: 1, author: 'bob', state: 'changes_requested', body: 'Thanks! Two nits on the curl examples, see the threads.', submitted_at: ago(50 * 60), commit_id: 'abc1234' },
       { id: 2, author: 'carol', state: 'approved', body: '', submitted_at: ago(5 * H), commit_id: 'abc1234' },
@@ -73,6 +105,7 @@ function seed(): MockPr[] {
       { id: 'PRRT_1', path: 'docs/api.md', line: 214, is_resolved: false, is_outdated: false, comments: [
         { id: 9, author: 'bob', body: 'This example drops the `Authorization` header. Add it so copy/paste works.', created_at: ago(50 * 60), review_id: 1 },
         { id: 10, author: 'mhauck', body: 'Good catch, fixing.', created_at: ago(40 * 60), review_id: 1 },
+        { id: 12, author: 'bob', body: 'Thanks. Could you also show the `401` response?', created_at: ago(20 * 60), review_id: 1 },
       ] },
       { id: 'PRRT_2', path: 'docs/api.md', line: 230, is_resolved: true, is_outdated: true, comments: [
         { id: 11, author: 'bob', body: 'Typo: "retreive".', created_at: ago(2 * H), review_id: 1 },
@@ -82,38 +115,95 @@ function seed(): MockPr[] {
   });
   p482.events = [ev(3, 'review_submitted', 50 * 60, { state: 'changes_requested', author: 'bob', review_id: 1 }), ev(2, 'comment_added', 5 * H), ev(1, 'review_submitted', 5 * H, { state: 'approved', author: 'carol' })];
 
+  // Mine: CI failing (several named checks), merge conflicts.
   const p77 = mk('mhauck', 'orch', 77, 'Scheduler: wait_idle helper for tests', 'mhauck', {
     my_role: 'author', ci_state: 'failure', attention_since: ago(2 * H), last_activity: ago(2 * H),
-  }, { checks: checks(4, 2, 1, ['ci / test (ubuntu)', 'ci / clippy']) });
+  }, {
+    labels: ['tests'], mergeable: false, mergeable_state: 'dirty', additions: 58, deletions: 21, changed_files: 2,
+    checks: checks(3, 3, 1, ['ci / test (ubuntu)', 'ci / clippy', 'ci / e2e (timed out)'], 1),
+  });
   p77.events = [ev(1, 'checks_completed', 2 * H, { conclusion: 'failure' })];
 
+  // Mine: approved, green, mergeable -> ready to merge.
+  const p512 = mk('mhauck', 'orch', 512, 'Config: expand ~ in data_dir', 'mhauck', {
+    my_role: 'author', review_state: 'approved', attention_since: ago(90 * 60), last_activity: ago(90 * 60),
+  }, {
+    labels: ['config'], additions: 76, deletions: 18, changed_files: 2, checks: checks(6, 0, 0),
+    reviews: [
+      { id: 21, author: 'bob', state: 'approved', body: 'Nice cleanup.', submitted_at: ago(90 * 60), commit_id: 'ff00aa1' },
+      { id: 22, author: 'carol', state: 'approved', body: '', submitted_at: ago(3 * H), commit_id: 'ff00aa1' },
+    ],
+  });
+  p512.events = [ev(1, 'review_submitted', 90 * 60, { state: 'approved', author: 'bob' })];
+
+  // Mine: draft PR, CI still running.
+  const p430 = mk('mhauck', 'orch', 430, 'WIP: slot pool metrics', 'mhauck', {
+    my_role: 'author', draft: true, ci_state: 'pending', last_activity: ago(6 * H), attention_since: ago(6 * H), last_seen: ago(5 * H),
+  }, { draft: true, mergeable_state: 'draft', labels: ['wip'], checks: checks(2, 0, 2), comments: [{ id: 31, author: 'mhauck', body: 'Not ready, wiring the counters.', created_at: ago(6 * H) }] });
+
+  // Review requested: big diff, many comments, CI pending, blocked.
   const p501 = mk('acme', 'webapp', 501, 'Add retry to uploader', 'alice', {
-    review_requested: true, attention_since: ago(2 * D), last_activity: ago(3 * H), ci_state: 'pending', my_role: 'reviewer',
-  }, { checks: checks(5, 0, 2), requested_reviewers: ['mhauck'], mergeable_state: 'blocked' });
+    review_requested: true, attention_since: ago(2 * D), last_activity: ago(3 * H), ci_state: 'pending', my_role: 'reviewer', last_seen: ago(2 * D),
+  }, {
+    labels: ['feature', 'needs-review', 'uploader'], additions: 2140, deletions: 388, changed_files: 44,
+    checks: checks(4, 0, 2, [], 1), requested_reviewers: ['mhauck'], requested_teams: ['platform'], mergeable_state: 'blocked',
+    body: '## Why\n\nUploads fail on flaky networks. This adds an exponential **backoff** with jitter.\n\n## What\n\n1. `RetryPolicy` with a cap\n2. wiring through `Uploader::send`\n3. metrics\n\n> Note: behind the `retry` flag until we have numbers.\n\n| flag | default |\n|---|---|\n| `retry.enabled` | `false` |\n| `retry.max` | `5` |\n\nBenchmarks: https://perf.example.com/run/880\n\n- [x] unit tests\n- [x] soak test\n- [ ] docs',
+    reviews: [{ id: 41, author: 'carol', state: 'commented', body: 'Early look: overall shape is good, details inline.', submitted_at: ago(1 * D), commit_id: 'beef001' }],
+    threads: [
+      { id: 'PRRT_10', path: 'src/uploader/retry.rs', line: 29, is_resolved: false, is_outdated: false, comments: [
+        { id: 51, author: 'carol', body: 'Should the jitter be full or equal? Full jitter spreads load better.', created_at: ago(1 * D), review_id: 41 },
+      ] },
+    ],
+    comments: chatter(38, 3 * H),
+  });
   p501.events = [ev(1, 'review_requested', 2 * D, { reviewer: 'mhauck' })];
 
   const p88 = mk('acme', 'infra', 88, 'Bump terraform aws provider to 5.x', 'bob', {
     review_requested: true, attention_since: ago(5 * D), last_activity: ago(5 * D), my_role: 'reviewer',
-  }, { requested_reviewers: ['mhauck'] });
+  }, { requested_reviewers: ['mhauck'], labels: ['terraform'], additions: 12, deletions: 12, changed_files: 3 });
   const p497 = mk('acme', 'webapp', 497, 'Refactor session store', 'carol', {
-    review_requested: true, attention_since: ago(1 * D + 3 * H), last_activity: ago(8 * H), my_role: 'reviewer',
-  }, { requested_reviewers: ['mhauck'], checks: checks(6, 0, 0) });
+    review_requested: true, attention_since: ago(1 * D + 3 * H), last_activity: ago(8 * H), my_role: 'reviewer', review_state: 'approved',
+  }, {
+    requested_reviewers: ['mhauck'], checks: checks(6, 0, 0), labels: ['refactor'], additions: 310, deletions: 290, changed_files: 6,
+    reviews: [{ id: 61, author: 'dave', state: 'approved', body: 'Clean.', submitted_at: ago(8 * H), commit_id: 'c0ffee1' }],
+  });
   const p3 = mk('vendor', 'sdk', 3, 'Support custom CA bundles', 'alice', {
     review_requested: true, attention_since: ago(9 * D), last_activity: ago(9 * D), my_role: 'reviewer',
-  }, { requested_reviewers: ['mhauck'] });
+  }, { requested_reviewers: ['mhauck'], labels: ['security'], mergeable: null, mergeable_state: null });
+
+  // Watched author, draft, CI failing, a few comments.
   const p510 = mk('acme', 'webapp', 510, 'Experiment: edge cache for static assets', 'dana', {
     last_activity: ago(3 * H), draft: true, ci_state: 'failure',
-  }, { draft: true, checks: checks(2, 1, 0, ['ci / e2e']), comments: [{ id: 21, author: 'dana', body: 'WIP, feedback on the approach welcome.', created_at: ago(3 * H) }] });
+  }, {
+    draft: true, mergeable_state: 'draft', labels: ['experiment'], checks: checks(2, 1, 0, ['ci / e2e']),
+    comments: [{ id: 21, author: 'dana', body: 'WIP, feedback on the approach welcome.', created_at: ago(3 * H) }, ...chatter(3, 2 * H, 300)],
+  });
   p510.events = [ev(1, 'pushed_to_pr', 3 * H)];
-  const p12 = mk('other', 'lib', 12, 'Typo fixes in README', 'erin', { last_activity: ago(6 * H) });
+
+  // Priority author, conflicts.
+  const p520 = mk('acme', 'webapp', 520, 'Switch uploader to streaming bodies', 'alice', {
+    last_activity: ago(40 * 60), ci_state: 'success', review_state: 'approved',
+  }, {
+    labels: ['feature'], mergeable: false, mergeable_state: 'dirty', additions: 520, deletions: 140, changed_files: 9,
+    reviews: [{ id: 71, author: 'bob', state: 'approved', body: '', submitted_at: ago(2 * H), commit_id: 'a1b2c3d' }], comments: chatter(2, 40 * 60, 400),
+  });
+  p520.events = [ev(1, 'pushed_to_pr', 40 * 60)];
+
+  // Muted author.
+  const p12 = mk('other', 'lib', 12, 'Typo fixes in README', 'erin', { last_activity: ago(6 * H) }, { labels: ['docs'], additions: 3, deletions: 3, changed_files: 1 });
+
+  // Snoozed review request.
   const p90 = mk('acme', 'infra', 90, 'Rotate deploy keys', 'frank', {
     review_requested: true, attention_since: ago(3 * D), last_activity: ago(3 * D), my_role: 'reviewer',
     snoozed_until: new Date(Date.now() + 20 * H * 1000).toISOString(),
-  }, { requested_reviewers: ['mhauck'] });
+  }, { requested_reviewers: ['mhauck'], labels: ['security', 'ops'] });
+
+  // Done: merged and closed (leave the inbox; visible with state filters).
   const p455 = mk('acme', 'webapp', 455, 'Remove legacy feature flags', 'mhauck', {
     my_role: 'author', state: 'merged', last_activity: ago(4 * D), review_state: 'approved',
   }, { state: 'merged' });
-  return [p482, p77, p501, p88, p497, p3, p510, p12, p90, p455];
+  const p301 = mk('acme', 'webapp', 301, 'Try a different bundler', 'bob', { state: 'closed', last_activity: ago(12 * D) }, { state: 'closed' });
+  return [p482, p77, p512, p430, p501, p88, p497, p3, p510, p520, p12, p90, p455, p301];
 }
 
 export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): InboxItem[] } {
@@ -122,7 +212,7 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
   const forge: ForgeStatus = {
     id: 'github', kind: 'github', host: 'github.com', enabled: true, me: 'mhauck', interval_secs: 60, polling: false,
     last_poll_at: ago(42), last_poll_ok: true, last_error: null, last_poll_ms: 812, next_poll_at: new Date(Date.now() + 18_000).toISOString(),
-    rate_limit: { limit: 5000, remaining: 4890, reset: new Date(Date.now() + 40 * 60_000).toISOString() }, pr_count: 9,
+    rate_limit: { limit: 5000, remaining: 4890, reset: new Date(Date.now() + 40 * 60_000).toISOString() }, pr_count: 12,
     poll_errors: [{ pr: 'vendor/sdk#3', message: '403 Resource protected by organization SAML enforcement' }],
   };
 
@@ -148,6 +238,7 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     const tags = tagsOf(p.v.author);
     return {
       ...p.v,
+      signals: computeSignals(p.v, p.detail, forge.me ?? 'mhauck'),
       repo_id: repoOf(p.v)?.id ?? null,
       author_tags: [...tags],
       group: groupOf(p.v, tags),
@@ -218,6 +309,34 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       p.v.last_seen = now();
       emitPr(p);
       return view(p);
+    },
+    async prUnseen(r) {
+      const p = find(r);
+      p.v.last_seen = null;
+      emitPr(p);
+      return view(p);
+    },
+    async prRefresh(r) {
+      const p = find(r);
+      await new Promise((res) => setTimeout(res, 300));
+      forge.last_poll_at = now();
+      emitPr(p);
+      return { ...view(p), detail: structuredClone(p.detail), events: structuredClone(p.events) } as PrDetailView;
+    },
+    async prDiff(r) {
+      const p = find(r);
+      await new Promise((res) => setTimeout(res, 150));
+      const { files, truncated } = mockPrFiles(p.v.number);
+      return {
+        forge: p.v.forge, owner: p.v.owner, repo: p.v.repo, number: p.v.number,
+        head_sha: p.v.head_sha, base_ref: p.v.base_ref, head_ref: p.v.head_ref,
+        stats: {
+          files: p.detail.changed_files && p.detail.changed_files > files.length ? p.detail.changed_files : files.length,
+          additions: files.reduce((n, f) => n + f.additions, 0),
+          deletions: files.reduce((n, f) => n + f.deletions, 0),
+        },
+        truncated, files: structuredClone(files),
+      } as PrDiffResponse;
     },
     async prSnooze(r, b) {
       validateSnooze(b);

@@ -1,8 +1,8 @@
 {
   "total_count": 3,
   "check_runs": [
-    {"id": 1, "name": "build", "status": "completed", "conclusion": "success"},
-    {"id": 2, "name": "test", "status": "completed", "conclusion": "failure"},
+    {"id": 1, "name": "build", "status": "completed", "conclusion": "success", "details_url": "https://ci.example/build/1", "html_url": "https://github.com/acme/widgets/runs/1"},
+    {"id": 2, "name": "test", "status": "completed", "conclusion": "failure", "details_url": "https://ci.example/test/2"},
     {"id": 3, "name": "lint", "status": "completed", "conclusion": "skipped"}
   ]
 }

@@ -15,6 +15,7 @@ import type {
   Person,
   PersonTag,
   PrDetailView,
+  PrDiffResponse,
   PrRef,
   PrView,
   SnoozeBody,
@@ -161,6 +162,12 @@ export interface Api {
   listPrs(q?: PrQuery): Promise<PrView[]>;
   getPr(ref: PrRef): Promise<PrDetailView>;
   prSeen(ref: PrRef): Promise<PrView>;
+  /** Mark unread (docs/api-inbox.md). */
+  prUnseen(ref: PrRef): Promise<PrView>;
+  /** Re-fetch one PR from the forge now. */
+  prRefresh(ref: PrRef): Promise<PrDetailView>;
+  /** Changed files with patches, in the task-diff shape. */
+  prDiff(ref: PrRef): Promise<PrDiffResponse>;
   prSnooze(ref: PrRef, body: SnoozeBody): Promise<PrView>;
   prUnsnooze(ref: PrRef): Promise<PrView>;
   prTask(ref: PrRef, req: { kind: 'review' | 'work'; prompt?: string }): Promise<TaskView>;
@@ -319,6 +326,9 @@ export function createHttpApi(): Api {
     listPrs: (q = {}) => req('GET', `/api/prs${qs({ ...q })}`),
     getPr: (r) => req('GET', prPath(r)),
     prSeen: (r) => req('POST', `${prPath(r)}/seen`),
+    prUnseen: (r) => req('DELETE', `${prPath(r)}/seen`),
+    prRefresh: (r) => req('POST', `${prPath(r)}/refresh`),
+    prDiff: (r) => req('GET', `${prPath(r)}/diff`),
     prSnooze: (r, b) => req('POST', `${prPath(r)}/snooze`, b),
     prUnsnooze: (r) => req('DELETE', `${prPath(r)}/snooze`),
     prTask: (r, b) => req('POST', `${prPath(r)}/task`, b),

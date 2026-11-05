@@ -83,6 +83,11 @@ pub async fn detail(
     Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> ApiResult<Json<Value>> {
     let key = parse_key(forge, owner, repo, number)?;
+    detail_value(&s, &key).await.map(Json)
+}
+
+async fn detail_value(s: &AppState, key: &PrKey) -> ApiResult<Value> {
+    let key = key.clone();
     let row = s.store.get_pr_row(&key).await?;
     let view = s.pr_view(row.pr).await?;
     let events = s.store.list_forge_events(&key, 50).await?;
@@ -92,7 +97,90 @@ pub async fn detail(
         .into_iter()
         .map(|e| json!({"id": e.id, "at": e.at, "kind": e.kind, "event": e.event}))
         .collect();
-    Ok(Json(v))
+    Ok(v)
+}
+
+/// Most files a PR diff response carries; the rest are reported via `truncated`.
+const MAX_DIFF_FILES: usize = 300;
+
+/// `GET /api/prs/:forge/:owner/:repo/:number/diff`: the PR's changed files as structured diffs
+/// (same file shape as a task diff). Fetched from the forge on demand and cached per head sha.
+pub async fn diff(
+    State(s): State<Arc<AppState>>,
+    Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
+) -> ApiResult<Json<Value>> {
+    let key = parse_key(forge, owner, repo, number)?;
+    let pr = s.store.get_pr(&key).await?;
+    let rt = s
+        .forge_runtime(&key.forge)
+        .ok_or_else(|| ApiError::NotFound(format!("forge {} not found", key.forge)))?;
+    if rt.cfg.is_excluded(&key.owner) {
+        return Err(ApiError::NotFound(format!("pr {key} not found")));
+    }
+    let pref = orch_forge::PrRef::new(&key.owner, &key.repo, key.number);
+    if let Some((sha, v)) = crate::state::lock(&rt.files_cache).get(&pref) {
+        if *sha == pr.head_sha {
+            return Ok(Json((**v).clone()));
+        }
+    }
+    let client = s.forge_client(&key.forge).await?;
+    let files = client
+        .pr_files(&pref)
+        .await
+        .map_err(|e| ApiError::Upstream(e.to_string()))?;
+    let truncated = files.len() > MAX_DIFF_FILES;
+    let diffs: Vec<orch_git::FileDiff> = files
+        .iter()
+        .take(MAX_DIFF_FILES)
+        .map(|f| {
+            let status = match f.status.as_str() {
+                "added" | "copied" => orch_git::FileStatus::Added,
+                "removed" => orch_git::FileStatus::Deleted,
+                "renamed" => orch_git::FileStatus::Renamed,
+                _ => orch_git::FileStatus::Modified,
+            };
+            orch_git::file_diff_from_patch(
+                &f.path,
+                f.old_path.as_deref(),
+                status,
+                f.patch.as_deref(),
+                f.additions,
+                f.deletions,
+            )
+        })
+        .collect();
+    let total_files = files.len() as u32;
+    let body = Arc::new(json!({
+        "forge": key.forge, "owner": key.owner, "repo": key.repo, "number": key.number,
+        "head_sha": pr.head_sha, "base_ref": pr.base_ref, "head_ref": pr.head_ref,
+        "stats": {
+            "files": total_files,
+            "additions": files.iter().map(|f| f.additions).sum::<u32>(),
+            "deletions": files.iter().map(|f| f.deletions).sum::<u32>(),
+        },
+        "truncated": truncated,
+        "files": diffs,
+    }));
+    crate::state::lock(&rt.files_cache).insert(pref, (pr.head_sha, body.clone()));
+    Ok(Json((*body).clone()))
+}
+
+/// `POST .../refresh`: re-fetch this one PR from the forge now (same path as a webhook).
+pub async fn refresh(
+    State(s): State<Arc<AppState>>,
+    Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
+) -> ApiResult<Json<Value>> {
+    let key = parse_key(forge, owner, repo, number)?;
+    s.store.get_pr(&key).await?;
+    s.refresh_pr(
+        &key.forge,
+        orch_forge::PrRef::new(&key.owner, &key.repo, key.number),
+    )
+    .await;
+    if let Some(rt) = s.forge_runtime(&key.forge) {
+        crate::state::lock(&rt.files_cache).clear();
+    }
+    detail_value(&s, &key).await.map(Json)
 }
 
 pub async fn seen(
@@ -101,6 +189,16 @@ pub async fn seen(
 ) -> ApiResult<Json<PrView>> {
     let key = parse_key(forge, owner, repo, number)?;
     let pr = s.store.set_pr_seen(&key, Some(now())).await?;
+    Ok(Json(s.emit_pr_changed(pr).await?))
+}
+
+/// `DELETE .../seen`: mark unread (clears `last_seen`).
+pub async fn unseen(
+    State(s): State<Arc<AppState>>,
+    Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
+) -> ApiResult<Json<PrView>> {
+    let key = parse_key(forge, owner, repo, number)?;
+    let pr = s.store.set_pr_seen(&key, None).await?;
     Ok(Json(s.emit_pr_changed(pr).await?))
 }
 

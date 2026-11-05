@@ -5,7 +5,7 @@ import {
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, pushRoute, replyToComment, sendComments,
   sendPending, setCommentStatus, setListMode, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
-  startNewTask, store, toast, toggleLayout, toggleTag, ui,
+  startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
@@ -43,6 +43,7 @@ export function activeScopes(): Scope[] {
   if (focusedDraftId()) s.push('draft');
   if (focusedCommentId()) s.push('comment');
   if (diffSel.select) s.push('select');
+  if (ui.prRef && !ui.taskId) s.push('pr');
   if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.draftId || ui.rulesOpen)) {
     if (ui.taskId && ui.tab === 'diff') s.push('diff');
     s.push('pane');
@@ -52,6 +53,18 @@ export function activeScopes(): Scope[] {
 }
 
 const focusedComment = () => findComment(focusedCommentId());
+
+/** Scroll the PR's Files tab to the next / previous file header. */
+function stepPrFile(dir: 1 | -1) {
+  if (ui.prTab !== 'files') return toast('Open the Files changed tab first (2)');
+  const box = document.querySelector<HTMLElement>('[data-scroll]');
+  const files = [...document.querySelectorAll<HTMLElement>('[data-pr-files] [data-file]')];
+  if (!box || !files.length) return;
+  const top = box.getBoundingClientRect().top + 60;
+  const idx = files.findIndex((f) => f.getBoundingClientRect().top > top + (dir === 1 ? 4 : -4));
+  const target = dir === 1 ? (idx < 0 ? files[files.length - 1] : files[idx]) : (idx < 0 ? files[files.length - 1] : files[Math.max(0, idx - 1)]);
+  target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
 
 function stepComment(dir: 1 | -1) {
   const cards = [...document.querySelectorAll<HTMLElement>('[data-scroll] [data-comment]')];
@@ -117,11 +130,11 @@ export const COMMANDS: Command[] = [
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', run: () => (ui.help = !ui.help) },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 
-  ...(['inbox', 'tasks', 'board', 'tree', 'ignoring', 'drafts'] as ListMode[]).map(
+  ...(['inbox', 'prs', 'tasks', 'board', 'tree', 'ignoring', 'drafts'] as ListMode[]).map(
     (m): Command => ({
       id: m === 'tasks' ? 'view.tasks' : `view.${m}`,
       title: {
-        inbox: 'Inbox', tasks: 'All tasks', board: 'Board (by turn)', tree: 'Tree (by repo)',
+        inbox: 'Inbox', prs: 'Pull requests (all open, by role)', tasks: 'All tasks', board: 'Board (by turn)', tree: 'Tree (by repo)',
         ignoring: 'Ignoring report (review requests not opened)',
         drafts: 'Drafts to approve',
       }[m],
@@ -134,7 +147,8 @@ export const COMMANDS: Command[] = [
       },
     }),
   ),
-  { id: 'view.showSnoozed', title: 'Toggle: show snoozed in inbox', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed' : 'Hiding snoozed'); } },
+  { id: 'view.showSnoozed', title: 'Toggle: show snoozed and muted PRs', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
+  { id: 'view.sort', title: 'Cycle PR order (smart / newest / oldest activity)', category: 'View', run: cyclePrSort },
 
   { id: 'view.showDone', title: 'Toggle: show done tasks', category: 'View', run: () => { toggleShowDone(); toast(ui.showDone ? 'Showing done tasks' : 'Hiding done tasks'); } },
 
@@ -183,7 +197,22 @@ export const COMMANDS: Command[] = [
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'forge.poll', title: 'Poll forges now', category: 'Forge', run: () => void pollNow() },
   { id: 'pr.review', title: 'PR: start review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },
+  { id: 'pr.address', title: 'PR: address feedback (work task on the PR branch)', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },
   { id: 'pr.work', title: 'PR: start work task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },
+  { id: 'pr.seen', title: 'PR: mark seen', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, true) },
+  { id: 'pr.unseen', title: 'PR: mark unread', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, false) },
+  { id: 'pr.toggleSeen', title: 'PR: toggle seen / unread', category: 'PR', hidden: true, when: () => !!currentPr(), run: () => { const p = currentPr()!; void setPrSeen(p, p.unseen); } },
+  { id: 'pr.refresh', title: 'PR: refresh this PR from the forge', category: 'PR', when: () => !!currentPr(), run: () => void refreshPr(currentPr()!) },
+  { id: 'pr.tab.overview', title: 'PR: Overview tab', category: 'PR', when: () => !!ui.prRef, run: () => { ui.prTab = 'overview'; } },
+  { id: 'pr.file.next', title: 'PR: next file', category: 'PR', when: () => !!ui.prRef && ui.prTab === 'files', run: () => stepPrFile(1) },
+  { id: 'pr.file.prev', title: 'PR: previous file', category: 'PR', when: () => !!ui.prRef && ui.prTab === 'files', run: () => stepPrFile(-1) },
+  { id: 'pr.tab.files', title: 'PR: Files changed tab', category: 'PR', when: () => !!ui.prRef, run: () => { ui.prTab = 'files'; } },
+  { id: 'snooze.hour', title: 'Snooze for 1 hour', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('hour') },
+  { id: 'snooze.tonight', title: 'Snooze until tonight', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('tonight') },
+  { id: 'snooze.tomorrow', title: 'Snooze until tomorrow 9:00', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('tomorrow') },
+  { id: 'snooze.week', title: 'Snooze until next Monday', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('week') },
+  { id: 'snooze.activity', title: 'Snooze until new activity', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('activity') },
+  { id: 'snooze.clear', title: 'Wake: clear snooze', category: 'Inbox', when: () => !!snoozeTarget(), run: () => { const t = snoozeTarget(); if (t) void snoozeClear(t); } },
   { id: 'pr.forge', title: 'PR: open on forge', category: 'PR', when: () => !!currentPr(), run: () => { window.open(currentPr()!.html_url, '_blank', 'noopener'); } },
   { id: 'repo.discover', title: 'Discover repos', category: 'Repos', run: () => void discoverRepos() },
   { id: 'repo.add', title: 'Add repo by URL…', category: 'Repos', run: () => startNewTask() },

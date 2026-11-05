@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest';
+import { relTime, renderMarkdown } from './format';
+
+describe('renderMarkdown', () => {
+  it('renders headings, lists, task lists, quotes and rules', () => {
+    const html = renderMarkdown('# Title\n\n- one\n- [x] done\n- [ ] todo\n\n1. first\n2. second\n\n> quoted **bold**\n\n---');
+    expect(html).toContain('<p class="h h1">Title</p>');
+    expect(html).toContain('<ul><li>one</li>');
+    expect(html).toContain('<input type="checkbox" disabled checked>');
+    expect(html).toContain('<input type="checkbox" disabled> todo');
+    expect(html).toContain('<ol><li>first</li><li>second</li></ol>');
+    expect(html).toContain('<blockquote><p>quoted <strong>bold</strong></p></blockquote>');
+    expect(html).toContain('<hr>');
+  });
+
+  it('renders inline code, emphasis, strikethrough and fenced blocks', () => {
+    const html = renderMarkdown('use `a*b*c` and *it* ~~old~~ __bold__\n\n```rust\nlet x = <T>;\n```');
+    expect(html).toContain('<code>a*b*c</code>');
+    expect(html).toContain('<em>it</em>');
+    expect(html).toContain('<del>old</del>');
+    expect(html).toContain('<strong>bold</strong>');
+    expect(html).toContain('<pre class="code"><code>let x = &lt;T&gt;;\n</code></pre>');
+  });
+
+  it('links only http(s) and escapes everything else', () => {
+    const html = renderMarkdown('[ok](https://example.com/a?b=1&c=2) [bad](javascript:alert(1)) see https://x.dev/y.');
+    expect(html).toContain('<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer nofollow">ok</a>');
+    expect(html).not.toContain('href="javascript');
+    expect(html).toContain('[bad](javascript:alert(1))');
+    expect(html).toContain('<a href="https://x.dev/y" ');
+  });
+
+  it('never renders raw html or images', () => {
+    const html = renderMarkdown('<script>alert(1)</script> <img src=x onerror=alert(1)> ![pic](https://e.com/p.png)');
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).toContain('[image: pic]');
+  });
+
+  it('drops html comments from PR templates, even unterminated ones', () => {
+    expect(renderMarkdown('hello <!-- fill me in\nplease --> world')).toBe('<p>hello  world</p>');
+    expect(renderMarkdown('a\n\n<!-- never closed')).toBe('<p>a</p>');
+  });
+
+  it('renders simple tables', () => {
+    const html = renderMarkdown('| a | b |\n|---|:-:|\n| 1 | `2` |');
+    expect(html).toContain('<th>a</th><th>b</th>');
+    expect(html).toContain('<td>1</td><td><code>2</code></td>');
+  });
+});
+
+describe('relTime', () => {
+  it('buckets', () => {
+    const now = Date.parse('2026-11-05T12:00:00Z');
+    expect(relTime('2026-11-05T11:59:55Z', now)).toBe('now');
+    expect(relTime('2026-11-05T11:30:00Z', now)).toBe('30m');
+    expect(relTime('2026-11-03T12:00:00Z', now)).toBe('2d');
+  });
+});

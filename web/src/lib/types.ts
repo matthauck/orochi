@@ -143,6 +143,30 @@ export type PrState = 'open' | 'closed' | 'merged';
 export type ReviewState = 'none' | 'approved' | 'changes_requested';
 export type CiState = 'none' | 'pending' | 'success' | 'failure';
 
+/** Why a PR is worth a look; chips on inbox rows (docs/api-inbox.md). Priority order. */
+export type PrReason =
+  | 'changes_requested' | 'ci_failed' | 'review_requested' | 'new_comments' | 'conflicts'
+  | 'ready_to_merge' | 'approved' | 'ci_pending';
+export interface PrSignals {
+  labels: string[];
+  mergeable: boolean | null;
+  mergeable_state: string | null;
+  checks_total: number;
+  checks_passed: number;
+  checks_failed: number;
+  checks_pending: number;
+  failed_checks: string[];
+  approvals: string[];
+  changes_requested_by: string[];
+  open_threads: number;
+  comment_count: number;
+  new_comments: number;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  reasons: PrReason[];
+}
+
 export interface PrView extends PrRef {
   title: string;
   author: string;
@@ -167,6 +191,8 @@ export interface PrView extends PrRef {
   unseen: boolean;
   snoozed: boolean;
   task_ids: string[];
+  /** Derived facts for list rows. Absent only from daemons older than docs/api-inbox.md. */
+  signals?: PrSignals;
 }
 
 export type PrReviewState = 'approved' | 'changes_requested' | 'commented' | 'dismissed' | 'pending';
@@ -193,6 +219,13 @@ export interface PrThread {
   is_outdated: boolean;
   comments: PrThreadComment[];
 }
+export interface PrCheckItem {
+  name: string;
+  status: 'failed' | 'pending' | 'passed' | 'skipped';
+  /** Raw forge conclusion/state: failure, timed_out, in_progress, ... */
+  detail: string;
+  url: string | null;
+}
 export interface PrChecks {
   total: number;
   passed: number;
@@ -200,6 +233,8 @@ export interface PrChecks {
   pending: number;
   conclusion: CiState;
   failed_names: string[];
+  /** Every check, failures first (absent in details stored by older daemons). */
+  items?: PrCheckItem[];
 }
 export interface PrDetail {
   pr: { owner: string; repo: string; number: number };
@@ -217,10 +252,28 @@ export interface PrDetail {
   html_url: string;
   requested_reviewers: string[];
   requested_teams: string[];
+  labels?: string[];
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
   reviews: PrReview[];
   threads: PrThread[];
   comments: Array<{ id: number; author: string; body: string; created_at: string }>;
   checks: PrChecks;
+}
+/** `GET /api/prs/:forge/:owner/:repo/:number/diff` */
+export interface PrDiffResponse {
+  forge: string;
+  owner: string;
+  repo: string;
+  number: number;
+  head_sha: string;
+  base_ref: string;
+  head_ref: string;
+  stats: { files: number; additions: number; deletions: number };
+  /** More than 300 files: only the first 300 are in `files`. */
+  truncated: boolean;
+  files: DiffFile[];
 }
 export interface PrEvent {
   id: number;

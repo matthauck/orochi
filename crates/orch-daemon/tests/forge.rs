@@ -225,6 +225,7 @@ fn seed_forge(f: &FakeForge) {
         pending: 0,
         conclusion: ChecksConclusion::Failure,
         failed_names: vec!["ci/test".into()],
+        ..Default::default()
     };
     f.set_pr(mine);
     let mut rr = sample_pr(
@@ -935,6 +936,7 @@ async fn signed_webhook_triggers_targeted_repoll_and_unsigned_is_rejected() {
             pending: 0,
             conclusion: ChecksConclusion::Success,
             failed_names: vec![],
+            ..Default::default()
         };
         d.updated_at = now + CD::minutes(1);
     });
@@ -1363,4 +1365,148 @@ async fn startup_purge_removes_excluded_owner_data() {
     let etags = store.list_forge_etags("github").await.unwrap();
     assert_eq!(etags.len(), 1);
     assert_eq!(etags[0].etag, "\"2\"");
+}
+
+// ---- inbox fleshing out (docs/api-inbox.md) ----
+
+#[tokio::test]
+async fn pr_views_carry_signals_and_unseen_resets_new_comments() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.labels = vec!["bug".into()];
+        d.comments = vec![IssueComment {
+            id: 1,
+            author: "bob".into(),
+            body: "hm".into(),
+            created_at: Utc::now() - CD::minutes(10),
+        }];
+        d.checks.items = vec![orch_forge::CheckItem {
+            name: "ci/test".into(),
+            status: orch_forge::CheckStatus::Failed,
+            detail: "failure".into(),
+            url: Some("https://ci.example/1".into()),
+        }];
+    });
+    e.poll().await;
+    let (_, prs) = e.get("/api/prs?group=my_prs").await;
+    let sig = &prs[0]["signals"];
+    assert_eq!(sig["labels"], json!(["bug"]));
+    assert_eq!(sig["failed_checks"], json!(["ci/test"]));
+    assert_eq!(sig["changes_requested_by"], json!(["bob"]));
+    // bob's review ("please fix") and his comment are new: never seen.
+    assert_eq!(sig["new_comments"], 2);
+    assert_eq!(
+        sig["reasons"],
+        json!(["changes_requested", "ci_failed", "new_comments"])
+    );
+    // The detail endpoint carries the checks list.
+    let (_, d) = e.get("/api/prs/github/acme/widgets/1").await;
+    assert_eq!(
+        d["detail"]["checks"]["items"][0]["url"],
+        "https://ci.example/1"
+    );
+
+    // Seen zeroes new comments; DELETE .../seen brings them back.
+    let (st, v) = e
+        .post("/api/prs/github/acme/widgets/1/seen", json!({}))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(v["signals"]["new_comments"], 0);
+    let (st, v) = e
+        .req("DELETE", "/api/prs/github/acme/widgets/1/seen", None)
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["last_seen"], Value::Null);
+    assert_eq!(v["unseen"], true);
+    assert_eq!(v["signals"]["new_comments"], 2);
+    assert_eq!(
+        e.req("DELETE", "/api/prs/github/acme/widgets/99/seen", None)
+            .await
+            .0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn pr_diff_is_served_from_forge_files_and_cached_per_head() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let pr = PrRef::new("acme", "widgets", 1);
+    e.forge.set_files(
+        pr.clone(),
+        vec![
+            orch_forge::PrFile {
+                path: "src/a.rs".into(),
+                old_path: None,
+                status: "modified".into(),
+                additions: 1,
+                deletions: 1,
+                patch: Some("@@ -1,2 +1,2 @@ fn a\n keep\n-old\n+new".into()),
+            },
+            orch_forge::PrFile {
+                path: "logo.png".into(),
+                old_path: None,
+                status: "added".into(),
+                additions: 0,
+                deletions: 0,
+                patch: None,
+            },
+        ],
+    );
+    e.poll().await;
+    let (st, d) = e.get("/api/prs/github/acme/widgets/1/diff").await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(
+        d["stats"],
+        json!({"files": 2, "additions": 1, "deletions": 1})
+    );
+    assert_eq!(d["truncated"], false);
+    assert_eq!(d["files"][0]["path"], "src/a.rs");
+    assert_eq!(d["files"][0]["language"], "rust");
+    assert_eq!(d["files"][0]["hunks"][0]["lines"][1]["kind"], "del");
+    assert_eq!(d["files"][0]["hunks"][0]["lines"][2]["new"], 2);
+    assert_eq!(d["head_sha"], "sha1");
+
+    // Cached while the head sha is unchanged, even if the forge's files change.
+    e.forge.set_files(pr.clone(), vec![]);
+    let (_, again) = e.get("/api/prs/github/acme/widgets/1/diff").await;
+    assert_eq!(again["files"].as_array().unwrap().len(), 2);
+    // A new head sha invalidates it.
+    e.forge.update_pr(&pr, |d| {
+        d.head_sha = "sha1b".into();
+        d.updated_at = Utc::now() + CD::seconds(5);
+    });
+    e.poll().await;
+    let (_, fresh) = e.get("/api/prs/github/acme/widgets/1/diff").await;
+    assert_eq!(fresh["files"].as_array().unwrap().len(), 0);
+    assert_eq!(fresh["head_sha"], "sha1b");
+
+    assert_eq!(e.get("/api/prs/github/acme/widgets/404/diff").await.0, 404);
+    assert_eq!(e.get("/api/prs/nope/acme/widgets/1/diff").await.0, 404);
+}
+
+#[tokio::test]
+async fn pr_refresh_repolls_just_that_pr() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let pr = PrRef::new("acme", "widgets", 1);
+    e.forge.update_pr(&pr, |d| {
+        d.title = "Renamed upstream".into();
+        d.updated_at = Utc::now() + CD::seconds(30);
+    });
+    let (_, before) = e.get("/api/prs/github/acme/widgets/1").await;
+    assert_ne!(before["title"], "Renamed upstream");
+    let (st, v) = e
+        .post("/api/prs/github/acme/widgets/1/refresh", json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["title"], "Renamed upstream");
+    assert_eq!(
+        e.post("/api/prs/github/acme/widgets/404/refresh", json!({}))
+            .await
+            .0,
+        404
+    );
 }

@@ -1,12 +1,14 @@
 <script lang="ts">
   import {
-    loadPr, openSnoozePicker, openTask, startPrTask, store, ui,
+    loadPr, openDraft, openSnoozePicker, openTask, refreshPr, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
   } from '../lib/app.svelte';
   import { relTime, renderMarkdown } from '../lib/format';
   import { prKey } from '../lib/reduce';
   import { isSnoozed } from '../lib/snooze';
-  import type { PrRef, PrReviewState } from '../lib/types';
+  import type { PrCheckItem, PrRef, PrReviewState, PrThread } from '../lib/types';
+  import PrFiles from './PrFiles.svelte';
   import PrTags from './PrTags.svelte';
+  import ReasonChips from './ReasonChips.svelte';
 
   let { ref }: { ref: PrRef } = $props();
 
@@ -14,8 +16,18 @@
   const view = $derived(store.prs[key] ?? null);
   const full = $derived(store.prDetail[key] ?? null);
   const d = $derived(full?.detail ?? null);
+  const sig = $derived(view?.signals ?? null);
   const snoozed = $derived(!!view && (view.snoozed || isSnoozed(view, ui.now)));
+  const mine = $derived(view?.my_role === 'author');
   let busy = $state(false);
+  let showPassed = $state(false);
+  let showAllComments = $state(false);
+  let showDesc = $state(false);
+
+  /** Comments newer than this are marked "new": my last_seen from before opening the PR marked it seen. */
+  const since = $derived(ui.prSeenBefore[key] ?? null);
+  const isNew = (at: string | null | undefined, by: string) =>
+    !!since && !!at && at > since && by.toLowerCase() !== (store.forge[0]?.me ?? '').toLowerCase();
 
   // Load + mark seen when the PR is opened; refetch when the poller reports changes.
   let lastKey = '';
@@ -23,15 +35,18 @@
     const k = key;
     if (k !== lastKey) {
       lastKey = k;
+      showPassed = false;
+      showAllComments = false;
+      showDesc = false;
       void loadPr(ref, true);
     }
   });
-  let sig = '';
+  let lastSig = '';
   $effect(() => {
     const v = view;
     const s = v ? `${v.last_activity}|${v.head_sha}|${v.ci_state}|${v.review_state}|${v.state}` : '';
-    if (sig && s && s !== sig) void loadPr(ref, false);
-    sig = s;
+    if (lastSig && s && s !== lastSig) void loadPr(ref, false);
+    lastSig = s;
   });
 
   const reviewLabel: Record<PrReviewState, string> = {
@@ -43,9 +58,73 @@
     await startPrTask(ref, kind);
     busy = false;
   }
+  async function refresh() {
+    busy = true;
+    await refreshPr(ref);
+    busy = false;
+  }
   const noRepo = $derived(!!view && view.repo_id === null);
   const tip = $derived(noRepo ? 'Register this repo first (no registered repo matches owner/repo)' : '');
+
+  const author = $derived(view?.author ?? d?.author ?? '');
+  const authorTags = $derived(tagsOf(author));
+
+  const mergeChip = $derived.by((): { text: string; tone: string } | null => {
+    if (!d || d.state !== 'open') return null;
+    switch (d.mergeable_state) {
+      case 'clean': return { text: 'mergeable', tone: 'ok' };
+      case 'has_hooks': case 'unstable': return { text: 'mergeable (checks not green)', tone: 'warn' };
+      case 'dirty': return { text: 'merge conflicts', tone: 'err' };
+      case 'blocked': return { text: 'merge blocked', tone: 'warn' };
+      case 'behind': return { text: 'behind base', tone: 'warn' };
+      case 'draft': return { text: 'draft', tone: '' };
+      default: return d.mergeable === false ? { text: 'merge conflicts', tone: 'err' } : { text: 'checking mergeability…', tone: '' };
+    }
+  });
+
+  // Reviewers: latest decisive state of each, then those still requested.
+  const reviewers = $derived.by(() => {
+    if (!d) return [] as Array<{ who: string; state: 'approved' | 'changes_requested' | 'requested' | 'commented' }>;
+    const latest = new Map<string, { who: string; state: PrReviewState }>();
+    for (const r of [...d.reviews].sort((a, b) => a.id - b.id)) {
+      const k = r.author.toLowerCase();
+      if (r.state === 'approved' || r.state === 'changes_requested') latest.set(k, { who: r.author, state: r.state });
+      else if (r.state === 'dismissed') latest.delete(k);
+      else if (r.state === 'commented' && !latest.has(k)) latest.set(k, { who: r.author, state: 'commented' });
+    }
+    type RState = 'approved' | 'changes_requested' | 'requested' | 'commented';
+    const out: Array<{ who: string; state: RState }> = [...latest.values()].map((x) => ({ who: x.who, state: x.state as RState }));
+    for (const who of d.requested_reviewers) if (!latest.has(who.toLowerCase()) || latest.get(who.toLowerCase())!.state === 'commented') out.push({ who, state: 'requested' as const });
+    return out;
+  });
+
+  const checkItems = $derived<PrCheckItem[]>(d?.checks.items ?? []);
+  const shownChecks = $derived(showPassed ? checkItems : checkItems.filter((c) => c.status === 'failed' || c.status === 'pending'));
+  const hiddenChecks = $derived(checkItems.length - checkItems.filter((c) => c.status === 'failed' || c.status === 'pending').length);
+
+  const openThreads = $derived((d?.threads ?? []).filter((t) => !t.is_resolved));
+  const resolvedThreads = $derived((d?.threads ?? []).filter((t) => t.is_resolved));
+  const comments = $derived(d?.comments ?? []);
+  const visibleComments = $derived(showAllComments || comments.length <= 6 ? comments : comments.slice(-5));
+  const threadHasNew = (t: PrThread) => t.comments.some((c) => isNew(c.created_at, c.author));
+
+  const linkedDrafts = $derived(
+    Object.values(store.drafts).filter((x) => x.pr && prKey(x.pr) === key && (x.status === 'pending' || x.status === 'approving')),
+  );
+
+  function viewInDiff(path: string) {
+    ui.prTab = 'files';
+    queueMicrotask(() => setTimeout(() => document.querySelector(`[data-file="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'start' }), 350));
+  }
+  const checkIcon: Record<PrCheckItem['status'], string> = { failed: '✗', pending: '◔', passed: '✓', skipped: '–' };
 </script>
+
+{#snippet commentBlock(who: string, at: string | null, body: string, flagged: boolean)}
+  <div class="cm" class:newc={flagged}>
+    <div class="ch"><strong>@{who}</strong> <span class="dim">{at ? relTime(at, ui.now) + ' ago' : ''}</span>{#if flagged}<span class="newtag">new</span>{/if}</div>
+    <div class="md">{@html renderMarkdown(body)}</div>
+  </div>
+{/snippet}
 
 {#if !view && !d}
   <div class="state">Loading pull request…</div>
@@ -59,40 +138,89 @@
       </div>
       <div class="meta">
         <span class="mono">{ref.owner}/{ref.repo}#{ref.number}</span>
-        <span>by <strong>@{view?.author ?? d?.author}</strong> <PrTags tags={view?.author_tags} /></span>
-        {#if view}<span class="role">{view.my_role}</span>{/if}
-        {#if view}<span class="mono">{view.base_ref} ← {view.head_ref}</span>{/if}
-        {#if d?.mergeable_state}<span>merge: {d.mergeable_state}</span>{/if}
+        <span>by <strong>@{author}</strong> <PrTags tags={view?.author_tags} /></span>
+        {#if view}<span class="role" title="Your role on this PR">you: {view.my_role}</span>{/if}
+        {#if view}<span class="mono" title="base ← head">{view.base_ref} ← {view.head_ref}</span>{/if}
         {#if view}<span title={view.last_activity}>updated {relTime(view.last_activity, ui.now)} ago</span>{/if}
+        {#if d && (d.additions || d.deletions)}<span class="mono"><span class="a">+{d.additions}</span> <span class="del">−{d.deletions}</span> in {d.changed_files} file{d.changed_files === 1 ? '' : 's'}</span>{/if}
+        {#if mergeChip}<span class="badge {mergeChip.tone}">{mergeChip.text}</span>{/if}
         {#if snoozed}<span class="badge warn">snoozed</span>{/if}
       </div>
+      {#if view}
+        <div class="why"><ReasonChips pr={view} max={8} size="md" />
+          {#each sig?.labels ?? [] as l}<span class="label">{l}</span>{/each}
+        </div>
+      {/if}
       <div class="actions">
-        {#if view?.html_url}<a class="btn" href={view.html_url} target="_blank" rel="noopener noreferrer">Open on {ref.forge} ↗</a>{/if}
-        <button class="primary" disabled={busy || noRepo} title={tip} onclick={() => start('review')}>Start review task</button>
-        <button disabled={busy || noRepo} title={tip} onclick={() => start('work')}>Start work task</button>
+        {#if view?.html_url}<a class="btn" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge (g o)">Open on {ref.forge === 'github' ? 'GitHub' : ref.forge} ↗</a>{/if}
+        {#if mine}
+          <button class="primary" disabled={busy || noRepo} title={tip || 'Work task on the PR branch with the open feedback in the prompt'} onclick={() => start('work')}>Address feedback <kbd>␣a</kbd></button>
+          <button disabled={busy || noRepo} title={tip} onclick={() => start('review')}>Self-review</button>
+        {:else}
+          <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; its findings come back as a draft'} onclick={() => start('review')}>Start review <kbd>␣v</kbd></button>
+          <button disabled={busy || noRepo} title={tip} onclick={() => start('work')}>Work on it</button>
+        {/if}
         <button class="ghost" onclick={openSnoozePicker} title="Snooze (s)">Snooze… <kbd>s</kbd></button>
+        <button class="ghost" onclick={() => view && setPrSeen(ref, !!view.unseen)} title="Toggle seen (u)">{view?.unseen ? 'Mark seen' : 'Mark unread'} <kbd>u</kbd></button>
+        <button class="ghost" disabled={busy} onclick={refresh} title="Re-fetch just this PR from the forge (g r)">Refresh <kbd>g r</kbd></button>
+        {#if author}
+          <button class="ghost" onclick={() => toggleTag(author, 'watch')} title="Watch this author: their PRs show up in the inbox (*)">{authorTags.includes('watch') ? 'Unwatch' : 'Watch'} @{author}</button>
+          <button class="ghost" onclick={() => toggleTag(author, 'mute')} title="Mute this author (m)">{authorTags.includes('mute') ? 'Unmute' : 'Mute'}</button>
+        {/if}
       </div>
-      {#if view && view.task_ids.length}
-        <div class="tasks">Tasks:
-          {#each view.task_ids as id}
-            <button class="link" onclick={() => openTask(id)}>{store.tasks[id]?.title ?? id}</button>
-          {/each}
+      {#if view && (view.task_ids.length || linkedDrafts.length)}
+        <div class="tasks">
+          {#if view.task_ids.length}Tasks:
+            {#each view.task_ids as id}
+              <button class="link" onclick={() => openTask(id)}>{store.tasks[id]?.title ?? id}</button>
+            {/each}
+          {/if}
+          {#if linkedDrafts.length}Drafts to approve:
+            {#each linkedDrafts as dr}
+              <button class="link" onclick={() => openDraft(dr.id)}>{dr.title}</button>
+            {/each}
+          {/if}
         </div>
       {/if}
     </header>
 
+    <div class="tabs" role="tablist">
+      <button class="ghost" role="tab" aria-selected={ui.prTab === 'overview'} class:on={ui.prTab === 'overview'} onclick={() => (ui.prTab = 'overview')}>Overview <kbd>1</kbd></button>
+      <button class="ghost" role="tab" aria-selected={ui.prTab === 'files'} class:on={ui.prTab === 'files'} onclick={() => (ui.prTab = 'files')}>Files changed{#if d?.changed_files} ({d.changed_files}){/if} <kbd>2</kbd></button>
+    </div>
+
     {#if !d}
       <div class="state">Loading details…</div>
+    {:else if ui.prTab === 'files'}
+      <PrFiles {ref} threads={d.threads} headSha={d.head_sha} />
     {:else}
+      {#if d.body.trim()}
+        <section>
+          <h3>Description</h3>
+          <div class="md desc" class:clamp={!showDesc && d.body.length > 900}>{@html renderMarkdown(d.body)}</div>
+          {#if d.body.length > 900}<button class="link" onclick={() => (showDesc = !showDesc)}>{showDesc ? 'Show less' : 'Show more'}</button>{/if}
+        </section>
+      {/if}
+
       <section>
         <h3>Checks
           <span class="badge ci-{d.checks.conclusion}">{d.checks.conclusion}</span>
           <span class="dim">{d.checks.passed}/{d.checks.total} passed{#if d.checks.failed} · {d.checks.failed} failed{/if}{#if d.checks.pending} · {d.checks.pending} pending{/if}</span>
         </h3>
-        {#if d.checks.failed_names.length}
+        {#if checkItems.length}
           <ul class="checks">
-            {#each d.checks.failed_names as n}<li><span class="x">✗</span> <span class="mono">{n}</span> <span class="dim">failure</span></li>{/each}
+            {#each shownChecks as c (c.name)}
+              <li class="ck-{c.status}"><span class="ic">{checkIcon[c.status]}</span>
+                {#if c.url}<a class="mono" href={c.url} target="_blank" rel="noopener noreferrer">{c.name}</a>{:else}<span class="mono">{c.name}</span>{/if}
+                <span class="dim">{c.detail.replace('_', ' ')}</span></li>
+            {/each}
           </ul>
+          {#if hiddenChecks > 0}
+            <button class="link" onclick={() => (showPassed = !showPassed)}>{showPassed ? 'Hide' : 'Show'} {hiddenChecks} passed / skipped</button>
+          {/if}
+          {#if !shownChecks.length && !showPassed}<p class="dim">{d.checks.pending ? 'Checks still running.' : 'All checks passed.'}</p>{/if}
+        {:else if d.checks.failed_names.length}
+          <ul class="checks">{#each d.checks.failed_names as n}<li class="ck-failed"><span class="ic">✗</span> <span class="mono">{n}</span> <span class="dim">failure</span></li>{/each}</ul>
         {:else if d.checks.total > 0}
           <p class="dim">{d.checks.pending ? 'Checks still running.' : 'All checks passed.'}</p>
         {:else}<p class="dim">No checks reported.</p>{/if}
@@ -100,46 +228,64 @@
 
       <section>
         <h3>Reviews <span class="badge rv-{view?.review_state}">{(view?.review_state ?? 'none').replace('_', ' ')}</span></h3>
-        {#if d.requested_reviewers.length || d.requested_teams.length}
-          <p class="dim">Requested: {[...d.requested_reviewers.map((r) => '@' + r), ...d.requested_teams.map((t) => 'team/' + t)].join(', ')}</p>
+        {#if reviewers.length || d.requested_teams.length}
+          <ul class="reviewers">
+            {#each reviewers as r (r.who)}
+              <li class="rv-{r.state}"><span class="ic">{r.state === 'approved' ? '✓' : r.state === 'changes_requested' ? '✗' : r.state === 'requested' ? '◔' : '💬'}</span>
+                <strong>@{r.who}</strong> <span class="dim">{r.state === 'requested' ? 'review requested' : reviewLabel[r.state]}</span></li>
+            {/each}
+            {#each d.requested_teams as t}<li><span class="ic">◔</span> <strong>team/{t}</strong> <span class="dim">review requested</span></li>{/each}
+          </ul>
         {/if}
-        {#each d.reviews as r (r.id)}
-          <div class="card">
-            <div class="ch"><strong>@{r.author}</strong> <span class="badge rs-{r.state}">{reviewLabel[r.state]}</span><span class="dim">{r.submitted_at ? relTime(r.submitted_at, ui.now) + ' ago' : ''}</span></div>
+        {#each d.reviews.filter((r) => r.body.trim() || r.state === 'approved' || r.state === 'changes_requested') as r (r.id)}
+          <div class="card" class:newc={isNew(r.submitted_at, r.author)}>
+            <div class="ch"><strong>@{r.author}</strong> <span class="badge rs-{r.state}">{reviewLabel[r.state]}</span><span class="dim">{r.submitted_at ? relTime(r.submitted_at, ui.now) + ' ago' : ''}</span>{#if isNew(r.submitted_at, r.author)}<span class="newtag">new</span>{/if}</div>
             {#if r.body}<div class="md">{@html renderMarkdown(r.body)}</div>{/if}
           </div>
         {:else}<p class="dim">No reviews yet.</p>{/each}
       </section>
 
       <section>
-        <h3>Review threads <span class="dim">{d.threads.filter((t) => !t.is_resolved).length} open / {d.threads.length}</span></h3>
-        {#each d.threads as t (t.id)}
-          <div class="card thread" class:resolved={t.is_resolved}>
+        <h3>Review threads <span class="dim">{openThreads.length} open / {d.threads.length}</span></h3>
+        {#each openThreads as t (t.id)}
+          <div class="card thread" class:newc={threadHasNew(t)}>
             <div class="ch">
-              <span class="mono">{t.path}{t.line ? `:${t.line}` : ''}</span>
-              {#if t.is_resolved}<span class="badge">resolved</span>{/if}
+              <button class="link mono" onclick={() => viewInDiff(t.path)} title="Show in the diff">{t.path}{t.line ? `:${t.line}` : ''}</button>
               {#if t.is_outdated}<span class="badge">outdated</span>{/if}
+              {#if threadHasNew(t)}<span class="newtag">new</span>{/if}
             </div>
             {#each t.comments as c (c.id)}
-              <div class="cm"><strong>@{c.author}</strong> <span class="dim">{relTime(c.created_at, ui.now)} ago</span>
+              <div class="cm"><strong>@{c.author}</strong> <span class="dim">{relTime(c.created_at, ui.now)} ago</span>{#if isNew(c.created_at, c.author)}<span class="newtag">new</span>{/if}
                 <div class="md">{@html renderMarkdown(c.body)}</div></div>
             {/each}
           </div>
-        {:else}<p class="dim">No review threads.</p>{/each}
+        {:else}<p class="dim">{d.threads.length ? 'All threads resolved.' : 'No review threads.'}</p>{/each}
+        {#if resolvedThreads.length}
+          <details>
+            <summary>{resolvedThreads.length} resolved</summary>
+            {#each resolvedThreads as t (t.id)}
+              <div class="card thread resolved">
+                <div class="ch"><span class="mono">{t.path}{t.line ? `:${t.line}` : ''}</span><span class="badge">resolved</span></div>
+                {#each t.comments as c (c.id)}
+                  <div class="cm"><strong>@{c.author}</strong> <span class="dim">{relTime(c.created_at, ui.now)} ago</span>
+                    <div class="md">{@html renderMarkdown(c.body)}</div></div>
+                {/each}
+              </div>
+            {/each}
+          </details>
+        {/if}
       </section>
 
-      {#if d.comments.length}
+      {#if comments.length}
         <section>
-          <h3>Conversation</h3>
-          {#each d.comments as c (c.id)}
-            <div class="card"><div class="ch"><strong>@{c.author}</strong> <span class="dim">{relTime(c.created_at, ui.now)} ago</span></div>
-              <div class="md">{@html renderMarkdown(c.body)}</div></div>
+          <h3>Conversation <span class="dim">{comments.length} comment{comments.length === 1 ? '' : 's'}</span></h3>
+          {#if visibleComments.length < comments.length}
+            <button class="link" onclick={() => (showAllComments = true)}>Show {comments.length - visibleComments.length} earlier comments</button>
+          {/if}
+          {#each visibleComments as c (c.id)}
+            <div class="card">{@render commentBlock(c.author, c.created_at, c.body, isNew(c.created_at, c.author))}</div>
           {/each}
         </section>
-      {/if}
-
-      {#if d.body}
-        <section><h3>Description</h3><div class="md">{@html renderMarkdown(d.body)}</div></section>
       {/if}
 
       {#if full && full.events.length}
@@ -160,30 +306,57 @@
   .t1 { display: flex; align-items: baseline; gap: 8px; }
   h2 { margin: 0; font-size: 16px; line-height: 1.3; }
   h3 { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-dim); display: flex; gap: 8px; align-items: center; }
-  .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--fg-dim); font-size: 12px; margin: 6px 0 10px; align-items: center; }
-  .role { text-transform: capitalize; }
+  .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--fg-dim); font-size: 12px; margin: 6px 0 8px; align-items: center; }
+  .why { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; align-items: center; }
+  .label { font-size: 11px; border-radius: 9px; padding: 0 8px; background: var(--bg-sel); color: var(--fg-dim); line-height: 18px; }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .actions kbd { margin-left: 4px; opacity: 0.7; }
   .btn { display: inline-block; padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: 5px; color: inherit; text-decoration: none; background: var(--bg-elev); }
   .btn:hover { background: var(--bg-hover); }
   .tasks { margin-top: 8px; font-size: 12px; color: var(--fg-dim); }
-  .link { background: none; border: 0; color: var(--accent); padding: 0 4px; text-decoration: underline; }
+  .link { background: none; border: 0; color: var(--accent); padding: 0 4px; text-decoration: underline; cursor: pointer; font: inherit; }
+  .tabs { display: flex; gap: 2px; margin-top: 14px; border-bottom: 1px solid var(--border); position: sticky; top: -14px; background: var(--bg); z-index: 5; padding-top: 4px; }
+  .tabs button { padding: 4px 12px; border-radius: 6px 6px 0 0; color: var(--fg-dim); border-bottom: 2px solid transparent; }
+  .tabs button.on { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+  .tabs kbd { opacity: 0.55; margin-left: 4px; }
   .badge { font-size: 10.5px; border: 1px solid var(--border-strong); border-radius: 9px; padding: 0 7px; color: var(--fg-dim); text-transform: none; letter-spacing: 0; white-space: nowrap; }
-  .st-open { color: var(--ok); border-color: var(--ok); }
+  .st-open, .badge.ok { color: var(--ok); border-color: var(--ok); }
   .st-merged { color: #8250df; border-color: #8250df; }
-  .st-closed, .ci-failure, .rv-changes_requested, .rs-changes_requested { color: var(--err); border-color: var(--err); }
+  .st-closed, .ci-failure, .rv-changes_requested, .rs-changes_requested, .badge.err { color: var(--err); border-color: var(--err); }
   .ci-success, .rv-approved, .rs-approved { color: var(--ok); border-color: var(--ok); }
-  .ci-pending, .warn { color: var(--warn); border-color: var(--warn); }
+  .ci-pending, .badge.warn { color: var(--warn); border-color: var(--warn); }
+  .a { color: var(--ok); } .del { color: var(--err); }
   .dim { color: var(--fg-faint); font-size: 12px; font-weight: normal; text-transform: none; letter-spacing: 0; }
-  .checks { list-style: none; margin: 0; padding: 0; }
-  .checks li { padding: 2px 0; }
-  .x { color: var(--err); font-weight: 700; }
+  .checks, .reviewers { list-style: none; margin: 0 0 4px; padding: 0; }
+  .checks li, .reviewers li { padding: 2px 0; display: flex; gap: 6px; align-items: baseline; }
+  .checks a { color: var(--accent); text-decoration: none; } .checks a:hover { text-decoration: underline; }
+  .ic { width: 1.2em; text-align: center; font-weight: 700; }
+  .ck-failed .ic, .rv-changes_requested .ic { color: var(--err); }
+  .ck-passed .ic, .rv-approved .ic { color: var(--ok); }
+  .ck-pending .ic, .rv-requested .ic { color: var(--warn); }
+  .ck-skipped .ic { color: var(--fg-faint); }
   .card { border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; margin-bottom: 8px; background: var(--bg-elev); }
+  .card.newc, .cm.newc { border-left: 3px solid var(--accent); }
   .thread.resolved { opacity: 0.65; }
-  .ch { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .ch { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; flex-wrap: wrap; }
   .cm { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
   .cm:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
+  .newtag { font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; }
+  .md { overflow-wrap: anywhere; }
   .md :global(p) { margin: 4px 0; }
+  .md :global(p.h) { font-weight: 650; margin-top: 10px; }
+  .md :global(p.h1), .md :global(p.h2) { font-size: 1.08em; }
   .md :global(pre) { background: var(--bg-sunk); padding: 6px 8px; border-radius: 5px; overflow-x: auto; }
+  .md :global(code) { background: var(--bg-sunk); padding: 0 4px; border-radius: 3px; font-size: 0.92em; }
+  .md :global(pre code) { background: none; padding: 0; }
+  .md :global(ul), .md :global(ol) { margin: 4px 0; padding-left: 22px; }
+  .md :global(li.task) { list-style: none; margin-left: -18px; }
+  .md :global(blockquote) { margin: 4px 0; padding: 0 10px; border-left: 3px solid var(--border-strong); color: var(--fg-dim); }
+  .md :global(a) { color: var(--accent); }
+  .md :global(table) { border-collapse: collapse; margin: 6px 0; font-size: 0.95em; }
+  .md :global(th), .md :global(td) { border: 1px solid var(--border); padding: 2px 8px; }
+  .md :global(hr) { border: 0; border-top: 1px solid var(--border); }
+  .desc.clamp { max-height: 15em; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
   .ev { font-size: 12px; padding: 1px 0; }
-  details { margin-top: 18px; color: var(--fg-dim); }
+  details { margin-top: 12px; color: var(--fg-dim); }
 </style>

@@ -45,6 +45,8 @@ pub struct ForgeRuntime {
     status: Mutex<ForgeStatus>,
     /// Connected client, shared with the draft executor (M4).
     client: Mutex<Option<Arc<dyn Forge>>>,
+    /// Last fetched `GET .../diff` per PR, valid while the head sha is unchanged.
+    pub(crate) files_cache: Mutex<HashMap<orch_forge::PrRef, (String, Arc<serde_json::Value>)>>,
 }
 
 impl ForgeRuntime {
@@ -260,6 +262,9 @@ pub(crate) struct ViewCtx {
     repos: Vec<Repo>,
     hosts: HashMap<String, String>,
     tasks: Vec<Task>,
+    /// forge id -> my login there.
+    mes: HashMap<String, String>,
+    details: HashMap<PrKey, PrDetail>,
 }
 
 impl ViewCtx {
@@ -285,7 +290,13 @@ impl ViewCtx {
                 .collect(),
             None => vec![],
         };
+        let signals = crate::pr_signals::compute_signals(
+            &pr,
+            self.details.get(&pr.key()),
+            self.mes.get(&pr.forge).map(String::as_str),
+        );
         PrView {
+            signals,
             group: pr.group(&tags),
             unseen: pr.unseen(),
             snoozed: pr.snoozed(at),
@@ -338,6 +349,7 @@ impl AppState {
             conn: tokio::sync::Mutex::new(None),
             status: Mutex::new(status),
             client: Mutex::new(None),
+            files_cache: Mutex::new(HashMap::new()),
         });
         lock(&self.forges).push(rt.clone());
         rt
@@ -774,6 +786,23 @@ impl AppState {
     }
 
     pub(crate) async fn view_ctx(&self) -> ApiResult<ViewCtx> {
+        self.view_ctx_for(None).await
+    }
+
+    /// `only`: load stored details for just this PR (single-PR views).
+    pub(crate) async fn view_ctx_for(&self, only: Option<&PrKey>) -> ApiResult<ViewCtx> {
+        let mes = self
+            .forge_runtimes()
+            .iter()
+            .filter_map(|f| f.status().me.map(|m| (f.cfg.id.clone(), m)))
+            .collect();
+        let details = self
+            .store
+            .pr_details(only)
+            .await?
+            .into_iter()
+            .filter_map(|(k, v)| serde_json::from_value::<PrDetail>(v).ok().map(|d| (k, d)))
+            .collect();
         let hosts = self
             .forge_runtimes()
             .iter()
@@ -791,6 +820,8 @@ impl AppState {
             repos: self.store.list_repos().await?,
             hosts,
             tasks,
+            mes,
+            details,
         })
     }
 
@@ -800,7 +831,7 @@ impl AppState {
     }
 
     pub async fn pr_view(&self, pr: PullRequest) -> ApiResult<PrView> {
-        let ctx = self.view_ctx().await?;
+        let ctx = self.view_ctx_for(Some(&pr.key())).await?;
         Ok(ctx.view(pr))
     }
 

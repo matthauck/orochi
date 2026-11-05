@@ -3,11 +3,12 @@
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
-import { buildSections, flatItems, type ListItem, type ListMode, type Section } from './lists';
+import { buildSections, flatItems, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrSort, type Section } from './lists';
 import { createMockApi } from './mock';
 import { fetchAllEntries } from './paginate';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
 import { formatRoute, parseHash, type Route } from './router';
+import { snoozePresets } from './snooze';
 import type {
   Comment, CommentAnchor, Decision, Draft, DraftPatch, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskView,
 } from './types';
@@ -24,6 +25,8 @@ function lsSet(k: string, v: string) {
 }
 
 export type Tab = 'transcript' | 'diff' | 'pr';
+/** Tabs inside the PR detail view. */
+export type PrTab = 'overview' | 'files';
 export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people';
 
 /** Server-derived state, updated by the event reducer. */
@@ -53,6 +56,12 @@ export const ui = $state({
   /** M3: snooze picker modal. */
   snooze: { open: false, target: null as null | { kind: 'task'; id: string } | { kind: 'pr'; ref: PrRef } },
   ignoring: [] as IgnoringEntry[],
+  /** PR rows order in the inbox and PRs views. */
+  prSort: ((): PrSort => { const v = lsGet('orch.prSort'); return PR_SORTS.includes(v as PrSort) ? (v as PrSort) : 'default'; })(),
+  /** Tab of the open PR detail. */
+  prTab: 'overview' as PrTab,
+  /** `last_seen` of a PR as it was just before opening marked it seen: comments newer than this are "new". */
+  prSeenBefore: {} as Record<string, string | null>,
   tab: 'transcript' as Tab,
   focus: 'list' as 'list' | 'pane',
   mobilePane: false,
@@ -217,7 +226,7 @@ export function saveToken(t: string) {
 // ---------- derived helpers ----------
 export function sections(): Section[] {
   return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
-    prs: store.prs, showSnoozed: ui.showSnoozed, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now,
+    prs: store.prs, showSnoozed: ui.showSnoozed, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort,
   });
 }
 export const items = (): ListItem[] => flatItems(sections());
@@ -255,6 +264,16 @@ export function setListMode(m: ListMode) {
   ui.cursor = 0;
   lsSet('orch.listMode', m);
   if (m === 'ignoring') void refetchIgnoring();
+}
+
+export function setPrSort(v: PrSort) {
+  ui.prSort = v;
+  ui.cursor = 0;
+  lsSet('orch.prSort', v);
+  toast(`PR order: ${PR_SORT_LABEL[v]}`);
+}
+export function cyclePrSort() {
+  setPrSort(PR_SORTS[(PR_SORTS.indexOf(ui.prSort) + 1) % PR_SORTS.length]);
 }
 
 export function setShowSnoozed(v: boolean) {
@@ -320,6 +339,7 @@ export const prForTask = (taskId: string): PrView | null =>
 export const prLabel = (p: PrRef) => `${p.owner}/${p.repo}#${p.number}`;
 
 export function openPr(ref: PrRef, opts: { focusPane?: boolean } = {}) {
+  if (!ui.prRef || prKey(ui.prRef) !== prKey(ref)) ui.prTab = 'overview';
   ui.prRef = refOf(ref);
   ui.taskId = null;
   ui.draftId = null;
@@ -334,13 +354,18 @@ export function openPr(ref: PrRef, opts: { focusPane?: boolean } = {}) {
 }
 
 /** Fetch PR detail into the store. `markSeen` also calls POST .../seen (opening a PR counts as looking at it). */
+const markedAt: Record<string, number> = {};
 export async function loadPr(ref: PrRef, markSeen: boolean) {
   const k = prKey(ref);
+  // openPr and the detail view both ask on open; only the first one marks seen (and keeps the old last_seen).
+  if (markSeen && Date.now() - (markedAt[k] ?? 0) < 3000) markSeen = false;
+  if (markSeen) markedAt[k] = Date.now();
   try {
     const d = await api.getPr(ref);
     store.prDetail[k] = d;
     const { detail: _d, events: _e, ...view } = d;
     store.prs[k] = view;
+    if (markSeen) ui.prSeenBefore[k] = d.last_seen;
   } catch (e) {
     toast(errMsg(e), 'error');
     return;
@@ -348,6 +373,31 @@ export async function loadPr(ref: PrRef, markSeen: boolean) {
   if (markSeen) {
     const v = await api.prSeen(ref).catch(() => null);
     if (v) store.prs[k] = v;
+  }
+}
+
+/** Mark a PR read (clears its unseen dot and new-comment count) or unread, without opening it. */
+export async function setPrSeen(ref: PrRef, seen: boolean) {
+  const v = await guard(seen ? api.prSeen(ref) : api.prUnseen(ref));
+  if (v) {
+    const k = prKey(ref);
+    store.prs[k] = v;
+    if (!seen) delete ui.prSeenBefore[k];
+    toast(seen ? 'Marked as seen' : 'Marked as unread');
+    void refetchInbox();
+  }
+}
+
+/** Re-fetch just this PR from the forge now. */
+export async function refreshPr(ref: PrRef) {
+  const k = prKey(ref);
+  const d = await guard(api.prRefresh(ref));
+  if (d) {
+    store.prDetail[k] = d;
+    const { detail: _d, events: _e, ...view } = d;
+    store.prs[k] = view;
+    toast('PR refreshed from the forge');
+    void refetchInbox();
   }
 }
 
@@ -392,6 +442,15 @@ export async function snooze(target: NonNullable<typeof ui.snooze.target>, body:
   toast(body ? 'Snoozed' : 'Snooze cleared');
   void refetchInbox();
 }
+
+/** Snooze the focused PR/task with one of the picker's presets, without opening the picker. */
+export async function snoozeNow(id: 'hour' | 'tonight' | 'tomorrow' | 'week' | 'activity') {
+  const target = snoozeTarget();
+  const preset = snoozePresets(new Date()).find((p) => p.id === id);
+  if (!target || !preset) return toast('Nothing to snooze here');
+  await snooze(target, preset.body);
+}
+export const snoozeClear = (target: NonNullable<typeof ui.snooze.target>) => snooze(target, null);
 
 // ---------- M3: people ----------
 export const tagsOf = (login: string): PersonTag[] =>

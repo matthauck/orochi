@@ -144,3 +144,91 @@ describe('drafts in the inbox and the Drafts view', () => {
     expect(s[0].items.map((i) => i.draft?.title)).toEqual(['alpha']);
   });
 });
+
+// ---------- inbox: filter language, PRs view, sort ----------
+import { parseFilter, prTermMatches } from './lists';
+import type { PrSignals } from './types';
+
+const sig = (over: Partial<PrSignals> = {}): PrSignals => ({
+  labels: [], mergeable: true, mergeable_state: 'clean', checks_total: 0, checks_passed: 0, checks_failed: 0, checks_pending: 0,
+  failed_checks: [], approvals: [], changes_requested_by: [], open_threads: 0, comment_count: 0, new_comments: 0,
+  additions: 0, deletions: 0, changed_files: 0, reasons: [], ...over,
+});
+const full = (n: number, over: Partial<PrView> = {}): PrView =>
+  pr(n, { my_role: 'watching', draft: false, ci_state: 'success', review_state: 'none', review_requested: false, unseen: true, last_activity: `2026-01-0${n}T00:00:00Z`, ...over });
+
+describe('filter language', () => {
+  it('splits free text from key:value terms and ignores unknown keys', () => {
+    const f = parseFilter('retry is:failing -author:bob label:Bug http://x foo:bar');
+    expect(f.text).toBe('retry http://x foo:bar');
+    expect(f.terms).toEqual([
+      { key: 'is', value: 'failing', neg: false },
+      { key: 'author', value: 'bob', neg: true },
+      { key: 'label', value: 'bug', neg: false },
+    ]);
+  });
+  it('matches PR facts', () => {
+    const p = full(1, { ci_state: 'failure', author: 'Alice', signals: sig({ labels: ['bug'], new_comments: 2, reasons: ['conflicts'] }) });
+    const t = (s: string) => parseFilter(s).terms.every((x) => prTermMatches(p, x));
+    expect(t('is:failing author:ali label:bu is:new is:conflicts')).toBe(true);
+    expect(t('-is:failing')).toBe(false);
+    expect(t('is:passing')).toBe(false);
+    expect(t('repo:o/r role:watching -is:draft')).toBe(true);
+  });
+  it('filters inbox rows by terms and text; task rows only survive negated terms', () => {
+    const prm = { 'github/o/r#1': full(1, { ci_state: 'failure' }), 'github/o/r#2': full(2) };
+    const inbox = [
+      item('x1', { kind: 'pr_activity', group: 'my_prs', pr: ref(1) }),
+      item('x2', { kind: 'pr_activity', group: 'my_prs', pr: ref(2) }),
+      item('perm', { group: 'agent_needs_me', task_id: 't1' }),
+    ];
+    const rows = (q: string) =>
+      buildSections('inbox', {}, inbox, [], q, false, { prs: prm }).flatMap((s) => s.items.map((i) => i.inbox?.id));
+    expect(rows('is:failing')).toEqual(['x1']);
+    expect(rows('-is:failing')).toEqual(['perm', 'x2']);
+    expect(rows('pr2')).toEqual(['x2']);
+  });
+});
+
+describe('PRs view and sort', () => {
+  const prs: Record<string, PrView> = {
+    'github/o/r#1': full(1, { my_role: 'author' }),
+    'github/o/r#2': full(2, { my_role: 'reviewer', review_requested: true }),
+    'github/o/r#3': full(3, { author_tags: ['mute'] }),
+    'github/o/r#4': full(4, { snoozed: true, snoozed_until: '2999-01-01T00:00:00Z' }),
+    'github/o/r#5': full(5),
+    'github/o/r#6': full(6, { state: 'merged' }),
+  };
+  it('groups open PRs by role; muted and snoozed only behind the toggle', () => {
+    const s = buildSections('prs', {}, [], [], '', false, { prs });
+    expect(s.map((x) => [x.id, x.items.map((i) => i.pr?.number)])).toEqual([
+      ['mine', [1]], ['reviewing', [2]], ['involved', [5]],
+    ]);
+    const all = buildSections('prs', {}, [], [], '', false, { prs, showSnoozed: true });
+    expect(all.map((x) => [x.id, x.items.map((i) => i.pr?.number)])).toEqual([
+      ['mine', [1]], ['reviewing', [2]], ['involved', [5]], ['snoozed', [4]], ['muted', [3]],
+    ]);
+  });
+  it('sorts by activity', () => {
+    const extra = { prs: { a: full(1, { my_role: 'author' }), b: full(5, { my_role: 'author' }), c: full(3, { my_role: 'author' }) } };
+    const nums = (sort: 'newest' | 'oldest') =>
+      buildSections('prs', {}, [], [], '', false, { ...extra, sort })[0].items.map((i) => i.pr?.number);
+    expect(nums('newest')).toEqual([5, 3, 1]);
+    expect(nums('oldest')).toEqual([1, 3, 5]);
+  });
+  it('re-sorts inbox PR rows but leaves the default order alone', () => {
+    const inbox = [
+      item('o', { kind: 'pr_activity', group: 'my_prs', since: '2026-01-01T00:00:00Z', pr: ref(1) }),
+      item('n', { kind: 'pr_activity', group: 'my_prs', since: '2026-01-02T00:00:00Z', pr: ref(2) }),
+    ];
+    const prm = {
+      'github/o/r#1': full(1, { last_activity: '2026-02-05T00:00:00Z' }),
+      'github/o/r#2': full(2, { last_activity: '2026-02-01T00:00:00Z' }),
+    };
+    const order = (sort: 'default' | 'newest' | 'oldest') =>
+      buildSections('inbox', {}, inbox, [], '', false, { prs: prm, sort })[0].items.map((i) => i.inbox?.id);
+    expect(order('default')).toEqual(['o', 'n']);
+    expect(order('newest')).toEqual(['o', 'n']);
+    expect(order('oldest')).toEqual(['n', 'o']);
+  });
+});

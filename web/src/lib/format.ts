@@ -39,12 +39,17 @@ export function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/** Tiny safe markdown: fenced code, inline code, bold, links-free. Escapes first, so {@html} is safe. */
+/**
+ * Small, safe markdown for PR bodies, reviews and comments: headings, quotes, rules, bullet /
+ * numbered / task lists, simple tables, fenced code, inline code, bold, italic, strikethrough,
+ * links and bare URLs. Everything is escaped first and only http(s) links become anchors; images
+ * and raw HTML are never rendered (PR text is untrusted). HTML comments (PR templates) are dropped.
+ */
 export function renderMarkdown(src: string): string {
-  const parts = src.split(/```([^\n]*)\n([\s\S]*?)(?:```|$)/g);
+  const parts = src.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/```([^\n]*)\n([\s\S]*?)(?:```|$)/g);
   let out = '';
   for (let i = 0; i < parts.length; i += 3) {
-    out += inline(parts[i] ?? '');
+    out += blocks(parts[i] ?? '');
     if (i + 2 < parts.length) {
       out += `<pre class="code"><code>${escapeHtml(parts[i + 2])}</code></pre>`;
     }
@@ -52,25 +57,81 @@ export function renderMarkdown(src: string): string {
   return out;
 }
 
-function inline(text: string): string {
-  const blocks = text.split(/\n{2,}/).filter((b) => b.trim());
-  return blocks
-    .map((b) => {
-      const lines = b.split('\n');
-      if (lines.every((l) => /^\s*[-*] /.test(l))) {
-        return '<ul>' + lines.map((l) => `<li>${span(l.replace(/^\s*[-*] /, ''))}</li>`).join('') + '</ul>';
+const isTableSep = (l: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l);
+const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+
+function blocks(text: string): string {
+  const lines = text.split('\n');
+  let out = '';
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) out += `<p>${para.map(span).join('<br>')}</p>`;
+    para = [];
+  };
+  for (let i = 0; i < lines.length; ) {
+    const l = lines[i];
+    if (!l.trim()) { flush(); i++; continue; }
+    const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
+    if (h) { flush(); out += `<p class="h h${h[1].length}">${span(h[2])}</p>`; i++; continue; }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out += '<hr>'; i++; continue; }
+    if (/^\s{0,3}>/.test(l)) {
+      flush();
+      const q: string[] = [];
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) q.push(lines[i++].replace(/^\s{0,3}>\s?/, ''));
+      out += `<blockquote>${blocks(q.join('\n'))}</blockquote>`;
+      continue;
+    }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
+      flush();
+      const ordered = /^\s*\d/.test(l);
+      const items: string[] = [];
+      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+        const body = lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, '');
+        const t = /^\[([ xX])\]\s+(.*)$/.exec(body);
+        items.push(t
+          ? `<li class="task"><input type="checkbox" disabled${t[1] === ' ' ? '' : ' checked'}> ${span(t[2])}</li>`
+          : `<li>${span(body)}</li>`);
       }
-      const h = /^(#{1,3}) (.*)$/.exec(b);
-      if (h && lines.length === 1) return `<p class="h">${span(h[2])}</p>`;
-      return `<p>${lines.map(span).join('<br>')}</p>`;
-    })
-    .join('');
+      out += `<${ordered ? 'ol' : 'ul'}>${items.join('')}</${ordered ? 'ol' : 'ul'}>`;
+      continue;
+    }
+    if (l.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      flush();
+      const head = cells(l);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]));
+      out += `<table><thead><tr>${head.map((c) => `<th>${span(c)}</th>`).join('')}</tr></thead><tbody>${rows
+        .map((r) => `<tr>${r.map((c) => `<td>${span(c)}</td>`).join('')}</tr>`)
+        .join('')}</tbody></table>`;
+      continue;
+    }
+    para.push(l);
+    i++;
+  }
+  flush();
+  return out;
 }
 
+const safeUrl = (u: string) => /^https?:\/\/[^\s"'<>]+$/i.test(u);
+
 function span(s: string): string {
-  return escapeHtml(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  const held: string[] = [];
+  const hold = (html: string) => `\u0000${held.push(html) - 1}\u0000`;
+  const anchor = (url: string, text: string) =>
+    hold(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(text)}</a>`);
+  let t = s.replace(/`([^`]+)`/g, (_, c: string) => hold(`<code>${escapeHtml(c)}</code>`));
+  // Images and links are matched on the raw text; unsafe schemes fall through as plain (escaped) text.
+  t = t.replace(/!?\[([^\]]*)\]\(([^)\s]+)\)/g, (m: string, text: string, url: string) =>
+    safeUrl(url) ? anchor(url, m.startsWith('!') ? `[image: ${text || url}]` : text || url) : m,
+  );
+  t = t.replace(/(^|[\s(])(https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g, (_, pre: string, url: string) => pre + anchor(url, url));
+  t = escapeHtml(t)
+    .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a?: string, b?: string) => `<strong>${a ?? b}</strong>`)
+    .replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, '$1<em>$2</em>')
+    .replace(/(^|[^_\w])_([^_\s][^_]*)_(?!\w)/g, '$1<em>$2</em>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, n: string) => held[Number(n)] ?? '');
 }
 
 /** Permission input for display: the Bash command if present, else pretty JSON. */

@@ -130,7 +130,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/prs/{forge}/{owner}/{repo}/{number}", get(prs::detail))
         .route(
             "/api/prs/{forge}/{owner}/{repo}/{number}/seen",
-            post(prs::seen),
+            post(prs::seen).delete(prs::unseen),
+        )
+        .route(
+            "/api/prs/{forge}/{owner}/{repo}/{number}/diff",
+            get(prs::diff),
+        )
+        .route(
+            "/api/prs/{forge}/{owner}/{repo}/{number}/refresh",
+            post(prs::refresh),
         )
         .route(
             "/api/prs/{forge}/{owner}/{repo}/{number}/snooze",

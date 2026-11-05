@@ -1,12 +1,26 @@
 <script lang="ts">
-  import { items, openDraft, openPr, openTask, sections, setListMode, setShowSnoozed, toggleShowDone, ui } from '../lib/app.svelte';
+  import { cyclePrSort, items, openDraft, openPr, openTask, sections, setListMode, setShowSnoozed, store, toggleShowDone, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
-  import type { ListMode } from '../lib/lists';
+  import { PR_SORT_LABEL, parseFilter, type ListMode } from '../lib/lists';
   import { prKey } from '../lib/reduce';
+  import { isSnoozed } from '../lib/snooze';
   import PrTags from './PrTags.svelte';
+  import ReasonChips from './ReasonChips.svelte';
   import StateBadge from './StateBadge.svelte';
 
-  const modes: Array<[ListMode, string]> = [['inbox', 'Inbox'], ['tasks', 'Tasks'], ['board', 'Board'], ['tree', 'Tree'], ['ignoring', 'Ignoring'], ['drafts', 'Drafts']];
+  const modes: Array<[ListMode, string]> = [['inbox', 'Inbox'], ['prs', 'PRs'], ['tasks', 'Tasks'], ['board', 'Board'], ['tree', 'Tree'], ['ignoring', 'Ignoring'], ['drafts', 'Drafts']];
+  // Tab badges: what needs me (inbox, not snoozed), open PRs, pending drafts.
+  const counts = $derived.by(() => {
+    const open = Object.values(store.prs).filter((p) => p.state === 'open' && !(p.snoozed || isSnoozed(p, ui.now)));
+    return {
+      inbox: store.inbox.filter((i) => !i.snoozed_until).length,
+      prs: open.length,
+      drafts: Object.values(store.drafts).filter((d) => d.status === 'pending' || d.status === 'approving').length,
+    } as Partial<Record<ListMode, number>>;
+  });
+  const filtering = $derived(!!ui.filter.trim());
+  const hasTerms = $derived(parseFilter(ui.filter).terms.length > 0);
+  const prMode = $derived(ui.listMode === 'inbox' || ui.listMode === 'prs');
   const secs = $derived(sections());
   const flat = $derived(items());
   // Clamp the cursor if the list shrinks.
@@ -33,27 +47,43 @@
 <div class="panel">
   <div class="modes" role="tablist">
     {#each modes as [m, label]}
-      <button class="ghost" class:active={ui.listMode === m} role="tab" aria-selected={ui.listMode === m} onclick={() => setListMode(m)}>{label}</button>
+      <button class="ghost" class:active={ui.listMode === m} role="tab" aria-selected={ui.listMode === m} onclick={() => setListMode(m)}>{label}{#if counts[m]}<span class="cnt">{counts[m]}</span>{/if}</button>
     {/each}
-    {#if ui.listMode === 'inbox'}
-      <label class="done-toggle" title="Show snoozed tasks and PRs"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> show snoozed</label>
+    {#if prMode}
+      <label class="done-toggle" title="Show snoozed PRs and tasks, and PRs by muted authors"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> snoozed &amp; muted</label>
     {:else}
       <label class="done-toggle" title="Include done tasks in the list"><input type="checkbox" checked={ui.showDone} onchange={toggleShowDone} /> done</label>
     {/if}
   </div>
   <div class="filter">
-    <input type="text" data-filter placeholder="Filter  (/)" bind:value={ui.filter}
+    <input type="text" data-filter placeholder={prMode ? 'Filter  (/)  e.g. is:failing author:bob' : 'Filter  (/)'} bind:value={ui.filter}
+      title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:. Prefix with - to negate.' : ''}
       onkeydown={(e) => { if (e.key === 'Escape') { ui.filter = ''; (e.target as HTMLElement).blur(); } if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+    {#if prMode}
+      <button class="ghost sort" onclick={cyclePrSort} title="Cycle PR order (S)">↕ {PR_SORT_LABEL[ui.prSort]}</button>
+    {/if}
   </div>
 
   <div class="scroll">
     {#if flat.length === 0}
       <div class="empty">
-        {#if ui.listMode === 'inbox'}Inbox zero. Nothing needs you.{:else if ui.listMode === 'ignoring'}Nothing ignored. Every review request has been opened.{:else}No tasks. Press <kbd>n</kbd> to start one.{/if}
+        {#if filtering}
+          No matches for <strong>{ui.filter.trim()}</strong>.{#if prMode && !hasTerms} Try <code>is:failing</code>, <code>author:name</code> or <code>label:bug</code>.{/if}
+          <button class="link" onclick={() => (ui.filter = '')}>Clear filter</button>
+        {:else if ui.listMode === 'inbox'}
+          <strong>Inbox zero.</strong> Nothing needs you right now.
+          <div class="hint">Review requests, feedback on your PRs, failing CI and agents waiting on you land here. <kbd>space o</kbd> lists every open PR.</div>
+        {:else if ui.listMode === 'prs'}
+          No open pull requests mirrored yet.
+          <div class="hint">{store.forge.length ? 'Poll the forge from the palette ("Poll forges now").' : 'No forge is configured, see the README.'}</div>
+        {:else if ui.listMode === 'ignoring'}Nothing ignored. Every review request has been opened.
+        {:else if ui.listMode === 'drafts'}No drafts. Agents and rules propose replies, reviews and pushes here for your approval.
+        {:else}No tasks. Press <kbd>n</kbd> to start one.{/if}
       </div>
     {/if}
     {#each secs as s (s.id)}
-      <div class="sec"><span>{s.label}</span><span class="count">{s.items.length}</span></div>
+      {@const unseenN = s.items.filter((i) => i.prView?.unseen && !i.draftId).length}
+      <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un" title="{unseenN} unseen">{unseenN} new · </span>{/if}{s.items.length}</span></div>
       {#each s.items as it (it.key)}
         {@const idx = flat.indexOf(it)}
         {@const t = it.draftId ? null : it.task}
@@ -65,7 +95,7 @@
           data-cursor={ui.cursor === idx} disabled={!it.taskId && !it.pr && !it.draftId}
           onclick={() => open(idx, it)}>
           <div class="l1">
-            <span class="title">{#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}{dr ? dr.title : (t?.title ?? ib?.title)}</span>
+            <span class="title" class:unseen={p?.unseen}>{#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}{dr ? dr.title : (t?.title ?? ib?.title)}</span>
             <span class="wait" title={it.since ?? ''}>{ageOf(it.since)}</span>
           </div>
           <div class="l2">
@@ -76,17 +106,23 @@
             {:else if t}
               <span class="meta">{t.repo_name}{t.branch ? ` · ${t.branch}` : ''}{t.pr_number ? ` · #${t.pr_number}` : ''}</span>
             {:else if it.pr}
-              <span class="meta">{it.pr.owner}/{it.pr.repo}#{it.pr.number}{#if ib?.author} · @{ib.author}{/if}</span>
+              <span class="meta">{it.pr.owner}/{it.pr.repo}#{it.pr.number}{#if ib?.author} · @{ib.author}{/if}{#if p?.signals && (p.signals.additions || p.signals.deletions)} · <span class="plus">+{p.signals.additions}</span> <span class="minus">−{p.signals.deletions}</span>{/if}</span>
               <PrTags tags={ib?.author_tags} />
             {/if}
           </div>
           <div class="l3">
             {#if dr}<span class="kind st-{dr.status}">{dr.status}</span>{#if dr.error}<span class="reason r-ci_failed" title={dr.error}>last attempt failed</span>{/if}
             {:else if t && !ib?.draft_id}{#if t.done_at}<span class="donechip">done</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} />{/if}{/if}
-            {#if ib?.reason && !ib.draft_id}<span class="reason r-{ib.reason}">{reasonLabel[ib.reason] ?? ib.reason}</span>
+            {#if p?.signals?.reasons.length}
+              <ReasonChips pr={p} max={3} />
+            {:else if ib?.reason && !ib.draft_id}<span class="reason r-{ib.reason}">{reasonLabel[ib.reason] ?? ib.reason}</span>
             {:else if ib && !ib.draft_id && ui.listMode === 'inbox'}<span class="kind">{kindLabel[ib.kind]}</span>{/if}
             {#if p?.draft}<span class="kind">draft</span>{/if}
-            {#if p && p.ci_state !== 'none'}<span class="kind ci-{p.ci_state}">CI {p.ci_state}</span>{/if}
+            {#if p && !p.signals && p.ci_state !== 'none'}<span class="kind ci-{p.ci_state}">CI {p.ci_state}</span>{/if}
+            {#if p && (p.snoozed || isSnoozed(p, ui.now)) && p.snoozed_until}<span class="kind" title={p.snoozed_until}>snoozed {p.snooze_until_activity ? 'until activity' : 'for ' + relTime(new Date(ui.now).toISOString(), Date.parse(p.snoozed_until))}</span>
+            {:else if p && (p.snoozed || isSnoozed(p, ui.now))}<span class="kind">snoozed until activity</span>{/if}
+            {#if p?.author_tags.includes('mute') && ui.listMode === 'prs'}<span class="kind">muted author</span>{/if}
+            {#if p && p.state === 'open' && ui.listMode === 'prs' && p.my_role === 'reviewer' && !p.review_requested}<span class="kind">reviewed</span>{/if}
             {#if t && t.pending_permissions > 0}<span class="perm">{t.pending_permissions} pending</span>{/if}
             {#if t && t.turn_count > 0}<span class="turns">{t.turn_count} turn{t.turn_count === 1 ? '' : 's'}</span>{/if}
           </div>
@@ -119,6 +155,16 @@
   .row:hover { background: var(--bg-hover); }
   .row.open { background: var(--bg-sel); }
   .row.cursor { border-left-color: var(--accent); background: var(--bg-hover); }
+  .cnt { margin-left: 5px; font-size: 10.5px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+  .sort { font-size: 11px; color: var(--fg-dim); white-space: nowrap; padding: 2px 6px; }
+  .filter { display: flex; gap: 4px; align-items: center; }
+  .filter input { flex: 1; min-width: 0; }
+  .title.unseen { font-weight: 650; }
+  .plus { color: var(--ok); } .minus { color: var(--err); }
+  .un { color: var(--accent); }
+  .empty .hint { margin-top: 8px; font-size: 12px; color: var(--fg-faint); }
+  .empty code { background: var(--bg-sunk); padding: 0 4px; border-radius: 3px; }
+  .link { background: none; border: 0; color: var(--accent); text-decoration: underline; cursor: pointer; padding: 0 4px; font: inherit; }
   .row.open.cursor { background: var(--bg-sel); }
   .row:disabled { opacity: 0.7; cursor: default; }
   .l1 { display: flex; justify-content: space-between; gap: 8px; }

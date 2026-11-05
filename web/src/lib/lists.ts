@@ -4,7 +4,12 @@ import { prKey } from './reduce';
 import { isSnoozed } from './snooze';
 import type { Draft, IgnoringEntry, InboxGroup, InboxItem, PersonTag, PrRef, PrView, Repo, TaskView, Turn } from './types';
 
-export type ListMode = 'inbox' | 'tasks' | 'board' | 'tree' | 'ignoring' | 'drafts';
+export type ListMode = 'inbox' | 'prs' | 'tasks' | 'board' | 'tree' | 'ignoring' | 'drafts';
+
+/** Order of PR rows: the daemon's inbox order, newest forge activity first, or oldest first. */
+export type PrSort = 'default' | 'newest' | 'oldest';
+export const PR_SORTS: PrSort[] = ['default', 'newest', 'oldest'];
+export const PR_SORT_LABEL: Record<PrSort, string> = { default: 'smart order', newest: 'newest activity', oldest: 'oldest activity' };
 
 export interface ListItem {
   key: string;
@@ -89,6 +94,94 @@ export interface ListExtras {
   /** M4: drafts by id (inbox rows and the Drafts view). */
   drafts?: Record<string, Draft>;
   now?: number;
+  /** Sort of PR rows (inbox and PRs view). */
+  sort?: PrSort;
+}
+
+// ---- filter language: free text plus `key:value` terms (author:, repo:, label:, is:, role:); `-` negates ----
+
+export interface FilterTerm {
+  key: string;
+  value: string;
+  neg: boolean;
+}
+export interface ParsedFilter {
+  text: string;
+  terms: FilterTerm[];
+}
+export const FILTER_KEYS = ['author', 'repo', 'label', 'is', 'role'];
+export const IS_VALUES = [
+  'draft', 'failing', 'passing', 'pending', 'approved', 'changes', 'unseen', 'seen', 'mine', 'review',
+  'snoozed', 'conflicts', 'ready', 'new', 'muted',
+];
+
+export function parseFilter(raw: string): ParsedFilter {
+  const words: string[] = [];
+  const terms: FilterTerm[] = [];
+  for (const w of raw.trim().split(/\s+/).filter(Boolean)) {
+    const m = /^(-?)([a-z]+):(.+)$/i.exec(w);
+    if (m && FILTER_KEYS.includes(m[2].toLowerCase())) {
+      terms.push({ key: m[2].toLowerCase(), value: m[3].toLowerCase(), neg: m[1] === '-' });
+    } else words.push(w);
+  }
+  return { text: words.join(' ').toLowerCase(), terms };
+}
+
+/** Does PR `p` satisfy one term? `now` decides snooze. */
+export function prTermMatches(p: PrView, t: FilterTerm, now = Date.now()): boolean {
+  const s = p.signals;
+  let r: boolean;
+  switch (t.key) {
+    case 'author': r = p.author.toLowerCase().includes(t.value.replace(/^@/, '')); break;
+    case 'repo': r = `${p.owner}/${p.repo}`.toLowerCase().includes(t.value); break;
+    case 'label': r = (s?.labels ?? []).some((l) => l.toLowerCase().includes(t.value)); break;
+    case 'role': r = p.my_role === t.value; break;
+    case 'is':
+      switch (t.value) {
+        case 'draft': r = p.draft; break;
+        case 'failing': r = p.ci_state === 'failure'; break;
+        case 'passing': r = p.ci_state === 'success'; break;
+        case 'pending': r = p.ci_state === 'pending'; break;
+        case 'approved': r = p.review_state === 'approved'; break;
+        case 'changes': r = p.review_state === 'changes_requested'; break;
+        case 'unseen': r = p.unseen; break;
+        case 'seen': r = !p.unseen; break;
+        case 'mine': r = p.my_role === 'author'; break;
+        case 'review': r = p.review_requested; break;
+        case 'snoozed': r = p.snoozed || isSnoozed(p, now); break;
+        case 'conflicts': r = !!s?.reasons.includes('conflicts'); break;
+        case 'ready': r = !!s?.reasons.includes('ready_to_merge'); break;
+        case 'new': r = (s?.new_comments ?? 0) > 0; break;
+        case 'muted': r = p.author_tags.includes('mute'); break;
+        default: r = false;
+      }
+      break;
+    default: r = false;
+  }
+  return t.neg ? !r : r;
+}
+
+export const prText = (p: PrView) =>
+  `${p.title} ${p.author} ${p.owner}/${p.repo}#${p.number} ${p.head_ref} ${(p.signals?.labels ?? []).join(' ')}`.toLowerCase();
+
+/** Filter match for a row that may carry a PR. Rows without a PR only match when every term is negated. */
+export function rowMatchesFilter(f: ParsedFilter, text: string, p: PrView | null, now = Date.now()): boolean {
+  if (f.text && !text.includes(f.text)) return false;
+  if (!f.terms.length) return true;
+  if (!p) return f.terms.every((t) => t.neg);
+  return f.terms.every((t) => prTermMatches(p, t, now));
+}
+
+const PRS_SECTIONS: Array<[string, string, (p: PrView) => boolean]> = [
+  ['mine', 'My PRs', (p) => p.my_role === 'author'],
+  ['reviewing', 'Reviewing', (p) => p.my_role === 'reviewer'],
+  ['involved', 'Involved', () => true],
+];
+
+function sortPrRows(rows: ListItem[], sort: PrSort | undefined): ListItem[] {
+  if (!sort || sort === 'default') return rows;
+  const at = (i: ListItem) => i.prView?.last_activity ?? i.since ?? '';
+  return [...rows].sort((a, b) => (sort === 'newest' ? (at(a) < at(b) ? 1 : -1) : at(a) < at(b) ? -1 : 1));
 }
 
 /** Inbox-shaped row for a PR that is not in the inbox (snoozed list, ignoring report). */
@@ -151,6 +244,7 @@ export function buildSections(
         .sort((a, b) => compareInbox(g, a, b))
         .map(rowOf),
     }));
+    sections = sections.map((sec) => ({ ...sec, items: sortPrRows(sec.items, extra.sort) }));
     if (extra.showSnoozed) {
       const snoozedTasks = Object.values(tasks)
         .filter((t) => !t.done_at && isSnoozed(t, now))
@@ -159,6 +253,25 @@ export function buildSections(
         .filter((p) => p.state === 'open' && (p.snoozed || isSnoozed(p, now)))
         .map((p) => rowOf(prAsInboxItem(p, p.attention_since ?? p.last_activity)));
       sections.push({ id: 'snoozed', label: 'Snoozed', items: [...snoozedTasks, ...snoozedPrs] });
+    }
+  } else if (mode === 'prs') {
+    // Every open mirrored PR, by my role. Snoozed PRs and PRs by muted authors (unless I'm asked to
+    // review them) are hidden behind the "show snoozed" toggle and land in their own sections.
+    const open = Object.values(prs).filter((p) => p.state === 'open');
+    const isSnz = (p: PrView) => p.snoozed || isSnoozed(p, now);
+    const isMuted = (p: PrView) => p.author_tags.includes('mute') && !p.review_requested && p.my_role !== 'author';
+    const live = open.filter((p) => !isSnz(p) && !isMuted(p));
+    const placed = new Set<PrView>();
+    const sort = extra.sort ?? 'newest';
+    const rows = (list: PrView[]) => sortPrRows(list.map((p) => rowOf(prAsInboxItem(p, p.last_activity))), sort === 'default' ? 'newest' : sort);
+    sections = PRS_SECTIONS.map(([id, label, pred]) => {
+      const mine = live.filter((p) => !placed.has(p) && pred(p));
+      mine.forEach((p) => placed.add(p));
+      return { id, label, items: rows(mine) };
+    });
+    if (extra.showSnoozed) {
+      sections.push({ id: 'snoozed', label: 'Snoozed', items: rows(open.filter(isSnz)) });
+      sections.push({ id: 'muted', label: 'Muted authors', items: rows(open.filter((p) => !isSnz(p) && isMuted(p))) });
     }
   } else if (mode === 'drafts') {
     const all = Object.values(extra.drafts ?? {});
@@ -198,12 +311,18 @@ export function buildSections(
     const orphans = all.filter((t) => !known.some((r) => r.id === t.repo_id));
     if (orphans.length) sections.push({ id: 'other', label: 'Other', items: orphans.map(taskItem) });
   }
-  if (f) {
+  const pf = parseFilter(filter);
+  if (pf.text || pf.terms.length) {
     sections = sections.map((s) => ({
       ...s,
-      items: s.items.filter((i) =>
-        i.draft ? `${i.draft.title} ${i.draft.kind} ${i.draft.source}`.toLowerCase().includes(f) : i.task ? match(i.task) : `${i.inbox?.title ?? ''} ${i.inbox?.author ?? ''} ${i.pr ? `${i.pr.owner}/${i.pr.repo}#${i.pr.number}` : ''}`.toLowerCase().includes(f),
-      ),
+      items: s.items.filter((i) => {
+        if (i.draft) return !pf.terms.length && `${i.draft.title} ${i.draft.kind} ${i.draft.source}`.toLowerCase().includes(pf.text);
+        if (i.task) return !pf.terms.length && match(i.task);
+        const text = i.prView
+          ? prText(i.prView)
+          : `${i.inbox?.title ?? ''} ${i.inbox?.author ?? ''} ${i.pr ? `${i.pr.owner}/${i.pr.repo}#${i.pr.number}` : ''}`.toLowerCase();
+        return rowMatchesFilter(pf, text, i.prView, now);
+      }),
     }));
   }
   return sections.filter((s) => s.items.length > 0);

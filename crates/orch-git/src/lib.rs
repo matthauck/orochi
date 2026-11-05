@@ -14,7 +14,8 @@ mod watch;
 
 pub use branch::{branch_name, slugify};
 pub use diff::{
-    diff, language_for, Diff, DiffLine, DiffSide, DiffStats, FileDiff, FileStatus, Hunk, LineKind,
+    diff, file_diff_from_patch, language_for, Diff, DiffLine, DiffSide, DiffStats, FileDiff,
+    FileStatus, Hunk, LineKind,
 };
 pub use error::{GitError, Result};
 pub use push::{branch_head, push_commit, push_summary, CommitInfo, FileStat, PushSummary};

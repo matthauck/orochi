@@ -8,12 +8,12 @@ export interface Binding {
    * Optional context. A scoped binding is only live while its scope is in the active scope list passed to
    * `SequenceMatcher.feed`, and wins over an unscoped binding of the same keys. Scopes (see commands.ts
    * `activeScopes`): `list` (task list focused), `pane` (task pane focused), `diff` (Diff tab in the pane),
-   * `select` (line-select mode), `comment` (a comment card has DOM focus), `draft` (a pending draft is focused: list cursor on a draft row, or a draft open in the pane).
+   * `select` (line-select mode), `comment` (a comment card has DOM focus), `draft` (a pending draft is focused: list cursor on a draft row, or a draft open in the pane), `pr` (a pull request is open in the pane).
    */
   scope?: Scope;
 }
 
-export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'draft';
+export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'draft' | 'pr';
 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
@@ -27,6 +27,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space r', command: 'palette.repos' },
   { keys: 'space p', command: 'palette.prs' },
   { keys: 'space d', command: 'view.drafts' },
+  { keys: 'space o', command: 'view.prs' },
   { keys: 'space u', command: 'rules.open' },
   { keys: 'j', command: 'nav.down' },
   { keys: 'k', command: 'nav.up' },
@@ -36,6 +37,10 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'g e', command: 'nav.bottom' },
   { keys: 'enter', command: 'task.open' },
   { keys: 'n', command: 'task.new' },
+  { keys: '1', command: 'pr.tab.overview', scope: 'pr' },
+  { keys: '2', command: 'pr.tab.files', scope: 'pr' },
+  { keys: '[ f', command: 'pr.file.prev', scope: 'pr' },
+  { keys: '] f', command: 'pr.file.next', scope: 'pr' },
   { keys: '1', command: 'tab.transcript' },
   { keys: '2', command: 'tab.diff' },
   { keys: '3', command: 'tab.pr' },
@@ -70,8 +75,16 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'D', command: 'task.done' },
   { keys: 's', command: 'task.snooze', scope: 'list' },
   { keys: 's', command: 'task.snooze', scope: 'pane' },
+  // PR inbox: triage from the list or the open PR.
+  { keys: 'u', command: 'pr.toggleSeen' },
+  { keys: 'S', command: 'view.sort' },
+  { keys: 'g r', command: 'pr.refresh' },
+  { keys: 'space v', command: 'pr.review' },
+  { keys: 'space a', command: 'pr.address' },
+  { keys: 'g o', command: 'pr.forge' },
   { keys: '*', command: 'author.watch' },
   { keys: 'm', command: 'author.mute' },
+  { keys: '/', command: 'list.filter' },
   { keys: ':', command: 'cmdline.open' },
   { keys: 'esc', command: 'pane.back' },
   { keys: '?', command: 'help.toggle' },
