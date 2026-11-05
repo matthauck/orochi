@@ -5,6 +5,7 @@
 
 pub mod claude;
 pub mod fake;
+pub mod hostenv;
 pub mod tmux;
 mod types;
 

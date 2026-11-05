@@ -234,6 +234,18 @@ impl TmuxClaudeAdapter {
         name: &str,
         claude_args: &[String],
     ) -> Vec<String> {
+        let remove = crate::hostenv::current_host_vars_to_remove();
+        self.new_session_args_with(spec, name, claude_args, &remove)
+    }
+
+    /// [`Self::new_session_args`] with an explicit list of inherited vars to unset.
+    pub fn new_session_args_with(
+        &self,
+        spec: &SessionSpec,
+        name: &str,
+        claude_args: &[String],
+        remove_env: &[String],
+    ) -> Vec<String> {
         let mut a: Vec<String> = vec![
             "new-session".into(),
             "-d".into(),
@@ -255,7 +267,24 @@ impl TmuxClaudeAdapter {
         for (k, v) in env {
             a.extend(["-e".into(), format!("{k}={v}")]);
         }
-        let cmd = std::iter::once(self.cfg.claude.binary.display().to_string())
+        // Drop a Claude host's session vars (see `hostenv`) that the tmux server may
+        // have inherited; vars set explicitly via `-e` above are not removed.
+        let mut unset: Vec<String> = Vec::new();
+        for k in remove_env {
+            if !spec.env.iter().any(|(sk, _)| sk == k) {
+                unset.extend(["-u".into(), k.clone()]);
+            }
+        }
+        let prefix: Vec<String> = if unset.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once("env".to_string()).chain(unset).collect()
+        };
+        let cmd = prefix
+            .into_iter()
+            .chain(std::iter::once(
+                self.cfg.claude.binary.display().to_string(),
+            ))
             .chain(claude_args.iter().cloned())
             .map(|s| shell_quote(&s))
             .collect::<Vec<_>>()

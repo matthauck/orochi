@@ -81,10 +81,11 @@ fn new_session_command() {
         ("PATH".into(), "/bin".into()),
     ];
     let a = adapter();
-    let args = a.new_session_args(
+    let args = a.new_session_args_with(
         &spec,
         "orch-sess1",
         &["--append-system-prompt".into(), "it's fine".into()],
+        &[],
     );
     assert_eq!(&args[..4], ["new-session", "-d", "-s", "orch-sess1"]);
     assert!(args.windows(2).any(|w| w == ["-c", "/slot dir"]));
@@ -94,6 +95,16 @@ fn new_session_command() {
     let cmd = args.iter().find(|s| s.starts_with("exec ")).unwrap();
     assert_eq!(cmd, "exec claude --append-system-prompt 'it'\\''s fine'");
     assert!(args.windows(2).any(|w| w == ["remain-on-exit", "failed"]));
+
+    // Inherited Claude-host vars are unset, except ones the session sets explicitly.
+    let args = a.new_session_args_with(
+        &spec,
+        "orch-sess1",
+        &[],
+        &["CLAUDECODE".into(), "ORCH_SOCKET".into()],
+    );
+    let cmd = args.iter().find(|s| s.starts_with("exec ")).unwrap();
+    assert_eq!(cmd, "exec env -u CLAUDECODE claude");
 }
 
 #[test]

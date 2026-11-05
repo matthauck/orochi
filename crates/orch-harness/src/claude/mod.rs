@@ -192,6 +192,10 @@ impl ClaudeAdapter {
 
         let args = self.build_args(&spec, resume, &mcp_path);
         let mut cmd = Command::new(&self.cfg.binary);
+        // Drop a Claude host's session vars (see `hostenv`); explicit spec.env wins.
+        for k in crate::hostenv::current_host_vars_to_remove() {
+            cmd.env_remove(k);
+        }
         cmd.args(&args)
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))

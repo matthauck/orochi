@@ -71,3 +71,9 @@ Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{p
 
 **Nothing leaves your machine without your approval.** Agents propose reviews, replies, pushes and PRs through the `orch` MCP tools; each becomes a draft in the inbox group "Drafts to approve" (web: `space d`). Review and edit it, then `y` approves (a confirm step shows exactly what will be sent; `y` again confirms) or `x` discards. Rules can create drafts but never approve them, and agent sessions use a token that cannot call the approval endpoint. `POST /api/tasks/:id/drafts/push` and `.../drafts/open_pr` (`:push`, `:pr open` in the web command line) make your own pushes go through the same view. Every approval and outward action is in the audit log.
 
+
+## Environment of agent sessions
+
+Sessions inherit the daemon's environment, minus one thing: if the daemon was started from inside a Claude Code host (the Claude desktop app's Code tab or terminal panel, an IDE extension, another `claude`), orch removes that host's session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_AGENT_SDK_*`, `ANTHROPIC_BASE_URL`, `MCP_CONNECTION_NONBLOCKING`, ...) before starting `claude`. Otherwise the session acts like one embedded in that host (its auth, its MCP setup), and MCP servers you signed into with the CLI show as needing authentication. Nothing is removed when the daemon wasn't started from such a host. To keep specific names anyway, list them in `ORCH_KEEP_CLAUDE_ENV` (comma separated) in the daemon's environment.
+
+MCP servers in sessions are the CLI's: user-scoped servers (`claude mcp add -s user ...`) work in every task; local-scoped ones are tied to the folder you added them from, so they don't load in worktree slots. Sign-ins come from the CLI too (`claude`, then `/mcp`).
