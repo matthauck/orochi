@@ -2,7 +2,25 @@
 
 The config file is optional. `orch init` writes a commented starter to `~/.config/orch/config.toml` (override the path with `ORCH_CONFIG`, or `--config`); data lives in `~/.local/share/orch` (`ORCH_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself).
 
-Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
+Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
+
+## Permission mode, model and effort
+
+```toml
+permission_mode = "manual"      # manual | acceptEdits | plan | auto | dontAsk | bypassPermissions
+model = "sonnet"                # alias (fable, opus, sonnet, haiku) or a full model name
+effort = "high"                 # low | medium | high | xhigh | max; unset = claude's default
+allow_bypass_permissions = false
+[permission_modes]              # per task kind (work, review, triage, scratch)
+review = "plan"
+triage = "plan"
+[efforts]
+review = "medium"
+```
+
+Each task can override all three at creation (`orch task new --mode/--model/--effort`, the web dialog) and change them later (`orch task set`, header chips in the web client, `space m` / `space M` / `space e`). Resolution is task, then the per-kind table, then the global key, then claude's default; the task JSON reports the winner and its source. `default` is accepted as an alias of `manual` (claude treats them the same). Invalid values make the config fail to load.
+
+`auto` lets Claude's classifier approve or block actions itself; orch's approval inbox is mostly bypassed (see `crates/orch-harness/PROTOCOL.md`). `bypassPermissions` disables all checks including orch's, so it is refused (config load and API) unless `allow_bypass_permissions = true`.
 
 ## Archiving done tasks
 

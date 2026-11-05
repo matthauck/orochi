@@ -33,7 +33,8 @@ orch daemon              # start in the background (logs: <data dir>/daemon.log)
 orch open                # open the web UI with your token
 orch token --url         # print the UI URL with the token
 orch repo add <git-url>  # register a repo; orch repo list
-orch task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] "<prompt>"
+orch task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] "<prompt>"
+orch task set <task> [--mode <m>] [--model <m>] [--effort <e>] [--clear mode|model|effort]   # applies from the next turn
 orch task list [--all | --archived]
 orch task done <task> [--force]      # stop the session, free the worktree slot
 orch task archive <task>             # hide a done task (reversible); --done [--repo X] archives all done tasks

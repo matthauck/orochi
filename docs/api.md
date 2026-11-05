@@ -104,14 +104,42 @@ Query params optional. Default hides done tasks and archived tasks (an archived 
 ### `POST /api/tasks`
 Request:
 ```json
-{ "repo_id": "01J...", "title": "optional; derived from prompt if absent", "prompt": "Fix the flaky test in ...", "kind": "work", "harness": "claude-tmux" }
+{ "repo_id": "01J...", "title": "optional; derived from prompt if absent", "prompt": "Fix the flaky test in ...", "kind": "work", "harness": "claude-tmux",
+  "permission_mode": "auto", "model": "sonnet", "effort": "high" }
 ```
+`permission_mode`, `model` and `effort` are optional per-task Claude settings (see "Task settings" below); absent = use the config defaults. `400` for an unknown mode/effort, a blank model, or `bypassPermissions` while the config lacks `allow_bypass_permissions = true`.
 `harness` is optional: `claude` (headless stream-json, the default) or `claude-tmux` (interactive claude in a tmux session you can `orch attach` to). When absent the harness is resolved at session start: `.orch/repo.toml` `default_harness`, then the config's `harnesses.<kind>`, then `default_harness`, then `claude`. The task echoes the explicit choice as `harness`. `400` for an unknown name, or for `claude-tmux` when `tmux` is not installed (a `claude-tmux` default chosen by config instead fails the task start with a `could not start task: tmux not found ...` system note).
 Daemon creates the task, leases a slot (or queues it with `turn = others` / `slot_id = null` if none free), prepares the branch, starts a session and sends `prompt` as the first user message. Returns immediately after the task row exists; progress arrives via WS.
 `201` -> `TaskView`
 
 ### `GET /api/tasks/:id`
 `200` -> `TaskView`. `404` if unknown.
+
+### Task settings: `PATCH /api/tasks/:id`, `GET /api/options`
+`TaskView` carries the task's own choices (`permission_mode`, `model`, `effort`; each omitted when unset) and `effective`: what the task actually runs with and where each value came from.
+```json
+"effective": {
+  "permission_mode": { "value": "auto",   "source": "task" },
+  "model":           { "value": "sonnet", "source": "global" },
+  "effort":          { "value": null,     "source": "default" }
+}
+```
+Resolution order, first set wins: `task`, `kind` (config `permission_modes.<kind>` / `efforts.<kind>`), `global` (`permission_mode`, `model`, `effort`), then `default` = claude's own choice (`value: null` for model and effort). Permission modes: `manual` (alias `default`, normalised to `manual`), `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`. Efforts: `low`, `medium`, `high`, `xhigh`, `max`. A model is an alias (`fable`, `opus`, `sonnet`, `haiku`) or any full model name (trimmed, no spaces).
+
+`PATCH /api/tasks/:id` body: any of `permission_mode`, `model`, `effort`; a string sets it, `null` clears it back to the default, an absent key is untouched. `200` -> `TaskView`; `400` on invalid values or `bypassPermissions` without `allow_bypass_permissions`; `409` if the task is done. Changes apply from the next turn: an idle session process is shut down at once and the next message resumes it (`--resume <claude session id>`) with the new `--permission-mode`/`--model`/`--effort`; if a turn is running it finishes first and the process is recycled right after it. For the `claude-tmux` harness the same happens (the tmux session ends and is recreated with `--resume` on the next message); orch does not type `/model` into a live pane. A system transcript note records the change and a `task_updated` event is emitted.
+
+`bypassPermissions` turns off every permission check, including orch's approval flow, so it is refused unless the config sets `allow_bypass_permissions = true`.
+
+`auto` mode caveat: Claude's own classifier approves or blocks each action. In observation (claude 2.1.312) actions it allows never reach orch's `mcp__orch__approve` tool and blocked ones come back to the agent as a denial, so orch approvals are mostly not raised in `auto` (details in `crates/orch-harness/PROTOCOL.md`).
+
+`GET /api/options` -> allowed values so clients do not hardcode them:
+```json
+{ "permission_modes": [ { "id": "auto", "label": "Auto", "description": "...", "risk": "auto", "enabled": true } ],
+  "efforts": ["low","medium","high","xhigh","max"], "suggested_models": ["fable","opus","sonnet","haiku"],
+  "allow_bypass_permissions": false,
+  "defaults": { "work": { "permission_mode": {"value":"manual","source":"global"}, "model": {}, "effort": {} }, "review": {}, "triage": {}, "scratch": {} } }
+```
+`risk` is `normal`, `auto` or `dangerous`; `enabled` is false for `bypassPermissions` unless allowed. `defaults.<kind>` is the effective settings of a task of that kind with nothing set (for "Default (sonnet)" labels).
 
 ### `POST /api/tasks/:id/messages`
 Request: `{ "text": "also handle the empty case" }`. If the agent is mid-turn the message is queued as a steer (`queued: true` in the transcript entry); if the session was reaped/stopped it is resumed (`--resume`) first.
