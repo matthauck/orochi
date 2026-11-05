@@ -1,5 +1,6 @@
 // One primary status signal per list row (calm rows: title, quiet meta, a single coloured word).
 
+import { subworkShort, subworkSummary } from './subwork';
 import type { AgentState, Draft, InboxItem, PrReason, PrView, TaskView } from './types';
 
 export type Tone = 'err' | 'warn' | 'ok' | 'info' | 'dim';
@@ -12,6 +13,10 @@ export interface Signal {
   more?: number;
   /** Pulse the dot (agent is working). */
   live?: boolean;
+  /** Running subagents / background tasks, compact (`2 agents · 1 bg`), shown as a small marker. */
+  sub?: string;
+  /** Full text for the marker's tooltip (`2 subagents · 1 background`). */
+  subFull?: string;
 }
 
 /** Most urgent first. */
@@ -65,7 +70,8 @@ export function taskSignal(t: TaskView): Signal | null {
   if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
   if (!t.agent_state) return null;
   const [text, tone] = STATE_TEXT[t.agent_state];
-  return { text, tone, live: t.agent_state === 'running' };
+  const sub = subworkShort(t.activity);
+  return { text, tone, live: t.agent_state === 'running', ...(sub ? { sub, subFull: subworkSummary(t.activity) ?? sub } : {}) };
 }
 
 export function draftSignal(d: Draft): Signal {

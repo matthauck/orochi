@@ -20,6 +20,7 @@ import type {
   OrchEvent,
   PendingPermission,
   Repo,
+  SubWork,
   TaskDeleteSummary,
   TaskView,
   TranscriptEntry,
@@ -268,6 +269,62 @@ export function createMockApi(): Api {
   put('T7', { type: 'user_message', text: 'Fix the typos in README.md.', queued: false }, ago(260000));
   put('T7', { type: 'assistant_text', message_id: 'm7', text: 'Fixed three typos. Pushed and merged.', partial: false }, ago(259000));
   versions['T7'] = { '0': {}, '1': {}, live: {} };
+
+  // F: running subagents and a background task (sub-work indicator demo)
+  const sw = (id: string, label: string, detail: string | null, backgrounded: boolean, status: SubWork['status'], startedAgo: number, endedAgo: number | null, tool_uses = 0, current_tool: string | null = null): SubWork =>
+    ({ id, label, detail, backgrounded, status, started_at: ago(startedAgo), ended_at: endedAgo === null ? null : ago(endedAgo), tool_uses, current_tool });
+  mkTask('T9', 'Review module boundaries with subagents', 'R1', 'mhauck/module-boundaries', 'agent', 'running', 120, {
+    activity: {
+      subagents: [
+        sw('toolu_sub1', 'Map public API of orch-store', 'Explore', false, 'done', 110, 47, 4),
+        sw('toolu_sub2', 'Find callers of derive_turn', 'Explore', false, 'running', 40, null, 2, 'Grep'),
+      ],
+      background: [sw('toolu_bg1', 'Build the workspace in the background', 'cargo build --workspace', true, 'running', 35, null)],
+    },
+  });
+  put('T9', { type: 'user_message', text: 'Check how cleanly the crates are layered. Use subagents to explore in parallel and build the workspace meanwhile.', queued: false }, ago(115));
+  put('T9', { type: 'assistant_text', message_id: 'm9a', text: "I'll fan out two explorers and start a build in the background.", partial: false }, ago(112));
+  put('T9', { type: 'tool_use', tool_use_id: 'toolu_sub1', name: 'Agent', input: { description: 'Map public API of orch-store', subagent_type: 'Explore', prompt: 'List the pub items of crates/orch-store and group them by responsibility.' } }, ago(110));
+  put('T9', { type: 'tool_use', tool_use_id: 'n1', name: 'Glob', input: { pattern: 'crates/orch-store/src/**/*.rs' }, parent_tool_use_id: 'toolu_sub1' }, ago(108));
+  put('T9', { type: 'tool_result', tool_use_id: 'n1', ok: true, summary: '14 files', parent_tool_use_id: 'toolu_sub1' }, ago(107));
+  put('T9', { type: 'tool_use', tool_use_id: 'n2', name: 'Grep', input: { pattern: 'pub fn', path: 'crates/orch-store/src' }, parent_tool_use_id: 'toolu_sub1' }, ago(100));
+  put('T9', { type: 'tool_result', tool_use_id: 'n2', ok: true, summary: '212 matches', parent_tool_use_id: 'toolu_sub1' }, ago(98));
+  put('T9', { type: 'tool_use', tool_use_id: 'toolu_sub2', name: 'Agent', input: { description: 'Find callers of derive_turn', subagent_type: 'Explore', prompt: 'Find every call site of derive_turn and say which crate it is in.' } }, ago(40));
+  put('T9', { type: 'tool_use', tool_use_id: 'n3', name: 'Grep', input: { pattern: 'derive_turn', path: 'crates' }, parent_tool_use_id: 'toolu_sub2' }, ago(38));
+  put('T9', { type: 'tool_result', tool_use_id: 'n3', ok: true, summary: 'crates/orch-store/src/tasks.rs:150\ncrates/orch-core/src/turn.rs:25', parent_tool_use_id: 'toolu_sub2' }, ago(37));
+  put('T9', { type: 'tool_use', tool_use_id: 'n4', name: 'Read', input: { file_path: 'crates/orch-store/src/tasks.rs' }, parent_tool_use_id: 'toolu_sub2' }, ago(20));
+  put('T9', { type: 'tool_result', tool_use_id: 'toolu_sub1', ok: true, summary: 'orch-store exposes Store with tasks, sessions, transcript, permissions, comments, rules and drafts modules.' }, ago(47));
+  put('T9', { type: 'tool_use', tool_use_id: 'toolu_bg1', name: 'Bash', input: { command: 'cargo build --workspace', description: 'Build the workspace in the background', run_in_background: true } }, ago(35));
+  put('T9', { type: 'tool_result', tool_use_id: 'toolu_bg1', ok: true, summary: 'Command running in background with ID: bg1. You will be notified when it completes.' }, ago(35));
+  versions['T9'] = { '0': {}, live: {} };
+  // The second subagent finishes after a while, then the background build; the turn ends last.
+  setTimeout(() => {
+    push('T9', { type: 'tool_result', tool_use_id: 'n4', ok: true, summary: '210 lines', parent_tool_use_id: 'toolu_sub2' });
+    push('T9', { type: 'tool_result', tool_use_id: 'toolu_sub2', ok: true, summary: 'derive_turn is called from orch-store (view_from_row) and tested in orch-core.' });
+    const a = tasks['T9'].activity!;
+    a.subagents = a.subagents.map((x) => (x.id === 'toolu_sub2' ? { ...x, status: 'done', ended_at: now(), tool_uses: 3, current_tool: null } : x));
+    setTask('T9', { activity: { ...a } });
+  }, 45000);
+  setTimeout(() => {
+    const a = tasks['T9'].activity!;
+    a.background = a.background.map((x) => ({ ...x, status: 'done', ended_at: now() }));
+    setTask('T9', { activity: { ...a } });
+    void (async () => {
+      await stream('T9', 'Both explorers are done and the background build finished. The layering is clean: orch-core has no dependencies on other crates, and orch-store only uses it.');
+      await finishTurn('T9');
+    })();
+  }, 75000);
+
+  // G: the agent is idle but a background task is still running
+  mkTask('T10', 'Watch the web build while I review', 'R2', 'mhauck/web-watch', 'me', 'idle', 300, {
+    turn_count: 1, seen_turn: 0,
+    activity: { subagents: [], background: [sw('toolu_bg2', 'Vite build in watch mode', 'npm run build -- --watch', true, 'running', 280, null)] },
+  });
+  put('T10', { type: 'user_message', text: 'Start the web build in watch mode so I can review the output as it changes.', queued: false }, ago(310));
+  put('T10', { type: 'tool_use', tool_use_id: 'toolu_bg2', name: 'Bash', input: { command: 'npm run build -- --watch', description: 'Vite build in watch mode', run_in_background: true } }, ago(280));
+  put('T10', { type: 'tool_result', tool_use_id: 'toolu_bg2', ok: true, summary: 'Command running in background with ID: bg2. You will be notified when it completes.' }, ago(280));
+  put('T10', { type: 'assistant_text', message_id: 'm10', text: 'The build is running in the background in watch mode. Tell me when you want me to look at the output.', partial: false }, ago(275));
+  versions['T10'] = { '0': {}, '1': {}, live: {} };
 
   // ---------------- live script for T1 ----------------
   (async () => {

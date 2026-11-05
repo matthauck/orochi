@@ -2,8 +2,9 @@
 //! See PROTOCOL.md for the observed wire format.
 
 use crate::types::HarnessEvent;
-use orch_core::Usage;
+use orch_core::{SubWorkEvent, SubWorkKind, SubWorkStatus, Usage};
 use serde_json::Value;
+use std::collections::HashMap;
 
 const SUMMARY_MAX: usize = 500;
 
@@ -14,6 +15,9 @@ pub struct StreamParser {
     init_sent: bool,
     last_cost: f64,
     error_seen: bool,
+    /// Commands of `run_in_background` Bash calls by tool_use id (the `task_started` line only
+    /// carries the description).
+    bg_commands: HashMap<String, String>,
 }
 
 impl StreamParser {
@@ -25,6 +29,7 @@ impl StreamParser {
             init_sent: false,
             last_cost: 0.0,
             error_seen: false,
+            bg_commands: HashMap::new(),
         }
     }
 
@@ -57,7 +62,7 @@ impl StreamParser {
             Some("system") => self.system(v),
             Some("stream_event") => self.stream_event(v),
             Some("assistant") => self.assistant(v),
-            Some("user") => user(v),
+            Some("user") => self.user(v),
             Some("result") => self.result(v),
             Some("control_response") | Some("rate_limit_event") => {
                 tracing::debug!(r#type = ?v.get("type"), "claude control/rate-limit event");
@@ -95,11 +100,66 @@ impl StreamParser {
                     tools,
                 }]
             }
+            Some("task_started") => self.task_started(v),
+            Some("task_progress") => {
+                let Some(id) = v["tool_use_id"].as_str() else {
+                    return Vec::new();
+                };
+                vec![HarnessEvent::SubWork(SubWorkEvent::Progress {
+                    id: id.to_string(),
+                    tool_uses: v["usage"]["tool_uses"].as_u64().map(|n| n as u32),
+                    current_tool: v["last_tool_name"].as_str().map(str::to_string),
+                })]
+            }
+            Some("task_notification") => {
+                let Some(id) = v["tool_use_id"].as_str() else {
+                    return Vec::new();
+                };
+                self.bg_commands.remove(id);
+                vec![HarnessEvent::SubWork(SubWorkEvent::Ended {
+                    id: id.to_string(),
+                    status: match v["status"].as_str() {
+                        Some("completed") => SubWorkStatus::Done,
+                        Some("failed") | Some("error") => SubWorkStatus::Failed,
+                        _ => SubWorkStatus::Stopped,
+                    },
+                })]
+            }
             sub => {
                 tracing::trace!(subtype = ?sub, "skipping claude system event");
                 Vec::new()
             }
         }
+    }
+
+    /// `system/task_started`: a subagent (`task_type: local_agent`) or a backgrounded task
+    /// (`local_bash`, ...). Foreground tasks owned by a subagent are ignored.
+    fn task_started(&mut self, v: &Value) -> Vec<HarnessEvent> {
+        let Some(id) = v["tool_use_id"].as_str() else {
+            return Vec::new();
+        };
+        let backgrounded = v["is_backgrounded"].as_bool().unwrap_or(false);
+        let label = v["description"].as_str().unwrap_or_default().to_string();
+        let ev = if v["task_type"] == "local_agent" {
+            SubWorkEvent::Started {
+                id: id.to_string(),
+                kind: SubWorkKind::Subagent,
+                label,
+                detail: v["subagent_type"].as_str().map(str::to_string),
+                backgrounded,
+            }
+        } else if backgrounded && !v["owned_by_subagent"].as_bool().unwrap_or(false) {
+            SubWorkEvent::Started {
+                id: id.to_string(),
+                kind: SubWorkKind::Background,
+                label,
+                detail: self.bg_commands.get(id).cloned(),
+                backgrounded: true,
+            }
+        } else {
+            return Vec::new();
+        };
+        vec![HarnessEvent::SubWork(ev)]
     }
 
     fn stream_event(&mut self, v: &Value) -> Vec<HarnessEvent> {
@@ -149,8 +209,12 @@ impl StreamParser {
         let Some(blocks) = v["message"]["content"].as_array() else {
             return out;
         };
+        // A subagent's own messages: only its tool calls are kept (grouped under the parent);
+        // its prose is the report that comes back as the parent's tool result.
+        let parent = parent_of(v);
         for b in blocks {
             match b["type"].as_str() {
+                _ if parent.is_some() && b["type"] != "tool_use" => {}
                 Some("text") if !self.partial => {
                     if let Some(t) = b["text"].as_str().filter(|t| !t.is_empty()) {
                         out.push(HarnessEvent::AssistantText {
@@ -171,10 +235,20 @@ impl StreamParser {
                     });
                 }
                 Some("tool_use") => {
+                    let id = b["id"].as_str().unwrap_or_default().to_string();
+                    if parent.is_none() && b["input"]["run_in_background"] == true {
+                        if let Some(cmd) = b["input"]["command"].as_str() {
+                            if self.bg_commands.len() > 64 {
+                                self.bg_commands.clear();
+                            }
+                            self.bg_commands.insert(id.clone(), truncate(cmd, 200));
+                        }
+                    }
                     out.push(HarnessEvent::ToolUse {
-                        id: b["id"].as_str().unwrap_or_default().to_string(),
+                        id,
                         name: b["name"].as_str().unwrap_or_default().to_string(),
                         input: b.get("input").cloned().unwrap_or(Value::Null),
+                        parent: parent.clone(),
                     });
                 }
                 _ => {}
@@ -236,20 +310,30 @@ impl StreamParser {
     }
 }
 
-/// `user` events: either a replay of our own message (string content, ignored) or tool results.
-fn user(v: &Value) -> Vec<HarnessEvent> {
-    let Some(blocks) = v["message"]["content"].as_array() else {
-        return Vec::new();
-    };
-    blocks
-        .iter()
-        .filter(|b| b["type"] == "tool_result")
-        .map(|b| HarnessEvent::ToolResult {
-            id: b["tool_use_id"].as_str().unwrap_or_default().to_string(),
-            ok: !b["is_error"].as_bool().unwrap_or(false),
-            summary: truncate(&content_text(&b["content"]), SUMMARY_MAX),
-        })
-        .collect()
+/// `parent_tool_use_id` of a message that a subagent produced (`None` at top level).
+fn parent_of(v: &Value) -> Option<String> {
+    v["parent_tool_use_id"].as_str().map(str::to_string)
+}
+
+impl StreamParser {
+    /// `user` events: either a replay of our own message (string content, ignored), a
+    /// subagent's prompt (text, ignored) or tool results.
+    fn user(&mut self, v: &Value) -> Vec<HarnessEvent> {
+        let Some(blocks) = v["message"]["content"].as_array() else {
+            return Vec::new();
+        };
+        let parent = parent_of(v);
+        blocks
+            .iter()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| HarnessEvent::ToolResult {
+                id: b["tool_use_id"].as_str().unwrap_or_default().to_string(),
+                ok: !b["is_error"].as_bool().unwrap_or(false),
+                summary: truncate(&content_text(&b["content"]), SUMMARY_MAX),
+                parent: parent.clone(),
+            })
+            .collect()
+    }
 }
 
 fn content_text(c: &Value) -> String {

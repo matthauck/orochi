@@ -704,6 +704,9 @@ impl Model {
                 meta.push(b.clone());
             }
         }
+        if let Some(sw) = t.activity.summary() {
+            meta.push(format!("⧗ {sw}"));
+        }
         if let Some(w) = t.waiting_since {
             meta.push(self.age(w));
         } else {

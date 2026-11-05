@@ -1,11 +1,15 @@
 // Pure logic for the transcript's live "Thinking…" / "Running <tool>…" indicator and thinking labels.
 
-import type { AgentState, TranscriptEntry } from './types';
+import { isSubagentTool, parentOf, runningSubWork, subworkSummary } from './subwork';
+import type { AgentState, SubWorkActivity, TranscriptEntry } from './types';
 
+/** `sub` = running sub-work summary (`1 subagent · 1 background`) appended to the label. */
 export type Activity =
   | { kind: 'none' }
-  | { kind: 'thinking'; since: string | null }
-  | { kind: 'tool'; name: string; since: string };
+  | { kind: 'thinking'; since: string | null; sub?: string | null }
+  | { kind: 'tool'; name: string; since: string; sub?: string | null }
+  /** The agent is idle but subagents / background tasks still run. */
+  | { kind: 'subwork'; since: string | null; sub: string };
 
 const NONE: Activity = { kind: 'none' };
 
@@ -17,17 +21,28 @@ const NONE: Activity = { kind: 'none' };
  * (a `tool_use` without a `tool_result` since the last real user message) yields `tool`; anything else
  * (before the first output, in the middle of extended thinking, between tool calls) yields `thinking`.
  * `since` is when the current wait began (timestamp of the last entry), for the elapsed counter.
+ * A subagent's own (nested) calls are ignored here: the agent's current tool is its `Agent` call. Running
+ * sub-work is named in the label; when the agent is not running but sub-work is, the indicator is `subwork`.
  */
-export function activityOf(state: AgentState | null | undefined, entries: readonly TranscriptEntry[]): Activity {
-  if (state !== 'running') return NONE;
+export function activityOf(
+  state: AgentState | null | undefined,
+  entries: readonly TranscriptEntry[],
+  sub?: SubWorkActivity | null,
+): Activity {
+  const subText = subworkSummary(sub);
+  if (state !== 'running') {
+    if (!subText) return NONE;
+    const since = runningSubWork(sub).map((w) => w.started_at).sort()[0] ?? null;
+    return { kind: 'subwork', since, sub: subText };
+  }
   let last: TranscriptEntry | undefined;
   for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i].type !== 'system') {
+    if (entries[i].type !== 'system' && !parentOf(entries[i])) {
       last = entries[i];
       break;
     }
   }
-  if (!last) return { kind: 'thinking', since: null };
+  if (!last) return { kind: 'thinking', since: null, sub: subText };
   if (last.type === 'assistant_text' && last.partial) return NONE;
   if (last.type === 'permission_prompt' && last.decision === null) return NONE;
 
@@ -47,9 +62,9 @@ export function activityOf(state: AgentState | null | undefined, entries: readon
   }
   for (let i = entries.length - 1; i >= start; i--) {
     const e = entries[i];
-    if (e.type === 'tool_use' && !done.has(e.tool_use_id)) return { kind: 'tool', name: e.name, since: e.ts };
+    if (e.type === 'tool_use' && !parentOf(e) && !done.has(e.tool_use_id)) return { kind: 'tool', name: e.name, since: e.ts, sub: subText };
   }
-  return { kind: 'thinking', since: last.ts };
+  return { kind: 'thinking', since: last.ts, sub: subText };
 }
 
 /** Whole seconds elapsed since `since` (never negative); `null` when unknown. */
@@ -69,9 +84,10 @@ export function formatSeconds(s: number): string {
 /** Indicator label, e.g. `Thinking… 4s` or `Running Bash… 12s`. */
 export function activityLabel(a: Activity, now = Date.now()): string {
   if (a.kind === 'none') return '';
-  const base = a.kind === 'tool' ? `Running ${a.name}…` : 'Thinking…';
+  const base = a.kind === 'subwork' ? `${a.sub} running…` : a.kind === 'tool' ? (isSubagentTool(a.name) ? 'Waiting for subagent…' : `Running ${a.name}…`) : 'Thinking…';
   const s = elapsedSeconds(a.since, now);
-  return s === null ? base : `${base} ${formatSeconds(s)}`;
+  const timed = s === null ? base : `${base} ${formatSeconds(s)}`;
+  return a.kind !== 'subwork' && a.sub ? `${timed} · ${a.sub}` : timed;
 }
 
 /** Collapsed header for a thinking entry: `Thinking`, `Thought for 12s`, `Thought briefly`. */

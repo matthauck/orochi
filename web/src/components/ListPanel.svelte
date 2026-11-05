@@ -306,6 +306,7 @@
             <span class="meta">{metaOf(it)}</span>
             {#if sig}
               <span class="sig {sig.tone}" title={sig.title ?? ''}><i class:live={sig.live}></i>{sig.text}{#if sig.more}<span class="more">+{sig.more}</span>{/if}</span>
+              {#if sig.sub}<span class="subw" title="Running now: {sig.subFull}" aria-label="Running now: {sig.subFull}"><i></i>{sig.sub}</span>{/if}
             {/if}
           </span>
         </button>
@@ -395,6 +396,8 @@
   .sig { flex: none; max-width: 55%; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sig i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .sig i.live { animation: pulse 1.2s ease-in-out infinite; }
+  .subw { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-pill); padding: 0 7px; line-height: 16px; white-space: nowrap; }
+  .subw i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
   .sig .more { font-weight: 500; color: var(--fg-faint); margin-left: 1px; }
   .sig.err { color: var(--err); } .sig.warn { color: var(--warn); } .sig.ok { color: var(--ok); }
   .sig.info { color: var(--accent); } .sig.dim { color: var(--fg-faint); font-weight: 500; }

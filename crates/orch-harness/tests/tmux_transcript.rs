@@ -57,7 +57,10 @@ fn tool_turn() {
         })
         .collect();
     assert_eq!(kinds, ["tool_use", "tool_result", "text", "turn_end"]);
-    let HarnessEvent::ToolUse { id, name, input } = &ev[0] else {
+    let HarnessEvent::ToolUse {
+        id, name, input, ..
+    } = &ev[0]
+    else {
         unreachable!()
     };
     assert_eq!(name, "Write");
@@ -66,6 +69,7 @@ fn tool_turn() {
         id: rid,
         ok,
         summary,
+        ..
     } = &ev[1]
     else {
         unreachable!()
@@ -172,4 +176,55 @@ fn thinking_blocks_map_to_thinking_events() {
     assert_eq!(ev.len(), 2, "{ev:?}");
     assert!(matches!(&ev[0], HarnessEvent::Thinking { delta } if delta == "pondering"));
     assert!(matches!(&ev[1], HarnessEvent::Thinking { delta } if delta.is_empty()));
+}
+
+#[test]
+fn subagent_and_background_bash() {
+    use orch_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus};
+    let ev = run("tmux_subwork.jsonl");
+    let subs: Vec<&W> = ev
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::SubWork(w) => Some(w),
+            _ => None,
+        })
+        .collect();
+    // Agent (foreground) start, Bash (background) start, Agent ends with its result, Bash ends
+    // with the later task-notification.
+    assert_eq!(subs.len(), 4, "{subs:?}");
+    assert!(
+        matches!(subs[0], W::Started { kind: SubWorkKind::Subagent, label, detail: Some(d), backgrounded: false, .. }
+        if label == "Read a.txt and report contents" && d == "general-purpose")
+    );
+    assert!(
+        matches!(subs[1], W::Started { kind: SubWorkKind::Background, detail: Some(d), backgrounded: true, .. }
+        if d == "sleep 15; echo bgdone")
+    );
+    assert!(
+        matches!(subs[2], W::Ended { id, status: SubWorkStatus::Done } if id.starts_with("toolu_017J"))
+    );
+    assert!(
+        matches!(subs[3], W::Ended { id, status: SubWorkStatus::Done } if id.starts_with("toolu_01DU"))
+    );
+    // The background launch ack did not end the background task (the Ended came last).
+    let pos = |w: &W| {
+        ev.iter()
+            .position(|e| matches!(e, HarnessEvent::SubWork(x) if x == w))
+            .unwrap()
+    };
+    let bg_result = ev
+        .iter()
+        .position(
+            |e| matches!(e, HarnessEvent::ToolResult { id, .. } if id.starts_with("toolu_01DU")),
+        )
+        .unwrap();
+    assert!(pos(subs[3]) > bg_result);
+    // Everything is a top-level (parent-less) call; no sidechain lines in the main file.
+    assert!(ev.iter().all(|e| !matches!(
+        e,
+        HarnessEvent::ToolUse {
+            parent: Some(_),
+            ..
+        }
+    )));
 }

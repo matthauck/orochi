@@ -278,6 +278,12 @@ fn draw_task(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
         Span::styled(format!("  turn: {:?}", t.turn).to_lowercase(), DIM),
     ]);
     let mut l1 = l1;
+    if let Some(sw) = t.activity.summary() {
+        l1.spans.push(Span::styled(
+            format!("  ⧗ {sw}"),
+            Style::new().fg(Color::Cyan),
+        ));
+    }
     if let Some(chips) = crate::settings::header_chips(t) {
         let risk = t
             .effective
@@ -386,9 +392,14 @@ fn draw_transcript(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
         );
         return;
     }
-    let mut lines = transcript_lines(entries, area.width as usize, p.expand_tools);
+    let sub = m
+        .task(&p.id)
+        .map(|t| t.activity.clone())
+        .unwrap_or_default();
+    let now = orch_core::now();
+    let mut lines = transcript_lines(entries, area.width as usize, p.expand_tools, &sub, now);
     let running = m.task(&p.id).and_then(|t| t.agent_state) == Some(orch_core::AgentState::Running);
-    if let Some(l) = activity_line(entries, running, orch_core::now()) {
+    if let Some(l) = activity_line(entries, running, now, &sub) {
         lines.push(l);
     }
     let h = area.height as usize;
@@ -1278,6 +1289,7 @@ mod tests {
                             tool_use_id: "t".into(),
                             name: "Bash".into(),
                             input: json!({"command": "cargo test"}),
+                            parent_tool_use_id: None,
                         },
                     ),
                     mk(
@@ -1286,6 +1298,7 @@ mod tests {
                             tool_use_id: "t".into(),
                             ok: false,
                             summary: "1 failed".into(),
+                            parent_tool_use_id: None,
                         },
                     ),
                     mk(

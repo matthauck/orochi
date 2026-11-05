@@ -66,6 +66,11 @@ pub struct Store {
     pub pool: SqlitePool,
     /// Config used to fill `TaskView::effective`; attached once by the daemon.
     settings_cfg: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<orch_core::Config>>>>,
+    /// In-memory sub-work (subagents / background tasks) per task, served as `TaskView.activity`.
+    /// Not persisted: it describes the live session process.
+    subwork: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<orch_core::TaskId, orch_core::SubWorkTracker>>,
+    >,
 }
 
 impl Store {
@@ -99,6 +104,22 @@ impl Store {
         }
     }
 
+    /// Run `f` on the task's sub-work tracker (created on demand).
+    pub fn with_subwork<R>(
+        &self,
+        task_id: &orch_core::TaskId,
+        f: impl FnOnce(&mut orch_core::SubWorkTracker) -> R,
+    ) -> R {
+        let mut g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        f(g.entry(task_id.clone()).or_default())
+    }
+
+    /// Current sub-work of a task (empty when none).
+    pub fn subwork_activity(&self, task_id: &orch_core::TaskId) -> orch_core::SubWorkActivity {
+        let g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(task_id).map(|t| t.snapshot()).unwrap_or_default()
+    }
+
     pub(crate) fn settings_config(&self) -> Option<std::sync::Arc<orch_core::Config>> {
         self.settings_cfg.read().ok().and_then(|g| g.clone())
     }
@@ -121,6 +142,7 @@ impl Store {
         Ok(Self {
             pool,
             settings_cfg: Default::default(),
+            subwork: Default::default(),
         })
     }
 }

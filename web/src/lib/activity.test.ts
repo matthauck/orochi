@@ -19,8 +19,8 @@ describe('activityOf', () => {
     }
   });
   it('thinks before any output, with or without entries', () => {
-    expect(activityOf('running', [])).toEqual({ kind: 'thinking', since: null });
-    expect(activityOf('running', [user()])).toEqual({ kind: 'thinking', since: '2026-01-01T00:00:10Z' });
+    expect(activityOf('running', [])).toEqual({ kind: 'thinking', since: null, sub: null });
+    expect(activityOf('running', [user()])).toEqual({ kind: 'thinking', since: '2026-01-01T00:00:10Z', sub: null });
   });
   it('is none while text streams, thinking again once it is final', () => {
     expect(activityOf('running', [user(), text(true)]).kind).toBe('none');
@@ -32,7 +32,7 @@ describe('activityOf', () => {
   });
   it('shows the tool in flight, then thinking between tool calls', () => {
     expect(activityOf('running', [user(), use('a', 'Grep', '2026-01-01T00:00:20Z')])).toEqual({
-      kind: 'tool', name: 'Grep', since: '2026-01-01T00:00:20Z',
+      kind: 'tool', name: 'Grep', since: '2026-01-01T00:00:20Z', sub: null,
     });
     expect(activityOf('running', [user(), use('a'), res('a')]).kind).toBe('thinking');
   });
@@ -73,5 +73,39 @@ describe('labels', () => {
     expect(thoughtLabel({ partial: false, duration_ms: 12_400 })).toBe('Thought for 12s');
     expect(thoughtLabel({ partial: false, duration_ms: 200 })).toBe('Thought briefly');
     expect(thoughtLabel({ partial: false })).toBe('Thought');
+  });
+});
+
+describe('activity with sub-work', () => {
+  const w = (id: string, kind: 'subagents' | 'background', status = 'running', started_at = '2026-01-01T00:00:05Z') => ({
+    kind, work: { id, label: id, backgrounded: kind === 'background', status, started_at, tool_uses: 0 },
+  });
+  const act = (...ws: ReturnType<typeof w>[]) =>
+    ({
+      subagents: ws.filter((x) => x.kind === 'subagents').map((x) => x.work),
+      background: ws.filter((x) => x.kind === 'background').map((x) => x.work),
+    }) as import('./types').SubWorkActivity;
+  const nested = (id: string, parent: string) => e({ type: 'tool_use', tool_use_id: id, name: 'Read', input: {}, parent_tool_use_id: parent });
+
+  it('shows an idle agent with running sub-work, and nothing once they are done', () => {
+    const a = activityOf('idle', [user()], act(w('b', 'background')));
+    expect(a).toEqual({ kind: 'subwork', since: '2026-01-01T00:00:05Z', sub: '1 background' });
+    expect(activityLabel(a, Date.parse('2026-01-01T00:00:12Z'))).toBe('1 background running… 7s');
+    expect(activityOf('idle', [user()], act(w('b', 'background', 'done'))).kind).toBe('none');
+    expect(activityOf('stopped', [user()], undefined).kind).toBe('none');
+  });
+  it('names sub-work in the running label', () => {
+    const a = activityOf('running', [user(), use('t', 'Agent', '2026-01-01T00:00:20Z')], act(w('t', 'subagents'), w('b', 'background')));
+    expect(a).toMatchObject({ kind: 'tool', name: 'Agent', sub: '1 subagent · 1 background' });
+    expect(activityLabel(a, Date.parse('2026-01-01T00:00:30Z'))).toBe('Waiting for subagent… 10s · 1 subagent · 1 background');
+    const b = activityOf('running', [user(), use('x', 'Grep', '2026-01-01T00:00:20Z')], act(w('b', 'background')));
+    expect(activityLabel(b, Date.parse('2026-01-01T00:00:21Z'))).toBe('Running Grep… 1s · 1 background');
+  });
+  it("ignores a subagent's nested calls when picking the agent's current tool", () => {
+    // The agent's own call is the Agent; the nested Read (unresolved) must not become "Running Read".
+    const es = [user(), use('t', 'Agent'), nested('n', 't')];
+    expect(activityOf('running', es)).toMatchObject({ kind: 'tool', name: 'Agent' });
+    // After the Agent returns, nested-only tail does not read as streaming either.
+    expect(activityOf('running', [user(), text(false), use('t', 'Agent'), nested('n', 't'), res('t')]).kind).toBe('thinking');
   });
 });

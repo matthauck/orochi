@@ -2,9 +2,9 @@
 //! [`HarnessEvent`]s. See PROTOCOL.md ("Interactive transcript") for the observed format.
 
 use crate::types::HarnessEvent;
-use orch_core::Usage;
+use orch_core::{SubWorkEvent, SubWorkKind, SubWorkStatus, Usage};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 const SUMMARY_MAX: usize = 500;
@@ -97,6 +97,9 @@ pub struct TranscriptParser {
     pending: Option<PendingEnd>,
     last_cost: f64,
     error_seen: bool,
+    /// Sub-work started by a tool_use: id -> (kind, backgrounded). Needed to tell what its
+    /// tool_result means (a foreground subagent's result ends it; a background launch's does not).
+    subwork: HashMap<String, (SubWorkKind, bool)>,
 }
 
 impl TranscriptParser {
@@ -247,27 +250,92 @@ impl TranscriptParser {
                 Some("redacted_thinking") => out.push(HarnessEvent::Thinking {
                     delta: String::new(),
                 }),
-                Some("tool_use") => out.push(HarnessEvent::ToolUse {
-                    id: b["id"].as_str().unwrap_or_default().to_string(),
-                    name: b["name"].as_str().unwrap_or_default().to_string(),
-                    input: b.get("input").cloned().unwrap_or(Value::Null),
-                }),
+                Some("tool_use") => {
+                    let id = b["id"].as_str().unwrap_or_default().to_string();
+                    let name = b["name"].as_str().unwrap_or_default().to_string();
+                    let input = b.get("input").cloned().unwrap_or(Value::Null);
+                    if let Some(ev) = self.start_subwork(&id, &name, &input) {
+                        out.push(HarnessEvent::SubWork(ev));
+                    }
+                    out.push(HarnessEvent::ToolUse {
+                        id,
+                        name,
+                        input,
+                        parent: None,
+                    });
+                }
                 _ => {}
             }
         }
     }
 
+    /// `Agent`/`Task` (subagent) and `Bash` with `run_in_background` start sub-work.
+    fn start_subwork(&mut self, id: &str, name: &str, input: &Value) -> Option<SubWorkEvent> {
+        let backgrounded = input["run_in_background"] == true;
+        let (kind, label, detail) = match name {
+            "Agent" | "Task" => (
+                SubWorkKind::Subagent,
+                input["description"].as_str().unwrap_or("subagent"),
+                input["subagent_type"].as_str().map(str::to_string),
+            ),
+            "Bash" if backgrounded => (
+                SubWorkKind::Background,
+                input["description"]
+                    .as_str()
+                    .or_else(|| input["command"].as_str())
+                    .unwrap_or("background command"),
+                input["command"].as_str().map(|c| truncate(c, 200)),
+            ),
+            _ => return None,
+        };
+        self.subwork.insert(id.to_string(), (kind, backgrounded));
+        Some(SubWorkEvent::Started {
+            id: id.to_string(),
+            kind,
+            label: label.to_string(),
+            detail,
+            backgrounded,
+        })
+    }
+
     fn user(&mut self, v: &Value, out: &mut Vec<HarnessEvent>) {
         let Some(blocks) = v["message"]["content"].as_array() else {
-            return; // a typed prompt (string content): orch already knows what it sent
+            // A typed prompt (string content): orch already knows what it sent. A
+            // `<task-notification>` (background work finished) is also a string.
+            if let Some(t) = v["message"]["content"].as_str() {
+                if let Some(ev) = self.notification(t) {
+                    out.push(HarnessEvent::SubWork(ev));
+                }
+            }
+            return;
         };
         for b in blocks {
             match b["type"].as_str() {
-                Some("tool_result") => out.push(HarnessEvent::ToolResult {
-                    id: b["tool_use_id"].as_str().unwrap_or_default().to_string(),
-                    ok: !b["is_error"].as_bool().unwrap_or(false),
-                    summary: truncate(&content_text(&b["content"]), SUMMARY_MAX),
-                }),
+                Some("tool_result") => {
+                    let id = b["tool_use_id"].as_str().unwrap_or_default().to_string();
+                    let ok = !b["is_error"].as_bool().unwrap_or(false);
+                    if let Some(&(kind, bg)) = self.subwork.get(&id) {
+                        // Foreground subagent: the result is its end. A launch that errored never
+                        // started. Otherwise (background launch ack) the notification ends it.
+                        if !ok || (kind == SubWorkKind::Subagent && !bg) {
+                            self.subwork.remove(&id);
+                            out.push(HarnessEvent::SubWork(SubWorkEvent::Ended {
+                                id: id.clone(),
+                                status: if ok {
+                                    SubWorkStatus::Done
+                                } else {
+                                    SubWorkStatus::Failed
+                                },
+                            }));
+                        }
+                    }
+                    out.push(HarnessEvent::ToolResult {
+                        id,
+                        ok,
+                        summary: truncate(&content_text(&b["content"]), SUMMARY_MAX),
+                        parent: None,
+                    });
+                }
                 Some("text")
                     if b["text"]
                         .as_str()
@@ -280,6 +348,34 @@ impl TranscriptParser {
             }
         }
     }
+}
+
+impl TranscriptParser {
+    /// `<task-notification><tool-use-id>..</tool-use-id><status>completed</status>..` written when
+    /// a background task or subagent finishes.
+    fn notification(&mut self, text: &str) -> Option<SubWorkEvent> {
+        if !text.trim_start().starts_with("<task-notification>") {
+            return None;
+        }
+        let id = tag(text, "tool-use-id")?;
+        self.subwork.remove(id);
+        Some(SubWorkEvent::Ended {
+            id: id.to_string(),
+            status: match tag(text, "status") {
+                Some("completed") => SubWorkStatus::Done,
+                Some("failed") | Some("error") => SubWorkStatus::Failed,
+                _ => SubWorkStatus::Stopped,
+            },
+        })
+    }
+}
+
+/// Text between `<name>` and `</name>`.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&format!("</{name}>"))? + start;
+    Some(text[start..end].trim())
 }
 
 fn content_text(c: &Value) -> String {

@@ -35,7 +35,24 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "branch": "mhauck/fix-flaky-test|null", "kind": "work", "base_commit": "abc123|null",
   "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "archived_at": null, "seen_turn": 2,
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
-  "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null" }
+  "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
+  "activity": { "subagents": [SubWork], "background": [SubWork] } }
+
+// SubWork (additive): subagents (the Task/Agent tool) and background tasks (Bash with run_in_background,
+// background subagents) of the task's live agent session. `activity` is always present (empty arrays when
+// there is none); it lists everything running plus the 5 most recently finished per kind, and changes are
+// pushed as `task_updated`. It is in-memory: it describes the live session process and is empty after a
+// daemon restart; running entries become `stopped` when the session process exits. A turn can end (agent
+// `idle`, turn `me`) while entries here are still `running`: claude later starts an unprompted turn when
+// the work finishes, which sets `agent_state` back to `running`.
+{ "id": "toolu_01...",              // the tool_use id that started it (matches a `tool_use` transcript entry)
+  "label": "Read a.txt",            // subagent description / background task description
+  "detail": "general-purpose|null", // subagent type, or the background command (omitted when unknown)
+  "backgrounded": false,            // started with run_in_background (survives the end of the turn)
+  "status": "running|done|failed|stopped",
+  "started_at": "...", "ended_at": "...",   // ended_at omitted while running
+  "tool_uses": 3,                   // subagents: tool calls so far (headless harness only; 0 for claude-tmux)
+  "current_tool": "Read" }          // subagents: tool it is on now (omitted when unknown)
 
 // TranscriptEntry (flat; the daemon also writes `system` entries such as "session started (model ...)", "turn interrupted"; `type` discriminates). seq is per-task, starts at 1.
 { "seq": 1, "task_id": "...", "session_id": "...|null", "ts": "...", "type": "user_message", "text": "...", "queued": false }
@@ -43,6 +60,10 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 { "seq": 2, ..., "type": "thinking", "text": "...", "partial": false, "duration_ms": 12400 }   // extended thinking; additive
 { "seq": 3, ..., "type": "tool_use", "tool_use_id": "toolu_1", "name": "Bash", "input": { "command": "ls" } }
 { "seq": 4, ..., "type": "tool_result", "tool_use_id": "toolu_1", "ok": true, "summary": "..." }
+// A subagent's own calls carry `"parent_tool_use_id": "<tool_use_id of the Agent/Task call>"` (omitted on top-level
+// calls); clients group them under that call and must not treat them as the agent's own current tool. Subagent
+// prose is not stored (it returns as the Agent call's tool_result). For a background subagent/Bash the call's
+// tool_result is only the launch ack: use `TaskView.activity` (by `id` = `tool_use_id`) for whether it still runs.
 { "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
 { "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
 // Streaming: an assistant_text with partial=true is re-sent (same seq, same message_id, growing text)

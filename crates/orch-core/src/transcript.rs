@@ -53,12 +53,18 @@ pub enum TranscriptKind {
         tool_use_id: String,
         name: String,
         input: serde_json::Value,
+        /// Set when a subagent made this call: the `tool_use_id` of the `Task`/`Agent` call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
     },
     ToolResult {
         tool_use_id: String,
         ok: bool,
         /// Possibly truncated summary/output.
         summary: String,
+        /// As on `ToolUse`: set for results of a subagent's own calls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
     },
     /// A permission prompt for the user; `decision` is filled once resolved.
     PermissionPrompt {

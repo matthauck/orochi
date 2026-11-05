@@ -299,7 +299,7 @@ impl AppState {
         let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         let mut n = 0;
         for h in handles {
-            if h.running() || h.idle_for() < idle {
+            if h.running() || h.idle_for() < idle || self.has_running_subwork(&h.task_id) {
                 continue;
             }
             match self
@@ -317,6 +317,12 @@ impl AppState {
         n
     }
 
+    /// Background tasks / subagents still running in the task's session (reaping the process
+    /// would kill them).
+    fn has_running_subwork(&self, task_id: &TaskId) -> bool {
+        self.store.with_subwork(task_id, |t| t.any_running())
+    }
+
     /// Keep at most `max_sessions` processes: reap the longest-idle non-running one if full.
     async fn enforce_capacity(&self) {
         let max = self.config.max_sessions as usize;
@@ -329,7 +335,7 @@ impl AppState {
                 return;
             }
             s.values()
-                .filter(|h| !h.running())
+                .filter(|h| !h.running() && !self.has_running_subwork(&h.task_id))
                 .max_by_key(|h| h.idle_for())
                 .cloned()
         };
@@ -577,6 +583,7 @@ impl Runner {
                     .await;
             }
             HarnessEvent::Thinking { delta } => {
+                self.resume_unprompted_turn().await;
                 if matches!(
                     self.cur.as_ref().map(|e| &e.kind),
                     Some(TranscriptKind::AssistantText { .. })
@@ -617,6 +624,7 @@ impl Runner {
                 }
             }
             HarnessEvent::AssistantText { delta } => {
+                self.resume_unprompted_turn().await;
                 if matches!(
                     self.cur.as_ref().map(|e| &e.kind),
                     Some(TranscriptKind::Thinking { .. })
@@ -654,23 +662,51 @@ impl Runner {
                     }
                 }
             }
-            HarnessEvent::ToolUse { id, name, input } => {
-                self.flush(true).await;
+            HarnessEvent::ToolUse {
+                id,
+                name,
+                input,
+                parent,
+            } => {
+                // A subagent's own call is appended without closing the main stream's text.
+                if parent.is_none() {
+                    self.resume_unprompted_turn().await;
+                    self.flush(true).await;
+                }
                 self.append(TranscriptKind::ToolUse {
                     tool_use_id: id,
                     name,
                     input,
+                    parent_tool_use_id: parent,
                 })
                 .await;
             }
-            HarnessEvent::ToolResult { id, ok, summary } => {
-                self.flush(true).await;
+            HarnessEvent::ToolResult {
+                id,
+                ok,
+                summary,
+                parent,
+            } => {
+                if parent.is_none() {
+                    self.flush(true).await;
+                }
                 self.append(TranscriptKind::ToolResult {
                     tool_use_id: id,
                     ok,
                     summary,
+                    parent_tool_use_id: parent,
                 })
                 .await;
+            }
+            HarnessEvent::SubWork(ev) => {
+                let tid = self.tid().clone();
+                let changed = self
+                    .state
+                    .store
+                    .with_subwork(&tid, |t| t.apply(ev, orch_core::now()));
+                if changed {
+                    self.state.emit_task_updated_quiet(&tid).await;
+                }
             }
             HarnessEvent::PermissionRequest {
                 id,
@@ -712,10 +748,35 @@ impl Runner {
         }
     }
 
+    /// Output arrived while no turn is pending: claude started a turn on its own, which it does
+    /// when a background task or subagent finishes (it is told, and answers). Show the task as
+    /// running again; the `result` that follows ends this turn like any other. Only done once
+    /// sub-work has been seen, so stray late output is never mistaken for a turn.
+    async fn resume_unprompted_turn(&mut self) {
+        if self.handle.running() {
+            return;
+        }
+        let tid = self.tid().clone();
+        if !self.state.store.with_subwork(&tid, |t| t.seen_any()) {
+            return;
+        }
+        self.handle.begin_turn();
+        self.turn_errored = false;
+        let sid = self.sid().clone();
+        self.state
+            .set_agent_state(&sid, &tid, AgentState::Running)
+            .await;
+    }
+
     async fn turn_end(&mut self, stop_reason: String, usage: Usage) {
         self.flush(true).await;
         let remaining = self.handle.end_turn();
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        // Foreground subagents cannot outlive their turn (an interrupt ends them without a
+        // notification); background work keeps going.
+        self.state
+            .store
+            .with_subwork(&tid, |t| t.end_foreground(orch_core::now()));
         if let Err(e) = self.state.store.add_session_usage(&sid, &usage).await {
             tracing::warn!(error = %e, "add usage failed");
         }
@@ -765,6 +826,14 @@ impl Runner {
     async fn finish(&mut self, code: Option<i32>) {
         self.flush(true).await;
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        // The process is gone, and with it everything it was running.
+        if self
+            .state
+            .store
+            .with_subwork(&tid, |t| t.end_all(orch_core::now()))
+        {
+            self.state.emit_task_updated_quiet(&tid).await;
+        }
         {
             let mut s = lock(&self.state.sessions);
             if s.get(&tid).is_some_and(|h| Arc::ptr_eq(h, &self.handle)) {

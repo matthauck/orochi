@@ -62,14 +62,18 @@ fn tool_and_followup_with_partials() {
         1
     );
     let tu = evs.iter().find_map(|e| match e {
-        HarnessEvent::ToolUse { id, name, input } => Some((id, name, input)),
+        HarnessEvent::ToolUse {
+            id, name, input, ..
+        } => Some((id, name, input)),
         _ => None,
     });
     let (id, name, input) = tu.expect("tool use");
     assert_eq!(name, "Bash");
     assert_eq!(input["command"], "echo orch-ok");
     let tr = evs.iter().find_map(|e| match e {
-        HarnessEvent::ToolResult { id, ok, summary } => Some((id, *ok, summary)),
+        HarnessEvent::ToolResult {
+            id, ok, summary, ..
+        } => Some((id, *ok, summary)),
         _ => None,
     });
     let (rid, ok, summary) = tr.expect("tool result");
@@ -235,4 +239,107 @@ fn recorded_empty_thinking_yields_only_a_marker() {
     let evs = parse("tool_partial.jsonl", true);
     assert!(thinking(&evs).iter().all(|t| t.is_empty()));
     assert!(!thinking(&evs).is_empty());
+}
+
+#[test]
+fn subagent_and_background_task() {
+    use orch_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus};
+    let evs = parse("subagent_background.jsonl", false);
+    let subs: Vec<&W> = evs
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::SubWork(w) => Some(w),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(subs.len(), 5, "{subs:?}");
+    assert!(
+        matches!(subs[0], W::Started { id, kind: SubWorkKind::Subagent, label, detail: Some(d), backgrounded: false }
+        if id == "toolu_017JBy8hSBXofZw5B6Y72HuJ" && label == "Read a.txt and report contents" && d == "general-purpose")
+    );
+    // The background command comes from the Bash tool_use input, not the description.
+    assert!(
+        matches!(subs[1], W::Started { id, kind: SubWorkKind::Background, label, detail: Some(d), backgrounded: true }
+        if id == "toolu_01DUGmxNvBbMd3XYh6Wq5TeE" && label == "Run delayed echo in background" && d == "sleep 15; echo bgdone")
+    );
+    assert!(
+        matches!(subs[2], W::Progress { tool_uses: Some(1), current_tool: Some(t), .. } if t == "Read")
+    );
+    assert!(matches!(
+        subs[3],
+        W::Ended {
+            status: SubWorkStatus::Done,
+            ..
+        }
+    ));
+    assert!(
+        matches!(subs[4], W::Ended { id, status: SubWorkStatus::Done } if id == "toolu_01DUGmxNvBbMd3XYh6Wq5TeE")
+    );
+
+    // The subagent's own Read call is tagged with its parent, and its prompt/report never
+    // become top-level output.
+    let nested: Vec<_> = evs
+        .iter()
+        .filter(|e| matches!(e, HarnessEvent::ToolUse { parent: Some(p), .. } if p == "toolu_017JBy8hSBXofZw5B6Y72HuJ"))
+        .collect();
+    assert_eq!(nested.len(), 1);
+    assert!(evs.iter().any(|e| matches!(e, HarnessEvent::ToolResult { parent: Some(_), summary, .. } if summary.contains("hi"))));
+    // Two turns: "finished" (result arrives while the background task still runs), then the
+    // unprompted continuation after the task notification.
+    assert_eq!(
+        evs.iter()
+            .filter(|e| matches!(e, HarnessEvent::TurnEnd { .. }))
+            .count(),
+        2
+    );
+    let first_end = evs
+        .iter()
+        .position(|e| matches!(e, HarnessEvent::TurnEnd { .. }))
+        .unwrap();
+    let bg_end = evs.iter().position(|e| matches!(e, HarnessEvent::SubWork(W::Ended { id, .. }) if id == "toolu_01DUGmxNvBbMd3XYh6Wq5TeE")).unwrap();
+    assert!(
+        bg_end > first_end,
+        "background task outlives the first turn"
+    );
+}
+
+#[test]
+fn background_subagent_and_failed_bash() {
+    use orch_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus};
+    let evs = parse("background_agent_failed_bash.jsonl", false);
+    let subs: Vec<&W> = evs
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::SubWork(w) => Some(w),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        subs[0],
+        W::Started {
+            kind: SubWorkKind::Subagent,
+            backgrounded: true,
+            ..
+        }
+    ));
+    assert!(subs.iter().any(|w| matches!(
+        w,
+        W::Ended {
+            status: SubWorkStatus::Failed,
+            ..
+        }
+    )));
+    // The subagent's own foreground Bash (owned_by_subagent) is not tracked as background work.
+    let starts = subs
+        .iter()
+        .filter(|w| matches!(w, W::Started { .. }))
+        .count();
+    assert_eq!(starts, 2, "{subs:?}");
+    // Three results: the launch turn plus two unprompted continuation turns.
+    assert_eq!(
+        evs.iter()
+            .filter(|e| matches!(e, HarnessEvent::TurnEnd { .. }))
+            .count(),
+        3
+    );
 }

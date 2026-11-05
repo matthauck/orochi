@@ -1,0 +1,111 @@
+// Pure logic for subagents / background tasks: classify tool calls, resolve their status, label them.
+
+import { formatSeconds } from './activity';
+import type { SubWork, SubWorkActivity, SubWorkStatus, TranscriptEntry } from './types';
+
+type ToolUse = Extract<TranscriptEntry, { type: 'tool_use' }>;
+type ToolResult = Extract<TranscriptEntry, { type: 'tool_result' }>;
+
+export const isSubagentTool = (name: string): boolean => name === 'Task' || name === 'Agent';
+
+export function isBackgroundBash(name: string, input: unknown): boolean {
+  return name === 'Bash' && !!input && typeof input === 'object' && (input as { run_in_background?: unknown }).run_in_background === true;
+}
+
+export type SubKind = 'subagent' | 'background';
+
+/** Which kind of sub-work a tool call starts, if any. */
+export function subKindOf(name: string, input: unknown): SubKind | null {
+  if (isSubagentTool(name)) return 'subagent';
+  if (isBackgroundBash(name, input)) return 'background';
+  return null;
+}
+
+/** Nested (subagent-made) entries carry the parent Task/Agent call's id. */
+export function parentOf(e: TranscriptEntry): string | null {
+  return (e.type === 'tool_use' || e.type === 'tool_result') && e.parent_tool_use_id ? e.parent_tool_use_id : null;
+}
+
+export function allSubWork(a: SubWorkActivity | null | undefined): SubWork[] {
+  return a ? [...a.subagents, ...a.background] : [];
+}
+
+export function runningSubWork(a: SubWorkActivity | null | undefined): SubWork[] {
+  return allSubWork(a).filter((w) => w.status === 'running');
+}
+
+/** `2 subagents · 1 background`, or null when nothing is running. */
+export function subworkSummary(a: SubWorkActivity | null | undefined): string | null {
+  if (!a) return null;
+  const s = a.subagents.filter((w) => w.status === 'running').length;
+  const b = a.background.filter((w) => w.status === 'running').length;
+  const parts: string[] = [];
+  if (s) parts.push(`${s} subagent${s === 1 ? '' : 's'}`);
+  if (b) parts.push(`${b} background`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/** Compact form for list rows: `2 agents · 1 bg`. */
+export function subworkShort(a: SubWorkActivity | null | undefined): string | null {
+  const full = subworkSummary(a);
+  return full ? full.replace(/ subagents?/, (m) => (m.trim() === 'subagent' ? ' agent' : ' agents')).replace(' background', ' bg') : null;
+}
+
+export interface SubState {
+  status: SubWorkStatus;
+  startedAt: string;
+  endedAt: string | null;
+  toolUses: number | null;
+  currentTool: string | null;
+}
+
+/**
+ * Status of a Task/Agent or background-Bash call. The daemon's `activity` is authoritative while it
+ * knows the id (a background launch's own tool_result is only an ack). Otherwise the tool result decides
+ * (ok = done), and a call without a result is running.
+ */
+export function subState(use: ToolUse, result: ToolResult | null, a: SubWorkActivity | null | undefined): SubState {
+  const w = allSubWork(a).find((x) => x.id === use.tool_use_id);
+  if (w) return { status: w.status, startedAt: w.started_at, endedAt: w.ended_at ?? null, toolUses: w.tool_uses, currentTool: w.current_tool ?? null };
+  if (result) return { status: result.ok ? 'done' : 'failed', startedAt: use.ts, endedAt: result.ts, toolUses: null, currentTool: null };
+  return { status: 'running', startedAt: use.ts, endedAt: null, toolUses: null, currentTool: null };
+}
+
+function secondsBetween(a: string, b: number): number | null {
+  const t = Date.parse(a);
+  return Number.isNaN(t) ? null : Math.max(0, Math.floor((b - t) / 1000));
+}
+
+/** `running 42s`, `done in 1m 03s`, `failed after 5s`, `stopped after 8s`. */
+export function subStatusText(s: SubState, now = Date.now()): string {
+  const end = s.endedAt ? Date.parse(s.endedAt) : now;
+  const secs = secondsBetween(s.startedAt, Number.isNaN(end) ? now : end);
+  const d = secs === null ? '' : formatSeconds(secs);
+  switch (s.status) {
+    case 'running': return d ? `running ${d}` : 'running';
+    case 'done': return d ? `done in ${d}` : 'done';
+    case 'failed': return d ? `failed after ${d}` : 'failed';
+    case 'stopped': return d ? `stopped after ${d}` : 'stopped';
+  }
+}
+
+/** Block title: `Subagent: read the file` / `Running in background: sleep 20`. */
+export function subTitle(kind: SubKind, name: string, input: unknown): string {
+  const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : '');
+  if (kind === 'subagent') return `Subagent: ${str('description') || str('subagent_type') || name}`;
+  return `Running in background: ${str('command') || str('description') || name}`;
+}
+
+/** Subagents' own calls by parent id, in order. */
+export function nestedByParent(entries: readonly TranscriptEntry[]): Map<string, ToolUse[]> {
+  const m = new Map<string, ToolUse[]>();
+  for (const e of entries) {
+    if (e.type === 'tool_use' && e.parent_tool_use_id) {
+      const l = m.get(e.parent_tool_use_id);
+      if (l) l.push(e);
+      else m.set(e.parent_tool_use_id, [e]);
+    }
+  }
+  return m;
+}

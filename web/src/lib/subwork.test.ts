@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import { nestedByParent, parentOf, subKindOf, subState, subStatusText, subTitle, subworkSummary } from './subwork';
+import type { SubWorkActivity, TranscriptEntry } from './types';
+
+type Use = Extract<TranscriptEntry, { type: 'tool_use' }>;
+type Res = Extract<TranscriptEntry, { type: 'tool_result' }>;
+let seq = 0;
+const use = (id: string, name: string, input: unknown = {}, ts = '2026-01-01T00:00:00Z', parent?: string): Use =>
+  ({ seq: ++seq, task_id: 'T', session_id: null, ts, type: 'tool_use', tool_use_id: id, name, input, parent_tool_use_id: parent }) as Use;
+const res = (id: string, ok = true, ts = '2026-01-01T00:01:03Z'): Res =>
+  ({ seq: ++seq, task_id: 'T', session_id: null, ts, type: 'tool_result', tool_use_id: id, ok, summary: '' }) as Res;
+const w = (id: string, status: 'running' | 'done' | 'failed' | 'stopped', ended?: string) => ({
+  id, label: id, backgrounded: true, status, started_at: '2026-01-01T00:00:00Z', ended_at: ended ?? null, tool_uses: 2, current_tool: 'Read',
+});
+
+describe('classification', () => {
+  it('recognises subagents (Agent and legacy Task) and background Bash only', () => {
+    expect(subKindOf('Agent', {})).toBe('subagent');
+    expect(subKindOf('Task', {})).toBe('subagent');
+    expect(subKindOf('Bash', { command: 'sleep 1', run_in_background: true })).toBe('background');
+    expect(subKindOf('Bash', { command: 'ls' })).toBeNull();
+    expect(subKindOf('Bash', null)).toBeNull();
+    expect(subKindOf('Read', {})).toBeNull();
+  });
+  it('finds nested calls and groups them by parent', () => {
+    const n = use('n', 'Read', {}, undefined, 'a');
+    expect(parentOf(n)).toBe('a');
+    expect(parentOf(use('a', 'Agent'))).toBeNull();
+    const m = nestedByParent([use('a', 'Agent'), n, use('m', 'Grep', {}, undefined, 'a')]);
+    expect(m.get('a')?.map((x) => x.tool_use_id)).toEqual(['n', 'm']);
+  });
+});
+
+describe('summary and titles', () => {
+  it('summarises only what runs', () => {
+    expect(subworkSummary(undefined)).toBeNull();
+    const a: SubWorkActivity = { subagents: [w('a', 'running'), w('b', 'running'), w('c', 'done')], background: [w('d', 'running')] };
+    expect(subworkSummary(a)).toBe('2 subagents · 1 background');
+    expect(subworkSummary({ subagents: [w('a', 'running')], background: [] })).toBe('1 subagent');
+    expect(subworkSummary({ subagents: [w('a', 'done')], background: [w('b', 'failed')] })).toBeNull();
+  });
+  it('titles', () => {
+    expect(subTitle('subagent', 'Agent', { description: 'read the file' })).toBe('Subagent: read the file');
+    expect(subTitle('background', 'Bash', { command: 'sleep 20', run_in_background: true })).toBe('Running in background: sleep 20');
+  });
+});
+
+describe('subState / subStatusText', () => {
+  const t0 = Date.parse('2026-01-01T00:00:42Z');
+  it('prefers the daemon activity over the tool result (a background launch ack is not the end)', () => {
+    const a: SubWorkActivity = { subagents: [], background: [w('b', 'running')] };
+    const s = subState(use('b', 'Bash'), res('b'), a);
+    expect(s.status).toBe('running');
+    expect(subStatusText(s, t0)).toBe('running 42s');
+  });
+  it('uses ended_at once finished', () => {
+    const a: SubWorkActivity = { subagents: [w('a', 'done', '2026-01-01T00:01:03Z')], background: [] };
+    expect(subStatusText(subState(use('a', 'Agent'), res('a'), a))).toBe('done in 1m 03s');
+    const f: SubWorkActivity = { subagents: [w('a', 'failed', '2026-01-01T00:00:05Z')], background: [] };
+    expect(subStatusText(subState(use('a', 'Agent'), null, f))).toBe('failed after 5s');
+    const st: SubWorkActivity = { subagents: [w('a', 'stopped', '2026-01-01T00:00:08Z')], background: [] };
+    expect(subStatusText(subState(use('a', 'Agent'), null, st))).toBe('stopped after 8s');
+  });
+  it('falls back to the tool result, else running', () => {
+    expect(subState(use('a', 'Agent'), res('a'), undefined)).toMatchObject({ status: 'done', endedAt: '2026-01-01T00:01:03Z' });
+    expect(subState(use('a', 'Agent'), res('a', false), undefined).status).toBe('failed');
+    const r = subState(use('a', 'Agent'), null, { subagents: [], background: [] });
+    expect(r.status).toBe('running');
+    expect(subStatusText(r, t0)).toBe('running 42s');
+  });
+});

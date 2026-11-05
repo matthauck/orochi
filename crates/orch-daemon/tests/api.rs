@@ -411,11 +411,13 @@ async fn streaming_transcript_mapping() {
             id: "toolu_1".into(),
             name: "Bash".into(),
             input: json!({"command": "ls"}),
+            parent: None,
         },
         HarnessEvent::ToolResult {
             id: "toolu_1".into(),
             ok: true,
             summary: "a b".into(),
+            parent: None,
         },
         HarnessEvent::AssistantText {
             delta: "done".into(),
@@ -2237,4 +2239,117 @@ async fn patch_task_settings_restarts_idle_session_with_new_args() {
     assert_eq!(st, 400);
     let (st, _) = patch_task(&e, "nope", json!({"model": "x"})).await;
     assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn subwork_is_tracked_and_nested_calls_are_grouped() {
+    use orch_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus, Usage};
+    let turn_end = || HarnessEvent::TurnEnd {
+        stop_reason: "end_turn".into(),
+        usage: Usage::default(),
+    };
+    let fake = FakeHarness::scripted(vec![
+        vec![
+            HarnessEvent::ToolUse {
+                id: "toolu_agent".into(),
+                name: "Agent".into(),
+                input: json!({"description": "read it", "subagent_type": "general-purpose"}),
+                parent: None,
+            },
+            HarnessEvent::SubWork(W::Started {
+                id: "toolu_agent".into(),
+                kind: SubWorkKind::Subagent,
+                label: "read it".into(),
+                detail: Some("general-purpose".into()),
+                backgrounded: false,
+            }),
+            HarnessEvent::SubWork(W::Progress {
+                id: "toolu_agent".into(),
+                tool_uses: Some(1),
+                current_tool: Some("Read".into()),
+            }),
+            HarnessEvent::ToolUse {
+                id: "toolu_read".into(),
+                name: "Read".into(),
+                input: json!({"file_path": "a.txt"}),
+                parent: Some("toolu_agent".into()),
+            },
+            HarnessEvent::ToolResult {
+                id: "toolu_read".into(),
+                ok: true,
+                summary: "hi".into(),
+                parent: Some("toolu_agent".into()),
+            },
+            HarnessEvent::SubWork(W::Ended {
+                id: "toolu_agent".into(),
+                status: SubWorkStatus::Done,
+            }),
+            HarnessEvent::ToolResult {
+                id: "toolu_agent".into(),
+                ok: true,
+                summary: "report".into(),
+                parent: None,
+            },
+            HarnessEvent::ToolUse {
+                id: "toolu_bg".into(),
+                name: "Bash".into(),
+                input: json!({"command": "sleep 20", "run_in_background": true}),
+                parent: None,
+            },
+            HarnessEvent::SubWork(W::Started {
+                id: "toolu_bg".into(),
+                kind: SubWorkKind::Background,
+                label: "sleep".into(),
+                detail: Some("sleep 20".into()),
+                backgrounded: true,
+            }),
+            turn_end(),
+        ],
+        vec![
+            HarnessEvent::SubWork(W::Ended {
+                id: "toolu_bg".into(),
+                status: SubWorkStatus::Done,
+            }),
+            turn_end(),
+        ],
+    ]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+    let tid = t["id"].as_str().unwrap();
+    let v = e.wait_turns(tid, 1).await;
+    // The turn ended but the background task is still running.
+    assert_eq!(v["agent_state"], "idle");
+    let act = &v["activity"];
+    assert_eq!(act["subagents"][0]["status"], "done");
+    assert_eq!(act["subagents"][0]["label"], "read it");
+    assert_eq!(act["subagents"][0]["tool_uses"], 1);
+    assert!(act["subagents"][0]["ended_at"].is_string());
+    assert_eq!(act["background"][0]["status"], "running");
+    assert_eq!(act["background"][0]["detail"], "sleep 20");
+    // Nested entries carry their parent; top-level ones do not.
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let entries = tr["entries"].as_array().unwrap();
+    let read = entries
+        .iter()
+        .find(|x| x["tool_use_id"] == "toolu_read" && x["type"] == "tool_use")
+        .unwrap();
+    assert_eq!(read["parent_tool_use_id"], "toolu_agent");
+    let agent = entries
+        .iter()
+        .find(|x| x["tool_use_id"] == "toolu_agent" && x["type"] == "tool_use")
+        .unwrap();
+    assert!(agent.get("parent_tool_use_id").is_none());
+    // The list endpoint carries it too, and a second turn finishing the task clears it.
+    let (_, list) = e.get("/api/tasks").await;
+    assert_eq!(list[0]["activity"]["background"][0]["status"], "running");
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "next"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    let v = e.wait_turns(tid, 2).await;
+    assert_eq!(v["activity"]["background"][0]["status"], "done");
 }

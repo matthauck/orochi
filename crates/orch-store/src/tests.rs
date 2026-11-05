@@ -399,6 +399,7 @@ async fn transcript_append_upsert_list() {
                 tool_use_id: "tu".into(),
                 name: "Bash".into(),
                 input: json!({"command":"ls"}),
+                parent_tool_use_id: None,
             },
         )
         .await

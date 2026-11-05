@@ -35,6 +35,26 @@ export interface Slot {
   last_reset: string | null;
 }
 
+/** A subagent or background task of the task's live session (docs/api.md `SubWork`). */
+export type SubWorkStatus = 'running' | 'done' | 'failed' | 'stopped';
+export interface SubWork {
+  /** The `tool_use_id` that started it. */
+  id: string;
+  label: string;
+  /** Subagent type, or the background command. */
+  detail?: string | null;
+  backgrounded: boolean;
+  status: SubWorkStatus;
+  started_at: string;
+  ended_at?: string | null;
+  tool_uses: number;
+  current_tool?: string | null;
+}
+export interface SubWorkActivity {
+  subagents: SubWork[];
+  background: SubWork[];
+}
+
 export interface TaskView {
   id: string;
   title: string;
@@ -57,6 +77,8 @@ export interface TaskView {
   repo_name: string | null;
   slot_name: string | null;
   waiting_since: string | null;
+  /** Running (and recently finished) subagents / background tasks. */
+  activity?: SubWorkActivity;
   // M3 (docs/api-m3.md)
   snoozed_until: string | null;
   snooze_until_activity: boolean;
@@ -80,8 +102,8 @@ export type TranscriptEntry = EntryBase &
     | { type: 'user_message'; text: string; queued: boolean }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }
-    | { type: 'tool_use'; tool_use_id: string; name: string; input: unknown }
-    | { type: 'tool_result'; tool_use_id: string; ok: boolean; summary: string }
+    | { type: 'tool_use'; tool_use_id: string; name: string; input: unknown; parent_tool_use_id?: string | null }
+    | { type: 'tool_result'; tool_use_id: string; ok: boolean; summary: string; parent_tool_use_id?: string | null }
     | {
         type: 'permission_prompt';
         permission_id: string;

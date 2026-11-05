@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
+  import { nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
   import { decide, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
@@ -10,18 +11,26 @@
 
   const entries = $derived(store.transcripts[task.id] ?? []);
 
+  type Use = Extract<TranscriptEntry, { type: 'tool_use' }>;
+  type Res = Extract<TranscriptEntry, { type: 'tool_result' }>;
   type Block =
     | { kind: 'entry'; e: TranscriptEntry }
-    | { kind: 'tool'; use: Extract<TranscriptEntry, { type: 'tool_use' }>; result: Extract<TranscriptEntry, { type: 'tool_result' }> | null };
+    | { kind: 'tool'; use: Use; result: Res | null; sub: SubKind | null };
+
+  const results = $derived.by(() => {
+    const m = new Map<string, Res>();
+    for (const e of entries) if (e.type === 'tool_result') m.set(e.tool_use_id, e);
+    return m;
+  });
+  const nested = $derived(nestedByParent(entries));
 
   const blocks = $derived.by(() => {
     const out: Block[] = [];
-    const results = new Map<string, Extract<TranscriptEntry, { type: 'tool_result' }>>();
-    for (const e of entries) if (e.type === 'tool_result') results.set(e.tool_use_id, e);
     const used = new Set<string>();
     for (const e of entries) {
+      if (parentOf(e)) continue; // a subagent's own call: drawn inside its Agent block
       if (e.type === 'tool_use') {
-        out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null });
+        out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) });
         used.add(e.tool_use_id);
       } else if (e.type === 'tool_result') {
         if (!used.has(e.tool_use_id)) out.push({ kind: 'entry', e }); // orphan result
@@ -31,11 +40,13 @@
   });
 
   // Live indicator: "Thinking…" / "Running <tool>…" with an elapsed counter, ticking once a second.
-  const activity = $derived(activityOf(task.agent_state, entries));
+  const activity = $derived(activityOf(task.agent_state, entries, task.activity));
+  // Sub-work blocks show an elapsed time too, so keep ticking while any is running.
+  const subRunning = $derived(runningSubWork(task.activity).length > 0 || blocks.some((b) => b.kind === 'tool' && b.sub && !b.result));
   let nowMs = $state(Date.now());
   let timer: ReturnType<typeof setInterval> | undefined;
   $effect(() => {
-    if (activity.kind === 'none') return;
+    if (activity.kind === 'none' && !subRunning) return;
     nowMs = Date.now();
     timer = setInterval(() => (nowMs = Date.now()), 1000);
     return () => clearInterval(timer);
@@ -70,7 +81,52 @@
     <div class="col">
       {#if entries.length === 0}<div class="empty">No messages yet. The agent's first reply will appear here.</div>{/if}
       {#each blocks as b, bi (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
-        {#if b.kind === 'tool'}
+        {#if b.kind === 'tool' && b.sub}
+          {@const u = b.use}
+          {@const st = subState(u, b.result, task.activity)}
+          {@const kids = nested.get(u.tool_use_id) ?? []}
+          {@const inp = (u.input ?? {}) as Record<string, unknown>}
+          <div class="tool subw" class:err={st.status === 'failed'} class:run={st.status === 'running'} class:chain={blocks[bi - 1]?.kind === 'tool'}
+            data-subwork={st.status} data-kind={b.sub} data-tool-use={u.tool_use_id}>
+            <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
+              <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
+              <span class="tname">{subTitle(b.sub, u.name, u.input)}</span>
+              <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
+              <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
+            </button>
+            {#if open[u.seq]}
+              <div class="tbody">
+                {#if b.sub === 'subagent'}
+                  {#if typeof inp.subagent_type === 'string'}<div class="lbl">Type</div><div class="mono small">{inp.subagent_type}{#if inp.run_in_background === true} · in background{/if}</div>{/if}
+                  {#if typeof inp.prompt === 'string'}<div class="lbl">Prompt</div><pre class="code">{inp.prompt}</pre>{/if}
+                  <div class="lbl">Tool calls{kids.length ? ` (${kids.length})` : ''}</div>
+                  {#if kids.length === 0}<div class="small dim">{st.status === 'running' ? 'none yet…' : 'none'}</div>{/if}
+                  {#each kids as k (k.seq)}
+                    {@const kr = results.get(k.tool_use_id)}
+                    <div class="kid" class:err={kr && !kr.ok}>
+                      <button class="thead" onclick={() => (open[k.seq] = !open[k.seq])} aria-expanded={!!open[k.seq]}>
+                        <span class="caret">{open[k.seq] ? '▾' : '▸'}</span>
+                        <span class="tname">{k.name}</span>
+                        <span class="tsum mono">{summarizeInput(k.name, k.input)}</span>
+                        <span class="tstat">{#if !kr}<span class="spin"></span>{:else if kr.ok}✓{:else}✗{/if}</span>
+                      </button>
+                      {#if open[k.seq]}
+                        <div class="tbody"><pre class="code">{prettyJson(k.input)}</pre><pre class="code">{kr ? kr.summary : '(running…)'}</pre></div>
+                      {/if}
+                    </div>
+                  {/each}
+                  <div class="lbl">Report</div>
+                  <pre class="code">{st.status === 'running' ? (b.result && inp.run_in_background === true ? '(running in the background…)' : '(running…)') : b.result ? b.result.summary : '(none)'}</pre>
+                {:else}
+                  <div class="lbl">Command</div>
+                  <pre class="code">{typeof inp.command === 'string' ? inp.command : prettyJson(u.input)}</pre>
+                  {#if typeof inp.description === 'string'}<div class="small dim">{inp.description}</div>{/if}
+                  {#if st.status !== 'running' && b.result}<div class="lbl">Launch output</div><pre class="code">{b.result.summary}</pre>{/if}
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {:else if b.kind === 'tool'}
           {@const u = b.use}
           <div class="tool" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
             <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
@@ -194,6 +250,19 @@
   .tsum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: var(--fs-xs); }
   .tstat { color: var(--ok); font-size: var(--fs-xs); font-weight: 600; }
   .tool.err .tstat { color: var(--err); }
+  /* subagents and background tasks: a distinct block with an accent rail while running */
+  .tool.subw { border-left: 3px solid var(--border-strong); }
+  .tool.subw.run { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev)); }
+  .tool.subw[data-subwork='done'] { border-left-color: color-mix(in srgb, var(--ok) 60%, var(--border)); }
+  .tool.subw.err { border-left-color: var(--err); }
+  .tool.subw .tsum { font-family: var(--sans); font-variant-numeric: tabular-nums; }
+  .tool.subw.run .tstat { color: var(--accent); }
+  .kid { margin: 2px 0; border-left: 2px solid var(--border); }
+  .kid.err { border-left-color: var(--err); }
+  .kid .thead { padding-top: 1px; padding-bottom: 1px; }
+  :global(.flash) { animation: flash 1.4s ease-out; }
+  @keyframes flash { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); } to { box-shadow: 0 0 0 3px transparent; } }
+  .small { font-size: var(--fs-xs); } .dim { color: var(--fg-faint); }
   .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .tbody { border-top: 1px solid var(--border); padding: var(--sp-2) var(--sp-3) var(--sp-3); }

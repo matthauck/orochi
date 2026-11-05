@@ -181,6 +181,7 @@ fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewR
                     task.effort.as_deref(),
                 )
             }),
+            activity: Default::default(),
             task,
         },
     })
@@ -320,7 +321,10 @@ impl Store {
         row.as_ref()
             .map(|r| view_from_row(r, self.settings_config().as_deref()))
             .transpose()?
-            .map(|r| r.view)
+            .map(|mut r| {
+                r.view.activity = self.subwork_activity(&r.view.task.id);
+                r.view
+            })
             .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
     }
 
@@ -343,7 +347,8 @@ impl Store {
             .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {
-            let v = view_from_row(r, self.settings_config().as_deref())?;
+            let mut v = view_from_row(r, self.settings_config().as_deref())?;
+            v.view.activity = self.subwork_activity(&v.view.task.id);
             if filter.turn.map_or(true, |t| t == v.view.turn) {
                 out.push(v);
             }

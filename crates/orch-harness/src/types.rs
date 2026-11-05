@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use orch_core::{Decision, SessionId, TaskId, Usage};
+use orch_core::{Decision, SessionId, SubWorkEvent, TaskId, Usage};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -123,13 +123,19 @@ pub enum HarnessEvent {
         id: String,
         name: String,
         input: Value,
+        /// `Some(tool_use id of the Task/Agent call)` when a subagent made this call.
+        parent: Option<String>,
     },
     ToolResult {
         id: String,
         ok: bool,
         /// Truncated text of the result.
         summary: String,
+        /// As on `ToolUse`: the result of a subagent's own call.
+        parent: Option<String>,
     },
+    /// A subagent or background task started, progressed or ended (see PROTOCOL.md).
+    SubWork(SubWorkEvent),
     /// NOT emitted by the Claude adapter: its permission prompts arrive at the daemon via the
     /// `mcp__orch__approve` MCP tool (see PROTOCOL.md). Kept for harnesses that stream them
     /// (and for `FakeHarness`).

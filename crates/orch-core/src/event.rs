@@ -115,6 +115,9 @@ pub struct TaskView {
     /// by the store from the daemon's config; `None` only when no config is attached (tests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective: Option<crate::EffectiveSettings>,
+    /// Running (and recently finished) subagents / background tasks of the live session.
+    #[serde(default)]
+    pub activity: crate::SubWorkActivity,
 }
 
 #[cfg(test)]

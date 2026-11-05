@@ -10,6 +10,8 @@
   import NotFound from './NotFound.svelte';
   import RulesView from './RulesView.svelte';
   import PrTable from './PrTable.svelte';
+  import { tick } from 'svelte';
+  import { subworkSummary } from '../lib/subwork';
 
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
@@ -40,6 +42,18 @@
     if (e.isComposing) return;
     if (e.key === 'Enter') { e.preventDefault(); void commit(el, 'enter'); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished = true; cancelRename(); }
+  }
+  const subSummary = $derived(task ? subworkSummary(task.activity) : null);
+  /** Jump to the running subagents / background tasks in the transcript. */
+  async function showSubWork() {
+    if (ui.tab !== 'transcript') {
+      setTab('transcript');
+      await tick();
+    }
+    const el = document.querySelector<HTMLElement>('[data-scroll] [data-subwork="running"]') ?? document.querySelector<HTMLElement>('[data-scroll] .activity');
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el?.classList.add('flash');
+    setTimeout(() => el?.classList.remove('flash'), 1400);
   }
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
 </script>
@@ -118,7 +132,7 @@
           </div>
         </div>
         <div class="r2">
-          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}</div>
+          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
           <div class="sub">
             <span>{task.repo_name}</span>
             {#if task.branch}<span class="mono">{task.branch}</span>{/if}
@@ -177,7 +191,12 @@
   .title.editing { margin: -3px 0 -4px; }
   .rename { width: 100%; font: inherit; letter-spacing: inherit; line-height: inherit; padding: 2px 8px; margin-left: -9px; border-radius: var(--r); border: 1px solid var(--accent); background: var(--bg); color: var(--fg); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
   .r2 { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); margin-top: var(--sp-2); }
-  .status { display: flex; gap: var(--sp-1); }
+  .status { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
+  .subchip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; line-height: 20px; padding: 0 9px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+  .subchip:hover { background: color-mix(in srgb, var(--accent) 18%, var(--bg-elev)); }
+  .subchip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: subpulse 1.2s ease-in-out infinite; }
+  @keyframes subpulse { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .subchip i { animation: none; } }
   .sub { display: flex; gap: var(--sp-3); color: var(--fg-dim); font-size: var(--fs-sm); flex: 1; min-width: 0; flex-wrap: wrap; }
   .sub span { white-space: nowrap; }
   .sub span + span::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
