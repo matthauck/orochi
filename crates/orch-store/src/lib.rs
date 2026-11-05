@@ -1,27 +1,103 @@
 //! orch-store: SQLite persistence (sqlx runtime query API, embedded migrations).
 //!
-//! Stub: the store agent implements `Store` and adds `migrations/` (use
-//! `sqlx::migrate!("./migrations")`).
+//! `Store` is a cheap-to-clone handle around a `SqlitePool`; share it as
+//! `Store` or `Arc<Store>`. Each area lives in its own module as `impl Store`.
+//!
+//! Conventions: ids are ULID strings, timestamps are RFC 3339 UTC TEXT with a
+//! fixed nanosecond (lossless) format (so they sort lexicographically), enums are
+//! snake_case TEXT, JSON payloads are TEXT.
+
+mod audit;
+mod inbox;
+mod permissions;
+mod repos;
+mod sessions;
+mod slots;
+mod tasks;
+mod transcript;
+mod turns;
+mod usage;
+mod util;
 
 use std::path::Path;
+use std::str::FromStr;
+use std::time::Duration;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::SqlitePool;
+
+pub use audit::AuditEntry;
+pub use permissions::{AllowRule, PermissionRecord};
+pub use tasks::{NewTask, TaskFilter, TaskPatch};
+pub use usage::{DailyUsage, UsageReport};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
     Db(#[from] sqlx::Error),
+    #[error("migration error: {0}")]
+    Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("not found: {0}")]
     NotFound(String),
+    /// State conflict, e.g. permission already resolved.
+    #[error("conflict: {0}")]
+    Conflict(String),
+    /// Stored data could not be decoded (bad JSON / enum / timestamp).
+    #[error("corrupt data: {0}")]
+    Corrupt(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 }
+
+pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// Handle to the database.
 #[derive(Clone)]
 pub struct Store {
-    pub pool: sqlx::SqlitePool,
+    pub pool: SqlitePool,
 }
 
 impl Store {
-    /// Open (creating if needed) the database at `path`. TODO: WAL + migrations.
-    pub async fn open(_path: &Path) -> Result<Self, StoreError> {
-        Err(StoreError::NotFound("Store::open not implemented".into()))
+    /// Open (creating if needed) the database at `path`: WAL mode, foreign
+    /// keys on, migrations applied.
+    pub async fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(opts)
+            .await?;
+        Self::from_pool(pool).await
+    }
+
+    /// Private in-memory database (single connection) for tests.
+    pub async fn open_in_memory() -> Result<Self> {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(opts)
+            .await?;
+        Self::from_pool(pool).await
+    }
+
+    async fn from_pool(pool: SqlitePool) -> Result<Self> {
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        Ok(Self { pool })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,268 @@
+use crate::util::*;
+use crate::{Result, Store, StoreError};
+use orch_core::event::TaskView;
+use orch_core::{
+    derive_turn, now, AgentState, RepoId, SlotId, Task, TaskId, TaskKind, Timestamp, Turn,
+    TurnInputs,
+};
+use sqlx::sqlite::SqliteRow;
+use sqlx::Row;
+
+/// Fields for a new task.
+#[derive(Debug, Clone)]
+pub struct NewTask {
+    pub title: String,
+    pub repo_id: RepoId,
+    pub kind: TaskKind,
+    pub slot_id: Option<SlotId>,
+    pub branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub pr_number: Option<u64>,
+}
+
+impl NewTask {
+    pub fn new(repo_id: RepoId, title: impl Into<String>, kind: TaskKind) -> Self {
+        Self {
+            title: title.into(),
+            repo_id,
+            kind,
+            slot_id: None,
+            branch: None,
+            base_commit: None,
+            pr_number: None,
+        }
+    }
+}
+
+/// Partial update. Outer `None` = leave unchanged; `Some(None)` = set NULL.
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub slot_id: Option<Option<SlotId>>,
+    pub branch: Option<Option<String>>,
+    pub base_commit: Option<Option<String>>,
+    pub pr_number: Option<Option<u64>>,
+    pub done_at: Option<Option<Timestamp>>,
+    /// "Last seen" snapshot turn number.
+    pub seen_turn: Option<Option<u32>>,
+    pub snoozed_until: Option<Option<Timestamp>>,
+}
+
+/// Filter for `list_task_views` (mirrors `GET /api/tasks`).
+#[derive(Debug, Clone, Default)]
+pub struct TaskFilter {
+    pub include_done: bool,
+    pub repo_id: Option<RepoId>,
+    pub turn: Option<Turn>,
+}
+
+pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
+    Ok(Task {
+        id: TaskId(r.try_get("id")?),
+        title: r.try_get("title")?,
+        repo_id: RepoId(r.try_get("repo_id")?),
+        slot_id: r.try_get::<Option<String>, _>("slot_id")?.map(SlotId),
+        branch: r.try_get("branch")?,
+        kind: parse_enum(&r.try_get::<String, _>("kind")?)?,
+        base_commit: r.try_get("base_commit")?,
+        pr_number: r.try_get::<Option<i64>, _>("pr_number")?.map(|n| n as u64),
+        created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+        updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
+        done_at: parse_ts_opt(r.try_get("done_at")?)?,
+        seen_turn: r.try_get::<Option<i64>, _>("seen_turn")?.map(|n| n as u32),
+    })
+}
+
+/// A task view plus fields only the store needs (snooze, oldest pending perm).
+pub(crate) struct ViewRow {
+    pub view: TaskView,
+    pub snoozed_until: Option<Timestamp>,
+}
+
+const VIEW_SQL: &str = "
+SELECT t.*, r.name AS repo_name, s.name AS slot_name,
+  (SELECT x.state FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS agent_state,
+  (SELECT x.state_changed_at FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS state_changed_at,
+  (SELECT COUNT(*) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS pending,
+  (SELECT MIN(p.requested_at) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS oldest_pending,
+  (SELECT COUNT(*) FROM turns u WHERE u.task_id=t.id) AS turn_count
+FROM tasks t
+LEFT JOIN repos r ON r.id = t.repo_id
+LEFT JOIN slots s ON s.id = t.slot_id";
+
+fn view_from_row(r: &SqliteRow) -> Result<ViewRow> {
+    let task = task_from_row(r)?;
+    let agent_state: Option<AgentState> = r
+        .try_get::<Option<String>, _>("agent_state")?
+        .map(|s| parse_enum(&s))
+        .transpose()?;
+    let pending = r.try_get::<i64, _>("pending")? as u32;
+    let turn = derive_turn(&TurnInputs {
+        done: task.done_at.is_some(),
+        has_slot: task.slot_id.is_some(),
+        pending_permission: pending > 0,
+        agent_state,
+        waiting_on_others: false,
+    });
+    let waiting_since = if turn == Turn::Me {
+        let oldest = parse_ts_opt(r.try_get("oldest_pending")?)?;
+        let changed = parse_ts_opt(r.try_get("state_changed_at")?)?;
+        Some(oldest.or(changed).unwrap_or(task.updated_at))
+    } else {
+        None
+    };
+    Ok(ViewRow {
+        snoozed_until: parse_ts_opt(r.try_get("snoozed_until")?)?,
+        view: TaskView {
+            turn,
+            agent_state,
+            pending_permissions: pending,
+            turn_count: r.try_get::<i64, _>("turn_count")? as u32,
+            repo_name: r.try_get("repo_name")?,
+            slot_name: r.try_get("slot_name")?,
+            waiting_since,
+            task,
+        },
+    })
+}
+
+impl Store {
+    pub async fn create_task(&self, new: &NewTask) -> Result<Task> {
+        let id = TaskId::new();
+        let at = ts(&now());
+        sqlx::query(
+            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,created_at,updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?)",
+        )
+        .bind(id.as_str())
+        .bind(&new.title)
+        .bind(new.repo_id.as_str())
+        .bind(new.slot_id.as_ref().map(|s| s.as_str().to_string()))
+        .bind(&new.branch)
+        .bind(enum_str(&new.kind))
+        .bind(&new.base_commit)
+        .bind(new.pr_number.map(|n| n as i64))
+        .bind(&at)
+        .bind(&at)
+        .execute(&self.pool)
+        .await?;
+        self.get_task(&id).await
+    }
+
+    pub async fn get_task(&self, id: &TaskId) -> Result<Task> {
+        self.find_task(id)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
+    }
+
+    pub async fn find_task(&self, id: &TaskId) -> Result<Option<Task>> {
+        let row = sqlx::query("SELECT * FROM tasks WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(task_from_row).transpose()
+    }
+
+    /// Apply a partial update atomically (single statement) and bump `updated_at`.
+    pub async fn update_task(&self, id: &TaskId, p: &TaskPatch) -> Result<Task> {
+        let row = sqlx::query(
+            "UPDATE tasks SET
+               title         = COALESCE(?1, title),
+               slot_id       = CASE WHEN ?2  THEN ?3  ELSE slot_id END,
+               branch        = CASE WHEN ?4  THEN ?5  ELSE branch END,
+               base_commit   = CASE WHEN ?6  THEN ?7  ELSE base_commit END,
+               pr_number     = CASE WHEN ?8  THEN ?9  ELSE pr_number END,
+               done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
+               seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
+               snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,
+               updated_at    = ?16
+             WHERE id = ?17 RETURNING *",
+        )
+        .bind(&p.title)
+        .bind(p.slot_id.is_some())
+        .bind(p.slot_id.clone().flatten().map(|s| s.0))
+        .bind(p.branch.is_some())
+        .bind(p.branch.clone().flatten())
+        .bind(p.base_commit.is_some())
+        .bind(p.base_commit.clone().flatten())
+        .bind(p.pr_number.is_some())
+        .bind(p.pr_number.flatten().map(|n| n as i64))
+        .bind(p.done_at.is_some())
+        .bind(p.done_at.flatten().map(|t| ts(&t)))
+        .bind(p.seen_turn.is_some())
+        .bind(p.seen_turn.flatten().map(|n| n as i64))
+        .bind(p.snoozed_until.is_some())
+        .bind(p.snoozed_until.flatten().map(|t| ts(&t)))
+        .bind(ts(&now()))
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(task_from_row)
+            .transpose()?
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
+    }
+
+    /// Bump `updated_at` without changing anything else.
+    pub async fn touch_task(&self, id: &TaskId) -> Result<()> {
+        sqlx::query("UPDATE tasks SET updated_at = ? WHERE id = ?")
+            .bind(ts(&now()))
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Tasks, newest-updated first. Default hides done tasks.
+    pub async fn list_tasks(&self, filter: &TaskFilter) -> Result<Vec<Task>> {
+        Ok(self
+            .list_task_views(filter)
+            .await?
+            .into_iter()
+            .map(|v| v.task)
+            .collect())
+    }
+
+    /// Tasks with derived status (`GET /api/tasks`), sorted by `updated_at` desc.
+    pub async fn list_task_views(&self, filter: &TaskFilter) -> Result<Vec<TaskView>> {
+        Ok(self
+            .view_rows(filter)
+            .await?
+            .into_iter()
+            .map(|r| r.view)
+            .collect())
+    }
+
+    pub async fn get_task_view(&self, id: &TaskId) -> Result<TaskView> {
+        let sql = format!("{VIEW_SQL} WHERE t.id = ?");
+        let row = sqlx::query(&sql)
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(view_from_row)
+            .transpose()?
+            .map(|r| r.view)
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
+    }
+
+    pub(crate) async fn view_rows(&self, filter: &TaskFilter) -> Result<Vec<ViewRow>> {
+        let sql = format!(
+            "{VIEW_SQL} WHERE (?1 OR t.done_at IS NULL) AND (?2 IS NULL OR t.repo_id = ?2)
+             ORDER BY t.updated_at DESC, t.id DESC"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(filter.include_done)
+            .bind(filter.repo_id.as_ref().map(|r| r.as_str().to_string()))
+            .fetch_all(&self.pool)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let v = view_from_row(r)?;
+            if filter.turn.map_or(true, |t| t == v.view.turn) {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
+}
