@@ -135,7 +135,7 @@
           <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
           <div class="sub">
             <span>{task.repo_name}</span>
-            {#if task.branch}<span class="mono">{task.branch}</span>{/if}
+            {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}
             {#if task.slot_name}<span>slot {task.slot_name}</span>{/if}
             {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
           </div>
@@ -197,12 +197,14 @@
   .subchip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: subpulse 1.2s ease-in-out infinite; }
   @keyframes subpulse { 50% { opacity: 0.3; } }
   @media (prefers-reduced-motion: reduce) { .subchip i { animation: none; } }
-  .sub { display: flex; gap: var(--sp-3); color: var(--fg-dim); font-size: var(--fs-sm); flex: 1; min-width: 0; flex-wrap: wrap; }
-  .sub span { white-space: nowrap; }
+  .sub { display: flex; align-items: center; gap: var(--sp-3); color: var(--fg-dim); font-size: var(--fs-sm); flex: 1 1 260px; min-width: 0; overflow: hidden; }
+  .sub span { white-space: nowrap; flex: none; }
+  /* the branch is the one piece that gives way: it truncates instead of wrapping the row into a column */
+  .sub span.mono { flex: 0 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; }
   .sub span + span::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
   .donechip { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-dim); background: var(--bg-sunk); border-radius: var(--r-pill); padding: 0 9px; line-height: 20px; }
   /* settings: one joined control, quieter than actions */
-  .settings { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; background: var(--bg); }
+  .settings { margin-left: auto; flex: none; display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; background: var(--bg); }
   .chip { border: 0; border-radius: 0; background: transparent; font-size: var(--fs-xs); padding: 2px 10px; color: var(--fg-dim); white-space: nowrap; }
   .chip + .chip { border-left: 1px solid var(--border); }
   .chip.own { color: var(--fg); font-weight: 600; }
