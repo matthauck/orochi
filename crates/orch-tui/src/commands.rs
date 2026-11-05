@@ -1,0 +1,219 @@
+//! Command registry: every action is a named command (same ids as `web/src/lib/commands.ts`);
+//! keys are just bindings (see `keymap.rs`). Execution lives in `update.rs`.
+
+use crate::model::{Model, Screen, Tab, Target};
+
+pub struct Command {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub category: &'static str,
+    /// Hidden from the palette (still bindable).
+    pub hidden: bool,
+}
+
+const fn c(id: &'static str, title: &'static str, category: &'static str) -> Command {
+    Command {
+        id,
+        title,
+        category,
+        hidden: false,
+    }
+}
+const fn h(id: &'static str, title: &'static str, category: &'static str) -> Command {
+    Command {
+        id,
+        title,
+        category,
+        hidden: true,
+    }
+}
+
+pub static COMMANDS: &[Command] = &[
+    h("palette.open", "Command palette", "Global"),
+    c("palette.commands", "Run command…", "Global"),
+    c("palette.tasks", "Find task…", "Global"),
+    c("palette.repos", "Repo picker (new task in repo)…", "Global"),
+    c("palette.prs", "Find PR…", "Global"),
+    h("cmdline.open", "Command line", "Global"),
+    c("help.toggle", "Show keybindings", "Global"),
+    c("list.filter", "Filter list", "List"),
+    c("view.inbox", "Inbox", "View"),
+    c("view.tasks", "All tasks", "View"),
+    c("view.board", "Board (by turn)", "View"),
+    c("view.tree", "Tree (by repo)", "View"),
+    c("view.drafts", "Drafts to approve", "View"),
+    c("view.showDone", "Toggle: show done tasks", "View"),
+    h("nav.down", "Move down", "Navigate"),
+    h("nav.up", "Move up", "Navigate"),
+    h("nav.pageDown", "Page down", "Navigate"),
+    h("nav.pageUp", "Page up", "Navigate"),
+    c("nav.top", "Go to top", "Navigate"),
+    c("nav.bottom", "Go to bottom", "Navigate"),
+    h("task.open", "Open task / PR / draft", "Navigate"),
+    c("task.new", "New task…", "Task"),
+    h("pane.back", "Back", "Navigate"),
+    c("tab.transcript", "Tab: Transcript", "Task"),
+    c("tab.diff", "Tab: Diff", "Task"),
+    c("composer.focus", "Write a message to the agent", "Task"),
+    c("permission.allow", "Approve permission", "Task"),
+    c(
+        "permission.allowAlways",
+        "Approve permission and remember for this task",
+        "Task",
+    ),
+    c("permission.deny", "Deny permission", "Task"),
+    c("task.interrupt", "Interrupt the agent", "Task"),
+    c("task.done", "Mark done and release slot", "Task"),
+    c("task.snooze", "Snooze…", "Inbox"),
+    c("author.watch", "Watch / unwatch PR author", "Inbox"),
+    c("author.mute", "Mute / unmute PR author", "Inbox"),
+    c("author.priority", "Toggle priority for PR author", "Inbox"),
+    c(
+        "draft.approve",
+        "Draft: approve (shows what will be sent first)",
+        "Drafts",
+    ),
+    c("draft.discard", "Draft: discard", "Drafts"),
+    c(
+        "cmd.push",
+        ":push — draft pushing this task's branch",
+        "Drafts",
+    ),
+    c(
+        "cmd.pr.open",
+        ":pr open — draft a pull request for this task",
+        "Drafts",
+    ),
+    c("forge.poll", "Poll forges now", "Forge"),
+    c("pr.review", "PR: start review task", "PR"),
+    c("pr.work", "PR: start work task", "PR"),
+    c("pr.forge", "PR: open on forge", "PR"),
+    c("repo.discover", "Discover repos", "Repos"),
+    c("diff.prevTurn", "Diff: previous turn", "Diff"),
+    c("diff.nextTurn", "Diff: next turn", "Diff"),
+    c("diff.prevFile", "Diff: previous file", "Diff"),
+    c("diff.nextFile", "Diff: next file", "Diff"),
+    c("diff.prevHunk", "Diff: previous hunk", "Diff"),
+    c("diff.nextHunk", "Diff: next hunk", "Diff"),
+    c("diff.whole", "Diff: whole change (base → live)", "Diff"),
+    c("diff.seen", "Diff: since I looked", "Diff"),
+    c("diff.markSeen", "Diff: mark as seen", "Diff"),
+    c("task.openHelix", "Open slot / file in Helix", "Task"),
+    c("task.openWeb", "Open in web client", "Task"),
+    c(
+        "transcript.tools",
+        "Transcript: expand / collapse tool calls",
+        "Task",
+    ),
+    c("app.quit", "Quit", "Global"),
+];
+
+pub fn find(id: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.id == id)
+}
+
+fn in_task(m: &Model) -> bool {
+    matches!(m.screen, Screen::Task(_))
+}
+fn in_diff(m: &Model) -> bool {
+    m.task_pane().is_some_and(|p| p.tab == Tab::Diff)
+}
+fn target_task(m: &Model) -> Option<&orch_core::event::TaskView> {
+    match m.focus_target()? {
+        Target::Task(id) => m.task(&id),
+        _ => None,
+    }
+}
+
+/// Is the command available in the current state (the web `when`)?
+pub fn enabled(m: &Model, id: &str) -> bool {
+    match id {
+        "tab.transcript" | "tab.diff" | "diff.prevTurn" | "diff.nextTurn" | "diff.whole"
+        | "diff.seen" | "diff.markSeen" | "transcript.tools" => in_task(m),
+        "diff.prevFile" | "diff.nextFile" | "diff.prevHunk" | "diff.nextHunk" => in_diff(m),
+        "composer.focus" => target_task(m).is_some_and(|t| t.task.done_at.is_none()) && in_task(m),
+        "permission.allow" | "permission.allowAlways" | "permission.deny" => {
+            m.focused_permission().is_some()
+        }
+        "task.interrupt" | "cmd.push" | "cmd.pr.open" => {
+            target_task(m).is_some_and(|t| t.task.done_at.is_none())
+        }
+        "task.done" => target_task(m).is_some_and(|t| t.task.done_at.is_none()),
+        "task.openHelix" => target_task(m).is_some(),
+        "task.openWeb" => m.focus_target().is_some() || m.overlay.is_some(),
+        "task.snooze" => matches!(m.focus_target(), Some(Target::Task(_) | Target::Pr(_))),
+        "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
+        "draft.approve" | "draft.discard" => m.focused_draft().is_some(),
+        "pr.review" | "pr.work" | "pr.forge" => matches!(m.focus_target(), Some(Target::Pr(_))),
+        "list.filter" | "task.open" => !in_task(m),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn ids_are_unique() {
+        let ids: HashSet<_> = COMMANDS.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn every_binding_targets_a_registered_command() {
+        for b in crate::keymap::default_bindings() {
+            assert!(
+                find(&b.command).is_some(),
+                "binding {} -> unknown command {}",
+                b.keys,
+                b.command
+            );
+        }
+    }
+
+    /// The TUI shares command ids with the web client: every id we register that also exists in
+    /// `web/src/lib/commands.ts` must be spelled the same, and the shared core must be present.
+    #[test]
+    fn shares_ids_with_web_registry() {
+        let web = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/src/lib/commands.ts"
+        ));
+        let Ok(web) = web else { return };
+        for id in [
+            "palette.open",
+            "nav.down",
+            "nav.up",
+            "nav.top",
+            "nav.bottom",
+            "task.open",
+            "task.new",
+            "composer.focus",
+            "permission.allow",
+            "permission.deny",
+            "task.interrupt",
+            "task.done",
+            "task.snooze",
+            "author.watch",
+            "author.mute",
+            "draft.approve",
+            "draft.discard",
+            "help.toggle",
+            "tab.transcript",
+            "tab.diff",
+            "diff.nextFile",
+            "pr.review",
+            "cmd.push",
+        ] {
+            assert!(find(id).is_some(), "{id} missing in TUI");
+            assert!(
+                web.contains(&format!("'{id}'"))
+                    || web.contains(&format!("`{id}`"))
+                    || web.contains(id),
+                "{id} missing in web"
+            );
+        }
+    }
+}

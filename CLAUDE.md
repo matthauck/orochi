@@ -12,8 +12,8 @@ Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `
 | `orch-harness` | `Harness`/`HarnessSession` traits + Claude Code stream-json adapter. |
 | `orch-forge` | `Forge` trait, GitHub/GHE client, `Poller`, event normalization, in-memory `fake::FakeForge` for tests. |
 | `orch-daemon` | Supervisor, event bus, axum HTTP/WS API, `orch mcp-approve` MCP server implementation. |
-| `orch-cli` | The `orch` binary (clap): `daemon`, `task new`, `snapshot`, `mcp-approve`, `token`. Thin; logic lives in libs. |
-| `orch-tui` | ratatui client (stub until M5). |
+| `orch-cli` | The `orch` binary (clap): `daemon`, `task new`, `snapshot`, `mcp-approve`, `token`, `tui`. Thin; logic lives in libs. |
+| `orch-tui` | ratatui client (`orch tui`). Pure modules: `keymap`, `fuzzy`, `model`, `update` (reducer), `commands`, `diff`, `transcript`, `ui`; IO in `api` and `term`. Command ids/bindings mirror the web client. |
 | `web/` | Svelte 5 + Vite + TS SPA (not a cargo crate). |
 
 ## Rules

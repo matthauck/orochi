@@ -1,0 +1,918 @@
+//! TUI state: server mirror, UI state and the derived queries over them. No IO, no rendering.
+
+use crate::commands;
+use crate::diff::{DiffData, DiffRender};
+use crate::fuzzy;
+use crate::keymap::{default_bindings, Binding, Scope, SequenceMatcher};
+use orch_core::event::TaskView;
+use orch_core::*;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListView {
+    Inbox,
+    Board,
+    Tree,
+    Tasks,
+    Drafts,
+}
+
+impl ListView {
+    pub const ALL: [ListView; 5] = [
+        ListView::Inbox,
+        ListView::Board,
+        ListView::Tree,
+        ListView::Tasks,
+        ListView::Drafts,
+    ];
+    pub fn title(self) -> &'static str {
+        match self {
+            ListView::Inbox => "Inbox",
+            ListView::Board => "Board",
+            ListView::Tree => "Tree",
+            ListView::Tasks => "Tasks",
+            ListView::Drafts => "Drafts",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.title().eq_ignore_ascii_case(s))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Target {
+    Task(String),
+    Pr(PrKey),
+    Draft(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Me,
+    Agent,
+    Ok,
+    Warn,
+    Err,
+    Dim,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub header: bool,
+    pub target: Option<Target>,
+    pub title: String,
+    pub meta: String,
+    pub badge: String,
+    pub tone: Tone,
+    pub indent: u8,
+}
+
+impl Row {
+    fn header(title: impl Into<String>) -> Self {
+        Row {
+            header: true,
+            target: None,
+            title: title.into(),
+            meta: String::new(),
+            badge: String::new(),
+            tone: Tone::Dim,
+            indent: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Conn {
+    Connecting,
+    Live,
+    Down(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Transcript,
+    Diff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffMode {
+    Whole,
+    Seen,
+    Turn(u32),
+}
+
+impl DiffMode {
+    pub fn refs(self) -> (String, String) {
+        match self {
+            DiffMode::Whole => ("base".into(), "live".into()),
+            DiffMode::Seen => ("seen".into(), "live".into()),
+            DiffMode::Turn(n) => (format!("turn:{}", n.saturating_sub(1)), format!("turn:{n}")),
+        }
+    }
+    pub fn label(self) -> String {
+        match self {
+            DiffMode::Whole => "base → live".into(),
+            DiffMode::Seen => "since I looked".into(),
+            DiffMode::Turn(n) => format!("turn {n}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum DiffState {
+    NotLoaded,
+    Loading,
+    Error(String),
+    Ready { data: DiffData, render: DiffRender },
+}
+
+#[derive(Debug, Clone)]
+pub struct DiffPane {
+    pub mode: DiffMode,
+    pub state: DiffState,
+    pub scroll: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskPane {
+    pub id: String,
+    pub tab: Tab,
+    pub scroll: usize,
+    /// Stick to the newest transcript entry.
+    pub follow: bool,
+    pub expand_tools: bool,
+    pub diff: DiffPane,
+}
+
+impl TaskPane {
+    pub fn new(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            tab: Tab::Transcript,
+            scroll: 0,
+            follow: true,
+            expand_tools: false,
+            diff: DiffPane {
+                mode: DiffMode::Whole,
+                state: DiffState::NotLoaded,
+                scroll: 0,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Screen {
+    List,
+    Task(Box<TaskPane>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteMode {
+    All,
+    Commands,
+    Tasks,
+    Repos,
+    Prs,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaletteState {
+    pub mode: PaletteMode,
+    pub query: String,
+    pub sel: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaletteAction {
+    Command(String),
+    Task(String),
+    Repo(String),
+    Pr(PrKey),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaletteItem {
+    pub label: String,
+    pub detail: String,
+    pub source: &'static str,
+    pub action: PaletteAction,
+    pub hl: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputKind {
+    Message(String),
+    NewTask { repo_id: String, repo_name: String },
+    Filter,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputState {
+    pub kind: InputKind,
+    pub buf: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftMode {
+    View,
+    Approve,
+    Discard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnoozeChoice {
+    Hour,
+    FourHours,
+    Tomorrow,
+    UntilActivity,
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfirmAction {
+    ForceDone(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Overlay {
+    Palette(PaletteState),
+    Help {
+        scroll: usize,
+    },
+    Input(InputState),
+    Draft {
+        id: String,
+        mode: DraftMode,
+    },
+    Pr(PrKey),
+    Snooze(Target),
+    Confirm {
+        title: String,
+        lines: Vec<String>,
+        action: ConfirmAction,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub ttl: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Opts {
+    /// `delta` found on PATH: pipe diffs through it.
+    pub delta: bool,
+    /// Web client base for `w` deep links.
+    pub web_base: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListState {
+    pub view: ListView,
+    pub cursor: usize,
+    pub filter: String,
+    pub show_done: bool,
+}
+
+pub struct Model {
+    pub tasks: HashMap<String, TaskView>,
+    pub repos: Vec<Repo>,
+    pub slots: HashMap<String, Slot>,
+    pub inbox: Vec<InboxItem>,
+    pub prs: Vec<PrView>,
+    pub drafts: Vec<Draft>,
+    pub permissions: Vec<PendingPermission>,
+    pub transcripts: HashMap<String, Vec<TranscriptEntry>>,
+    pub composers: HashMap<String, String>,
+    pub conn: Conn,
+    pub server_version: Option<String>,
+    pub loaded: bool,
+    pub list: ListState,
+    pub screen: Screen,
+    pub overlay: Option<Overlay>,
+    pub bindings: Vec<Binding>,
+    pub matcher: SequenceMatcher,
+    pub pending_ticks: u32,
+    pub toast: Option<Toast>,
+    pub size: (u16, u16),
+    pub opts: Opts,
+    pub now: Timestamp,
+    pub inbox_dirty: bool,
+    pub quit: bool,
+}
+
+impl Model {
+    pub fn new(opts: Opts) -> Self {
+        let bindings = default_bindings();
+        Self {
+            tasks: HashMap::new(),
+            repos: vec![],
+            slots: HashMap::new(),
+            inbox: vec![],
+            prs: vec![],
+            drafts: vec![],
+            permissions: vec![],
+            transcripts: HashMap::new(),
+            composers: HashMap::new(),
+            conn: Conn::Connecting,
+            server_version: None,
+            loaded: false,
+            list: ListState {
+                view: ListView::Inbox,
+                cursor: 0,
+                filter: String::new(),
+                show_done: false,
+            },
+            screen: Screen::List,
+            overlay: None,
+            matcher: SequenceMatcher::new(bindings.clone()),
+            bindings,
+            pending_ticks: 0,
+            toast: None,
+            size: (120, 40),
+            opts,
+            now: orch_core::now(),
+            inbox_dirty: false,
+            quit: false,
+        }
+    }
+
+    pub fn task(&self, id: &str) -> Option<&TaskView> {
+        self.tasks.get(id)
+    }
+
+    pub fn task_pane(&self) -> Option<&TaskPane> {
+        match &self.screen {
+            Screen::Task(p) => Some(p),
+            Screen::List => None,
+        }
+    }
+
+    pub fn pr(&self, key: &PrKey) -> Option<&PrView> {
+        self.prs.iter().find(|p| pr_key(p) == *key)
+    }
+
+    pub fn draft(&self, id: &str) -> Option<&Draft> {
+        self.drafts.iter().find(|d| d.id.as_str() == id)
+    }
+
+    pub fn permissions_for(&self, task: &str) -> Vec<&PendingPermission> {
+        self.permissions
+            .iter()
+            .filter(|p| p.task_id.as_str() == task)
+            .collect()
+    }
+
+    pub fn inbox_count(&self) -> usize {
+        self.inbox.len()
+    }
+
+    /// The thing commands act on: the open task, else the list cursor.
+    pub fn focus_target(&self) -> Option<Target> {
+        match &self.screen {
+            Screen::Task(p) => Some(Target::Task(p.id.clone())),
+            Screen::List => self.cursor_target(),
+        }
+    }
+
+    pub fn cursor_target(&self) -> Option<Target> {
+        self.rows()
+            .get(self.list.cursor)
+            .and_then(|r| r.target.clone())
+    }
+
+    /// The pending permission `y`/`x` act on.
+    pub fn focused_permission(&self) -> Option<&PendingPermission> {
+        let task = match self.focus_target()? {
+            Target::Task(t) => t,
+            _ => return None,
+        };
+        if matches!(self.screen, Screen::List) {
+            // Prefer the one the inbox row names.
+            if let Some(Target::Task(_)) = self.cursor_target() {
+                if let Some(item) = self.inbox_item_at_cursor() {
+                    if let Some(pid) = &item.permission_id {
+                        return self.permissions.iter().find(|p| &p.id == pid);
+                    }
+                }
+            }
+        }
+        self.permissions_for(&task).into_iter().next()
+    }
+
+    fn inbox_item_at_cursor(&self) -> Option<&InboxItem> {
+        if self.list.view != ListView::Inbox || !matches!(self.screen, Screen::List) {
+            return None;
+        }
+        let row = self.rows().get(self.list.cursor)?.clone();
+        let t = row.target?;
+        self.inbox
+            .iter()
+            .find(|i| inbox_target(i).as_ref() == Some(&t) && i.title == row.title)
+    }
+
+    pub fn focused_draft(&self) -> Option<&Draft> {
+        match self.cursor_target() {
+            Some(Target::Draft(id)) if matches!(self.screen, Screen::List) => self.draft(&id),
+            _ => None,
+        }
+    }
+
+    /// Author of the PR under the cursor (for watch / mute / priority).
+    pub fn focused_author(&self) -> Option<(String, Vec<PersonTag>)> {
+        let Target::Pr(k) = self.focus_target()? else {
+            return None;
+        };
+        let p = self.pr(&k)?;
+        Some((p.pr.author.clone(), p.author_tags.clone()))
+    }
+
+    /// Scopes live right now, most specific first.
+    pub fn scopes(&self) -> Vec<Scope> {
+        let mut s = vec![];
+        match &self.screen {
+            Screen::List => {
+                if self.focused_draft().is_some() {
+                    s.push(Scope::Draft);
+                }
+                s.push(Scope::List);
+            }
+            Screen::Task(p) => {
+                if p.tab == Tab::Diff {
+                    s.push(Scope::Diff);
+                }
+                s.push(Scope::Pane);
+            }
+        }
+        s
+    }
+
+    pub fn slot_path_of(&self, task: &str) -> Option<std::path::PathBuf> {
+        let slot = self.task(task)?.task.slot_id.as_ref()?;
+        self.slots.get(slot.as_str()).map(|s| s.path.clone())
+    }
+
+    pub fn web_url(&self, t: &Target) -> String {
+        let base = self.opts.web_base.trim_end_matches('/');
+        match t {
+            Target::Task(id) => format!("{base}/#/task/{id}"),
+            Target::Pr(k) => format!(
+                "{base}/#/pr/{}/{}/{}/{}",
+                k.forge, k.owner, k.repo, k.number
+            ),
+            Target::Draft(_) => format!("{base}/#/inbox"),
+        }
+    }
+
+    pub fn set_toast(&mut self, text: impl Into<String>, error: bool) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            error,
+            ttl: if error { 50 } else { 25 },
+        });
+    }
+
+    // ---- list rows ----
+
+    pub fn rows(&self) -> Vec<Row> {
+        let mut groups = match self.list.view {
+            ListView::Inbox => self.inbox_groups(),
+            ListView::Board => self.board_groups(),
+            ListView::Tree => self.tree_groups(),
+            ListView::Tasks => self.task_groups(),
+            ListView::Drafts => self.draft_groups(),
+        };
+        if !self.list.filter.is_empty() {
+            for (_, rows) in groups.iter_mut() {
+                rows.retain(|r| {
+                    fuzzy::fuzzy(
+                        &self.list.filter,
+                        &format!("{} {} {}", r.title, r.meta, r.badge),
+                    )
+                    .is_some()
+                });
+            }
+            // Tree repo headers with no match drop out; other headers too.
+            groups.retain(|(_, rows)| !rows.is_empty());
+        }
+        let mut out = vec![];
+        for (h, rows) in groups {
+            if let Some(h) = h {
+                out.push(Row::header(h));
+            }
+            out.extend(rows);
+        }
+        out
+    }
+
+    fn age(&self, ts: Timestamp) -> String {
+        human_age((self.now - ts).num_seconds())
+    }
+
+    fn task_row(&self, t: &TaskView, indent: u8) -> Row {
+        let (badge, tone) = task_badge(t);
+        let mut meta = vec![];
+        if indent == 0 {
+            if let Some(r) = &t.repo_name {
+                meta.push(r.clone());
+            }
+        }
+        if let Some(b) = &t.task.branch {
+            if indent > 0 {
+                meta.push(b.clone());
+            }
+        }
+        if let Some(w) = t.waiting_since {
+            meta.push(self.age(w));
+        } else {
+            meta.push(self.age(t.task.updated_at));
+        }
+        Row {
+            header: false,
+            target: Some(Target::Task(t.task.id.0.clone())),
+            title: t.task.title.clone(),
+            meta: meta.join(" · "),
+            badge,
+            tone,
+            indent,
+        }
+    }
+
+    fn visible_tasks(&self) -> Vec<&TaskView> {
+        let mut v: Vec<&TaskView> = self
+            .tasks
+            .values()
+            .filter(|t| self.list.show_done || t.task.done_at.is_none())
+            .collect();
+        v.sort_by(|a, b| {
+            b.task
+                .updated_at
+                .cmp(&a.task.updated_at)
+                .then(a.task.id.cmp(&b.task.id))
+        });
+        v
+    }
+
+    fn inbox_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let mut groups: Vec<(InboxGroup, Vec<Row>)> = vec![];
+        for it in &self.inbox {
+            let target = inbox_target(it);
+            let (badge, tone) = inbox_badge(it);
+            let mut meta = vec![];
+            if let Some(p) = &it.pr {
+                meta.push(p.to_string());
+            } else if let Some(t) = it.task_id.as_ref().and_then(|id| self.task(id.as_str())) {
+                if let Some(r) = &t.repo_name {
+                    meta.push(r.clone());
+                }
+            }
+            if let Some(a) = &it.author {
+                meta.push(format!("@{a}"));
+            }
+            meta.push(self.age(it.since));
+            let row = Row {
+                header: false,
+                target,
+                title: it.title.clone(),
+                meta: meta.join(" · "),
+                badge,
+                tone,
+                indent: 0,
+            };
+            match groups.iter_mut().find(|(g, _)| *g == it.group) {
+                Some((_, rows)) => rows.push(row),
+                None => groups.push((it.group, vec![row])),
+            }
+        }
+        groups.sort_by_key(|(g, _)| *g);
+        groups
+            .into_iter()
+            .map(|(g, rows)| (Some(format!("{} ({})", group_title(g), rows.len())), rows))
+            .collect()
+    }
+
+    fn board_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let mut out = vec![];
+        for (turn, title) in [
+            (Turn::Me, "Your turn"),
+            (Turn::Agent, "Agent working"),
+            (Turn::Others, "Waiting on others"),
+            (Turn::Nobody, "Idle / done"),
+        ] {
+            let rows: Vec<Row> = self
+                .visible_tasks()
+                .into_iter()
+                .filter(|t| t.turn == turn)
+                .map(|t| self.task_row(t, 0))
+                .collect();
+            out.push((Some(format!("{title} ({})", rows.len())), rows));
+        }
+        out.retain(|(_, r)| !r.is_empty());
+        out
+    }
+
+    fn tree_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let mut repos: Vec<&Repo> = self.repos.iter().collect();
+        repos.sort_by(|a, b| a.name.cmp(&b.name));
+        let tasks = self.visible_tasks();
+        let mut out = vec![];
+        for r in repos {
+            let rows: Vec<Row> = tasks
+                .iter()
+                .filter(|t| t.task.repo_id == r.id)
+                .map(|t| self.task_row(t, 1))
+                .collect();
+            out.push((Some(format!("{} ({})", r.name, rows.len())), rows));
+        }
+        // Repo headers stay visible even when empty (unless filtering).
+        if self.list.filter.is_empty() {
+            return out;
+        }
+        out
+    }
+
+    fn task_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let rows: Vec<Row> = self
+            .visible_tasks()
+            .into_iter()
+            .map(|t| self.task_row(t, 0))
+            .collect();
+        vec![(None, rows)]
+    }
+
+    fn draft_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let rows = self
+            .drafts
+            .iter()
+            .map(|d| Row {
+                header: false,
+                target: Some(Target::Draft(d.id.0.clone())),
+                title: d.title.clone(),
+                meta: format!(
+                    "{}{}",
+                    d.pr.as_ref().map(|p| format!("{p} · ")).unwrap_or_default(),
+                    self.age(d.created_at)
+                ),
+                badge: d.kind().as_str().replace('_', " "),
+                tone: Tone::Warn,
+                indent: 0,
+            })
+            .collect();
+        vec![(None, rows)]
+    }
+
+    /// Keep the cursor on a selectable row.
+    pub fn clamp_cursor(&mut self) {
+        let rows = self.rows();
+        if rows.is_empty() {
+            self.list.cursor = 0;
+            return;
+        }
+        let mut c = self.list.cursor.min(rows.len() - 1);
+        if rows[c].header {
+            match (c..rows.len())
+                .find(|i| !rows[*i].header)
+                .or_else(|| (0..c).rev().find(|i| !rows[*i].header))
+            {
+                Some(i) => c = i,
+                None => c = 0,
+            }
+        }
+        self.list.cursor = c;
+    }
+
+    pub fn move_cursor(&mut self, delta: isize) {
+        let rows = self.rows();
+        let sel: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.header)
+            .map(|(i, _)| i)
+            .collect();
+        if sel.is_empty() {
+            self.list.cursor = 0;
+            return;
+        }
+        let cur = sel
+            .iter()
+            .position(|i| *i >= self.list.cursor)
+            .unwrap_or(sel.len() - 1);
+        let next = (cur as isize + delta).clamp(0, sel.len() as isize - 1) as usize;
+        self.list.cursor = sel[next];
+    }
+
+    pub fn cursor_to(&mut self, end: bool) {
+        let rows = self.rows();
+        let mut sel = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.header)
+            .map(|(i, _)| i);
+        self.list.cursor = if end { sel.next_back() } else { sel.next() }.unwrap_or(0);
+    }
+
+    // ---- palette ----
+
+    pub fn palette_items(&self, mode: PaletteMode, query: &str) -> Vec<PaletteItem> {
+        let (mode, query) = match (mode, query.chars().next()) {
+            (PaletteMode::All, Some('>')) => (PaletteMode::Commands, &query[1..]),
+            (PaletteMode::All, Some('#')) => (PaletteMode::Prs, &query[1..]),
+            (m, _) => (m, query),
+        };
+        let query = query.trim_start();
+        let mut out: Vec<PaletteItem> = vec![];
+        if matches!(mode, PaletteMode::All | PaletteMode::Commands) {
+            let items: Vec<_> = commands::COMMANDS
+                .iter()
+                .filter(|c| !c.hidden && commands::enabled(self, c.id))
+                .collect();
+            for (c, hl) in fuzzy::rank(items, query, |c| format!("{} {}", c.title, c.category)) {
+                let keys = crate::keymap::keys_for(&self.bindings, c.id).join(" / ");
+                let label_hl = hl
+                    .into_iter()
+                    .filter(|i| *i < c.title.chars().count())
+                    .collect();
+                out.push(PaletteItem {
+                    label: c.title.into(),
+                    detail: keys,
+                    source: "cmd",
+                    action: PaletteAction::Command(c.id.into()),
+                    hl: label_hl,
+                });
+            }
+        }
+        if matches!(mode, PaletteMode::All | PaletteMode::Tasks) {
+            let tasks: Vec<&TaskView> = self.visible_tasks();
+            let key = |t: &&TaskView| {
+                format!(
+                    "{} {} {}",
+                    t.task.title,
+                    t.task.branch.clone().unwrap_or_default(),
+                    t.task
+                        .pr_number
+                        .map(|n| format!("#{n}"))
+                        .unwrap_or_default()
+                )
+            };
+            for (t, hl) in fuzzy::rank(tasks, query, key) {
+                let hl = hl
+                    .into_iter()
+                    .filter(|i| *i < t.task.title.chars().count())
+                    .collect();
+                out.push(PaletteItem {
+                    label: t.task.title.clone(),
+                    detail: format!(
+                        "{} · {}",
+                        t.repo_name.clone().unwrap_or_default(),
+                        task_badge(t).0
+                    ),
+                    source: "task",
+                    action: PaletteAction::Task(t.task.id.0.clone()),
+                    hl,
+                });
+            }
+        }
+        if matches!(mode, PaletteMode::All | PaletteMode::Repos) {
+            for (r, hl) in fuzzy::rank(self.repos.iter().collect(), query, |r| {
+                format!("{} {}", r.name, r.full_name.clone().unwrap_or_default())
+            }) {
+                let hl: Vec<usize> = hl
+                    .into_iter()
+                    .filter(|i| *i < r.name.chars().count())
+                    .collect();
+                out.push(PaletteItem {
+                    label: format!("New task in {}", r.name),
+                    detail: r.full_name.clone().unwrap_or_else(|| r.remote_url.clone()),
+                    source: "repo",
+                    action: PaletteAction::Repo(r.id.0.clone()),
+                    hl: if query.is_empty() {
+                        vec![]
+                    } else {
+                        hl.into_iter().map(|i| i + "New task in ".len()).collect()
+                    },
+                });
+            }
+        }
+        if matches!(mode, PaletteMode::All | PaletteMode::Prs) {
+            let prs: Vec<&PrView> = self
+                .prs
+                .iter()
+                .filter(|p| p.pr.state == PrState::Open)
+                .collect();
+            for (p, _) in fuzzy::rank(prs, query, |p| {
+                format!(
+                    "{} #{} {} {}",
+                    p.pr.title, p.pr.number, p.pr.repo, p.pr.author
+                )
+            }) {
+                out.push(PaletteItem {
+                    label: format!("#{} {}", p.pr.number, p.pr.title),
+                    detail: format!("{}/{} · @{}", p.pr.owner, p.pr.repo, p.pr.author),
+                    source: "pr",
+                    action: PaletteAction::Pr(pr_key(p)),
+                    hl: vec![],
+                });
+            }
+        }
+        out
+    }
+}
+
+pub fn pr_key(p: &PrView) -> PrKey {
+    PrKey::new(
+        p.pr.forge.clone(),
+        p.pr.owner.clone(),
+        p.pr.repo.clone(),
+        p.pr.number,
+    )
+}
+
+pub fn inbox_target(it: &InboxItem) -> Option<Target> {
+    if let Some(d) = &it.draft_id {
+        return Some(Target::Draft(d.0.clone()));
+    }
+    if let Some(p) = &it.pr {
+        return Some(Target::Pr(p.clone()));
+    }
+    it.task_id.as_ref().map(|t| Target::Task(t.0.clone()))
+}
+
+pub fn group_title(g: InboxGroup) -> &'static str {
+    match g {
+        InboxGroup::AgentNeedsMe => "Agent needs me",
+        InboxGroup::DraftsToApprove => "Drafts to approve",
+        InboxGroup::MyPrs => "My PRs",
+        InboxGroup::ReviewRequests => "Review requests",
+        InboxGroup::Watching => "Watching",
+    }
+}
+
+pub fn inbox_badge(it: &InboxItem) -> (String, Tone) {
+    match it.kind {
+        InboxKind::Permission => ("approve".into(), Tone::Warn),
+        InboxKind::TurnFinished => ("your turn".into(), Tone::Me),
+        InboxKind::Error => ("error".into(), Tone::Err),
+        InboxKind::Draft => (
+            it.reason
+                .clone()
+                .unwrap_or_else(|| "draft".into())
+                .replace('_', " "),
+            Tone::Warn,
+        ),
+        InboxKind::PrActivity => (
+            it.reason
+                .clone()
+                .unwrap_or_else(|| "activity".into())
+                .replace('_', " "),
+            Tone::Me,
+        ),
+        InboxKind::ReviewRequest => ("review".into(), Tone::Me),
+        InboxKind::Watching => ("watching".into(), Tone::Dim),
+    }
+}
+
+pub fn task_badge(t: &TaskView) -> (String, Tone) {
+    if t.task.done_at.is_some() {
+        return ("done".into(), Tone::Dim);
+    }
+    if t.pending_permissions > 0 {
+        return ("approve".into(), Tone::Warn);
+    }
+    match t.agent_state {
+        Some(AgentState::Running) => ("running".into(), Tone::Agent),
+        Some(AgentState::WaitingPermission) => ("approve".into(), Tone::Warn),
+        Some(AgentState::WaitingInput) => ("input".into(), Tone::Me),
+        Some(AgentState::Idle) => (
+            if t.turn == Turn::Me {
+                "your turn"
+            } else {
+                "idle"
+            }
+            .into(),
+            if t.turn == Turn::Me {
+                Tone::Me
+            } else {
+                Tone::Dim
+            },
+        ),
+        Some(AgentState::Errored) => ("errored".into(), Tone::Err),
+        Some(AgentState::Stopped) => ("stopped".into(), Tone::Dim),
+        None if t.task.slot_id.is_none() => ("queued".into(), Tone::Dim),
+        None => ("new".into(), Tone::Dim),
+    }
+}
+
+pub fn human_age(secs: i64) -> String {
+    match secs {
+        s if s < 45 => "now".into(),
+        s if s < 3600 => format!("{}m", (s + 30) / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}

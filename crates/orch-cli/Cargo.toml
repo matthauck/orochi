@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 orch-core.workspace = true
 orch-daemon.workspace = true
+orch-tui.workspace = true
 clap.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

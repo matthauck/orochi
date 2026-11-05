@@ -10,9 +10,9 @@ Overnight build, started 2026-11-04. The spec is [design.md](design.md), copied 
 | M2: line-comment steering | Done, tested end to end | Select lines, comment, use the pending tray, send as a steer. The composed message matches byte for byte between Rust and TS. Comments re-anchor by quote after the next turn. |
 | M3: PR inbox | Done, read-only live check | GitHub/GHE forge, poller with ETags, inbox groups, author tags, snooze, ignoring report, ntfy notifications, hash deep links. Live polling against github.com listed real PRs. |
 | M4: rules and gates | Done, tested with fakes | `rules.toml`, start/wake/notify/tag actions, prompt templates, drafts to approve (review, reply, push, open_pr), approval-only outward actions, a separate agent token for `/internal/*`. Example rules are in `docs/examples/` and disabled by default. |
-| M5: TUI and polish | Not started | Planned: ratatui client, Helix handoff, webhook ingest, tmux fallback adapter. |
+| M5: TUI and polish | TUI done, rest not started | **Done:** `orch tui` (ratatui + crossterm, `crates/orch-tui`): live over socket/HTTP + WS, inbox/board/tree/tasks/drafts views, transcript tail with collapsed tool calls, permission approvals, draft approve/discard with a what-will-be-sent confirm, force-done confirm, diff pager (built-in colors or `delta`), palette with `>`/`#` prefixes, Helix keymap sharing web command ids, `o` Helix handoff (tmux window or suspend), `w` web deep link, `--dump` headless render. **Remaining:** webhook ingest, tmux fallback adapter, retention/pruning polish. TUI gaps: no line comments (M2) or rules view, no PR detail beyond a summary, `difftastic` unsupported (it needs file pairs, not a piped diff), hunk jumps are unavailable with `delta`. |
 
-Test counts at the M4 commit: 151 Rust tests (clippy `-D warnings` clean) and 99 vitest tests (`svelte-check` reports 0 errors).
+Test counts at the M5 TUI commit: 200 Rust tests (clippy `-D warnings` clean) and 99 vitest tests (`svelte-check` reports 0 errors).
 
 ## Decisions made without asking (open questions in the spec)
 - **Web stack:** a TypeScript SPA (Svelte 5 + Vite), not Leptos.

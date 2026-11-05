@@ -80,6 +80,19 @@ Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{p
 
 **Nothing leaves your machine without your approval.** Agents propose reviews, replies, pushes and PRs through the `orch` MCP tools; each becomes a draft in the inbox group "Drafts to approve" (web: `space d`). Review and edit it, then `y` approves (a confirm step shows exactly what will be sent; `y` again confirms) or `x` discards. Rules can create drafts but never approve them, and agent sessions use a token that cannot call the approval endpoint. `POST /api/tasks/:id/drafts/push` and `.../drafts/open_pr` (`:push`, `:pr open` in the web command line) make your own pushes go through the same view. Every approval and outward action is in the audit log.
 
+### Terminal UI (M5)
+
+```sh
+orch tui                         # needs a running daemon (`orch daemon`)
+orch tui --dump --keys "space b" # render one frame as text and exit (debugging / scripts)
+```
+
+Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), reads the token from the data dir and keeps state live from the `/api/events` WebSocket (reconnects on its own).
+
+Views: Inbox (agent needs me / drafts / my PRs / review requests / watching), Board (by turn), Tree (repo, task), Tasks, Drafts. Open a task for the transcript tail (collapsed tool calls, `e` expands), pending permissions (`y` allow, `Y` allow and remember, `x` deny), and a diff pager on tab `2` (built-in colored unified rendering; if `delta` is on PATH each file is piped through it).
+
+Keys are Helix-flavored and use the same command ids as the web client (`web/src/lib/commands.ts`): `j`/`k`, `gg`/`ge`, `/` filter, `space space` or `ctrl-k` palette (`>` commands, `#` PRs, tasks and repos fuzzy), `space i/b/t/l/d` views, `space f/r/p` task/repo/PR finders, `n` new task, `enter` open, `i` message the agent (`esc` keeps the draft), `y`/`x` approve/deny (permission or draft, drafts show what will be sent first), `ctrl-c` interrupt, `D` done (asks to force on a 409), `s` snooze, `*`/`m` watch/mute author, `[t ]t [f ]f [h ]h` diff navigation, `o` open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI), `w` open in the web client, `?` help, `q` or `ctrl-q` quit (`ctrl-c` never quits).
+
 ## Layout
 
 See [CLAUDE.md](CLAUDE.md) for crate responsibilities and conventions, and [docs/decisions.md](docs/decisions.md) for the decisions made so far.

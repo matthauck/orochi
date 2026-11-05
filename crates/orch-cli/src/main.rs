@@ -64,6 +64,28 @@ enum Command {
         #[arg(long)]
         token_file: PathBuf,
     },
+    /// Terminal UI (ratatui): inbox, board, tree, task transcripts, approvals, drafts, diffs.
+    Tui {
+        /// Render one frame as plain text to stdout and exit (connects to the live daemon; for
+        /// debugging and scripting).
+        #[arg(long, visible_alias = "once")]
+        dump: bool,
+        /// With --dump: frame width.
+        #[arg(long, default_value_t = 120)]
+        width: u16,
+        /// With --dump: frame height.
+        #[arg(long, default_value_t = 40)]
+        height: u16,
+        /// With --dump: list view to show (inbox, board, tree, tasks, drafts).
+        #[arg(long)]
+        view: Option<String>,
+        /// With --dump: open this task (id or title substring).
+        #[arg(long)]
+        task: Option<String>,
+        /// With --dump: key tokens to feed before rendering, e.g. "space b" or "j enter 2".
+        #[arg(long)]
+        keys: Option<String>,
+    },
     /// Install the daemon as a user service (does not load it).
     Service {
         #[command(subcommand)]
@@ -169,10 +191,16 @@ fn main() -> ExitCode {
     // Hooks must be silent and never fail.
     let quiet = matches!(
         cli.command,
-        Command::Snapshot { .. } | Command::McpApprove { .. }
+        Command::Snapshot { .. } | Command::McpApprove { .. } | Command::Tui { .. }
     );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new(if quiet { "warn" } else { "info" })
+        tracing_subscriber::EnvFilter::new(if matches!(cli.command, Command::Tui { .. }) {
+            "off" // stderr would corrupt the screen
+        } else if quiet {
+            "warn"
+        } else {
+            "info"
+        })
     });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -232,6 +260,40 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Repo { command } => repo(Ctx::load(cli.config)?, command).await,
         Command::Task { command } => task(Ctx::load(cli.config)?, command).await,
+        Command::Tui {
+            dump,
+            width,
+            height,
+            view,
+            task,
+            keys,
+        } => {
+            let ctx = Ctx::load(cli.config)?;
+            let conn = orch_tui::Connection {
+                base: ctx.url(),
+                token: ctx.token()?,
+                socket: Some(ctx.socket()),
+                web_base: ctx
+                    .config
+                    .notifications
+                    .web_base_url
+                    .clone()
+                    .unwrap_or_else(|| ctx.url()),
+            };
+            if dump {
+                let opts = orch_tui::DumpOpts {
+                    width,
+                    height,
+                    view,
+                    task,
+                    keys,
+                };
+                print!("{}", orch_tui::dump(conn, opts).await?);
+                Ok(())
+            } else {
+                orch_tui::run(conn).await
+            }
+        }
         Command::Service { command } => {
             let ctx = Ctx::load(cli.config)?;
             match command {

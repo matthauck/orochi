@@ -25,6 +25,7 @@ orch-git = { path = "crates/orch-git" }
 orch-harness = { path = "crates/orch-harness" }
 orch-forge = { path = "crates/orch-forge" }
 orch-daemon = { path = "crates/orch-daemon" }
+orch-tui = { path = "crates/orch-tui" }
 
 # async / web
 tokio = { version = "1", features = ["full"] }
@@ -59,3 +60,7 @@ directories = "5"
 dirs = "5"
 rand = "0.8"
 tempfile = "3"
+
+# tui
+ratatui = "0.30"
+tokio-tungstenite = "0.29"
