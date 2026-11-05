@@ -10,9 +10,9 @@ Overnight build, started 2026-11-04. The spec is [design.md](design.md), copied 
 | M2: line-comment steering | Done, tested end to end | Select lines, comment, use the pending tray, send as a steer. The composed message matches byte for byte between Rust and TS. Comments re-anchor by quote after the next turn. |
 | M3: PR inbox | Done, read-only live check | GitHub/GHE forge, poller with ETags, inbox groups, author tags, snooze, ignoring report, ntfy notifications, hash deep links. Live polling against github.com listed real PRs. |
 | M4: rules and gates | Done, tested with fakes | `rules.toml`, start/wake/notify/tag actions, prompt templates, drafts to approve (review, reply, push, open_pr), approval-only outward actions, a separate agent token for `/internal/*`. Example rules are in `docs/examples/` and disabled by default. |
-| M5: TUI and polish | TUI done, rest not started | **Done:** `orch tui` (ratatui + crossterm, `crates/orch-tui`): live over socket/HTTP + WS, inbox/board/tree/tasks/drafts views, transcript tail with collapsed tool calls, permission approvals, draft approve/discard with a what-will-be-sent confirm, force-done confirm, diff pager (built-in colors or `delta`), palette with `>`/`#` prefixes, Helix keymap sharing web command ids, `o` Helix handoff (tmux window or suspend), `w` web deep link, `--dump` headless render. **Remaining:** webhook ingest, tmux fallback adapter, retention/pruning polish. TUI gaps: no line comments (M2) or rules view, no PR detail beyond a summary, `difftastic` unsupported (it needs file pairs, not a piped diff), hunk jumps are unavailable with `delta`. |
+| M5: TUI and polish | Done except the tmux fallback adapter | **Done:** `orch tui` (ratatui + crossterm, `crates/orch-tui`): live over socket/HTTP + WS, inbox/board/tree/tasks/drafts views, transcript tail with collapsed tool calls, permission approvals, draft approve/discard with a what-will-be-sent confirm, force-done confirm, diff pager (built-in colors or `delta`), palette with `>`/`#` prefixes, Helix keymap sharing web command ids, `o` Helix handoff (tmux window or suspend), `w` web deep link, `--dump` headless render. **Also done:** dirty-slot reset flow (`reset_slot` drafts, approval-only, web Drafts + TUI `y`/`x`), optional signed webhook listener (`[webhook]`, `POST /webhook/github` triggers a targeted re-poll), hourly retention sweep (snapshot refs, `forge_events`; audit/transcripts kept), persisted forge ETag cache. **Remaining:** tmux fallback adapter. TUI gaps: no line comments (M2) or rules view, no PR detail beyond a summary, `difftastic` unsupported (it needs file pairs, not a piped diff), hunk jumps are unavailable with `delta`. |
 
-Test counts at the M5 TUI commit: 200 Rust tests (clippy `-D warnings` clean) and 99 vitest tests (`svelte-check` reports 0 errors).
+Test counts after the M5 polish: 209 Rust tests (clippy `-D warnings` clean) and 100 vitest tests (`svelte-check` reports 0 errors).
 
 ## Decisions made without asking (open questions in the spec)
 - **Web stack:** a TypeScript SPA (Svelte 5 + Vite), not Leptos.
@@ -22,8 +22,9 @@ Test counts at the M5 TUI commit: 200 Rust tests (clippy `-D warnings` clean) an
 - Full list in [decisions.md](decisions.md).
 
 ## Known gaps / follow-ups
-- Slots left dirty after a failed release are never re-leased, and there is no "approve resetting the dirty slot" flow.
-- Quiet hours drop notifications instead of deferring them. ETags are kept in memory only.
+- Quiet hours drop notifications instead of deferring them.
+- Webhooks for a PR the poller has never seen fall back to a full poll cycle, and check events for fork PRs (GitHub lists no PR) are ignored until the next poll.
+- A discarded `reset_slot` draft is only re-proposed on the next queue dispatch (new task, task done, restart).
 - Rules don't fire on a forge's first sync. Rule firings skipped for lack of capacity aren't retried.
 - The agent token is defence in depth, not a sandbox: sessions run as your user.
 - The PR tab on a real task linked to a real PR is untested. Real PRs only map to a repo when that repo is registered with `orch repo add`.

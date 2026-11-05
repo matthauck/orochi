@@ -33,6 +33,8 @@ struct Conn {
     /// First successful poll of a forge with no stored baseline: don't push notifications for
     /// the pre-existing state.
     first_sync: bool,
+    /// Signature of the ETag set last written to the store (skip identical rewrites).
+    etag_sig: u64,
 }
 
 /// One enabled forge.
@@ -49,6 +51,18 @@ impl ForgeRuntime {
     pub fn status(&self) -> ForgeStatus {
         lock(&self.status).clone()
     }
+}
+
+fn etag_signature(c: &[orch_forge::CachedResponse]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut keys: Vec<(&str, &str)> = c
+        .iter()
+        .map(|r| (r.url.as_str(), r.etag.as_str()))
+        .collect();
+    keys.sort();
+    keys.hash(&mut h);
+    h.finish()
 }
 
 /// GHE REST url `https://h/api/v3` -> GraphQL `https://h/api/graphql`.
@@ -435,11 +449,12 @@ impl AppState {
         retry
     }
 
-    async fn poll_locked(
+    /// Connect (and load the stored baseline) if not yet connected.
+    async fn ensure_conn(
         self: &Arc<Self>,
         rt: &ForgeRuntime,
         conn: &mut Option<Conn>,
-    ) -> Result<Vec<ForgePollError>, (String, Option<Duration>)> {
+    ) -> Result<(), (String, Option<Duration>)> {
         let fail = |m: String| (m, None);
         if conn.is_none() {
             let (forge, me) = (rt.connector)().await.map_err(fail)?;
@@ -458,6 +473,25 @@ impl AppState {
                 .filter_map(|v| serde_json::from_value(v).ok())
                 .collect();
             let first_sync = details.is_empty() && stored.is_none();
+            // Restore the conditional-request cache so a restart revalidates (304s) instead of
+            // re-downloading every search page.
+            let mut etag_sig = 0;
+            match self.store.list_forge_etags(&rt.cfg.id).await {
+                Ok(rows) => {
+                    let cached: Vec<orch_forge::CachedResponse> = rows
+                        .into_iter()
+                        .map(|r| orch_forge::CachedResponse {
+                            url: r.url,
+                            etag: r.etag,
+                            body: r.body,
+                            next: r.next,
+                        })
+                        .collect();
+                    etag_sig = etag_signature(&cached);
+                    forge.import_cache(cached);
+                }
+                Err(e) => tracing::warn!(error = %e, "load forge etags failed"),
+            }
             let mut state = PollState::from_details(details);
             state.notifications_since = stored.as_ref().and_then(|s| s.notifications_since);
             *conn = Some(Conn {
@@ -465,8 +499,53 @@ impl AppState {
                 me,
                 rate: None,
                 first_sync,
+                etag_sig,
             });
         }
+        Ok(())
+    }
+
+    /// Webhook-triggered refresh of one PR through the poller (the same normalization path as
+    /// polling). A PR the poller has not seen yet falls back to a full poll cycle.
+    pub async fn refresh_pr(self: &Arc<Self>, forge_id: &str, pr: orch_forge::PrRef) {
+        let Some(rt) = self.forge_runtime(forge_id) else {
+            return;
+        };
+        let mut conn = rt.conn.lock().await;
+        if let Err((m, _)) = self.ensure_conn(&rt, &mut conn).await {
+            tracing::warn!(forge = forge_id, error = %m, "webhook refresh: connect failed");
+            return;
+        }
+        let known = conn
+            .as_ref()
+            .is_some_and(|c| c.poller.state.seen.contains_key(&pr));
+        if !known {
+            drop(conn);
+            self.poll_forge(&rt).await;
+            return;
+        }
+        let Some(c) = conn.as_mut() else { return };
+        let res = match c.poller.poll_pr(&pr).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(forge = forge_id, %pr, error = %e, "webhook refresh failed");
+                return;
+            }
+        };
+        c.rate = res.rate_limit.clone().or(c.rate.take());
+        let me = c.me.clone();
+        if let Err(e) = self.apply_poll(&rt, &me, res, false).await {
+            tracing::warn!(forge = forge_id, %pr, error = %e, "webhook refresh: apply failed");
+        }
+    }
+
+    async fn poll_locked(
+        self: &Arc<Self>,
+        rt: &ForgeRuntime,
+        conn: &mut Option<Conn>,
+    ) -> Result<Vec<ForgePollError>, (String, Option<Duration>)> {
+        let fail = |m: String| (m, None);
+        self.ensure_conn(rt, conn).await?;
         let Some(c) = conn.as_mut() else {
             return Err(fail("not connected".into()));
         };
@@ -516,7 +595,33 @@ impl AppState {
         if let Err(e) = self.store.set_forge_state(&st).await {
             tracing::warn!(error = %e, "persist forge state failed");
         }
+        self.persist_etags(rt, c).await;
         Ok(errors)
+    }
+
+    /// Write the forge's ETag cache to the store when it changed.
+    async fn persist_etags(&self, rt: &ForgeRuntime, c: &mut Conn) {
+        let Some(forge) = lock(&rt.client).clone() else {
+            return;
+        };
+        let cached = forge.export_cache();
+        let sig = etag_signature(&cached);
+        if sig == c.etag_sig {
+            return;
+        }
+        let rows: Vec<orch_store::EtagRow> = cached
+            .into_iter()
+            .map(|r| orch_store::EtagRow {
+                url: r.url,
+                etag: r.etag,
+                body: r.body,
+                next: r.next,
+            })
+            .collect();
+        match self.store.replace_forge_etags(&rt.cfg.id, &rows).await {
+            Ok(()) => c.etag_sig = sig,
+            Err(e) => tracing::warn!(error = %e, "persist forge etags failed"),
+        }
     }
 
     async fn apply_poll(

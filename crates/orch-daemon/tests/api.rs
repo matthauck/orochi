@@ -1306,3 +1306,170 @@ async fn comments_events_and_never_sent_reopen() {
     assert!(types.contains(&"comment_created".to_string()));
     assert!(types.contains(&"comment_updated".to_string()));
 }
+
+#[tokio::test]
+async fn dirty_slot_needs_approved_reset_before_lease() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
+    let sid = orch_core::SlotId(slots[0]["id"].as_str().unwrap().to_string());
+    let spath = PathBuf::from(slots[0]["path"].as_str().unwrap());
+    std::fs::write(spath.join("precious.txt"), "wip").unwrap();
+    e.store.mark_slot_dirty(&sid).await.unwrap();
+
+    // The task queues; nothing is reset; a reset_slot draft appears with the status.
+    let t = e.new_task(&rid, "needs a slot").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    assert!(t["slot_id"].is_null());
+    let (_, drafts) = e.get("/api/drafts?kind=reset_slot").await;
+    let drafts = drafts.as_array().unwrap();
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    let d = &drafts[0];
+    assert_eq!(d["kind"], "reset_slot");
+    assert_eq!(d["task_id"], tid.as_str());
+    assert_eq!(d["payload"]["slot_name"], "00");
+    assert!(d["payload"]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("uncommitted"));
+    assert!(d["title"]
+        .as_str()
+        .unwrap()
+        .starts_with("Reset slot 00 (dirty:"));
+    assert!(spath.join("precious.txt").exists());
+    // no duplicate proposal for a second queued task
+    e.new_task(&rid, "second").await;
+    assert_eq!(
+        e.get("/api/drafts?kind=reset_slot")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // it shows up in the inbox
+    let (_, inbox) = e.get("/api/inbox").await;
+    assert!(inbox.to_string().contains("Reset slot"), "{inbox}");
+
+    // Discard: still nothing reset.
+    let did = d["id"].as_str().unwrap().to_string();
+    let (st, _) = e
+        .post(&format!("/api/drafts/{did}/discard"), json!({}))
+        .await;
+    assert_eq!(st, 200);
+    assert!(spath.join("precious.txt").exists());
+    assert!(e.task(&tid).await["slot_id"].is_null());
+
+    // A fresh proposal (next dispatch) can be approved: reset + lease to the OLDEST task.
+    e.state
+        .dispatch_queue(&orch_core::RepoId::from(rid.clone()))
+        .await;
+    let (_, drafts) = e.get("/api/drafts?kind=reset_slot").await;
+    let did = drafts[0]["id"].as_str().unwrap().to_string();
+    let (st, ap) = e
+        .post(&format!("/api/drafts/{did}/approve"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{ap}");
+    assert_eq!(ap["status"], "approved");
+    assert!(!spath.join("precious.txt").exists(), "slot was reset");
+    let tv = e.wait_turns(&tid, 1).await;
+    assert_eq!(tv["slot_name"], "00");
+    // approving twice is a conflict
+    let (st, _) = e
+        .post(&format!("/api/drafts/{did}/approve"), json!({}))
+        .await;
+    assert_eq!(st, 409);
+}
+
+#[tokio::test]
+async fn retention_sweep_prunes_old_snapshots_and_forge_events_only() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    let old = e.new_task(&rid, "old one").await;
+    let oid = old["id"].as_str().unwrap().to_string();
+    e.wait_turns(&oid, 1).await;
+    let fresh = e.new_task(&rid, "fresh one").await;
+    let fid = fresh["id"].as_str().unwrap().to_string();
+    e.wait_turns(&fid, 1).await;
+    for id in [&oid, &fid] {
+        let (st, _) = e.post(&format!("/api/tasks/{id}/done"), json!({})).await;
+        assert_eq!(st, 200);
+    }
+    assert!(!orch_git::list_snapshots(&bare, &oid)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!orch_git::list_snapshots(&bare, &fid)
+        .await
+        .unwrap()
+        .is_empty());
+    let task_id = orch_core::TaskId(oid.clone());
+    let transcript_before = e
+        .store
+        .list_transcript(&task_id, 0, None)
+        .await
+        .unwrap()
+        .len();
+    assert!(transcript_before > 0);
+    let audit_before = e.store.list_audit(None, 1000).await.unwrap().len();
+
+    // Done 8 days ago (retention 7d) vs. done just now.
+    e.store
+        .update_task(
+            &task_id,
+            &orch_store::TaskPatch {
+                done_at: Some(Some(orch_core::now() - chrono::Duration::days(8))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // One forge event older than the retention (30d) and one fresh.
+    let key = orch_core::PrKey::new("github", "o", "r", 1);
+    e.store
+        .append_forge_event(&key, "fresh", &json!({}))
+        .await
+        .unwrap();
+    let ancient = orch_core::now() - chrono::Duration::days(40);
+    sqlx_set_event_time(&e, ancient).await;
+
+    let (refs, events) = e.state.run_retention_sweep().await;
+    assert!(refs > 0, "old task's refs pruned");
+    assert_eq!(events, 1);
+    assert!(orch_git::list_snapshots(&bare, &oid)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!orch_git::list_snapshots(&bare, &fid)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(e.store.list_forge_events(&key, 10).await.unwrap().len(), 1);
+    // Transcripts and the audit log are untouched.
+    assert_eq!(
+        e.store
+            .list_transcript(&task_id, 0, None)
+            .await
+            .unwrap()
+            .len(),
+        transcript_before
+    );
+    assert!(e.store.list_audit(None, 1000).await.unwrap().len() >= audit_before);
+    // Idempotent.
+    assert_eq!(e.state.run_retention_sweep().await, (0, 0));
+}
+
+/// Insert a forge event stamped `at`.
+async fn sqlx_set_event_time(e: &Env, at: orch_core::Timestamp) {
+    let key = orch_core::PrKey::new("github", "o", "r", 1);
+    let id = e
+        .store
+        .append_forge_event(&key, "ancient", &json!({}))
+        .await
+        .unwrap();
+    e.store.backdate_forge_event(id, &at).await.unwrap();
+}

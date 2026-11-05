@@ -19,6 +19,7 @@ mod snapshots;
 pub mod state;
 mod supervisor;
 mod tasks;
+pub mod webhook;
 
 pub use api::router;
 pub use mcp::mcp_approve;
@@ -126,12 +127,17 @@ fn spawn_maintenance(state: Arc<AppState>) {
         }
     });
     tokio::spawn(async move {
+        // The first tick fires immediately, so a sweep also runs at startup.
         let mut t = tokio::time::interval(Duration::from_secs(3600));
         loop {
             t.tick().await;
-            let n = state.prune_expired_snapshots().await;
-            if n > 0 {
-                tracing::info!(pruned = n, "pruned expired snapshot refs");
+            let (refs, events) = state.run_retention_sweep().await;
+            if refs > 0 || events > 0 {
+                tracing::info!(
+                    refs,
+                    events,
+                    "retention sweep pruned snapshot refs / forge events"
+                );
             }
         }
     });
@@ -226,6 +232,23 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         );
     } else {
         tracing::info!("orch daemon listening on {addr}");
+    }
+    if state.config.webhook.enabled {
+        match state.config.webhook.resolved_secret() {
+            None => tracing::error!(
+                "[webhook] is enabled but has no secret (set `secret` or ORCH_WEBHOOK_SECRET); listener not started"
+            ),
+            Some(secret) => match tokio::net::TcpListener::bind(&state.config.webhook.bind).await {
+                Ok(l) => {
+                    tracing::info!("webhook listener on {:?}", l.local_addr().ok());
+                    tokio::spawn(webhook::serve_webhook(state.clone(), l, secret));
+                }
+                Err(e) => tracing::error!(
+                    "binding webhook listener {}: {e}",
+                    state.config.webhook.bind
+                ),
+            },
+        }
     }
     let http = tokio::spawn(serve_tcp(state.clone(), listener));
     let sock = unix.map(|u| tokio::spawn(serve_unix(state.clone(), u)));

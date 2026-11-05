@@ -17,7 +17,7 @@ export interface MockDraftDeps {
 }
 
 const KIND_LABEL: Record<Draft['kind'], string> = {
-  review: 'Draft review', reply: 'Draft reply', push: 'Push', open_pr: 'Open PR',
+  review: 'Draft review', reply: 'Draft reply', push: 'Push', open_pr: 'Open PR', reset_slot: 'Reset slot',
 };
 
 function seedDrafts(): Draft[] {
@@ -172,7 +172,7 @@ export function createMockDrafts(deps: MockDraftDeps) {
       const d = find(id);
       pending(d);
       if (p.rev !== undefined && p.rev !== d.rev) throw new ApiError(409, 'conflict', `draft ${id} was edited (revision ${d.rev}); reload it`);
-      if (d.kind === 'push') throw new ApiError(400, 'bad_request', 'push drafts cannot be edited; discard it or re-propose');
+      if (d.kind === 'push' || d.kind === 'reset_slot') throw new ApiError(400, 'bad_request', 'push drafts cannot be edited; discard it or re-propose');
       if (d.kind === 'review') {
         if (p.body !== undefined) d.payload.body = p.body;
         if (p.event) d.payload.event = p.event;
@@ -204,6 +204,7 @@ export function createMockDrafts(deps: MockDraftDeps) {
       d.result =
         d.kind === 'review' ? { posted: 'review', pr: d.pr ? `${d.pr.owner}/${d.pr.repo}#${d.pr.number}` : null, comments: d.payload.comments.length }
         : d.kind === 'reply' ? { posted: 'reply' }
+        : d.kind === 'reset_slot' ? { reset: { slot: d.payload.slot_name, task_id: d.task_id } }
         : d.kind === 'push' ? { pushed: { remote: d.payload.remote, branch: d.payload.branch, sha: d.payload.head_sha } }
         : { pr: { owner: d.payload.owner, repo: d.payload.repo, number: 512 }, url: `https://github.com/${d.payload.owner}/${d.payload.repo}/pull/512` };
       changed(d);

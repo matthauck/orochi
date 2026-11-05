@@ -102,6 +102,32 @@ impl Store {
         row.as_ref().map(slot_from_row).transpose()
     }
 
+    /// The dirty, unleased slot that was reset longest ago (never-reset first).
+    pub async fn oldest_dirty_slot(&self, repo_id: &orch_core::RepoId) -> Result<Option<Slot>> {
+        let row = sqlx::query(
+            "SELECT * FROM slots WHERE repo_id=? AND state='dirty' AND leased_task IS NULL
+             ORDER BY last_reset IS NOT NULL, last_reset, name LIMIT 1",
+        )
+        .bind(repo_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(slot_from_row).transpose()
+    }
+
+    /// Lease a specific slot that was just reset (`dirty` or `free`) to `task_id`.
+    pub async fn lease_reset_slot(&self, id: &SlotId, task_id: &TaskId) -> Result<Option<Slot>> {
+        let row = sqlx::query(
+            "UPDATE slots SET state='leased', leased_task=?1, last_reset=?2
+             WHERE id=?3 AND state IN ('dirty','free') AND leased_task IS NULL RETURNING *",
+        )
+        .bind(task_id.as_str())
+        .bind(ts(&orch_core::now()))
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(slot_from_row).transpose()
+    }
+
     /// Release a slot back to the pool. `reset_ok` = the worktree was reset
     /// clean (state `free`, `last_reset = now`); otherwise it is marked `dirty`.
     pub async fn release_slot(&self, id: &SlotId, reset_ok: bool) -> Result<Slot> {

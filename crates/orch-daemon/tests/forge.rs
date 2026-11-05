@@ -888,3 +888,233 @@ async fn open_review_task_checks_out_pr_head() {
     // Work tasks use the PR's head branch name.
     assert_eq!(wv["branch"], "branch-1");
 }
+
+fn sign(secret: &str, body: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    m.update(body);
+    let hex: String = m
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256={hex}")
+}
+
+async fn ci(e: &Env) -> Value {
+    e.get("/api/prs?group=my_prs").await.1[0]["ci_state"].clone()
+}
+
+#[tokio::test]
+async fn signed_webhook_triggers_targeted_repoll_and_unsigned_is_rejected() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(orch_daemon::webhook::serve_webhook(
+        e.state.clone(),
+        l,
+        "whsec".into(),
+    ));
+
+    // PR #1 gets green CI on the forge; nothing re-polls yet.
+    let now = Utc::now();
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.checks = ChecksSummary {
+            total: 2,
+            passed: 2,
+            failed: 0,
+            pending: 0,
+            conclusion: ChecksConclusion::Success,
+            failed_names: vec![],
+        };
+        d.updated_at = now + CD::minutes(1);
+    });
+    assert_eq!(ci(&e).await, "failure");
+
+    let payload = json!({
+        "action": "completed",
+        "check_run": {"pull_requests": [{"number": 1}]},
+        "repository": {"name": "widgets", "owner": {"login": "acme"}, "html_url": "https://github.com/acme/widgets"}
+    })
+    .to_string();
+    let c = reqwest::Client::new();
+    let send = |sig: Option<String>, ev: &'static str, path: &'static str| {
+        let mut rb = c
+            .post(format!("{hook}{path}"))
+            .header("x-github-event", ev)
+            .body(payload.clone());
+        if let Some(s) = sig {
+            rb = rb.header("x-hub-signature-256", s);
+        }
+        async move { rb.send().await.unwrap().status().as_u16() }
+    };
+    // Unsigned, wrongly signed and tampered deliveries are rejected and change nothing.
+    assert_eq!(send(None, "check_run", "/webhook/github").await, 401);
+    assert_eq!(
+        send(
+            Some(sign("wrong", payload.as_bytes())),
+            "check_run",
+            "/webhook/github"
+        )
+        .await,
+        401
+    );
+    assert_eq!(
+        send(
+            Some(sign("whsec", b"other body")),
+            "check_run",
+            "/webhook/github"
+        )
+        .await,
+        401
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ci(&e).await, "failure");
+    // Only one route exists, and ordinary API paths are not served on this listener.
+    let good = sign("whsec", payload.as_bytes());
+    assert_eq!(send(Some(good.clone()), "check_run", "/api/prs").await, 404);
+    assert_eq!(
+        c.get(format!("{hook}/webhook/github"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        405
+    );
+    assert_eq!(
+        c.get(format!("{hook}/api/prs"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    // ping and unrelated events are acknowledged without work.
+    assert_eq!(
+        send(Some(good.clone()), "ping", "/webhook/github").await,
+        200
+    );
+    assert_eq!(
+        send(Some(good.clone()), "push", "/webhook/github").await,
+        202
+    );
+
+    // A valid delivery re-polls PR #1 right away (no full poll cycle).
+    assert_eq!(send(Some(good), "check_run", "/webhook/github").await, 202);
+    wait_for("ci to turn green via webhook", || async {
+        ci(&e).await == "success"
+    })
+    .await;
+}
+
+/// Forge wrapper with a scripted ETag cache, to observe persistence across a "restart".
+#[derive(Clone)]
+struct CachingForge {
+    inner: FakeForge,
+    cache: Arc<std::sync::Mutex<Vec<orch_forge::CachedResponse>>>,
+}
+
+#[async_trait::async_trait]
+impl Forge for CachingForge {
+    async fn search_prs(
+        &self,
+        q: orch_forge::PrQuery,
+    ) -> orch_forge::Result<Vec<orch_forge::PrSummary>> {
+        self.inner.search_prs(q).await
+    }
+    async fn pr_detail(&self, pr: &PrRef) -> orch_forge::Result<orch_forge::PrDetail> {
+        self.inner.pr_detail(pr).await
+    }
+    async fn notifications(
+        &self,
+        since: orch_core::Timestamp,
+    ) -> orch_forge::Result<Vec<orch_forge::Notification>> {
+        self.inner.notifications(since).await
+    }
+    async fn post_review(&self, pr: &PrRef, r: orch_forge::DraftReview) -> orch_forge::Result<()> {
+        self.inner.post_review(pr, r).await
+    }
+    async fn post_reply(&self, pr: &PrRef, to: Option<u64>, body: &str) -> orch_forge::Result<()> {
+        self.inner.post_reply(pr, to, body).await
+    }
+    async fn open_pr(&self, spec: orch_forge::PrSpec) -> orch_forge::Result<PrRef> {
+        self.inner.open_pr(spec).await
+    }
+    fn export_cache(&self) -> Vec<orch_forge::CachedResponse> {
+        self.cache.lock().unwrap().clone()
+    }
+    fn import_cache(&self, entries: Vec<orch_forge::CachedResponse>) {
+        self.cache.lock().unwrap().extend(entries);
+    }
+}
+
+#[tokio::test]
+async fn etags_persist_across_restart() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let entry = orch_forge::CachedResponse {
+        url: "https://api.example.test/search/issues?q=x".into(),
+        etag: "\"abc\"".into(),
+        body: json!({"items": [1, 2]}),
+        next: Some("https://api.example.test/search/issues?page=2".into()),
+    };
+    let first = CachingForge {
+        inner: e.forge.clone(),
+        cache: Arc::new(std::sync::Mutex::new(vec![entry.clone()])),
+    };
+    let conn = |f: CachingForge| -> Connector {
+        Arc::new(move || {
+            let f = f.clone();
+            Box::pin(async move {
+                let me = f.inner.me();
+                Ok((Arc::new(f) as Arc<dyn Forge>, me))
+            })
+        })
+    };
+    let state1 = &e.state;
+    let rt = state1.register_forge(
+        ForgeConfig {
+            id: "cached".into(),
+            ..ForgeConfig::default()
+        },
+        conn(first),
+    );
+    state1.poll_forge(&rt).await;
+    let rows = state1.store.list_forge_etags("cached").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].etag, "\"abc\"");
+    assert_eq!(rows[0].body, json!({"items": [1, 2]}));
+
+    // "Restart": a fresh client starts with an empty cache and gets the stored one on connect.
+    let second = CachingForge {
+        inner: e.forge.clone(),
+        cache: Arc::new(std::sync::Mutex::new(vec![])),
+    };
+    let info = DaemonInfo {
+        data_dir: e._tmp.path().join("data"),
+        token_path: e._tmp.path().join("data/token"),
+        socket_path: e._tmp.path().join("data/orch.sock"),
+        url: e.base.clone(),
+        web_dir: None,
+    };
+    let state2 = AppState::new(
+        e.state.config.clone(),
+        e.state.store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    let rt2 = state2.register_forge(
+        ForgeConfig {
+            id: "cached".into(),
+            ..ForgeConfig::default()
+        },
+        conn(second.clone()),
+    );
+    state2.poll_forge(&rt2).await;
+    assert_eq!(second.export_cache(), vec![entry]);
+}

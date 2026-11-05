@@ -271,3 +271,13 @@ pub enum MyRole {
     Mentioned,
     Watching,
 }
+
+/// One cached conditional-request response (ETag + body) so a restarted daemon can keep
+/// revalidating with `If-None-Match` instead of re-downloading everything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CachedResponse {
+    pub url: String,
+    pub etag: String,
+    pub body: serde_json::Value,
+    pub next: Option<String>,
+}

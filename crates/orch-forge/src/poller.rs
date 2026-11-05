@@ -72,6 +72,21 @@ impl Poller {
         }
     }
 
+    /// Re-fetch one PR now (webhook-triggered): same diff/normalization path as [`Poller::poll`].
+    /// Works for PRs not seen before too (they get a baseline without events).
+    pub async fn poll_pr(&mut self, pr: &PrRef) -> Result<PollResult> {
+        let detail = self.forge.pr_detail(pr).await?;
+        let mut result = PollResult::default();
+        let unchanged = self.state.seen.get(pr) == Some(&detail);
+        if !unchanged {
+            result.events = diff_to_events(self.state.seen.get(pr), &detail, &self.me);
+            self.state.seen.insert(pr.clone(), detail.clone());
+            result.updated.push(detail);
+        }
+        result.rate_limit = self.forge.rate_limit();
+        Ok(result)
+    }
+
     pub async fn poll(&mut self) -> Result<PollResult> {
         let started = Utc::now();
         // Candidates: PR -> latest known updated_at (None forces a refresh).

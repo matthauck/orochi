@@ -376,7 +376,7 @@ export interface SendCommentsResult {
 
 // ---------- M4: drafts and rules (docs/api-m4.md) ----------
 
-export type DraftKind = 'review' | 'reply' | 'push' | 'open_pr';
+export type DraftKind = 'review' | 'reply' | 'push' | 'open_pr' | 'reset_slot';
 export type DraftStatus = 'pending' | 'approving' | 'approved' | 'discarded';
 export type ReviewVerdict = 'comment' | 'approve' | 'request_changes';
 
@@ -417,6 +417,17 @@ export interface OpenPrPayload {
   draft: boolean;
 }
 
+export interface ResetSlotPayload {
+  repo_id: string;
+  slot_id: string;
+  slot_name: string;
+  branch: string | null;
+  head: string | null;
+  uncommitted: string[];
+  unpushed: string[];
+  summary: string;
+}
+
 interface DraftBase {
   id: string;
   status: DraftStatus;
@@ -438,6 +449,7 @@ export type Draft = DraftBase &
     | { kind: 'reply'; payload: ReplyPayload }
     | { kind: 'push'; payload: PushPayload }
     | { kind: 'open_pr'; payload: OpenPrPayload }
+    | { kind: 'reset_slot'; payload: ResetSlotPayload }
   );
 
 /** Fields accepted by `PATCH /api/drafts/:id`. */

@@ -5,7 +5,7 @@
 
   let { id }: { id: string } = $props();
   const d = $derived(draftFor(id));
-  const editable = $derived(!!d && d.status === 'pending' && d.kind !== 'push');
+  const editable = $derived(!!d && d.status === 'pending' && d.kind !== 'push' && d.kind !== 'reset_slot');
 
   // Local edit buffers, reset whenever the stored revision changes.
   let body = $state('');
@@ -70,7 +70,7 @@
     comments = [...comments, { path: newC.path.trim(), line, side: 'right', body: newC.body.trim() }];
     newC = { path: '', line: '', body: '' };
   }
-  const kindLabel = { review: 'Review', reply: 'Reply', push: 'Push', open_pr: 'Open PR' } as const;
+  const kindLabel = { review: 'Review', reply: 'Reply', push: 'Push', open_pr: 'Open PR', reset_slot: 'Reset slot' } as const;
   const ref = $derived(d?.pr ?? null);
   const task = $derived(d?.task_id ? store.tasks[d.task_id] : null);
   const short = (s: string) => s.slice(0, 8);
@@ -148,6 +148,20 @@
         </div>
         <label class="check"><input type="checkbox" bind:checked={asDraft} disabled={!editable} /> Open as draft PR</label>
         <p class="dim">in {d.payload.owner}/{d.payload.repo}</p>
+      </section>
+    {:else if d.kind === 'reset_slot'}
+      <section>
+        <h3>Reset slot <span class="mono">{d.payload.slot_name}</span></h3>
+        <p class="dim">The slot is dirty ({d.payload.summary}). Approving discards everything in it (including untracked files), resets it to the default branch and leases it to the queued task. Nothing is reset until you approve.</p>
+        {#if d.payload.branch}<p class="dim">Branch <span class="mono">{d.payload.branch}</span>{#if d.payload.head} at <span class="mono">{short(d.payload.head)}</span>{/if}</p>{/if}
+        {#if d.payload.unpushed.length}
+          <h4>{d.payload.unpushed.length} unpushed commit{d.payload.unpushed.length === 1 ? '' : 's'} (will be lost)</h4>
+          <ul class="commits">{#each d.payload.unpushed as c (c)}<li class="mono">{c}</li>{/each}</ul>
+        {/if}
+        {#if d.payload.uncommitted.length}
+          <h4>{d.payload.uncommitted.length} uncommitted path{d.payload.uncommitted.length === 1 ? '' : 's'} (will be lost)</h4>
+          <ul class="commits">{#each d.payload.uncommitted as f (f)}<li class="mono">{f}</li>{/each}</ul>
+        {/if}
       </section>
     {:else}
       <section>

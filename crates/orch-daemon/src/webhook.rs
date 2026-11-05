@@ -1,0 +1,343 @@
+//! Optional GitHub webhook ingest (`[webhook]`): a separate listener whose only route is
+//! `POST /webhook/github`. Deliveries must carry a valid `X-Hub-Signature-256`; a valid delivery
+//! only triggers an immediate targeted re-poll of the PR it mentions, so there is a single
+//! normalization path (the poller). Polling stays the baseline.
+
+use crate::state::{lock, AppState};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use axum::Router;
+use hmac::{Hmac, Mac};
+use orch_forge::PrRef;
+use serde_json::Value;
+use sha2::Sha256;
+use std::sync::Arc;
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Clone)]
+struct Hook {
+    state: Arc<AppState>,
+    secret: Arc<Vec<u8>>,
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Check a `sha256=<hex>` header against the HMAC-SHA256 of `body` (constant-time compare).
+pub fn verify_signature(secret: &[u8], body: &[u8], header: &str) -> bool {
+    let Some(hex) = header.trim().strip_prefix("sha256=") else {
+        return false;
+    };
+    let Some(sig) = unhex(hex) else {
+        return false;
+    };
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(body);
+    mac.verify_slice(&sig).is_ok()
+}
+
+/// What a delivery refers to: forge host, repo and the PR numbers to refresh.
+#[derive(Debug, PartialEq)]
+pub struct Target {
+    pub host: Option<String>,
+    pub owner: String,
+    pub repo: String,
+    pub numbers: Vec<u64>,
+}
+
+/// Events that can change what the poller normalizes.
+pub fn handled_event(event: &str) -> bool {
+    matches!(
+        event,
+        "pull_request"
+            | "pull_request_review"
+            | "pull_request_review_comment"
+            | "issue_comment"
+            | "check_suite"
+            | "check_run"
+    )
+}
+
+/// Extract the PR(s) a payload is about. `None` = nothing to refresh (e.g. a comment on a plain
+/// issue, or a check run on a fork PR where GitHub lists no pull requests).
+pub fn target_of(event: &str, p: &Value) -> Option<Target> {
+    let repo = &p["repository"];
+    let (owner, name) = match (
+        repo["owner"]["login"].as_str(),
+        repo["name"].as_str(),
+        repo["full_name"].as_str(),
+    ) {
+        (Some(o), Some(n), _) => (o.to_string(), n.to_string()),
+        (_, _, Some(f)) => {
+            let (o, n) = f.split_once('/')?;
+            (o.to_string(), n.to_string())
+        }
+        _ => return None,
+    };
+    let numbers: Vec<u64> = match event {
+        "pull_request" | "pull_request_review" | "pull_request_review_comment" => p["pull_request"]
+            ["number"]
+            .as_u64()
+            .or_else(|| p["number"].as_u64())
+            .into_iter()
+            .collect(),
+        "issue_comment" => {
+            if p["issue"]["pull_request"].is_null() {
+                vec![]
+            } else {
+                p["issue"]["number"].as_u64().into_iter().collect()
+            }
+        }
+        "check_suite" | "check_run" => {
+            let key = if event == "check_suite" {
+                "check_suite"
+            } else {
+                "check_run"
+            };
+            p[key]["pull_requests"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x["number"].as_u64()).collect())
+                .unwrap_or_default()
+        }
+        _ => vec![],
+    };
+    if numbers.is_empty() {
+        return None;
+    }
+    let host = repo["html_url"]
+        .as_str()
+        .and_then(|u| u.split("://").nth(1))
+        .and_then(|r| r.split('/').next())
+        .map(str::to_string);
+    Some(Target {
+        host,
+        owner,
+        repo: name,
+        numbers,
+    })
+}
+
+impl AppState {
+    /// Which configured forge a delivery belongs to.
+    fn webhook_forge(&self, host: Option<&str>) -> Option<String> {
+        if let Some(f) = &self.config.webhook.forge {
+            return self.forge_runtime(f).map(|r| r.cfg.id.clone());
+        }
+        let rts = self.forge_runtimes();
+        if let Some(h) = host {
+            if let Some(r) = rts.iter().find(|r| r.cfg.host.eq_ignore_ascii_case(h)) {
+                return Some(r.cfg.id.clone());
+            }
+        }
+        match rts.as_slice() {
+            [only] => Some(only.cfg.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Queue a targeted re-poll per PR; a PR already waiting for one is not queued twice.
+    pub(crate) fn queue_webhook_refresh(self: &Arc<Self>, t: Target) -> usize {
+        let Some(forge) = self.webhook_forge(t.host.as_deref()) else {
+            tracing::warn!(repo = %format!("{}/{}", t.owner, t.repo), "webhook: no matching forge");
+            return 0;
+        };
+        let mut queued = 0;
+        for n in t.numbers {
+            let pr = PrRef::new(&t.owner, &t.repo, n);
+            let key = (forge.clone(), pr.clone());
+            if !lock(&self.webhook_pending).insert(key.clone()) {
+                continue;
+            }
+            queued += 1;
+            let this = self.clone();
+            let forge = forge.clone();
+            tokio::spawn(async move {
+                // Forget the marker first so deliveries arriving mid-fetch queue another pass.
+                lock(&this.webhook_pending).remove(&key);
+                this.refresh_pr(&forge, pr).await;
+            });
+        }
+        queued
+    }
+}
+
+async fn github(
+    State(h): State<Hook>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, &'static str) {
+    let sig = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !verify_signature(&h.secret, &body, sig) {
+        return (StatusCode::UNAUTHORIZED, "invalid signature");
+    }
+    let event = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if event == "ping" {
+        return (StatusCode::OK, "pong");
+    }
+    if !handled_event(event) {
+        return (StatusCode::ACCEPTED, "ignored");
+    }
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, "bad json");
+    };
+    match target_of(event, &payload) {
+        Some(t) => {
+            h.state.queue_webhook_refresh(t);
+            (StatusCode::ACCEPTED, "queued")
+        }
+        None => (StatusCode::ACCEPTED, "ignored"),
+    }
+}
+
+/// The webhook router: `POST /webhook/github` and nothing else.
+pub fn webhook_router(state: Arc<AppState>, secret: &str) -> Router {
+    let hook = Hook {
+        state,
+        secret: Arc::new(secret.as_bytes().to_vec()),
+    };
+    Router::new()
+        .route("/webhook/github", post(github))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        .with_state(hook)
+}
+
+/// Serve the webhook router until the state's shutdown flag flips.
+pub async fn serve_webhook(
+    state: Arc<AppState>,
+    listener: tokio::net::TcpListener,
+    secret: String,
+) -> std::io::Result<()> {
+    let mut stop = state.shutdown.subscribe();
+    axum::serve(listener, webhook_router(state, &secret).into_make_service())
+        .with_graceful_shutdown(async move {
+            let _ = stop.wait_for(|v| *v).await;
+        })
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sign(secret: &str, body: &[u8]) -> String {
+        let mut m = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        m.update(body);
+        let hex: String = m
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256={hex}")
+    }
+
+    #[test]
+    fn signature_checks() {
+        let body = br#"{"a":1}"#;
+        let good = sign("s3cret", body);
+        assert!(verify_signature(b"s3cret", body, &good));
+        assert!(!verify_signature(b"other", body, &good));
+        assert!(!verify_signature(b"s3cret", b"{}", &good));
+        assert!(!verify_signature(b"s3cret", body, ""));
+        assert!(!verify_signature(b"s3cret", body, "sha256="));
+        assert!(!verify_signature(b"s3cret", body, "sha256=zz"));
+        assert!(!verify_signature(b"s3cret", body, &good["sha256=".len()..]));
+        assert!(!verify_signature(b"s3cret", body, "sha1=abcd"));
+    }
+
+    fn repo() -> Value {
+        json!({"name": "widgets", "full_name": "acme/widgets", "owner": {"login": "acme"},
+               "html_url": "https://github.com/acme/widgets"})
+    }
+
+    #[test]
+    fn payload_targets() {
+        let t = |ev: &str, p: Value| target_of(ev, &p).map(|t| t.numbers);
+        let r = repo();
+        assert_eq!(
+            t(
+                "pull_request",
+                json!({"action": "opened", "number": 5, "pull_request": {"number": 5}, "repository": r})
+            ),
+            Some(vec![5])
+        );
+        assert_eq!(
+            t(
+                "pull_request_review",
+                json!({"pull_request": {"number": 6}, "repository": r})
+            ),
+            Some(vec![6])
+        );
+        assert_eq!(
+            t(
+                "pull_request_review_comment",
+                json!({"pull_request": {"number": 7}, "repository": r})
+            ),
+            Some(vec![7])
+        );
+        assert_eq!(
+            t(
+                "issue_comment",
+                json!({"issue": {"number": 8, "pull_request": {"url": "x"}}, "repository": r})
+            ),
+            Some(vec![8])
+        );
+        assert_eq!(
+            t(
+                "issue_comment",
+                json!({"issue": {"number": 9}, "repository": r})
+            ),
+            None
+        );
+        assert_eq!(
+            t(
+                "check_suite",
+                json!({"check_suite": {"pull_requests": [{"number": 1}, {"number": 2}]}, "repository": r})
+            ),
+            Some(vec![1, 2])
+        );
+        assert_eq!(
+            t(
+                "check_run",
+                json!({"check_run": {"pull_requests": [{"number": 3}]}, "repository": r})
+            ),
+            Some(vec![3])
+        );
+        assert_eq!(
+            t(
+                "check_run",
+                json!({"check_run": {"pull_requests": []}, "repository": r})
+            ),
+            None
+        );
+        let tg = target_of(
+            "pull_request",
+            &json!({"pull_request": {"number": 1}, "repository": r}),
+        )
+        .unwrap();
+        assert_eq!(
+            (tg.host.as_deref(), tg.owner.as_str(), tg.repo.as_str()),
+            (Some("github.com"), "acme", "widgets")
+        );
+        assert!(!handled_event("push"));
+    }
+}

@@ -18,3 +18,25 @@ async fn watched_authors_are_searched() {
     assert_eq!(r.updated.len(), 1);
     assert_eq!(r.updated[0].pr.number, 1);
 }
+
+#[tokio::test]
+async fn poll_pr_refetches_one_pr_and_skips_unchanged() {
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "r", 1);
+    forge.set_pr(sample_pr(pr.clone(), "me", Utc::now()));
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    // Unknown PR: baseline, no events.
+    let r = poller.poll_pr(&pr).await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert!(r.events.is_empty());
+    // Nothing changed: nothing to apply.
+    assert!(poller.poll_pr(&pr).await.unwrap().updated.is_empty());
+    // A change yields a normalized event through the same diff path.
+    forge.update_pr(&pr, |d| {
+        d.head_sha = "newsha".into();
+        d.updated_at = Utc::now() + chrono::Duration::minutes(1);
+    });
+    let r = poller.poll_pr(&pr).await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert!(!r.events.is_empty(), "{:?}", r.events);
+}

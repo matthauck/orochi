@@ -19,7 +19,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // Turn = "me" | "agent" | "others" | "nobody"
 // AgentState = "running" | "waiting_permission" | "waiting_input" | "idle" | "errored" | "stopped"
 // TaskKind = "work" | "review" | "triage" | "scratch"
-// SlotState = "free" | "leased" | "dirty"
+// SlotState = "free" | "leased" | "dirty"   (dirty slots are reset only via an approved `reset_slot` draft, see api-m4.md)
 
 // Repo
 { "id": "01J...", "name": "orch", "full_name": "mhauck/orch", "root_path": "/Users/me/src/github.com/mhauck/orch",

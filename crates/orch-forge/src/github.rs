@@ -44,10 +44,15 @@ impl GitHubConfig {
     }
 }
 
+/// Most ETag entries kept (search URLs carry a moving `since`, so the key space grows).
+const MAX_CACHE: usize = 200;
+
 struct CacheEntry {
     etag: String,
     body: Value,
     next: Option<String>,
+    /// Logical clock of the last use (for eviction and export order).
+    used: u64,
 }
 
 struct Page {
@@ -63,6 +68,7 @@ pub struct GitHubForge {
     max_pages: usize,
     rate: Mutex<Option<RateLimit>>,
     cache: Mutex<HashMap<String, CacheEntry>>,
+    clock: std::sync::atomic::AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -105,7 +111,13 @@ impl GitHubForge {
             max_pages: 10,
             rate: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
+            clock: std::sync::atomic::AtomicU64::new(1),
         })
+    }
+
+    fn tick(&self) -> u64 {
+        self.clock
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
     fn apply(&self, req: RequestBuilder) -> RequestBuilder {
@@ -159,7 +171,9 @@ impl GitHubForge {
         self.record_rate(resp.headers());
         let status = resp.status();
         if status == StatusCode::NOT_MODIFIED {
-            if let Some(e) = lock(&self.cache).get(url) {
+            let used = self.tick();
+            if let Some(e) = lock(&self.cache).get_mut(url) {
+                e.used = used;
                 return Ok(Page {
                     body: e.body.clone(),
                     next: e.next.clone(),
@@ -183,14 +197,27 @@ impl GitHubForge {
             serde_json::from_slice(&bytes).map_err(|e| ForgeError::Parse(format!("{url}: {e}")))?;
         if cached {
             if let Some(etag) = etag {
-                lock(&self.cache).insert(
+                let used = self.tick();
+                let mut cache = lock(&self.cache);
+                cache.insert(
                     url.to_string(),
                     CacheEntry {
                         etag,
                         body: body.clone(),
                         next: next.clone(),
+                        used,
                     },
                 );
+                while cache.len() > MAX_CACHE {
+                    let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, e)| e.used)
+                        .map(|(k, _)| k.clone())
+                    else {
+                        break;
+                    };
+                    cache.remove(&oldest);
+                }
             }
         }
         Ok(Page { body, next })
@@ -504,6 +531,36 @@ impl Forge for GitHubForge {
 
     fn rate_limit(&self) -> Option<RateLimit> {
         lock(&self.rate).clone()
+    }
+
+    fn export_cache(&self) -> Vec<CachedResponse> {
+        let cache = lock(&self.cache);
+        let mut v: Vec<_> = cache.iter().collect();
+        v.sort_by_key(|(_, e)| std::cmp::Reverse(e.used));
+        v.into_iter()
+            .map(|(url, e)| CachedResponse {
+                url: url.clone(),
+                etag: e.etag.clone(),
+                body: e.body.clone(),
+                next: e.next.clone(),
+            })
+            .collect()
+    }
+
+    fn import_cache(&self, entries: Vec<CachedResponse>) {
+        let mut cache = lock(&self.cache);
+        // Input is most-recent-first; give older entries smaller clock values.
+        let n = entries.len() as u64;
+        for (i, c) in entries.into_iter().take(MAX_CACHE).enumerate() {
+            cache.entry(c.url).or_insert(CacheEntry {
+                etag: c.etag,
+                body: c.body,
+                next: c.next,
+                used: n - i as u64,
+            });
+        }
+        self.clock
+            .fetch_max(n + 1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

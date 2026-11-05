@@ -32,6 +32,15 @@ pub struct ForgeState {
     pub notifications_since: Option<Timestamp>,
 }
 
+/// One persisted conditional-request cache entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EtagRow {
+    pub url: String,
+    pub etag: String,
+    pub body: serde_json::Value,
+    pub next: Option<String>,
+}
+
 /// One row of the append-only forge event log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForgeEventRow {
@@ -331,6 +340,50 @@ impl Store {
         Ok(())
     }
 
+    // ---- conditional-request (ETag) cache ----
+
+    /// Replace the persisted ETag cache of `forge` (rows are ordered most recently used first).
+    pub async fn replace_forge_etags(&self, forge: &str, rows: &[EtagRow]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM forge_etags WHERE forge = ?")
+            .bind(forge)
+            .execute(&mut *tx)
+            .await?;
+        for (i, r) in rows.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO forge_etags (forge, url, etag, body, next, rank) VALUES (?,?,?,?,?,?)",
+            )
+            .bind(forge)
+            .bind(&r.url)
+            .bind(&r.etag)
+            .bind(json_str(&r.body)?)
+            .bind(&r.next)
+            .bind(i as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The persisted ETag cache of `forge`, most recently used first.
+    pub async fn list_forge_etags(&self, forge: &str) -> Result<Vec<EtagRow>> {
+        let rows = sqlx::query("SELECT * FROM forge_etags WHERE forge = ? ORDER BY rank")
+            .bind(forge)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(EtagRow {
+                    url: r.try_get("url")?,
+                    etag: r.try_get("etag")?,
+                    body: parse_json(&r.try_get::<String, _>("body")?)?,
+                    next: r.try_get("next")?,
+                })
+            })
+            .collect()
+    }
+
     // ---- forge event log ----
 
     pub async fn append_forge_event(
@@ -353,6 +406,27 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
         Ok(row.try_get("id")?)
+    }
+
+    /// Delete forge events older than `cutoff`; returns how many. (The audit log and
+    /// transcripts are never pruned.)
+    pub async fn prune_forge_events(&self, cutoff: &orch_core::Timestamp) -> Result<u64> {
+        let res = sqlx::query("DELETE FROM forge_events WHERE at < ?")
+            .bind(ts(cutoff))
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Test support: set an event's timestamp.
+    #[doc(hidden)]
+    pub async fn backdate_forge_event(&self, id: i64, at: &orch_core::Timestamp) -> Result<()> {
+        sqlx::query("UPDATE forge_events SET at = ? WHERE id = ?")
+            .bind(ts(at))
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Events of one PR, newest first.

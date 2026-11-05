@@ -561,6 +561,7 @@ function approvedMessage(d: Draft): string {
     case 'reply': return 'Reply posted';
     case 'push': return `Pushed ${d.payload.branch}`;
     case 'open_pr': return 'Pull request opened';
+    case 'reset_slot': return `Slot ${d.payload.slot_name} reset`;
   }
 }
 

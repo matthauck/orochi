@@ -110,6 +110,30 @@ async fn search_uses_etag_for_conditional_requests() {
 }
 
 #[tokio::test]
+async fn etag_cache_survives_export_import() {
+    let m = Mock::start().await;
+    register_search(&m);
+    let f = forge(&m);
+    let first = f.search_prs(PrQuery::Author).await.unwrap();
+    let saved = f.export_cache();
+    assert!(!saved.is_empty());
+    // A "restarted" client seeded from the snapshot revalidates instead of starting cold.
+    let f2 = forge(&m);
+    f2.import_cache(saved);
+    let again = f2.search_prs(PrQuery::Author).await.unwrap();
+    assert_eq!(first, again);
+    let hits = m.hits();
+    let page1: Vec<_> = hits
+        .iter()
+        .filter(|h| !h.query.contains("page=2"))
+        .collect();
+    assert_eq!(
+        page1.last().unwrap().if_none_match.as_deref(),
+        Some("\"s1\"")
+    );
+}
+
+#[tokio::test]
 async fn pr_detail_parses_everything() {
     let m = Mock::start().await;
     register_detail(&m);

@@ -31,7 +31,7 @@ orch task list
 
 Then open the URL from `orch token --url` in a browser to watch the transcript, approve permission prompts and review diffs. `orch service install` writes a launchd plist (macOS) or systemd user unit (Linux) and prints the command to load it.
 
-Config is optional: `~/.config/orch/config.toml` (override with `ORCH_CONFIG`), data in `~/.local/share/orch` (`ORCH_DATA_DIR`): `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `idle_reap_minutes`, `snapshot_retention_days`, `web_dir` (or `ORCH_WEB_DIR`). See `crates/orch-core/src/config.rs`.
+Config is optional: `~/.config/orch/config.toml` (override with `ORCH_CONFIG`), data in `~/.local/share/orch` (`ORCH_DATA_DIR`): `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `idle_reap_minutes`, `snapshot_retention_days`, `forge_event_retention_days`, `web_dir` (or `ORCH_WEB_DIR`). See `crates/orch-core/src/config.rs`.
 
 ### PR inbox and notifications (M3)
 
@@ -60,6 +60,15 @@ turn_finished = true
 changes_requested = true
 ci_failed = true
 review_requested = true
+```
+
+Optional webhook accelerator (a separate listener, only `POST /webhook/github`, HMAC-verified; polling remains the baseline):
+
+```toml
+[webhook]
+enabled = true
+bind = "127.0.0.1:7879"
+secret = "a long random string"   # or ORCH_WEBHOOK_SECRET; same value as in the GitHub webhook
 ```
 
 `POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orch repo add` for the PRs' `owner/repo` to open review tasks from a PR.

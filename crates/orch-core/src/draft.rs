@@ -13,6 +13,8 @@ pub enum DraftKind {
     Reply,
     Push,
     OpenPr,
+    /// Reset a dirty slot and lease it to the oldest queued task.
+    ResetSlot,
 }
 
 impl DraftKind {
@@ -22,6 +24,7 @@ impl DraftKind {
             DraftKind::Reply => "reply",
             DraftKind::Push => "push",
             DraftKind::OpenPr => "open_pr",
+            DraftKind::ResetSlot => "reset_slot",
         }
     }
 }
@@ -124,6 +127,19 @@ pub enum DraftBody {
         base: String,
         draft: bool,
     },
+    /// Approving resets the dirty slot (discarding whatever is in it) and leases it to the
+    /// draft's task. The fields describe what would be lost.
+    ResetSlot {
+        repo_id: String,
+        slot_id: String,
+        slot_name: String,
+        branch: Option<String>,
+        head: Option<String>,
+        uncommitted: Vec<String>,
+        unpushed: Vec<String>,
+        /// One-line status, e.g. `2 unpushed commits, 3 uncommitted files`.
+        summary: String,
+    },
 }
 
 impl DraftBody {
@@ -133,6 +149,7 @@ impl DraftBody {
             DraftBody::Reply { .. } => DraftKind::Reply,
             DraftBody::Push { .. } => DraftKind::Push,
             DraftBody::OpenPr { .. } => DraftKind::OpenPr,
+            DraftBody::ResetSlot { .. } => DraftKind::ResetSlot,
         }
     }
 }

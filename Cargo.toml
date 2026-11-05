@@ -59,6 +59,8 @@ notify = "6"
 directories = "5"
 dirs = "5"
 rand = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
 tempfile = "3"
 
 # tui

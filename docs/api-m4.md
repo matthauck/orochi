@@ -31,7 +31,7 @@ Enforcement:
 // Draft
 {
   "id": "01J...",
-  "kind": "review",                  // review | reply | push | open_pr
+  "kind": "review",                  // review | reply | push | open_pr | reset_slot
   "payload": { ... },                // by kind, below
   "status": "pending",               // pending | approving | approved | discarded
   "rev": 1,                          // +1 on every edit/refresh
@@ -64,7 +64,13 @@ Enforcement:
 // payload, kind = open_pr
 { "owner": "acme", "repo": "widgets", "title": "...", "body": "...", "head": "tester/fix-it", "base": "main", "draft": true }
 
+// payload, kind = reset_slot (created by the daemon, never by agents; pr = null, task_id = the queued task)
+{ "repo_id": "01J...", "slot_id": "01J...", "slot_name": "01", "branch": "tester/old|null", "head": "abc123|null",
+  "uncommitted": [ " M src/a.rs", "?? scratch.txt" ], "unpushed": [ "abc123 wip" ],
+  "summary": "1 unpushed commit(s), 2 uncommitted file(s)" }
+
 // result after approval
+//   reset_slot: { "reset": { "slot": "01", "task_id": "01J..." } }
 //   review: { "posted": "review", "pr": "acme/widgets#42", "comments": 1 }
 //   reply:  { "posted": "reply",  "pr": "acme/widgets#42" }
 //   push:   { "pushed": { "remote": "origin", "branch": "tester/fix-it", "sha": "def456" } }
@@ -103,7 +109,7 @@ Enforcement:
 ### `PATCH /api/drafts/:id`
 Edit a pending draft. Fields (all optional, unknown fields rejected with `400`):
 `{ "rev": 2, "title", "body", "event", "comments": [...] (replaces the list), "commit_id", "base", "draft" }`
-- `review`: `title`, `body`, `event`, `comments`, `commit_id`. `reply`: `title`, `body`. `open_pr`: `title` (the PR title), `body`, `base`, `draft`. `push`: nothing (`400`).
+- `review`: `title`, `body`, `event`, `comments`, `commit_id`. `reply`: `title`, `body`. `open_pr`: `title` (the PR title), `body`, `base`, `draft`. `push` and `reset_slot`: nothing (`400`).
 - A field that does not apply to the kind is `400`. A review needs a body or at least one comment.
 - `rev`: if given and not the current revision -> `409` (someone edited meanwhile).
 `200 -> Draft` (`rev` incremented). `409` if not pending. Emits `draft_updated`.
@@ -121,6 +127,11 @@ Create (or refresh the pending) push draft for the task's branch from its worktr
 
 ### `POST /api/tasks/:id/drafts/open_pr`  (`:pr open`)
 Request (optional): `{ "title", "body", "base", "draft": true }`. Defaults: task title, empty body, repo default branch, draft PR. Creates (or refreshes the pending) `open_pr` draft; the repo needs an `owner/name`. `201 -> Draft`.
+
+### Dirty-slot resets (`reset_slot` drafts)
+A slot is `dirty` when releasing it failed (teardown hook error, git error). Dirty slots are never leased on their own. When a task is queued, no slot is free and a dirty, unleased slot exists, the daemon creates one pending `reset_slot` draft per repo (title `Reset slot 01 (dirty: 2 unpushed commit(s), 1 uncommitted file(s)) for task <title>`, `source: "user"`, `task_id` = the oldest queued task; the oldest-reset dirty slot is chosen). It appears in the inbox group `drafts_to_approve` like any draft. Nothing is reset until it is approved.
+
+Approve: forced release of the slot (everything in it is discarded, including untracked files), then the slot is leased to the draft's task if that task is still queued (else the oldest queued task of the repo) and the session starts. `409` if the slot got leased meanwhile or no task is queued; `502`/`500` if the reset itself fails (the draft is `pending` again with `error`). Discard leaves the slot dirty and the task queued; a new draft is proposed the next time the queue is dispatched (new task, task done, daemon start). The draft cannot be edited and agents cannot create it (`POST /internal/drafts` with `kind: "reset_slot"` is `400`).
 
 ### `POST /internal/drafts`  (agents; agent token or user token)
 Used by the `orch` MCP tools. `{ "session_id", "kind": "review|reply|push|open_pr", "pr"?: "owner/repo#N" | {owner,repo,number}, "event"?, "body"?, "comments"?: [...], "in_reply_to"?, "title"?, "base"?, "draft"? }`.
@@ -203,6 +214,8 @@ Rules do not fire for the first sync of a forge (pre-existing state is not an ev
 
 ## Config additions
 
+`forge_event_retention_days = 30` (top level; `0` keeps forever) prunes `forge_events`. See also "Retention" and "Webhook ingest" below.
+
 ```toml
 [rules]
 path = "~/.config/orch/rules.toml"   # default <config dir>/rules.toml (no tilde expansion: use an absolute path)
@@ -213,3 +226,27 @@ watch_file = true
 draft = true     # "draft ready" pushes
 rule = true      # `notify` rule actions
 ```
+
+## Webhook ingest (optional, off by default)
+
+```toml
+[webhook]
+enabled = false
+bind = "127.0.0.1:7879"        # a separate listener; expose it (reverse proxy / tunnel) only if you want webhooks
+secret = "..."                 # or env ORCH_WEBHOOK_SECRET; enabled without a secret = listener not started
+# forge = "github"             # which [[forge]] deliveries belong to; default: match the payload's host, else the only forge
+```
+
+The listener serves exactly one route, `POST /webhook/github` (no token auth, no `/api`, no WebSocket; anything else is `404`/`405`). Configure the GitHub webhook with content type `application/json`, the same secret, and the events `pull_request`, `pull_request_review`, `pull_request_review_comment`, `issue_comment`, `check_suite`, `check_run`.
+
+- Every delivery must carry `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body>`; the compare is constant-time. Missing or wrong -> `401` and nothing happens.
+- `ping` -> `200`. Other events, comments on plain issues, and check events that list no PR (fork PRs) -> `202 ignored`.
+- A handled event -> `202 queued`: the daemon immediately re-fetches that PR through the poller (`Poller::poll_pr`), so webhooks and polling share one normalization path, events, rules and notifications. A PR the poller has never seen falls back to one full poll cycle. Bursts for the same PR are coalesced.
+- Polling keeps running; webhooks only make it faster.
+
+## Retention
+
+- Snapshot refs (`refs/orch/<task>/<n>`) are pruned `snapshot_retention_days` (default 7; `0` = at once) after a task is done, by a sweep that runs at startup and hourly.
+- `forge_events` older than `forge_event_retention_days` (default 30; `0` = keep) are deleted by the same sweep.
+- Transcript entries, turns, drafts and the audit log are never pruned.
+- The forge ETag cache is persisted (table `forge_etags`, at most 200 entries) so a restart revalidates with `If-None-Match` instead of re-downloading.

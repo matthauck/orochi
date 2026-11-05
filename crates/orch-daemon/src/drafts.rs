@@ -263,6 +263,7 @@ impl AppState {
                 )
                 .await
             }
+            DraftKind::ResetSlot => Err(bad("reset_slot drafts are created by the daemon")),
             DraftKind::Push => self.push_draft_for_task(&task.id, source, rule).await,
             DraftKind::OpenPr => {
                 let opts = OpenPrOpts {
@@ -548,10 +549,11 @@ impl AppState {
                 }
                 title = format!("Open PR: {t}");
             }
-            DraftBody::Push { .. } => {
-                return Err(bad(
-                    "push drafts cannot be edited; discard it or re-propose",
-                ));
+            DraftBody::Push { .. } | DraftBody::ResetSlot { .. } => {
+                return Err(bad(format!(
+                    "{} drafts cannot be edited; discard it or re-propose",
+                    cur.kind().as_str()
+                )));
             }
         }
         let d = self
@@ -628,7 +630,7 @@ impl AppState {
         }
     }
 
-    async fn execute_draft(&self, d: &Draft) -> ApiResult<Value> {
+    async fn execute_draft(self: &Arc<Self>, d: &Draft) -> ApiResult<Value> {
         let up = |e: orch_forge::ForgeError| ApiError::Upstream(e.to_string());
         match &d.body {
             DraftBody::Review {
@@ -718,6 +720,9 @@ impl AppState {
                     .map_err(|e| ApiError::Upstream(e.to_string()))?;
                 Ok(json!({"pushed": {"remote": remote, "branch": branch, "sha": head_sha}}))
             }
+            DraftBody::ResetSlot {
+                repo_id, slot_id, ..
+            } => self.execute_reset_slot(d, repo_id, slot_id).await,
             DraftBody::OpenPr {
                 owner,
                 repo,
@@ -784,5 +789,125 @@ impl AppState {
                 "cannot tell which forge hosts this repo".into(),
             )),
         }
+    }
+}
+
+impl AppState {
+    /// Propose resetting the oldest dirty slot of `repo_id` for the queued `task` (once per
+    /// repo while a proposal is pending). Never resets anything itself.
+    pub(crate) async fn propose_slot_reset(&self, repo_id: &orch_core::RepoId, task: &Task) {
+        let slot = match self.store.oldest_dirty_slot(repo_id).await {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, "dirty slot lookup failed");
+                return;
+            }
+        };
+        let pending = match self
+            .store
+            .list_drafts(&orch_store::DraftFilter {
+                status: Some(DraftStatus::Pending),
+                kind: Some(DraftKind::ResetSlot),
+                task_id: None,
+            })
+            .await
+        {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let exists = pending.iter().any(
+            |d| matches!(&d.body, DraftBody::ResetSlot { repo_id: r, .. } if r == repo_id.as_str()),
+        );
+        if exists {
+            return;
+        }
+        let status = orch_git::slot_status(&slot.path).await.unwrap_or_default();
+        let mut parts = Vec::new();
+        if !status.unpushed.is_empty() {
+            parts.push(format!("{} unpushed commit(s)", status.unpushed.len()));
+        }
+        if !status.uncommitted.is_empty() {
+            parts.push(format!("{} uncommitted file(s)", status.uncommitted.len()));
+        }
+        if parts.is_empty() {
+            parts.push("failed release".to_string());
+        }
+        let summary = parts.join(", ");
+        let title = format!(
+            "Reset slot {} (dirty: {summary}) for task {}",
+            slot.name, task.title
+        );
+        let body = DraftBody::ResetSlot {
+            repo_id: repo_id.as_str().to_string(),
+            slot_id: slot.id.as_str().to_string(),
+            slot_name: slot.name.clone(),
+            branch: status.branch,
+            head: status.head,
+            uncommitted: status.uncommitted,
+            unpushed: status.unpushed,
+            summary,
+        };
+        if let Err(e) = self
+            .create_draft(
+                body,
+                Some(task.id.clone()),
+                None,
+                title,
+                DraftSource::User,
+                None,
+            )
+            .await
+        {
+            tracing::warn!(error = %e, "create reset_slot draft failed");
+        }
+    }
+
+    async fn execute_reset_slot(
+        self: &Arc<Self>,
+        d: &Draft,
+        repo_id: &str,
+        slot_id: &str,
+    ) -> ApiResult<Value> {
+        let repo_id = orch_core::RepoId::from(repo_id.to_string());
+        let _q = self.queue_lock.lock().await;
+        let slot = self
+            .store
+            .get_slot(&orch_core::SlotId(slot_id.to_string()))
+            .await?;
+        if slot.state == orch_core::SlotState::Leased || slot.leased_task.is_some() {
+            return Err(ApiError::Conflict(format!(
+                "slot {} is in use; discard this draft",
+                slot.name
+            )));
+        }
+        // The draft's task if it is still queued, else the oldest queued task of the repo.
+        let mut queued: Vec<Task> = self
+            .store
+            .list_tasks(&orch_store::TaskFilter {
+                repo_id: Some(repo_id.clone()),
+                ..Default::default()
+            })
+            .await?
+            .into_iter()
+            .filter(|t| t.slot_id.is_none())
+            .collect();
+        queued.sort_by_key(|t| (t.created_at, t.id.clone()));
+        let task = queued
+            .iter()
+            .find(|t| Some(&t.id) == d.task_id.as_ref())
+            .or_else(|| queued.first())
+            .cloned()
+            .ok_or_else(|| ApiError::Conflict("no queued task needs a slot".into()))?;
+        let repo = self.store.get_repo(&repo_id).await?;
+        let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
+        orch_git::release_slot(&slot.path, &repo.default_branch, &cfg, true).await?;
+        let leased = self
+            .store
+            .lease_reset_slot(&slot.id, &task.id)
+            .await?
+            .ok_or_else(|| ApiError::Conflict("slot was taken meanwhile".into()))?;
+        self.launch_leased(task.clone(), leased).await;
+        Ok(json!({"reset": {"slot": slot.name, "task_id": task.id}}))
     }
 }

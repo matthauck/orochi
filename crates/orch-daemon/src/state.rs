@@ -70,6 +70,8 @@ pub struct AppState {
     /// Feed of forge events to the rule engine, once started.
     pub(crate) rule_tx:
         Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::rule_engine::ForgeNote>>>,
+    /// Webhook-triggered PR refreshes waiting to run, keyed (forge id, PR).
+    pub(crate) webhook_pending: Mutex<std::collections::HashSet<(String, orch_forge::PrRef)>>,
     /// Serializes draft approvals/discards.
     pub(crate) draft_lock: tokio::sync::Mutex<()>,
     /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
@@ -106,6 +108,7 @@ impl AppState {
             notify: Mutex::new(None),
             rules: Mutex::new(Arc::new(Default::default())),
             rule_tx: Mutex::new(None),
+            webhook_pending: Mutex::new(Default::default()),
             draft_lock: tokio::sync::Mutex::new(()),
             agent_token: crate::auth::random_token(),
             shutting_down: AtomicBool::new(false),

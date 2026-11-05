@@ -201,4 +201,10 @@ describe('applyEvent drafts and rules', () => {
     for (let i = 10; i < 200; i++) applyEvent(s, { type: 'rule_fired', firing: firing(i) });
     expect(s.firings).toHaveLength(100);
   });
+  it('stores reset_slot drafts', () => {
+    const s = emptyState();
+    const draft = { id: 'D9', kind: 'reset_slot', status: 'pending', payload: { slot_name: '00', summary: '1 uncommitted file(s)' } } as never;
+    applyEvent(s, { type: 'draft_created', draft });
+    expect(s.drafts.D9.kind).toBe('reset_slot');
+  });
 });

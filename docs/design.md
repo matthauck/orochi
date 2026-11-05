@@ -232,7 +232,7 @@ The first implementation targets the GitHub REST/GraphQL API with a configurable
 ### Ingest
 
 - **Poll** every 60 s (configurable) for notifications and the three PR searches; fetch detail only for PRs whose `updated_at` moved.
-- **Webhooks** (optional): an HTTP endpoint verifying the signature, enqueueing the same normalized events.
+- **Webhooks** (optional): an HTTP endpoint verifying the signature and triggering an immediate targeted re-poll of the PR, so there is one normalization path (implemented; see api-m4.md).
 - **Normalized events:** `ReviewRequested`, `ReviewSubmitted { state }`, `CommentAdded`, `ChecksCompleted { conclusion }`, `PushedToPr`, `PrMerged`, `PrClosed`.
 
 ### Inbox

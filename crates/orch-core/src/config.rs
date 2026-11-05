@@ -31,6 +31,9 @@ pub struct Config {
     pub model: Option<String>,
     /// Days to keep snapshot refs after a task is done (0 = prune immediately).
     pub snapshot_retention_days: u32,
+    /// Days to keep `forge_events` rows (0 = keep forever). The audit log and transcripts are
+    /// never pruned.
+    pub forge_event_retention_days: u32,
     /// Directory with the built web client to serve at `/` (optional).
     pub web_dir: Option<PathBuf>,
     /// Data dir override (normally derived from ORCH_DATA_DIR / default).
@@ -42,10 +45,46 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     /// Rule engine (`[rules]`, M4).
     pub rules: RulesConfig,
+    /// Optional GitHub webhook listener (`[webhook]`, off by default).
+    pub webhook: WebhookConfig,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
     pub source_dir: Option<PathBuf>,
+}
+
+/// `[webhook]` section: a separate listener that only accepts signed `POST /webhook/github`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebhookConfig {
+    pub enabled: bool,
+    pub bind: String,
+    /// Shared secret configured on the GitHub webhook. Falls back to `ORCH_WEBHOOK_SECRET`.
+    pub secret: Option<String>,
+    /// Forge id deliveries belong to; default: the forge whose host matches the payload, else
+    /// the only enabled forge.
+    pub forge: Option<String>,
+}
+
+impl Default for WebhookConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: "127.0.0.1:7879".into(),
+            secret: None,
+            forge: None,
+        }
+    }
+}
+
+impl WebhookConfig {
+    /// The configured secret (non-empty), else `ORCH_WEBHOOK_SECRET`.
+    pub fn resolved_secret(&self) -> Option<String> {
+        self.secret
+            .clone()
+            .or_else(|| std::env::var("ORCH_WEBHOOK_SECRET").ok())
+            .filter(|s| !s.is_empty())
+    }
 }
 
 /// `[rules]` section (docs/api-m4.md).
@@ -187,11 +226,13 @@ impl Default for Config {
             ]),
             model: None,
             snapshot_retention_days: 7,
+            forge_event_retention_days: 30,
             web_dir: None,
             data_dir: None,
             forges: Vec::new(),
             notifications: NotificationsConfig::default(),
             rules: RulesConfig::default(),
+            webhook: WebhookConfig::default(),
             source_dir: None,
         }
     }
@@ -331,6 +372,20 @@ ci_failed = false
         assert_eq!(c.rules.max_per_hour, 2);
         assert!(c.rules.watch_file);
         assert_eq!(Config::default().rules.max_per_hour, 5);
+    }
+
+    #[test]
+    fn webhook_section_defaults_off() {
+        let c = Config::from_toml("").unwrap();
+        assert!(!c.webhook.enabled);
+        assert_eq!(c.forge_event_retention_days, 30);
+        let c = Config::from_toml(
+            "forge_event_retention_days = 3\n[webhook]\nenabled = true\nbind = \"0.0.0.0:9\"\nsecret = \"s\"",
+        )
+        .unwrap();
+        assert!(c.webhook.enabled && c.webhook.forge.is_none());
+        assert_eq!(c.webhook.resolved_secret().as_deref(), Some("s"));
+        assert_eq!(c.forge_event_retention_days, 3);
     }
 
     #[test]

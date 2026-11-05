@@ -173,5 +173,6 @@ fn draft_label(k: DraftKind) -> &'static str {
         DraftKind::Reply => "Draft reply",
         DraftKind::Push => "Push",
         DraftKind::OpenPr => "Open PR",
+        DraftKind::ResetSlot => "Reset slot",
     }
 }

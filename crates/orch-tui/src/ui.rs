@@ -730,6 +730,30 @@ pub fn draft_lines(d: &Draft) -> Vec<Line<'static>> {
                 )));
             }
         }
+        DraftBody::ResetSlot {
+            slot_name,
+            branch,
+            summary,
+            uncommitted,
+            unpushed,
+            ..
+        } => {
+            out.push(Line::styled(
+                format!(
+                    "Will RESET slot {slot_name} (discarding its contents) and lease it to the task: {summary}"
+                ),
+                Style::new().fg(Color::Red),
+            ));
+            if let Some(b) = branch {
+                out.push(dim(format!("branch {b}")));
+            }
+            for c in unpushed.iter().take(8) {
+                out.push(Line::raw(format!("  unpushed  {c}")));
+            }
+            for f in uncommitted.iter().take(8) {
+                out.push(Line::raw(format!("  changed   {f}")));
+            }
+        }
         DraftBody::OpenPr {
             owner,
             repo,
@@ -1044,6 +1068,24 @@ mod tests {
                 && t.contains("needs work")
                 && t.contains("a.rs:4")
                 && t.contains("last attempt failed: boom"),
+            "{t}"
+        );
+
+        let reset: Draft = serde_json::from_value(json!({
+            "id": "D3", "kind": "reset_slot", "payload": {"repo_id": "R1", "slot_id": "S1", "slot_name": "01", "branch": "me/x", "head": "abc", "uncommitted": [" M a.rs"], "unpushed": ["abc fix"], "summary": "1 unpushed commit(s), 1 uncommitted file(s)"},
+            "status": "pending", "rev": 1, "task_id": "T1", "pr": null, "title": "Reset slot 01", "source": "user", "rule": null,
+            "created_at": "2026-11-05T11:00:00Z", "updated_at": "2026-11-05T11:00:00Z", "decided_at": null, "error": null, "result": null
+        }))
+        .unwrap();
+        let t: String = draft_lines(&reset)
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            t.contains("RESET slot 01")
+                && t.contains("unpushed  abc fix")
+                && t.contains("changed    M a.rs"),
             "{t}"
         );
     }

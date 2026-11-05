@@ -40,4 +40,10 @@ pub trait Forge: Send + Sync {
     fn rate_limit(&self) -> Option<RateLimit> {
         None
     }
+    /// Snapshot of the ETag cache for persistence (most recently used first). Default: none.
+    fn export_cache(&self) -> Vec<CachedResponse> {
+        Vec::new()
+    }
+    /// Seed the ETag cache with a persisted snapshot. Default: ignored.
+    fn import_cache(&self, _entries: Vec<CachedResponse>) {}
 }

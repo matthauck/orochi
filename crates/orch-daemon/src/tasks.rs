@@ -120,7 +120,10 @@ impl AppState {
         for task in queued {
             match self.store.lease_free_slot(repo_id, &task.id).await {
                 Ok(Some(slot)) => self.launch_leased(task, slot).await,
-                Ok(None) => break,
+                Ok(None) => {
+                    self.propose_slot_reset(repo_id, &task).await;
+                    break;
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "lease slot failed");
                     break;
@@ -138,7 +141,7 @@ impl AppState {
         }
     }
 
-    async fn launch_leased(self: &Arc<Self>, task: Task, slot: Slot) {
+    pub(crate) async fn launch_leased(self: &Arc<Self>, task: Task, slot: Slot) {
         let patch = TaskPatch {
             slot_id: Some(Some(slot.id.clone())),
             ..Default::default()
@@ -301,6 +304,7 @@ impl AppState {
             }
         }
         self.stop_watcher(task_id);
+        let mut release_failed: Option<String> = None;
         if let Some(slot) = &slot {
             match orch_git::release_slot(&slot.path, &repo.default_branch, &cfg, force).await {
                 Ok(orch_git::ReleaseOutcome::Released) => {
@@ -310,10 +314,13 @@ impl AppState {
                     return Err(ApiError::Conflict(describe_unsafe(&status)));
                 }
                 Err(e) => {
-                    if let Err(e2) = self.store.mark_slot_dirty(&slot.id).await {
+                    // The agent is stopped and the task is over: park the slot as dirty
+                    // (unleased) so the user can approve resetting it for queued work.
+                    tracing::warn!(error = %e, "slot release failed; marking dirty");
+                    if let Err(e2) = self.store.release_slot(&slot.id, false).await {
                         tracing::warn!(error = %e2, "mark slot dirty failed");
                     }
-                    return Err(e.into());
+                    release_failed = Some(e.to_string());
                 }
             }
         }
@@ -335,13 +342,34 @@ impl AppState {
         self.audit(
             "task_done",
             Some(task_id.as_str()),
-            serde_json::json!({"forced": force, "slot": slot.as_ref().map(|s| s.name.clone())}),
+            serde_json::json!({"forced": force, "slot": slot.as_ref().map(|s| s.name.clone()),
+                               "release_failed": release_failed}),
         )
         .await;
         self.emit_task_updated_quiet(task_id).await;
         self.publish(Event::InboxChanged);
         self.dispatch_queue(&repo.id).await;
         Ok(self.store.get_task_view(task_id).await?)
+    }
+
+    /// Periodic retention sweep: expired snapshot refs and old forge events. Transcript entries
+    /// and the audit log are kept forever. Returns (snapshot refs, forge events) removed.
+    pub async fn run_retention_sweep(&self) -> (usize, u64) {
+        let refs = self.prune_expired_snapshots().await;
+        let days = self.config.forge_event_retention_days;
+        let events = if days == 0 {
+            0
+        } else {
+            let cutoff = now() - chrono::Duration::days(i64::from(days));
+            self.store
+                .prune_forge_events(&cutoff)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "prune forge events failed");
+                    0
+                })
+        };
+        (refs, events)
     }
 
     /// Delete snapshot refs of tasks done longer ago than the retention period.
