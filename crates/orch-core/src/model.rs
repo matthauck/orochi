@@ -89,6 +89,16 @@ pub struct Task {
     /// from `.orch/repo.toml` / config at session start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// Permission mode requested for this task (`None` = use config defaults). Canonical
+    /// names only (`manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// Model requested for this task (`None` = config / claude default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Effort requested for this task (`None` = config / claude default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     /// Set when the user marks the task done (slot released).

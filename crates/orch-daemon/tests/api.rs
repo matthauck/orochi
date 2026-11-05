@@ -1653,6 +1653,7 @@ async fn create_task_validates_harness_and_tmux_availability() {
             kind: None,
             pr_number: None,
             harness: Some("claude-tmux".into()),
+            settings: Default::default(),
         })
         .await
         .unwrap_err();
@@ -1724,4 +1725,184 @@ async fn attach_endpoint() {
         info["command"],
         format!("tmux -L {sock} attach-session -t {name}")
     );
+}
+
+// ---- per-task permission mode / model / effort ----
+
+async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {
+    e.req("PATCH", &format!("/api/tasks/{id}"), Some(body)).await
+}
+
+#[tokio::test]
+async fn task_settings_create_validate_and_effective() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+
+    // Nothing set: global/default sources, claude picks model and effort.
+    let t = e.new_task(&rid, "plain").await;
+    assert_eq!(t["effective"]["permission_mode"]["value"], "manual");
+    assert_eq!(t["effective"]["permission_mode"]["source"], "global");
+    assert_eq!(t["effective"]["model"]["source"], "default");
+    assert!(t["effective"]["model"]["value"].is_null());
+    assert!(t.get("permission_mode").is_none());
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+
+    // Explicit values are stored (trimmed) and reach the harness.
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "permission_mode": "auto",
+                   "model": " haiku ", "effort": "low"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    assert_eq!(t["permission_mode"], "auto");
+    assert_eq!(t["model"], "haiku");
+    assert_eq!(t["effective"]["permission_mode"]["source"], "task");
+    assert_eq!(t["effort"], "low");
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+    let spec = e.fake.specs().pop().unwrap();
+    assert_eq!(spec.permission_mode, "auto");
+    assert_eq!(spec.model.as_deref(), Some("haiku"));
+    assert_eq!(spec.effort.as_deref(), Some("low"));
+    let (_, got) = e
+        .get(&format!("/api/tasks/{}", t["id"].as_str().unwrap()))
+        .await;
+    assert_eq!(got["effective"]["effort"]["value"], "low");
+
+    // Validation.
+    for (body, needle) in [
+        (json!({"permission_mode": "yolo"}), "unknown permission mode"),
+        (json!({"effort": "turbo"}), "unknown effort"),
+        (json!({"model": "   "}), "invalid model"),
+        (
+            json!({"permission_mode": "bypassPermissions"}),
+            "allow_bypass_permissions",
+        ),
+    ] {
+        let mut b = json!({"repo_id": rid, "prompt": "x"});
+        b.as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
+        let (st, v) = e.post("/api/tasks", b).await;
+        assert_eq!(st, 400, "{v}");
+        assert!(
+            v["error"]["message"].as_str().unwrap().contains(needle),
+            "{v}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bypass_permissions_needs_config_opt_in() {
+    let e = setup().await;
+    let (_, opts) = e.get("/api/options").await;
+    let modes = opts["permission_modes"].as_array().unwrap();
+    let find = |id: &str| modes.iter().find(|m| m["id"] == id).unwrap();
+    assert_eq!(find("bypassPermissions")["enabled"], false);
+    assert_eq!(find("bypassPermissions")["risk"], "dangerous");
+    assert_eq!(find("auto")["risk"], "auto");
+    assert!(opts["efforts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x == "xhigh"));
+    assert!(opts["suggested_models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x == "haiku"));
+    assert_eq!(
+        opts["defaults"]["review"]["permission_mode"]["value"],
+        "plan"
+    );
+    assert_eq!(
+        opts["defaults"]["review"]["permission_mode"]["source"],
+        "kind"
+    );
+
+    // With the opt-in the mode is accepted and passed through.
+    let allowed = state_with(&e, |c| c.allow_bypass_permissions = true);
+    assert_eq!(allowed.options_json()["allow_bypass_permissions"], true);
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let view = allowed
+        .create_task(orch_daemon::CreateTask {
+            repo_id: orch_core::RepoId(rid),
+            title: None,
+            prompt: "x".into(),
+            kind: None,
+            pr_number: None,
+            harness: None,
+            settings: orch_daemon::TaskSettingsInput {
+                permission_mode: Some("bypassPermissions".into()),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        view.task.permission_mode.as_deref(),
+        Some("bypassPermissions")
+    );
+}
+
+#[tokio::test]
+async fn patch_task_settings_restarts_idle_session_with_new_args() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    assert_eq!(e.fake.started(), 1);
+    assert!(e.fake.resumed().is_empty());
+
+    let (st, v) = patch_task(
+        &e,
+        &id,
+        json!({"model": "sonnet", "effort": "high", "permission_mode": "acceptEdits"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["model"], "sonnet");
+    assert_eq!(v["effective"]["model"]["source"], "task");
+    assert_eq!(v["effective"]["permission_mode"]["value"], "acceptEdits");
+    // The idle process was recycled; nothing new spawns until the next message.
+    wait_for("session process gone", || async {
+        e.state.session_handle(&TaskId(id.clone())).is_none()
+    })
+    .await;
+    assert_eq!(e.fake.specs().len(), 1);
+
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&id, 2).await;
+    let specs = e.fake.specs();
+    assert_eq!(specs.len(), 2, "resumed once");
+    assert_eq!(e.fake.resumed().len(), 1);
+    let last = specs.last().unwrap();
+    assert_eq!(last.model.as_deref(), Some("sonnet"));
+    assert_eq!(last.effort.as_deref(), Some("high"));
+    assert_eq!(last.permission_mode, "acceptEdits");
+
+    // A no-op patch and null (clear) both work; bad values are 400; bypass is refused.
+    let (st, v) = patch_task(&e, &id, json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = patch_task(&e, &id, json!({"model": null})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(v.get("model").is_none());
+    assert_eq!(v["effective"]["model"]["source"], "default");
+    let (st, _) = patch_task(&e, &id, json!({"effort": "ultra"})).await;
+    assert_eq!(st, 400);
+    let (st, _) = patch_task(&e, &id, json!({"permission_mode": "bypassPermissions"})).await;
+    assert_eq!(st, 400);
+    let (st, _) = patch_task(&e, "nope", json!({"model": "x"})).await;
+    assert_eq!(st, 404);
 }

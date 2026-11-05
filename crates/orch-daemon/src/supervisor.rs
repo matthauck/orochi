@@ -10,7 +10,7 @@ use orch_core::{
     Usage,
 };
 use orch_harness::{HarnessEvent, HarnessSession, SessionSpec, UserMessage};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -47,11 +47,18 @@ pub struct SessionHandle {
     pending_turns: AtomicUsize,
     last_activity: Mutex<Instant>,
     exit_mode: Mutex<Option<ExitMode>>,
+    /// Task settings changed mid-turn: recycle the process when the turn ends.
+    restart_pending: AtomicBool,
 }
 
 impl SessionHandle {
     pub fn running(&self) -> bool {
         self.pending_turns.load(Ordering::SeqCst) > 0
+    }
+
+    /// Ask the runner to recycle the process (new flags) once the running turn ends.
+    pub(crate) fn request_restart(&self) {
+        self.restart_pending.store(true, Ordering::SeqCst);
     }
 
     fn begin_turn(&self) {
@@ -93,19 +100,6 @@ fn summarize(text: &str) -> Option<String> {
 }
 
 impl AppState {
-    /// Permission mode for a task kind.
-    pub(crate) fn permission_mode_for(&self, kind: orch_core::TaskKind) -> String {
-        let key = serde_json::to_value(kind)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
-        self.config
-            .permission_modes
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| self.config.permission_mode.clone())
-    }
-
     /// Persist and broadcast an agent state change for a session.
     pub async fn set_agent_state(&self, session_id: &SessionId, task_id: &TaskId, st: AgentState) {
         if let Err(e) = self.store.update_session_state(session_id, st).await {
@@ -142,8 +136,10 @@ impl AppState {
         self.enforce_capacity().await;
         let mut spec = SessionSpec::new(slot.path.clone(), session.id.clone(), task.id.clone());
         spec.initial_prompt = initial_prompt.clone();
-        spec.permission_mode = self.permission_mode_for(task.kind);
-        spec.model = self.config.model.clone();
+        let (mode, model, effort) = self.session_settings(task)?;
+        spec.permission_mode = mode;
+        spec.model = model;
+        spec.effort = effort;
         spec.env = vec![
             ("ORCH_DAEMON_URL".into(), self.info.url.clone()),
             (
@@ -168,6 +164,7 @@ impl AppState {
             pending_turns: AtomicUsize::new(usize::from(initial_prompt.is_some())),
             last_activity: Mutex::new(Instant::now()),
             exit_mode: Mutex::new(None),
+            restart_pending: AtomicBool::new(false),
         });
         lock(&self.sessions).insert(task.id.clone(), handle.clone());
         let runner = Runner {
@@ -751,6 +748,14 @@ impl Runner {
                 AgentState::Idle
             };
             self.state.set_agent_state(&sid, &tid, st).await;
+            if self.handle.restart_pending.swap(false, Ordering::SeqCst) {
+                // Settings changed during the turn: recycle the process so the next message
+                // resumes with the new flags. Off the runner task (shutdown waits for it).
+                let (state, handle) = (self.state.clone(), self.handle.clone());
+                tokio::spawn(async move {
+                    state.shutdown_session(&handle, ExitMode::Reap).await;
+                });
+            }
         } else {
             self.state.emit_task_updated_quiet(&tid).await;
         }

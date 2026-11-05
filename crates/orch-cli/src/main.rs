@@ -153,8 +153,33 @@ enum TaskCommand {
         /// Harness: claude | claude-tmux (default: repo.toml / config `default_harness`).
         #[arg(long)]
         harness: Option<String>,
+        /// Permission mode: manual | acceptEdits | plan | auto | dontAsk | bypassPermissions
+        /// (default: config; bypassPermissions needs `allow_bypass_permissions`).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Model alias (fable, opus, sonnet, haiku) or a full model name (default: config).
+        #[arg(long)]
+        model: Option<String>,
+        /// Effort: low | medium | high | xhigh | max (default: config / claude's).
+        #[arg(long)]
+        effort: Option<String>,
         /// Initial prompt.
         prompt: String,
+    },
+    /// Change a task's permission mode / model / effort. Applies from the next turn (the idle
+    /// session restarts with `--resume`; a running turn finishes first).
+    Set {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        /// Go back to the configured default for `mode`, `model` or `effort` (repeatable).
+        #[arg(long, value_name = "FIELD")]
+        clear: Vec<String>,
     },
     /// List tasks.
     List {
@@ -675,6 +700,25 @@ async fn attach(ctx: Ctx, needle: &str) -> anyhow::Result<()> {
     bail!("cannot run {}: {err}", argv.join(" "))
 }
 
+/// One line: the effective mode / model / effort of a task view and where each came from.
+fn describe_settings(v: &serde_json::Value) -> String {
+    let part = |name: &str, key: &str| {
+        let e = &v["effective"][key];
+        format!(
+            "{name} {} ({})",
+            e["value"].as_str().unwrap_or("claude default"),
+            e["source"].as_str().unwrap_or("?")
+        )
+    };
+    format!(
+        "{}  {}, {}, {}",
+        v["id"].as_str().unwrap_or("?"),
+        part("mode", "permission_mode"),
+        part("model", "model"),
+        part("effort", "effort")
+    )
+}
+
 async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
     let client = ctx.client()?;
     match cmd {
@@ -683,10 +727,18 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             title,
             kind,
             harness,
+            mode,
+            model,
+            effort,
             prompt,
         } => {
             let repo_id = resolve_repo(&client, &repo).await?;
             let mut body = json!({"repo_id": repo_id, "prompt": prompt});
+            for (k, v) in [("permission_mode", mode), ("model", model), ("effort", effort)] {
+                if let Some(v) = v {
+                    body[k] = json!(v);
+                }
+            }
             if let Some(t) = title {
                 body["title"] = json!(t);
             }
@@ -707,6 +759,37 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                     "started"
                 }
             );
+        }
+        TaskCommand::Set {
+            task,
+            mode,
+            model,
+            effort,
+            clear,
+        } => {
+            let id = resolve_task(&client, &task).await?;
+            let mut body = json!({});
+            for (k, v) in [("permission_mode", mode), ("model", model), ("effort", effort)] {
+                if let Some(v) = v {
+                    body[k] = json!(v);
+                }
+            }
+            for c in clear {
+                let key = match c.as_str() {
+                    "mode" | "permission_mode" => "permission_mode",
+                    "model" => "model",
+                    "effort" => "effort",
+                    other => bail!("--clear takes mode, model or effort (got {other:?})"),
+                };
+                body[key] = serde_json::Value::Null;
+            }
+            if body.as_object().is_none_or(|o| o.is_empty()) {
+                bail!("nothing to change: pass --mode, --model, --effort or --clear");
+            }
+            let v = client
+                .call("PATCH", &format!("/api/tasks/{id}"), Some(body))
+                .await?;
+            println!("{}", describe_settings(&v));
         }
         TaskCommand::Push { task } => {
             let id = resolve_task(&client, &task).await?;

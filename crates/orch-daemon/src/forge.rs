@@ -956,6 +956,7 @@ impl AppState {
                 kind: Some(kind),
                 pr_number: Some(key.number),
                 harness: None,
+                settings: Default::default(),
             })
             .await?;
         self.audit(

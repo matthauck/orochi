@@ -19,6 +19,7 @@ pub mod rules;
 mod snapshots;
 pub mod state;
 mod supervisor;
+mod task_settings;
 mod tasks;
 pub mod webhook;
 
@@ -26,6 +27,7 @@ pub use api::router;
 pub use mcp::{hook_permission, mcp_approve};
 pub use state::{AppState, DaemonInfo, Resolution};
 pub use supervisor::{ExitMode, SessionHandle};
+pub use task_settings::{TaskSettingsChange, TaskSettingsInput};
 pub use tasks::CreateTask;
 
 use anyhow::Context;

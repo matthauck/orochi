@@ -935,3 +935,43 @@ async fn inbox_pr_groups_order_and_snooze() {
     assert!(!s.wake_task_snooze(&task.id).await.unwrap());
     assert_eq!(s.inbox().await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn task_claude_settings_roundtrip_and_effective() {
+    let (s, repo) = setup().await;
+    // Without a config attached there is no effective block.
+    let t = mk_task(&s, &repo, "plain").await;
+    assert_eq!((&t.permission_mode, &t.model, &t.effort), (&None, &None, &None));
+    assert!(s.get_task_view(&t.id).await.unwrap().effective.is_none());
+
+    let mut new = NewTask::new(repo.id.clone(), "set", TaskKind::Review);
+    new.permission_mode = Some("auto".into());
+    new.model = Some("haiku".into());
+    let t = s.create_task(&new).await.unwrap();
+    assert_eq!(t.permission_mode.as_deref(), Some("auto"));
+    assert_eq!(t.model.as_deref(), Some("haiku"));
+    assert_eq!(t.effort, None);
+
+    s.set_settings_config(orch_core::Config::from_toml("effort = \"high\"").unwrap());
+    let v = s.get_task_view(&t.id).await.unwrap();
+    let e = v.effective.unwrap();
+    assert_eq!(e.permission_mode.source, orch_core::SettingSource::Task);
+    assert_eq!(e.effort.value.as_deref(), Some("high"));
+    assert_eq!(e.effort.source, orch_core::SettingSource::Global);
+
+    // Patch: set one, clear another, leave the third.
+    let t = s
+        .update_task(
+            &t.id,
+            &TaskPatch {
+                effort: Some(Some("low".into())),
+                model: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t.effort.as_deref(), Some("low"));
+    assert_eq!(t.model, None);
+    assert_eq!(t.permission_mode.as_deref(), Some("auto"));
+}

@@ -19,6 +19,9 @@ pub struct NewTask {
     pub base_commit: Option<String>,
     pub pr_number: Option<u64>,
     pub harness: Option<String>,
+    pub permission_mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl NewTask {
@@ -32,6 +35,9 @@ impl NewTask {
             base_commit: None,
             pr_number: None,
             harness: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
         }
     }
 }
@@ -49,6 +55,9 @@ pub struct TaskPatch {
     pub seen_turn: Option<Option<u32>>,
     pub snoozed_until: Option<Option<Timestamp>>,
     pub snooze_until_activity: Option<bool>,
+    pub permission_mode: Option<Option<String>>,
+    pub model: Option<Option<String>>,
+    pub effort: Option<Option<String>>,
 }
 
 impl Store {
@@ -85,6 +94,9 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
         base_commit: r.try_get("base_commit")?,
         pr_number: r.try_get::<Option<i64>, _>("pr_number")?.map(|n| n as u64),
         harness: r.try_get("harness")?,
+        permission_mode: r.try_get("permission_mode")?,
+        model: r.try_get("model")?,
+        effort: r.try_get("effort")?,
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
         updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
         done_at: parse_ts_opt(r.try_get("done_at")?)?,
@@ -110,7 +122,7 @@ FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
 
-fn view_from_row(r: &SqliteRow) -> Result<ViewRow> {
+fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewRow> {
     let task = task_from_row(r)?;
     let agent_state: Option<AgentState> = r
         .try_get::<Option<String>, _>("agent_state")?
@@ -146,6 +158,14 @@ fn view_from_row(r: &SqliteRow) -> Result<ViewRow> {
             repo_name: r.try_get("repo_name")?,
             slot_name: r.try_get("slot_name")?,
             waiting_since,
+            effective: cfg.map(|c| {
+                c.effective_settings(
+                    task.kind,
+                    task.permission_mode.as_deref(),
+                    task.model.as_deref(),
+                    task.effort.as_deref(),
+                )
+            }),
             task,
         },
     })
@@ -156,8 +176,8 @@ impl Store {
         let id = TaskId::new();
         let at = ts(&now());
         sqlx::query(
-            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,created_at,updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,permission_mode,model,effort,created_at,updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(id.as_str())
         .bind(&new.title)
@@ -168,6 +188,9 @@ impl Store {
         .bind(&new.base_commit)
         .bind(new.pr_number.map(|n| n as i64))
         .bind(&new.harness)
+        .bind(&new.permission_mode)
+        .bind(&new.model)
+        .bind(&new.effort)
         .bind(&at)
         .bind(&at)
         .execute(&self.pool)
@@ -202,8 +225,11 @@ impl Store {
                seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
                snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,
                snooze_until_activity = COALESCE(?16, snooze_until_activity),
-               updated_at    = ?17
-             WHERE id = ?18 RETURNING *",
+               permission_mode = CASE WHEN ?17 THEN ?18 ELSE permission_mode END,
+               model         = CASE WHEN ?19 THEN ?20 ELSE model END,
+               effort        = CASE WHEN ?21 THEN ?22 ELSE effort END,
+               updated_at    = ?23
+             WHERE id = ?24 RETURNING *",
         )
         .bind(&p.title)
         .bind(p.slot_id.is_some())
@@ -221,6 +247,12 @@ impl Store {
         .bind(p.snoozed_until.is_some())
         .bind(p.snoozed_until.flatten().map(|t| ts(&t)))
         .bind(p.snooze_until_activity)
+        .bind(p.permission_mode.is_some())
+        .bind(p.permission_mode.clone().flatten())
+        .bind(p.model.is_some())
+        .bind(p.model.clone().flatten())
+        .bind(p.effort.is_some())
+        .bind(p.effort.clone().flatten())
         .bind(ts(&now()))
         .bind(id.as_str())
         .fetch_optional(&self.pool)
@@ -268,7 +300,7 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref()
-            .map(view_from_row)
+            .map(|r| view_from_row(r, self.settings_config().as_deref()))
             .transpose()?
             .map(|r| r.view)
             .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
@@ -286,7 +318,7 @@ impl Store {
             .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {
-            let v = view_from_row(r)?;
+            let v = view_from_row(r, self.settings_config().as_deref())?;
             if filter.turn.map_or(true, |t| t == v.view.turn) {
                 out.push(v);
             }

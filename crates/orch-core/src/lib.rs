@@ -10,6 +10,7 @@ pub mod event;
 pub mod ids;
 pub mod model;
 pub mod pr;
+pub mod settings;
 pub mod transcript;
 pub mod turn;
 
@@ -20,6 +21,7 @@ pub use event::Event;
 pub use ids::*;
 pub use model::*;
 pub use pr::*;
+pub use settings::{EffectiveSettings, Resolved, SettingSource};
 pub use transcript::{TranscriptEntry, TranscriptKind};
 pub use turn::{derive_turn, TurnInputs};
 

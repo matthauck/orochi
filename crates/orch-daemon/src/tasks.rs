@@ -20,6 +20,8 @@ pub struct CreateTask {
     pub pr_number: Option<u64>,
     /// `claude` or `claude-tmux`; `None` = repo.toml / config default.
     pub harness: Option<String>,
+    /// Per-task Claude settings; `None` fields use the config defaults.
+    pub settings: crate::TaskSettingsInput,
 }
 
 /// Harness names a task or config may select.
@@ -87,6 +89,7 @@ impl AppState {
                     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             }
         }
+        let settings = self.validate_task_settings(&req.settings)?;
         let title = req
             .title
             .filter(|t| !t.trim().is_empty())
@@ -98,6 +101,9 @@ impl AppState {
         );
         new.pr_number = req.pr_number;
         new.harness = req.harness.clone();
+        new.permission_mode = settings.permission_mode;
+        new.model = settings.model;
+        new.effort = settings.effort;
         let task = self.store.create_task(&new).await?;
         let entry = self
             .store

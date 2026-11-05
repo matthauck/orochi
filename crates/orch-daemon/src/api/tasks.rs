@@ -47,6 +47,9 @@ struct CreateReq {
     prompt: String,
     kind: Option<TaskKind>,
     harness: Option<String>,
+    permission_mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 pub async fn create(
@@ -62,6 +65,11 @@ pub async fn create(
             kind: req.kind,
             pr_number: None,
             harness: req.harness,
+            settings: crate::TaskSettingsInput {
+                permission_mode: req.permission_mode,
+                model: req.model,
+                effort: req.effort,
+            },
         })
         .await?;
     Ok((StatusCode::CREATED, Json(view)))
@@ -72,6 +80,49 @@ pub async fn get(
     Path(id): Path<String>,
 ) -> ApiResult<Json<TaskView>> {
     Ok(Json(s.store.get_task_view(&TaskId(id)).await?))
+}
+
+/// Distinguish an absent key (`None`) from an explicit `null` (`Some(None)`).
+fn double_option<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+struct SettingsReq {
+    #[serde(default, deserialize_with = "double_option")]
+    permission_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    effort: Option<Option<String>>,
+}
+
+/// `PATCH /api/tasks/:id`: change permission mode / model / effort (`null` = back to default).
+pub async fn patch_settings(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<TaskView>> {
+    let req: SettingsReq = parse_body(&body)?;
+    let view = s
+        .update_task_settings(
+            &TaskId(id),
+            crate::TaskSettingsChange {
+                permission_mode: req.permission_mode,
+                model: req.model,
+                effort: req.effort,
+            },
+        )
+        .await?;
+    Ok(Json(view))
+}
+
+/// `GET /api/options`: allowed permission modes, efforts, suggested models and defaults.
+pub async fn options(State(s): State<Arc<AppState>>) -> Json<Value> {
+    Json(s.options_json())
 }
 
 #[derive(Deserialize)]

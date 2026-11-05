@@ -14,6 +14,7 @@ fn adapter() -> ClaudeAdapter {
 fn args_pin_required_flags() {
     let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
     spec.model = Some("haiku".into());
+    spec.effort = Some("low".into());
     spec.append_system_prompt = Some("be brief".into());
     let args = adapter().build_args(&spec, Some("abc"), Path::new("/run/sess1.mcp.json"));
     let has = |a: &[&str]| args.windows(a.len()).any(|w| w == a);
@@ -33,8 +34,9 @@ fn args_pin_required_flags() {
         "approve must not be pre-allowed"
     );
     assert!(has(&["--model", "haiku"]));
+    assert!(has(&["--effort", "low"]));
     assert!(has(&["--append-system-prompt", "be brief"]));
-    assert!(has(&["--permission-mode", "default"]));
+    assert!(has(&["--permission-mode", "manual"]));
     assert!(args.contains(&"--verbose".to_string()));
     assert!(args.contains(&"--include-partial-messages".to_string()));
     assert!(!args.contains(&"--bare".to_string()));

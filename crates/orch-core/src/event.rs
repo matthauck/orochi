@@ -111,6 +111,10 @@ pub struct TaskView {
     /// Snooze (M3): hidden until the agent next does something.
     #[serde(default)]
     pub snooze_until_activity: bool,
+    /// What the task runs with after task > kind > global > claude default resolution. Filled
+    /// by the store from the daemon's config; `None` only when no config is attached (tests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<crate::EffectiveSettings>,
 }
 
 #[cfg(test)]

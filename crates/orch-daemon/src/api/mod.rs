@@ -99,7 +99,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/repos/{id}/slots", get(repos::slots))
         // tasks
         .route("/api/tasks", get(tasks::list).post(tasks::create))
-        .route("/api/tasks/{id}", get(tasks::get))
+        .route("/api/tasks/{id}", get(tasks::get).patch(tasks::patch_settings))
+        .route("/api/options", get(tasks::options))
         .route("/api/tasks/{id}/messages", post(tasks::message))
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
         .route("/api/tasks/{id}/attach", get(tasks::attach))

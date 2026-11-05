@@ -62,6 +62,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 #[derive(Clone)]
 pub struct Store {
     pub pool: SqlitePool,
+    /// Config used to fill `TaskView::effective`; attached once by the daemon.
+    settings_cfg: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<orch_core::Config>>>>,
 }
 
 impl Store {
@@ -87,6 +89,18 @@ impl Store {
         Self::from_pool(pool).await
     }
 
+    /// Attach the config used to resolve each task's effective permission mode / model /
+    /// effort into [`orch_core::event::TaskView`]. The latest call wins.
+    pub fn set_settings_config(&self, cfg: orch_core::Config) {
+        if let Ok(mut g) = self.settings_cfg.write() {
+            *g = Some(std::sync::Arc::new(cfg));
+        }
+    }
+
+    pub(crate) fn settings_config(&self) -> Option<std::sync::Arc<orch_core::Config>> {
+        self.settings_cfg.read().ok().and_then(|g| g.clone())
+    }
+
     /// Private in-memory database (single connection) for tests.
     pub async fn open_in_memory() -> Result<Self> {
         let opts = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
@@ -102,7 +116,10 @@ impl Store {
 
     async fn from_pool(pool: SqlitePool) -> Result<Self> {
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            settings_cfg: Default::default(),
+        })
     }
 }
 

@@ -41,9 +41,12 @@ pub struct SessionSpec {
     pub task_id: TaskId,
     /// Sent as the first user message right after spawn, if set.
     pub initial_prompt: Option<String>,
-    /// Passed verbatim to `--permission-mode` (`default`, `acceptEdits`, `plan`, ...).
+    /// Passed verbatim to `--permission-mode` (`manual`, `acceptEdits`, `plan`, `auto`, ...).
     pub permission_mode: String,
+    /// `--model` (alias or full name); `None` = claude's default.
     pub model: Option<String>,
+    /// `--effort` (`low`..`max`); `None` = claude's default.
+    pub effort: Option<String>,
     /// `--append-system-prompt`.
     pub append_system_prompt: Option<String>,
     /// Extra environment variables for the child process.
@@ -57,8 +60,9 @@ impl SessionSpec {
             session_id,
             task_id,
             initial_prompt: None,
-            permission_mode: "default".into(),
+            permission_mode: "manual".into(),
             model: None,
+            effort: None,
             append_system_prompt: None,
             env: Vec::new(),
         }

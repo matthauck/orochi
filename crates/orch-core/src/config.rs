@@ -32,13 +32,21 @@ pub struct Config {
     pub tmux_bin: String,
     /// Optional tmux server socket name (`tmux -L <name>`); default: the default server.
     pub tmux_socket: Option<String>,
-    /// Default permission mode passed to claude.
+    /// Default permission mode passed to claude: `manual` (alias `default`), `acceptEdits`,
+    /// `plan`, `auto`, `dontAsk` or `bypassPermissions` (needs `allow_bypass_permissions`).
     pub permission_mode: String,
     /// Per task-kind permission mode overrides (`work`, `review`, `triage`, `scratch`);
     /// kinds not listed use `permission_mode`.
     pub permission_modes: BTreeMap<String, String>,
-    /// Optional default model.
+    /// Optional default model (alias such as `sonnet` or a full model name).
     pub model: Option<String>,
+    /// Optional default `--effort` (`low`, `medium`, `high`, `xhigh`, `max`); unset = claude's.
+    pub effort: Option<String>,
+    /// Per task-kind effort overrides (`work`, `review`, `triage`, `scratch`).
+    pub efforts: BTreeMap<String, String>,
+    /// Permit `bypassPermissions` (all checks off, including orch's approval flow). Off by
+    /// default: nothing, including a per-task request, can select it unless this is true.
+    pub allow_bypass_permissions: bool,
     /// Days to keep snapshot refs after a task is done (0 = prune immediately).
     pub snapshot_retention_days: u32,
     /// Days to keep `forge_events` rows (0 = keep forever). The audit log and transcripts are
@@ -248,12 +256,15 @@ impl Default for Config {
             harnesses: BTreeMap::new(),
             tmux_bin: "tmux".into(),
             tmux_socket: None,
-            permission_mode: "default".into(),
+            permission_mode: "manual".into(),
             permission_modes: BTreeMap::from([
                 ("review".to_string(), "plan".to_string()),
                 ("triage".to_string(), "plan".to_string()),
             ]),
             model: None,
+            effort: None,
+            efforts: BTreeMap::new(),
+            allow_bypass_permissions: false,
             snapshot_retention_days: 7,
             forge_event_retention_days: 30,
             web_dir: None,
@@ -285,12 +296,21 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 ## Max concurrently running Claude sessions.
 # max_sessions = 6
 
-## Default model and permission mode passed to claude.
+## Defaults passed to claude; each task can override them (`orch task new --mode/--model/--effort`).
+## permission_mode: manual | acceptEdits | plan | auto | dontAsk (`default` is an alias of manual).
+## effort: low | medium | high | xhigh | max (unset = claude's default).
 # model = "sonnet"
-# permission_mode = "default"
+# permission_mode = "manual"
+# effort = "high"
+## bypassPermissions is refused unless you opt in here.
+# allow_bypass_permissions = false
 
 ## Use interactive claude in tmux instead of headless (needs tmux; `orch attach <task>`).
 # default_harness = "claude-tmux"
+
+## Per task kind (work, review, triage, scratch) overrides.
+# [efforts]
+# review = "medium"
 
 ## ---- PR inbox (off until you uncomment this) ----
 ## Uses GH_TOKEN / GITHUB_TOKEN or your `gh auth login`. Polls GitHub every minute.
@@ -336,6 +356,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(e.into()),
         };
+        c.validate_settings().map_err(ConfigError::Invalid)?;
         c.source_dir = path.parent().map(Path::to_path_buf);
         Ok(c)
     }
@@ -384,6 +405,8 @@ pub enum ConfigError {
     Io(#[from] std::io::Error),
     #[error("config parse error: {0}")]
     Parse(#[from] toml::de::Error),
+    #[error("invalid config: {0}")]
+    Invalid(String),
 }
 
 #[cfg(test)]

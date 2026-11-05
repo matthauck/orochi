@@ -199,6 +199,9 @@ impl TmuxClaudeAdapter {
         if let Some(m) = &spec.model {
             a.extend(["--model".into(), m.clone()]);
         }
+        if let Some(e) = &spec.effort {
+            a.extend(["--effort".into(), e.clone()]);
+        }
         if let Some(p) = &spec.append_system_prompt {
             a.extend(["--append-system-prompt".into(), p.clone()]);
         }

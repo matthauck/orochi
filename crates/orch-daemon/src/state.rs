@@ -98,6 +98,7 @@ impl AppState {
         token: String,
         info: DaemonInfo,
     ) -> Arc<Self> {
+        store.set_settings_config(config.clone());
         Arc::new(Self {
             config,
             store,
