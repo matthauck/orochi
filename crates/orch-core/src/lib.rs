@@ -3,6 +3,7 @@
 //! Everything here is pure (no IO except config file parsing helpers) so every other
 //! crate and the web client contract (docs/api.md) can depend on it.
 
+pub mod comment;
 pub mod config;
 pub mod event;
 pub mod ids;
@@ -10,6 +11,7 @@ pub mod model;
 pub mod transcript;
 pub mod turn;
 
+pub use comment::{Comment, CommentAnchor, CommentSide, CommentStatus};
 pub use config::Config;
 pub use event::Event;
 pub use ids::*;

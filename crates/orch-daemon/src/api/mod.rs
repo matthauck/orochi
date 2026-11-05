@@ -1,5 +1,6 @@
 //! HTTP + WebSocket API (see docs/api.md).
 
+mod comments;
 mod diff;
 mod internal;
 mod misc;
@@ -91,6 +92,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}/transcript", get(tasks::transcript))
         .route("/api/tasks/{id}/turns", get(tasks::turns))
         .route("/api/tasks/{id}/diff", get(diff::diff))
+        .route(
+            "/api/tasks/{id}/comments",
+            get(comments::list).post(comments::create),
+        )
+        .route("/api/tasks/{id}/comments/send", post(comments::send))
+        .route(
+            "/api/tasks/{id}/comments/{cid}",
+            axum::routing::patch(comments::patch).delete(comments::delete),
+        )
         // permissions / inbox / usage
         .route("/api/permissions", get(misc::pending_permissions))
         .route("/api/permissions/{id}", post(misc::decide))

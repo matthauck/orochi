@@ -63,6 +63,14 @@ impl AppState {
             usage,
             created_at: now(),
         };
+        // Re-anchor comments first so they are consistent as soon as the turn is visible.
+        self.reevaluate_comments(
+            task_id,
+            &slot.path,
+            rec.snapshot_ref.as_deref().unwrap_or_default(),
+            n,
+        )
+        .await;
         self.store.record_turn(&rec).await?;
         self.publish(Event::TurnSnapshotted {
             task_id: task_id.clone(),

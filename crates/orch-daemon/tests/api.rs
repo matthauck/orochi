@@ -1026,3 +1026,283 @@ async fn unix_socket_serves_same_router() {
         .unwrap();
     assert_eq!(st, 401);
 }
+
+#[tokio::test]
+async fn comments_flow() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "Work on code").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    std::fs::write(slot.join("code.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    e.post(
+        &format!("/api/tasks/{tid}/messages"),
+        json!({"text": "edit"}),
+    )
+    .await;
+    e.wait_turns(&tid, 2).await;
+    let (_, turns) = e.get(&format!("/api/tasks/{tid}/turns")).await;
+    let sha = turns[1]["snapshot_ref"].as_str().unwrap().to_string();
+
+    let base = format!("/api/tasks/{tid}/comments");
+    let anchor = |p: &str, s: u32, en: u32, side: &str| json!({"snapshot": sha, "turn": 2, "path": p, "start_line": s, "end_line": en, "side": side});
+
+    // validation
+    let bad = [
+        json!({"anchor": anchor("code.txt", 2, 3, "new"), "quote": ["two","three"], "body": "  "}),
+        json!({"anchor": anchor("code.txt", 0, 1, "new"), "quote": ["x"], "body": "b"}),
+        json!({"anchor": anchor("code.txt", 3, 2, "new"), "quote": [], "body": "b"}),
+        json!({"anchor": anchor("code.txt", 2, 3, "new"), "quote": ["two"], "body": "b"}),
+        json!({"anchor": anchor("code.txt", 2, 2, "sideways"), "quote": ["two"], "body": "b"}),
+    ];
+    for b in bad {
+        let (st, r) = e.post(&base, b).await;
+        assert_eq!(st, 400, "{r}");
+    }
+    let (st, _) = e
+        .post(
+            &base,
+            json!({"anchor": anchor("code.txt", 2, 2, "new"), "quote": ["two"], "body": "b", "reply_to": "nope"}),
+        )
+        .await;
+    assert_eq!(st, 404);
+    let (st, _) = e.get("/api/tasks/nope/comments").await;
+    assert_eq!(st, 404);
+
+    // create
+    let (st, c1) = e
+        .post(
+            &base,
+            json!({"anchor": anchor("code.txt", 4, 5, "new"), "quote": ["four", "five"], "body": " Second thought "}),
+        )
+        .await;
+    assert_eq!(st, 201, "{c1}");
+    assert_eq!(c1["status"], "pending");
+    assert_eq!(c1["outdated"], false);
+    assert_eq!(c1["current_start_line"], 4);
+    assert_eq!(c1["reply_to"], Value::Null);
+    let (_, c2) = e
+        .post(
+            &base,
+            json!({"anchor": anchor("code.txt", 2, 3, "new"), "quote": ["two", "three"], "body": "First"}),
+        )
+        .await;
+    let (_, c3) = e
+        .post(
+            &base,
+            json!({"anchor": anchor("README.md", 1, 1, "old"), "quote": ["# proj"], "body": "Old side",
+                   "reply_to": c2["id"]}),
+        )
+        .await;
+    assert_eq!(c3["reply_to"], c2["id"]);
+    let id = |c: &Value| c["id"].as_str().unwrap().to_string();
+    let (id1, id2, id3) = (id(&c1), id(&c2), id(&c3));
+
+    let (st, all) = e.get(&base).await;
+    assert_eq!(st, 200);
+    let ids: Vec<_> = all.as_array().unwrap().iter().map(id).collect();
+    assert_eq!(ids, vec![id1.clone(), id2.clone(), id3.clone()]);
+    let (_, p) = e.get(&format!("{base}?status=pending")).await;
+    assert_eq!(p.as_array().unwrap().len(), 3);
+    let (_, s) = e.get(&format!("{base}?status=sent")).await;
+    assert_eq!(s.as_array().unwrap().len(), 0);
+    let (st, _) = e.get(&format!("{base}?status=bogus")).await;
+    assert_eq!(st, 400);
+
+    // patch + delete
+    let (st, r) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{id3}"),
+            Some(json!({"body": "Old side!"})),
+        )
+        .await;
+    assert_eq!((st, r["body"].clone()), (200, json!("Old side!")));
+    let (st, _) = e.req("DELETE", &format!("{base}/{id3}"), None).await;
+    assert_eq!(st, 204);
+    let (st, _) = e.req("DELETE", &format!("{base}/{id3}"), None).await;
+    assert_eq!(st, 404);
+    let (st, _) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{id1}"),
+            Some(json!({"status": "sent"})),
+        )
+        .await;
+    assert_eq!(st, 409);
+    let (st, r) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{id1}"),
+            Some(json!({"status": "pending"})),
+        )
+        .await;
+    assert_eq!((st, r["status"].clone()), (200, json!("pending")));
+
+    // send: unknown / non-pending ids -> 409; message composed exactly
+    let (st, _) = e
+        .post(&format!("{base}/send"), json!({"comment_ids": ["nope"]}))
+        .await;
+    assert_eq!(st, 409);
+    let (st, r) = e
+        .post(&format!("{base}/send"), json!({"note": "  Overall note  "}))
+        .await;
+    assert_eq!(st, 200, "{r}");
+    let expected = "Review comments on your changes (2):\n\n## 1. code.txt:2-3\n```\ntwo\nthree\n```\nFirst\n\n## 2. code.txt:4-5\n```\nfour\nfive\n```\nSecond thought\n\n## Overall\nOverall note";
+
+    assert_eq!(r["message_text"], expected);
+    assert_eq!(r["comment_ids"], json!([id2, id1]));
+    assert_eq!(r["queued"], false);
+    assert_eq!(r["entry"]["type"], "user_message");
+    assert_eq!(r["entry"]["text"], expected);
+    e.wait_turns(&tid, 3).await;
+    assert!(e.fake.sent().contains(&expected.to_string()));
+
+    let (_, sent) = e.get(&format!("{base}?status=sent")).await;
+    let sent = sent.as_array().unwrap();
+    assert_eq!(sent.len(), 2);
+    for c in sent {
+        assert_eq!(c["status"], "sent");
+        assert_eq!(c["sent_in_turn"], 3);
+        assert!(c["sent_at"].is_string());
+        assert_eq!(c["lines_changed_since_sent"], false);
+        assert_eq!(c["outdated"], false);
+    }
+    // no pending left; delete of a sent comment is refused; body edit refused
+    let (st, r) = e.post(&format!("{base}/send"), json!({})).await;
+    assert_eq!(
+        (st, r["error"]["message"].clone()),
+        (400, json!("no pending comments"))
+    );
+    let (st, _) = e.req("DELETE", &format!("{base}/{id1}"), None).await;
+    assert_eq!(st, 409);
+    let (st, _) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{id1}"),
+            Some(json!({"body": "x"})),
+        )
+        .await;
+    assert_eq!(st, 409);
+
+    // turn 4: lines shift down by 2 -> moved, not changed
+    std::fs::write(
+        slot.join("code.txt"),
+        "zero-a\nzero-b\none\ntwo\nthree\nfour\nfive\n",
+    )
+    .unwrap();
+    e.post(
+        &format!("/api/tasks/{tid}/messages"),
+        json!({"text": "shift"}),
+    )
+    .await;
+    e.wait_turns(&tid, 4).await;
+    let (_, cs) = e.get(&base).await;
+    let c1v = cs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id1.as_str())
+        .unwrap();
+    assert_eq!(c1v["anchor"]["start_line"], 4);
+    assert_eq!(c1v["current_start_line"], 6);
+    assert_eq!(c1v["current_end_line"], 7);
+    assert_eq!(c1v["outdated"], false);
+    assert_eq!(c1v["lines_changed_since_sent"], false);
+
+    // turn 5: commented lines edited -> outdated + lines_changed for c1, c2 still found
+    std::fs::write(
+        slot.join("code.txt"),
+        "zero-a\nzero-b\none\ntwo\nthree\nFOUR!\nfive\n",
+    )
+    .unwrap();
+    e.post(
+        &format!("/api/tasks/{tid}/messages"),
+        json!({"text": "edit more"}),
+    )
+    .await;
+    e.wait_turns(&tid, 5).await;
+    let (_, cs) = e.get(&base).await;
+    let find = |id: &str| {
+        cs.as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let c1v = find(&id1);
+    assert_eq!(c1v["outdated"], true);
+    assert_eq!(c1v["lines_changed_since_sent"], true);
+    assert_eq!(c1v["current_start_line"], Value::Null);
+    let c2v = find(&id2);
+    assert_eq!(c2v["current_start_line"], 4);
+    assert_eq!(c2v["lines_changed_since_sent"], false);
+
+    // resolve / reopen
+    let (st, r) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{id1}"),
+            Some(json!({"status": "resolved"})),
+        )
+        .await;
+    assert_eq!((st, r["status"].clone()), (200, json!("resolved")));
+    assert_eq!(r["lines_changed_since_sent"], true);
+    let (st, r) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{id1}"),
+            Some(json!({"status": "sent"})),
+        )
+        .await;
+    assert_eq!((st, r["status"].clone()), (200, json!("sent")));
+}
+
+#[tokio::test]
+async fn comments_events_and_never_sent_reopen() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "Work").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let mut rx = e.state.bus.subscribe();
+    let base = format!("/api/tasks/{tid}/comments");
+    let (_, c) = e
+        .post(
+            &base,
+            json!({"anchor": {"snapshot":"live","turn":null,"path":"a.rs","start_line":1,"end_line":1,"side":"new"},
+                   "quote": ["x"], "body": "b"}),
+        )
+        .await;
+    let cid = c["id"].as_str().unwrap().to_string();
+    // resolve a never-sent comment, then try to reopen it as sent -> 409
+    e.req(
+        "PATCH",
+        &format!("{base}/{cid}"),
+        Some(json!({"status": "resolved"})),
+    )
+    .await;
+    let (st, _) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{cid}"),
+            Some(json!({"status": "sent"})),
+        )
+        .await;
+    assert_eq!(st, 409);
+    let mut types = vec![];
+    while let Ok(ev) = rx.try_recv() {
+        types.push(
+            serde_json::to_value(&ev).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    assert!(types.contains(&"comment_created".to_string()));
+    assert!(types.contains(&"comment_updated".to_string()));
+}

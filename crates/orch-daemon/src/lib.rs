@@ -5,6 +5,7 @@ pub mod api;
 pub mod auth;
 pub mod bus;
 pub mod client;
+mod comments;
 pub mod error;
 pub mod mcp;
 mod permissions;

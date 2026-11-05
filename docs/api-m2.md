@@ -1,6 +1,6 @@
 # orch API: M2 line-comment steering
 
-Addendum to `docs/api.md` (same conventions: JSON, snake_case, ULIDs, RFC 3339 UTC, bearer auth, error shape). When the daemon implements this, fold it into `docs/api.md`.
+Addendum to `docs/api.md` (same conventions: JSON, snake_case, ULIDs, RFC 3339 UTC, bearer auth, error shape). Implemented by the daemon (`crates/orch-daemon/src/comments.rs`, composer/re-anchoring in `crates/orch-core/src/comment.rs`).
 
 Model: a **comment** is anchored to `(snapshot, path, line range, side)` plus the quoted lines. Comments collect per task as `pending` (an unsubmitted review). **Send** composes them into ONE user message and delivers it exactly like `POST /api/tasks/:id/messages` (queued steer if the agent is mid-turn, else starts/resumes a turn). Sent comments stay visible; after a later turn the server reports whether their lines changed.
 
@@ -145,3 +145,11 @@ So: "moved" = not outdated and `current_start_line != anchor.start_line`; "lines
 | `comments_sent` | `{ "task_id": "...", "comment_ids": ["..."], "comments": Comment[], "message_text": "...", "queued": false }` (`comments` are the updated rows, status `sent`) |
 
 Clients upsert by `id`; events are not replayed, so refetch `GET /comments` on (re)connect and when opening a task.
+
+## Implementation notes (clarifications, no wire deviations)
+
+- `POST .../comments/send` returns `200`; unknown ids and ids that are not `pending` comments of the task give `409`; an explicit empty `comment_ids` array is treated as an empty selection (`400 no pending comments`).
+- `PATCH`: a blank `body` is `400`; `status: "sent"` on a `pending` comment, and any status other than `pending` -> `pending`, give `409`; same-status patches are no-ops. Status changes recompute `lines_changed_since_sent` from the stored `outdated` flag.
+- Re-evaluation runs for every non-`old`-side comment (including pending ones) before the new turn becomes visible, so `comment_updated` events precede `turn_snapshotted`. A transient `git show` failure skips the comment (no update).
+- `created_at` ordering is chronological (timestamps stored with nanosecond precision).
+- Comments are deleted with their task (`ON DELETE CASCADE`).

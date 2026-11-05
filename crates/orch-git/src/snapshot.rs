@@ -2,7 +2,7 @@
 //!
 //! Never touches the real index, the checked-out branch, or the stash.
 
-use crate::cmd::{run, run_env};
+use crate::cmd::{run, run_bytes, run_env, succeeds};
 use crate::error::{GitError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -195,4 +195,30 @@ pub async fn prune_snapshots(repo: &Path, task_id: &str) -> Result<usize> {
         });
     }
     Ok(snaps.len())
+}
+
+/// Contents of `path` at `commit` (`git show <commit>:<path>`, lossy UTF-8).
+/// `Ok(None)` when the commit exists but has no such file; `Err` for any other git failure.
+pub async fn show_file(dir: &Path, commit: &str, path: &str) -> Result<Option<String>> {
+    match run_bytes(dir, &["show", &format!("{commit}:{path}")], &[]).await {
+        Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+        Err(e @ crate::error::GitError::Command { .. }) => {
+            if succeeds(
+                dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    &format!("{commit}^{{commit}}"),
+                ],
+            )
+            .await?
+            {
+                Ok(None)
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
 }

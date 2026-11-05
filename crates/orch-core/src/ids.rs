@@ -60,6 +60,8 @@ id_type!(/// Pending permission request identifier.
     PermissionId);
 id_type!(/// Inbox item identifier.
     InboxId);
+id_type!(/// Line comment identifier.
+    CommentId);
 
 #[cfg(test)]
 mod tests {

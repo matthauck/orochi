@@ -563,3 +563,89 @@ async fn foreign_keys_enforced() {
         .await;
     assert!(bad.is_err());
 }
+
+fn mk_comment(task: &Task, line: u32, created: Timestamp) -> Comment {
+    Comment {
+        id: CommentId::new(),
+        task_id: task.id.clone(),
+        anchor: CommentAnchor {
+            snapshot: "live".into(),
+            turn: None,
+            path: "src/a.rs".into(),
+            start_line: line,
+            end_line: line + 1,
+            side: CommentSide::New,
+        },
+        quote: vec!["fn a() {".into(), "}".into()],
+        body: "fix".into(),
+        status: CommentStatus::Pending,
+        reply_to: None,
+        created_at: created,
+        sent_at: None,
+        sent_in_turn: None,
+        outdated: false,
+        lines_changed_since_sent: false,
+        current_start_line: Some(line),
+        current_end_line: Some(line + 1),
+    }
+}
+
+#[tokio::test]
+async fn comments_crud() {
+    let (s, repo) = setup().await;
+    let t1 = mk_task(&s, &repo, "one").await;
+    let t2 = mk_task(&s, &repo, "two").await;
+    let t0 = now();
+    let a = mk_comment(&t1, 5, t0);
+    let mut b = mk_comment(&t1, 9, t0 + chrono::Duration::seconds(1));
+    b.reply_to = Some(a.id.clone());
+    let other = mk_comment(&t2, 1, t0);
+    for c in [&b, &a, &other] {
+        s.insert_comment(c).await.unwrap();
+    }
+    assert_eq!(s.get_comment(&t1.id, &a.id).await.unwrap(), a);
+    // wrong task -> not found
+    assert!(matches!(
+        s.get_comment(&t2.id, &a.id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    let all = s.list_comments(&t1.id, None).await.unwrap();
+    assert_eq!(
+        all.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        vec![a.id.clone(), b.id.clone()]
+    );
+    assert_eq!(all[1].reply_to.as_ref(), Some(&a.id));
+
+    let mut a2 = a.clone();
+    a2.status = CommentStatus::Sent;
+    a2.sent_at = Some(now());
+    a2.sent_in_turn = Some(2);
+    a2.outdated = true;
+    a2.lines_changed_since_sent = true;
+    a2.current_start_line = None;
+    a2.current_end_line = None;
+    a2.body = "changed".into();
+    s.save_comment(&a2).await.unwrap();
+    assert_eq!(s.get_comment(&t1.id, &a.id).await.unwrap(), a2);
+    let pending = s
+        .list_comments(&t1.id, Some(CommentStatus::Pending))
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, b.id);
+    assert_eq!(
+        s.list_comments(&t1.id, Some(CommentStatus::Sent))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    s.delete_comment(&t1.id, &b.id).await.unwrap();
+    assert!(matches!(
+        s.delete_comment(&t1.id, &b.id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert_eq!(s.list_comments(&t1.id, None).await.unwrap().len(), 1);
+    assert_eq!(s.list_comments(&t2.id, None).await.unwrap().len(), 1);
+}

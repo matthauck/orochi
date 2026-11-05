@@ -51,6 +51,8 @@ pub struct AppState {
     pub(crate) queue_lock: tokio::sync::Mutex<()>,
     /// Serializes session process spawning.
     pub(crate) spawn_lock: tokio::sync::Mutex<()>,
+    /// Serializes `POST /comments/send` so a comment is never sent twice.
+    pub(crate) comment_send_lock: tokio::sync::Mutex<()>,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
     pub shutdown: watch::Sender<bool>,
@@ -77,6 +79,7 @@ impl AppState {
             snapshot_locks: Mutex::new(HashMap::new()),
             queue_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),
+            comment_send_lock: tokio::sync::Mutex::new(()),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
         })

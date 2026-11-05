@@ -50,6 +50,24 @@ pub enum Event {
     RepoUpdated {
         repo: Repo,
     },
+    /// M2 line comments (docs/api-m2.md). Clients upsert by `id`.
+    CommentCreated {
+        comment: crate::Comment,
+    },
+    CommentUpdated {
+        comment: crate::Comment,
+    },
+    CommentDeleted {
+        task_id: TaskId,
+        comment_id: CommentId,
+    },
+    CommentsSent {
+        task_id: TaskId,
+        comment_ids: Vec<CommentId>,
+        comments: Vec<crate::Comment>,
+        message_text: String,
+        queued: bool,
+    },
 }
 
 /// Task plus derived status, as served by `GET /api/tasks`.

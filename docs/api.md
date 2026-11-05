@@ -243,3 +243,7 @@ Daemon snapshots the slot working tree (see design.md "Snapshots"). To avoid dup
 `200` -> `{ "created": true|false, "turn": TurnRecord|null }`
 
 The hook command installed by the Claude adapter is `orch snapshot --task <id>` (reason defaults to `stop`); it finds the daemon via `ORCH_SOCKET` / `ORCH_DAEMON_URL` / `ORCH_TOKEN_FILE`, which the daemon sets in the session's environment, and always exits 0.
+
+## M2: line comments
+
+See `docs/api-m2.md` for the comments endpoints (`/api/tasks/:id/comments*`), the steering-message format and the `comment_*` WebSocket events.

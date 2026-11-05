@@ -1,0 +1,265 @@
+//! M2 line comments: create / patch / send / re-evaluation (docs/api-m2.md).
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use orch_core::comment::{compose_message, evaluate_comment, Comment};
+use orch_core::{
+    now, CommentAnchor, CommentId, CommentSide, CommentStatus, Event, TaskId, TranscriptEntry,
+};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct NewComment {
+    pub anchor: CommentAnchor,
+    pub quote: Vec<String>,
+    pub body: String,
+    pub reply_to: Option<CommentId>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommentPatch {
+    pub body: Option<String>,
+    pub status: Option<CommentStatus>,
+}
+
+#[derive(Debug)]
+pub struct SendOutcome {
+    pub message_text: String,
+    pub comment_ids: Vec<CommentId>,
+    pub queued: bool,
+    pub entry: TranscriptEntry,
+}
+
+impl AppState {
+    pub async fn create_comment(&self, task_id: &TaskId, req: NewComment) -> ApiResult<Comment> {
+        self.store.get_task(task_id).await?;
+        let a = &req.anchor;
+        if req.body.trim().is_empty() {
+            return Err(ApiError::BadRequest("body must not be blank".into()));
+        }
+        if a.start_line < 1 {
+            return Err(ApiError::BadRequest("start_line must be >= 1".into()));
+        }
+        if a.end_line < a.start_line {
+            return Err(ApiError::BadRequest(
+                "end_line must be >= start_line".into(),
+            ));
+        }
+        if req.quote.len() != (a.end_line - a.start_line + 1) as usize {
+            return Err(ApiError::BadRequest(
+                "quote length must equal end_line - start_line + 1".into(),
+            ));
+        }
+        if let Some(r) = &req.reply_to {
+            self.store.get_comment(task_id, r).await?;
+        }
+        let computed = Comment::initial_computed(a);
+        let mut c = Comment {
+            id: CommentId::new(),
+            task_id: task_id.clone(),
+            anchor: req.anchor,
+            quote: req.quote,
+            body: req.body,
+            status: CommentStatus::Pending,
+            reply_to: req.reply_to,
+            created_at: now(),
+            sent_at: None,
+            sent_in_turn: None,
+            outdated: false,
+            lines_changed_since_sent: false,
+            current_start_line: None,
+            current_end_line: None,
+        };
+        c.set_computed(computed);
+        self.store.insert_comment(&c).await?;
+        self.publish(Event::CommentCreated { comment: c.clone() });
+        Ok(c)
+    }
+
+    pub async fn patch_comment(
+        &self,
+        task_id: &TaskId,
+        id: &CommentId,
+        patch: CommentPatch,
+    ) -> ApiResult<Comment> {
+        self.store.get_task(task_id).await?;
+        let mut c = self.store.get_comment(task_id, id).await?;
+        if let Some(body) = patch.body {
+            if c.status != CommentStatus::Pending {
+                return Err(ApiError::Conflict(
+                    "body can only be edited while pending".into(),
+                ));
+            }
+            if body.trim().is_empty() {
+                return Err(ApiError::BadRequest("body must not be blank".into()));
+            }
+            c.body = body;
+        }
+        if let Some(status) = patch.status {
+            match (c.status, status) {
+                (CommentStatus::Pending, CommentStatus::Pending) => {}
+                (CommentStatus::Pending | CommentStatus::Sent, CommentStatus::Resolved) => {
+                    c.status = CommentStatus::Resolved;
+                }
+                (CommentStatus::Resolved, CommentStatus::Resolved) => {}
+                (CommentStatus::Resolved, CommentStatus::Sent) => {
+                    if c.sent_at.is_none() {
+                        return Err(ApiError::Conflict(
+                            "comment was never sent; cannot reopen as sent".into(),
+                        ));
+                    }
+                    c.status = CommentStatus::Sent;
+                }
+                (CommentStatus::Sent, CommentStatus::Sent) => {}
+                (_, CommentStatus::Sent) => {
+                    return Err(ApiError::Conflict(
+                        "use POST /comments/send to send pending comments".into(),
+                    ));
+                }
+                (_, CommentStatus::Pending) => {
+                    return Err(ApiError::Conflict(
+                        "only a pending comment can be set to pending".into(),
+                    ));
+                }
+            }
+            // `lines_changed_since_sent` depends on status; recompute from the stored flags.
+            let latest = self.store.latest_turn(task_id).await?.map_or(0, |t| t.n);
+            c.lines_changed_since_sent = c.anchor.side == CommentSide::New
+                && c.status != CommentStatus::Pending
+                && c.sent_in_turn.is_some_and(|t| latest >= t)
+                && c.outdated;
+        }
+        self.store.save_comment(&c).await?;
+        self.publish(Event::CommentUpdated { comment: c.clone() });
+        Ok(c)
+    }
+
+    pub async fn delete_comment(&self, task_id: &TaskId, id: &CommentId) -> ApiResult<()> {
+        self.store.get_task(task_id).await?;
+        let c = self.store.get_comment(task_id, id).await?;
+        if c.status != CommentStatus::Pending {
+            return Err(ApiError::Conflict(
+                "only pending comments can be deleted; resolve it instead".into(),
+            ));
+        }
+        self.store.delete_comment(task_id, id).await?;
+        self.publish(Event::CommentDeleted {
+            task_id: task_id.clone(),
+            comment_id: id.clone(),
+        });
+        Ok(())
+    }
+
+    /// Compose the selected pending comments (default: all) into one message and deliver it
+    /// like `POST /messages`.
+    pub async fn send_comments(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        ids: Option<Vec<CommentId>>,
+        note: Option<String>,
+    ) -> ApiResult<SendOutcome> {
+        let _g = self.comment_send_lock.lock().await;
+        self.store.get_task(task_id).await?;
+        let pending = self
+            .store
+            .list_comments(task_id, Some(CommentStatus::Pending))
+            .await?;
+        let mut selected: Vec<Comment> = match ids {
+            None => pending,
+            Some(ids) => {
+                let by_id: HashMap<&CommentId, &Comment> =
+                    pending.iter().map(|c| (&c.id, c)).collect();
+                let mut seen = HashSet::new();
+                let mut out = Vec::new();
+                for id in &ids {
+                    let Some(c) = by_id.get(id) else {
+                        return Err(ApiError::Conflict(format!(
+                            "comment {id} is not a pending comment of this task"
+                        )));
+                    };
+                    if seen.insert(id) {
+                        out.push((*c).clone());
+                    }
+                }
+                out
+            }
+        };
+        if selected.is_empty() {
+            return Err(ApiError::BadRequest("no pending comments".into()));
+        }
+        let message_text = compose_message(&mut selected, note.as_deref());
+        let turn_count = self.store.get_task_view(task_id).await?.turn_count;
+        let (queued, entry) = self.send_message(task_id, message_text.clone()).await?;
+        let at = now();
+        for c in &mut selected {
+            c.status = CommentStatus::Sent;
+            c.sent_at = Some(at);
+            c.sent_in_turn = Some(turn_count + 1);
+            self.store.save_comment(c).await?;
+        }
+        let comment_ids: Vec<CommentId> = selected.iter().map(|c| c.id.clone()).collect();
+        self.publish(Event::CommentsSent {
+            task_id: task_id.clone(),
+            comment_ids: comment_ids.clone(),
+            comments: selected,
+            message_text: message_text.clone(),
+            queued,
+        });
+        Ok(SendOutcome {
+            message_text,
+            comment_ids,
+            queued,
+            entry,
+        })
+    }
+
+    /// Re-anchor all comments of a task against the snapshot `commit` (turn `n`), emitting
+    /// `comment_updated` for those whose computed fields changed. Best effort.
+    pub(crate) async fn reevaluate_comments(
+        &self,
+        task_id: &TaskId,
+        repo_dir: &Path,
+        commit: &str,
+        n: u32,
+    ) {
+        let comments = match self.store.list_comments(task_id, None).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(%task_id, error = %e, "list comments failed");
+                return;
+            }
+        };
+        let mut files: HashMap<String, Option<Option<String>>> = HashMap::new();
+        for mut c in comments {
+            if c.anchor.side == CommentSide::Old {
+                continue;
+            }
+            let entry = match files.get(&c.anchor.path) {
+                Some(f) => f.clone(),
+                None => {
+                    let f = match orch_git::show_file(repo_dir, commit, &c.anchor.path).await {
+                        Ok(f) => Some(f),
+                        Err(e) => {
+                            tracing::warn!(%task_id, path = %c.anchor.path, error = %e, "git show failed");
+                            None
+                        }
+                    };
+                    files.insert(c.anchor.path.clone(), f.clone());
+                    f
+                }
+            };
+            let Some(file) = entry else { continue };
+            let computed = evaluate_comment(&c, file.as_deref(), n);
+            if computed == c.computed() {
+                continue;
+            }
+            c.set_computed(computed);
+            match self.store.save_comment(&c).await {
+                Ok(()) => self.publish(Event::CommentUpdated { comment: c }),
+                Err(e) => tracing::warn!(%task_id, error = %e, "save comment failed"),
+            }
+        }
+    }
+}
