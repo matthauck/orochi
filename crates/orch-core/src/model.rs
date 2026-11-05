@@ -103,6 +103,9 @@ pub struct Task {
     pub updated_at: Timestamp,
     /// Set when the user marks the task done (slot released).
     pub done_at: Option<Timestamp>,
+    /// Set when a done task is archived (hidden from lists by default; reversible).
+    #[serde(default)]
+    pub archived_at: Option<Timestamp>,
     /// Last time the user viewed the task's diff ("seen" snapshot), turn number.
     pub seen_turn: Option<u32>,
 }
@@ -236,6 +239,63 @@ pub struct PendingPermission {
     pub tool: String,
     pub input: serde_json::Value,
     pub requested_at: Timestamp,
+}
+
+/// What `DELETE /api/tasks/:id` removed (or, with `dry_run`, would remove). Wire type.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskDeleteSummary {
+    pub task_id: TaskId,
+    pub title: String,
+    pub dry_run: bool,
+    pub sessions: u32,
+    pub turns: u32,
+    pub transcript_entries: u32,
+    pub comments: u32,
+    pub permissions: u32,
+    /// Pending / discarded drafts removed with the task.
+    pub drafts_removed: u32,
+    /// Approved drafts kept as history (their `task_id` then points at nothing).
+    pub drafts_kept: u32,
+    /// `refs/orch/<task>/*` snapshot refs deleted from the bare repo.
+    pub snapshot_refs: u32,
+    pub branch: BranchOutcome,
+    /// The audit log is history and is never touched.
+    pub audit_kept: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchAction {
+    /// The task has no branch (never started), or it is already gone.
+    #[default]
+    None,
+    Deleted,
+    Kept,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BranchOutcome {
+    pub name: Option<String>,
+    pub action: BranchAction,
+    /// Why the branch was deleted / kept, e.g. `pushed to origin/x`, `has unpushed commits`.
+    pub reason: Option<String>,
+}
+
+impl BranchOutcome {
+    /// One line for humans: `kept branch X (has unpushed commits)`.
+    pub fn describe(&self) -> String {
+        let name = self.name.as_deref().unwrap_or("-");
+        let why = self
+            .reason
+            .as_deref()
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default();
+        match self.action {
+            BranchAction::None => "no local branch".to_string(),
+            BranchAction::Deleted => format!("branch {name} deleted{why}"),
+            BranchAction::Kept => format!("kept branch {name}{why}"),
+        }
+    }
 }
 
 #[cfg(test)]

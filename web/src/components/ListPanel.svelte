@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { cyclePrSort, items, openDraft, openPr, openTask, sections, setListMode, setShowSnoozed, store, toggleShowDone, ui } from '../lib/app.svelte';
+  import { cyclePrSort, items, openDraft, openPr, openTask, sections, setListMode, setShowSnoozed, store, toggleShowArchived, toggleShowDone, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { PR_SORT_LABEL, parseFilter, type ListMode } from '../lib/lists';
   import { prKey } from '../lib/reduce';
@@ -53,6 +53,7 @@
       <label class="done-toggle" title="Show snoozed PRs and tasks, and PRs by muted authors"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> snoozed &amp; muted</label>
     {:else}
       <label class="done-toggle" title="Include done tasks in the list"><input type="checkbox" checked={ui.showDone} onchange={toggleShowDone} /> done</label>
+      <label class="done-toggle" title="Include archived tasks in the list (g a)"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> archived</label>
     {/if}
   </div>
   <div class="filter">
@@ -112,7 +113,7 @@
           </div>
           <div class="l3">
             {#if dr}<span class="kind st-{dr.status}">{dr.status}</span>{#if dr.error}<span class="reason r-ci_failed" title={dr.error}>last attempt failed</span>{/if}
-            {:else if t && !ib?.draft_id}{#if t.done_at}<span class="donechip">done</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} />{/if}{/if}
+            {:else if t && !ib?.draft_id}{#if t.done_at}<span class="donechip">{t.archived_at ? "archived" : "done"}</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} />{/if}{/if}
             {#if p?.signals?.reasons.length}
               <ReasonChips pr={p} max={3} />
             {:else if ib?.reason && !ib.draft_id}<span class="reason r-{ib.reason}">{reasonLabel[ib.reason] ?? ib.reason}</span>

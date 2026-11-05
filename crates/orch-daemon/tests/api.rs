@@ -1727,6 +1727,282 @@ async fn attach_endpoint() {
     );
 }
 
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Run a task to one idle turn; optionally commit (and push to the local "remote") in its slot;
+/// then mark it done.
+async fn finished_task(e: &Env, rid: &str, prompt: &str, commit: bool, push: bool) -> Value {
+    let t = e.new_task(rid, prompt).await;
+    let id = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&id, 1).await;
+    let branch = v["branch"].as_str().unwrap().to_string();
+    if commit {
+        let slot = e.slot_path(rid, &v).await;
+        std::fs::write(slot.join(format!("{id}.txt")), "work").unwrap();
+        git(&slot, &["add", "-A"]);
+        git(&slot, &["commit", "-q", "-m", "work"]);
+        if push {
+            git(&slot, &["push", "-q", "origin", &branch]);
+        }
+    }
+    let (st, d) = e
+        .post(&format!("/api/tasks/{id}/done?force=true"), Value::Null)
+        .await;
+    assert_eq!(st, 200, "{d}");
+    d
+}
+
+#[tokio::test]
+async fn archive_refused_while_running_hidden_and_reversible() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let live = e.new_task(&rid, "still going").await;
+    let lid = live["id"].as_str().unwrap().to_string();
+    e.wait_turns(&lid, 1).await;
+    let (st, err) = e
+        .post(&format!("/api/tasks/{lid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 409, "{err}");
+    assert!(err["error"]["message"].as_str().unwrap().contains("done"));
+    let (st, _) = e.req("DELETE", &format!("/api/tasks/{lid}"), None).await;
+    assert_eq!(st, 409, "running tasks cannot be deleted");
+
+    let done = finished_task(&e, &rid, "finished one", false, false).await;
+    let did = done["id"].as_str().unwrap().to_string();
+    let (st, a) = e
+        .post(&format!("/api/tasks/{did}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert!(a["archived_at"].is_string());
+    // idempotent
+    let (st, _) = e
+        .post(&format!("/api/tasks/{did}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200);
+
+    let ids = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, l) = e.get("/api/tasks").await;
+    assert_eq!(ids(&l), std::slice::from_ref(&lid));
+    let (_, l) = e.get("/api/tasks?include_done=true").await;
+    assert_eq!(
+        ids(&l),
+        std::slice::from_ref(&lid),
+        "archived hidden even with include_done"
+    );
+    let (_, l) = e.get("/api/tasks?archived=true").await;
+    assert_eq!(ids(&l), std::slice::from_ref(&did));
+    let (_, l) = e.get("/api/tasks?archived=all").await;
+    assert_eq!(ids(&l).len(), 2);
+    let (st, _) = e.get("/api/tasks?archived=bogus").await;
+    assert_eq!(st, 400);
+    // still fetchable by id
+    assert!(e.task(&did).await["archived_at"].is_string());
+
+    let (st, u) = e
+        .post(&format!("/api/tasks/{did}/unarchive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{u}");
+    assert!(u["archived_at"].is_null());
+    let (_, l) = e.get("/api/tasks?include_done=true").await;
+    assert_eq!(ids(&l).len(), 2);
+}
+
+#[tokio::test]
+async fn archive_done_bulk_scoped_to_repo_and_retention() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let a = finished_task(&e, &rid, "bulk a", false, false).await;
+    let b = finished_task(&e, &rid, "bulk b", false, false).await;
+    let live = e.new_task(&rid, "bulk live").await;
+    let lid = live["id"].as_str().unwrap().to_string();
+    e.wait_turns(&lid, 1).await;
+    // an unknown repo is a 404
+    let (st, _) = e
+        .post("/api/tasks/archive_done", json!({"repo_id": "nope"}))
+        .await;
+    assert_eq!(st, 404);
+
+    // retention: only the task done long ago is archived, and only when configured
+    assert_eq!(e.state.auto_archive_done().await, 0, "off by default");
+    let mut cfg = e.config.clone();
+    cfg.archive_done_after_days = 3;
+    let st2 = start_state(&cfg, &e.store, &e.fake, e._tmp.path(), &e.base).await;
+    e.store
+        .update_task(
+            &orch_core::TaskId(a["id"].as_str().unwrap().into()),
+            &orch_store::TaskPatch {
+                done_at: Some(Some(orch_core::now() - chrono::Duration::days(4))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(st2.auto_archive_done().await, 1);
+    assert!(e.task(a["id"].as_str().unwrap()).await["archived_at"].is_string());
+    assert!(e.task(b["id"].as_str().unwrap()).await["archived_at"].is_null());
+
+    let (st, r) = e
+        .post("/api/tasks/archive_done", json!({"repo_id": rid}))
+        .await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["archived"], 1);
+    assert_eq!(r["task_ids"][0], b["id"]);
+    assert!(
+        e.task(&lid).await["archived_at"].is_null(),
+        "running task untouched"
+    );
+    let (_, r) = e.post("/api/tasks/archive_done", Value::Null).await;
+    assert_eq!(r["archived"], 0);
+}
+
+#[tokio::test]
+async fn delete_task_dry_run_removes_rows_refs_and_merged_branch() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    let done = finished_task(&e, &rid, "doomed task", false, false).await;
+    let id = done["id"].as_str().unwrap().to_string();
+    let tid = TaskId(id.clone());
+    let branch = done["branch"].as_str().unwrap().to_string();
+    assert!(!git_out(&bare, &["branch", "--list", &branch]).is_empty());
+    // a pending draft goes with the task, an approved one stays
+    let mk = |status| orch_core::Draft {
+        id: orch_core::DraftId::new(),
+        body: orch_core::DraftBody::Reply {
+            body: "x".into(),
+            in_reply_to: None,
+        },
+        status,
+        rev: 1,
+        task_id: Some(tid.clone()),
+        pr: None,
+        title: "d".into(),
+        source: orch_core::DraftSource::Agent,
+        rule: None,
+        created_at: orch_core::now(),
+        updated_at: orch_core::now(),
+        decided_at: None,
+        error: None,
+        result: None,
+    };
+    let (pending, approved) = (
+        mk(orch_core::DraftStatus::Pending),
+        mk(orch_core::DraftStatus::Approved),
+    );
+    e.store.insert_draft(&pending).await.unwrap();
+    e.store.insert_draft(&approved).await.unwrap();
+
+    let (st, dry) = e
+        .req("DELETE", &format!("/api/tasks/{id}?dry_run=true"), None)
+        .await;
+    assert_eq!(st, 200, "{dry}");
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["sessions"], 1);
+    assert_eq!(dry["turns"], 1);
+    assert_eq!(dry["snapshot_refs"], 1);
+    assert_eq!(dry["drafts_removed"], 1);
+    assert_eq!(dry["drafts_kept"], 1);
+    assert_eq!(dry["audit_kept"], true);
+    assert!(dry["transcript_entries"].as_u64().unwrap() >= 1);
+    assert_eq!(dry["branch"]["action"], "deleted");
+    assert!(dry["branch"]["reason"].as_str().unwrap().contains("merged"));
+    // nothing changed
+    assert_eq!(e.task(&id).await["id"], id);
+    assert!(!git_out(&bare, &["branch", "--list", &branch]).is_empty());
+    assert_eq!(orch_git::list_snapshots(&bare, &id).await.unwrap().len(), 1);
+
+    let (st, sum) = e.req("DELETE", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(st, 200, "{sum}");
+    assert_eq!(sum["dry_run"], false);
+    assert_eq!(sum["snapshot_refs"], 1);
+    assert_eq!(sum["branch"]["action"], "deleted");
+    let (st, _) = e.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(st, 404);
+    assert!(orch_git::list_snapshots(&bare, &id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(git_out(&bare, &["branch", "--list", &branch]).is_empty());
+    assert!(e
+        .store
+        .list_transcript(&tid, 0, None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(e.store.list_turns(&tid).await.unwrap().is_empty());
+    assert!(e.store.find_draft(&pending.id).await.unwrap().is_none());
+    assert!(e.store.find_draft(&approved.id).await.unwrap().is_some());
+    let audit = e.store.list_audit(None, 1000).await.unwrap();
+    assert!(
+        audit.iter().any(|a| a.kind == "task_created"),
+        "history kept"
+    );
+    assert!(audit.iter().any(|a| a.kind == "task_deleted"));
+    let (st, _) = e.req("DELETE", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn delete_keeps_branch_with_unpushed_commits_but_deletes_pushed_one() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+
+    let local = finished_task(&e, &rid, "local only work", true, false).await;
+    let lb = local["branch"].as_str().unwrap().to_string();
+    let lid = local["id"].as_str().unwrap().to_string();
+    let (st, sum) = e.req("DELETE", &format!("/api/tasks/{lid}"), None).await;
+    assert_eq!(st, 200, "{sum}");
+    assert_eq!(sum["branch"]["action"], "kept");
+    assert_eq!(sum["branch"]["name"], lb);
+    assert!(sum["branch"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("unpushed"));
+    assert!(
+        !git_out(&bare, &["branch", "--list", &lb]).is_empty(),
+        "branch kept"
+    );
+    assert!(orch_git::list_snapshots(&bare, &lid)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(e.get(&format!("/api/tasks/{lid}")).await.0, 404);
+
+    let pushed = finished_task(&e, &rid, "pushed work", true, true).await;
+    let pb = pushed["branch"].as_str().unwrap().to_string();
+    let pid = pushed["id"].as_str().unwrap().to_string();
+    // archived tasks can be deleted too
+    let (st, _) = e
+        .post(&format!("/api/tasks/{pid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200);
+    let (st, sum) = e.req("DELETE", &format!("/api/tasks/{pid}"), None).await;
+    assert_eq!(st, 200, "{sum}");
+    assert_eq!(sum["branch"]["action"], "deleted", "{sum}");
+    assert!(sum["branch"]["reason"].as_str().unwrap().contains("pushed"));
+    assert!(git_out(&bare, &["branch", "--list", &pb]).is_empty());
+    // the remote itself is untouched
+    assert!(!git_out(&e.remote, &["branch", "--list", &pb]).is_empty());
+}
+
 // ---- per-task permission mode / model / effort ----
 
 async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {

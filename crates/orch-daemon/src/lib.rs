@@ -2,6 +2,7 @@
 //! `orch mcp-approve` MCP server implementation.
 
 pub mod api;
+mod archive;
 pub mod auth;
 pub mod bus;
 pub mod client;
@@ -165,6 +166,10 @@ fn spawn_maintenance(state: Arc<AppState>) {
         loop {
             t.tick().await;
             let (refs, events) = state.run_retention_sweep().await;
+            let archived = state.auto_archive_done().await;
+            if archived > 0 {
+                tracing::info!(archived, "retention sweep archived done tasks");
+            }
             if refs > 0 || events > 0 {
                 tracing::info!(
                     refs,

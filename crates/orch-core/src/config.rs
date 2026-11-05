@@ -49,6 +49,9 @@ pub struct Config {
     pub allow_bypass_permissions: bool,
     /// Days to keep snapshot refs after a task is done (0 = prune immediately).
     pub snapshot_retention_days: u32,
+    /// Auto-archive tasks this many days after they were marked done (0 = off, the default).
+    /// Archiving is reversible; orch never auto-deletes.
+    pub archive_done_after_days: u32,
     /// Days to keep `forge_events` rows (0 = keep forever). The audit log and transcripts are
     /// never pruned.
     pub forge_event_retention_days: u32,
@@ -266,6 +269,7 @@ impl Default for Config {
             efforts: BTreeMap::new(),
             allow_bypass_permissions: false,
             snapshot_retention_days: 7,
+            archive_done_after_days: 0,
             forge_event_retention_days: 30,
             web_dir: None,
             data_dir: None,

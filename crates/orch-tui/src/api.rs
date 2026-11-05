@@ -51,8 +51,14 @@ impl Env {
     }
 }
 
-pub async fn fetch_snapshot(env: &Env, include_done: bool) -> anyhow::Result<Snapshot> {
-    let tasks_path = if include_done {
+pub async fn fetch_snapshot(
+    env: &Env,
+    include_done: bool,
+    archived: bool,
+) -> anyhow::Result<Snapshot> {
+    let tasks_path = if archived {
+        "/api/tasks?archived=all"
+    } else if include_done {
         "/api/tasks?include_done=true"
     } else {
         "/api/tasks"
@@ -133,8 +139,11 @@ pub async fn exec(env: &Env, fx: Effect) -> Vec<Msg> {
 async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
     let note = |s: &str| Ok(vec![Msg::Notice(s.to_string())]);
     match fx {
-        Effect::Refresh { include_done } => Ok(vec![Msg::Snapshot(Box::new(
-            fetch_snapshot(env, include_done).await?,
+        Effect::Refresh {
+            include_done,
+            archived,
+        } => Ok(vec![Msg::Snapshot(Box::new(
+            fetch_snapshot(env, include_done, archived).await?,
         ))]),
         Effect::RefreshInbox => Ok(vec![Msg::InboxLoaded(env.get("/api/inbox").await?)]),
         Effect::LoadTranscript { task, after } => {
@@ -250,6 +259,45 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                     if msg.is_empty() { "failed".into() } else { msg }
                 )),
             }
+        }
+        Effect::Archive(task) => {
+            env.send("POST", &format!("/api/tasks/{task}/archive"), None)
+                .await?;
+            note("archived (unarchive from the archived list: g a, then U)")
+        }
+        Effect::Unarchive(task) => {
+            env.send("POST", &format!("/api/tasks/{task}/unarchive"), None)
+                .await?;
+            note("unarchived")
+        }
+        Effect::ArchiveDone { repo_id } => {
+            let body = match repo_id {
+                Some(r) => json!({"repo_id": r}),
+                None => json!({}),
+            };
+            let v = env
+                .send("POST", "/api/tasks/archive_done", Some(body))
+                .await?;
+            note(&format!(
+                "archived {} done task(s)",
+                v["archived"].as_u64().unwrap_or(0)
+            ))
+        }
+        Effect::DeletePreview(task) => {
+            let v = env
+                .send("DELETE", &format!("/api/tasks/{task}?dry_run=true"), None)
+                .await?;
+            let s: orch_core::TaskDeleteSummary =
+                serde_json::from_value(v).context("decoding delete summary")?;
+            Ok(vec![Msg::DeletePreview(Box::new(s))])
+        }
+        Effect::Delete(task) => {
+            let v = env
+                .send("DELETE", &format!("/api/tasks/{task}"), None)
+                .await?;
+            let s: orch_core::TaskDeleteSummary =
+                serde_json::from_value(v).context("decoding delete summary")?;
+            note(&format!("deleted; {}", s.branch.describe()))
         }
         Effect::CreateTask { repo_id, prompt } => {
             let v = env

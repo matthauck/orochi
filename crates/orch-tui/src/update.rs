@@ -48,6 +48,8 @@ pub enum Msg {
     },
     Notice(String),
     Failure(String),
+    /// Dry-run summary of deleting a task: opens the confirm overlay.
+    DeletePreview(Box<orch_core::TaskDeleteSummary>),
     DoneConflict {
         task: String,
         message: String,
@@ -72,6 +74,7 @@ pub enum Msg {
 pub enum Effect {
     Refresh {
         include_done: bool,
+        archived: bool,
     },
     RefreshInbox,
     LoadTranscript {
@@ -102,6 +105,15 @@ pub enum Effect {
         task: String,
         force: bool,
     },
+    Archive(String),
+    Unarchive(String),
+    /// Archive every done task (optionally of one repo).
+    ArchiveDone {
+        repo_id: Option<String>,
+    },
+    /// Dry-run delete: fetch the summary for the confirm overlay.
+    DeletePreview(String),
+    Delete(String),
     CreateTask {
         repo_id: String,
         prompt: String,
@@ -225,6 +237,13 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Notice(t) => m.set_toast(t, false),
         Msg::Failure(t) => m.set_toast(t, true),
+        Msg::DeletePreview(s) => {
+            m.overlay = Some(Overlay::Confirm {
+                title: format!("Delete \"{}\" permanently?", s.title),
+                lines: delete_lines(&s),
+                action: ConfirmAction::DeleteTask(s.task_id.0.clone()),
+            });
+        }
         Msg::DoneConflict { task, message } => {
             m.overlay = Some(Overlay::Confirm {
                 title: "Force mark done?".into(),
@@ -382,6 +401,49 @@ pub fn merge_entries(list: &mut Vec<TranscriptEntry>, new: Vec<TranscriptEntry>)
     }
 }
 
+/// Lines of the delete confirm overlay: what goes, what stays (and why a branch stays).
+pub fn delete_lines(s: &orch_core::TaskDeleteSummary) -> Vec<String> {
+    let mut out = vec![
+        "This cannot be undone. Nothing is touched on the remote.".to_string(),
+        String::new(),
+        "Will be removed:".to_string(),
+        format!(
+            "  {} sessions, {} turns, {} transcript entries",
+            s.sessions, s.turns, s.transcript_entries
+        ),
+        format!(
+            "  {} comments, {} permission records, {} snapshot refs",
+            s.comments, s.permissions, s.snapshot_refs
+        ),
+    ];
+    if s.drafts_removed > 0 {
+        out.push(format!(
+            "  {} pending or discarded drafts",
+            s.drafts_removed
+        ));
+    }
+    let b = &s.branch;
+    let name = b.name.as_deref().unwrap_or("-");
+    let why = b
+        .reason
+        .as_deref()
+        .map(|r| format!(" ({r})"))
+        .unwrap_or_default();
+    if b.action == orch_core::BranchAction::Deleted {
+        out.push(format!("  local branch {name}{why}"));
+    }
+    out.push(String::new());
+    out.push("Stays:".to_string());
+    if b.action == orch_core::BranchAction::Kept {
+        out.push(format!("  kept branch {name}{why}"));
+    }
+    if s.drafts_kept > 0 {
+        out.push(format!("  {} approved drafts (history)", s.drafts_kept));
+    }
+    out.push("  audit log entries (history)".to_string());
+    out
+}
+
 fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
     match ev {
         Event::Hello { version } => {
@@ -389,6 +451,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             m.conn = Conn::Live;
             fx.push(Effect::Refresh {
                 include_done: m.list.show_done,
+                archived: m.list.show_archived,
             });
             if let Screen::Task(p) = &m.screen {
                 let after = m
@@ -420,6 +483,9 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         }
         Event::TaskRemoved { task_id } => {
             m.tasks.remove(task_id.as_str());
+            if matches!(&m.screen, Screen::Task(p) if p.id == task_id.as_str()) {
+                m.screen = Screen::List;
+            }
             m.clamp_cursor();
         }
         Event::TranscriptAppended { entry } => {
@@ -1062,8 +1128,70 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             );
             fx.push(Effect::Refresh {
                 include_done: m.list.show_done,
+                archived: m.list.show_archived,
             });
             m.clamp_cursor();
+        }
+        "view.showArchived" => {
+            m.list.show_archived = !m.list.show_archived;
+            m.set_toast(
+                if m.list.show_archived {
+                    "showing archived tasks"
+                } else {
+                    "hiding archived tasks"
+                },
+                false,
+            );
+            fx.push(Effect::Refresh {
+                include_done: m.list.show_done,
+                archived: m.list.show_archived,
+            });
+            m.clamp_cursor();
+        }
+        "task.archive" => {
+            if let Some(t) = task_id {
+                if m.task(&t).is_some_and(|v| v.task.done_at.is_none()) {
+                    m.set_toast(
+                        "task is still active: mark it done first (D), then archive",
+                        true,
+                    );
+                } else {
+                    fx.push(Effect::Archive(t));
+                }
+            }
+        }
+        "task.unarchive" => {
+            if let Some(t) = task_id {
+                fx.push(Effect::Unarchive(t));
+            }
+        }
+        "tasks.archive_done" => {
+            if m.archivable_count(None) == 0 {
+                m.set_toast("no done tasks to archive", false);
+            } else {
+                fx.push(Effect::ArchiveDone { repo_id: None });
+            }
+        }
+        "tasks.archive_done_repo" => {
+            let repo = task_id.and_then(|t| m.task(&t).map(|v| v.task.repo_id.0.clone()));
+            match repo {
+                Some(r) if m.archivable_count(Some(&r)) > 0 => {
+                    fx.push(Effect::ArchiveDone { repo_id: Some(r) })
+                }
+                _ => m.set_toast("no done tasks to archive in this repo", false),
+            }
+        }
+        "task.delete" => {
+            if let Some(t) = task_id {
+                if m.task(&t).is_some_and(|v| v.task.done_at.is_none()) {
+                    m.set_toast(
+                        "task is still active: mark it done first (D), then delete",
+                        true,
+                    );
+                } else {
+                    fx.push(Effect::DeletePreview(t));
+                }
+            }
         }
         "nav.down" => nav(m, 1, None),
         "nav.up" => nav(m, -1, None),
@@ -1679,11 +1807,20 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
             lines,
             action,
         } => match (is_char(&k), k.code) {
+            // Deleting needs an explicit `y`: Enter must not confirm something irreversible.
+            (_, KeyCode::Enter) if matches!(action, ConfirmAction::DeleteTask(_)) => {
+                m.overlay = Some(Overlay::Confirm {
+                    title,
+                    lines,
+                    action,
+                })
+            }
             (Some('y'), _) | (_, KeyCode::Enter) => match action {
                 ConfirmAction::ForceDone(t) => fx.push(Effect::Done {
                     task: t,
                     force: true,
                 }),
+                ConfirmAction::DeleteTask(t) => fx.push(Effect::Delete(t)),
             },
             (_, KeyCode::Esc) | (Some('n' | 'q'), _) => {}
             _ => {
@@ -2179,6 +2316,158 @@ pub(crate) mod tests {
             }),
         );
         assert!(m.task("T2").is_none());
+    }
+
+    fn finish(m: &mut Model, id: &str, archived: bool) {
+        let t = m.tasks.get_mut(id).unwrap();
+        t.task.done_at = Some("2026-11-05T11:30:00Z".parse().unwrap());
+        t.task.slot_id = None;
+        if archived {
+            t.task.archived_at = Some("2026-11-05T11:40:00Z".parse().unwrap());
+        }
+    }
+
+    #[test]
+    fn archive_and_delete_refuse_active_tasks() {
+        let mut m = sample_model();
+        press(&mut m, "enter");
+        for k in ["A", "X"] {
+            let fx = press(&mut m, k);
+            assert!(fx.is_empty(), "{k}: {fx:?}");
+            assert!(m
+                .toast
+                .as_ref()
+                .is_some_and(|t| t.error && t.text.contains("mark it done first")));
+        }
+    }
+
+    #[test]
+    fn archive_unarchive_and_delete_preview_effects() {
+        let mut m = sample_model();
+        finish(&mut m, "T1", false);
+        press(&mut m, "enter");
+        let fx = press(&mut m, "A");
+        assert!(matches!(&fx[..], [Effect::Archive(t)] if t == "T1"));
+        let fx = press(&mut m, "X");
+        assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));
+        finish(&mut m, "T1", true);
+        let fx = press(&mut m, "U");
+        assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));
+        // archived tasks are not offered "archive" again
+        assert!(!crate::commands::enabled(&m, "task.archive"));
+        assert!(crate::commands::enabled(&m, "task.unarchive"));
+    }
+
+    fn summary(branch: serde_json::Value) -> orch_core::TaskDeleteSummary {
+        serde_json::from_value(json!({
+            "task_id": "T1", "title": "Fix flaky test", "dry_run": true, "sessions": 1, "turns": 2,
+            "transcript_entries": 40, "comments": 3, "permissions": 1, "drafts_removed": 1, "drafts_kept": 2,
+            "snapshot_refs": 2, "branch": branch, "audit_kept": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn delete_confirm_shows_summary_and_needs_y() {
+        let mut m = sample_model();
+        finish(&mut m, "T1", false);
+        let kept = json!({"name": "me/T1", "action": "kept", "reason": "has unpushed commits"});
+        update(&mut m, Msg::DeletePreview(Box::new(summary(kept))));
+        let Some(Overlay::Confirm { title, lines, .. }) = &m.overlay else {
+            panic!("no confirm overlay")
+        };
+        assert!(title.contains("Fix flaky test"));
+        let text = lines.join("\n");
+        assert!(text.contains("40 transcript entries"), "{text}");
+        assert!(
+            text.contains("kept branch me/T1 (has unpushed commits)"),
+            "{text}"
+        );
+        assert!(text.contains("2 approved drafts"), "{text}");
+        // Enter does not delete
+        let fx = press(&mut m, "enter");
+        assert!(fx.is_empty());
+        assert!(matches!(m.overlay, Some(Overlay::Confirm { .. })));
+        let fx = press(&mut m, "y");
+        assert!(matches!(&fx[..], [Effect::Delete(t)] if t == "T1"));
+        assert!(m.overlay.is_none());
+        // esc cancels
+        update(
+            &mut m,
+            Msg::DeletePreview(Box::new(summary(
+                json!({"name": null, "action": "none", "reason": null}),
+            ))),
+        );
+        let fx = press(&mut m, "esc");
+        assert!(fx.is_empty() && m.overlay.is_none());
+    }
+
+    #[test]
+    fn delete_lines_lists_deleted_branch_under_removed() {
+        let s = summary(
+            json!({"name": "me/x", "action": "deleted", "reason": "merged into origin/main"}),
+        );
+        let lines = delete_lines(&s);
+        let stays = lines.iter().position(|l| l == "Stays:").unwrap();
+        let gone = lines
+            .iter()
+            .position(|l| l.contains("local branch me/x (merged into origin/main)"))
+            .unwrap();
+        assert!(gone < stays);
+        assert!(!lines.iter().any(|l| l.contains("kept branch")));
+    }
+
+    #[test]
+    fn archived_tasks_hidden_until_toggled() {
+        let mut m = sample_model();
+        finish(&mut m, "T3", true);
+        finish(&mut m, "T2", false);
+        press(&mut m, "space l");
+        let titles = |m: &Model| m.rows().iter().map(|r| r.title.clone()).collect::<Vec<_>>();
+        assert!(!titles(&m).iter().any(|t| t.contains("Refactor config")));
+        let fx = press(&mut m, "g a");
+        assert!(matches!(&fx[..], [Effect::Refresh { archived: true, .. }]));
+        assert!(titles(&m).iter().any(|t| t.contains("Refactor config")));
+        let fx = press(&mut m, "g a");
+        assert!(matches!(
+            &fx[..],
+            [Effect::Refresh {
+                archived: false,
+                ..
+            }]
+        ));
+        assert!(!titles(&m).iter().any(|t| t.contains("Refactor config")));
+        // showing done tasks does not reveal archived ones
+        press(&mut m, "space l");
+        m.list.show_done = true;
+        assert!(!titles(&m).iter().any(|t| t.contains("Refactor config")));
+        assert!(titles(&m).iter().any(|t| t.contains("Add retry")));
+    }
+
+    #[test]
+    fn archive_all_done_command() {
+        let mut m = sample_model();
+        let fx = press(&mut m, "space A");
+        assert!(fx.is_empty(), "nothing is done yet");
+        finish(&mut m, "T2", false);
+        let fx = press(&mut m, "space A");
+        assert!(matches!(&fx[..], [Effect::ArchiveDone { repo_id: None }]));
+        assert_eq!(m.archivable_count(Some("R1")), 1);
+        assert_eq!(m.archivable_count(Some("nope")), 0);
+    }
+
+    #[test]
+    fn removed_task_closes_its_pane() {
+        let mut m = sample_model();
+        press(&mut m, "enter");
+        assert!(matches!(&m.screen, Screen::Task(p) if p.id == "T1"));
+        update(
+            &mut m,
+            Msg::Server(Event::TaskRemoved {
+                task_id: "T1".into(),
+            }),
+        );
+        assert!(matches!(m.screen, Screen::List));
     }
 
     #[test]

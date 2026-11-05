@@ -186,6 +186,45 @@ enum TaskCommand {
         /// Include done tasks.
         #[arg(long)]
         all: bool,
+        /// List archived tasks instead.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
+    },
+    /// Mark a task done: stop its session and release its worktree slot.
+    Done {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        /// Discard unsaved work in the worktree.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Archive a done task (reversible; hides it from lists, board and inbox). Running or idle
+    /// tasks are refused: mark them done first (`orch task done`).
+    Archive {
+        /// Task id, or a unique part of its id or title.
+        #[arg(required_unless_present = "done", conflicts_with = "done")]
+        task: Option<String>,
+        /// Archive every done task instead.
+        #[arg(long)]
+        done: bool,
+        /// With --done: only tasks of this repo (name or id).
+        #[arg(long, requires = "done")]
+        repo: Option<String>,
+    },
+    /// Restore an archived task.
+    Unarchive {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+    },
+    /// Delete a done or archived task and everything it owns (irreversible). Shows what will be
+    /// removed first and asks; the local branch is only deleted when it is fully pushed or
+    /// merged. Never touches the remote.
+    Rm {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Propose pushing the task's branch: creates a `push` DRAFT only. Nothing is pushed until
     /// you approve it (web: Drafts, `space d`; TUI: drafts view).
@@ -645,7 +684,17 @@ async fn resolve_repo(client: &DaemonClient, name_or_id: &str) -> anyhow::Result
 
 /// Resolve a task by id or a unique substring of its id/title among open tasks.
 async fn resolve_task(client: &DaemonClient, needle: &str) -> anyhow::Result<String> {
-    let v = client.call("GET", "/api/tasks", None).await?;
+    resolve_task_in(client, needle, "/api/tasks", "open").await
+}
+
+/// Resolve against the task list at `path` (`what` names the list in the error message).
+async fn resolve_task_in(
+    client: &DaemonClient,
+    needle: &str,
+    path: &str,
+    what: &str,
+) -> anyhow::Result<String> {
+    let v = client.call("GET", path, None).await?;
     let tasks = v.as_array().cloned().unwrap_or_default();
     let s = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
     if let Some(t) = tasks.iter().find(|t| s(t, "id") == needle) {
@@ -661,7 +710,7 @@ async fn resolve_task(client: &DaemonClient, needle: &str) -> anyhow::Result<Str
         .collect();
     match hits.as_slice() {
         [one] => Ok(s(one, "id")),
-        [] => bail!("no open task matches {needle:?} (see `orch task list`)"),
+        [] => bail!("no {what} task matches {needle:?} (see `orch task list`)"),
         many => bail!(
             "{needle:?} matches {} tasks; use an id: {}",
             many.len(),
@@ -828,8 +877,80 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 .await?;
             print_draft_created(&d);
         }
-        TaskCommand::List { all } => {
-            let path = if all {
+        TaskCommand::Done { task, force } => {
+            let id = resolve_task(&client, &task).await?;
+            let path = format!(
+                "/api/tasks/{id}/done{}",
+                if force { "?force=true" } else { "" }
+            );
+            let v = client.call("POST", &path, None).await?;
+            println!("done  {}  {}", id, v["title"].as_str().unwrap_or(""));
+        }
+        TaskCommand::Archive { task, done, repo } => {
+            if done {
+                let mut body = json!({});
+                if let Some(r) = repo {
+                    body["repo_id"] = json!(resolve_repo(&client, &r).await?);
+                }
+                let v = client
+                    .call("POST", "/api/tasks/archive_done", Some(body))
+                    .await?;
+                println!(
+                    "archived {} done task(s)",
+                    v["archived"].as_u64().unwrap_or(0)
+                );
+            } else {
+                let needle = task.unwrap_or_default();
+                let id = resolve_task_in(
+                    &client,
+                    &needle,
+                    "/api/tasks?include_done=true",
+                    "unarchived",
+                )
+                .await?;
+                let v = client
+                    .call("POST", &format!("/api/tasks/{id}/archive"), None)
+                    .await?;
+                println!("archived  {}  {}", id, v["title"].as_str().unwrap_or(""));
+            }
+        }
+        TaskCommand::Unarchive { task } => {
+            let id =
+                resolve_task_in(&client, &task, "/api/tasks?archived=true", "archived").await?;
+            let v = client
+                .call("POST", &format!("/api/tasks/{id}/unarchive"), None)
+                .await?;
+            println!("unarchived  {}  {}", id, v["title"].as_str().unwrap_or(""));
+        }
+        TaskCommand::Rm { task, yes } => {
+            let id = resolve_task_in(&client, &task, "/api/tasks?archived=all", "known").await?;
+            let dry = client
+                .call("DELETE", &format!("/api/tasks/{id}?dry_run=true"), None)
+                .await?;
+            print!("{}", format_delete_summary(&dry));
+            if !yes {
+                use std::io::{IsTerminal, Write};
+                if !std::io::stdin().is_terminal() {
+                    bail!("refusing to delete without confirmation: stdin is not a terminal (pass --yes)");
+                }
+                print!("Delete this task permanently? [y/N] ");
+                std::io::stdout().flush().ok();
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+                    println!("aborted; nothing deleted");
+                    return Ok(());
+                }
+            }
+            let done = client
+                .call("DELETE", &format!("/api/tasks/{id}"), None)
+                .await?;
+            println!("deleted. {}", branch_line(&done["branch"]));
+        }
+        TaskCommand::List { all, archived } => {
+            let path = if archived {
+                "/api/tasks?archived=true"
+            } else if all {
                 "/api/tasks?include_done=true"
             } else {
                 "/api/tasks"
@@ -848,6 +969,53 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn branch_line(b: &Value) -> String {
+    let name = b["name"].as_str().unwrap_or("-");
+    let why = b["reason"]
+        .as_str()
+        .map(|r| format!(" ({r})"))
+        .unwrap_or_default();
+    match b["action"].as_str() {
+        Some("deleted") => format!("branch {name} deleted{why}"),
+        Some("kept") => format!("kept branch {name}{why}"),
+        _ => "no local branch to delete".to_string(),
+    }
+}
+
+/// Human summary of a `DELETE /api/tasks/:id` (dry-run or real) response.
+fn format_delete_summary(v: &Value) -> String {
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let verb = if v["dry_run"] == true {
+        "Will delete"
+    } else {
+        "Deleted"
+    };
+    format!(
+        "{verb} task {} ({})\n  sessions {}, turns {}, transcript entries {}, comments {}, permissions {}\n  drafts removed {} (approved drafts kept: {}), snapshot refs {}\n  {}\n  audit log entries are kept (history)\n",
+        v["task_id"].as_str().unwrap_or("?"),
+        v["title"].as_str().unwrap_or(""),
+        n("sessions"),
+        n("turns"),
+        n("transcript_entries"),
+        n("comments"),
+        n("permissions"),
+        n("drafts_removed"),
+        n("drafts_kept"),
+        n("snapshot_refs"),
+        match v["branch"]["action"].as_str() {
+            Some("deleted") if v["dry_run"] == true => format!(
+                "will delete branch {}{}",
+                v["branch"]["name"].as_str().unwrap_or("-"),
+                v["branch"]["reason"]
+                    .as_str()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default()
+            ),
+            _ => branch_line(&v["branch"]),
+        },
+    )
 }
 
 /// Tell the user a draft exists and how to approve it. There is deliberately no CLI approve.
@@ -971,4 +1139,28 @@ fn service_install(ctx: &Ctx, print: bool) -> anyhow::Result<()> {
     println!("wrote {}", plan.path.display());
     println!("load it with:\n  {}", plan.load_cmd);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_summary_mentions_kept_branch() {
+        let v = json!({"task_id": "T1", "title": "fix it", "dry_run": true, "sessions": 2,
+            "turns": 3, "snapshot_refs": 3, "drafts_kept": 1,
+            "branch": {"name": "me/fix-it", "action": "kept", "reason": "has unpushed commits"}});
+        let s = format_delete_summary(&v);
+        assert!(s.starts_with("Will delete task T1 (fix it)"));
+        assert!(s.contains("kept branch me/fix-it (has unpushed commits)"));
+        assert!(s.contains("snapshot refs 3"));
+        let v = json!({"dry_run": false, "branch": {"name": "b", "action": "deleted", "reason": "merged"}});
+        assert!(format_delete_summary(&v).contains("Deleted task"));
+        let v = json!({"dry_run": true, "branch": {"name": "b", "action": "deleted", "reason": "merged"}});
+        assert!(format_delete_summary(&v).contains("will delete branch b (merged)"));
+        assert_eq!(
+            branch_line(&json!({"action": "none"})),
+            "no local branch to delete"
+        );
+    }
 }

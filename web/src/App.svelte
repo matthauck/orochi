@@ -10,6 +10,7 @@
   import NewTask from './components/NewTask.svelte';
   import SettingsPicker from './components/SettingsPicker.svelte';
   import ConfirmDone from './components/ConfirmDone.svelte';
+  import ConfirmDelete from './components/ConfirmDelete.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
   import DraftConfirm from './components/DraftConfirm.svelte';
@@ -113,6 +114,7 @@
 {#if ui.newTask.open}<NewTask />{/if}
 {#if ui.picker.open}<SettingsPicker />{/if}
 {#if ui.confirm}<ConfirmDone />{/if}
+{#if ui.confirmDelete}<ConfirmDelete />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
 {#if ui.draftConfirm}<DraftConfirm />{/if}
 

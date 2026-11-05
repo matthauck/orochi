@@ -17,6 +17,21 @@ describe('buildSections showDone', () => {
   });
 });
 
+describe('buildSections archived', () => {
+  const arch = { ...task('c', true), archived_at: 'y' } as TaskView;
+  const all = { ...tasks, c: arch };
+  it('hides archived tasks even when done tasks are shown', () => {
+    const s = buildSections('tasks', all, [], [], '', true);
+    expect(s[0].items.map((i) => i.taskId).sort()).toEqual(['a', 'b']);
+    expect(buildSections('board', all, [], [], '', true).flatMap((x) => x.items).map((i) => i.taskId)).not.toContain('c');
+    expect(buildSections('tree', all, [], [{ id: 'R', name: 'r' } as never], '', true).flatMap((x) => x.items).map((i) => i.taskId)).not.toContain('c');
+  });
+  it('lists archived tasks when showArchived is set', () => {
+    const s = buildSections('tasks', all, [], [], '', false, { showArchived: true });
+    expect(s[0].items.map((i) => i.taskId).sort()).toEqual(['a', 'c']);
+  });
+});
+
 // ---------- M3: inbox groups ----------
 import { authorRank, groupOf, prAsInboxItem } from './lists';
 import type { InboxItem, PrView } from './types';

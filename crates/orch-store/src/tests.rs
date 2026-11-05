@@ -937,6 +937,150 @@ async fn inbox_pr_groups_order_and_snooze() {
 }
 
 #[tokio::test]
+async fn archive_filter_and_patch() {
+    let (s, repo) = setup().await;
+    let live = mk_task(&s, &repo, "live").await;
+    let done = mk_task(&s, &repo, "done").await;
+    let arch = mk_task(&s, &repo, "arch").await;
+    assert!(arch.archived_at.is_none());
+    let t = now();
+    for id in [&done.id, &arch.id] {
+        s.update_task(
+            id,
+            &TaskPatch {
+                done_at: Some(Some(t)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let a = s
+        .update_task(
+            &arch.id,
+            &TaskPatch {
+                archived_at: Some(Some(t)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(a.archived_at.is_some());
+    let ids = |f: TaskFilter| {
+        let s = s.clone();
+        async move {
+            let mut v: Vec<_> = s
+                .list_task_views(&f)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|v| v.task.title)
+                .collect();
+            v.sort();
+            v
+        }
+    };
+    assert_eq!(ids(TaskFilter::default()).await, ["live"]);
+    // archived tasks stay hidden even with include_done
+    let inc = TaskFilter {
+        include_done: true,
+        ..Default::default()
+    };
+    assert_eq!(ids(inc).await, ["done", "live"]);
+    let only = TaskFilter {
+        archived: ArchivedFilter::Only,
+        ..Default::default()
+    };
+    assert_eq!(ids(only).await, ["arch"]);
+    let all = TaskFilter {
+        archived: ArchivedFilter::All,
+        ..Default::default()
+    };
+    assert_eq!(ids(all).await, ["arch", "done", "live"]);
+    // unarchive
+    let u = s
+        .update_task(
+            &arch.id,
+            &TaskPatch {
+                archived_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(u.archived_at.is_none());
+    let _ = live;
+}
+
+#[tokio::test]
+async fn delete_task_rows_removes_owned_data_and_keeps_history() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "doomed").await;
+    let other = mk_task(&s, &repo, "other").await;
+    for task in [&t, &other] {
+        let sess = s.create_session(&task.id, "claude").await.unwrap();
+        s.append_transcript(
+            &task.id,
+            Some(&sess.id),
+            TranscriptKind::UserMessage {
+                text: "hi".into(),
+                queued: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    s.append_audit("task_created", Some(t.id.as_str()), &json!({}))
+        .await
+        .unwrap();
+    let mk_draft = |status: DraftStatus| Draft {
+        id: DraftId::new(),
+        body: DraftBody::Reply {
+            body: "x".into(),
+            in_reply_to: None,
+        },
+        status,
+        rev: 1,
+        task_id: Some(t.id.clone()),
+        pr: None,
+        title: "d".into(),
+        source: DraftSource::Agent,
+        rule: None,
+        created_at: now(),
+        updated_at: now(),
+        decided_at: None,
+        error: None,
+        result: None,
+    };
+    let pending = mk_draft(DraftStatus::Pending);
+    let approved = mk_draft(DraftStatus::Approved);
+    s.insert_draft(&pending).await.unwrap();
+    s.insert_draft(&approved).await.unwrap();
+    let c = s.count_task_rows(&t.id).await.unwrap();
+    assert_eq!(
+        (
+            c.sessions,
+            c.transcript_entries,
+            c.drafts_removed,
+            c.drafts_kept
+        ),
+        (1, 1, 1, 1)
+    );
+    // counting does not delete
+    assert!(s.find_task(&t.id).await.unwrap().is_some());
+    let d = s.delete_task_rows(&t.id).await.unwrap();
+    assert_eq!(d, c);
+    assert!(s.find_task(&t.id).await.unwrap().is_none());
+    assert!(s.list_sessions_for_task(&t.id).await.unwrap().is_empty());
+    assert!(s.list_transcript(&t.id, 0, None).await.unwrap().is_empty());
+    assert!(s.find_draft(&pending.id).await.unwrap().is_none());
+    assert!(s.find_draft(&approved.id).await.unwrap().is_some());
+    // the other task is untouched, the audit log kept
+    assert_eq!(s.list_sessions_for_task(&other.id).await.unwrap().len(), 1);
+    assert!(!s.list_audit(None, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn task_claude_settings_roundtrip_and_effective() {
     let (s, repo) = setup().await;
     // Without a config attached there is no effective block.
@@ -953,13 +1097,11 @@ async fn task_claude_settings_roundtrip_and_effective() {
     assert_eq!(t.effort, None);
 
     s.set_settings_config(orch_core::Config::from_toml("effort = \"high\"").unwrap());
-    let v = s.get_task_view(&t.id).await.unwrap();
-    let e = v.effective.unwrap();
+    let e = s.get_task_view(&t.id).await.unwrap().effective.unwrap();
     assert_eq!(e.permission_mode.source, orch_core::SettingSource::Task);
     assert_eq!(e.effort.value.as_deref(), Some("high"));
     assert_eq!(e.effort.source, orch_core::SettingSource::Global);
 
-    // Patch: set one, clear another, leave the third.
     let t = s
         .update_task(
             &t.id,

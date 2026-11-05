@@ -1,0 +1,234 @@
+//! Archive (reversible, hides done tasks) and delete (irreversible cleanup of done tasks).
+//!
+//! Deleting never reaches outward: the local branch is only removed when everything on it is
+//! already contained in the remote-tracking refs from the last fetch (pushed) or in
+//! `origin/<default>` (merged); nothing is fetched or pushed.
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use orch_core::event::TaskView;
+use orch_core::{now, BranchAction, BranchOutcome, Event, RepoId, Task, TaskDeleteSummary, TaskId};
+use orch_git::BranchDisposition;
+use orch_store::{ArchivedFilter, TaskFilter, TaskPatch};
+use serde_json::json;
+use std::sync::Arc;
+
+impl AppState {
+    /// Archive a done task. Refused (409) while it is still running or idle.
+    pub async fn archive_task(self: &Arc<Self>, id: &TaskId) -> ApiResult<TaskView> {
+        let task = self.store.get_task(id).await?;
+        if task.done_at.is_none() {
+            return Err(ApiError::Conflict(format!(
+                "task {id} is not done; mark it done first, then archive it"
+            )));
+        }
+        if task.archived_at.is_none() {
+            self.store
+                .update_task(
+                    id,
+                    &TaskPatch {
+                        archived_at: Some(Some(now())),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            self.audit(
+                "task_archived",
+                Some(id.as_str()),
+                json!({"title": task.title}),
+            )
+            .await;
+            self.publish(Event::InboxChanged);
+        }
+        let view = self.store.get_task_view(id).await?;
+        self.publish(Event::TaskUpdated { task: view.clone() });
+        Ok(view)
+    }
+
+    pub async fn unarchive_task(self: &Arc<Self>, id: &TaskId) -> ApiResult<TaskView> {
+        let task = self.store.get_task(id).await?;
+        if task.archived_at.is_some() {
+            self.store
+                .update_task(
+                    id,
+                    &TaskPatch {
+                        archived_at: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            self.audit(
+                "task_unarchived",
+                Some(id.as_str()),
+                json!({"title": task.title}),
+            )
+            .await;
+            self.publish(Event::InboxChanged);
+        }
+        let view = self.store.get_task_view(id).await?;
+        self.publish(Event::TaskUpdated { task: view.clone() });
+        Ok(view)
+    }
+
+    /// Archive every done, not yet archived task (optionally of one repo); `done_before`
+    /// restricts to tasks done at or before that time (retention). Returns the archived ids.
+    pub async fn archive_done_tasks(
+        self: &Arc<Self>,
+        repo_id: Option<&RepoId>,
+        done_before: Option<orch_core::Timestamp>,
+    ) -> ApiResult<Vec<TaskId>> {
+        if let Some(r) = repo_id {
+            self.store.get_repo(r).await?;
+        }
+        let tasks = self
+            .store
+            .list_tasks(&TaskFilter {
+                include_done: true,
+                repo_id: repo_id.cloned(),
+                ..Default::default()
+            })
+            .await?;
+        let mut out = Vec::new();
+        for t in tasks {
+            let Some(done) = t.done_at else { continue };
+            if done_before.is_some_and(|c| done > c) {
+                continue;
+            }
+            self.archive_task(&t.id).await?;
+            out.push(t.id);
+        }
+        Ok(out)
+    }
+
+    /// Hourly: archive tasks done longer ago than `archive_done_after_days` (0 = off).
+    pub async fn auto_archive_done(self: &Arc<Self>) -> usize {
+        let days = self.config.archive_done_after_days;
+        if days == 0 {
+            return 0;
+        }
+        let cutoff = now() - chrono::Duration::days(i64::from(days));
+        match self.archive_done_tasks(None, Some(cutoff)).await {
+            Ok(ids) => ids.len(),
+            Err(e) => {
+                tracing::warn!(error = %e, "auto-archive failed");
+                0
+            }
+        }
+    }
+
+    async fn branch_outcome(&self, task: &Task) -> ApiResult<(BranchOutcome, bool)> {
+        let Some(branch) = task.branch.clone() else {
+            return Ok((BranchOutcome::default(), false));
+        };
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let kept = |reason: String| BranchOutcome {
+            name: Some(branch.clone()),
+            action: BranchAction::Kept,
+            reason: Some(reason),
+        };
+        // A PR's head branch can be shared with other tasks.
+        let others = self
+            .store
+            .list_tasks(&TaskFilter {
+                archived: ArchivedFilter::All,
+                ..Default::default()
+            })
+            .await?;
+        if let Some(o) = others
+            .iter()
+            .find(|o| o.id != task.id && o.repo_id == task.repo_id && o.branch == task.branch)
+        {
+            return Ok((kept(format!("also used by task \"{}\"", o.title)), false));
+        }
+        Ok(
+            match orch_git::assess_branch(&repo.bare_path, &branch, &repo.default_branch).await {
+                Ok(BranchDisposition::Missing) => (
+                    BranchOutcome {
+                        name: Some(branch),
+                        action: BranchAction::None,
+                        reason: Some("already gone".into()),
+                    },
+                    false,
+                ),
+                Ok(BranchDisposition::Deletable { reason }) => (
+                    BranchOutcome {
+                        name: Some(branch),
+                        action: BranchAction::Deleted,
+                        reason: Some(reason),
+                    },
+                    true,
+                ),
+                Ok(BranchDisposition::Keep { reason }) => (kept(reason), false),
+                Err(e) => (kept(format!("could not inspect it: {e}")), false),
+            },
+        )
+    }
+
+    /// Delete a done (or archived) task and everything it owns. With `dry_run` only report
+    /// what would happen. See [`TaskDeleteSummary`].
+    pub async fn delete_task(
+        self: &Arc<Self>,
+        id: &TaskId,
+        dry_run: bool,
+    ) -> ApiResult<TaskDeleteSummary> {
+        let task = self.store.get_task(id).await?;
+        if task.done_at.is_none() {
+            return Err(ApiError::Conflict(format!(
+                "task {id} is not done; mark it done first, then delete it"
+            )));
+        }
+        let counts = self.store.count_task_rows(id).await?;
+        if counts.drafts_approving > 0 {
+            return Err(ApiError::Conflict(
+                "a draft of this task is being approved right now; try again in a moment".into(),
+            ));
+        }
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let snaps = orch_git::list_snapshots(&repo.bare_path, id.as_str()).await?;
+        let (mut branch, deletable) = self.branch_outcome(&task).await?;
+        let mut summary = TaskDeleteSummary {
+            task_id: id.clone(),
+            title: task.title.clone(),
+            dry_run,
+            sessions: counts.sessions,
+            turns: counts.turns,
+            transcript_entries: counts.transcript_entries,
+            comments: counts.comments,
+            permissions: counts.permissions,
+            drafts_removed: counts.drafts_removed,
+            drafts_kept: counts.drafts_kept,
+            snapshot_refs: snaps.len() as u32,
+            branch: branch.clone(),
+            audit_kept: true,
+        };
+        if dry_run {
+            return Ok(summary);
+        }
+        // Git first: if it fails the task still exists and the delete can be retried.
+        orch_git::prune_snapshots(&repo.bare_path, id.as_str()).await?;
+        if deletable {
+            if let Some(name) = branch.name.clone() {
+                if let Err(e) = orch_git::delete_branch(&repo.bare_path, &name).await {
+                    branch = BranchOutcome {
+                        name: Some(name),
+                        action: BranchAction::Kept,
+                        reason: Some(format!("could not delete it: {e}")),
+                    };
+                }
+            }
+        }
+        summary.branch = branch;
+        self.store.delete_task_rows(id).await?;
+        self.audit(
+            "task_deleted",
+            Some(id.as_str()),
+            json!({"title": task.title, "repo_id": task.repo_id, "summary": summary}),
+        )
+        .await;
+        self.publish(Event::TaskRemoved {
+            task_id: id.clone(),
+        });
+        self.publish(Event::InboxChanged);
+        Ok(summary)
+    }
+}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { currentTask, draftOpenPr, draftPush, interrupt, markDone, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
+  import { currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
@@ -68,7 +68,7 @@
           {/each}
         </div>
       {/if}
-      <div class="badges">{#if task.done_at}<span class="donechip">done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}</div>
+      <div class="badges">{#if task.archived_at}<span class="donechip">archived</span>{:else if task.done_at}<span class="donechip">done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}</div>
       <div class="actions">
         {#if !task.done_at}
           {#if task.agent_state === 'running'}
@@ -77,6 +77,13 @@
           <button class="ghost" onclick={() => draftPush(task.id)} title="Draft a push of this branch (:push)">Push…</button>
           <button class="ghost" onclick={() => draftOpenPr(task.id)} title="Draft a pull request (:pr open)">Open PR…</button>
           <button class="ghost" onclick={() => markDone(task.id)} title="Mark done (D)">Done</button>
+        {:else}
+          {#if task.archived_at}
+            <button class="ghost" onclick={() => unarchiveTask(task.id)} title="Unarchive (U)">Unarchive</button>
+          {:else}
+            <button class="ghost" onclick={() => archiveTask(task.id)} title="Archive (A)">Archive</button>
+          {/if}
+          <button class="danger" onclick={() => requestDelete(task.id)} title="Delete permanently (X)">Delete…</button>
         {/if}
       </div>
     </div>

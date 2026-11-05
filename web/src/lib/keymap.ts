@@ -76,6 +76,11 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space c', command: 'comments.tray' },
   { keys: 'space n', command: 'comments.note' },
   { keys: 'D', command: 'task.done' },
+  { keys: 'A', command: 'task.archive' },
+  { keys: 'U', command: 'task.unarchive' },
+  { keys: 'X', command: 'task.delete' },
+  { keys: 'space A', command: 'tasks.archive_done' },
+  { keys: 'g a', command: 'view.showArchived' },
   { keys: 's', command: 'task.snooze', scope: 'list' },
   { keys: 's', command: 'task.snooze', scope: 'pane' },
   // PR inbox: triage from the list or the open PR.

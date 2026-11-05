@@ -6,12 +6,13 @@ import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { buildSections, flatItems, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrSort, type Section } from './lists';
 import { createMockApi } from './mock';
 import { fetchAllEntries } from './paginate';
+import { archiveCandidates, notDoneReason } from './archive';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
 import { formatRoute, parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  Comment, CommentAnchor, Decision, Draft, DraftPatch, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskView,
+  Comment, CommentAnchor, Decision, Draft, DraftPatch, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -41,6 +42,10 @@ export const ui = $state({
   filter: '',
   /** List done tasks too (passes include_done=true). */
   showDone: lsGet('orch.showDone') === '1',
+  /** List archived tasks too (fetches `archived=all`). */
+  showArchived: lsGet('orch.showArchived') === '1',
+  /** Delete confirm: the dry-run summary of what will be removed / kept. */
+  confirmDelete: null as null | { summary: TaskDeleteSummary; busy: boolean },
   /** In-app confirm dialog (replaces window.confirm). */
   confirm: null as null | { taskId: string; title: string; message: string },
   taskId: null as string | null,
@@ -182,7 +187,7 @@ export async function refetchInbox() {
 export async function refetchAll() {
   try {
     const [tasks, repos, inbox, perms, prs, people, forge, drafts] = await Promise.all([
-      api.listTasks({ include_done: ui.showDone }), api.listRepos(), api.inbox(), api.listPermissions(),
+      api.listTasks({ include_done: ui.showDone, archived: ui.showArchived ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
       api.listDrafts({ status: 'all' }).catch(() => [] as Draft[]),
     ]);
@@ -232,7 +237,7 @@ export function saveToken(t: string) {
 // ---------- derived helpers ----------
 export function sections(): Section[] {
   return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
-    prs: store.prs, showSnoozed: ui.showSnoozed, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort,
+    prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort,
   });
 }
 export const items = (): ListItem[] => flatItems(sections());
@@ -264,6 +269,14 @@ export function setShowDone(v: boolean) {
   void refetchAll();
 }
 export const toggleShowDone = () => setShowDone(!ui.showDone);
+
+export function setShowArchived(v: boolean) {
+  ui.showArchived = v;
+  ui.cursor = 0;
+  lsSet('orch.showArchived', v ? '1' : '0');
+  void refetchAll();
+}
+export const toggleShowArchived = () => setShowArchived(!ui.showArchived);
 
 export function setListMode(m: ListMode) {
   ui.listMode = m;
@@ -742,6 +755,70 @@ export async function setTaskSetting(taskId: string, field: SettingField, value:
   }
   return t;
 }
+
+// ---------- archive / delete ----------
+/** The task archive / delete act on: list cursor, else the open task. */
+export function targetTaskId(): string | null {
+  return (ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId ?? null;
+}
+export const targetTask = (): TaskView | null => {
+  const id = targetTaskId();
+  return id ? (store.tasks[id] ?? null) : null;
+};
+
+export async function archiveTask(id: string) {
+  const why = notDoneReason(store.tasks[id], 'archive');
+  if (why) return toast(why, 'error');
+  const r = await guard(api.archiveTask(id));
+  if (r) {
+    store.tasks[r.id] = r;
+    toast('Task archived (unarchive from the Archived list)');
+  }
+}
+
+export async function unarchiveTask(id: string) {
+  const r = await guard(api.unarchiveTask(id));
+  if (r) {
+    store.tasks[r.id] = r;
+    toast('Task restored');
+  }
+}
+
+export async function archiveAllDone(repoId?: string | null) {
+  const n = archiveCandidates(store.tasks, repoId).length;
+  if (!n) return toast('No done tasks to archive');
+  const r = await guard(api.archiveDone(repoId ?? undefined));
+  if (r) {
+    ui.cursor = 0;
+    toast(`Archived ${r.archived} done task${r.archived === 1 ? '' : 's'}`);
+    void refetchAll();
+  }
+}
+
+/** First step of delete: dry run, then the confirm dialog shows exactly what will go. */
+export async function requestDelete(id: string) {
+  const why = notDoneReason(store.tasks[id], 'delete');
+  if (why) return toast(why, 'error');
+  const summary = await guard(api.deleteTask(id, true));
+  if (summary) ui.confirmDelete = { summary, busy: false };
+}
+
+export async function confirmDeleteTask() {
+  const c = ui.confirmDelete;
+  if (!c || c.busy) return;
+  c.busy = true;
+  const r = await guard(api.deleteTask(c.summary.task_id, false));
+  ui.confirmDelete = null;
+  if (!r) return;
+  delete store.tasks[r.task_id];
+  if (ui.taskId === r.task_id) {
+    ui.taskId = null;
+    ui.focus = 'list';
+    ui.mobilePane = false;
+  }
+  toast(r.branch.action === 'kept' ? `Task deleted; kept branch ${r.branch.name} (${r.branch.reason})` : 'Task deleted');
+}
+export const cancelDelete = () => (ui.confirmDelete = null);
 
 export async function createTask(
   repoId: string, prompt: string, title?: string,

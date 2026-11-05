@@ -2,6 +2,7 @@
 //! Shells out to the `git` CLI.
 
 mod branch;
+mod cleanup;
 mod cmd;
 mod diff;
 mod error;
@@ -13,6 +14,7 @@ mod url;
 mod watch;
 
 pub use branch::{branch_name, slugify};
+pub use cleanup::{assess_branch, delete_branch, BranchDisposition};
 pub use diff::{
     diff, file_diff_from_patch, language_for, Diff, DiffLine, DiffSide, DiffStats, FileDiff,
     FileStatus, Hunk, LineKind,

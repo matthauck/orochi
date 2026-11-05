@@ -7,7 +7,7 @@ use orch_core::transcript::SystemLevel;
 use orch_core::{
     now, AgentState, Event, RepoId, Session, Slot, Task, TaskId, TaskKind, TranscriptKind,
 };
-use orch_store::{NewTask, TaskFilter, TaskPatch};
+use orch_store::{ArchivedFilter, NewTask, TaskFilter, TaskPatch};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -292,7 +292,7 @@ impl AppState {
         let all = self
             .store
             .list_tasks(&TaskFilter {
-                include_done: true,
+                archived: ArchivedFilter::All,
                 ..Default::default()
             })
             .await?;
@@ -490,7 +490,7 @@ impl AppState {
         let tasks = match self
             .store
             .list_tasks(&TaskFilter {
-                include_done: true,
+                archived: ArchivedFilter::All,
                 ..Default::default()
             })
             .await

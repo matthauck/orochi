@@ -300,6 +300,8 @@ pub enum SnoozeChoice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmAction {
     ForceDone(String),
+    /// Permanently delete a done / archived task (the dry-run summary is in the overlay).
+    DeleteTask(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -348,6 +350,8 @@ pub struct ListState {
     pub cursor: usize,
     pub filter: String,
     pub show_done: bool,
+    /// List archived tasks too (fetches `archived=all`).
+    pub show_archived: bool,
 }
 
 /// `GET /api/rules/status` (docs/api-m4.md).
@@ -425,6 +429,7 @@ impl Model {
                 cursor: 0,
                 filter: String::new(),
                 show_done: false,
+                show_archived: false,
             },
             screen: Screen::List,
             overlay: None,
@@ -438,6 +443,18 @@ impl Model {
             inbox_dirty: false,
             quit: false,
         }
+    }
+
+    /// Done, not yet archived tasks (optionally of one repo): what "archive all done" touches.
+    pub fn archivable_count(&self, repo_id: Option<&str>) -> usize {
+        self.tasks
+            .values()
+            .filter(|t| {
+                t.task.done_at.is_some()
+                    && t.task.archived_at.is_none()
+                    && repo_id.map_or(true, |r| t.task.repo_id.0 == r)
+            })
+            .count()
     }
 
     pub fn task(&self, id: &str) -> Option<&TaskView> {
@@ -689,7 +706,13 @@ impl Model {
         let mut v: Vec<&TaskView> = self
             .tasks
             .values()
-            .filter(|t| self.list.show_done || t.task.done_at.is_none())
+            .filter(|t| {
+                if t.task.archived_at.is_some() {
+                    self.list.show_archived
+                } else {
+                    self.list.show_done || t.task.done_at.is_none()
+                }
+            })
             .collect();
         v.sort_by(|a, b| {
             b.task
@@ -1121,6 +1144,9 @@ pub fn inbox_badge(it: &InboxItem) -> (String, Tone) {
 }
 
 pub fn task_badge(t: &TaskView) -> (String, Tone) {
+    if t.task.archived_at.is_some() {
+        return ("archived".into(), Tone::Dim);
+    }
     if t.task.done_at.is_some() {
         return ("done".into(), Tone::Dim);
     }

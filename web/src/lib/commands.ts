@@ -4,7 +4,7 @@ import {
   api, cancelEditor, currentTask, discardDraft, draftOpenPr, draftPush, focusedDraftId, openRules, reloadRules, requestApprove, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, pushRoute, replyToComment, sendComments,
-  sendPending, setCommentStatus, setListMode, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
+  sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, unarchiveTask, setCommentStatus, setListMode, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
   openSettingsPicker, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
@@ -187,6 +187,12 @@ export const COMMANDS: Command[] = [
   { id: 'task.set_mode', title: 'Task: set permission mode…', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },
   { id: 'task.set_model', title: 'Task: set model…', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
   { id: 'task.set_effort', title: 'Task: set effort…', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
+  { id: 'task.archive', title: 'Archive task (done tasks only; reversible)', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
+  { id: 'task.unarchive', title: 'Unarchive task', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
+  { id: 'task.delete', title: 'Delete task permanently… (done tasks only)', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },
+  { id: 'tasks.archive_done', title: 'Archive all done tasks', category: 'Task', run: () => void archiveAllDone() },
+  { id: 'tasks.archive_done_repo', title: 'Archive done tasks in this repo', category: 'Task', when: () => !!targetTask(), run: () => void archiveAllDone(targetTask()!.repo_id) },
+  { id: 'view.showArchived', title: 'Toggle: show archived tasks', category: 'View', run: () => { toggleShowArchived(); toast(ui.showArchived ? 'Showing archived tasks' : 'Hiding archived tasks'); } },
   { id: 'task.snooze', title: 'Snooze…', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
   { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },

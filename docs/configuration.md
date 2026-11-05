@@ -2,7 +2,11 @@
 
 The config file is optional. `orch init` writes a commented starter to `~/.config/orch/config.toml` (override the path with `ORCH_CONFIG`, or `--config`); data lives in `~/.local/share/orch` (`ORCH_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself).
 
-Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `forge_event_retention_days`, `web_dir`, `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
+Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
+
+## Archiving done tasks
+
+`archive_done_after_days = 0` (default: off). When set above 0, the hourly retention sweep archives tasks that were marked done at least that many days ago. Archiving is reversible (`orch task unarchive`, or `g a` then `U` in the clients) and only hides the task from lists, board, tree and the palette. orch never deletes tasks by itself; `orch task rm` / the delete key do that on request. Snapshot refs follow `snapshot_retention_days` independently.
 
 ## Web assets
 

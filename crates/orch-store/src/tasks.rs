@@ -51,6 +51,7 @@ pub struct TaskPatch {
     pub base_commit: Option<Option<String>>,
     pub pr_number: Option<Option<u64>>,
     pub done_at: Option<Option<Timestamp>>,
+    pub archived_at: Option<Option<Timestamp>>,
     /// "Last seen" snapshot turn number.
     pub seen_turn: Option<Option<u32>>,
     pub snoozed_until: Option<Option<Timestamp>>,
@@ -75,10 +76,23 @@ impl Store {
     }
 }
 
+/// Which archived state a task listing includes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArchivedFilter {
+    /// Hide archived tasks (default).
+    #[default]
+    Exclude,
+    /// Only archived tasks (they are done, so `include_done` is irrelevant).
+    Only,
+    /// Archived and not archived; implies `include_done`.
+    All,
+}
+
 /// Filter for `list_task_views` (mirrors `GET /api/tasks`).
 #[derive(Debug, Clone, Default)]
 pub struct TaskFilter {
     pub include_done: bool,
+    pub archived: ArchivedFilter,
     pub repo_id: Option<RepoId>,
     pub turn: Option<Turn>,
 }
@@ -100,6 +114,7 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
         updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
         done_at: parse_ts_opt(r.try_get("done_at")?)?,
+        archived_at: parse_ts_opt(r.try_get("archived_at")?)?,
         seen_turn: r.try_get::<Option<i64>, _>("seen_turn")?.map(|n| n as u32),
     })
 }
@@ -222,6 +237,7 @@ impl Store {
                base_commit   = CASE WHEN ?6  THEN ?7  ELSE base_commit END,
                pr_number     = CASE WHEN ?8  THEN ?9  ELSE pr_number END,
                done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
+               archived_at   = CASE WHEN ?19 THEN ?20 ELSE archived_at END,
                seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
                snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,
                snooze_until_activity = COALESCE(?16, snooze_until_activity),
@@ -255,6 +271,8 @@ impl Store {
         .bind(p.effort.clone().flatten())
         .bind(ts(&now()))
         .bind(id.as_str())
+        .bind(p.archived_at.is_some())
+        .bind(p.archived_at.flatten().map(|t| ts(&t)))
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref()
@@ -309,11 +327,18 @@ impl Store {
     pub(crate) async fn view_rows(&self, filter: &TaskFilter) -> Result<Vec<ViewRow>> {
         let sql = format!(
             "{VIEW_SQL} WHERE (?1 OR t.done_at IS NULL) AND (?2 IS NULL OR t.repo_id = ?2)
+               AND (?3 = 'all' OR (?3 = 'only') = (t.archived_at IS NOT NULL))
              ORDER BY t.updated_at DESC, t.id DESC"
         );
+        let (include_done, archived) = match filter.archived {
+            ArchivedFilter::Exclude => (filter.include_done, "exclude"),
+            ArchivedFilter::Only => (true, "only"),
+            ArchivedFilter::All => (true, "all"),
+        };
         let rows = sqlx::query(&sql)
-            .bind(filter.include_done)
+            .bind(include_done)
             .bind(filter.repo_id.as_ref().map(|r| r.as_str().to_string()))
+            .bind(archived)
             .fetch_all(&self.pool)
             .await?;
         let mut out = Vec::with_capacity(rows.len());

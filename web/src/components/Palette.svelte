@@ -34,9 +34,9 @@
     ),
   );
   const taskEntries = $derived(
-    Object.values(store.tasks).filter((t) => !t.done_at).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).map(
+    Object.values(store.tasks).filter((t) => (t.archived_at ? ui.showArchived : !t.done_at)).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).map(
       (t): Entry => ({
-        kind: 'task', label: t.title,
+        kind: 'task', label: t.archived_at ? `${t.title} (archived)` : t.title,
         detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · '),
         run: () => openTask(t.id),
       }),

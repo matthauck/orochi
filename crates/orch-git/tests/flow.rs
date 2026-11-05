@@ -348,3 +348,55 @@ async fn prepare_slot_for_pr_checks_out_pull_head() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn branch_cleanup_assessment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let bare = &repo.bare_path;
+    let main = git(bare, &["rev-parse", "refs/remotes/origin/main"]);
+
+    assert_eq!(
+        assess_branch(bare, "nope", "main").await.unwrap(),
+        BranchDisposition::Missing
+    );
+    // branch at origin/main: merged
+    git(bare, &["branch", "merged", &main]);
+    assert!(matches!(
+        assess_branch(bare, "merged", "main").await.unwrap(),
+        BranchDisposition::Deletable { reason } if reason.contains("origin/main")
+    ));
+    // a commit that only exists locally: kept
+    let tree = git(bare, &["rev-parse", &format!("{main}^{{tree}}")]);
+    let c = git(bare, &["commit-tree", &tree, "-p", &main, "-m", "local"]);
+    git(bare, &["branch", "wip", &c]);
+    assert!(matches!(
+        assess_branch(bare, "wip", "main").await.unwrap(),
+        BranchDisposition::Keep { reason } if reason.contains("unpushed")
+    ));
+    // once origin/wip has it: deletable
+    git(bare, &["update-ref", "refs/remotes/origin/wip", &c]);
+    assert!(matches!(
+        assess_branch(bare, "wip", "main").await.unwrap(),
+        BranchDisposition::Deletable { reason } if reason.contains("pushed")
+    ));
+    delete_branch(bare, "wip").await.unwrap();
+    assert_eq!(
+        assess_branch(bare, "wip", "main").await.unwrap(),
+        BranchDisposition::Missing
+    );
+    // default branch and checked-out branches are kept
+    assert!(matches!(
+        assess_branch(bare, "main", "main").await.unwrap(),
+        BranchDisposition::Keep { .. }
+    ));
+    let slot = &repo.slots[0].path;
+    git(slot, &["switch", "-C", "busy", &main]);
+    assert!(matches!(
+        assess_branch(bare, "busy", "main").await.unwrap(),
+        BranchDisposition::Keep { reason } if reason.contains("worktree")
+    ));
+    assert!(assess_branch(bare, "--bad", "main").await.is_err());
+}

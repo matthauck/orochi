@@ -887,14 +887,25 @@ fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
             ];
             popup(f, centered(area, 40, 7), "snooze  (esc cancel)", lines);
         }
-        Overlay::Confirm { title, lines, .. } => {
+        Overlay::Confirm {
+            title,
+            lines,
+            action,
+        } => {
             let mut ls: Vec<Line> = lines
                 .iter()
                 .flat_map(|l| wrap(l, 66))
                 .map(Line::raw)
                 .collect();
             ls.push(Line::raw(""));
-            ls.push(Line::styled("y/enter confirm · n/esc cancel", DIM));
+            ls.push(Line::styled(
+                if matches!(action, crate::model::ConfirmAction::DeleteTask(_)) {
+                    "y delete · n/esc cancel"
+                } else {
+                    "y/enter confirm · n/esc cancel"
+                },
+                DIM,
+            ));
             let h = ls.len() as u16 + 2;
             popup(f, centered(area, 70, h), title, ls);
         }

@@ -47,6 +47,8 @@ export interface TaskView {
   created_at: string;
   updated_at: string;
   done_at: string | null;
+  /** Set when a done task is archived (hidden from lists by default). */
+  archived_at?: string | null;
   seen_turn: number | null;
   turn: Turn;
   agent_state: AgentState | null;
@@ -593,3 +595,20 @@ export type OrchEvent =
       message_text: string;
       queued: boolean;
     };
+
+/** `DELETE /api/tasks/:id[?dry_run=true]` response (docs/api.md "Archive and delete"). */
+export interface TaskDeleteSummary {
+  task_id: string;
+  title: string;
+  dry_run: boolean;
+  sessions: number;
+  turns: number;
+  transcript_entries: number;
+  comments: number;
+  permissions: number;
+  drafts_removed: number;
+  drafts_kept: number;
+  snapshot_refs: number;
+  branch: { name: string | null; action: 'none' | 'deleted' | 'kept'; reason: string | null };
+  audit_kept: boolean;
+}

@@ -29,6 +29,7 @@ import type {
   RulesStatus,
   SendCommentsResult,
   Slot,
+  TaskDeleteSummary,
   TaskKind,
   TaskView,
   TranscriptEntry,
@@ -97,6 +98,8 @@ export function isMock(): boolean {
 
 export interface TaskQuery {
   include_done?: boolean;
+  /** `true`: only archived tasks; `all`: archived and not. Default: hide archived. */
+  archived?: 'true' | 'all';
   repo_id?: string;
   turn?: string;
 }
@@ -137,6 +140,10 @@ export interface Api {
   sendMessage(id: string, text: string): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   interrupt(id: string): Promise<{ ok: boolean }>;
   markDone(id: string, force?: boolean): Promise<TaskView>;
+  archiveTask(id: string): Promise<TaskView>;
+  unarchiveTask(id: string): Promise<TaskView>;
+  archiveDone(repo_id?: string): Promise<{ archived: number; task_ids: string[] }>;
+  deleteTask(id: string, dryRun: boolean): Promise<TaskDeleteSummary>;
   markSeen(id: string): Promise<{ seen_turn: number }>;
   transcript(
     id: string,
@@ -310,7 +317,7 @@ export function createHttpApi(): Api {
     discoverRepos: (path) => req('POST', '/api/repos/discover', path ? { path } : {}),
     listSlots: (id) => req('GET', `/api/repos/${id}/slots`),
     listTasks: (q = {}) =>
-      req('GET', `/api/tasks${qs({ include_done: q.include_done, repo_id: q.repo_id, turn: q.turn })}`),
+      req('GET', `/api/tasks${qs({ include_done: q.include_done, archived: q.archived, repo_id: q.repo_id, turn: q.turn })}`),
     createTask: (r) => req('POST', '/api/tasks', r),
     getTask: (id) => req('GET', `/api/tasks/${id}`),
     updateTaskSettings: (id, body) => req('PATCH', `/api/tasks/${id}`, body),
@@ -318,6 +325,10 @@ export function createHttpApi(): Api {
     sendMessage: (id, text) => req('POST', `/api/tasks/${id}/messages`, { text }),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     markDone: (id, force = false) => req('POST', `/api/tasks/${id}/done`, { force }),
+    archiveTask: (id) => req('POST', `/api/tasks/${id}/archive`),
+    unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),
+    archiveDone: (repo_id) => req('POST', '/api/tasks/archive_done', repo_id ? { repo_id } : {}),
+    deleteTask: (id, dryRun) => req('DELETE', `/api/tasks/${id}${qs({ dry_run: dryRun || undefined })}`),
     markSeen: (id) => req('POST', `/api/tasks/${id}/seen`),
     transcript: (id, after = 0, limit = 500) =>
       req('GET', `/api/tasks/${id}/transcript${qs({ after, limit })}`),

@@ -19,6 +19,7 @@ import type {
   OrchEvent,
   PendingPermission,
   Repo,
+  TaskDeleteSummary,
   TaskView,
   TranscriptEntry,
   Turn,
@@ -74,7 +75,7 @@ export function createMockApi(): Api {
       id: tid, title, repo_id: repo, slot_id: `S-${tid}`, branch, kind: 'work', base_commit: 'a1b2c3d',
       pr_number: null, created_at: ago(age + 3600), updated_at: ago(age), done_at: null, seen_turn: 0,
       turn, agent_state: state, pending_permissions: 0, turn_count: 0, repo_name: r.name, slot_name: '00',
-      waiting_since: turn === 'me' ? ago(age) : null, snoozed_until: null, snooze_until_activity: false, ...extra,
+      waiting_since: turn === 'me' ? ago(age) : null, archived_at: null, snoozed_until: null, snooze_until_activity: false, ...extra,
     };
     t.effective = mockEffective(t);
     tasks[tid] = t;
@@ -255,6 +256,16 @@ export function createMockApi(): Api {
   put('T5', { type: 'assistant_text', message_id: 'm5', text: 'Added examples and opened PR #482. Waiting on review.', partial: false }, ago(7300));
   versions['T5'] = { '0': {}, '1': {}, live: {} };
 
+  // F, G: done tasks (one archived) so archive / unarchive / delete can be tried in mock mode
+  mkTask('T6', 'Bump tokio and fix deprecations', 'R1', 'mhauck/bump-tokio', 'nobody', 'stopped', 86400, { done_at: ago(80000), slot_id: null, slot_name: null, turn_count: 2, seen_turn: 2 });
+  put('T6', { type: 'user_message', text: 'Bump tokio to the latest 1.x and fix any deprecation warnings.', queued: false }, ago(90000));
+  put('T6', { type: 'assistant_text', message_id: 'm6', text: 'Bumped tokio and replaced the deprecated calls. Committed locally, not pushed yet.', partial: false }, ago(86500));
+  versions['T6'] = { '0': {}, '1': {}, '2': {}, live: {} };
+  mkTask('T7', 'Typo fixes in README', 'R2', 'mhauck/readme-typos', 'nobody', 'stopped', 259200, { done_at: ago(250000), archived_at: ago(100000), slot_id: null, slot_name: null, turn_count: 1, seen_turn: 1 });
+  put('T7', { type: 'user_message', text: 'Fix the typos in README.md.', queued: false }, ago(260000));
+  put('T7', { type: 'assistant_text', message_id: 'm7', text: 'Fixed three typos. Pushed and merged.', partial: false }, ago(259000));
+  versions['T7'] = { '0': {}, '1': {}, live: {} };
+
   // ---------------- live script for T1 ----------------
   (async () => {
     // Running turn demo: nothing visible yet (indicator: "Thinking…"), then a thinking block, then text.
@@ -370,7 +381,7 @@ export function createMockApi(): Api {
     },
     async listTasks(q: TaskQuery = {}) {
       return Object.values(tasks)
-        .filter((t) => (q.include_done || !t.done_at) && (!q.repo_id || t.repo_id === q.repo_id) && (!q.turn || t.turn === q.turn))
+        .filter((t) => (q.archived === 'true' ? !!t.archived_at : q.archived === 'all' ? true : !t.archived_at && (q.include_done || !t.done_at)) && (!q.repo_id || t.repo_id === q.repo_id) && (!q.turn || t.turn === q.turn))
         .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))
         .map((t) => ({ ...t }));
     },
@@ -417,6 +428,44 @@ export function createMockApi(): Api {
       get(tid);
       setTask(tid, { done_at: now(), turn: 'nobody', agent_state: 'stopped', slot_id: null });
       return { ...tasks[tid] };
+    },
+    async archiveTask(tid) {
+      const t = get(tid);
+      if (!t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is not done; mark it done first, then archive it`);
+      setTask(tid, { archived_at: t.archived_at ?? now() });
+      return { ...tasks[tid] };
+    },
+    async unarchiveTask(tid) {
+      get(tid);
+      setTask(tid, { archived_at: null });
+      return { ...tasks[tid] };
+    },
+    async archiveDone(repo_id) {
+      const ids = Object.values(tasks).filter((t) => t.done_at && !t.archived_at && (!repo_id || t.repo_id === repo_id)).map((t) => t.id);
+      for (const tid of ids) setTask(tid, { archived_at: now() });
+      return { archived: ids.length, task_ids: ids };
+    },
+    async deleteTask(tid, dryRun) {
+      const t = get(tid);
+      if (!t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is not done; mark it done first, then delete it`);
+      const pushed = tid === 'T7';
+      const summary: TaskDeleteSummary = {
+        task_id: tid, title: t.title, dry_run: dryRun, sessions: 1, turns: t.turn_count,
+        transcript_entries: transcripts[tid].length, comments: (comments[tid] ?? []).length, permissions: 0,
+        drafts_removed: 0, drafts_kept: 0, snapshot_refs: t.turn_count,
+        branch: t.branch
+          ? pushed
+            ? { name: t.branch, action: 'deleted', reason: `fully pushed to origin/${t.branch}` }
+            : { name: t.branch, action: 'kept', reason: 'has unpushed commits' }
+          : { name: null, action: 'none', reason: null },
+        audit_kept: true,
+      };
+      if (!dryRun) {
+        delete tasks[tid];
+        emit({ type: 'task_removed', task_id: tid });
+        emit({ type: 'inbox_changed' });
+      }
+      return summary;
     },
     async markSeen(tid) {
       const t = get(tid);

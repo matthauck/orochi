@@ -33,7 +33,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // TaskView  (Task fields + derived status). Served everywhere a task is returned.
 { "id": "01J...", "title": "Fix flaky test", "repo_id": "01J...", "slot_id": "01J...|null",
   "branch": "mhauck/fix-flaky-test|null", "kind": "work", "base_commit": "abc123|null",
-  "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "seen_turn": 2,
+  "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "archived_at": null, "seen_turn": 2,
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null" }
 
@@ -97,8 +97,8 @@ Request: `{ "path": "/optional/override/root" }` (body may be `{}`).
 
 ## Tasks
 
-### `GET /api/tasks?include_done=false&repo_id=&turn=`
-Query params optional. Default hides done tasks. Sorted by `updated_at` desc.
+### `GET /api/tasks?include_done=false&archived=&repo_id=&turn=`
+Query params optional. Default hides done tasks and archived tasks (an archived task is always done). `include_done=true` adds done, not archived tasks. `archived=true` (or `only`) lists only archived tasks; `archived=all` lists archived and not archived (and implies `include_done`); anything else is `400`. Sorted by `updated_at` desc.
 `200` -> `TaskView[]`
 
 ### `POST /api/tasks`
@@ -129,6 +129,40 @@ Where a human can attach to the task's interactive session. Only `claude-tmux` s
 Mark done: stop the session, confirm nothing unpushed/unsaved (unless `force`), run teardown, reset and free the slot, prune snapshot refs per retention.
 Request: `{ "force": false }` (optional body; `?force=true` also works). `done` on an already-done task is a no-op returning the view. The returned task has `slot_id: null`, `turn: "nobody"`.
 `200` -> `TaskView`. `409` with `{"error":{"code":"conflict","message":"unpushed commits (2): ..., uncommitted changes in 1 file(s) (pass force=true to discard)"}}` if unsafe and not forced (nothing is changed and the session keeps running). Snapshot refs are pruned after `snapshot_retention_days` (config, default 7; 0 = immediately).
+
+### Archive and delete
+
+Done tasks pile up; two ways to clean up. Archive is reversible and only hides; delete removes everything. Both need a finished task: a running, idle or queued task answers `409` (`task X is not done; mark it done first, then archive it`), so clients call `done` first. `TaskView.archived_at` is `null` or a timestamp.
+
+#### `POST /api/tasks/:id/archive`
+Sets `archived_at` (idempotent). Archived tasks are hidden from `GET /api/tasks` unless asked for (see above) and, being done, are never in the inbox; `GET /api/tasks/:id` still returns them. Emits `task_updated` (with `archived_at`) and `inbox_changed`; clients drop archived tasks from default lists/board/tree/palette on seeing `archived_at`.
+`200` -> `TaskView`. `409` if the task is not done.
+
+#### `POST /api/tasks/:id/unarchive`
+Clears `archived_at` (idempotent). `200` -> `TaskView`. Emits `task_updated`.
+
+#### `POST /api/tasks/archive_done`
+Archive every done, not yet archived task. Optional body `{ "repo_id": "01J..." }` limits it to one repo (`404` for an unknown repo). Each task emits `task_updated`.
+`200` -> `{ "archived": 3, "task_ids": ["01J...", ...] }`
+
+#### `DELETE /api/tasks/:id[?dry_run=true]`
+Irreversible, for done (or archived) tasks only (`409` otherwise, or while one of its drafts is being approved). With `dry_run=true` nothing changes and the same summary is returned with `"dry_run": true` (clients show it in the confirm step). What happens:
+
+- Removed from the store: the task, its sessions, turns, transcript, comments, permission records and allow rules, and its drafts that are `pending` or `discarded`.
+- Kept as history: the audit log (a `task_deleted` entry with the summary is appended), rule firings, usage rollups, and `approved` drafts (their `task_id` then points at a task that no longer exists).
+- Snapshot refs `refs/orch/<task>/*` are deleted from the bare repo.
+- The local branch (`refs/heads/<branch>` of the bare repo) is deleted only if nothing on it would be lost, judged from the remote-tracking refs the last fetch left (no fetch, push or other remote access happens): fully contained in `origin/<branch>` ("fully pushed") or in `origin/<default branch>` ("merged"). Otherwise it is kept and `branch.reason` says why: `has unpushed commits`, `it is the default branch`, `checked out in worktree <path>`, `also used by task "<title>"` (a shared PR branch).
+- Git work runs first; if it fails the task still exists and the delete can be retried.
+
+`200` ->
+```json
+{ "task_id": "01J...", "title": "...", "dry_run": false,
+  "sessions": 1, "turns": 3, "transcript_entries": 120, "comments": 2, "permissions": 4,
+  "drafts_removed": 1, "drafts_kept": 0, "snapshot_refs": 3,
+  "branch": { "name": "me/fix-it", "action": "deleted|kept|none", "reason": "fully pushed to origin/me/fix-it" },
+  "audit_kept": true }
+```
+Emits `task_removed` and `inbox_changed`. Retention (`archive_done_after_days`, [configuration.md](configuration.md)) can auto-archive done tasks hourly; nothing ever auto-deletes.
 
 ### `POST /api/tasks/:id/seen`
 Record "since I looked": marks the latest snapshot as seen (`seen_turn = turn_count`).
@@ -225,7 +259,7 @@ Event types (`type`) and payloads:
 |---|---|
 | `hello` | `{ "version": "0.1.0" }` |
 | `task_updated` | `{ "task": TaskView }` (created or changed, including derived turn/agent state) |
-| `task_removed` | `{ "task_id" }` |
+| `task_removed` | `{ "task_id" }` (task deleted) |
 | `session_state_changed` | `{ "task_id", "session_id", "state": AgentState, "turn": Turn }` |
 | `transcript_appended` | `{ "entry": TranscriptEntry }` (also used for in-place updates of partial entries / resolved permission prompts: same `seq` replaces) |
 | `permission_requested` | `{ "permission": PendingPermission }` |

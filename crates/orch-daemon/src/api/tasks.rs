@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use orch_core::event::TaskView;
 use orch_core::{Event, RepoId, TaskId, TaskKind, TurnRecord};
-use orch_store::{TaskFilter, TaskPatch};
+use orch_store::{ArchivedFilter, TaskFilter, TaskPatch};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -29,8 +29,15 @@ pub async fn list(
         ),
         None => None,
     };
+    let archived = match q.get("archived").map(String::as_str) {
+        None | Some("") | Some("false") | Some("0") => ArchivedFilter::Exclude,
+        Some("true") | Some("1") | Some("only") => ArchivedFilter::Only,
+        Some("all") => ArchivedFilter::All,
+        Some(o) => return Err(ApiError::BadRequest(format!("bad archived filter {o:?}"))),
+    };
     let filter = TaskFilter {
         include_done: flag(&q, "include_done"),
+        archived,
         repo_id: q
             .get("repo_id")
             .filter(|r| !r.is_empty())
@@ -271,4 +278,40 @@ pub async fn unsnooze(
     s.emit_task_updated_quiet(&id).await;
     s.publish(Event::InboxChanged);
     Ok(Json(s.store.get_task_view(&id).await?))
+}
+
+pub async fn archive(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<TaskView>> {
+    Ok(Json(s.archive_task(&TaskId(id)).await?))
+}
+
+pub async fn unarchive(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<TaskView>> {
+    Ok(Json(s.unarchive_task(&TaskId(id)).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct ArchiveDoneReq {
+    repo_id: Option<String>,
+}
+
+/// `POST /api/tasks/archive_done`: archive every done task (optionally of one repo).
+pub async fn archive_done(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: ArchiveDoneReq = parse_body_or_empty(&body)?;
+    let repo = req.repo_id.filter(|r| !r.is_empty()).map(RepoId);
+    let ids = s.archive_done_tasks(repo.as_ref(), None).await?;
+    Ok(Json(json!({"archived": ids.len(), "task_ids": ids})))
+}
+
+/// `DELETE /api/tasks/:id[?dry_run=true]`.
+pub async fn delete(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<orch_core::TaskDeleteSummary>> {
+    Ok(Json(s.delete_task(&TaskId(id), flag(&q, "dry_run")).await?))
 }

@@ -158,3 +158,21 @@ describe('M4 draft scope', () => {
     expect(k.feed('u')).toMatchObject({ kind: 'match', command: 'rules.open' });
   });
 });
+
+describe('archive / delete bindings', () => {
+  it('maps A / U / X / space A / g a to the archive commands', () => {
+    const feed = (...ks: string[]) => {
+      const k = m();
+      let r = k.feed(ks[0]);
+      for (const x of ks.slice(1)) r = k.feed(x);
+      return r;
+    };
+    expect(feed('A')).toMatchObject({ kind: 'match', command: 'task.archive' });
+    expect(feed('U')).toMatchObject({ kind: 'match', command: 'task.unarchive' });
+    expect(feed('X')).toMatchObject({ kind: 'match', command: 'task.delete' });
+    expect(feed('space', 'A')).toMatchObject({ kind: 'match', command: 'tasks.archive_done' });
+    expect(feed('g', 'a')).toMatchObject({ kind: 'match', command: 'view.showArchived' });
+    // lowercase keys keep their old meaning
+    expect(feed('space', 'a')).toMatchObject({ command: 'pr.address' });
+  });
+});

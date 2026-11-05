@@ -17,6 +17,7 @@ mod repos;
 mod rules;
 mod sessions;
 mod slots;
+mod task_delete;
 mod tasks;
 mod transcript;
 mod turns;
@@ -35,7 +36,8 @@ pub use drafts::DraftFilter;
 pub use permissions::{AllowRule, PermissionRecord};
 pub use pr::{EtagRow, ForgeEventRow, ForgeState, PrFilter, PrRow};
 pub use rules::NewFiring;
-pub use tasks::{NewTask, TaskFilter, TaskPatch};
+pub use task_delete::TaskRowCounts;
+pub use tasks::{ArchivedFilter, NewTask, TaskFilter, TaskPatch};
 pub use usage::{DailyUsage, UsageReport};
 
 #[derive(Debug, thiserror::Error)]

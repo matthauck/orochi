@@ -56,6 +56,7 @@ pub async fn run(conn: Connection) -> anyhow::Result<()> {
         &tx,
         Effect::Refresh {
             include_done: false,
+            archived: false,
         },
     );
 
@@ -243,6 +244,7 @@ pub async fn dump(conn: Connection, o: DumpOpts) -> anyhow::Result<String> {
         &mut model,
         vec![Effect::Refresh {
             include_done: false,
+            archived: false,
         }],
     )
     .await;

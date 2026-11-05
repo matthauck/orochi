@@ -94,6 +94,8 @@ export interface ListExtras {
   /** M4: drafts by id (inbox rows and the Drafts view). */
   drafts?: Record<string, Draft>;
   now?: number;
+  /** List archived tasks too (they are hidden otherwise, whatever `showDone` says). */
+  showArchived?: boolean;
   /** Sort of PR rows (inbox and PRs view). */
   sort?: PrSort;
 }
@@ -228,7 +230,7 @@ export function buildSections(
     key: `d:${d.id}`, taskId: d.task_id, task: d.task_id ? (tasks[d.task_id] ?? null) : null, inbox: null,
     pr: d.pr, prView: d.pr ? (prs[prKey(d.pr)] ?? null) : null, draftId: d.id, draft: d, since: d.created_at,
   });
-  const all = Object.values(tasks).filter((t) => showDone || !t.done_at);
+  const all = Object.values(tasks).filter((t) => (t.archived_at ? !!extra.showArchived : showDone || !t.done_at));
   const f = filter.trim().toLowerCase();
   const match = (t: TaskView) =>
     !f ||
@@ -247,7 +249,7 @@ export function buildSections(
     sections = sections.map((sec) => ({ ...sec, items: sortPrRows(sec.items, extra.sort) }));
     if (extra.showSnoozed) {
       const snoozedTasks = Object.values(tasks)
-        .filter((t) => !t.done_at && isSnoozed(t, now))
+        .filter((t) => !t.done_at && !t.archived_at && isSnoozed(t, now))
         .map(taskItem);
       const snoozedPrs = Object.values(prs)
         .filter((p) => p.state === 'open' && (p.snoozed || isSnoozed(p, now)))

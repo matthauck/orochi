@@ -38,7 +38,7 @@ fn bad_branch(branch: &str) -> GitError {
     GitError::Parse(format!("invalid branch name {branch:?}"))
 }
 
-fn check_branch(branch: &str) -> Result<()> {
+pub(crate) fn check_branch(branch: &str) -> Result<()> {
     let ok = !branch.is_empty()
         && !branch.starts_with('-')
         && !branch.contains("..")
