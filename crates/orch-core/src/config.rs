@@ -146,6 +146,8 @@ pub struct ForgeConfig {
     pub graphql_url: Option<String>,
     /// Explicit token; otherwise env vars / `gh auth token`.
     pub token: Option<String>,
+    /// Seconds between automatic polls; 0 (the default) = manual only (refresh button,
+    /// `POST /api/forge/poll`, per-PR refresh, webhooks).
     pub poll_interval_secs: u64,
     pub enabled: bool,
     /// Owner/org logins (case-insensitive) that never reach this forge's API: searches add
@@ -173,7 +175,7 @@ impl Default for ForgeConfig {
             api_url: None,
             graphql_url: None,
             token: None,
-            poll_interval_secs: 300,
+            poll_interval_secs: 0,
             enabled: true,
             exclude_owners: vec!["example-org".into()],
         }
@@ -317,13 +319,14 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 # review = "medium"
 
 ## ---- PR inbox (off until you uncomment this) ----
-## Uses GH_TOKEN / GITHUB_TOKEN or your `gh auth login`. Polls GitHub every minute.
+## Uses GH_TOKEN / GITHUB_TOKEN or your `gh auth login`. Syncs only when you press refresh
+## (poll_interval_secs = 0); set e.g. 300 to also poll every 5 minutes.
 ## To enable: remove the leading "# " from the lines below and restart the daemon.
 # [[forge]]
 # id = "github"
 # kind = "github"
 # host = "github.com"
-# poll_interval_secs = 300
+# poll_interval_secs = 0
 # exclude_owners = ["example-org"]
 
 ## ---- Push notifications via ntfy (off until you uncomment this) ----

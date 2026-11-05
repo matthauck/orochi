@@ -413,7 +413,13 @@ impl AppState {
                 continue;
             }
             let rt = self.register_forge(cfg.clone(), github_connector(cfg.clone()));
-            self.spawn_forge_loop(rt);
+            if cfg.poll_interval_secs == 0 {
+                // Manual only: polls happen on `POST /api/forge/poll` (the UI's refresh),
+                // per-PR refresh and verified webhooks; nothing runs on a timer.
+                tracing::info!(id = %cfg.id, "forge polling is manual (poll_interval_secs = 0)");
+            } else {
+                self.spawn_forge_loop(rt);
+            }
         }
     }
 
