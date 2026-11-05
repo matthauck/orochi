@@ -147,6 +147,31 @@ pub fn transcript_lines(
                 }
                 last_blank = false;
             }
+            TranscriptKind::Thinking {
+                text,
+                partial,
+                duration_ms,
+            } => {
+                let label = match (partial, duration_ms) {
+                    (false, Some(ms)) => format!("thought for {}", fmt_secs(*ms / 1000)),
+                    (false, None) => "thought".to_string(),
+                    (true, _) => "thinking…".to_string(),
+                };
+                let italic = dim.add_modifier(Modifier::ITALIC);
+                let has_text = !text.trim().is_empty();
+                let caret = if has_text && expand { "▾" } else { "▸" };
+                out.push(Line::styled(format!("  {caret} {label}"), italic));
+                if expand {
+                    for l in text
+                        .lines()
+                        .take(30)
+                        .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
+                    {
+                        out.push(Line::styled(format!("    │ {l}"), italic));
+                    }
+                }
+                last_blank = false;
+            }
             TranscriptKind::ToolUse {
                 tool_use_id,
                 name,
@@ -257,6 +282,44 @@ pub fn transcript_lines(
     out
 }
 
+fn fmt_secs(s: u64) -> String {
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m{:02}s", s / 60, s % 60)
+    }
+}
+
+/// Live activity line for a running turn: "Thinking… 4s" or "Running Bash… 2s". `None` when
+/// the agent is not running or visible text is actively streaming. Elapsed is measured from
+/// the last entry's timestamp (when the wait began).
+pub fn activity_line(
+    entries: &[TranscriptEntry],
+    running: bool,
+    now: orch_core::Timestamp,
+) -> Option<Line<'static>> {
+    if !running {
+        return None;
+    }
+    let last = entries
+        .iter()
+        .rev()
+        .find(|e| !matches!(e.kind, TranscriptKind::System { .. }))?;
+    let label = match &last.kind {
+        TranscriptKind::AssistantText { partial: true, .. } => return None,
+        TranscriptKind::PermissionPrompt { decision: None, .. } => return None,
+        TranscriptKind::ToolUse { name, .. } => format!("Running {name}…"),
+        _ => "Thinking…".to_string(),
+    };
+    let secs = (now - last.ts).num_seconds().max(0) as u64;
+    Some(Line::styled(
+        format!("  ✻ {label} {}", fmt_secs(secs)),
+        Style::new()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::ITALIC),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +342,60 @@ mod tests {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn thinking_collapses_and_activity_line() {
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::UserMessage {
+                    text: "go".into(),
+                    queued: false,
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::Thinking {
+                    text: "hmm let me see".into(),
+                    partial: false,
+                    duration_ms: Some(12_400),
+                },
+            ),
+        ];
+        let c = text(&transcript_lines(&entries, 80, false));
+        assert!(c.contains("▸ thought for 12s"), "{c}");
+        assert!(!c.contains("hmm"), "{c}");
+        let x = text(&transcript_lines(&entries, 80, true));
+        assert!(
+            x.contains("▾ thought for 12s") && x.contains("hmm let me see"),
+            "{x}"
+        );
+
+        let now = orch_core::now();
+        let l = activity_line(&entries, true, now).expect("indicator");
+        assert!(l.to_string().contains("Thinking…"));
+        assert!(activity_line(&entries, false, now).is_none());
+        let mut streaming = entries.clone();
+        streaming.push(e(
+            3,
+            TranscriptKind::AssistantText {
+                message_id: "m".into(),
+                text: "Hi".into(),
+                partial: true,
+            },
+        ));
+        assert!(activity_line(&streaming, true, now).is_none());
+        streaming.push(e(
+            4,
+            TranscriptKind::ToolUse {
+                tool_use_id: "t".into(),
+                name: "Bash".into(),
+                input: json!({}),
+            },
+        ));
+        let l = activity_line(&streaming, true, now).expect("indicator");
+        assert!(l.to_string().contains("Running Bash…"));
     }
 
     #[test]

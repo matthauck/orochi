@@ -116,6 +116,22 @@ export function createMockApi(): Api {
     }
   }
 
+  /** Stream an extended-thinking block (same seq, growing text), then close it with a duration. */
+  async function think(tid: string, text: string, ms = 2500) {
+    const t0 = Date.now();
+    const entry = put(tid, { type: 'thinking', text: '', partial: true }) as Extract<TranscriptEntry, { type: 'thinking' }>;
+    emit({ type: 'transcript_appended', entry: { ...entry } });
+    const steps = 8;
+    for (let k = 1; k <= steps; k++) {
+      await sleep(ms / steps);
+      entry.text = text.slice(0, Math.ceil((text.length * k) / steps));
+      emit({ type: 'transcript_appended', entry: { ...entry } });
+    }
+    entry.partial = false;
+    entry.duration_ms = Date.now() - t0;
+    emit({ type: 'transcript_appended', entry: { ...entry } });
+  }
+
   /**
    * Demo behaviour: when a turn finishes, the "agent" acts on comments that were sent for it. Cycles through
    * (a) edit the quoted line, (b) insert a line above it (shifts line numbers; quote intact), (c) delete the
@@ -172,6 +188,7 @@ export function createMockApi(): Api {
   async function reply(tid: string, userText: string) {
     setTask(tid, { agent_state: 'running', turn: 'agent' });
     await sleep(500);
+    await think(tid, 'The user wants a quick look at the code. Start with a grep, then summarise what is there.', 1800);
     await stream(tid, `Understood: "${userText.slice(0, 60)}". Let me take a look at the relevant code.`);
     const tu = id('toolu_');
     push(tid, { type: 'tool_use', tool_use_id: tu, name: 'Grep', input: { pattern: userText.split(' ')[0] || 'todo', path: 'src' } });
@@ -238,7 +255,9 @@ export function createMockApi(): Api {
 
   // ---------------- live script for T1 ----------------
   (async () => {
-    await sleep(3000);
+    // Running turn demo: nothing visible yet (indicator: "Thinking…"), then a thinking block, then text.
+    await sleep(4000);
+    await think('T1', 'Looking at the test: it sleeps 50ms and then asserts the lease order. If the release task has not run yet, the second lease sees the slot as still taken. So the real problem is that release is spawned and never awaited. A wait_idle() on the pool that joins the spawned release tasks would remove the need for the sleep.', 3500);
     await stream('T1', 'The test sleeps 50ms and assumes the release task has run by then. That is the race: `release` is spawned, not awaited. I will add a `wait_idle()` that resolves once all spawned release tasks complete, and use it in the test instead of the sleep.');
     const tu = id('toolu_');
     push('T1', { type: 'tool_use', tool_use_id: tu, name: 'Edit', input: { file_path: 'crates/orch-daemon/tests/scheduler.rs', old_string: 'tokio::time::sleep(Duration::from_millis(50)).await;', new_string: 'pool.wait_idle().await;' } });
@@ -248,8 +267,9 @@ export function createMockApi(): Api {
     push('T1', { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'Edited crates/orch-daemon/tests/scheduler.rs' });
     const tb = id('toolu_');
     push('T1', { type: 'tool_use', tool_use_id: tb, name: 'Bash', input: { command: 'cargo test -p orch-daemon scheduler -- --test-threads=1 --nocapture' } });
-    await sleep(2500);
+    await sleep(6000); // long-running tool: indicator reads "Running Bash…"
     push('T1', { type: 'tool_result', tool_use_id: tb, ok: true, summary: 'test scheduler_leases_in_order ... ok\n\ntest result: ok. 1 passed; 0 failed' });
+    await sleep(3000); // between tool result and next output: "Thinking…" again
     await stream('T1', 'Test passes 200/200 in a loop. Done: replaced the sleep with `wait_idle()`.');
     await finishTurn('T1');
   })();

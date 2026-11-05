@@ -28,8 +28,8 @@ claude -p --verbose --input-format stream-json --output-format stream-json \
 |---|---|
 | `system`/`init` | `session_id` (the id for `--resume`), `model`, `tools[]`, `permissionMode`, `cwd`, `capabilities[]`. **Re-emitted at the start of every turn** (and only after the first user message arrives, not at spawn). Adapter emits `Init` once. |
 | `system`/other | `status`, `thinking_tokens`, `task_summary`, `post_turn_summary`, `task_started`, `background_tasks_changed`: ignored. |
-| `stream_event` | only with `--include-partial-messages`: raw API events under `.event` (`message_start`, `content_block_start/delta/stop`, `message_delta`, `message_stop`). Text is `delta.type == "text_delta"` -> `.delta.text`; tool input streams as `input_json_delta`; also `thinking_delta`, `signature_delta`. |
-| `assistant` | one line per completed content block group (`message.content[]`: `thinking`, `text`, `tool_use{id,name,input}`); `parent_tool_use_id` null for top level. With partials on, text already arrived as deltas, so the adapter only takes `tool_use` from these. |
+| `stream_event` | only with `--include-partial-messages`: raw API events under `.event` (`message_start`, `content_block_start/delta/stop`, `message_delta`, `message_stop`). Text is `delta.type == "text_delta"` -> `.delta.text`; tool input streams as `input_json_delta`; thinking: `content_block_start` with `content_block.type` `thinking` (or `redacted_thinking`) -> `Thinking{""}` marker, `delta.type == "thinking_delta"` -> `.delta.thinking` -> `Thinking{delta}` (empty deltas dropped); `signature_delta` and redacted `data` are never surfaced. Recent CLIs often send `thinking: ""` (text withheld), so the marker alone must be useful. |
+| `assistant` | one line per completed content block group (`message.content[]`: `thinking`, `redacted_thinking`, `text`, `tool_use{id,name,input}`); `parent_tool_use_id` null for top level. With partials on, text and thinking already arrived as deltas, so the adapter only takes `tool_use` from these; without partials it takes whole `thinking` blocks (non-empty only) and `redacted_thinking` (empty marker). |
 | `user` | tool results: `message.content[] = {type:"tool_result", tool_use_id, content (string or [{type:text}]), is_error}` plus `tool_use_result` (structured, e.g. stdout/stderr). With `--replay-user-messages`, our own messages (string content, `isReplay:true`) too. |
 | `rate_limit_event` | ignored. |
 | `control_response` | reply to a control_request. |
@@ -98,7 +98,7 @@ Fixtures: `tests/fixtures/tmux_*.jsonl` (real captures, trimmed to the types bel
 
 | `type` | mapping |
 |---|---|
-| `assistant` | `message.content[]`: `text` -> `AssistantText` (whole block, not a delta), `tool_use` -> `ToolUse`, `thinking` skipped. One line is written **per content block**, all sharing `message.id`; `message.usage` is repeated, so usage is kept per message id and summed per turn. `isApiErrorMessage` -> `Error`. `isSidechain` lines (subagents) are skipped. |
+| `assistant` | `message.content[]`: `text` -> `AssistantText` (whole block, not a delta), `tool_use` -> `ToolUse`, `thinking` (non-empty) -> `Thinking` (whole block), `redacted_thinking` -> empty `Thinking` marker; signatures dropped. One line is written **per content block**, all sharing `message.id`; `message.usage` is repeated, so usage is kept per message id and summed per turn. `isApiErrorMessage` -> `Error`. `isSidechain` lines (subagents) are skipped. |
 | `user` | `content` array with `tool_result` -> `ToolResult` (`is_error`, text truncated to 500). A text block `[Request interrupted by user...]` -> `TurnEnd{stop_reason:"aborted_streaming"}` (no `turn_duration` follows an interrupt). String content = a typed prompt; ignored (orch already recorded what it sent). |
 | `system`/`turn_duration` | **Turn end** (written after the final assistant message and the `Stop` hook summary). `stop_reason` = the last assistant `message.stop_reason` (`end_turn`). |
 | `cost-state` | `totalCostUSD`, cumulative for the session, written just after `turn_duration` (bookkeeping lines like `mode`, `last-prompt` can sit between). The parser holds the `TurnEnd` until it arrives (or the next real message, or an idle read) and reports the delta as `usage.cost_usd`. On resume the baseline is the last `cost-state` already in the file. |
@@ -111,7 +111,7 @@ So no Stop-hook endpoint was needed for turn ends; the transcript alone marks th
 - No token streaming: text arrives as whole blocks when claude writes them.
 - orch only knows a turn is running for messages it sent. A turn you start by typing in the attached pane ends with a `TurnEnd` (so it is recorded, snapshotted and costed) but the task is not shown as "running" meanwhile, and your typed prompt is not in orch's transcript. Interrupt/queue semantics are claude's own (`Escape`, type-ahead).
 - Permission dialogs that bypass the hook (not exhaustively tested; e.g. plan-mode exit prompts or other non-tool dialogs) appear in the pane and wait for a human to attach; they are not visible to orch.
-- Thinking text is not surfaced.
+- Thinking arrives as whole blocks (and only when the transcript has the text).
 - `shutdown` (idle reap, task done, daemon stop) ends the interactive process; the next message resumes it with `--resume`. If the daemon restarts while the tmux session is still alive it reattaches to the live session instead of starting a new one.
 - Start-up is slower than headless (claude's TUI boots; the first prompt is sent after the `❯` prompt shows, about 3-8s).
 - `mcp__orch__approve` is not used in this mode, so the permission id has no `tool_use_id`.

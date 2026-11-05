@@ -38,6 +38,17 @@ pub enum TranscriptKind {
         #[serde(default)]
         partial: bool,
     },
+    /// Extended-thinking block. Coalesced like `AssistantText` (clients replace by `seq`);
+    /// `partial` is true while it is still growing. `text` may be empty (the CLI often
+    /// withholds the reasoning text, and `redacted_thinking` carries none); signatures and
+    /// redacted payloads are never stored. `duration_ms` is set once the block is closed.
+    Thinking {
+        text: String,
+        #[serde(default)]
+        partial: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
     ToolUse {
         tool_use_id: String,
         name: String,
@@ -91,6 +102,19 @@ mod tests {
         assert_eq!(v["seq"], 1);
         let back: TranscriptEntry = serde_json::from_value(v).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn thinking_shape_and_defaults() {
+        let v = serde_json::json!({"seq":3,"task_id":"T","session_id":null,"ts":"2026-01-01T00:00:00Z","type":"thinking","text":"hm"});
+        let e: TranscriptEntry = serde_json::from_value(v).unwrap();
+        assert!(matches!(
+            &e.kind,
+            TranscriptKind::Thinking { text, partial: false, duration_ms: None } if text == "hm"
+        ));
+        let out = serde_json::to_value(&e).unwrap();
+        assert_eq!(out["type"], "thinking");
+        assert!(out.get("duration_ms").is_none());
     }
 
     #[test]

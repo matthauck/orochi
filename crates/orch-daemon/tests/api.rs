@@ -479,6 +479,41 @@ async fn streaming_transcript_mapping() {
 }
 
 #[tokio::test]
+async fn thinking_is_coalesced_and_closed() {
+    use orch_core::Usage;
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::Thinking { delta: "".into() },
+        HarnessEvent::Thinking {
+            delta: "let me ".into(),
+        },
+        HarnessEvent::Thinking {
+            delta: "think".into(),
+        },
+        HarnessEvent::AssistantText { delta: "ok".into() },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap();
+    e.wait_turns(tid, 1).await;
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let entries = tr["entries"].as_array().unwrap();
+    let th: Vec<_> = entries.iter().filter(|x| x["type"] == "thinking").collect();
+    assert_eq!(th.len(), 1, "{entries:?}");
+    assert_eq!(th[0]["text"], "let me think");
+    assert_eq!(th[0]["partial"], false);
+    assert!(th[0]["duration_ms"].is_u64());
+    let pos = |ty: &str| entries.iter().position(|x| x["type"] == ty).unwrap();
+    assert!(pos("thinking") < pos("assistant_text"));
+}
+
+#[tokio::test]
 async fn permission_roundtrip() {
     let e = setup().await;
     let repo = e.add_repo().await;

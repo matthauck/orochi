@@ -72,6 +72,7 @@ export type TranscriptEntry = EntryBase &
   (
     | { type: 'user_message'; text: string; queued: boolean }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
+    | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }
     | { type: 'tool_use'; tool_use_id: string; name: string; input: unknown }
     | { type: 'tool_result'; tool_use_id: string; ok: boolean; summary: string }
     | {

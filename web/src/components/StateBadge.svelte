@@ -30,4 +30,5 @@
   .s-errored i { background: var(--err); }
   .t-me { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
   @keyframes pulse { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .s-running i { animation: none; } }
 </style>

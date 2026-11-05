@@ -175,6 +175,7 @@ impl AppState {
             handle: handle.clone(),
             cur: None,
             dirty: false,
+            think_started: None,
             turn_errored: false,
             last_text: String::new(),
         };
@@ -424,6 +425,8 @@ struct Runner {
     /// The assistant message currently streaming.
     cur: Option<TranscriptEntry>,
     dirty: bool,
+    /// When the streaming `Thinking` entry in `cur` started (for `duration_ms`).
+    think_started: Option<std::time::Instant>,
     turn_errored: bool,
     /// Text of the current turn's assistant output (for the turn summary).
     last_text: String,
@@ -514,8 +517,21 @@ impl Runner {
             self.cur = Some(e);
             return;
         }
-        if let TranscriptKind::AssistantText { partial, .. } = &mut e.kind {
-            *partial = !final_;
+        match &mut e.kind {
+            TranscriptKind::AssistantText { partial, .. } => *partial = !final_,
+            TranscriptKind::Thinking {
+                partial,
+                duration_ms,
+                ..
+            } => {
+                *partial = !final_;
+                if final_ {
+                    if let Some(t0) = self.think_started.take() {
+                        *duration_ms = Some(t0.elapsed().as_millis() as u64);
+                    }
+                }
+            }
+            _ => {}
         }
         self.dirty = false;
         match self.state.store.upsert_transcript(&e).await {
@@ -563,7 +579,53 @@ impl Runner {
                     .system_note(self.tid(), Some(self.sid()), SystemLevel::Info, text)
                     .await;
             }
+            HarnessEvent::Thinking { delta } => {
+                if matches!(
+                    self.cur.as_ref().map(|e| &e.kind),
+                    Some(TranscriptKind::AssistantText { .. })
+                ) {
+                    self.flush(true).await;
+                }
+                if let Some(TranscriptEntry {
+                    kind: TranscriptKind::Thinking { text, .. },
+                    ..
+                }) = self.cur.as_mut()
+                {
+                    if !delta.is_empty() {
+                        text.push_str(&delta);
+                        self.dirty = true;
+                    }
+                } else {
+                    let kind = TranscriptKind::Thinking {
+                        text: delta,
+                        partial: true,
+                        duration_ms: None,
+                    };
+                    match self
+                        .state
+                        .store
+                        .append_transcript(self.tid(), Some(self.sid()), kind)
+                        .await
+                    {
+                        Ok(entry) => {
+                            self.state.publish(Event::TranscriptAppended {
+                                entry: entry.clone(),
+                            });
+                            self.cur = Some(entry);
+                            self.think_started = Some(std::time::Instant::now());
+                            self.dirty = false;
+                        }
+                        Err(e) => tracing::warn!(error = %e, "append thinking failed"),
+                    }
+                }
+            }
             HarnessEvent::AssistantText { delta } => {
+                if matches!(
+                    self.cur.as_ref().map(|e| &e.kind),
+                    Some(TranscriptKind::Thinking { .. })
+                ) {
+                    self.flush(true).await;
+                }
                 self.last_text.push_str(&delta);
                 if let Some(TranscriptEntry {
                     kind: TranscriptKind::AssistantText { text, .. },

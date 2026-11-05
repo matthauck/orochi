@@ -163,3 +163,13 @@ fn slug_rule() {
         Path::new("/home/u/.claude/projects/-nonexistent-x/abc.jsonl")
     );
 }
+
+#[test]
+fn thinking_blocks_map_to_thinking_events() {
+    let mut p = TranscriptParser::new();
+    let line = r#"{"type":"assistant","isSidechain":false,"message":{"id":"m1","role":"assistant","stop_reason":null,"content":[{"type":"thinking","thinking":"pondering","signature":"SIG"},{"type":"redacted_thinking","data":"X"},{"type":"thinking","thinking":"","signature":"SIG"}]}}"#;
+    let ev = p.parse_line(line);
+    assert_eq!(ev.len(), 2, "{ev:?}");
+    assert!(matches!(&ev[0], HarnessEvent::Thinking { delta } if delta == "pondering"));
+    assert!(matches!(&ev[1], HarnessEvent::Thinking { delta } if delta.is_empty()));
+}

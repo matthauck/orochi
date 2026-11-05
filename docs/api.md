@@ -40,12 +40,20 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // TranscriptEntry (flat; the daemon also writes `system` entries such as "session started (model ...)", "turn interrupted"; `type` discriminates). seq is per-task, starts at 1.
 { "seq": 1, "task_id": "...", "session_id": "...|null", "ts": "...", "type": "user_message", "text": "...", "queued": false }
 { "seq": 2, "task_id": "...", "session_id": "...", "ts": "...", "type": "assistant_text", "message_id": "msg_1", "text": "...", "partial": false }
+{ "seq": 2, ..., "type": "thinking", "text": "...", "partial": false, "duration_ms": 12400 }   // extended thinking; additive
 { "seq": 3, ..., "type": "tool_use", "tool_use_id": "toolu_1", "name": "Bash", "input": { "command": "ls" } }
 { "seq": 4, ..., "type": "tool_result", "tool_use_id": "toolu_1", "ok": true, "summary": "..." }
 { "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
 { "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
 // Streaming: an assistant_text with partial=true is re-sent (same seq, same message_id, growing text)
 // via WS `transcript_appended` until partial=false. Clients replace by seq.
+// `thinking` entries stream the same way (same seq, growing `text`, `partial` true until the block closes).
+// `text` may be empty: current Claude Code often withholds the reasoning text, and `redacted_thinking`
+// carries none. Signatures / redacted payloads are never stored or sent. `duration_ms` (omitted while
+// partial) is how long the block was open, measured by the daemon. A thinking entry closes when assistant
+// text, a tool call or the turn end follows. Clients should tolerate unknown `type`s.
+// A turn is "in flight" while the task's `agent_state` is `running`; there is no separate "thinking" state on
+// the wire, clients derive the live indicator from `agent_state` + the last transcript entry.
 
 // PendingPermission
 { "id": "01J...", "task_id": "...", "session_id": "...", "tool": "Bash", "input": {...}, "requested_at": "..." }

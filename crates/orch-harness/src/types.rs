@@ -109,6 +109,12 @@ pub enum HarnessEvent {
     AssistantText {
         delta: String,
     },
+    /// Extended-thinking text (a delta with partial messages, else a whole block). May be
+    /// empty: a marker that a thinking block started (the CLI often withholds the text) or
+    /// that a `redacted_thinking` block arrived. Signatures/redacted payloads are dropped.
+    Thinking {
+        delta: String,
+    },
     ToolUse {
         id: String,
         name: String,

@@ -197,3 +197,42 @@ async fn fake_harness_replays_fixture() {
     assert_eq!(fake.sent(), ["hi", "again"]);
     assert_eq!(fake.interrupts(), 1);
 }
+
+fn thinking(evs: &[HarnessEvent]) -> Vec<&str> {
+    evs.iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Thinking { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn thinking_deltas_with_partials() {
+    let evs = parse("thinking_partial.jsonl", true);
+    // block start marker, two deltas, redacted marker; whole `assistant` thinking blocks and
+    // signatures are ignored when deltas are consumed.
+    assert_eq!(
+        thinking(&evs),
+        ["", "The user wants ", "a greeting.", ""],
+        "{evs:?}"
+    );
+    assert_eq!(text(&evs), "Hi!");
+    assert!(!format!("{evs:?}").contains("SECRET") && !format!("{evs:?}").contains("OPAQUE"));
+}
+
+#[test]
+fn thinking_whole_blocks_without_partials() {
+    let evs = parse("thinking_blocks.jsonl", false);
+    assert_eq!(thinking(&evs), ["", "The user wants a greeting."]);
+    assert_eq!(text(&evs), "Hi!");
+    assert!(!format!("{evs:?}").contains("SECRET") && !format!("{evs:?}").contains("OPAQUE"));
+}
+
+#[test]
+fn recorded_empty_thinking_yields_only_a_marker() {
+    // Real capture: the CLI withholds the reasoning text (`thinking: ""`).
+    let evs = parse("tool_partial.jsonl", true);
+    assert!(thinking(&evs).iter().all(|t| t.is_empty()));
+    assert!(!thinking(&evs).is_empty());
+}

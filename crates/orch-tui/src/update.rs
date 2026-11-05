@@ -605,7 +605,12 @@ fn nav(m: &mut Model, delta: isize, to: Option<bool>) {
     let total_t = {
         let p = m.task_pane().expect("task screen");
         let entries = m.transcripts.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+        let running =
+            m.task(&id).and_then(|t| t.agent_state) == Some(orch_core::AgentState::Running);
         transcript_lines(entries, width, p.expand_tools).len()
+            + usize::from(
+                crate::transcript::activity_line(entries, running, orch_core::now()).is_some(),
+            )
     };
     let Screen::Task(p) = &mut m.screen else {
         return;

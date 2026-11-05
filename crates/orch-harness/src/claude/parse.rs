@@ -111,6 +111,27 @@ impl StreamParser {
             return Vec::new();
         }
         let ev = &v["event"];
+        if ev["type"] == "content_block_start"
+            && matches!(
+                ev["content_block"]["type"].as_str(),
+                Some("thinking") | Some("redacted_thinking")
+            )
+        {
+            // Marker (and any initial text); the signature / redacted `data` are dropped.
+            return vec![HarnessEvent::Thinking {
+                delta: ev["content_block"]["thinking"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            }];
+        }
+        if ev["type"] == "content_block_delta" && ev["delta"]["type"] == "thinking_delta" {
+            if let Some(t) = ev["delta"]["thinking"].as_str().filter(|t| !t.is_empty()) {
+                return vec![HarnessEvent::Thinking {
+                    delta: t.to_string(),
+                }];
+            }
+        }
         if ev["type"] == "content_block_delta" && ev["delta"]["type"] == "text_delta" {
             if let Some(t) = ev["delta"]["text"].as_str() {
                 if !t.is_empty() {
@@ -136,6 +157,18 @@ impl StreamParser {
                             delta: t.to_string(),
                         });
                     }
+                }
+                Some("thinking") if !self.partial => {
+                    if let Some(t) = b["thinking"].as_str().filter(|t| !t.is_empty()) {
+                        out.push(HarnessEvent::Thinking {
+                            delta: t.to_string(),
+                        });
+                    }
+                }
+                Some("redacted_thinking") if !self.partial => {
+                    out.push(HarnessEvent::Thinking {
+                        delta: String::new(),
+                    });
                 }
                 Some("tool_use") => {
                     out.push(HarnessEvent::ToolUse {

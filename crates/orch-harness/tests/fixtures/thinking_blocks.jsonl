@@ -1,0 +1,5 @@
+{"type": "system", "subtype": "init", "session_id": "2eaa7951-358a-4cbb-b772-f10a650c6094", "model": "claude-haiku-5-5", "tools": []}
+{"type": "assistant", "message": {"id": "msg_1", "role": "assistant", "content": [{"type": "redacted_thinking", "data": "OPAQUE"}]}, "parent_tool_use_id": null, "session_id": "2eaa7951-358a-4cbb-b772-f10a650c6094"}
+{"type": "assistant", "message": {"id": "msg_1", "role": "assistant", "content": [{"type": "thinking", "thinking": "The user wants a greeting.", "signature": "SECRETSIG"}]}, "parent_tool_use_id": null, "session_id": "2eaa7951-358a-4cbb-b772-f10a650c6094"}
+{"type": "assistant", "message": {"id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "Hi!"}]}, "parent_tool_use_id": null, "session_id": "2eaa7951-358a-4cbb-b772-f10a650c6094"}
+{"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn", "terminal_reason": "completed", "session_id": "2eaa7951-358a-4cbb-b772-f10a650c6094", "result": "Hi!", "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": 2}}

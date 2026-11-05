@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
   import { decide, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
@@ -29,6 +30,18 @@
     return out;
   });
 
+  // Live indicator: "Thinking…" / "Running <tool>…" with an elapsed counter, ticking once a second.
+  const activity = $derived(activityOf(task.agent_state, entries));
+  let nowMs = $state(Date.now());
+  let timer: ReturnType<typeof setInterval> | undefined;
+  $effect(() => {
+    if (activity.kind === 'none') return;
+    nowMs = Date.now();
+    timer = setInterval(() => (nowMs = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  onDestroy(() => clearInterval(timer));
+
   let open = $state<Record<number, boolean>>({});
   let scroller: HTMLElement | undefined = $state();
   let stick = true;
@@ -40,6 +53,7 @@
   // Follow the stream while the user is at the bottom.
   $effect(() => {
     entries.length;
+    activity.kind;
     const last = entries[entries.length - 1];
     if (last && 'text' in last) last.text;
     if (stick) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
@@ -82,6 +96,18 @@
             <div class="asst">
               <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
             </div>
+          {:else if e.type === 'thinking'}
+            <div class="think">
+              {#if e.text.trim()}
+                <button class="thead" onclick={() => (open[e.seq] = !open[e.seq])} aria-expanded={!!open[e.seq]}>
+                  <span class="caret">{open[e.seq] ? '▾' : '▸'}</span>
+                  <span class="tlabel">{thoughtLabel(e)}</span>
+                </button>
+                {#if open[e.seq]}<div class="ttext">{e.text}</div>{/if}
+              {:else if !e.partial}
+                <div class="thead static"><span class="caret"></span><span class="tlabel">{thoughtLabel(e)}</span></div>
+              {/if}
+            </div>
           {:else if e.type === 'permission_prompt'}
             {@const live = e.decision === null && pendingIds.has(e.permission_id) && !task.done_at}
             <div class="perm" class:live class:focus={live && e.permission_id === firstPending}>
@@ -105,6 +131,12 @@
           {/if}
         {/if}
       {/each}
+      {#if activity.kind !== 'none'}
+        <div class="activity" role="status" aria-live="polite" data-activity={activity.kind}>
+          <span class="spin" aria-hidden="true"></span>
+          <span>{activityLabel(activity, nowMs)}</span>
+        </div>
+      {/if}
     </div>
   </div>
   <Composer {task} />
@@ -144,6 +176,14 @@
   .lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-faint); margin: 4px 0 2px; }
   pre.code { margin: 0; background: var(--bg-sunk); border-radius: 5px; padding: 6px 9px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow-y: auto; }
 
+  .think { color: var(--fg-faint); }
+  .think .thead { padding: 1px 2px; width: auto; color: var(--fg-faint); border-radius: 4px; }
+  .think .thead.static { cursor: default; }
+  .tlabel { font-size: 12px; font-style: italic; }
+  .ttext { margin: 2px 0 2px 12px; padding-left: 10px; border-left: 2px solid var(--border); color: var(--fg-faint); font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
+  .activity { display: flex; align-items: center; gap: 8px; color: var(--fg-dim); font-size: 12.5px; padding: 2px 0; font-variant-numeric: tabular-nums; }
+  .activity .spin { border-color: var(--border-strong); border-top-color: var(--accent); }
+
   .perm { border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; background: var(--bg-elev); }
   .perm.live { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 7%, var(--bg-elev)); }
   .perm.focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 35%, transparent); }
@@ -153,6 +193,10 @@
   .sys { font-size: 12px; color: var(--fg-faint); text-align: center; }
   .sys.warning { color: var(--warn); }
   .sys.error { color: var(--err); }
+  @media (prefers-reduced-motion: reduce) {
+    .spin, .cursor { animation: none; }
+    .activity .spin { border-top-color: var(--accent); border-right-color: var(--accent); }
+  }
   @media (max-width: 800px) {
     .scroll { padding: 10px; }
     .pbtns button { flex: 1; padding: 10px; font-size: 14px; }

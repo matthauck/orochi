@@ -4,7 +4,7 @@ use crate::commands::COMMANDS;
 use crate::keymap::keys_for;
 use crate::model::*;
 use crate::review::{self, Stop};
-use crate::transcript::{transcript_lines, truncate, wrap};
+use crate::transcript::{activity_line, transcript_lines, truncate, wrap};
 use orch_core::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -371,7 +371,11 @@ fn draw_transcript(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
         );
         return;
     }
-    let lines = transcript_lines(entries, area.width as usize, p.expand_tools);
+    let mut lines = transcript_lines(entries, area.width as usize, p.expand_tools);
+    let running = m.task(&p.id).and_then(|t| t.agent_state) == Some(orch_core::AgentState::Running);
+    if let Some(l) = activity_line(entries, running, orch_core::now()) {
+        lines.push(l);
+    }
     let h = area.height as usize;
     let max = lines.len().saturating_sub(h);
     let start = if p.follow { max } else { p.scroll.min(max) };

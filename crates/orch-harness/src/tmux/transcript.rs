@@ -237,6 +237,16 @@ impl TranscriptParser {
                         });
                     }
                 }
+                Some("thinking") => {
+                    if let Some(t) = b["thinking"].as_str().filter(|t| !t.is_empty()) {
+                        out.push(HarnessEvent::Thinking {
+                            delta: t.to_string(),
+                        });
+                    }
+                }
+                Some("redacted_thinking") => out.push(HarnessEvent::Thinking {
+                    delta: String::new(),
+                }),
                 Some("tool_use") => out.push(HarnessEvent::ToolUse {
                     id: b["id"].as_str().unwrap_or_default().to_string(),
                     name: b["name"].as_str().unwrap_or_default().to_string(),
