@@ -5,6 +5,7 @@
     toggleShowArchived, toggleShowDone, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
+  import { inboxEmptyState } from '../lib/inboxempty';
   import { PR_SORT_LABEL, parseFilter, type ListMode } from '../lib/lists';
   import { isOpenRow, openTarget } from '../lib/nav';
   import { draftSignal, prSignal, taskSignal, type Signal } from '../lib/rowsignal';
@@ -27,6 +28,7 @@
   /** Counts that mean "waiting on you" are emphasised; the others are just totals. */
   const urgent: Record<Primary, boolean> = { inbox: true, prs: false, tasks: false, drafts: true };
 
+  const emptyInbox = $derived(inboxEmptyState({ loaded: ui.loaded, conn: ui.conn, forges: store.forge }));
   const filtering = $derived(!!ui.filter.trim());
   const hasTerms = $derived(parseFilter(ui.filter).terms.length > 0);
   const prMode = $derived(ui.listMode === 'inbox' || ui.listMode === 'prs');
@@ -209,8 +211,21 @@
           <p>No matches for <strong>{ui.filter.trim()}</strong>.{#if prMode && !hasTerms} Try <code>is:failing</code>, <code>author:name</code> or <code>label:bug</code>.{/if}</p>
           <button class="sm" onclick={() => (ui.filter = '')}>Clear filter</button>
         {:else if ui.listMode === 'inbox'}
-          <p class="lead"><strong>Inbox zero.</strong> Nothing needs you right now.</p>
-          <p class="hint">Review requests, feedback on your PRs, failing CI and agents waiting on you land here. <kbd>space</kbd> <kbd>o</kbd> lists every open PR.</p>
+          {#if emptyInbox.kind === 'loading'}
+            <p class="lead">Loading…</p>
+          {:else if emptyInbox.kind === 'offline'}
+            <p class="lead">Not connected to the daemon.</p>
+            <p class="hint">{ui.conn === 'connecting' ? 'Connecting…' : 'Reconnecting; the inbox fills in once it is back.'}</p>
+          {:else if emptyInbox.kind === 'syncing'}
+            <p class="lead">Syncing with {emptyInbox.hosts.join(', ')}…</p>
+            <p class="hint">The first poll hasn't finished, so PRs may still show up here.</p>
+          {:else if emptyInbox.kind === 'sync_failed'}
+            <p class="lead">Can't confirm inbox zero.</p>
+            <p class="hint">The last sync with {emptyInbox.hosts.join(', ')} failed{emptyInbox.error ? `: ${emptyInbox.error}` : ''}. Retry with “Poll forges now” in the palette.</p>
+          {:else}
+            <p class="lead"><strong>Inbox zero.</strong> Nothing needs you right now.</p>
+            <p class="hint">{#if emptyInbox.prs}Review requests, feedback on your PRs, failing CI and agents waiting on you land here. <kbd>space</kbd> <kbd>o</kbd> lists every open PR.{:else}Agents waiting on you land here. No forge is configured, so PRs aren't tracked (see the README).{/if}</p>
+          {/if}
         {:else if ui.listMode === 'prs'}
           <p class="lead">No open pull requests mirrored yet.</p>
           <p class="hint">{store.forge.length ? 'Poll the forge from the palette (“Poll forges now”).' : 'No forge is configured; see the README.'}</p>
