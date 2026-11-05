@@ -1,10 +1,32 @@
 //! orch-git: bare repos, worktree slot pool, snapshots and structured diffs.
-//! Shells out to the `git` CLI. Stub: the git agent fills this in.
+//! Shells out to the `git` CLI.
 
-#[derive(Debug, thiserror::Error)]
-pub enum GitError {
-    #[error("git command failed: {0}")]
-    Command(String),
-    #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
-}
+mod branch;
+mod cmd;
+mod diff;
+mod error;
+mod repo;
+mod slot;
+mod snapshot;
+mod url;
+mod watch;
+
+pub use branch::{branch_name, slugify};
+pub use diff::{
+    diff, language_for, Diff, DiffLine, DiffSide, DiffStats, FileDiff, FileStatus, Hunk, LineKind,
+};
+pub use error::{GitError, Result};
+pub use repo::{
+    add_repo, detect_default_branch, discover, ensure_pool, list_slots, Hooks, RepoConfig,
+    RepoInfo, SlotInfo, REFSPEC,
+};
+pub use slot::{
+    fetch, merge_base, prepare_slot, release_slot, slot_status, PrepareResult, ReleaseOutcome,
+    SlotStatus,
+};
+pub use snapshot::{
+    list_snapshots, prune_snapshots, snapshot, snapshot_if_changed, snapshot_ref, snapshot_tree,
+    tree_of, Snapshot,
+};
+pub use url::{parse_remote_url, RemoteSpec};
+pub use watch::{watch_slot, SlotWatcher};

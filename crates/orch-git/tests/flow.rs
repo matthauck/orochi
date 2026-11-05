@@ -1,0 +1,308 @@
+use orch_git::*;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn write(p: &Path, s: &str) {
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(p, s).unwrap();
+}
+
+fn make_remote(base: &Path) -> PathBuf {
+    let remote = base.join("origin").join("proj");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "main"]);
+    write(&remote.join("README.md"), "# proj\nline two\nline three\n");
+    write(&remote.join("src/lib.rs"), "fn a() {}\nfn b() {}\n");
+    write(
+        &remote.join("old.txt"),
+        "this file will be renamed\nwith some content\nto keep similarity\n",
+    );
+    write(&remote.join(".gitignore"), "target\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "init"]);
+    remote
+}
+
+fn file<'a>(d: &'a Diff, path: &str) -> &'a FileDiff {
+    d.files.iter().find(|f| f.path == path).unwrap_or_else(|| {
+        panic!(
+            "{path} not in diff: {:?}",
+            d.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        )
+    })
+}
+
+#[tokio::test]
+async fn full_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let remote_head = git(&remote, &["rev-parse", "HEAD"]);
+    let root = tmp.path().join("repos");
+
+    // add_repo
+    let repo = add_repo(remote.to_str().unwrap(), &root, 2).await.unwrap();
+    assert_eq!(repo.default_branch, "main");
+    assert_eq!(repo.host, "local");
+    assert_eq!(repo.owner, "origin");
+    assert_eq!(repo.name, "proj");
+    assert!(repo.bare_path.is_dir());
+    assert_eq!(
+        std::fs::read_to_string(repo.root_path.join(".git"))
+            .unwrap()
+            .trim(),
+        "gitdir: ./.bare"
+    );
+    assert!(repo.root_path.join(".orch/repo.toml").is_file());
+    assert_eq!(repo.slots.len(), 2);
+    assert_eq!(repo.slots[0].name, "00");
+    assert!(repo.slots[1].path.join("README.md").is_file());
+    assert_eq!(
+        git(&repo.bare_path, &["config", "remote.origin.fetch"]),
+        REFSPEC
+    );
+    assert!(add_repo(remote.to_str().unwrap(), &root, 2).await.is_err());
+
+    // discover adopts it, ensure_pool grows it
+    let found = discover(&root).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].slots.len(), 2);
+    assert_eq!(found[0].default_branch, "main");
+    let slots = ensure_pool(&found[0], 3).await.unwrap();
+    assert_eq!(slots.len(), 3);
+
+    // prepare slot (with setup hook writing into an ignored dir)
+    let mut cfg = repo.config.clone();
+    cfg.hooks.setup = Some("mkdir -p target && touch target/setup-ran".into());
+    let slot = repo.slot_path("00");
+    let branch = branch_name("matt", "Fix the flaky test");
+    assert_eq!(branch, "matt/fix-the-flaky-test");
+    let prep = prepare_slot(&slot, &branch, "main", &cfg).await.unwrap();
+    assert!(prep.created);
+    assert_eq!(prep.base_commit, remote_head);
+    assert!(slot.join("target/setup-ran").exists());
+    assert_eq!(git(&slot, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+
+    // turn 1
+    write(
+        &slot.join("README.md"),
+        "# proj\nline two changed\nline three\nline four\n",
+    );
+    write(&slot.join("src/new.rs"), "pub fn n() {}\n");
+    write(&slot.join("target/junk"), "ignored");
+    let head_before = git(&slot, &["rev-parse", "HEAD"]);
+    let index_before = std::fs::read(slot_git_dir(&slot).join("index")).unwrap();
+    let status_before = git(&slot, &["status", "--porcelain"]);
+    let s1 = snapshot(&slot, "task1", 1, &prep.base_commit)
+        .await
+        .unwrap();
+    assert_eq!(s1.ref_name, "refs/orch/task1/1");
+    assert_eq!(git(&slot, &["rev-parse", &s1.ref_name]), s1.commit);
+    assert_eq!(
+        git(&slot, &["rev-parse", &format!("{}^", s1.commit)]),
+        prep.base_commit
+    );
+    // real state untouched
+    assert_eq!(git(&slot, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git(&slot, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+    assert_eq!(
+        std::fs::read(slot_git_dir(&slot).join("index")).unwrap(),
+        index_before
+    );
+    assert_eq!(git(&slot, &["status", "--porcelain"]), status_before);
+    assert_eq!(git(&slot, &["stash", "list"]), "");
+    assert!(std::fs::read_dir(slot_git_dir(&slot)).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("orch-snap")));
+
+    // unchanged tree -> no new snapshot
+    assert!(snapshot_if_changed(&slot, "task1", 2, &s1.commit)
+        .await
+        .unwrap()
+        .is_none());
+
+    // turn 2: edit, delete, rename
+    write(
+        &slot.join("src/lib.rs"),
+        "fn a() {}\nfn b() { 1; }\nfn c() {}\n",
+    );
+    std::fs::rename(slot.join("old.txt"), slot.join("renamed.txt")).unwrap();
+    let s2 = snapshot(&slot, "task1", 2, &s1.commit).await.unwrap();
+
+    let snaps = list_snapshots(&slot, "task1").await.unwrap();
+    assert_eq!(snaps.iter().map(|s| s.n).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(snaps[1].commit, s2.commit);
+
+    // base..turn1
+    let base = DiffSide::commit(prep.base_commit.clone());
+    let d = diff(&slot, &base, &DiffSide::commit(s1.commit.clone()))
+        .await
+        .unwrap();
+    assert_eq!(d.from_commit, prep.base_commit);
+    assert_eq!(d.to_commit.as_deref(), Some(s1.commit.as_str()));
+    assert_eq!(d.stats.files, 2, "{:?}", d.files);
+    let readme = file(&d, "README.md");
+    assert_eq!(readme.status, FileStatus::Modified);
+    assert_eq!(readme.language.as_deref(), Some("markdown"));
+    assert_eq!((readme.additions, readme.deletions), (2, 1));
+    let h = &readme.hunks[0];
+    assert_eq!((h.old_start, h.new_start), (1, 1));
+    let del = h.lines.iter().find(|l| l.kind == LineKind::Del).unwrap();
+    assert_eq!(
+        (del.old, del.new, del.text.as_str()),
+        (Some(2), None, "line two")
+    );
+    let adds: Vec<_> = h.lines.iter().filter(|l| l.kind == LineKind::Add).collect();
+    assert_eq!((adds[0].old, adds[0].new), (None, Some(2)));
+    assert_eq!(adds[1].text, "line four");
+    let new = file(&d, "src/new.rs");
+    assert_eq!(new.status, FileStatus::Added);
+    assert_eq!(new.language.as_deref(), Some("rust"));
+    assert!(d.files.iter().all(|f| !f.path.starts_with("target")));
+
+    // turn1..turn2: modified, renamed
+    let d = diff(
+        &slot,
+        &DiffSide::commit(s1.commit.clone()),
+        &DiffSide::commit(s2.commit.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(file(&d, "src/lib.rs").status, FileStatus::Modified);
+    let r = file(&d, "renamed.txt");
+    assert_eq!(r.status, FileStatus::Renamed);
+    assert_eq!(r.old_path.as_deref(), Some("old.txt"));
+    assert_eq!(d.stats.files, 2);
+
+    // base..live with an untracked file + binary
+    write(&slot.join("live.txt"), "hello\n");
+    std::fs::write(slot.join("blob.bin"), [0u8, 159, 146, 150, 0, 1, 2]).unwrap();
+    let d = diff(&slot, &base, &DiffSide::Live).await.unwrap();
+    assert!(d.to_commit.is_none());
+    assert_eq!(file(&d, "live.txt").status, FileStatus::Added);
+    let bin = file(&d, "blob.bin");
+    assert!(bin.binary && bin.hunks.is_empty());
+    assert!(d.files.iter().any(|f| f.path == "renamed.txt"));
+    let json = serde_json::to_value(&d).unwrap();
+    assert!(json["files"][0]["hunks"].is_array());
+    assert_eq!(json["stats"]["files"], d.files.len());
+    // live vs live-equal snapshot has no changes
+    let s3 = snapshot(&slot, "task1", 3, &s2.commit).await.unwrap();
+    let d = diff(&slot, &DiffSide::commit(s3.commit), &DiffSide::Live)
+        .await
+        .unwrap();
+    assert!(d.files.is_empty());
+
+    // release: dirty -> needs confirmation, nothing changed
+    let out = release_slot(&slot, "main", &cfg, false).await.unwrap();
+    match out {
+        ReleaseOutcome::NeedsConfirmation { status } => {
+            assert!(!status.uncommitted.is_empty());
+            assert!(status.unpushed.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(slot.join("live.txt").exists());
+
+    // commit locally -> unpushed shows up once the tree is clean
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "wip"]);
+    match release_slot(&slot, "main", &cfg, false).await.unwrap() {
+        ReleaseOutcome::NeedsConfirmation { status } => {
+            assert!(status.uncommitted.is_empty());
+            assert_eq!(status.unpushed.len(), 1);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // forced release resets everything; branch survives in the bare repo
+    assert_eq!(
+        release_slot(&slot, "main", &cfg, true).await.unwrap(),
+        ReleaseOutcome::Released
+    );
+    assert_eq!(git(&slot, &["status", "--porcelain"]), "");
+    assert_eq!(git(&slot, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+    assert!(!slot.join("live.txt").exists());
+    assert!(slot.join("target/setup-ran").exists(), "excluded dir kept");
+    assert!(!slot.join("src/new.rs").exists());
+    git(
+        &repo.bare_path,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    );
+
+    // reopened task: switch to the existing branch in another slot, base unchanged
+    let slot1 = repo.slot_path("01");
+    let again = prepare_slot(&slot1, &branch, "main", &repo.config)
+        .await
+        .unwrap();
+    assert!(!again.created);
+    assert_eq!(again.base_commit, remote_head);
+    assert!(slot1.join("live.txt").exists());
+
+    // prune
+    assert_eq!(prune_snapshots(&slot, "task1").await.unwrap(), 3);
+    assert!(list_snapshots(&slot, "task1").await.unwrap().is_empty());
+}
+
+fn slot_git_dir(slot: &Path) -> PathBuf {
+    PathBuf::from(git(slot, &["rev-parse", "--absolute-git-dir"]))
+}
+
+#[tokio::test]
+async fn clean_release_without_force_and_watcher() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(&format!("file://{}", remote.display()), &root, 1)
+        .await
+        .unwrap();
+    let slot = repo.slot_path("00");
+    prepare_slot(&slot, "me/x", "main", &repo.config)
+        .await
+        .unwrap();
+    assert_eq!(
+        release_slot(&slot, "main", &repo.config, false)
+            .await
+            .unwrap(),
+        ReleaseOutcome::Released
+    );
+
+    let mut w = watch_slot(&slot, &["target".into()], Duration::from_millis(100)).unwrap();
+    std::fs::create_dir_all(slot.join("target")).unwrap();
+    write(&slot.join("target/x"), "ignored");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), w.changed())
+            .await
+            .is_err(),
+        "excluded dir must not tick"
+    );
+    write(&slot.join("src/touched.rs"), "x");
+    write(&slot.join("src/touched.rs"), "xy");
+    assert!(tokio::time::timeout(Duration::from_secs(5), w.changed())
+        .await
+        .unwrap()
+        .is_some());
+}
