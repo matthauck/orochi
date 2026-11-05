@@ -1,12 +1,16 @@
 // Typed client for docs/api.md. Same-origin by default; token from ?token= (stored once).
 
 import type {
+  Comment,
+  CommentStatus,
   Decision,
   DiffResponse,
   InboxItem,
+  NewComment,
   OrchEvent,
   PendingPermission,
   Repo,
+  SendCommentsResult,
   Slot,
   TaskKind,
   TaskView,
@@ -116,6 +120,19 @@ export interface Api {
   turns(id: string): Promise<TurnRecord[]>;
   diff(id: string, q?: DiffQuery): Promise<DiffResponse>;
   usage(): Promise<UsageResponse>;
+  // M2: line comments (docs/api-m2.md)
+  listComments(taskId: string, status?: CommentStatus): Promise<Comment[]>;
+  createComment(taskId: string, c: NewComment): Promise<Comment>;
+  updateComment(
+    taskId: string,
+    commentId: string,
+    patch: { body?: string; status?: CommentStatus },
+  ): Promise<Comment>;
+  deleteComment(taskId: string, commentId: string): Promise<void>;
+  sendComments(
+    taskId: string,
+    req: { comment_ids?: string[]; note?: string },
+  ): Promise<SendCommentsResult>;
   /** Subscribe to the event stream. Returns an unsubscribe function. */
   connectEvents(h: EventHandlers): () => void;
 }
@@ -238,6 +255,11 @@ export function createHttpApi(): Api {
     turns: (id) => req('GET', `/api/tasks/${id}/turns`),
     diff: (id, q = {}) => req('GET', `/api/tasks/${id}/diff${qs({ from: q.from, to: q.to })}`),
     usage: () => req('GET', '/api/usage'),
+    listComments: (id, status) => req('GET', `/api/tasks/${id}/comments${qs({ status })}`),
+    createComment: (id, c) => req('POST', `/api/tasks/${id}/comments`, c),
+    updateComment: (id, cid, patch) => req('PATCH', `/api/tasks/${id}/comments/${cid}`, patch),
+    deleteComment: (id, cid) => req('DELETE', `/api/tasks/${id}/comments/${cid}`),
+    sendComments: (id, r) => req('POST', `/api/tasks/${id}/comments/send`, r),
     connectEvents: connectWs,
   };
 }

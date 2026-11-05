@@ -122,3 +122,86 @@ export function refsFor(v: DiffView): { from: string; to: string } {
   }
 }
 export const isLive = (v: DiffView) => v.mode === 'whole' || v.mode === 'seen' || (v.mode === 'range' && v.rangeTo === 0);
+
+// ---------- M2: line cursor + range selection (pure) ----------
+
+export interface NavItem extends LineAnchor {
+  text: string;
+  kind: DiffLine['kind'];
+}
+
+/** Every commentable line in unified order (the order j/k walks). */
+export function navItems(files: DiffFile[]): NavItem[] {
+  const out: NavItem[] = [];
+  for (const f of files) {
+    for (const h of f.hunks) {
+      for (const l of h.lines) {
+        const a = anchorOf(f.path, l);
+        if (a) out.push({ ...a, text: l.text, kind: l.kind });
+      }
+    }
+  }
+  return out;
+}
+
+export function parseAnchorKey(key: string): LineAnchor | null {
+  const m = /^(.*):(old|new):(\d+)$/.exec(key);
+  return m ? { path: m[1], side: m[2] as 'old' | 'new', line: Number(m[3]) } : null;
+}
+
+export const sameLine = (a: LineAnchor | null, b: LineAnchor | null) =>
+  !!a && !!b && a.path === b.path && a.side === b.side && a.line === b.line;
+
+/** Plain cursor step in unified order. Returns the item at the new position. */
+export function stepCursor(items: NavItem[], cur: LineAnchor | null, delta: number): NavItem | null {
+  if (items.length === 0) return null;
+  const i = cur ? items.findIndex((x) => sameLine(x, cur)) : -1;
+  if (i < 0) return delta >= 0 ? items[0] : items[items.length - 1];
+  return items[Math.max(0, Math.min(items.length - 1, i + delta))];
+}
+
+/**
+ * Extend a selection head by `delta` lines along the anchor's own side. A selection stays on one
+ * file+side and must be contiguous (no gap between hunks), so a blocked step leaves the head in place.
+ */
+export function stepHead(items: NavItem[], anchor: LineAnchor, head: LineAnchor, delta: number): LineAnchor {
+  const side = items.filter((x) => x.path === anchor.path && x.side === anchor.side);
+  const i = side.findIndex((x) => x.line === head.line);
+  const n = i + (delta >= 0 ? 1 : -1);
+  if (i < 0 || n < 0 || n >= side.length) return head;
+  return side[n].line === side[i].line + (delta >= 0 ? 1 : -1) ? side[n] : head;
+}
+
+/** Farthest contiguous head reachable from `anchor` toward `target` (mouse drag / shift-click). */
+export function reachHead(items: NavItem[], anchor: LineAnchor, target: LineAnchor): LineAnchor {
+  if (target.path !== anchor.path || target.side !== anchor.side) return anchor;
+  const side = items.filter((x) => x.path === anchor.path && x.side === anchor.side);
+  const ia = side.findIndex((x) => x.line === anchor.line);
+  const it = side.findIndex((x) => x.line === target.line);
+  if (ia < 0 || it < 0) return anchor;
+  const dir = it >= ia ? 1 : -1;
+  let k = ia;
+  while (k !== it && side[k + dir] && side[k + dir].line === side[k].line + dir) k += dir;
+  return side[k];
+}
+
+export interface LineRange {
+  path: string;
+  side: 'old' | 'new';
+  start: number;
+  end: number;
+  quote: string[];
+}
+
+/** Normalised range + quoted lines for a selection (anchor/head in any order). */
+export function rangeOf(items: NavItem[], anchor: LineAnchor, head: LineAnchor): LineRange | null {
+  if (anchor.path !== head.path || anchor.side !== head.side) return null;
+  const start = Math.min(anchor.line, head.line);
+  const end = Math.max(anchor.line, head.line);
+  const lines = items.filter((x) => x.path === anchor.path && x.side === anchor.side && x.line >= start && x.line <= end);
+  if (lines.length !== end - start + 1) return null;
+  return { path: anchor.path, side: anchor.side, start, end, quote: lines.map((x) => x.text) };
+}
+
+export const rangeKeys = (r: Pick<LineRange, 'path' | 'side' | 'start' | 'end'>): string[] =>
+  Array.from({ length: r.end - r.start + 1 }, (_, i) => `${r.path}:${r.side}:${r.start + i}`);

@@ -4,8 +4,10 @@ import type { Api, EventHandlers, TaskQuery } from './api';
 import { ApiError } from './api';
 import { diffFile } from './mockdiff';
 import * as D from './mockdata';
+import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
   AgentState,
+  Comment,
   Decision,
   DiffFile,
   DiffResponse,
@@ -49,6 +51,7 @@ export function createMockApi(): Api {
   const perms: Record<string, PendingPermission> = {};
   const turns: Record<string, TurnRecord[]> = {};
   const versions: Record<string, Versions> = {};
+  const comments: Record<string, Comment[]> = {};
 
   function mkRepo(rid: string, name: string, full: string): Repo {
     return {
@@ -109,9 +112,45 @@ export function createMockApi(): Api {
     }
   }
 
+  /**
+   * Demo behaviour: when a turn finishes, the "agent" acts on comments that were sent for it. Cycles through
+   * (a) edit the quoted line, (b) insert a line above it (shifts line numbers; quote intact), (c) delete the
+   * quoted lines (quote gone), (d) leave untouched.
+   */
+  function simulateEdits(tid: string, n: number) {
+    const live = versions[tid]?.live;
+    if (!live) return;
+    const sent = (comments[tid] ?? []).filter((c) => c.status === 'sent' && c.sent_in_turn === n && c.anchor.side === 'new');
+    sent.forEach((c, i) => {
+      const f = live[c.anchor.path];
+      if (f === undefined) return;
+      const lines = f.split('\n');
+      const at = lines.findIndex((l, k) => l.trimEnd() === c.quote[0].trimEnd() && k + 1 >= c.anchor.start_line - 2);
+      if (at < 0) return;
+      const mode = i % 4;
+      if (mode === 0) lines[at] = `${lines[at]} // addressed review comment`;
+      else if (mode === 1) lines.splice(at, 0, '// (agent) added a note above this block');
+      else if (mode === 2) lines.splice(at, c.quote.length);
+      live[c.anchor.path] = lines.join('\n');
+    });
+  }
+
+  function reevaluate(tid: string, n: number) {
+    const files = versions[tid]?.[String(n)] ?? versions[tid]?.live ?? {};
+    for (const c of comments[tid] ?? []) {
+      const next = evaluateComment(c, files[c.anchor.path], n);
+      const changed = (Object.keys(next) as Array<keyof typeof next>).some((k) => next[k] !== c[k]);
+      if (changed) {
+        Object.assign(c, next);
+        emit({ type: 'comment_updated', comment: { ...c } });
+      }
+    }
+  }
+
   async function finishTurn(tid: string, state: AgentState = 'idle') {
     const t = tasks[tid];
     const n = t.turn_count + 1;
+    if (versions[tid]) simulateEdits(tid, n);
     const rec: TurnRecord = {
       n, task_id: tid, session_id: `SES-${tid}`, snapshot_ref: `${n}`.padStart(7, 'f'), summary: null,
       files_touched: Object.keys(versions[tid]?.live ?? {}).slice(0, 2),
@@ -121,6 +160,7 @@ export function createMockApi(): Api {
     turns[tid].push(rec);
     if (versions[tid]) versions[tid][String(n)] = { ...versions[tid].live };
     emit({ type: 'turn_snapshotted', task_id: tid, turn: rec });
+    if (versions[tid]) reevaluate(tid, n);
     setTask(tid, { agent_state: state, turn: 'me', turn_count: n });
     emit({ type: 'session_state_changed', task_id: tid, session_id: `SES-${tid}`, state, turn: 'me' });
   }
@@ -353,12 +393,74 @@ export function createMockApi(): Api {
       const paths = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
       const files = paths.map((p) => diffFile(p, a[p], b[p], langOf(p))).filter((f): f is DiffFile => !!f);
       const res: DiffResponse = {
-        task_id: t.id, from, to, from_commit: 'a1b2c3d', to_commit: to === 'live' ? null : 'e4f5a6b',
+        task_id: t.id, from, to, from_commit: 'a1b2c3d', to_commit: to === 'live' ? null : (to.startsWith('turn:') ? (turns[tid][Number(to.slice(5)) - 1]?.snapshot_ref ?? 'e4f5a6b') : 'e4f5a6b'),
         stats: { files: files.length, additions: files.reduce((s, f) => s + f.additions, 0), deletions: files.reduce((s, f) => s + f.deletions, 0) },
         files,
       };
       await sleep(80);
       return res;
+    },
+    async listComments(tid, status) {
+      get(tid);
+      return (comments[tid] ?? []).filter((c) => !status || c.status === status).map((c) => ({ ...c, quote: [...c.quote] }));
+    },
+    async createComment(tid, req) {
+      get(tid);
+      const a = req.anchor;
+      if (!req.body.trim()) throw new ApiError(400, 'bad_request', 'comment body is empty');
+      if (a.start_line < 1 || a.end_line < a.start_line || req.quote.length !== a.end_line - a.start_line + 1)
+        throw new ApiError(400, 'bad_request', 'quote does not match the line range');
+      if (req.reply_to && !(comments[tid] ?? []).some((c) => c.id === req.reply_to))
+        throw new ApiError(404, 'not_found', `comment ${req.reply_to} not found`);
+      const c: Comment = {
+        id: id('C'), task_id: tid, anchor: { ...a }, quote: [...req.quote], body: req.body.trim(), status: 'pending',
+        reply_to: req.reply_to ?? null, created_at: now(), sent_at: null, sent_in_turn: null, outdated: false,
+        lines_changed_since_sent: false, current_start_line: a.start_line, current_end_line: a.end_line,
+      };
+      (comments[tid] ??= []).push(c);
+      emit({ type: 'comment_created', comment: { ...c } });
+      return { ...c };
+    },
+    async updateComment(tid, cid, patch) {
+      get(tid);
+      const c = (comments[tid] ?? []).find((x) => x.id === cid);
+      if (!c) throw new ApiError(404, 'not_found', `comment ${cid} not found`);
+      if (patch.body !== undefined) {
+        if (c.status !== 'pending') throw new ApiError(409, 'conflict', 'only pending comments can be edited');
+        if (!patch.body.trim()) throw new ApiError(400, 'bad_request', 'comment body is empty');
+        c.body = patch.body.trim();
+      }
+      if (patch.status === 'resolved') c.status = 'resolved';
+      else if (patch.status === 'sent') {
+        if (c.status !== 'resolved' || !c.sent_at) throw new ApiError(409, 'conflict', 'only a resolved, previously sent comment can be reopened');
+        c.status = 'sent';
+      } else if (patch.status === 'pending' && c.status !== 'pending') throw new ApiError(409, 'conflict', 'use /send to send comments');
+      emit({ type: 'comment_updated', comment: { ...c } });
+      return { ...c };
+    },
+    async deleteComment(tid, cid) {
+      get(tid);
+      const c = (comments[tid] ?? []).find((x) => x.id === cid);
+      if (!c) throw new ApiError(404, 'not_found', `comment ${cid} not found`);
+      if (c.status !== 'pending') throw new ApiError(409, 'conflict', 'only pending comments can be deleted; resolve it instead');
+      comments[tid] = comments[tid].filter((x) => x.id !== cid);
+      emit({ type: 'comment_deleted', task_id: tid, comment_id: cid });
+    },
+    async sendComments(tid, r) {
+      const t = get(tid);
+      const all = comments[tid] ?? [];
+      const picked = r.comment_ids ? r.comment_ids.map((i) => all.find((c) => c.id === i)) : all.filter((c) => c.status === 'pending');
+      if (picked.some((c) => !c || c.status !== 'pending')) throw new ApiError(409, 'conflict', 'every comment must be a pending comment of this task');
+      if (picked.length === 0) throw new ApiError(400, 'bad_request', 'no pending comments');
+      const sorted = sortForSend(picked as Comment[]);
+      const message_text = composeMessage(sorted, r.note);
+      const queued = t.agent_state === 'running';
+      const entry = push(tid, { type: 'user_message', text: message_text, queued });
+      const sentAt = now();
+      for (const c of sorted) Object.assign(c, { status: 'sent', sent_at: sentAt, sent_in_turn: t.turn_count + 1 });
+      emit({ type: 'comments_sent', task_id: tid, comment_ids: sorted.map((c) => c.id), comments: sorted.map((c) => ({ ...c })), message_text, queued });
+      if (!queued) void reply(tid, 'review comments');
+      return { message_text, comment_ids: sorted.map((c) => c.id), queued, entry: { ...entry } };
     },
     async usage() {
       const z = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: 0 };

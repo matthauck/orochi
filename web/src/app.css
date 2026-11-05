@@ -20,6 +20,7 @@
   --del-hl: #f6cccc;
   --hunk-bg: #eef1f8;
   --shadow: 0 8px 30px rgba(20, 22, 30, 0.18);
+  --sel-tint: rgba(59, 110, 224, 0.16);
   --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif;
   /* highlight.js tokens */
@@ -50,6 +51,7 @@
     --del-hl: #5a2528;
     --hunk-bg: #1c212c;
     --shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    --sel-tint: rgba(108, 151, 245, 0.2);
     --hl-kw: #c678dd; --hl-str: #98c379; --hl-num: #d19a66; --hl-com: #6f737b;
     --hl-fn: #61afef; --hl-type: #e5c07b; --hl-attr: #e06c75;
   }

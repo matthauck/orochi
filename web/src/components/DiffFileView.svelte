@@ -11,6 +11,8 @@
     viewed,
     onToggleViewed,
     lineExtras,
+    hasExtras,
+    lineClass,
   }: {
     file: DiffFile;
     layout: 'split' | 'unified';
@@ -21,7 +23,13 @@
      * Receives the line's anchor. Line selection (`v`) will mark rows via `data-anchor`.
      */
     lineExtras?: Snippet<[LineAnchor]>;
+    /** Whether `lineExtras` has content for this anchor (avoids an empty row per line). */
+    hasExtras?: (a: LineAnchor) => boolean;
+    /** M2: 'cur' | 'sel' | '' for the line cursor / selected range. */
+    lineClass?: (key: string) => string;
   } = $props();
+  const lc = (key: string | undefined) => (key && lineClass ? lineClass(key) : '');
+  const has = (a: LineAnchor | null) => !!a && !!lineExtras && (!hasExtras || hasExtras(a));
 
   let hlReady = $state(false);
   let collapsed = $state(false);
@@ -65,12 +73,12 @@
               {#if layout === 'unified'}
                 {#each h.lines as l}
                   {@const a = anchorOf(file.path, l)}
-                  <tr class={l.kind} data-anchor={a ? anchorKey(a) : undefined}>
+                  <tr class="{l.kind} {a ? lc(anchorKey(a)) : ''}" data-anchor={a ? anchorKey(a) : undefined}>
                     <td class="no">{l.old ?? ''}</td>
                     <td class="no">{l.new ?? ''}</td>
                     <td class="code"><span class="sg">{sign(l)}</span>{@html hl(l.text)}</td>
                   </tr>
-                  {#if lineExtras && a}<tr class="extras"><td colspan="3">{@render lineExtras(a)}</td></tr>{/if}
+                  {#if lineExtras && a && has(a)}<tr class="extras"><td colspan="3">{@render lineExtras(a)}</td></tr>{/if}
                 {/each}
               {:else}
                 {#each splitRows(h) as r}
@@ -78,12 +86,16 @@
                   {@const ra = r.right ? anchorOf(file.path, r.right) : null}
                   <tr>
                     <td class="no {r.left?.kind ?? 'empty'}">{r.left?.old ?? ''}</td>
-                    <td class="code {r.left?.kind ?? 'empty'}" data-anchor={la ? anchorKey(la) : undefined}>{#if r.left}{@html hl(r.left.text)}{/if}</td>
+                    <td class="code {r.left?.kind ?? 'empty'} {la ? lc(anchorKey(la)) : ''}" data-anchor={la ? anchorKey(la) : undefined}>{#if r.left}{@html hl(r.left.text)}{/if}</td>
                     <td class="no {r.right?.kind ?? 'empty'}">{r.right?.new ?? ''}</td>
-                    <td class="code {r.right?.kind ?? 'empty'}" data-anchor={ra ? anchorKey(ra) : undefined}>{#if r.right}{@html hl(r.right.text)}{/if}</td>
+                    <td class="code {r.right?.kind ?? 'empty'} {ra ? lc(anchorKey(ra)) : ''}" data-anchor={ra ? anchorKey(ra) : undefined}>{#if r.right}{@html hl(r.right.text)}{/if}</td>
                   </tr>
-                  {#if lineExtras && (la || ra)}
-                    <tr class="extras"><td colspan="4">{#if ra}{@render lineExtras(ra)}{:else if la}{@render lineExtras(la)}{/if}</td></tr>
+                  {#if lineExtras && (has(la) || has(ra))}
+                    {#if la && ra && anchorKey(la) !== anchorKey(ra)}
+                      <tr class="extras"><td colspan="2">{#if has(la)}{@render lineExtras!(la)}{/if}</td><td colspan="2">{#if has(ra)}{@render lineExtras!(ra)}{/if}</td></tr>
+                    {:else}
+                      <tr class="extras"><td colspan="4">{#if ra && has(ra)}{@render lineExtras!(ra)}{:else if la && has(la)}{@render lineExtras!(la)}{/if}</td></tr>
+                    {/if}
                   {/if}
                 {/each}
               {/if}
@@ -121,6 +133,10 @@
   tr.del td, td.del { background: var(--del-bg); }
   td.empty { background: var(--bg-sunk); }
   table.split td.code + td.no { border-left: 1px solid var(--border); }
-  tr.extras td { padding: 0; }
+  tr.extras td { padding: 0; vertical-align: top; }
+  tr.cur > td, tr.sel > td, td.code.cur, td.code.sel { background-image: linear-gradient(var(--sel-tint), var(--sel-tint)); }
+  tr.cur > td.code, td.code.cur { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
+  tr.cur > td:first-child, tr.sel > td:first-child, td.code.sel { box-shadow: inset 3px 0 0 var(--accent); }
+  tr[data-anchor], td[data-anchor] { cursor: pointer; }
   @media (max-width: 800px) { td.no { width: 32px; min-width: 32px; } table.split td.code { width: calc(50% - 32px); } }
 </style>

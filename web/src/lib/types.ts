@@ -170,6 +170,52 @@ export interface UsageResponse {
   total: Usage;
 }
 
+// ---------- M2: line comments (docs/api-m2.md) ----------
+
+export type CommentStatus = 'pending' | 'sent' | 'resolved';
+export type CommentSide = 'new' | 'old';
+
+export interface CommentAnchor {
+  /** Commit sha of the snapshot the lines were seen in, or "live". */
+  snapshot: string;
+  turn: number | null;
+  path: string;
+  start_line: number;
+  end_line: number;
+  side: CommentSide;
+}
+
+export interface Comment {
+  id: string;
+  task_id: string;
+  anchor: CommentAnchor;
+  quote: string[];
+  body: string;
+  status: CommentStatus;
+  reply_to: string | null;
+  created_at: string;
+  sent_at: string | null;
+  sent_in_turn: number | null;
+  outdated: boolean;
+  lines_changed_since_sent: boolean;
+  current_start_line: number | null;
+  current_end_line: number | null;
+}
+
+export interface NewComment {
+  anchor: CommentAnchor;
+  quote: string[];
+  body: string;
+  reply_to?: string | null;
+}
+
+export interface SendCommentsResult {
+  message_text: string;
+  comment_ids: string[];
+  queued: boolean;
+  entry: TranscriptEntry;
+}
+
 export type OrchEvent =
   | { type: 'hello'; version: string }
   | { type: 'task_updated'; task: TaskView }
@@ -187,4 +233,15 @@ export type OrchEvent =
   | { type: 'turn_snapshotted'; task_id: string; turn: TurnRecord }
   | { type: 'diff_changed'; task_id: string }
   | { type: 'inbox_changed' }
-  | { type: 'repo_updated'; repo: Repo };
+  | { type: 'repo_updated'; repo: Repo }
+  | { type: 'comment_created'; comment: Comment }
+  | { type: 'comment_updated'; comment: Comment }
+  | { type: 'comment_deleted'; task_id: string; comment_id: string }
+  | {
+      type: 'comments_sent';
+      task_id: string;
+      comment_ids: string[];
+      comments: Comment[];
+      message_text: string;
+      queued: boolean;
+    };

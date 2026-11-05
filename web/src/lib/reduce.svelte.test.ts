@@ -18,4 +18,9 @@ describe('applyEvent on a $state proxy', () => {
     applyEvent(s, { type: 'turn_snapshotted', task_id: 'T', turn: { n: 1 } as never });
     expect(s.turns.T).toHaveLength(1);
   });
+  it('applies comment events visibly', () => {
+    const s = $state(emptyState());
+    applyEvent(s, { type: 'comment_created', comment: { id: 'C', task_id: 'T', created_at: '1' } as never });
+    expect(s.comments.T).toHaveLength(1);
+  });
 });

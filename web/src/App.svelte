@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { mock, openPalette, saveToken, startNewTask, startSync, ui, toast } from './lib/app.svelte';
-  import { bindings, REGISTRY, runCommand } from './lib/commands';
+  import { activeScopes, bindings, REGISTRY } from './lib/commands';
   import { normalizeKey, SequenceMatcher } from './lib/keymap';
   import ListPanel from './components/ListPanel.svelte';
   import TaskPane from './components/TaskPane.svelte';
@@ -53,7 +53,7 @@
     if (e.isComposing) return;
 
     clearTimeout(timer);
-    const r = matcher.feed(key);
+    const r = matcher.feed(key, activeScopes());
     if (r.kind === 'match') {
       ui.pendingKeys = '';
       fire(r.command, e);

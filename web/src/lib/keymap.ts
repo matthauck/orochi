@@ -4,7 +4,16 @@ export interface Binding {
   /** Space-separated key tokens, e.g. "space i", "g g", "[ t", "ctrl-k". */
   keys: string;
   command: string;
+  /**
+   * Optional context. A scoped binding is only live while its scope is in the active scope list passed to
+   * `SequenceMatcher.feed`, and wins over an unscoped binding of the same keys. Scopes (see commands.ts
+   * `activeScopes`): `list` (task list focused), `pane` (task pane focused), `diff` (Diff tab in the pane),
+   * `select` (line-select mode), `comment` (a comment card has DOM focus).
+   */
+  scope?: Scope;
 }
+
+export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment';
 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
@@ -38,9 +47,22 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: '] f', command: 'diff.nextFile' },
   { keys: '[ h', command: 'diff.prevHunk' },
   { keys: '] h', command: 'diff.nextHunk' },
-  // M2 hook: { keys: 'v', command: 'diff.select' }, { keys: 'c', command: 'diff.comment' }
+  // M2 line comments. `s` is scoped: snooze in the list, send-comment on a focused comment.
+  { keys: 'v', command: 'diff.select', scope: 'diff' },
+  { keys: 'c', command: 'diff.comment', scope: 'diff' },
+  { keys: 'esc', command: 'diff.cancel', scope: 'select' },
+  { keys: '[ c', command: 'comment.prev', scope: 'diff' },
+  { keys: '] c', command: 'comment.next', scope: 'diff' },
+  { keys: 's', command: 'comment.send', scope: 'comment' },
+  { keys: 'e', command: 'comment.edit', scope: 'comment' },
+  { keys: 'd d', command: 'comment.delete', scope: 'comment' },
+  { keys: 'r', command: 'comment.resolve', scope: 'comment' },
+  { keys: 'R', command: 'comment.reply', scope: 'comment' },
+  { keys: 'ctrl-enter', command: 'comments.send', scope: 'pane' },
+  { keys: 'space c', command: 'comments.tray' },
+  { keys: 'space n', command: 'comments.note' },
   { keys: 'D', command: 'task.done' },
-  { keys: 's', command: 'task.snooze' },
+  { keys: 's', command: 'task.snooze', scope: 'list' },
   { keys: 'esc', command: 'pane.back' },
   { keys: '?', command: 'help.toggle' },
 ];
@@ -90,6 +112,7 @@ export type MatchResult =
 export class SequenceMatcher {
   private buf: string[] = [];
   private table: Array<{ tokens: string[]; b: Binding }> = [];
+  private scopes: readonly string[] | undefined;
 
   constructor(bindings: Binding[]) {
     this.setBindings(bindings);
@@ -113,26 +136,40 @@ export class SequenceMatcher {
    * `pending` with `exact` set; the caller fires `exact` on timeout via `flush()`.
    * A key that breaks a pending sequence is retried as the start of a fresh sequence (vim-style).
    */
-  feed(key: string): MatchResult {
+  feed(key: string, scopes?: readonly string[]): MatchResult {
+    this.scopes = scopes;
     const r = this.step([...this.buf, key]);
     if (r.kind === 'none' && this.buf.length > 0) {
       this.buf = [];
-      return this.feed(key);
+      return this.feed(key, scopes);
     }
     return r;
+  }
+
+  /**
+   * Bindings live for the current scopes, most specific first. `undefined` scopes = no filtering
+   * (every binding live, table order). Otherwise unscoped bindings are always live, scoped ones only when
+   * their scope is listed; earlier scopes in the list outrank later ones, and any scope outranks none.
+   */
+  private live(): Array<{ tokens: string[]; b: Binding }> {
+    const sc = this.scopes;
+    if (!sc) return this.table;
+    const rank = (b: Binding) => (b.scope ? sc.indexOf(b.scope) : sc.length);
+    return this.table.filter((t) => !t.b.scope || sc.includes(t.b.scope)).sort((a, b) => rank(a.b) - rank(b.b));
   }
 
   /** Timeout: fire the exact match for the pending buffer, if any. */
   flush(): string | null {
     const buf = this.buf;
     this.buf = [];
-    const hit = this.table.find((t) => eq(t.tokens, buf));
+    const hit = this.live().find((t) => eq(t.tokens, buf));
     return hit ? hit.b.command : null;
   }
 
   private step(seq: string[]): MatchResult {
-    const exact = this.table.find((t) => eq(t.tokens, seq));
-    const longer = this.table.filter(
+    const live = this.live();
+    const exact = live.find((t) => eq(t.tokens, seq));
+    const longer = live.filter(
       (t) => t.tokens.length > seq.length && eq(t.tokens.slice(0, seq.length), seq),
     );
     if (longer.length > 0) {

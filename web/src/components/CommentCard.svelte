@@ -1,0 +1,77 @@
+<script lang="ts">
+  import {
+    deleteComment, diffSel, editComment, replyToComment, sendComments, setCommentStatus, ui,
+  } from '../lib/app.svelte';
+  import { hasMoved, rangeLabel, type ViewSnapshot } from '../lib/comments';
+  import type { Comment } from '../lib/types';
+  import CommentEditor from './CommentEditor.svelte';
+
+  let { c, view, showQuote = false }: { c: Comment; view: ViewSnapshot; showQuote?: boolean } = $props();
+  const editing = $derived(diffSel.editor?.mode === 'edit' && diffSel.editor.commentId === c.id);
+  const moved = $derived(hasMoved(c));
+  const label = $derived(`${c.anchor.path}:${rangeLabel(c.anchor)}${c.anchor.side === 'old' ? ' (old)' : ''}`);
+  const here = $derived(
+    c.anchor.side === 'new' && view.latest && c.current_start_line !== null
+      ? rangeLabel({ start_line: c.current_start_line, end_line: c.current_end_line ?? c.current_start_line })
+      : null,
+  );
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<div
+  class="card {c.status}"
+  class:warn={c.lines_changed_since_sent}
+  class:gone={c.outdated && !c.lines_changed_since_sent}
+  tabindex="0"
+  role="group"
+  aria-label="Comment on {label}"
+  data-comment={c.id}
+  onfocus={() => (ui.focus = 'pane')}
+>
+  <div class="meta">
+    <span class="pill {c.status}">{c.status}</span>
+    <span class="mono rng">{label}</span>
+    {#if c.reply_to}<span class="tag">reply</span>{/if}
+    {#if moved && here}<span class="tag" title="Re-anchored by quote search">moved to L{here}</span>{/if}
+    {#if c.lines_changed_since_sent}<span class="tag warn" title="The quoted lines differ in the latest snapshot">lines changed</span>{/if}
+    {#if c.outdated && !c.lines_changed_since_sent}<span class="tag err" title="The quoted lines no longer exist">lines gone</span>{/if}
+    <span class="sp"></span>
+    {#if c.status === 'pending'}
+      <button class="ghost" onclick={() => editComment(c)} title="Edit (e)">Edit</button>
+      <button class="ghost" onclick={() => deleteComment(c)} title="Delete (dd)">Delete</button>
+      <button onclick={() => sendComments(c.task_id, [c.id])} title="Send just this comment as a steer (s)">Send <kbd>s</kbd></button>
+    {:else}
+      <button class="ghost" onclick={() => setCommentStatus(c, c.status === 'resolved' ? 'sent' : 'resolved')} title="Resolve / reopen (r)">{c.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
+      <button class="ghost" onclick={() => replyToComment(c)} title="Reply as a new comment (R)">Reply</button>
+    {/if}
+  </div>
+  {#if showQuote}<pre class="q">{c.quote.join('\n')}</pre>{/if}
+  {#if editing}
+    <CommentEditor {label} flush />
+  {:else}
+    <div class="body">{c.body}</div>
+  {/if}
+</div>
+
+<style>
+  .card { margin: 4px 8px 6px 56px; padding: 6px 10px; border: 1px solid var(--border-strong); border-left: 3px solid var(--fg-faint); border-radius: 8px; background: var(--bg-elev); font: 13px/1.45 var(--sans); white-space: normal; text-align: left; }
+  .card.pending { border-left-color: var(--warn); }
+  .card.sent { border-left-color: var(--accent); }
+  .card.resolved { border-left-color: var(--ok); opacity: 0.75; }
+  .card.warn { border-color: var(--warn); }
+  .card.gone { border-color: var(--err); }
+  .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px; }
+  .sp { flex: 1; }
+  .rng { color: var(--fg-dim); }
+  .pill { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border-strong); color: var(--fg-dim); }
+  .pill.pending { color: var(--warn); border-color: var(--warn); }
+  .pill.sent { color: var(--accent); border-color: var(--accent); }
+  .pill.resolved { color: var(--ok); border-color: var(--ok); }
+  .tag { font-size: 10.5px; padding: 0 6px; border-radius: 4px; background: var(--bg-sunk); color: var(--fg-dim); }
+  .tag.warn { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); font-weight: 600; }
+  .tag.err { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); font-weight: 600; }
+  .meta button { padding: 0 7px; font-size: 11.5px; }
+  .body { white-space: pre-wrap; margin-top: 3px; overflow-wrap: anywhere; }
+  .q { margin: 4px 0 0; padding: 4px 8px; background: var(--bg-sunk); border-radius: 5px; font: 11.5px/1.4 var(--mono); overflow-x: auto; }
+</style>

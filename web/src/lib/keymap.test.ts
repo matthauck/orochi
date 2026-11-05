@@ -68,9 +68,53 @@ describe('SequenceMatcher', () => {
     for (const b of DEFAULT_BINDINGS) {
       const k = new SequenceMatcher(DEFAULT_BINDINGS);
       const toks = b.keys.split(' ');
-      let r = k.feed(toks[0]);
-      for (const t of toks.slice(1)) r = k.feed(t);
+      const sc = b.scope ? [b.scope] : [];
+      let r = k.feed(toks[0], sc);
+      for (const t of toks.slice(1)) r = k.feed(t, sc);
       expect(r).toMatchObject({ kind: 'match', command: b.command });
+    }
+  });
+});
+
+describe('scoped bindings', () => {
+  it('`s` snoozes in the list but sends a comment on a focused comment', () => {
+    expect(m().feed('s', ['list'])).toMatchObject({ kind: 'match', command: 'task.snooze' });
+    expect(m().feed('s', ['comment', 'diff', 'pane'])).toMatchObject({ kind: 'match', command: 'comment.send' });
+    expect(m().feed('s', ['pane'])).toMatchObject({ kind: 'none' });
+    expect(m().feed('s', [])).toMatchObject({ kind: 'none' });
+  });
+  it('v / c only exist in the diff scope', () => {
+    expect(m().feed('v', ['diff', 'pane'])).toMatchObject({ kind: 'match', command: 'diff.select' });
+    expect(m().feed('c', ['diff'])).toMatchObject({ kind: 'match', command: 'diff.comment' });
+    expect(m().feed('v', ['pane', 'list']).kind).toBe('none');
+    expect(m().feed('c', ['list']).kind).toBe('none');
+  });
+  it('esc cancels selection when selecting, else goes back; ordering decides', () => {
+    expect(m().feed('esc', ['select', 'diff', 'pane'])).toMatchObject({ command: 'diff.cancel' });
+    expect(m().feed('esc', ['diff', 'pane'])).toMatchObject({ command: 'pane.back' });
+  });
+  it('ctrl-enter sends only with the pane scope; global bindings stay live everywhere', () => {
+    expect(m().feed('ctrl-enter', ['pane'])).toMatchObject({ command: 'comments.send' });
+    expect(m().feed('ctrl-enter', ['list']).kind).toBe('none');
+    expect(m().feed('j', ['comment'])).toMatchObject({ command: 'nav.down' });
+    expect(m().feed('ctrl-k', [])).toMatchObject({ command: 'palette.open' });
+  });
+  it('multi-key scoped sequences: dd deletes a comment, [c ]c navigate', () => {
+    const k = m();
+    expect(k.feed('d', ['comment']).kind).toBe('pending');
+    expect(k.feed('d', ['comment'])).toMatchObject({ command: 'comment.delete' });
+    expect(m().feed('d', ['diff']).kind).toBe('none');
+    const k2 = m();
+    k2.feed(']', ['diff']);
+    expect(k2.feed('c', ['diff'])).toMatchObject({ command: 'comment.next' });
+  });
+  it('no two bindings share the same keys within one scope or against an unscoped binding', () => {
+    const seen = new Map<string, string[]>();
+    for (const b of DEFAULT_BINDINGS) seen.set(b.keys, [...(seen.get(b.keys) ?? []), b.scope ?? '*']);
+    for (const [keys, scopes] of seen) {
+      expect(new Set(scopes).size, `${keys}: ${scopes}`).toBe(scopes.length);
+      // an unscoped binding must not be shadowed by a scoped one unless intended (esc)
+      if (scopes.includes('*') && scopes.length > 1) expect(['esc'], keys).toContain(keys);
     }
   });
 });

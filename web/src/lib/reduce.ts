@@ -1,6 +1,7 @@
 // Pure event reducer: applies one WS event to the client state (mutating; callers pass a reactive proxy).
 
 import type {
+  Comment,
   InboxItem,
   OrchEvent,
   PendingPermission,
@@ -20,6 +21,8 @@ export interface State {
   turns: Record<string, TurnRecord[]>;
   /** Bumped on `diff_changed`; live diff views refetch when it changes. */
   diffVersion: Record<string, number>;
+  /** M2: line comments per task, ascending by created_at. */
+  comments: Record<string, Comment[]>;
 }
 
 export function emptyState(): State {
@@ -32,6 +35,7 @@ export function emptyState(): State {
     transcripts: {},
     turns: {},
     diffVersion: {},
+    comments: {},
   };
 }
 
@@ -62,6 +66,17 @@ function upsertBy<T>(list: T[], item: T, same: (a: T) => boolean) {
   else list.push(item);
 }
 
+export function upsertComment(s: State, c: Comment): void {
+  s.comments[c.task_id] ??= [];
+  const list = s.comments[c.task_id];
+  const i = list.findIndex((x) => x.id === c.id);
+  if (i >= 0) list[i] = c;
+  else {
+    list.push(c);
+    list.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1));
+  }
+}
+
 export interface Effects {
   /** Inbox membership changed: caller should refetch `GET /api/inbox`. */
   refetchInbox?: boolean;
@@ -79,6 +94,7 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
       delete s.tasks[ev.task_id];
       delete s.transcripts[ev.task_id];
       delete s.turns[ev.task_id];
+      delete s.comments[ev.task_id];
       s.inbox = s.inbox.filter((i) => i.task_id !== ev.task_id);
       return {};
     case 'session_state_changed': {
@@ -127,6 +143,18 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
       return { refetchInbox: true };
     case 'repo_updated':
       upsertBy(s.repos, ev.repo, (r) => r.id === ev.repo.id);
+      return {};
+    case 'comment_created':
+    case 'comment_updated':
+      upsertComment(s, ev.comment);
+      return {};
+    case 'comment_deleted': {
+      const list = s.comments[ev.task_id];
+      if (list) s.comments[ev.task_id] = list.filter((c) => c.id !== ev.comment_id);
+      return {};
+    }
+    case 'comments_sent':
+      for (const c of ev.comments) upsertComment(s, c);
       return {};
   }
 }

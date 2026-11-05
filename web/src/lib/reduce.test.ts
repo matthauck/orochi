@@ -102,3 +102,26 @@ describe('applyEvent', () => {
     expect(s.repos[0].name).toBe('b');
   });
 });
+
+describe('comment events', () => {
+  const c = (over: Record<string, unknown> = {}) =>
+    ({ id: 'C1', task_id: 'T1', created_at: '1', status: 'pending', body: 'x', ...over }) as never;
+  it('created / updated upsert by id, deleted removes', () => {
+    const s = emptyState();
+    applyEvent(s, { type: 'comment_created', comment: c() });
+    applyEvent(s, { type: 'comment_created', comment: c({ id: 'C2', created_at: '2' }) });
+    applyEvent(s, { type: 'comment_updated', comment: c({ body: 'y', outdated: true }) });
+    expect(s.comments.T1.map((x) => x.id)).toEqual(['C1', 'C2']);
+    expect(s.comments.T1[0].body).toBe('y');
+    applyEvent(s, { type: 'comment_deleted', task_id: 'T1', comment_id: 'C1' });
+    expect(s.comments.T1.map((x) => x.id)).toEqual(['C2']);
+  });
+  it('comments_sent upserts every returned comment; task_removed drops them', () => {
+    const s = emptyState();
+    applyEvent(s, { type: 'comment_created', comment: c() });
+    applyEvent(s, { type: 'comments_sent', task_id: 'T1', comment_ids: ['C1'], comments: [c({ status: 'sent' })], message_text: 'm', queued: false });
+    expect(s.comments.T1[0].status).toBe('sent');
+    applyEvent(s, { type: 'task_removed', task_id: 'T1' });
+    expect(s.comments.T1).toBeUndefined();
+  });
+});

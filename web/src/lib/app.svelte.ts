@@ -1,11 +1,12 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
-import type { DiffView } from './diffmodel';
+import type { DiffView, LineAnchor } from './diffmodel';
+import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { buildSections, flatItems, type ListItem, type ListMode, type Section } from './lists';
 import { createMockApi } from './mock';
 import { applyEvent, emptyState, upsertEntry, type State } from './reduce';
-import type { Decision, TaskView } from './types';
+import type { Comment, CommentAnchor, Decision, TaskView } from './types';
 
 initFromUrl();
 export const mock = isMock();
@@ -42,6 +43,7 @@ export const ui = $state({
   diff: { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 } as DiffView,
   diffFiles: [] as string[],
   pendingKeys: '',
+  tray: { open: true, note: '' },
   toasts: [] as Array<{ id: number; text: string; kind: 'info' | 'error' }>,
   now: Date.now(),
 });
@@ -73,7 +75,35 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
 export const diffCtl: {
   nextFile?: () => void; prevFile?: () => void; nextHunk?: () => void; prevHunk?: () => void;
   scrollToFile?: (path: string) => void;
+  /** M2: move the line cursor (extends the range in select mode). */
+  move?: (delta: number) => void;
+  /** M2: enter/leave line-select mode at the cursor (or hovered / first visible line). */
+  select?: () => void;
+  /** M2: open the comment editor for the selected range (or the cursor line). */
+  comment?: () => void;
+  /** M2: where the comment editor should anchor a reply to `c` in the current view. */
+  viewOf?: () => ViewSnapshot;
 } = {};
+
+/** M2: diff line cursor, selection and the inline comment editor. Lives outside DiffView so commands can drive it. */
+export interface CommentEditor {
+  mode: 'new' | 'edit' | 'reply';
+  /** Anchor for `new`/`reply` (what gets POSTed). */
+  anchor?: CommentAnchor;
+  quote?: string[];
+  /** Row key (`path:side:endLine`) under which the editor renders. */
+  endKey?: string;
+  commentId?: string;
+  replyTo?: string;
+  text: string;
+}
+export const diffSel = $state({
+  cursor: null as LineAnchor | null,
+  select: null as null | { anchor: LineAnchor; head: LineAnchor },
+  editor: null as CommentEditor | null,
+  /** Comment id the diff view should scroll to and focus once it is rendered. */
+  jumpTo: null as string | null,
+});
 
 // ---------- sync ----------
 const transcriptLoaded = new Set<string>();
@@ -126,9 +156,10 @@ export async function loadTask(id: string, force = false) {
     store.transcripts[id] ??= [];
     const list = store.transcripts[id];
     const after = transcriptLoaded.has(id) ? Math.max(0, (list[list.length - 1]?.seq ?? 1) - 1) : 0;
-    const [tr, turns] = await Promise.all([api.transcript(id, after), api.turns(id)]);
+    const [tr, turns, comments] = await Promise.all([api.transcript(id, after), api.turns(id), api.listComments(id)]);
     for (const e of tr.entries) upsertEntry(list, e);
     store.turns[id] = turns;
+    store.comments[id] = comments;
     transcriptLoaded.add(id);
   } catch (e) {
     toast(errMsg(e), 'error');
@@ -177,6 +208,9 @@ export function openTask(id: string, opts: { focusPane?: boolean } = {}) {
     ui.taskId = id;
     ui.diff = { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 };
     ui.diffFiles = [];
+    diffSel.cursor = null;
+    diffSel.select = null;
+    diffSel.editor = null;
   }
   ui.mobilePane = true;
   if (opts.focusPane ?? true) ui.focus = 'pane';
@@ -255,6 +289,120 @@ export async function discoverRepos() {
     toast(`Imported ${r.imported.length}, already known ${r.already_known}`);
     store.repos = await api.listRepos();
   }
+}
+
+// ---------- M2: line comments ----------
+export const commentsFor = (taskId: string): Comment[] => store.comments[taskId] ?? [];
+export const pendingComments = (taskId: string): Comment[] => commentsFor(taskId).filter((c) => c.status === 'pending');
+export const findComment = (id: string | null): Comment | undefined =>
+  id && ui.taskId ? commentsFor(ui.taskId).find((c) => c.id === id) : undefined;
+
+function putComment(c: Comment) {
+  const list = (store.comments[c.task_id] ??= []);
+  const i = list.findIndex((x) => x.id === c.id);
+  if (i >= 0) list[i] = c;
+  else list.push(c);
+}
+
+/** Id of the comment card holding DOM focus (scope `comment`). */
+export function focusedCommentId(): string | null {
+  const el = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null);
+  return el?.closest?.<HTMLElement>('[data-comment]')?.dataset.comment ?? null;
+}
+
+export async function saveEditor(): Promise<boolean> {
+  const ed = diffSel.editor;
+  const taskId = ui.taskId;
+  if (!ed || !taskId) return false;
+  const body = ed.text.trim();
+  if (!body) return false;
+  if (ed.mode === 'edit' && ed.commentId) {
+    const c = await guard(api.updateComment(taskId, ed.commentId, { body }));
+    if (c) putComment(c);
+    if (c) diffSel.editor = null;
+    return !!c;
+  }
+  if (!ed.anchor || !ed.quote) return false;
+  const c = await guard(api.createComment(taskId, { anchor: ed.anchor, quote: ed.quote, body, reply_to: ed.replyTo ?? null }));
+  if (c) {
+    putComment(c);
+    diffSel.editor = null;
+    diffSel.select = null;
+    toast('Comment saved as pending');
+  }
+  return !!c;
+}
+
+export function cancelEditor() {
+  diffSel.editor = null;
+}
+
+export function editComment(c: Comment) {
+  if (c.status !== 'pending') return toast('Only pending comments can be edited');
+  diffSel.editor = { mode: 'edit', commentId: c.id, text: c.body };
+}
+
+export function replyToComment(c: Comment) {
+  const v = diffCtl.viewOf?.() ?? { snapshot: 'live', latest: true };
+  const r = displayRange(c, v) ?? { start: c.anchor.start_line, end: c.anchor.end_line };
+  diffSel.editor = {
+    mode: 'reply',
+    replyTo: c.id,
+    text: '',
+    quote: c.quote,
+    anchor: { ...c.anchor, start_line: r.start, end_line: r.end },
+    endKey: `${c.anchor.path}:${c.anchor.side}:${r.end}`,
+  };
+}
+
+export async function deleteComment(c: Comment) {
+  if (c.status !== 'pending') return toast('Only pending comments can be deleted; resolve it instead');
+  const r = await guard(api.deleteComment(c.task_id, c.id).then(() => true));
+  if (r) {
+    store.comments[c.task_id] = commentsFor(c.task_id).filter((x) => x.id !== c.id);
+    toast('Comment deleted');
+  }
+}
+
+export async function setCommentStatus(c: Comment, status: 'resolved' | 'sent') {
+  const r = await guard(api.updateComment(c.task_id, c.id, { status }));
+  if (r) putComment(r);
+}
+
+/** Send pending comments (all, or `ids`) as ONE message. Returns true on success. */
+export async function sendComments(taskId: string, ids?: string[], note?: string): Promise<boolean> {
+  const n = ids?.length ?? pendingComments(taskId).length;
+  if (n === 0) {
+    toast('No pending comments');
+    return false;
+  }
+  const r = await guard(api.sendComments(taskId, { comment_ids: ids, note: note?.trim() || undefined }));
+  if (!r) return false;
+  store.transcripts[taskId] ??= [];
+  upsertEntry(store.transcripts[taskId], r.entry);
+  store.comments[taskId] = await api.listComments(taskId).catch(() => commentsFor(taskId));
+  if (!ids || ids.length === n) ui.tray.note = '';
+  toast(`Sent ${r.comment_ids.length} comment${r.comment_ids.length === 1 ? '' : 's'}${r.queued ? ' (queued as steer)' : ''}`);
+  return true;
+}
+
+/** What `ctrl-enter` sends: every pending comment plus the tray note. */
+export const sendPending = () => (ui.taskId ? sendComments(ui.taskId, undefined, ui.tray.note) : Promise.resolve(false));
+
+/** Local preview of the message that Send would produce (same composer as the mock backend). */
+export const previewMessage = (taskId: string, note: string) => composeMessage(pendingComments(taskId), note);
+
+/** Scroll to a comment in the diff, switching the diff view to its snapshot when needed. */
+export function jumpToComment(c: Comment) {
+  ui.tab = 'diff';
+  ui.focus = 'pane';
+  const d = ui.diff;
+  const showsTurn = d.mode === 'turn' && d.turn === c.anchor.turn;
+  const live = d.mode === 'whole' || d.mode === 'seen' || (d.mode === 'range' && d.rangeTo === 0);
+  if (!live && !showsTurn) {
+    ui.diff = c.anchor.turn != null ? { mode: 'turn', turn: c.anchor.turn, rangeFrom: 0, rangeTo: 0 } : { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 };
+  }
+  diffSel.jumpTo = c.id;
 }
 
 export function openPalette(scope: PaletteScope = 'all') {

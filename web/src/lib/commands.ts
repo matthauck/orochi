@@ -1,10 +1,12 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
 import {
-  api, currentTask, decide, diffCtl, discoverRepos, focusedPermissionId, interrupt, items, markDone,
-  openPalette, openTask, setListMode, setTab, startNewTask, toast, toggleLayout, ui,
+  api, cancelEditor, currentTask, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
+  findComment, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openTask,
+  pendingComments, replyToComment, sendComments, sendPending, setCommentStatus, setListMode, setTab,
+  startNewTask, toast, toggleLayout, ui,
 } from './app.svelte';
-import { DEFAULT_BINDINGS, type Binding } from './keymap';
+import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
 
 export interface Command {
@@ -20,7 +22,38 @@ export interface Command {
 const hasTask = () => !!ui.taskId;
 const inDiff = () => !!ui.taskId && ui.tab === 'diff';
 
+/**
+ * Scopes live right now, most specific first (see keymap.ts `Binding.scope`):
+ * comment (a comment card has DOM focus) > select (line-select mode) > diff (Diff tab) > pane > list.
+ */
+export function activeScopes(): Scope[] {
+  const s: Scope[] = [];
+  if (focusedCommentId()) s.push('comment');
+  if (diffSel.select) s.push('select');
+  if (ui.focus === 'pane' && ui.taskId) {
+    if (ui.tab === 'diff') s.push('diff');
+    s.push('pane');
+  }
+  if (ui.focus === 'list') s.push('list');
+  return s;
+}
+
+const focusedComment = () => findComment(focusedCommentId());
+
+function stepComment(dir: 1 | -1) {
+  const cards = [...document.querySelectorAll<HTMLElement>('[data-scroll] [data-comment]')];
+  if (!cards.length) return toast('No comments in this view');
+  const i = cards.indexOf(document.activeElement?.closest<HTMLElement>('[data-comment]') as HTMLElement);
+  const next = cards[i < 0 ? (dir === 1 ? 0 : cards.length - 1) : (i + dir + cards.length) % cards.length];
+  next.focus();
+  next.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
 function move(delta: number) {
+  if (ui.focus === 'pane' && inDiff() && diffCtl.move) {
+    diffCtl.move(delta);
+    return;
+  }
   if (ui.focus === 'pane') {
     document.querySelector<HTMLElement>('[data-scroll]')?.scrollBy({ top: delta * 90, behavior: 'smooth' });
     return;
@@ -123,7 +156,21 @@ export const COMMANDS: Command[] = [
   { id: 'diff.seen', title: 'Diff: since I looked', category: 'Diff', when: hasTask, run: diffMode('seen') },
   { id: 'diff.layout', title: 'Diff: toggle side-by-side / unified', category: 'Diff', run: toggleLayout },
   { id: 'diff.markSeen', title: 'Diff: mark as seen', category: 'Diff', when: hasTask, run: () => void api.markSeen(ui.taskId!).then(() => toast('Marked as seen')) },
-  // M2 hooks (not implemented): diff.select (v), diff.comment (c), comments.send (ctrl-enter)
+
+  // ---- M2: line comments (scopes in keymap.ts; `when` only checks state so the palette can run them) ----
+  { id: 'diff.select', title: 'Diff: select lines (j/k extends)', category: 'Comments', when: () => inDiff() && !!diffCtl.select, run: () => diffCtl.select?.() },
+  { id: 'diff.comment', title: 'Diff: comment on selection / line', category: 'Comments', when: () => inDiff() && !!diffCtl.comment, run: () => diffCtl.comment?.() },
+  { id: 'diff.cancel', title: 'Diff: cancel line selection', category: 'Comments', hidden: true, when: () => !!diffSel.select, run: () => { diffSel.select = null; cancelEditor(); } },
+  { id: 'comment.prev', title: 'Comment: previous', category: 'Comments', when: inDiff, run: () => stepComment(-1) },
+  { id: 'comment.next', title: 'Comment: next', category: 'Comments', when: inDiff, run: () => stepComment(1) },
+  { id: 'comment.send', title: 'Comment: send this one now (single steer)', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => void sendComments(ui.taskId!, [focusedCommentId()!]) },
+  { id: 'comment.edit', title: 'Comment: edit (pending)', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => editComment(focusedComment()!) },
+  { id: 'comment.delete', title: 'Comment: delete (pending)', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => void deleteComment(focusedComment()!) },
+  { id: 'comment.resolve', title: 'Comment: resolve / reopen', category: 'Comments', when: () => !!focusedComment(), run: () => { const c = focusedComment()!; if (c.status === 'resolved') void setCommentStatus(c, 'sent'); else void setCommentStatus(c, 'resolved'); } },
+  { id: 'comment.reply', title: 'Comment: reply (new comment)', category: 'Comments', when: () => !!focusedComment(), run: () => replyToComment(focusedComment()!) },
+  { id: 'comments.send', title: 'Comments: send all pending as steering', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => void sendPending() },
+  { id: 'comments.tray', title: 'Comments: toggle pending tray', category: 'Comments', when: hasTask, run: () => (ui.tray.open = !ui.tray.open) },
+  { id: 'comments.note', title: 'Comments: write overall note', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => { ui.tray.open = true; queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-tray-note]')?.focus()); } },
 ];
 
 export const REGISTRY = new Map(COMMANDS.map((c) => [c.id, c]));

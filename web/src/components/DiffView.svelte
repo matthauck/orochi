@@ -1,8 +1,14 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
-  import { api, diffCtl, errMsg, store, toggleLayout, ui } from '../lib/app.svelte';
-  import { fileSig, fileTree, isLive, refsFor } from '../lib/diffmodel';
+  import { onMount, tick, untrack } from 'svelte';
+  import { api, commentsFor, diffCtl, diffSel, errMsg, store, toast, toggleLayout, ui } from '../lib/app.svelte';
+  import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
+  import {
+    anchorKey, fileSig, fileTree, isLive, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor,
+    sameLine, stepCursor, stepHead, type LineAnchor,
+  } from '../lib/diffmodel';
   import type { DiffResponse, TaskView } from '../lib/types';
+  import CommentCard from './CommentCard.svelte';
+  import CommentEditor from './CommentEditor.svelte';
   import DiffFileView from './DiffFileView.svelte';
 
   let { task }: { task: TaskView } = $props();
@@ -95,7 +101,175 @@
     if (el && scroller) scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 2, behavior: 'smooth' });
   }
 
+  // ---- M2: line cursor, selection, comments ----
+  const visibleFiles = $derived((data ? fileTree(data.files).flatMap((r) => (r.file ? [r.file] : [])) : []).filter((f) => !isViewed(f.path, fileSig(f))));
+  const items = $derived(navItems(visibleFiles));
+  const turnOf = $derived(data?.to.startsWith('turn:') ? Number(data.to.slice(5)) : null);
+  const view: ViewSnapshot = $derived({
+    snapshot: data?.to_commit ?? 'live',
+    latest: data ? data.to === 'live' || turnOf === task.turn_count : true,
+  });
+  const comments = $derived(commentsFor(task.id));
+  const byLine = $derived(commentsByLine(comments, view));
+  // Latest-state comments whose line is not rendered anywhere in this diff (file untouched / line out of context).
+  const allKeys = $derived(new Set(navItems(data?.files ?? []).map((i) => anchorKey(i))));
+  const orphans = $derived(
+    view.latest && data ? comments.filter((c) => { const e = displayEnd(c, view); return e === null || !allKeys.has(`${c.anchor.path}:${c.anchor.side}:${e}`); }) : [],
+  );
+  const range = $derived(diffSel.select ? rangeOf(items, diffSel.select.anchor, diffSel.select.head) : null);
+  const hot = $derived.by(() => {
+    const keys = new Set<string>();
+    const ed = diffSel.editor;
+    if (range) rangeKeys(range).forEach((k) => keys.add(k));
+    else if (ed?.anchor && ed.mode === 'new')
+      rangeKeys({ path: ed.anchor.path, side: ed.anchor.side, start: ed.anchor.start_line, end: ed.anchor.end_line }).forEach((k) => keys.add(k));
+    return keys;
+  });
+  const cursorKey = $derived(ui.focus === 'pane' && diffSel.cursor ? anchorKey(diffSel.cursor) : null);
+  const lineClass = (key: string) => (hot.has(key) ? (key === cursorKey ? 'cur sel' : 'sel') : key === cursorKey ? 'cur' : '');
+  const hasExtras = (a: LineAnchor) => {
+    const k = anchorKey(a);
+    return byLine.has(k) || (!!diffSel.editor && diffSel.editor.mode !== 'edit' && diffSel.editor.endKey === k);
+  };
+  const lineLabel = (r: { path: string; side: string; start: number; end: number }) =>
+    `${r.path}:${r.start === r.end ? r.start : `${r.start}-${r.end}`}${r.side === 'old' ? ' (old)' : ''}`;
+
+  const cellFor = (key: string) =>
+    [...(scroller?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])].find((e) => e.dataset.anchor === key);
+  function reveal(a: LineAnchor) {
+    const el = cellFor(anchorKey(a));
+    if (!el || !scroller) return;
+    const sr = scroller.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.top < sr.top + 44) scroller.scrollBy({ top: r.top - sr.top - 60 });
+    else if (r.bottom > sr.bottom - 24) scroller.scrollBy({ top: r.bottom - sr.bottom + 60 });
+  }
+  function firstVisible(): LineAnchor | null {
+    if (!scroller) return null;
+    const top = scroller.getBoundingClientRect().top + 44;
+    for (const el of scroller.querySelectorAll<HTMLElement>('[data-anchor]')) {
+      if (el.getBoundingClientRect().top >= top) {
+        const a = parseAnchorKey(el.dataset.anchor ?? '');
+        if (a && items.some((x) => sameLine(x, a))) return a;
+      }
+    }
+    return items[0] ?? null;
+  }
+  let hover: LineAnchor | null = null;
+  function ensureCursor(): LineAnchor | null {
+    if (diffSel.cursor && items.some((x) => sameLine(x, diffSel.cursor))) return diffSel.cursor;
+    const c = hover && items.some((x) => sameLine(x, hover)) ? hover : firstVisible();
+    diffSel.cursor = c;
+    return c;
+  }
+  function moveCursor(delta: number) {
+    if (!items.length) return;
+    if (diffSel.select) {
+      const head = stepHead(items, diffSel.select.anchor, diffSel.select.head, delta);
+      diffSel.select.head = head;
+      diffSel.cursor = head;
+      reveal(head);
+      return;
+    }
+    const placed = diffSel.cursor && items.some((x) => sameLine(x, diffSel.cursor));
+    const n = placed ? stepCursor(items, diffSel.cursor, delta) : ensureCursor();
+    if (n) {
+      diffSel.cursor = { path: n.path, side: n.side, line: n.line };
+      reveal(diffSel.cursor);
+    }
+  }
+  function toggleSelect() {
+    if (diffSel.select) {
+      diffSel.select = null;
+      return;
+    }
+    const c = ensureCursor();
+    if (!c) return toast('No lines to select');
+    diffSel.select = { anchor: c, head: c };
+    ui.focus = 'pane';
+  }
+  function openEditor() {
+    const c = diffSel.select ? diffSel.select.anchor : ensureCursor();
+    if (!c) return toast('No lines to comment on');
+    const r = rangeOf(items, c, diffSel.select ? diffSel.select.head : c);
+    if (!r) return toast('Select contiguous lines in one file and side');
+    diffSel.editor = {
+      mode: 'new',
+      text: '',
+      quote: r.quote,
+      endKey: `${r.path}:${r.side}:${r.end}`,
+      anchor: { snapshot: view.snapshot, turn: turnOf, path: r.path, start_line: r.start, end_line: r.end, side: r.side },
+    };
+    diffSel.select = null;
+    diffSel.cursor = { path: r.path, side: r.side, line: r.end };
+  }
+
+  // mouse: click = cursor, shift-click / drag = range
+  let dragFrom = $state<LineAnchor | null>(null);
+  const lineAt = (e: Event): LineAnchor | null => {
+    const t = e.target as HTMLElement | null;
+    if (!t?.closest || t.closest('.extras')) return null;
+    const el = t.closest<HTMLElement>('[data-anchor]');
+    return el ? parseAnchorKey(el.dataset.anchor ?? '') : null;
+  };
+  function onDown(e: MouseEvent) {
+    if (e.button !== 0) return;
+    const a = lineAt(e);
+    if (!a) return;
+    ui.focus = 'pane';
+    if (e.shiftKey) {
+      const base = diffSel.select?.anchor ?? diffSel.cursor ?? a;
+      const head = reachHead(items, base, a);
+      diffSel.select = { anchor: base, head };
+      diffSel.cursor = head;
+      e.preventDefault();
+      return;
+    }
+    diffSel.cursor = a;
+    diffSel.select = null;
+    dragFrom = a;
+  }
+  function onOver(e: MouseEvent) {
+    const a = lineAt(e);
+    if (!a) return;
+    if (!dragFrom) {
+      hover = a;
+      return;
+    }
+    if (sameLine(a, dragFrom) && !diffSel.select) return;
+    const head = reachHead(items, dragFrom, a);
+    diffSel.select = { anchor: dragFrom, head };
+    diffSel.cursor = head;
+    window.getSelection()?.removeAllRanges();
+  }
+
+  // jump from the tray: scroll to and focus the comment card once it is rendered
+  $effect(() => {
+    const id = diffSel.jumpTo;
+    data; loading; byLine;
+    if (!id || !data || loading) return;
+    void tick().then(() => {
+      const el = [...(scroller?.querySelectorAll<HTMLElement>('[data-comment]') ?? [])].find((e) => e.dataset.comment === id);
+      if (el) {
+        el.scrollIntoView({ block: 'center' });
+        el.focus();
+        diffSel.jumpTo = null;
+      } else {
+        setTimeout(() => {
+          if (diffSel.jumpTo === id) {
+            diffSel.jumpTo = null;
+            toast('That comment is not visible in this diff view');
+          }
+        }, 700);
+      }
+    });
+  });
+
   onMount(() => {
+    diffCtl.move = moveCursor;
+    diffCtl.select = toggleSelect;
+    diffCtl.comment = openEditor;
+    diffCtl.viewOf = () => view;
     diffCtl.nextFile = () => go('[data-file]', 1);
     diffCtl.prevFile = () => go('[data-file]', -1);
     diffCtl.nextHunk = () => go('[data-hunk]', 1);
@@ -132,6 +306,16 @@
   const step = (d: number) => (ui.diff.turn = Math.max(1, Math.min(nTurns, ui.diff.turn + d)));
 </script>
 
+<svelte:window onmouseup={() => (dragFrom = null)} />
+
+{#snippet extras(a: LineAnchor)}
+  {@const k = anchorKey(a)}
+  {#each byLine.get(k) ?? [] as c (c.id)}<CommentCard {c} {view} />{/each}
+  {#if diffSel.editor && diffSel.editor.mode !== 'edit' && diffSel.editor.endKey === k && diffSel.editor.anchor}
+    {#key diffSel.editor}<CommentEditor label={lineLabel({ path: diffSel.editor.anchor.path, side: diffSel.editor.anchor.side, start: diffSel.editor.anchor.start_line, end: diffSel.editor.anchor.end_line })} />{/key}
+  {/if}
+{/snippet}
+
 <div class="wrap">
   <div class="bar">
     <div class="seg" role="group" aria-label="Diff view">
@@ -162,6 +346,12 @@
     {/if}
 
     <span class="spacer"></span>
+    {#if diffSel.cursor || diffSel.select}
+      <span class="selbar">
+        <button class:on={!!diffSel.select} onclick={toggleSelect} title="Select lines (v), then j/k to extend">Select <kbd>v</kbd></button>
+        <button class="primary" onclick={openEditor} title="Comment on the selection or cursor line (c)">Comment{range ? ` ${range.start === range.end ? 'L' + range.start : `L${range.start}-${range.end}`}` : ''} <kbd>c</kbd></button>
+      </span>
+    {/if}
     {#if live}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
     {#if data}<span class="stats dim">{data.stats.files} files <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span> · {viewedCount} viewed</span>{/if}
     <button class="ghost hide-sm" onclick={() => (showTree = !showTree)} title="Toggle file tree">Files</button>
@@ -186,7 +376,8 @@
       </nav>
     {/if}
 
-    <div class="scroll" data-scroll bind:this={scroller} bind:clientWidth={width} onscroll={onScroll}>
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_mouse_events_have_key_events -->
+    <div class="scroll" data-scroll bind:this={scroller} bind:clientWidth={width} onscroll={onScroll} onmousedown={onDown} onmouseover={onOver} class:dragging={!!dragFrom && !!diffSel.select}>
       {#if error}
         <div class="msg err">{error}</div>
       {:else if !data}
@@ -194,8 +385,14 @@
       {:else if data.files.length === 0}
         <div class="msg">No changes in this view.</div>
       {:else}
+        {#if orphans.length > 0}
+          <div class="orph">
+            <div class="oh">{orphans.length} comment{orphans.length === 1 ? '' : 's'} not shown in this diff (lines unchanged or gone)</div>
+            {#each orphans as c (c.id)}<CommentCard {c} {view} showQuote />{/each}
+          </div>
+        {/if}
         {#each ordered as f (f.path)}
-          <DiffFileView file={f} {layout} viewed={isViewed(f.path, fileSig(f))} onToggleViewed={() => toggleViewed(f.path, fileSig(f))} />
+          <DiffFileView file={f} {layout} viewed={isViewed(f.path, fileSig(f))} onToggleViewed={() => toggleViewed(f.path, fileSig(f))} lineExtras={extras} {hasExtras} {lineClass} />
         {/each}
       {/if}
     </div>
@@ -227,6 +424,11 @@
   .name.done { color: var(--fg-faint); text-decoration: line-through; }
   .st { font: 700 9.5px var(--mono); color: var(--fg-faint); }
   .st-added { color: var(--ok); } .st-deleted { color: var(--err); } .st-modified { color: var(--accent); }
+  .selbar { display: inline-flex; gap: 6px; }
+  .selbar button.on { background: var(--accent); color: var(--accent-fg); }
+  .orph { border: 1px solid var(--err); border-radius: 8px; margin-bottom: 12px; padding-bottom: 4px; background: var(--bg-elev); }
+  .oh { padding: 4px 10px; color: var(--err); font-size: 12px; font-weight: 600; }
+  .scroll.dragging { user-select: none; }
   .scroll { flex: 1; min-width: 0; overflow: auto; padding: 12px; }
   .msg { color: var(--fg-dim); padding: 30px; text-align: center; }
   .msg.err { color: var(--err); }

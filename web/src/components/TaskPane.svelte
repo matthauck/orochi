@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { currentTask, interrupt, markDone, setTab, ui } from '../lib/app.svelte';
+  import { currentTask, interrupt, markDone, pendingComments, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import Transcript from './Transcript.svelte';
   import DiffView from './DiffView.svelte';
+  import CommentTray from './CommentTray.svelte';
 
   const task = $derived(currentTask());
+  const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
 </script>
 
@@ -37,7 +39,7 @@
     <div class="tabs" role="tablist">
       {#each tabs as [id, label, key]}
         <button role="tab" aria-selected={ui.tab === id} class="ghost" class:active={ui.tab === id} onclick={() => setTab(id)}>
-          {label} <kbd>{key}</kbd>
+          {label}{#if id === 'diff' && pendingCount > 0} <span class="badge" title="{pendingCount} pending comment{pendingCount === 1 ? '' : 's'}">{pendingCount}</span>{/if} <kbd>{key}</kbd>
         </button>
       {/each}
     </div>
@@ -54,6 +56,7 @@
         </div>
       {/if}
     </div>
+    {#key task.id}<CommentTray {task} />{/key}
   </div>
 {/if}
 
@@ -69,6 +72,7 @@
   .tabs { display: flex; gap: 2px; padding: 4px 10px 0; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
   .tabs button { border-radius: 5px 5px 0 0; padding: 4px 12px; color: var(--fg-dim); border-bottom: 2px solid transparent; }
   .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+  .badge { background: var(--warn); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 10.5px; font-weight: 700; }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-dim); }
   .dim { color: var(--fg-faint); }

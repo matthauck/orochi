@@ -5,15 +5,19 @@
 
   // Group bindings by command category, straight from the registry.
   const groups = $derived.by(() => {
-    const byCat = new Map<string, Array<{ title: string; keys: string[] }>>();
+    const byCat = new Map<string, Array<{ title: string; keys: string[]; scope?: string }>>();
     const byCmd = new Map<string, string[]>();
-    for (const b of bindings) byCmd.set(b.command, [...(byCmd.get(b.command) ?? []), formatKeys(b.keys)]);
+    const scopeOf = new Map<string, string | undefined>();
+    for (const b of bindings) {
+      byCmd.set(b.command, [...(byCmd.get(b.command) ?? []), formatKeys(b.keys)]);
+      if (!scopeOf.has(b.command)) scopeOf.set(b.command, b.scope);
+    }
     for (const [id, keys] of byCmd) {
       const c = REGISTRY.get(id);
       if (!c) continue;
       const title = c.hidden && id !== 'palette.open' ? hiddenTitle(id, c.title) : c.title;
       const arr = byCat.get(c.category) ?? [];
-      arr.push({ title, keys });
+      arr.push({ title, keys, scope: scopeOf.get(id) });
       byCat.set(c.category, arr);
     }
     return [...byCat.entries()];
@@ -29,7 +33,7 @@
         <section>
           <h4>{cat}</h4>
           {#each rows as r}
-            <div class="r"><span>{r.title}</span><span class="ks">{#each r.keys as k}<kbd>{k}</kbd>{/each}</span></div>
+            <div class="r"><span>{r.title}{#if r.scope}<em class="sc"> · {r.scope}</em>{/if}</span><span class="ks">{#each r.keys as k}<kbd>{k}</kbd>{/each}</span></div>
           {/each}
         </section>
       {/each}
@@ -38,6 +42,8 @@
         <div class="r"><span>Send message</span><span class="ks"><kbd>enter</kbd><kbd>⌃enter</kbd></span></div>
         <div class="r"><span>Newline</span><span class="ks"><kbd>shift enter</kbd></span></div>
         <div class="r"><span>Leave field</span><span class="ks"><kbd>esc</kbd></span></div>
+        <div class="r"><span>Save comment (comment editor)</span><span class="ks"><kbd>⌃enter</kbd></span></div>
+        <div class="r"><span>Cancel comment editor</span><span class="ks"><kbd>esc</kbd></span></div>
         <div class="r"><span>Palette prefixes</span><span class="ks"><kbd>&gt;</kbd><kbd>/</kbd></span></div>
       </section>
     </div>
@@ -52,5 +58,6 @@
   section { break-inside: avoid; margin-bottom: 12px; }
   h4 { margin: 8px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--fg-faint); }
   .r { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+  .sc { color: var(--fg-faint); font-size: 11px; font-style: normal; }
   .ks { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 </style>
