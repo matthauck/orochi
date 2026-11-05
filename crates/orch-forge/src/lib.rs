@@ -3,6 +3,7 @@
 mod auth;
 mod error;
 mod events;
+mod exclude;
 pub mod fake;
 mod github;
 mod poller;
@@ -11,6 +12,7 @@ mod types;
 pub use auth::{api_urls, gh_auth_token, resolve_token, resolve_token_with};
 pub use error::{ForgeError, Result};
 pub use events::{diff_to_events, my_role, ForgeEvent};
+pub use exclude::ExcludingForge;
 pub use github::{GitHubConfig, GitHubForge};
 pub use poller::{PollResult, PollState, Poller};
 pub use types::*;

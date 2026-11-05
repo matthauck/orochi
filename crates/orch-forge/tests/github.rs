@@ -403,3 +403,109 @@ async fn token_resolution_order() {
         )
     );
 }
+
+// ---- exclude_owners (mock server only; never real GitHub) ----
+
+fn excluding(m: &Mock, owners: &[&str]) -> GitHubForge {
+    forge(m).with_exclude_owners(owners.iter().copied())
+}
+
+fn decoded_queries(m: &Mock) -> Vec<String> {
+    m.hits()
+        .iter()
+        .map(|h| {
+            h.query
+                .replace("%3A", ":")
+                .replace("%3a", ":")
+                .replace('+', " ")
+                .replace("%20", " ")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn search_adds_negative_qualifiers_and_drops_excluded_results() {
+    let m = Mock::start().await;
+    // The server "leaks" an excluded owner's PR anyway; the client must drop it.
+    let mut v: serde_json::Value = serde_json::from_str(&fx("search_page1.json")).unwrap();
+    v["items"][1]["repository_url"] = "https://api.github.com/repos/Example-Org/secret".into();
+    m.on("GET", "/search/issues", Reply::json(&v.to_string()));
+    m.on(
+        "GET",
+        "/notifications",
+        Reply::json(&fx("notifications.json")),
+    );
+    let f = excluding(&m, &["example-org", "Other-Org"]);
+    for q in PrQuery::ALL {
+        let prs = f.search_prs(q).await.unwrap();
+        assert!(prs.iter().all(|p| p.pr.owner != "Example-Org"), "{prs:?}");
+        assert_eq!(prs.len(), 1);
+    }
+    f.search_by_author("octocat").await.unwrap();
+    let qs = decoded_queries(&m);
+    assert_eq!(qs.len(), 4);
+    for q in &qs {
+        for o in ["example-org", "other-org"] {
+            assert!(q.contains(&format!("-org:{o}")), "{q}");
+            assert!(q.contains(&format!("-user:{o}")), "{q}");
+        }
+    }
+    // Notifications from an excluded repo are dropped (acme is excluded here).
+    let f = excluding(&m, &["ACME"]);
+    let ns = f.notifications(chrono::Utc::now()).await.unwrap();
+    assert!(ns.is_empty());
+}
+
+#[tokio::test]
+async fn excluded_owner_never_produces_a_request() {
+    let m = Mock::start().await;
+    register_search(&m);
+    register_detail(&m);
+    let f = excluding(&m, &["Acme"]);
+    let pr = PrRef::new("ACME", "widgets", 42);
+    assert!(matches!(
+        f.pr_detail(&pr).await,
+        Err(ForgeError::Excluded(_))
+    ));
+    let review = DraftReview {
+        event: ReviewEvent::Comment,
+        body: "x".into(),
+        comments: vec![],
+        commit_id: None,
+    };
+    assert!(matches!(
+        f.post_review(&pr, review).await,
+        Err(ForgeError::Excluded(_))
+    ));
+    assert!(matches!(
+        f.post_reply(&pr, Some(1), "x").await,
+        Err(ForgeError::Excluded(_))
+    ));
+    assert!(matches!(
+        f.post_reply(&pr, None, "x").await,
+        Err(ForgeError::Excluded(_))
+    ));
+    let spec = PrSpec {
+        owner: "acme".into(),
+        repo: "widgets".into(),
+        title: "t".into(),
+        body: "b".into(),
+        head: "h".into(),
+        base: "main".into(),
+        draft: true,
+    };
+    assert!(matches!(
+        f.open_pr(spec).await,
+        Err(ForgeError::Excluded(_))
+    ));
+    assert!(m.hits().is_empty(), "{:?}", m.hits());
+
+    // A full search + detail cycle for a non-excluded owner never touches an excluded path.
+    let f = excluding(&m, &["example-org"]);
+    let prs = f.search_prs(PrQuery::Involves).await.unwrap();
+    f.pr_detail(&prs[0].pr).await.unwrap();
+    assert!(m
+        .hits()
+        .iter()
+        .all(|h| !h.path.to_ascii_lowercase().contains("example-org")));
+}

@@ -82,6 +82,7 @@ pub fn github_connector(cfg: ForgeConfig) -> Connector {
             let mut gc = GitHubConfig::new(cfg.host.clone());
             gc.token = cfg.token.clone().filter(|t| !t.trim().is_empty());
             gc.api_base = cfg.api_url.clone();
+            gc.exclude_owners = cfg.exclude_owners.clone();
             gc.graphql_url = cfg
                 .graphql_url
                 .clone()
@@ -316,6 +317,21 @@ impl AppState {
             pr_count: 0,
             poll_errors: vec![],
         };
+        // Whatever client the connector builds is wrapped so excluded owners never reach it.
+        let owners = cfg.exclude_owners.clone();
+        let connector: Connector = Arc::new(move || {
+            let fut = connector();
+            let owners = owners.clone();
+            Box::pin(async move {
+                let (f, me) = fut.await?;
+                let f: Arc<dyn Forge> = if owners.is_empty() {
+                    f
+                } else {
+                    Arc::new(orch_forge::ExcludingForge::new(f, owners))
+                };
+                Ok((f, me))
+            })
+        });
         let rt = Arc::new(ForgeRuntime {
             cfg,
             connector,
@@ -348,6 +364,29 @@ impl AppState {
 
     pub fn forge_runtime(&self, id: &str) -> Option<Arc<ForgeRuntime>> {
         lock(&self.forges).iter().find(|f| f.cfg.id == id).cloned()
+    }
+
+    /// Delete already-stored PRs, forge events and cached responses of every configured
+    /// forge's excluded owners (run once at startup, before polling). Returns rows removed.
+    pub async fn purge_excluded(&self) -> u64 {
+        let mut total = 0;
+        for cfg in &self.config.forges {
+            for owner in &cfg.exclude_owners {
+                match self.store.purge_forge_owner(&cfg.id, owner).await {
+                    Ok((p, e, c)) => {
+                        if p + e + c > 0 {
+                            tracing::info!(forge = %cfg.id, %owner, prs = p, events = e, etags = c,
+                                "purged excluded owner data");
+                        }
+                        total += p + e + c;
+                    }
+                    Err(err) => {
+                        tracing::warn!(forge = %cfg.id, %owner, error = %err, "exclude purge failed");
+                    }
+                }
+            }
+        }
+        total
     }
 
     /// Register the forges from config and start one poll loop each.
@@ -494,8 +533,10 @@ impl AppState {
             }
             let mut state = PollState::from_details(details);
             state.notifications_since = stored.as_ref().and_then(|s| s.notifications_since);
+            let mut poller = Poller::new(forge, me.clone(), state);
+            poller.exclude = orch_forge::ExcludeSet::new(&rt.cfg.exclude_owners);
             *conn = Some(Conn {
-                poller: Poller::new(forge, me.clone(), state),
+                poller,
                 me,
                 rate: None,
                 first_sync,
@@ -511,6 +552,9 @@ impl AppState {
         let Some(rt) = self.forge_runtime(forge_id) else {
             return;
         };
+        if rt.cfg.is_excluded(&pr.owner) {
+            return;
+        }
         let mut conn = rt.conn.lock().await;
         if let Err((m, _)) = self.ensure_conn(&rt, &mut conn).await {
             tracing::warn!(forge = forge_id, error = %m, "webhook refresh: connect failed");
@@ -641,7 +685,11 @@ impl AppState {
             by_pr.entry(ev.pr().clone()).or_default().push(ev);
         }
         let hub = self.notifier();
-        for d in &res.updated {
+        for d in res
+            .updated
+            .iter()
+            .filter(|d| !rt.cfg.is_excluded(&d.pr.owner))
+        {
             let key = PrKey::new(&forge_id, &d.pr.owner, &d.pr.repo, d.pr.number);
             let prev = self.store.find_pr(&key).await?;
             let evs = by_pr.remove(&d.pr).unwrap_or_default();

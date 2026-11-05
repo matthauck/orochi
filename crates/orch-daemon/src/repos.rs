@@ -60,6 +60,25 @@ impl AppState {
         Ok((repo, slots))
     }
 
+    /// Refuse a remote whose host is a configured forge and whose owner is on its exclude list.
+    fn check_remote_not_excluded(&self, remote_url: &str) -> ApiResult<()> {
+        let Ok(spec) = orch_git::parse_remote_url(remote_url) else {
+            return Ok(());
+        };
+        let top = spec.owner.split('/').next().unwrap_or("");
+        for f in &self.config.forges {
+            if f.host.eq_ignore_ascii_case(&spec.host)
+                && (f.is_excluded(&spec.owner) || f.is_excluded(top))
+            {
+                return Err(ApiError::BadRequest(format!(
+                    "owner {:?} is excluded for forge {:?} (exclude_owners in config); refusing to add {remote_url}",
+                    spec.owner, f.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Bare-clone `remote_url`, create the slot pool and register it.
     pub async fn add_repo(
         &self,
@@ -75,6 +94,7 @@ impl AppState {
                 "repo {remote_url} already registered"
             )));
         }
+        self.check_remote_not_excluded(remote_url)?;
         let pool = pool_size.unwrap_or(self.config.pool_size).max(1);
         let mut info = orch_git::add_repo(remote_url, &self.repos_root(), pool).await?;
         // Keep the URL the user typed as the identity (git may normalise it).

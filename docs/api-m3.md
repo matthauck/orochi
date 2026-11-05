@@ -219,7 +219,13 @@ host = "github.com"            # or a GHE host, e.g. "ghe.example.com"
 # token = "ghp_..."            # optional; else GH_TOKEN/GITHUB_TOKEN (GH_ENTERPRISE_TOKEN for GHE), else `gh auth token --hostname <host>`
 poll_interval_secs = 60        # default 60
 enabled = true                 # default true; set false to keep the entry but not poll
+exclude_owners = ["example-org"]    # case-insensitive owner/org logins; default ["example-org"] when omitted.
+                               # Setting it replaces the default; [] is allowed (no exclusion).
+```
 
+`exclude_owners` is enforced below everything else (`orch-forge`): every search gets `-org:<o> -user:<o>` qualifiers and results/notifications for those owners are dropped; `pr_detail`, `post_review`, `post_reply` and `open_pr` fail with `ForgeError::Excluded` before any HTTP request. The daemon also skips such owners in the PR mirror, rules and webhooks (deliveries are ignored before any re-poll), `POST /api/repos` rejects (400) a remote whose host is a configured forge and whose owner is excluded, and at startup it deletes already-stored PRs, forge events and cached (ETag) responses for those owners.
+
+```toml
 [notifications]
 backend = "ntfy"               # "ntfy" | "none" (default "none")
 ntfy_url = "https://ntfy.sh"   # server base URL (self-hosted OK)

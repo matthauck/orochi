@@ -1118,3 +1118,243 @@ async fn etags_persist_across_restart() {
     state2.poll_forge(&rt2).await;
     assert_eq!(second.export_cache(), vec![entry]);
 }
+
+// ---- exclude_owners (no real GitHub is ever contacted; fakes only) ----
+
+/// Forge that records the owner of every per-repo call and every connect.
+#[derive(Clone)]
+struct SpyForge {
+    inner: FakeForge,
+    detail_owners: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Forge for SpyForge {
+    async fn search_prs(
+        &self,
+        q: orch_forge::PrQuery,
+    ) -> orch_forge::Result<Vec<orch_forge::PrSummary>> {
+        self.inner.search_prs(q).await
+    }
+    async fn pr_detail(&self, pr: &PrRef) -> orch_forge::Result<orch_forge::PrDetail> {
+        self.detail_owners.lock().unwrap().push(pr.owner.clone());
+        self.inner.pr_detail(pr).await
+    }
+    async fn notifications(
+        &self,
+        since: orch_core::Timestamp,
+    ) -> orch_forge::Result<Vec<orch_forge::Notification>> {
+        self.inner.notifications(since).await
+    }
+    async fn post_review(&self, pr: &PrRef, r: orch_forge::DraftReview) -> orch_forge::Result<()> {
+        self.inner.post_review(pr, r).await
+    }
+    async fn post_reply(&self, pr: &PrRef, to: Option<u64>, body: &str) -> orch_forge::Result<()> {
+        self.inner.post_reply(pr, to, body).await
+    }
+    async fn open_pr(&self, spec: orch_forge::PrSpec) -> orch_forge::Result<PrRef> {
+        self.inner.open_pr(spec).await
+    }
+}
+
+fn spy_connector(spy: SpyForge, connects: Arc<std::sync::atomic::AtomicUsize>) -> Connector {
+    Arc::new(move || {
+        let f = spy.clone();
+        let connects = connects.clone();
+        Box::pin(async move {
+            connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let me = f.inner.me();
+            Ok((Arc::new(f) as Arc<dyn Forge>, me))
+        })
+    })
+}
+
+#[tokio::test]
+async fn poll_never_fetches_or_mirrors_excluded_owner_and_webhook_is_ignored() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let mut t = sample_pr(PrRef::new("Example-Org", "secret", 7), "me", Utc::now());
+    t.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(t);
+    let spy = SpyForge {
+        inner: e.forge.clone(),
+        detail_owners: Arc::default(),
+    };
+    let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Default ForgeConfig excludes "example-org" (case-insensitive).
+    let rt = e.state.register_forge(
+        ForgeConfig {
+            id: "spy".into(),
+            ..ForgeConfig::default()
+        },
+        spy_connector(spy.clone(), connects.clone()),
+    );
+    e.state.poll_forge(&rt).await;
+    {
+        let owners = spy.detail_owners.lock().unwrap();
+        assert!(!owners.is_empty());
+        assert!(owners.iter().all(|o| !o.eq_ignore_ascii_case("example-org")));
+    }
+    let all = e.state.store.list_prs(&Default::default()).await.unwrap();
+    assert!(all.iter().any(|p| p.forge == "spy" && p.owner == "acme"));
+    assert!(all.iter().all(|p| !p.owner.eq_ignore_ascii_case("example-org")));
+
+    // A webhook for the excluded owner is dropped before any connect or re-poll.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(orch_daemon::webhook::serve_webhook(
+        e.state.clone(),
+        l,
+        "whsec".into(),
+    ));
+    let before_connects = connects.load(std::sync::atomic::Ordering::SeqCst);
+    let before_calls = spy.detail_owners.lock().unwrap().len();
+    let payload = json!({
+        "action": "opened",
+        "pull_request": {"number": 7},
+        "repository": {"name": "secret", "owner": {"login": "example-org"}, "html_url": "https://github.com/example-org/secret"}
+    })
+    .to_string();
+    let r = reqwest::Client::new()
+        .post(format!("{hook}/webhook/github"))
+        .header("x-github-event", "pull_request")
+        .header("x-hub-signature-256", sign("whsec", payload.as_bytes()))
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 202);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        connects.load(std::sync::atomic::Ordering::SeqCst),
+        before_connects
+    );
+    assert_eq!(spy.detail_owners.lock().unwrap().len(), before_calls);
+    // Direct refresh is a no-op too.
+    e.state
+        .refresh_pr("spy", PrRef::new("example-org", "secret", 7))
+        .await;
+    assert_eq!(spy.detail_owners.lock().unwrap().len(), before_calls);
+}
+
+#[tokio::test]
+async fn forge_client_refuses_excluded_owner_on_post_and_detail() {
+    let e = setup().await;
+    let c = e.state.forge_client("github").await.unwrap();
+    let pr = PrRef::new("EXAMPLE-ORG", "x", 1);
+    assert!(matches!(
+        c.pr_detail(&pr).await,
+        Err(orch_forge::ForgeError::Excluded(_))
+    ));
+    assert!(matches!(
+        c.post_reply(&pr, None, "hi").await,
+        Err(orch_forge::ForgeError::Excluded(_))
+    ));
+    assert!(e.forge.replies().is_empty());
+}
+
+#[tokio::test]
+async fn repo_add_refuses_excluded_owner_for_configured_forge_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = Config {
+        repos_root: tmp.path().join("src"),
+        data_dir: Some(tmp.path().join("data")),
+        forges: vec![ForgeConfig::default()],
+        ..Config::default()
+    };
+    let store = Store::open_in_memory().await.unwrap();
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("data"),
+        token_path: tmp.path().join("data/token"),
+        socket_path: tmp.path().join("data/orch.sock"),
+        url: "http://127.0.0.1:0".into(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        config,
+        store,
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    for url in [
+        "https://github.com/example-org/foo.git",
+        "git@github.com:Example-Org/foo.git",
+    ] {
+        let err = state.add_repo(url, None).await.unwrap_err().to_string();
+        assert!(err.contains("excluded"), "{url}: {err}");
+    }
+    assert!(state.store.list_repos().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn startup_purge_removes_excluded_owner_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = Config {
+        data_dir: Some(tmp.path().join("data")),
+        forges: vec![ForgeConfig::default()],
+        ..Config::default()
+    };
+    let store = Store::open_in_memory().await.unwrap();
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("data"),
+        token_path: tmp.path().join("data/token"),
+        socket_path: tmp.path().join("data/orch.sock"),
+        url: "http://127.0.0.1:0".into(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        config,
+        store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    // Seed through a normal poll with no exclusion, then add a cached search body.
+    let f = FakeForge::new("me");
+    for (o, n) in [("Example-Org", 1), ("acme", 2)] {
+        let mut d = sample_pr(PrRef::new(o, "r", n), "carol", Utc::now());
+        d.requested_reviewers = vec!["me".into()];
+        f.set_pr(d);
+    }
+    let rt = state.register_forge(
+        ForgeConfig {
+            exclude_owners: vec![],
+            ..ForgeConfig::default()
+        },
+        connector(f),
+    );
+    state.poll_forge(&rt).await;
+    let tkey = orch_core::PrKey::new("github", "example-org", "r", 1);
+    assert!(store.find_pr(&tkey).await.unwrap().is_some());
+    assert_eq!(store.list_forge_events(&tkey, 10).await.unwrap().len(), 1);
+    store
+        .replace_forge_etags(
+            "github",
+            &[
+                orch_store::EtagRow {
+                    url: "https://x/search?q=a".into(),
+                    etag: "\"1\"".into(),
+                    body: json!({"items": [{"repository_url": "https://x/repos/EXAMPLE-ORG/r"}]}),
+                    next: None,
+                },
+                orch_store::EtagRow {
+                    url: "https://x/search?q=b".into(),
+                    etag: "\"2\"".into(),
+                    body: json!({"items": []}),
+                    next: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert!(state.purge_excluded().await >= 3);
+    assert!(store.find_pr(&tkey).await.unwrap().is_none());
+    assert!(store.list_forge_events(&tkey, 10).await.unwrap().is_empty());
+    let akey = orch_core::PrKey::new("github", "acme", "r", 2);
+    assert!(store.find_pr(&akey).await.unwrap().is_some());
+    let etags = store.list_forge_etags("github").await.unwrap();
+    assert_eq!(etags.len(), 1);
+    assert_eq!(etags[0].etag, "\"2\"");
+}

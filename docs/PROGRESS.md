@@ -29,7 +29,7 @@ Test counts after the M5 polish: 209 Rust tests (clippy `-D warnings` clean) and
 - The agent token is defence in depth, not a sandbox: sessions run as your user.
 - The PR tab on a real task linked to a real PR is untested. Real PRs only map to a repo when that repo is registered with `orch repo add`.
 - There are no CLI subcommands for `:push` / `:pr open` (only web commands and endpoints).
-- `example-org/*` PRs return 403 until the `gh` token is SAML-authorized for that org.
+- `example-org` is excluded by default (`exclude_owners` per `[[forge]]`, default `["example-org"]`): searches add `-org:`/`-user:` qualifiers, results are dropped, per-repo forge calls fail with `Excluded` before any request, webhooks/`repo add` are refused, and stored data is purged at startup. Setting `exclude_owners` replaces the default. Only fakes/mock servers are used in tests.
 - Web-side details: [integration-findings.md](integration-findings.md).
 
 ## Try it

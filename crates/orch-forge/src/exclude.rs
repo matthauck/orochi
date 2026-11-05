@@ -1,0 +1,82 @@
+//! [`ExcludingForge`]: wraps any [`Forge`] so excluded owners never reach it (used by the daemon
+//! around every forge client, in addition to the checks inside `GitHubForge`).
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use orch_core::Timestamp;
+
+use crate::error::Result;
+use crate::types::*;
+use crate::Forge;
+
+pub struct ExcludingForge {
+    inner: Arc<dyn Forge>,
+    exclude: ExcludeSet,
+}
+
+impl ExcludingForge {
+    pub fn new<I, S>(inner: Arc<dyn Forge>, owners: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Self {
+            inner,
+            exclude: ExcludeSet::new(owners),
+        }
+    }
+}
+
+#[async_trait]
+impl Forge for ExcludingForge {
+    async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>> {
+        let mut v = self.inner.search_prs(q).await?;
+        v.retain(|s| !self.exclude.contains(&s.pr.owner));
+        Ok(v)
+    }
+
+    async fn search_by_author(&self, login: &str) -> Result<Vec<PrSummary>> {
+        let mut v = self.inner.search_by_author(login).await?;
+        v.retain(|s| !self.exclude.contains(&s.pr.owner));
+        Ok(v)
+    }
+
+    async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail> {
+        self.exclude.check(&pr.owner)?;
+        self.inner.pr_detail(pr).await
+    }
+
+    async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>> {
+        let mut v = self.inner.notifications(since).await?;
+        v.retain(|n| !self.exclude.contains_repo(&n.repo));
+        Ok(v)
+    }
+
+    async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()> {
+        self.exclude.check(&pr.owner)?;
+        self.inner.post_review(pr, review).await
+    }
+
+    async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()> {
+        self.exclude.check(&pr.owner)?;
+        self.inner.post_reply(pr, in_reply_to, body).await
+    }
+
+    async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {
+        self.exclude.check(&spec.owner)?;
+        self.inner.open_pr(spec).await
+    }
+
+    fn rate_limit(&self) -> Option<RateLimit> {
+        self.inner.rate_limit()
+    }
+
+    fn export_cache(&self) -> Vec<CachedResponse> {
+        self.inner.export_cache()
+    }
+
+    fn import_cache(&self, entries: Vec<CachedResponse>) {
+        self.inner.import_cache(entries)
+    }
+}

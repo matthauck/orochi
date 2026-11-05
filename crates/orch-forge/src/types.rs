@@ -33,6 +33,62 @@ impl fmt::Display for PrRef {
     }
 }
 
+/// Case-insensitive set of owner/org logins that must never reach the forge API.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExcludeSet(Vec<String>);
+
+impl ExcludeSet {
+    pub fn new<I, S>(owners: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut v: Vec<String> = owners
+            .into_iter()
+            .map(|o| o.as_ref().trim().to_ascii_lowercase())
+            .filter(|o| !o.is_empty())
+            .collect();
+        v.sort();
+        v.dedup();
+        Self(v)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn owners(&self) -> &[String] {
+        &self.0
+    }
+
+    pub fn contains(&self, owner: &str) -> bool {
+        let o = owner.trim().to_ascii_lowercase();
+        self.0.contains(&o)
+    }
+
+    /// `owner/repo` (or a bare owner) is excluded.
+    pub fn contains_repo(&self, full_name: &str) -> bool {
+        self.contains(full_name.split('/').next().unwrap_or(""))
+    }
+
+    /// Err(Excluded) when `owner` is excluded.
+    pub fn check(&self, owner: &str) -> crate::Result<()> {
+        if self.contains(owner) {
+            Err(crate::ForgeError::Excluded(owner.to_string()))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// ` -org:x -user:x` qualifiers for every excluded owner (empty when none).
+    pub fn search_suffix(&self) -> String {
+        self.0
+            .iter()
+            .map(|o| format!(" -org:{o} -user:{o}"))
+            .collect()
+    }
+}
+
 /// The three searches the inbox needs. All are relative to the authenticated user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -153,6 +153,13 @@ impl AppState {
             tracing::warn!(repo = %format!("{}/{}", t.owner, t.repo), "webhook: no matching forge");
             return 0;
         };
+        if self
+            .forge_runtime(&forge)
+            .is_some_and(|rt| rt.cfg.is_excluded(&t.owner))
+        {
+            tracing::debug!("webhook: owner excluded; ignored");
+            return 0;
+        }
         let mut queued = 0;
         for n in t.numbers {
             let pr = PrRef::new(&t.owner, &t.repo, n);

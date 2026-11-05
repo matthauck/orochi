@@ -127,6 +127,20 @@ pub struct ForgeConfig {
     pub token: Option<String>,
     pub poll_interval_secs: u64,
     pub enabled: bool,
+    /// Owner/org logins (case-insensitive) that never reach this forge's API: searches add
+    /// `-org:`/`-user:` qualifiers, results and notifications are dropped, per-repo calls are
+    /// refused, and the daemon purges stored data for them. Default `["example-org"]`; setting it
+    /// explicitly replaces the default (an empty list disables exclusion).
+    pub exclude_owners: Vec<String>,
+}
+
+impl ForgeConfig {
+    /// Whether `owner` is on this forge's exclude list (case-insensitive).
+    pub fn is_excluded(&self, owner: &str) -> bool {
+        self.exclude_owners
+            .iter()
+            .any(|o| o.trim().eq_ignore_ascii_case(owner.trim()))
+    }
 }
 
 impl Default for ForgeConfig {
@@ -140,6 +154,7 @@ impl Default for ForgeConfig {
             token: None,
             poll_interval_secs: 60,
             enabled: true,
+            exclude_owners: vec!["example-org".into()],
         }
     }
 }
@@ -359,6 +374,9 @@ ci_failed = false
         assert!(c.forges[0].enabled);
         assert_eq!(c.forges[0].kind, "github");
         assert!(!c.forges[1].enabled);
+        // Default exclude list applies when omitted.
+        assert_eq!(c.forges[0].exclude_owners, vec!["example-org".to_string()]);
+        assert!(c.forges[0].is_excluded("EXAMPLE-ORG"));
         assert_eq!(c.notifications.backend, "ntfy");
         assert_eq!(c.notifications.ntfy_url, "https://ntfy.sh");
         assert!(!c.notifications.kinds.ci_failed);
@@ -394,5 +412,15 @@ ci_failed = false
         assert_eq!(c.config_dir(), Path::new("/nonexistent"));
         c.source_dir = None;
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn exclude_owners_explicit_replaces_default() {
+        let c = Config::from_toml(
+            "[[forge]]\nid = \"a\"\nexclude_owners = [\"Foo\"]\n[[forge]]\nid = \"b\"\nexclude_owners = []",
+        )
+        .unwrap();
+        assert!(c.forges[0].is_excluded("foo") && !c.forges[0].is_excluded("example-org"));
+        assert!(c.forges[1].exclude_owners.is_empty());
     }
 }

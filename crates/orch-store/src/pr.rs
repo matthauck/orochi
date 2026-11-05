@@ -418,6 +418,49 @@ impl Store {
         Ok(res.rows_affected())
     }
 
+    /// Delete every mirrored PR, forge event and cached (ETag) response of `forge` that belongs
+    /// to `owner` (case-insensitive; used by the startup exclude-list purge). Returns
+    /// `(prs, events, etags)` deleted.
+    pub async fn purge_forge_owner(&self, forge: &str, owner: &str) -> Result<(u64, u64, u64)> {
+        let owner = owner.trim();
+        if owner.is_empty() {
+            return Ok((0, 0, 0));
+        }
+        let like = format!(
+            "%{}%",
+            owner
+                .to_ascii_lowercase()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let mut tx = self.pool.begin().await?;
+        let prs = sqlx::query("DELETE FROM prs WHERE forge = ? AND owner = ? COLLATE NOCASE")
+            .bind(forge)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let events =
+            sqlx::query("DELETE FROM forge_events WHERE forge = ? AND owner = ? COLLATE NOCASE")
+                .bind(forge)
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        let etags = sqlx::query(
+            "DELETE FROM forge_etags WHERE forge = ?
+             AND (lower(url) LIKE ?2 ESCAPE '\\' OR lower(body) LIKE ?2 ESCAPE '\\')",
+        )
+        .bind(forge)
+        .bind(&like)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        Ok((prs, events, etags))
+    }
+
     /// Test support: set an event's timestamp.
     #[doc(hidden)]
     pub async fn backdate_forge_event(&self, id: i64, at: &orch_core::Timestamp) -> Result<()> {

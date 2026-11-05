@@ -55,6 +55,8 @@ pub struct Poller {
     pub concurrency: usize,
     /// Also search `author:<login>` for these (watched authors), at most [`MAX_WATCHED`].
     pub watched_authors: Vec<String>,
+    /// Owners that are never fetched, tracked or reported (defence in depth over the forge).
+    pub exclude: ExcludeSet,
 }
 
 /// Cap on `author:` searches per cycle (each costs a search request).
@@ -69,12 +71,14 @@ impl Poller {
             initial_lookback: Duration::days(1),
             concurrency: 4,
             watched_authors: Vec::new(),
+            exclude: ExcludeSet::default(),
         }
     }
 
     /// Re-fetch one PR now (webhook-triggered): same diff/normalization path as [`Poller::poll`].
     /// Works for PRs not seen before too (they get a baseline without events).
     pub async fn poll_pr(&mut self, pr: &PrRef) -> Result<PollResult> {
+        self.exclude.check(&pr.owner)?;
         let detail = self.forge.pr_detail(pr).await?;
         let mut result = PollResult::default();
         let unchanged = self.state.seen.get(pr) == Some(&detail);
@@ -100,14 +104,19 @@ impl Poller {
 
         for q in PrQuery::ALL {
             for s in self.forge.search_prs(q).await? {
-                bump(&mut cands, s.pr, Some(s.updated_at));
+                if !self.exclude.contains(&s.pr.owner) {
+                    bump(&mut cands, s.pr, Some(s.updated_at));
+                }
             }
         }
 
         for login in self.watched_authors.iter().take(MAX_WATCHED) {
             match self.forge.search_by_author(login).await {
                 Ok(found) => {
-                    for s in found {
+                    for s in found
+                        .into_iter()
+                        .filter(|s| !self.exclude.contains(&s.pr.owner))
+                    {
                         bump(&mut cands, s.pr, Some(s.updated_at));
                     }
                 }
@@ -120,16 +129,20 @@ impl Poller {
             .state
             .notifications_since
             .unwrap_or(started - self.initial_lookback);
-        let notifications = self.forge.notifications(since).await?;
+        let mut notifications = self.forge.notifications(since).await?;
+        notifications.retain(|n| !self.exclude.contains_repo(&n.repo));
         for n in &notifications {
-            if let Some(pr) = &n.pr {
+            if let Some(pr) = n.pr.as_ref().filter(|p| !self.exclude.contains(&p.owner)) {
                 bump(&mut cands, pr.clone(), Some(n.updated_at));
             }
         }
 
         // Open PRs we track that fell out of the searches (merged/closed/uninvolved): refresh.
         for (pr, d) in &self.state.seen {
-            if d.state == PrState::Open && !cands.contains_key(pr) {
+            if d.state == PrState::Open
+                && !cands.contains_key(pr)
+                && !self.exclude.contains(&pr.owner)
+            {
                 cands.insert(pr.clone(), None);
             }
         }

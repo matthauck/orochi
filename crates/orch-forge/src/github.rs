@@ -30,6 +30,8 @@ pub struct GitHubConfig {
     pub graphql_url: Option<String>,
     /// Safety cap on pages followed per listing.
     pub max_pages: usize,
+    /// Owner/org logins that never reach the API (see [`ExcludeSet`]).
+    pub exclude_owners: Vec<String>,
 }
 
 impl GitHubConfig {
@@ -40,6 +42,7 @@ impl GitHubConfig {
             api_base: None,
             graphql_url: None,
             max_pages: 10,
+            exclude_owners: Vec::new(),
         }
     }
 }
@@ -66,6 +69,7 @@ pub struct GitHubForge {
     graphql_url: String,
     token: String,
     max_pages: usize,
+    exclude: ExcludeSet,
     rate: Mutex<Option<RateLimit>>,
     cache: Mutex<HashMap<String, CacheEntry>>,
     clock: std::sync::atomic::AtomicU64,
@@ -90,6 +94,7 @@ impl GitHubForge {
             token,
         )?;
         f.max_pages = cfg.max_pages.max(1);
+        f.exclude = ExcludeSet::new(&cfg.exclude_owners);
         Ok(f)
     }
 
@@ -109,10 +114,30 @@ impl GitHubForge {
             graphql_url: graphql_url.into(),
             token: token.into(),
             max_pages: 10,
+            exclude: ExcludeSet::default(),
             rate: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
             clock: std::sync::atomic::AtomicU64::new(1),
         })
+    }
+
+    /// Set the excluded owners (replaces any previous list).
+    pub fn with_exclude_owners<I, S>(mut self, owners: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.exclude = ExcludeSet::new(owners);
+        self
+    }
+
+    /// Search query with negative qualifiers for every excluded owner.
+    fn scoped(&self, q: &str) -> String {
+        format!("{q}{}", self.exclude.search_suffix())
+    }
+
+    fn keep(&self, s: &PrSummary) -> bool {
+        !self.exclude.contains(&s.pr.owner)
     }
 
     fn tick(&self) -> u64 {
@@ -374,20 +399,22 @@ impl GitHubForge {
 #[async_trait]
 impl Forge for GitHubForge {
     async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>> {
+        let query = self.scoped(q.search_string());
         let url = self.url(
             "/search/issues",
             &[
-                ("q", q.search_string()),
+                ("q", query.as_str()),
                 ("sort", "updated"),
                 ("order", "desc"),
                 ("per_page", "100"),
             ],
         )?;
         let items = self.get_all(&url, Some("items"), true).await?;
-        items
+        let all = items
             .into_iter()
             .map(|v| parse::<RawSearchItem>(v).and_then(RawSearchItem::into_summary))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(all.into_iter().filter(|s| self.keep(s)).collect())
     }
 
     async fn search_by_author(&self, login: &str) -> Result<Vec<PrSummary>> {
@@ -399,7 +426,7 @@ impl Forge for GitHubForge {
         {
             return Err(ForgeError::Config(format!("bad login {login:?}")));
         }
-        let q = format!("is:pr is:open author:{login} archived:false");
+        let q = self.scoped(&format!("is:pr is:open author:{login} archived:false"));
         let url = self.url(
             "/search/issues",
             &[
@@ -410,13 +437,15 @@ impl Forge for GitHubForge {
             ],
         )?;
         let items = self.get_all(&url, Some("items"), true).await?;
-        items
+        let all = items
             .into_iter()
             .map(|v| parse::<RawSearchItem>(v).and_then(RawSearchItem::into_summary))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(all.into_iter().filter(|s| self.keep(s)).collect())
     }
 
     async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail> {
+        self.exclude.check(&pr.owner)?;
         let base = format!("/repos/{}/{}", pr.owner, pr.repo);
         let pull_url = self.url(&format!("{base}/pulls/{}", pr.number), &[])?;
         let reviews_url = self.url(
@@ -456,13 +485,18 @@ impl Forge for GitHubForge {
             &[("all", "true"), ("since", &since), ("per_page", "50")],
         )?;
         let items = self.get_all(&url, None, true).await?;
-        items
+        let all = items
             .into_iter()
             .map(|v| parse::<RawNotification>(v).map(RawNotification::into_notification))
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(all
+            .into_iter()
+            .filter(|n| !self.exclude.contains_repo(&n.repo))
+            .collect())
     }
 
     async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()> {
+        self.exclude.check(&pr.owner)?;
         let url = self.url(
             &format!(
                 "/repos/{}/{}/pulls/{}/reviews",
@@ -495,6 +529,7 @@ impl Forge for GitHubForge {
     }
 
     async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()> {
+        self.exclude.check(&pr.owner)?;
         let path = match in_reply_to {
             Some(id) => format!(
                 "/repos/{}/{}/pulls/{}/comments/{id}/replies",
@@ -512,6 +547,7 @@ impl Forge for GitHubForge {
     }
 
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {
+        self.exclude.check(&spec.owner)?;
         let url = self.url(&format!("/repos/{}/{}/pulls", spec.owner, spec.repo), &[])?;
         let resp = self
             .post_json(

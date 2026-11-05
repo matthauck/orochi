@@ -20,6 +20,9 @@ pub enum ForgeError {
     Graphql(String),
     #[error("configuration error: {0}")]
     Config(String),
+    /// The repo owner is on the forge's `exclude_owners` list; no request was sent.
+    #[error("owner {0:?} is excluded (exclude_owners); refusing to contact the forge")]
+    Excluded(String),
 }
 
 pub type Result<T> = std::result::Result<T, ForgeError>;

@@ -223,6 +223,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let rules = state.reload_rules().await;
     tracing::info!(path = %rules.path.display(), rules = rules.rules.len(), "rules loaded");
     state.start_rule_engine();
+    state.purge_excluded().await;
     state.start_forges();
 
     if unix.is_some() {
