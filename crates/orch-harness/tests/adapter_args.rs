@@ -1,0 +1,62 @@
+use orch_harness::claude::{parse_version, ClaudeAdapter, ClaudeConfig};
+use orch_harness::SessionSpec;
+use std::path::Path;
+
+fn adapter() -> ClaudeAdapter {
+    ClaudeAdapter::new(ClaudeConfig::new(
+        "/usr/local/bin/orch",
+        "http://127.0.0.1:7878",
+        "/data/token",
+    ))
+}
+
+#[test]
+fn args_pin_required_flags() {
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.model = Some("haiku".into());
+    spec.append_system_prompt = Some("be brief".into());
+    let args = adapter().build_args(&spec, Some("abc"), Path::new("/run/sess1.mcp.json"));
+    let has = |a: &[&str]| args.windows(a.len()).any(|w| w == a);
+    assert!(has(&["--input-format", "stream-json"]));
+    assert!(has(&["--output-format", "stream-json"]));
+    assert!(has(&["--permission-prompt-tool", "mcp__orch__approve"]));
+    assert!(has(&["--mcp-config", "/run/sess1.mcp.json"]));
+    assert!(has(&["--resume", "abc"]));
+    assert!(has(&["--model", "haiku"]));
+    assert!(has(&["--append-system-prompt", "be brief"]));
+    assert!(has(&["--permission-mode", "default"]));
+    assert!(args.contains(&"--verbose".to_string()));
+    assert!(args.contains(&"--include-partial-messages".to_string()));
+    assert!(!args.contains(&"--bare".to_string()));
+}
+
+#[test]
+fn mcp_config_and_hooks() {
+    let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mcp = adapter().mcp_config_json(&spec);
+    assert_eq!(mcp["mcpServers"]["orch"]["command"], "/usr/local/bin/orch");
+    assert_eq!(
+        mcp["mcpServers"]["orch"]["args"],
+        serde_json::json!([
+            "mcp-approve",
+            "--session",
+            "sess1",
+            "--daemon",
+            "http://127.0.0.1:7878",
+            "--token-file",
+            "/data/token"
+        ])
+    );
+    let hooks = adapter().hooks_settings(&spec);
+    assert_eq!(
+        hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
+        "/usr/local/bin/orch snapshot --task task1"
+    );
+    assert!(hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"].is_string());
+}
+
+#[test]
+fn version_parsing() {
+    assert_eq!(parse_version("2.1.312 (Claude Code)"), Some((2, 1, 312)));
+    assert_eq!(parse_version("garbage"), None);
+}

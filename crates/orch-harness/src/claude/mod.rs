@@ -1,0 +1,467 @@
+//! Claude Code adapter: drives `claude -p --input-format stream-json --output-format stream-json`.
+
+mod parse;
+
+pub use parse::{parse_version, StreamParser};
+
+use crate::types::*;
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use futures::StreamExt;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+/// Oldest `claude` version the stream-json parsing was verified against.
+pub const MIN_CLAUDE_VERSION: (u32, u32, u32) = (2, 1, 0);
+
+/// Name of the MCP server / tool used for permission routing (`mcp__orch__approve`).
+pub const APPROVE_TOOL: &str = "mcp__orch__approve";
+
+#[derive(Debug, Clone)]
+pub struct ClaudeConfig {
+    /// Path or name of the `claude` binary.
+    pub binary: PathBuf,
+    /// Extra flags appended to every invocation (e.g. `--add-dir`). Never put `--bare` here.
+    pub default_args: Vec<String>,
+    /// Pass `--include-partial-messages` (token-level `AssistantText` deltas).
+    pub partial_messages: bool,
+    /// The `orch` binary: runs `mcp-approve` (MCP server) and `snapshot` (hooks).
+    pub orch_binary: PathBuf,
+    /// Daemon base URL handed to `orch mcp-approve --daemon`.
+    pub daemon_url: String,
+    /// Bearer token file handed to `orch mcp-approve --token-file`.
+    pub token_file: PathBuf,
+    /// Directory for generated per-session files (MCP config).
+    pub runtime_dir: PathBuf,
+    /// How long `shutdown` waits for a clean exit before killing the process group.
+    pub shutdown_timeout: Duration,
+}
+
+impl ClaudeConfig {
+    pub fn new(
+        orch_binary: impl Into<PathBuf>,
+        daemon_url: impl Into<String>,
+        token_file: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            binary: "claude".into(),
+            default_args: Vec::new(),
+            partial_messages: true,
+            orch_binary: orch_binary.into(),
+            daemon_url: daemon_url.into(),
+            token_file: token_file.into(),
+            runtime_dir: std::env::temp_dir().join("orch-harness"),
+            shutdown_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaudeAdapter {
+    cfg: ClaudeConfig,
+}
+
+impl ClaudeAdapter {
+    pub fn new(cfg: ClaudeConfig) -> Self {
+        Self { cfg }
+    }
+
+    pub fn config(&self) -> &ClaudeConfig {
+        &self.cfg
+    }
+
+    /// Run `claude --version` and return the raw trimmed output (`2.1.312 (Claude Code)`).
+    pub async fn version(&self) -> Result<String> {
+        claude_version(&self.cfg.binary).await
+    }
+
+    /// Fail unless the installed `claude` is at least [`MIN_CLAUDE_VERSION`].
+    pub async fn check_version(&self) -> Result<(u32, u32, u32)> {
+        let raw = self.version().await?;
+        let v = parse_version(&raw)
+            .ok_or_else(|| HarnessError::Version(format!("cannot parse `{raw}`")))?;
+        if v < MIN_CLAUDE_VERSION {
+            return Err(HarnessError::Version(format!(
+                "claude {raw} is older than {}.{}.{}",
+                MIN_CLAUDE_VERSION.0, MIN_CLAUDE_VERSION.1, MIN_CLAUDE_VERSION.2
+            )));
+        }
+        Ok(v)
+    }
+
+    /// Build the full argument list (without the binary). Public for tests/diagnostics.
+    pub fn build_args(
+        &self,
+        spec: &SessionSpec,
+        resume: Option<&str>,
+        mcp_config: &std::path::Path,
+    ) -> Vec<String> {
+        let mut a: Vec<String> = [
+            "-p",
+            "--verbose",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]
+        .map(String::from)
+        .to_vec();
+        if self.cfg.partial_messages {
+            a.push("--include-partial-messages".into());
+        }
+        a.extend(["--permission-mode".into(), spec.permission_mode.clone()]);
+        a.extend(["--permission-prompt-tool".into(), APPROVE_TOOL.into()]);
+        a.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
+        if let Some(id) = resume {
+            a.extend(["--resume".into(), id.into()]);
+        }
+        if let Some(m) = &spec.model {
+            a.extend(["--model".into(), m.clone()]);
+        }
+        if let Some(p) = &spec.append_system_prompt {
+            a.extend(["--append-system-prompt".into(), p.clone()]);
+        }
+        a.extend(["--settings".into(), self.hooks_settings(spec).to_string()]);
+        a.extend(self.cfg.default_args.iter().cloned());
+        a
+    }
+
+    /// MCP config registering the `orch` stdio server (`orch mcp-approve ...`).
+    pub fn mcp_config_json(&self, spec: &SessionSpec) -> Value {
+        json!({"mcpServers": {"orch": {
+            "type": "stdio",
+            "command": self.cfg.orch_binary.display().to_string(),
+            "args": [
+                "mcp-approve",
+                "--session", spec.session_id.as_str(),
+                "--daemon", self.cfg.daemon_url,
+                "--token-file", self.cfg.token_file.display().to_string(),
+            ],
+        }}})
+    }
+
+    /// `--settings` JSON installing Stop/PostToolUse hooks that call `orch snapshot --task <id>`.
+    pub fn hooks_settings(&self, spec: &SessionSpec) -> Value {
+        let cmd = format!(
+            "{} snapshot --task {}",
+            shell_quote(&self.cfg.orch_binary.display().to_string()),
+            shell_quote(spec.task_id.as_str())
+        );
+        let hook = json!([{"type": "command", "command": cmd}]);
+        json!({"hooks": {
+            "Stop": [{"hooks": hook}],
+            "PostToolUse": [{"matcher": "*", "hooks": hook}],
+        }})
+    }
+
+    async fn launch(
+        &self,
+        spec: SessionSpec,
+        resume: Option<&str>,
+    ) -> Result<Box<dyn HarnessSession>> {
+        tokio::fs::create_dir_all(&self.cfg.runtime_dir).await?;
+        let mcp_path = self
+            .cfg
+            .runtime_dir
+            .join(format!("{}.mcp.json", spec.session_id));
+        write_private(
+            &mcp_path,
+            &serde_json::to_vec_pretty(&self.mcp_config_json(&spec))?,
+        )
+        .await?;
+
+        let args = self.build_args(&spec, resume, &mcp_path);
+        let mut cmd = Command::new(&self.cfg.binary);
+        cmd.args(&args)
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        let mut child = cmd.spawn().map_err(|source| HarnessError::Spawn {
+            binary: self.cfg.binary.display().to_string(),
+            source,
+        })?;
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        tracing::info!(?pid, cwd = %spec.cwd.display(), resume = ?resume, "spawned claude");
+
+        let harness_id = Arc::new(OnceLock::new());
+        if let Some(id) = resume {
+            let _ = harness_id.set(id.to_string());
+        }
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::unbounded_channel();
+
+        if let Some(err) = stderr {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    tracing::warn!(target: "claude_stderr", "{l}");
+                    if let Ok(mut t) = tail.lock() {
+                        if t.len() >= 20 {
+                            t.pop_front();
+                        }
+                        t.push_back(l);
+                    }
+                }
+            });
+        }
+
+        let monitor = tokio::spawn(monitor(
+            child,
+            stdout,
+            StreamParser::new(self.cfg.partial_messages),
+            tx,
+            harness_id.clone(),
+            stderr_tail,
+            shutting_down.clone(),
+        ));
+
+        let mut session = ClaudeSession {
+            stdin,
+            pid,
+            harness_id,
+            rx: Some(rx),
+            monitor: Some(monitor),
+            shutting_down,
+            next_request: AtomicU64::new(1),
+            shutdown_timeout: self.cfg.shutdown_timeout,
+        };
+        if let Some(p) = spec.initial_prompt {
+            session.send(UserMessage::text(p)).await?;
+        }
+        Ok(Box::new(session))
+    }
+}
+
+#[async_trait]
+impl Harness for ClaudeAdapter {
+    async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>> {
+        self.launch(spec, None).await
+    }
+
+    async fn resume(&self, spec: SessionSpec, harness_id: &str) -> Result<Box<dyn HarnessSession>> {
+        self.launch(spec, Some(harness_id)).await
+    }
+}
+
+/// `claude --version`, trimmed.
+pub async fn claude_version(binary: &std::path::Path) -> Result<String> {
+    let out = Command::new(binary)
+        .arg("--version")
+        .output()
+        .await
+        .map_err(|source| HarnessError::Spawn {
+            binary: binary.display().to_string(),
+            source,
+        })?;
+    if !out.status.success() {
+        return Err(HarnessError::Other(format!(
+            "`claude --version` failed: {}",
+            out.status
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+async fn monitor(
+    mut child: Child,
+    stdout: Option<tokio::process::ChildStdout>,
+    mut parser: StreamParser,
+    tx: mpsc::UnboundedSender<HarnessEvent>,
+    harness_id: Arc<OnceLock<String>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    shutting_down: Arc<AtomicBool>,
+) {
+    if let Some(out) = stdout {
+        let mut lines = BufReader::new(out).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    for ev in parser.parse_line(&line) {
+                        if let HarnessEvent::Init { harness_id: id, .. } = &ev {
+                            let _ = harness_id.set(id.clone());
+                        }
+                        let _ = tx.send(ev);
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading claude stdout failed");
+                    break;
+                }
+            }
+        }
+    }
+    let status = child.wait().await.ok();
+    let code = status.and_then(|s| s.code());
+    let ok = status.map(|s| s.success()).unwrap_or(false);
+    if !ok && !parser.error_seen() && !shutting_down.load(Ordering::SeqCst) {
+        let tail = stderr_tail
+            .lock()
+            .map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default();
+        let _ = tx.send(HarnessEvent::Error {
+            message: format!("claude exited unexpectedly ({status:?}): {tail}"),
+        });
+    }
+    let _ = tx.send(HarnessEvent::Exited { code });
+}
+
+struct ClaudeSession {
+    stdin: Option<ChildStdin>,
+    pid: Option<u32>,
+    harness_id: Arc<OnceLock<String>>,
+    rx: Option<mpsc::UnboundedReceiver<HarnessEvent>>,
+    monitor: Option<JoinHandle<()>>,
+    shutting_down: Arc<AtomicBool>,
+    next_request: AtomicU64,
+    shutdown_timeout: Duration,
+}
+
+impl ClaudeSession {
+    async fn write_line(&mut self, v: &Value) -> Result<()> {
+        let stdin = self.stdin.as_mut().ok_or(HarnessError::NotRunning)?;
+        let mut line = serde_json::to_vec(v)?;
+        line.push(b'\n');
+        stdin
+            .write_all(&line)
+            .await
+            .map_err(|_| HarnessError::NotRunning)?;
+        stdin.flush().await.map_err(|_| HarnessError::NotRunning)
+    }
+
+    async fn signal_group(&self, sig: &str) {
+        if let Some(pid) = self.pid {
+            // The child leads its own process group (pgid == pid); `--` + negative pid targets the group.
+            let _ = Command::new("kill")
+                .args(["-s", sig, "--", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+    }
+}
+
+#[async_trait]
+impl HarnessSession for ClaudeSession {
+    fn harness_id(&self) -> Option<&str> {
+        self.harness_id.get().map(String::as_str)
+    }
+
+    async fn send(&mut self, msg: UserMessage) -> Result<()> {
+        self.write_line(&json!({"type": "user", "message": {"role": "user", "content": msg.text}}))
+            .await
+    }
+
+    async fn interrupt(&mut self) -> Result<()> {
+        let id = self.next_request.fetch_add(1, Ordering::SeqCst);
+        let req = json!({
+            "type": "control_request",
+            "request_id": format!("orch_int_{id}"),
+            "request": {"subtype": "interrupt"},
+        });
+        if self.write_line(&req).await.is_err() {
+            tracing::warn!("interrupt control_request failed; falling back to SIGINT");
+            self.signal_group("INT").await;
+        }
+        Ok(())
+    }
+
+    fn events(&mut self) -> BoxStream<'static, HarnessEvent> {
+        match self.rx.take() {
+            Some(rx) => {
+                futures::stream::unfold(
+                    rx,
+                    |mut rx| async move { rx.recv().await.map(|e| (e, rx)) },
+                )
+                .boxed()
+            }
+            None => futures::stream::empty().boxed(),
+        }
+    }
+
+    async fn shutdown(&mut self) -> Result<()> {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        drop(self.stdin.take());
+        if let Some(mut h) = self.monitor.take() {
+            if tokio::time::timeout(self.shutdown_timeout, &mut h)
+                .await
+                .is_err()
+            {
+                tracing::warn!("claude did not exit after stdin close; killing process group");
+                self.signal_group("TERM").await;
+                if tokio::time::timeout(Duration::from_secs(2), &mut h)
+                    .await
+                    .is_err()
+                {
+                    self.signal_group("KILL").await;
+                    let _ = h.await;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ClaudeSession {
+    fn drop(&mut self) {
+        // kill_on_drop covers the child; best-effort cleanup of grandchildren (MCP server, tools).
+        if self.monitor.as_ref().is_some_and(|h| !h.is_finished()) {
+            if let Some(pid) = self.pid {
+                let _ = std::process::Command::new("kill")
+                    .args(["-s", "TERM", "--", &format!("-{pid}")])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-:=@".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+async fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = path.to_owned();
+    let bytes = bytes.to_vec();
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(&bytes)
+    })
+    .await
+    .map_err(|e| HarnessError::Other(e.to_string()))??;
+    Ok(())
+}

@@ -1,8 +1,10 @@
-//! orch-harness: `Harness` trait and the Claude Code stream-json adapter.
-//! Stub: the harness agent fills this in per docs/design.md "Harness adapter".
+//! orch-harness: the `Harness` / `HarnessSession` traits, the Claude Code stream-json
+//! adapter ([`claude`]) and a token-free [`fake::FakeHarness`] for tests.
+//!
+//! Protocol notes (verified against `claude` 2.1.312) live in `PROTOCOL.md`.
 
-#[derive(Debug, thiserror::Error)]
-pub enum HarnessError {
-    #[error("harness error: {0}")]
-    Other(String),
-}
+pub mod claude;
+pub mod fake;
+mod types;
+
+pub use types::*;

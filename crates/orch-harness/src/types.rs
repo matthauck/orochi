@@ -1,0 +1,166 @@
+//! Harness-agnostic types: the traits, the event enum and the session spec.
+
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use orch_core::{Decision, SessionId, TaskId, Usage};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HarnessError {
+    #[error("failed to spawn harness `{binary}`: {source}")]
+    Spawn {
+        binary: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("harness process is not running")]
+    NotRunning,
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unsupported harness version: {0}")]
+    Version(String),
+    #[error("harness error: {0}")]
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, HarnessError>;
+
+/// Everything the harness needs to start or resume a session.
+#[derive(Debug, Clone)]
+pub struct SessionSpec {
+    /// Working directory: the leased slot path.
+    pub cwd: PathBuf,
+    /// orch's own session id (used in the generated MCP config / logs).
+    pub session_id: SessionId,
+    /// Task id, used by the snapshot hooks (`orch snapshot --task <id>`).
+    pub task_id: TaskId,
+    /// Sent as the first user message right after spawn, if set.
+    pub initial_prompt: Option<String>,
+    /// Passed verbatim to `--permission-mode` (`default`, `acceptEdits`, `plan`, ...).
+    pub permission_mode: String,
+    pub model: Option<String>,
+    /// `--append-system-prompt`.
+    pub append_system_prompt: Option<String>,
+    /// Extra environment variables for the child process.
+    pub env: Vec<(String, String)>,
+}
+
+impl SessionSpec {
+    pub fn new(cwd: impl Into<PathBuf>, session_id: SessionId, task_id: TaskId) -> Self {
+        Self {
+            cwd: cwd.into(),
+            session_id,
+            task_id,
+            initial_prompt: None,
+            permission_mode: "default".into(),
+            model: None,
+            append_system_prompt: None,
+            env: Vec::new(),
+        }
+    }
+}
+
+/// A message from the user to the agent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserMessage {
+    pub text: String,
+}
+
+impl UserMessage {
+    pub fn text(s: impl Into<String>) -> Self {
+        Self { text: s.into() }
+    }
+}
+
+/// Handle used to answer a [`HarnessEvent::PermissionRequest`]. Clonable so events can be
+/// broadcast; only the first `send` takes effect.
+#[derive(Debug, Clone)]
+pub struct PermissionReply(Arc<Mutex<Option<oneshot::Sender<Decision>>>>);
+
+impl PermissionReply {
+    pub fn channel() -> (Self, oneshot::Receiver<Decision>) {
+        let (tx, rx) = oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(tx)))), rx)
+    }
+
+    /// Returns true if the decision was delivered.
+    pub fn send(&self, d: Decision) -> bool {
+        let tx = self.0.lock().ok().and_then(|mut g| g.take());
+        tx.map(|tx| tx.send(d).is_ok()).unwrap_or(false)
+    }
+}
+
+/// Events a harness session emits, in order.
+#[derive(Debug, Clone)]
+pub enum HarnessEvent {
+    /// Session established. `harness_id` is the id to pass to `resume` later.
+    /// Emitted once per process (the CLI repeats `init` every turn; the adapter dedups).
+    Init {
+        harness_id: String,
+        model: Option<String>,
+        tools: Vec<String>,
+    },
+    /// Incremental assistant text (a full block when partial messages are off).
+    AssistantText {
+        delta: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        id: String,
+        ok: bool,
+        /// Truncated text of the result.
+        summary: String,
+    },
+    /// NOT emitted by the Claude adapter: its permission prompts arrive at the daemon via the
+    /// `mcp__orch__approve` MCP tool (see PROTOCOL.md). Kept for harnesses that stream them
+    /// (and for `FakeHarness`).
+    PermissionRequest {
+        id: String,
+        tool: String,
+        input: Value,
+        reply: PermissionReply,
+    },
+    /// A turn finished. `stop_reason` is the model stop reason (`end_turn`, ...) or, when
+    /// absent, the CLI terminal reason (e.g. `aborted_streaming` after an interrupt).
+    /// `usage.cost_usd` is the cost of this turn only.
+    TurnEnd {
+        stop_reason: String,
+        usage: Usage,
+    },
+    Error {
+        message: String,
+    },
+    /// Process exited; always the last event.
+    Exited {
+        code: Option<i32>,
+    },
+}
+
+#[async_trait]
+pub trait Harness: Send + Sync {
+    async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>>;
+    async fn resume(&self, spec: SessionSpec, harness_id: &str) -> Result<Box<dyn HarnessSession>>;
+}
+
+#[async_trait]
+pub trait HarnessSession: Send {
+    /// The harness's own session id; known after `Init` (immediately for `resume`).
+    fn harness_id(&self) -> Option<&str>;
+    /// Start a new turn, or queue a follow-up if a turn is running.
+    async fn send(&mut self, msg: UserMessage) -> Result<()>;
+    /// Abort the current turn; the process stays alive for the next `send`.
+    async fn interrupt(&mut self) -> Result<()>;
+    /// Take the event stream. Can be taken once; later calls return an empty stream.
+    fn events(&mut self) -> BoxStream<'static, HarnessEvent>;
+    /// Close stdin, wait briefly, then kill the process group.
+    async fn shutdown(&mut self) -> Result<()>;
+}
