@@ -1307,6 +1307,58 @@ async fn comments_events_and_never_sent_reopen() {
     assert!(types.contains(&"comment_updated".to_string()));
 }
 
+async fn pending_resets(e: &Env) -> usize {
+    e.get("/api/drafts?kind=reset_slot&status=pending")
+        .await
+        .1
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+#[tokio::test]
+async fn discarded_reset_proposes_another_dirty_slot_promptly() {
+    let e = setup_with(FakeHarness::new(), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
+    for (i, s) in slots.as_array().unwrap().iter().enumerate() {
+        std::fs::write(
+            PathBuf::from(s["path"].as_str().unwrap()).join("wip.txt"),
+            format!("wip {i}"),
+        )
+        .unwrap();
+        let sid = orch_core::SlotId(s["id"].as_str().unwrap().to_string());
+        e.store.mark_slot_dirty(&sid).await.unwrap();
+    }
+    let t = e.new_task(&rid, "needs a slot").await;
+    assert!(t["slot_id"].is_null());
+    let first = e.get("/api/drafts?kind=reset_slot&status=pending").await.1;
+    assert_eq!(first.as_array().unwrap().len(), 1);
+    let first_slot = first[0]["payload"]["slot_name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let did = first[0]["id"].as_str().unwrap().to_string();
+    let (st, _) = e
+        .post(&format!("/api/drafts/{did}/discard"), json!({}))
+        .await;
+    assert_eq!(st, 200);
+    // No further dispatch needed: the other dirty slot is proposed right away.
+    let second = e.get("/api/drafts?kind=reset_slot&status=pending").await.1;
+    assert_eq!(second.as_array().unwrap().len(), 1, "{second:?}");
+    let second_slot = second[0]["payload"]["slot_name"].as_str().unwrap();
+    assert_ne!(second_slot, first_slot);
+    // Discarding that one too ends it: both were declined and nothing changed.
+    let did = second[0]["id"].as_str().unwrap().to_string();
+    e.post(&format!("/api/drafts/{did}/discard"), json!({}))
+        .await;
+    assert_eq!(pending_resets(&e).await, 0);
+    // A new task queued for the repo asks again.
+    e.new_task(&rid, "another").await;
+    assert_eq!(pending_resets(&e).await, 1);
+}
+
 #[tokio::test]
 async fn dirty_slot_needs_approved_reset_before_lease() {
     let e = setup_with(FakeHarness::new(), 1).await;
@@ -1362,11 +1414,20 @@ async fn dirty_slot_needs_approved_reset_before_lease() {
     assert!(spath.join("precious.txt").exists());
     assert!(e.task(&tid).await["slot_id"].is_null());
 
-    // A fresh proposal (next dispatch) can be approved: reset + lease to the OLDEST task.
+    // Discarding re-evaluated the queue at once, but the same dirty slot is not proposed again
+    // (neither promptly nor on later dispatches) while its state is unchanged.
+    assert_eq!(pending_resets(&e).await, 0, "no loop of re-proposals");
     e.state
         .dispatch_queue(&orch_core::RepoId::from(rid.clone()))
         .await;
-    let (_, drafts) = e.get("/api/drafts?kind=reset_slot").await;
+    assert_eq!(pending_resets(&e).await, 0);
+    // The slot changed (more work in it): the next dispatch asks again, and it can be approved:
+    // reset + lease to the OLDEST task.
+    std::fs::write(spath.join("more.txt"), "more").unwrap();
+    e.state
+        .dispatch_queue(&orch_core::RepoId::from(rid.clone()))
+        .await;
+    let (_, drafts) = e.get("/api/drafts?kind=reset_slot&status=pending").await;
     let did = drafts[0]["id"].as_str().unwrap().to_string();
     let (st, ap) = e
         .post(&format!("/api/drafts/{did}/approve"), json!({}))

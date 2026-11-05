@@ -125,13 +125,15 @@ Request (optional): `{ "rev": 2 }` — approve only if the draft is still at tha
 Create (or refresh the pending) push draft for the task's branch from its worktree. Empty body. `source: "user"`.
 `201 -> Draft`. `409` no worktree/branch yet, nothing ahead of origin, or the branch is the default branch.
 
+CLI: `orch task push <task>` and `orch task pr <task> [--title --body --base --ready]` call these two endpoints and print the draft id. They only create drafts; there is no CLI approve (approve in the web Drafts view, `space d`, or the TUI drafts view).
+
 ### `POST /api/tasks/:id/drafts/open_pr`  (`:pr open`)
 Request (optional): `{ "title", "body", "base", "draft": true }`. Defaults: task title, empty body, repo default branch, draft PR. Creates (or refreshes the pending) `open_pr` draft; the repo needs an `owner/name`. `201 -> Draft`.
 
 ### Dirty-slot resets (`reset_slot` drafts)
 A slot is `dirty` when releasing it failed (teardown hook error, git error). Dirty slots are never leased on their own. When a task is queued, no slot is free and a dirty, unleased slot exists, the daemon creates one pending `reset_slot` draft per repo (title `Reset slot 01 (dirty: 2 unpushed commit(s), 1 uncommitted file(s)) for task <title>`, `source: "user"`, `task_id` = the oldest queued task; the oldest-reset dirty slot is chosen). It appears in the inbox group `drafts_to_approve` like any draft. Nothing is reset until it is approved.
 
-Approve: forced release of the slot (everything in it is discarded, including untracked files), then the slot is leased to the draft's task if that task is still queued (else the oldest queued task of the repo) and the session starts. `409` if the slot got leased meanwhile or no task is queued; `502`/`500` if the reset itself fails (the draft is `pending` again with `error`). Discard leaves the slot dirty and the task queued; a new draft is proposed the next time the queue is dispatched (new task, task done, daemon start). The draft cannot be edited and agents cannot create it (`POST /internal/drafts` with `kind: "reset_slot"` is `400`).
+Approve: forced release of the slot (everything in it is discarded, including untracked files), then the slot is leased to the draft's task if that task is still queued (else the oldest queued task of the repo) and the session starts. `409` if the slot got leased meanwhile or no task is queued; `502`/`500` if the reset itself fails (the draft is `pending` again with `error`). Discard leaves the slot dirty and the task queued; the queue is re-evaluated immediately, so another dirty slot (if any) is proposed at once. The discarded slot is not proposed again while its state (head, uncommitted files, unpushed commits) is unchanged, so repeated discards never loop; it is asked about again once the slot changed (at the next dispatch), or when a new task is queued for the repo. The memory of declined slots is in-process, so a daemon restart may ask once more. The draft cannot be edited and agents cannot create it (`POST /internal/drafts` with `kind: "reset_slot"` is `400`).
 
 ### `POST /internal/drafts`  (agents; agent token or user token)
 Used by the `orch` MCP tools. `{ "session_id", "kind": "review|reply|push|open_pr", "pr"?: "owner/repo#N" | {owner,repo,number}, "event"?, "body"?, "comments"?: [...], "in_reply_to"?, "title"?, "base"?, "draft"? }`.

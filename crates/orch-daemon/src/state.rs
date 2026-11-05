@@ -76,12 +76,18 @@ pub struct AppState {
     pub(crate) webhook_pending: Mutex<std::collections::HashSet<(String, orch_forge::PrRef)>>,
     /// Serializes draft approvals/discards.
     pub(crate) draft_lock: tokio::sync::Mutex<()>,
+    /// Dirty slots whose `reset_slot` proposal the user discarded: slot id -> fingerprint of what
+    /// they declined (head/uncommitted/unpushed). Not re-proposed until the slot's state changes
+    /// or a new task is queued for its repo. In memory: a restart may re-ask once.
+    pub(crate) declined_resets: Mutex<HashMap<String, String>>,
     /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
     /// so an agent can create drafts but cannot call `/api/*` (approve, discard, ...).
     pub agent_token: String,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
     pub shutdown: watch::Sender<bool>,
+    /// `POST /api/shutdown` (`orch stop`) asks [`crate::run`] to shut down like SIGTERM.
+    pub stop_requested: tokio::sync::Notify,
 }
 
 impl AppState {
@@ -113,9 +119,11 @@ impl AppState {
             rule_tx: Mutex::new(None),
             webhook_pending: Mutex::new(Default::default()),
             draft_lock: tokio::sync::Mutex::new(()),
+            declined_resets: Mutex::new(HashMap::new()),
             agent_token: crate::auth::random_token(),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
+            stop_requested: tokio::sync::Notify::new(),
         })
     }
 

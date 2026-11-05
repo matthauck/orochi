@@ -37,7 +37,12 @@ enum Command {
         /// --foreground; with a detached start it opens right after spawning).
         #[arg(long)]
         open: bool,
+        /// Stop the running daemon instead (same as `orch stop`).
+        #[arg(long, conflicts_with_all = ["foreground", "open", "bind"])]
+        stop: bool,
     },
+    /// Gracefully stop the running daemon (detached or foreground) and wait for it to exit.
+    Stop,
     /// Open the web UI (with the token) in your browser. The daemon must already be running.
     Open,
     /// Write a commented starter config (never overwrites an existing file).
@@ -156,6 +161,30 @@ enum TaskCommand {
         /// Include done tasks.
         #[arg(long)]
         all: bool,
+    },
+    /// Propose pushing the task's branch: creates a `push` DRAFT only. Nothing is pushed until
+    /// you approve it (web: Drafts, `space d`; TUI: drafts view).
+    Push {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+    },
+    /// Propose opening a pull request for the task's branch: creates an `open_pr` DRAFT only.
+    /// Nothing is opened until you approve it in the web client or TUI.
+    Pr {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        /// PR title (default: the task title).
+        #[arg(long)]
+        title: Option<String>,
+        /// PR body (default: empty).
+        #[arg(long)]
+        body: Option<String>,
+        /// Base branch (default: the repo's default branch).
+        #[arg(long)]
+        base: Option<String>,
+        /// Propose a ready-for-review PR instead of a draft PR.
+        #[arg(long)]
+        ready: bool,
     },
 }
 
@@ -281,7 +310,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             bind,
             foreground,
             open,
+            stop,
         } => {
+            if stop {
+                return stop_daemon(Ctx::load(cli.config)?).await;
+            }
             let mut ctx = Ctx::load(cli.config.clone())?;
             if let Some(b) = bind {
                 ctx.config.bind = b;
@@ -289,7 +322,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if foreground {
                 if daemon_running(&ctx).await {
                     println!(
-                        "orch is already running at {} (stop it with Ctrl-C in the terminal that started it).",
+                        "orch is already running at {} (stop it with `orch stop` or `make stop`, or Ctrl-C in the terminal that started it).",
                         ctx.url()
                     );
                     if open {
@@ -329,6 +362,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 Ok(())
             }
         }
+        Command::Stop => stop_daemon(Ctx::load(cli.config)?).await,
         Command::Open => {
             let ctx = Ctx::load(cli.config)?;
             if !daemon_running(&ctx).await {
@@ -674,6 +708,43 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 }
             );
         }
+        TaskCommand::Push { task } => {
+            let id = resolve_task(&client, &task).await?;
+            let d = client
+                .call("POST", &format!("/api/tasks/{id}/drafts/push"), None)
+                .await?;
+            print_draft_created(&d);
+        }
+        TaskCommand::Pr {
+            task,
+            title,
+            body,
+            base,
+            ready,
+        } => {
+            let id = resolve_task(&client, &task).await?;
+            let mut req = json!({});
+            if let Some(t) = title {
+                req["title"] = json!(t);
+            }
+            if let Some(b) = body {
+                req["body"] = json!(b);
+            }
+            if let Some(b) = base {
+                req["base"] = json!(b);
+            }
+            if ready {
+                req["draft"] = json!(false);
+            }
+            let d = client
+                .call(
+                    "POST",
+                    &format!("/api/tasks/{id}/drafts/open_pr"),
+                    Some(req),
+                )
+                .await?;
+            print_draft_created(&d);
+        }
         TaskCommand::List { all } => {
             let path = if all {
                 "/api/tasks?include_done=true"
@@ -694,6 +765,113 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Tell the user a draft exists and how to approve it. There is deliberately no CLI approve.
+fn print_draft_created(d: &Value) {
+    let id = d["id"].as_str().unwrap_or("?");
+    println!(
+        "draft {id}  [{}] {}",
+        d["kind"].as_str().unwrap_or("?"),
+        d["title"].as_str().unwrap_or("")
+    );
+    println!("Nothing has been sent. Review and approve it yourself: web Drafts (`space d`), or the TUI drafts view.");
+}
+
+fn pid_path(ctx: &Ctx) -> PathBuf {
+    ctx.config.data_dir().join(orch_daemon::PID_FILE)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Is `pid` an orch process (guards against a stale pid file naming a reused pid)?
+fn pid_is_orch(pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("orch"))
+}
+
+async fn wait_gone(ctx: &Ctx, pid: Option<u32>, secs: u64) -> bool {
+    for _ in 0..secs * 10 {
+        if !daemon_running(ctx).await && !pid.is_some_and(pid_alive) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// `orch stop`: ask the daemon to shut down over the authenticated API, wait for it to exit,
+/// and fall back to SIGTERM on the pid file's process when the API does not answer.
+async fn stop_daemon(ctx: Ctx) -> anyhow::Result<()> {
+    let pid_file = pid_path(&ctx);
+    let pid: Option<u32> = std::fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .filter(|p| pid_alive(*p) && pid_is_orch(*p));
+    let api_up = daemon_running(&ctx).await;
+    if !api_up && pid.is_none() {
+        let _ = std::fs::remove_file(&pid_file);
+        println!("orch is not running (nothing listening at {}).", ctx.url());
+        return Ok(());
+    }
+    let shown = pid.map_or(String::new(), |p| format!(" (pid {p})"));
+    if api_up {
+        let client = ctx.client()?;
+        let (status, v) = client
+            .request("POST", "/api/shutdown", None, Some(Duration::from_secs(5)))
+            .await?;
+        if !(200..300).contains(&status) {
+            bail!(
+                "the daemon at {} refused to stop: {} (HTTP {status})",
+                ctx.url(),
+                v.pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown error")
+            );
+        }
+        let pid = pid.or_else(|| v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()));
+        if wait_gone(&ctx, pid, 20).await {
+            println!("orch stopped{shown}.");
+            return Ok(());
+        }
+        eprintln!("daemon still running after 20s; sending SIGTERM");
+        if let Some(p) = pid {
+            let _ = std::process::Command::new("kill")
+                .arg(p.to_string())
+                .status();
+            if wait_gone(&ctx, Some(p), 10).await {
+                println!("orch stopped (pid {p}).");
+                return Ok(());
+            }
+        }
+        bail!(
+            "the daemon did not exit; see {}",
+            ctx.config.data_dir().join("daemon.log").display()
+        );
+    }
+    // The API does not answer but the recorded process is alive (wrong bind/config, or hung).
+    let Some(p) = pid else { return Ok(()) };
+    eprintln!(
+        "daemon (pid {p}) is not answering at {}; sending SIGTERM",
+        ctx.url()
+    );
+    let _ = std::process::Command::new("kill")
+        .arg(p.to_string())
+        .status();
+    if wait_gone(&ctx, Some(p), 20).await {
+        println!("orch stopped (pid {p}).");
+        Ok(())
+    } else {
+        bail!("process {p} did not exit after SIGTERM")
+    }
 }
 
 fn service_install(ctx: &Ctx, print: bool) -> anyhow::Result<()> {

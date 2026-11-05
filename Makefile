@@ -6,13 +6,16 @@ ORCH := ./target/debug/orch
 WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) $(wildcard web/index.html web/package.json web/vite.config.ts web/svelte.config.js web/tsconfig*.json)
 
 .DEFAULT_GOAL := help
-.PHONY: help run dev mock web build install test check
+.PHONY: help run stop dev mock web build install test check
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | awk -F'\t' '{printf "  make %-10s %s\n", $$1, $$2}'
 
 run: web build ## Build everything, run the daemon in the foreground (Ctrl-C stops it) and open the UI
 	@$(ORCH) daemon --foreground --open
+
+stop: build ## Gracefully stop a running orch daemon (detached or foreground)
+	@$(ORCH) stop
 
 dev: web/node_modules build ## Daemon + Vite hot-reload dev server (proxied to the daemon), opened with the token
 	@set -e; \

@@ -119,6 +119,13 @@ impl AppState {
         self.emit_task_updated(&task.id).await?;
         self.publish(Event::TranscriptAppended { entry });
         self.publish(Event::InboxChanged);
+        // A newly queued task re-opens the question for slots the user declined to reset.
+        if let Ok(slots) = self.store.list_slots(&req.repo_id).await {
+            let mut declined = crate::state::lock(&self.declined_resets);
+            for s in slots {
+                declined.remove(s.id.as_str());
+            }
+        }
         self.dispatch_queue(&req.repo_id).await;
         Ok(self.store.get_task_view(&task.id).await?)
     }

@@ -55,7 +55,7 @@ One line each; add new ones at the bottom with a date.
 - **Watched authors extend the searches**: `Forge::search_by_author` (default empty) + `Poller.watched_authors` (max 20) so `watch` finds PRs I am not otherwise involved in.
 - **Forge runtime is injectable**: `AppState::register_forge(cfg, Connector)`; production uses `github_connector`, tests the in-memory `orch_forge::fake::FakeForge`. Connect failures are retried each poll and surface in `GET /api/forge/status`; per-PR failures (SAML 403) are listed, not fatal.
 - **PR tasks**: `tasks.pr_number` + repo links a task to a PR; the slot is prepared with `orch_git::prepare_slot_for_pr` (fetch `refs/pull/N/head` into `refs/orch/pr/N`, outside `refs/remotes/origin/*` so `fetch --prune` keeps it). Review tasks get a throwaway branch and the configured read-only permission mode; work tasks use the PR's head branch.
-- **Notifications** never touch the bus path: producers push `Candidate`s on an unbounded channel to `NotifyHub`, which coalesces per window, applies per-kind toggles and drops (not defers) during quiet hours. Permission pushes carry only the tool name. ntfy headers are RFC 2047 encoded when non-ASCII.
+- **Notifications** never touch the bus path: producers push `Candidate`s on an unbounded channel to `NotifyHub`, which coalesces per window, applies per-kind toggles and holds (not drops) pushes during quiet hours, persisting them to `held-notifications.json` and sending one digest when the window ends. Permission pushes carry only the tool name. ntfy headers are RFC 2047 encoded when non-ASCII.
 
 
 ## M4 rules and drafts (2026-11-05)

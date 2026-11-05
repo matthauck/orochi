@@ -42,6 +42,17 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
 }
 
+/// `POST /api/shutdown`: graceful stop (what `orch stop` calls). Replies first, then the daemon
+/// shuts down exactly as on SIGTERM.
+async fn shutdown(State(s): State<Arc<AppState>>) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::info!("shutdown requested through the API");
+    s.stop_requested.notify_one();
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({"ok": true, "pid": std::process::id()})),
+    )
+}
+
 async fn api_not_found() -> ApiError {
     ApiError::NotFound("no such endpoint".into())
 }
@@ -146,6 +157,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rules/reload", post(drafts::rules_reload))
         .route("/api/rules/firings", get(drafts::rules_firings))
         .route("/api/rules/{name}", patch(drafts::rules_patch))
+        .route("/api/shutdown", post(shutdown))
         .route("/api/usage", get(misc::usage))
         .route("/api/events", get(ws::events))
         // internal

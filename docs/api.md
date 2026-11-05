@@ -66,6 +66,9 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 ### `GET /api/health` (no auth)
 `200` -> `{ "ok": true, "version": "0.1.0" }`
 
+### `POST /api/shutdown`  (`orch stop`)
+Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_dir>/daemon.pid` removed). Empty body. `202 -> { "ok": true, "pid": 1234 }`; the reply is sent before the daemon exits. While running, the daemon writes its pid to `<data_dir>/daemon.pid`; `orch stop` falls back to SIGTERM on that pid when the API does not answer.
+
 ## Repos
 
 ### `GET /api/repos`

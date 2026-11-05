@@ -605,6 +605,8 @@ async fn restart_does_not_replay_events() {
             quiet: None,
             web_base_url: None,
             window: Duration::from_millis(20),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
         },
         Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
     ));
@@ -653,6 +655,8 @@ async fn notifications_for_review_requests_changes_and_ci() {
             quiet: None,
             web_base_url: Some("http://web:7878".into()),
             window: Duration::from_millis(150),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
         },
         Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
     ));
@@ -724,6 +728,8 @@ async fn task_notifications_and_task_snooze() {
             quiet: None,
             web_base_url: Some("http://web:7878".into()),
             window: Duration::from_millis(100),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
         },
         Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
     );

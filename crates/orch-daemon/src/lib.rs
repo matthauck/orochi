@@ -173,6 +173,9 @@ fn spawn_maintenance(state: Arc<AppState>) {
     });
 }
 
+/// Name of the pid file in the data dir (written while the daemon runs; used by `orch stop`).
+pub const PID_FILE: &str = "daemon.pid";
+
 async fn shutdown_signal() {
     use tokio::signal::unix::{signal, SignalKind};
     let mut term = signal(SignalKind::terminate()).ok();
@@ -255,7 +258,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.recover().await.context("recovering sessions")?;
     state.dispatch_all_queues().await;
     spawn_maintenance(state.clone());
-    let hub = notify::hub_from_config(&state.config.notifications);
+    let hub = notify::hub_from_config(&state.config.notifications, &data_dir);
     state.set_notifier(hub.clone());
     notify::spawn_task_watcher(
         state.clone(),
@@ -296,7 +299,14 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let http = tokio::spawn(serve_tcp(state.clone(), listener));
     let sock = unix.map(|u| tokio::spawn(serve_unix(state.clone(), u)));
 
-    shutdown_signal().await;
+    let pid_path = data_dir.join(PID_FILE);
+    if let Err(e) = std::fs::write(&pid_path, std::process::id().to_string()) {
+        tracing::warn!("writing {}: {e}", pid_path.display());
+    }
+    tokio::select! {
+        _ = shutdown_signal() => {}
+        _ = state.stop_requested.notified() => {}
+    }
     tracing::info!("shutting down");
     state.shutdown_all().await;
     let _ = state.shutdown.send(true);
@@ -308,6 +318,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     })
     .await;
     let _ = std::fs::remove_file(&socket_path);
+    let _ = std::fs::remove_file(&pid_path);
     Ok(())
 }
 

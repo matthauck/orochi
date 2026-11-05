@@ -4,7 +4,7 @@
 //! action is audit-logged.
 
 use crate::error::{ApiError, ApiResult};
-use crate::state::AppState;
+use crate::state::{lock, AppState};
 use orch_core::{
     now, Draft, DraftBody, DraftComment, DraftId, DraftKind, DraftSource, DraftStatus, Event,
     PrKey, ReviewVerdict, Task, TaskId,
@@ -566,8 +566,8 @@ impl AppState {
         Ok(d)
     }
 
-    pub async fn discard_draft(&self, id: &DraftId) -> ApiResult<Draft> {
-        let _g = self.draft_lock.lock().await;
+    pub async fn discard_draft(self: &Arc<Self>, id: &DraftId) -> ApiResult<Draft> {
+        let g = self.draft_lock.lock().await;
         let d = self.store.discard_draft(id).await?;
         self.audit(
             "draft_discarded",
@@ -576,6 +576,25 @@ impl AppState {
         )
         .await;
         self.publish_draft(&d, false).await;
+        drop(g);
+        if let DraftBody::ResetSlot {
+            repo_id,
+            slot_id,
+            head,
+            uncommitted,
+            unpushed,
+            ..
+        } = &d.body
+        {
+            // Remember what was declined, then re-evaluate the queue right away: another dirty
+            // slot may be proposed, but not this one again until it changes.
+            lock(&self.declined_resets).insert(
+                slot_id.clone(),
+                reset_fingerprint(head.as_deref(), uncommitted, unpushed),
+            );
+            self.dispatch_queue(&orch_core::RepoId::from(repo_id.clone()))
+                .await;
+        }
         Ok(d)
     }
 
@@ -796,13 +815,44 @@ impl AppState {
     /// Propose resetting the oldest dirty slot of `repo_id` for the queued `task` (once per
     /// repo while a proposal is pending). Never resets anything itself.
     pub(crate) async fn propose_slot_reset(&self, repo_id: &orch_core::RepoId, task: &Task) {
-        let slot = match self.store.oldest_dirty_slot(repo_id).await {
-            Ok(Some(s)) => s,
-            Ok(None) => return,
+        let slots = match self.store.list_slots(repo_id).await {
+            Ok(v) => v,
             Err(e) => {
                 tracing::warn!(error = %e, "dirty slot lookup failed");
                 return;
             }
+        };
+        let mut dirty: Vec<_> = slots
+            .into_iter()
+            .filter(|s| s.state == orch_core::SlotState::Dirty && s.leased_task.is_none())
+            .collect();
+        // Longest since reset first (never-reset first), like `oldest_dirty_slot`.
+        dirty.sort_by(|a, b| {
+            (a.last_reset.is_some(), a.last_reset, &a.name).cmp(&(
+                b.last_reset.is_some(),
+                b.last_reset,
+                &b.name,
+            ))
+        });
+        // Skip slots the user already declined to reset, unless they changed since.
+        let mut chosen = None;
+        for s in dirty {
+            let declined = lock(&self.declined_resets).get(s.id.as_str()).cloned();
+            let status = orch_git::slot_status(&s.path).await.unwrap_or_default();
+            let fp = reset_fingerprint(
+                status.head.as_deref(),
+                &status.uncommitted,
+                &status.unpushed,
+            );
+            if declined.is_some_and(|d| d == fp) {
+                continue;
+            }
+            lock(&self.declined_resets).remove(s.id.as_str());
+            chosen = Some((s, status));
+            break;
+        }
+        let Some((slot, status)) = chosen else {
+            return;
         };
         let pending = match self
             .store
@@ -822,7 +872,6 @@ impl AppState {
         if exists {
             return;
         }
-        let status = orch_git::slot_status(&slot.path).await.unwrap_or_default();
         let mut parts = Vec::new();
         if !status.unpushed.is_empty() {
             parts.push(format!("{} unpushed commit(s)", status.unpushed.len()));
@@ -910,4 +959,14 @@ impl AppState {
         self.launch_leased(task.clone(), leased).await;
         Ok(json!({"reset": {"slot": slot.name, "task_id": task.id}}))
     }
+}
+
+/// What a `reset_slot` proposal showed the user; equal fingerprints mean "nothing new".
+fn reset_fingerprint(head: Option<&str>, uncommitted: &[String], unpushed: &[String]) -> String {
+    format!(
+        "{}\n{}\n{}",
+        head.unwrap_or(""),
+        uncommitted.join("\n"),
+        unpushed.join("\n")
+    )
 }

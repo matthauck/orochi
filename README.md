@@ -17,7 +17,7 @@ make run          # builds the web client and daemon, starts orch, opens the UI 
 orch doctor       # in another terminal (or ./target/debug/orch doctor): checks your setup
 ```
 
-`make run` stays in the foreground; Ctrl-C stops the daemon. Then add a repo and start a task (use `./target/debug/orch` or put `target/debug` on your PATH):
+`make run` stays in the foreground; Ctrl-C (or `make stop` / `orch stop` from another terminal) stops the daemon. Then add a repo and start a task (use `./target/debug/orch` or put `target/debug` on your PATH):
 
 ```sh
 orch repo add git@github.com:you/project.git     # bare clone + 3 worktree slots
@@ -35,6 +35,9 @@ orch token --url         # print the UI URL with the token
 orch repo add <git-url>  # register a repo; orch repo list
 orch task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] "<prompt>"
 orch task list [--all]
+orch stop                # gracefully stop the daemon (also `make stop`, `orch daemon --stop`)
+orch task push <task>    # propose a push: creates a DRAFT only; approve it in the web (space d) or TUI
+orch task pr <task> [--title T --body B --base B --ready]   # propose a PR (draft only, same approval)
 orch attach <task>       # tmux attach, for tasks using the claude-tmux harness
 orch tui                 # terminal UI (see docs/tui.md)
 orch init                # write a commented starter config
@@ -70,6 +73,7 @@ make dev      # daemon + Vite hot reload (UI at http://localhost:5173, proxies /
 make mock     # web UI with mock data, no daemon
 make test     # cargo test --workspace + web unit tests
 make check    # fmt check, clippy -D warnings, svelte-check, vitest
+make stop     # gracefully stop a running daemon
 make install  # install orch + web assets under ~/.local (PREFIX=... to change)
 make help     # list targets
 ```

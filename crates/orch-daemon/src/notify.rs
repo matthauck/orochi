@@ -11,6 +11,7 @@ use chrono::{NaiveTime, Timelike};
 use orch_core::config::{NotificationsConfig, NotifyKinds};
 use orch_core::{AgentState, Event, PrKey, TaskId, Turn};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -52,6 +53,31 @@ impl NotifyKind {
             NotifyKind::Draft => "memo",
             NotifyKind::Rule => "gear",
         }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotifyKind::Permission => "permission",
+            NotifyKind::TurnFinished => "turn_finished",
+            NotifyKind::ChangesRequested => "changes_requested",
+            NotifyKind::CiFailed => "ci_failed",
+            NotifyKind::ReviewRequested => "review_requested",
+            NotifyKind::Draft => "draft",
+            NotifyKind::Rule => "rule",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "permission" => NotifyKind::Permission,
+            "turn_finished" => NotifyKind::TurnFinished,
+            "changes_requested" => NotifyKind::ChangesRequested,
+            "ci_failed" => NotifyKind::CiFailed,
+            "review_requested" => NotifyKind::ReviewRequested,
+            "draft" => NotifyKind::Draft,
+            "rule" => NotifyKind::Rule,
+            _ => return None,
+        })
     }
 
     pub fn enabled(self, k: &NotifyKinds) -> bool {
@@ -98,6 +124,92 @@ pub struct Candidate {
     pub title: String,
     pub body: String,
     pub link: Option<Link>,
+}
+
+impl Candidate {
+    fn to_json(&self) -> serde_json::Value {
+        let link = self.link.as_ref().map(|l| match l {
+            Link::Task(id) => serde_json::json!({"type": "task", "id": id}),
+            Link::Draft(id) => serde_json::json!({"type": "draft", "id": id}),
+            Link::Pr(k) => serde_json::json!({"type": "pr", "forge": k.forge,
+                "owner": k.owner, "repo": k.repo, "number": k.number}),
+        });
+        serde_json::json!({"kind": self.kind.as_str(), "key": self.key, "title": self.title,
+            "body": self.body, "link": link})
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let s = |x: &serde_json::Value, k: &str| x[k].as_str().map(str::to_string);
+        let link = match &v["link"] {
+            l if l.is_null() => None,
+            l => Some(match l["type"].as_str()? {
+                "task" => Link::Task(TaskId::from(s(l, "id")?)),
+                "draft" => Link::Draft(orch_core::DraftId::from(s(l, "id")?)),
+                "pr" => Link::Pr(PrKey::new(
+                    s(l, "forge")?,
+                    s(l, "owner")?,
+                    s(l, "repo")?,
+                    l["number"].as_u64()?,
+                )),
+                _ => return None,
+            }),
+        };
+        Some(Self {
+            kind: NotifyKind::parse(v["kind"].as_str()?)?,
+            key: s(v, "key")?,
+            title: s(v, "title")?,
+            body: s(v, "body")?,
+            link,
+        })
+    }
+}
+
+/// Held notifications survive restarts: a small JSON file (`held-notifications.json` in the data
+/// dir), rewritten on every change. A missing/corrupt file is an empty hold.
+fn load_held(path: &std::path::Path) -> Vec<Candidate> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<serde_json::Value>>(&text) {
+        Ok(v) => v.iter().filter_map(Candidate::from_json).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "ignoring unreadable held notifications");
+            Vec::new()
+        }
+    }
+}
+
+fn save_held(path: &std::path::Path, held: &[Candidate]) {
+    let res = if held.is_empty() {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        let v: Vec<_> = held.iter().map(Candidate::to_json).collect();
+        std::fs::write(path, serde_json::Value::Array(v).to_string())
+    };
+    if let Err(e) = res {
+        tracing::warn!(error = %e, path = %path.display(), "saving held notifications failed");
+    }
+}
+
+/// The most notifications held through one quiet period (oldest dropped beyond this).
+const MAX_HELD: usize = 200;
+
+/// The single push that ends quiet hours: one held item is sent as itself, several as
+/// "N items held during quiet hours".
+pub fn compose_digest(held: &[Candidate], web_base: Option<&str>) -> Option<Push> {
+    let mut seen = HashSet::new();
+    let n = held
+        .iter()
+        .filter(|c| seen.insert((c.kind, &c.key)))
+        .count();
+    let mut push = compose(held, web_base)?;
+    if n > 1 {
+        push.title = format!("{n} items held during quiet hours");
+    }
+    Some(push)
 }
 
 /// A rendered push, ready for a backend.
@@ -309,11 +421,17 @@ pub struct HubConfig {
     pub web_base_url: Option<String>,
     /// Burst window.
     pub window: Duration,
+    /// Where quiet-hours holds are persisted (`None`: in memory only, e.g. tests).
+    pub held_path: Option<PathBuf>,
+    /// How often to check whether quiet hours ended while something is held.
+    pub quiet_poll: Duration,
 }
 
 impl HubConfig {
     pub fn from_config(c: &NotificationsConfig) -> Self {
         Self {
+            held_path: None,
+            quiet_poll: Duration::from_secs(30),
             kinds: c.kinds.clone(),
             quiet: c.quiet_hours.as_deref().and_then(QuietHours::parse),
             web_base_url: c.web_base_url.clone().filter(|u| !u.is_empty()),
@@ -343,7 +461,55 @@ impl NotifyHub {
         let (tx, mut rx) = mpsc::unbounded_channel::<Candidate>();
         let kinds = cfg.kinds.clone();
         tokio::spawn(async move {
-            while let Some(first) = rx.recv().await {
+            let mut held: Vec<Candidate> =
+                cfg.held_path.as_deref().map(load_held).unwrap_or_default();
+            let in_quiet = |clock: &Clock| cfg.quiet.is_some_and(|q| q.contains(clock()));
+            let send = |push: Push| {
+                let notifier = notifier.clone();
+                async move {
+                    match tokio::time::timeout(Duration::from_secs(20), notifier.send(&push)).await
+                    {
+                        Ok(Ok(())) => {
+                            tracing::debug!(title = %push.title, "notification sent");
+                            true
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(error = %e, "notification failed");
+                            false
+                        }
+                        Err(_) => {
+                            tracing::warn!("notification timed out");
+                            false
+                        }
+                    }
+                }
+            };
+            let mut tick = tokio::time::interval(cfg.quiet_poll);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                // Quiet hours over: deliver everything held as one digest. A failed send keeps
+                // the hold for the next tick.
+                if !held.is_empty() && !in_quiet(&clock) {
+                    if let Some(push) = compose_digest(&held, cfg.web_base_url.as_deref()) {
+                        if send(push).await {
+                            held.clear();
+                        }
+                    } else {
+                        held.clear();
+                    }
+                    if held.is_empty() {
+                        if let Some(p) = &cfg.held_path {
+                            save_held(p, &held);
+                        }
+                    }
+                }
+                let first = tokio::select! {
+                    c = rx.recv() => match c {
+                        Some(c) => c,
+                        None => break,
+                    },
+                    _ = tick.tick() => continue,
+                };
                 let mut batch = vec![first];
                 let deadline = tokio::time::sleep(cfg.window);
                 tokio::pin!(deadline);
@@ -357,18 +523,22 @@ impl NotifyHub {
                     }
                 }
                 batch.retain(|c| c.kind.enabled(&cfg.kinds));
-                if cfg.quiet.is_some_and(|q| q.contains(clock())) {
-                    tracing::debug!(n = batch.len(), "quiet hours: dropping notifications");
+                if in_quiet(&clock) {
+                    tracing::debug!(n = batch.len(), "quiet hours: holding notifications");
+                    held.extend(batch);
+                    if held.len() > MAX_HELD {
+                        let extra = held.len() - MAX_HELD;
+                        held.drain(..extra);
+                    }
+                    if let Some(p) = &cfg.held_path {
+                        save_held(p, &held);
+                    }
                     continue;
                 }
                 let Some(push) = compose(&batch, cfg.web_base_url.as_deref()) else {
                     continue;
                 };
-                match tokio::time::timeout(Duration::from_secs(20), notifier.send(&push)).await {
-                    Ok(Ok(())) => tracing::debug!(title = %push.title, "notification sent"),
-                    Ok(Err(e)) => tracing::warn!(error = %e, "notification failed"),
-                    Err(_) => tracing::warn!("notification timed out"),
-                }
+                send(push).await;
             }
         });
         Self { tx, kinds }
@@ -383,7 +553,7 @@ impl NotifyHub {
 }
 
 /// Build a hub from config (`none` backend still builds one; pushes go nowhere).
-pub fn hub_from_config(cfg: &NotificationsConfig) -> NotifyHub {
+pub fn hub_from_config(cfg: &NotificationsConfig, data_dir: &std::path::Path) -> NotifyHub {
     let notifier: Arc<dyn Notifier> = match cfg.backend.as_str() {
         "ntfy" if !cfg.topic.is_empty() => Arc::new(NtfyNotifier::new(
             &cfg.ntfy_url,
@@ -400,7 +570,9 @@ pub fn hub_from_config(cfg: &NotificationsConfig) -> NotifyHub {
             Arc::new(NoneNotifier)
         }
     };
-    NotifyHub::spawn(notifier, HubConfig::from_config(cfg), local_clock())
+    let mut hc = HubConfig::from_config(cfg);
+    hc.held_path = Some(data_dir.join("held-notifications.json"));
+    NotifyHub::spawn(notifier, hc, local_clock())
 }
 
 /// Watch the bus for task transitions into `turn == me` and submit candidates.
@@ -588,6 +760,8 @@ mod tests {
             quiet: None,
             web_base_url: Some("http://h".into()),
             window: Duration::from_millis(window_ms),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
         }
     }
 
@@ -625,26 +799,87 @@ mod tests {
         assert_eq!(sent[1].title, "CI failed");
     }
 
+    type Now = Arc<Mutex<NaiveTime>>;
+
+    fn fake_clock(at: NaiveTime) -> (Now, Clock) {
+        let now = Arc::new(Mutex::new(at));
+        let c = now.clone();
+        (now, Arc::new(move || *c.lock().unwrap()))
+    }
+
     #[tokio::test]
-    async fn hub_respects_quiet_hours_and_kind_toggles() {
+    async fn quiet_hours_hold_then_deliver_one_digest_and_respect_toggles() {
         let rec = RecordingNotifier::new();
         let mut c = cfg(30);
         c.quiet = QuietHours::parse("22:00-07:00");
         c.kinds.turn_finished = false;
-        let now = Arc::new(Mutex::new(t(23, 0)));
-        let clock: Clock = {
-            let now = now.clone();
-            Arc::new(move || *now.lock().unwrap())
-        };
+        let (now, clock) = fake_clock(t(23, 0));
         let h = hub(&rec, c, clock);
-        h.submit(cand(NotifyKind::Permission, "a", "quiet: dropped"));
-        assert!(settle(&rec, 1).await.is_empty(), "dropped in quiet hours");
-        *now.lock().unwrap() = t(8, 0);
-        h.submit(cand(NotifyKind::TurnFinished, "b", "toggled off"));
+        h.submit(cand(NotifyKind::Permission, "a", "Permission needed: a"));
+        h.submit(cand(NotifyKind::CiFailed, "b", "CI failed: b"));
+        assert!(settle(&rec, 1).await.is_empty(), "held during quiet hours");
+        // A toggled-off kind is never held; a later burst in quiet hours is held too.
+        h.submit(cand(NotifyKind::TurnFinished, "t", "toggled off"));
+        h.submit(cand(NotifyKind::Draft, "d", "Draft ready: d"));
+        assert!(settle(&rec, 1).await.is_empty());
+        // Quiet hours end: exactly one coalesced digest, then back to normal delivery.
+        *now.lock().unwrap() = t(7, 0);
+        let sent = settle(&rec, 1).await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].title, "3 items held during quiet hours");
+        assert_eq!(sent[0].body.lines().count(), 3);
+        assert!(!sent[0].body.contains("toggled off"));
+        assert_eq!(sent[0].priority, 4);
         h.submit(cand(NotifyKind::Permission, "c", "delivered"));
+        let sent = settle(&rec, 2).await;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].title, "delivered");
+    }
+
+    #[tokio::test]
+    async fn a_single_held_item_is_delivered_as_itself() {
+        let rec = RecordingNotifier::new();
+        let mut c = cfg(30);
+        c.quiet = QuietHours::parse("22:00-07:00");
+        let (now, clock) = fake_clock(t(23, 0));
+        let h = hub(&rec, c, clock);
+        h.submit(cand(NotifyKind::Permission, "a", "Permission needed: a"));
+        assert!(settle(&rec, 1).await.is_empty());
+        *now.lock().unwrap() = t(8, 0);
         let sent = settle(&rec, 1).await;
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].title, "delivered");
+        assert_eq!(sent[0].title, "Permission needed: a");
+    }
+
+    #[tokio::test]
+    async fn held_notifications_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("held.json");
+        let mut c = cfg(30);
+        c.quiet = QuietHours::parse("22:00-07:00");
+        c.held_path = Some(path.clone());
+        let rec1 = RecordingNotifier::new();
+        let (_now, clock) = fake_clock(t(23, 0));
+        let h = hub(&rec1, c.clone(), clock);
+        h.submit(cand(NotifyKind::Permission, "a", "Permission needed: a"));
+        h.submit(Candidate {
+            kind: NotifyKind::ReviewRequested,
+            key: "pr".into(),
+            title: "Review: pr".into(),
+            body: "b".into(),
+            link: Some(Link::Pr(PrKey::new("github", "acme", "w", 7))),
+        });
+        assert!(settle(&rec1, 1).await.is_empty());
+        assert!(path.exists(), "hold is persisted");
+        drop(h); // the daemon "restarts"
+
+        let rec2 = RecordingNotifier::new();
+        let (_now, clock) = fake_clock(t(8, 0));
+        let _h2 = hub(&rec2, c, clock);
+        let sent = settle(&rec2, 1).await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].title, "2 items held during quiet hours");
+        assert!(!path.exists(), "hold cleared after delivery");
     }
 
     #[derive(Clone, Default)]
