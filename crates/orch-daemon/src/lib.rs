@@ -37,9 +37,37 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Resolve the web client dir: `ORCH_WEB_DIR`, config `web_dir`, then `web/dist` near the
-/// executable or cwd (dev checkouts). Returns the first that has an `index.html`, else the
-/// configured one (so it can appear later), else `None`.
+/// Candidate web-client directories, in search order after `ORCH_WEB_DIR` / config `web_dir`:
+/// 1. `<exe dir>/../share/orch/web` (what `make install` creates next to `bin/orch`),
+/// 2. `web/dist` in an ancestor of the executable (a repo checkout running `target/debug/orch`),
+/// 3. `web/dist` under the current directory,
+/// 4. `~/.local/share/orch/web` and `<data dir>/web` (manual installs).
+pub fn web_dir_candidates(
+    exe: Option<&Path>,
+    cwd: Option<&Path>,
+    home: Option<&Path>,
+    data_dir: &Path,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(bin_dir) = exe.and_then(Path::parent) {
+        out.push(bin_dir.join("../share/orch/web"));
+    }
+    if let Some(exe) = exe {
+        out.extend(exe.ancestors().skip(1).take(5).map(|a| a.join("web/dist")));
+    }
+    if let Some(cwd) = cwd {
+        out.push(cwd.join("web/dist"));
+    }
+    if let Some(home) = home {
+        out.push(home.join(".local/share/orch/web"));
+    }
+    out.push(data_dir.join("web"));
+    out
+}
+
+/// Resolve the web client dir: `ORCH_WEB_DIR`, config `web_dir`, then [`web_dir_candidates`].
+/// Returns the first that has an `index.html`, else the configured one (so it can appear
+/// later), else `None`.
 pub fn resolve_web_dir(config: &Config) -> Option<PathBuf> {
     let configured = std::env::var_os("ORCH_WEB_DIR")
         .map(PathBuf::from)
@@ -50,17 +78,18 @@ pub fn resolve_web_dir(config: &Config) -> Option<PathBuf> {
             return configured;
         }
     }
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        candidates.extend(exe.ancestors().skip(1).take(5).map(|a| a.join("web/dist")));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("web/dist"));
-    }
-    candidates
-        .into_iter()
-        .find(|c| c.join("index.html").is_file())
-        .or(configured)
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    web_dir_candidates(
+        exe.as_deref(),
+        cwd.as_deref(),
+        home.as_deref(),
+        &config.data_dir(),
+    )
+    .into_iter()
+    .find(|c| c.join("index.html").is_file())
+    .or(configured)
 }
 
 /// URL that child processes (hooks, MCP server) use to reach a daemon bound at `addr`.
@@ -208,7 +237,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     };
     match &info.web_dir {
         Some(d) => tracing::info!("serving web client from {}", d.display()),
-        None => tracing::info!("no web client found (run `npm run build` in web/)"),
+        None => tracing::warn!(
+            "no web client found (run `make web`, or `make install`; see `orch doctor`)"
+        ),
     }
     let state = AppState::new(config, store, harness, token, info);
     auth::write_token(&agent_token_path, &state.agent_token).context("agent token file")?;
@@ -278,4 +309,24 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     .await;
     let _ = std::fs::remove_file(&socket_path);
     Ok(())
+}
+
+#[cfg(test)]
+mod web_dir_tests {
+    use super::*;
+
+    #[test]
+    fn candidates_cover_installed_and_repo_layouts() {
+        let c = web_dir_candidates(
+            Some(Path::new("/r/target/debug/orch")),
+            Some(Path::new("/cwd")),
+            Some(Path::new("/home/u")),
+            Path::new("/data"),
+        );
+        assert_eq!(c[0], Path::new("/r/target/debug/../share/orch/web"));
+        assert!(c.contains(&PathBuf::from("/r/web/dist")));
+        assert!(c.contains(&PathBuf::from("/cwd/web/dist")));
+        assert!(c.contains(&PathBuf::from("/home/u/.local/share/orch/web")));
+        assert_eq!(c.last().map(PathBuf::as_path), Some(Path::new("/data/web")));
+    }
 }

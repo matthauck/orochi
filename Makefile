@@ -1,0 +1,54 @@
+# orch developer/user entry points. `make` lists the targets.
+SHELL := /bin/bash
+PREFIX ?= $(HOME)/.local
+ORCH := ./target/debug/orch
+
+WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) $(wildcard web/index.html web/package.json web/vite.config.ts web/svelte.config.js web/tsconfig*.json)
+
+.DEFAULT_GOAL := help
+.PHONY: help run dev mock web build install test check
+
+help: ## List the targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | awk -F'\t' '{printf "  make %-10s %s\n", $$1, $$2}'
+
+run: web build ## Build everything, run the daemon in the foreground (Ctrl-C stops it) and open the UI
+	@$(ORCH) daemon --foreground --open
+
+dev: web/node_modules build ## Daemon + Vite hot-reload dev server (proxied to the daemon), opened with the token
+	@set -e; \
+	ORCH_NO_OPEN=1 $(ORCH) daemon --foreground & D=$$!; \
+	trap 'kill $$D 2>/dev/null || true; wait $$D 2>/dev/null || true' EXIT INT TERM; \
+	TOKEN_URL=$$($(ORCH) token --url); BASE=$${TOKEN_URL%%/?token=*}; TOKEN=$${TOKEN_URL##*token=}; \
+	for i in $$(seq 1 100); do curl -s -o /dev/null "$$BASE/api/health" && break; sleep 0.2; done; \
+	cd web && ORCH_DAEMON_URL="$$BASE" npm run dev -- $$([ -z "$$ORCH_NO_OPEN" ] && echo --open "/?token=$$TOKEN")
+
+mock: web/node_modules ## The web UI with mock data, no daemon
+	cd web && npm run dev:mock
+
+web: web/dist/index.html ## Build the web client (only when sources changed)
+
+web/node_modules: web/package.json
+	cd web && npm install
+	@touch web/node_modules
+
+web/dist/index.html: web/node_modules $(WEB_SOURCES)
+	cd web && npm run build
+
+build: ## Build the orch binary (debug)
+	cargo build
+
+install: web ## Install `orch` and the web assets under $(PREFIX) (default ~/.local)
+	cargo install --path crates/orch-cli --root "$(PREFIX)" --locked
+	mkdir -p "$(PREFIX)/share/orch/web"
+	rsync -a --delete web/dist/ "$(PREFIX)/share/orch/web/"
+	@echo "Installed $(PREFIX)/bin/orch with web assets in $(PREFIX)/share/orch/web (found automatically)."
+	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; *) echo "Add $(PREFIX)/bin to your PATH.";; esac
+
+test: ## Rust workspace tests and web unit tests
+	cargo test --workspace
+	cd web && npm test
+
+check: web/node_modules ## fmt check, clippy, svelte-check, vitest
+	cargo fmt --all -- --check
+	cargo clippy --workspace --all-targets -- -D warnings
+	cd web && npm run check && npm test

@@ -49,8 +49,10 @@ async fn api_not_found() -> ApiError {
 const NO_WEB: &str = "<!doctype html><meta charset=utf-8><title>orch</title>\
 <body style=\"font-family:system-ui;max-width:40rem;margin:4rem auto;padding:0 1rem\">\
 <h1>orch daemon is running</h1>\
-<p>The web client has not been built. Run <code>npm install &amp;&amp; npm run build</code> in <code>web/</code>, \
-or set <code>web_dir</code> in the config (or <code>ORCH_WEB_DIR</code>) to a built <code>dist</code> directory.</p>\
+<p>The web client has not been built. From the repo run <code>make web</code> (or just <code>make run</code>), \
+or <code>cd web &amp;&amp; npm install &amp;&amp; npm run build</code>. After <code>make install</code> the assets live in \
+<code>&lt;prefix&gt;/share/orch/web</code> and are found automatically; otherwise set <code>web_dir</code> in the config \
+(or <code>ORCH_WEB_DIR</code>) to a built <code>dist</code> directory. <code>orch doctor</code> shows what was searched.</p>\
 <p>The API is available under <code>/api</code> (see docs/api.md).</p></body>";
 
 /// Serve the SPA build with `index.html` fallback; a hint page when it is missing.

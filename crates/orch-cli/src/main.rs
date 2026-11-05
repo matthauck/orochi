@@ -1,5 +1,7 @@
 //! `orch` command-line entry point. Thin: logic lives in `orch-daemon` / `orch-core`.
 
+mod doctor;
+mod open;
 mod service;
 
 use anyhow::{bail, Context};
@@ -31,7 +33,17 @@ enum Command {
         /// Stay in the foreground (what launchd/systemd want).
         #[arg(long)]
         foreground: bool,
+        /// Open the web UI in your browser once the daemon is listening (implies nothing about
+        /// --foreground; with a detached start it opens right after spawning).
+        #[arg(long)]
+        open: bool,
     },
+    /// Open the web UI (with the token) in your browser. The daemon must already be running.
+    Open,
+    /// Write a commented starter config (never overwrites an existing file).
+    Init,
+    /// Check git, claude, tmux, GitHub auth, web assets, config and the daemon.
+    Doctor,
     /// Print the bearer token (or the web URL with it).
     Token {
         /// Print `http://<bind>/?token=<token>` instead of the bare token.
@@ -265,17 +277,70 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             token_file,
         } => orch_daemon::hook_permission(session, daemon, &token_file).await,
         Command::Attach { task } => attach(Ctx::load(cli.config)?, &task).await,
-        Command::Daemon { bind, foreground } => {
+        Command::Daemon {
+            bind,
+            foreground,
+            open,
+        } => {
             let mut ctx = Ctx::load(cli.config.clone())?;
             if let Some(b) = bind {
                 ctx.config.bind = b;
             }
             if foreground {
+                if daemon_running(&ctx).await {
+                    println!(
+                        "orch is already running at {} (stop it with Ctrl-C in the terminal that started it).",
+                        ctx.url()
+                    );
+                    if open {
+                        open_ui(&ctx)?;
+                    }
+                    return Ok(());
+                }
+                if open {
+                    let wait = Ctx {
+                        config: ctx.config.clone(),
+                    };
+                    tokio::spawn(async move {
+                        for _ in 0..150 {
+                            if daemon_running(&wait).await {
+                                let _ = open_ui(&wait);
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                    });
+                }
                 orch_daemon::run(ctx.config).await
             } else {
-                spawn_detached(&ctx, cli.config).await
+                spawn_detached(&ctx, cli.config).await?;
+                if open {
+                    for _ in 0..150 {
+                        if daemon_running(&ctx).await {
+                            return open_ui(&ctx);
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    bail!(
+                        "daemon did not start listening; see {}",
+                        ctx.config.data_dir().join("daemon.log").display()
+                    );
+                }
+                Ok(())
             }
         }
+        Command::Open => {
+            let ctx = Ctx::load(cli.config)?;
+            if !daemon_running(&ctx).await {
+                bail!(
+                    "the daemon is not running at {}. Start it with `orch daemon` (detached) or `make run` (from the repo), then retry",
+                    ctx.url()
+                );
+            }
+            open_ui(&ctx)
+        }
+        Command::Init => init(cli.config),
+        Command::Doctor => doctor(cli.config).await,
         Command::Token { url } => {
             let ctx = Ctx::load(cli.config)?;
             let token = ctx.token()?;
@@ -344,6 +409,82 @@ async fn snapshot(config: Option<PathBuf>, task: &str, reason: &str) -> anyhow::
         )
         .await?;
     Ok(())
+}
+
+async fn daemon_running(ctx: &Ctx) -> bool {
+    let Ok(client) = ctx.client() else {
+        return false;
+    };
+    matches!(
+        client
+            .request("GET", "/api/health", None, Some(Duration::from_secs(1)))
+            .await,
+        Ok((200, _))
+    )
+}
+
+/// Open `<url>/?token=<token>`; when no browser can be launched (or `ORCH_NO_OPEN` is set) print
+/// the URL instead.
+fn open_ui(ctx: &Ctx) -> anyhow::Result<()> {
+    let url = format!("{}/?token={}", ctx.url(), ctx.token()?);
+    if open::open_url(&url) {
+        println!("opened {} in your browser", ctx.url());
+    } else {
+        println!("open this URL in a browser: {url}");
+    }
+    Ok(())
+}
+
+/// `orch init`: write the starter config unless a file already exists.
+fn init(config: Option<PathBuf>) -> anyhow::Result<()> {
+    use std::io::Write;
+    let path = config.unwrap_or_else(Config::default_path);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut f) => {
+            f.write_all(orch_core::config::STARTER_CONFIG.as_bytes())?;
+            println!("wrote {}", path.display());
+            println!("everything in it is commented out; edit it to enable the PR inbox etc.");
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            println!("{} already exists; left untouched", path.display());
+            Ok(())
+        }
+        Err(e) => Err(e).with_context(|| format!("writing {}", path.display())),
+    }
+}
+
+async fn doctor(config: Option<PathBuf>) -> anyhow::Result<()> {
+    let path = config.unwrap_or_else(Config::default_path);
+    let loaded = Config::load(&path);
+    let parse = loaded.as_ref().map(|_| ()).map_err(|e| e.to_string());
+    let cfg = loaded.unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let ctx = Ctx {
+        config: cfg.clone(),
+    };
+    let running = daemon_running(&ctx).await;
+    let checks = vec![
+        doctor::check_git(),
+        doctor::check_claude(&cfg.claude_bin),
+        doctor::check_tmux(&cfg.tmux_bin),
+        doctor::check_github(home.as_deref()),
+        doctor::check_web(orch_daemon::resolve_web_dir(&cfg).as_deref()),
+        doctor::check_config(&path, parse),
+        doctor::check_daemon(&ctx.url(), running),
+    ];
+    if doctor::report(&checks) {
+        Ok(())
+    } else {
+        bail!("some checks failed (see fix hints above)")
+    }
 }
 
 async fn spawn_detached(ctx: &Ctx, config: Option<PathBuf>) -> anyhow::Result<()> {

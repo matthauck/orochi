@@ -1,0 +1,73 @@
+# Configuration reference
+
+The config file is optional. `orch init` writes a commented starter to `~/.config/orch/config.toml` (override the path with `ORCH_CONFIG`, or `--config`); data lives in `~/.local/share/orch` (`ORCH_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself).
+
+Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `forge_event_retention_days`, `web_dir`, `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
+
+## Web assets
+
+The daemon serves the built web client at `/`. It looks, in order, at `ORCH_WEB_DIR`, the `web_dir` config key, `<exe dir>/../share/orch/web` (where `make install` puts them), `web/dist` in a parent of the executable (a repo checkout running `target/debug/orch`) or of the current directory, then `~/.local/share/orch/web` and `<data dir>/web`. Without assets `/` shows a page explaining how to build them. `orch doctor` reports what was found.
+
+## Interactive harness (`claude-tmux`)
+
+By default each task runs headless `claude -p` (stream-json). With `default_harness = "claude-tmux"` (global), `[harnesses] review = "claude-tmux"` (per task kind), `default_harness = "claude-tmux"` in a repo's `.orch/repo.toml`, or `orch task new --harness claude-tmux`, the session instead runs interactive `claude` in a detached tmux session `orch-<session id>` in the slot, and `orch attach <task>` drops you into that pane. Needs `tmux` (a task that selects it without tmux fails with a clear error). Events come from tailing claude's transcript file; permission prompts still go to orch through a `PermissionRequest` hook. Known limits (turns you type yourself are not tracked as running, no streaming text, start-up takes a few seconds, orch accepts claude's folder-trust prompt for the slot) are in [`crates/orch-harness/PROTOCOL.md`](crates/orch-harness/PROTOCOL.md).
+
+## PR inbox and notifications
+
+Off by default. Add a forge (uses `GH_TOKEN`/`GITHUB_TOKEN` or your `gh auth login` unless `token` is set) and, optionally, push notifications via [ntfy](https://ntfy.sh):
+
+```toml
+[[forge]]
+id = "github"
+kind = "github"
+host = "github.com"          # or a GHE host; optional api_url / graphql_url overrides
+poll_interval_secs = 60
+# Owners/orgs (case-insensitive) that never reach the forge API. Default ["example-org"] even if
+# omitted; setting it replaces the default, and [] disables exclusion.
+exclude_owners = ["example-org"]
+
+[notifications]
+backend = "ntfy"             # "none" (default) | "ntfy"
+ntfy_url = "https://ntfy.sh" # or your self-hosted server
+topic = "orch-some-long-random-topic"
+# token = "tk_..."           # for protected topics
+quiet_hours = "22:00-07:00"  # local time; nothing is pushed in this window
+web_base_url = "http://my-box.tailnet.ts.net:7878"  # deep links: /#/task/<id>, /#/pr/<forge>/<owner>/<repo>/<n>
+long_run_secs = 60           # "turn finished" pushes only after runs at least this long
+coalesce_secs = 10           # bursts become one push
+
+[notifications.kinds]        # all default to true
+permission = true
+turn_finished = true
+changes_requested = true
+ci_failed = true
+review_requested = true
+```
+
+Optional webhook accelerator (a separate listener, only `POST /webhook/github`, HMAC-verified; polling remains the baseline):
+
+```toml
+[webhook]
+enabled = true
+bind = "127.0.0.1:7879"
+secret = "a long random string"   # or ORCH_WEBHOOK_SECRET; same value as in the GitHub webhook
+```
+
+`POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orch repo add` for the PRs' `owner/repo` to open review tasks from a PR.
+
+## Rules and drafts
+
+Rules map forge events to actions in `~/.config/orch/rules.toml` (path: `[rules] path`; nothing is created for you). Examples that ship **disabled** are in `docs/examples/` (`rules.toml` plus `prompts/pre-review.md`, `address-feedback.md`, `ci-triage.md`); copy what you want and enable it per rule.
+
+```toml
+[[rule]]
+name = "pre-review watched authors"
+on = "ReviewRequested"
+when = { author_tag = "watch", repo = "*" }
+do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_only = true } }
+```
+
+Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{pr.title}}`, `{{checks.failed}}`, ...; full list in [docs/api-m4.md](docs/api-m4.md)). Edit the file and it reloads within a few seconds (or `POST /api/rules/reload`); the web Rules view (`space u`) toggles rules and shows recent firings. Limits: `max_per_hour` per rule (default 5), `max_sessions` globally, and one firing per rule + PR + event + head sha.
+
+**Nothing leaves your machine without your approval.** Agents propose reviews, replies, pushes and PRs through the `orch` MCP tools; each becomes a draft in the inbox group "Drafts to approve" (web: `space d`). Review and edit it, then `y` approves (a confirm step shows exactly what will be sent; `y` again confirms) or `x` discards. Rules can create drafts but never approve them, and agent sessions use a token that cannot call the approval endpoint. `POST /api/tasks/:id/drafts/push` and `.../drafts/open_pr` (`:push`, `:pr open` in the web command line) make your own pushes go through the same view. Every approval and outward action is in the audit log.
+

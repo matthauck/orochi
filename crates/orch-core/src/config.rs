@@ -267,6 +267,49 @@ impl Default for Config {
     }
 }
 
+/// Commented starter config written by `orch init`. Lines starting with `## ` are prose; lines
+/// starting with `# ` are valid TOML that you enable by removing the `# ` (a test uncomments
+/// them all and checks that the file still parses).
+pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; delete what you do not need.
+## Docs: docs/configuration.md. Overrides: ORCH_CONFIG (this file), ORCH_DATA_DIR (data).
+
+## Address of the web UI / API. Keep it on loopback unless you know why not.
+# bind = "127.0.0.1:7878"
+
+## Where `orch repo add` puts clones: <repos_root>/<host>/<owner>/<repo>.
+# repos_root = "~/src"
+
+## Worktree slots per repo (= tasks that can run in parallel per repo).
+# pool_size = 3
+
+## Max concurrently running Claude sessions.
+# max_sessions = 6
+
+## Default model and permission mode passed to claude.
+# model = "sonnet"
+# permission_mode = "default"
+
+## Use interactive claude in tmux instead of headless (needs tmux; `orch attach <task>`).
+# default_harness = "claude-tmux"
+
+## ---- PR inbox (off until you uncomment this) ----
+## Uses GH_TOKEN / GITHUB_TOKEN or your `gh auth login`. Polls GitHub every minute.
+## To enable: remove the leading "# " from the lines below and restart the daemon.
+# [[forge]]
+# id = "github"
+# kind = "github"
+# host = "github.com"
+# poll_interval_secs = 60
+# exclude_owners = ["example-org"]
+
+## ---- Push notifications via ntfy (off until you uncomment this) ----
+# [notifications]
+# backend = "ntfy"
+# ntfy_url = "https://ntfy.sh"
+# topic = "orch-pick-a-long-random-topic"
+# quiet_hours = "22:00-07:00"
+"##;
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -436,5 +479,46 @@ ci_failed = false
         .unwrap();
         assert!(c.forges[0].is_excluded("foo") && !c.forges[0].is_excluded("example-org"));
         assert!(c.forges[1].exclude_owners.is_empty());
+    }
+    #[test]
+    fn starter_config_parses_plain_and_fully_uncommented() {
+        // As written: everything is commented out, so it is the defaults.
+        let c = Config::from_toml(STARTER_CONFIG).unwrap();
+        assert!(c.forges.is_empty());
+        // Every `# ` line enabled (forge, notifications, all keys).
+        let all: String = STARTER_CONFIG
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest) => rest,
+                None => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let c = Config::from_toml(&all).unwrap();
+        assert_eq!(c.forges.len(), 1);
+        assert_eq!(c.forges[0].exclude_owners, vec!["example-org".to_string()]);
+        assert_eq!(c.notifications.backend, "ntfy");
+        assert_eq!(c.pool_size, 3);
+        // Forge block only.
+        let forge_only: String = STARTER_CONFIG
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest)
+                    if rest.starts_with("[[forge")
+                        || rest.contains("id =")
+                        || rest.starts_with("kind")
+                        || rest.starts_with("host")
+                        || rest.starts_with("poll")
+                        || rest.starts_with("exclude") =>
+                {
+                    rest
+                }
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let c = Config::from_toml(&forge_only).unwrap();
+        assert_eq!(c.forges.len(), 1);
+        assert_eq!(c.notifications.backend, "none");
     }
 }
