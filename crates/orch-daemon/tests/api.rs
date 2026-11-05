@@ -732,6 +732,14 @@ async fn done_releases_slot_and_starts_queued_task() {
     // A's snapshot refs are kept (retention 7d) and idempotent done works
     let (st, _) = e.post(&format!("/api/tasks/{aid}/done"), json!({})).await;
     assert_eq!(st, 200);
+    // a finished task's diff still works from snapshots (`to=live` means the latest snapshot)
+    let (st, d) = e.get(&format!("/api/tasks/{aid}/diff")).await;
+    assert_eq!(st, 200, "{d}");
+    assert!(d["to_commit"].is_string());
+    let (st, _) = e
+        .get(&format!("/api/tasks/{aid}/diff?from=turn:0&to=turn:1"))
+        .await;
+    assert_eq!(st, 200);
     // messaging a done task is a conflict
     let (st, _) = e
         .post(&format!("/api/tasks/{aid}/messages"), json!({"text": "x"}))

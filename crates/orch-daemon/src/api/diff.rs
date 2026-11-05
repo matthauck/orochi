@@ -58,10 +58,9 @@ pub async fn diff(
 ) -> ApiResult<Json<Value>> {
     let id = TaskId(id);
     let task = s.store.get_task(&id).await?;
-    let slot =
-        s.store.slot_for_task(&id).await?.ok_or_else(|| {
-            ApiError::Conflict("task has no worktree slot (queued or done)".into())
-        })?;
+    // A finished task has no slot, but its snapshot refs live in the shared repo, so snapshot-to-snapshot
+    // diffs still work; `to=live` then means "the latest snapshot".
+    let slot = s.store.slot_for_task(&id).await?;
     let base = task
         .base_commit
         .clone()
@@ -77,8 +76,32 @@ pub async fn diff(
         .filter(|v| !v.is_empty())
         .unwrap_or("live");
     let from_side = resolve(&s, &task, &base, from, true).await?;
-    let to_side = resolve(&s, &task, &base, to, false).await?;
-    let d = orch_git::diff(&slot.path, &from_side, &to_side).await?;
+    let (dir, to_side) = match &slot {
+        Some(slot) => (
+            slot.path.clone(),
+            resolve(&s, &task, &base, to, false).await?,
+        ),
+        None => {
+            if task.done_at.is_none() {
+                return Err(ApiError::Conflict(
+                    "task has no worktree slot (queued)".into(),
+                ));
+            }
+            let repo = s.store.get_repo(&task.repo_id).await?;
+            let to_side = if to == "live" {
+                match s.store.latest_turn(&id).await? {
+                    Some(t) if t.snapshot_ref.is_some() => {
+                        DiffSide::commit(t.snapshot_ref.unwrap_or_default())
+                    }
+                    _ => DiffSide::commit(base.clone()),
+                }
+            } else {
+                resolve(&s, &task, &base, to, false).await?
+            };
+            (repo.root_path.clone(), to_side)
+        }
+    };
+    let d = orch_git::diff(&dir, &from_side, &to_side).await?;
     let mut v = serde_json::to_value(&d).map_err(ApiError::internal)?;
     if let Some(o) = v.as_object_mut() {
         o.insert("task_id".into(), json!(id));

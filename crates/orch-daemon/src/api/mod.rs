@@ -60,6 +60,13 @@ async fn static_files(State(state): State<Arc<AppState>>, req: Request) -> Respo
     let Some(dir) = dir else {
         return (StatusCode::OK, Html(NO_WEB)).into_response();
     };
+    // Missing hashed bundles must 404 (not return index.html as JS/CSS).
+    if req.uri().path().starts_with("/assets/") {
+        return match ServeDir::new(dir).oneshot(req).await {
+            Ok(r) => r.into_response(),
+            Err(e) => match e {},
+        };
+    }
     let index = dir.join("index.html");
     let svc = ServeDir::new(dir).fallback(ServeFile::new(index));
     match svc.oneshot(req).await {

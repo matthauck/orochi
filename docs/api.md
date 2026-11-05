@@ -10,7 +10,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 - **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. The WebSocket also accepts `?token=<token>`. Token lives in `<data_dir>/token` (0600), printed by `orch token`. Missing/invalid -> `401`.
 - **Errors**: non-2xx responses have body `{"error": {"code": "not_found", "message": "task X not found"}}`. Codes: `bad_request` (400), `unauthorized` (401), `not_found` (404), `conflict` (409), `internal` (500).
 - Lists are returned bare (JSON arrays) unless noted. No pagination in v1.
-- Web client static files are served at `/` (no auth, SPA fallback to `index.html`) from `ORCH_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.
+- Web client static files are served at `/` (no auth, SPA fallback to `index.html`, except missing `/assets/*` files which 404) from `ORCH_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.
 - The same router is also served on a Unix socket, `<data_dir>/orch.sock` (0600), for local clients and hooks; bearer auth still applies.
 
 ## Shared shapes
@@ -186,7 +186,7 @@ Examples: whole change `from=base&to=live`; per turn N `from=turn:N-1&to=turn:N`
 ```
 - `status`: `added | modified | deleted | renamed`. `old_path` set only for renames. `language` is a lowercase hint from the file extension (`rust`, `typescript`, `svelte`, `markdown`, `toml`, `json`, `python`, `go`, `shell`, ... or `null`) for client-side highlighting. `text` has no trailing newline. Binary files have `hunks: []`.
 - Context lines: 3 per hunk. Diff uses `--patience`; renames detected.
-- `400` for bad refs; `404` if the snapshot does not exist; `409` if the task has no slot yet.
+- `400` for bad refs; `404` if the snapshot does not exist; `409` if the task is queued (no slot yet). A done task has no slot but its snapshots still diff (until pruned); `to=live` then resolves to the latest snapshot.
 
 ## Usage
 

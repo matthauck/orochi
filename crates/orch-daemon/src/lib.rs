@@ -160,7 +160,14 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .with_context(|| format!("binding {}", config.bind))?;
     let addr = listener.local_addr()?;
     let socket_path = data_dir.join("orch.sock");
-    let unix = bind_unix(&socket_path)?;
+    // The socket is a convenience (CLI/hook fast path); long data-dir paths exceed SUN_LEN, so don't die.
+    let unix = match bind_unix(&socket_path) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            tracing::warn!("unix socket disabled: {e:#}; clients will use HTTP");
+            None
+        }
+    };
     let url = client_url(&addr);
 
     let orch_bin = std::env::var_os("ORCH_BIN")
@@ -193,12 +200,16 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.dispatch_all_queues().await;
     spawn_maintenance(state.clone());
 
-    tracing::info!(
-        "orch daemon listening on {addr} and {}",
-        socket_path.display()
-    );
+    if unix.is_some() {
+        tracing::info!(
+            "orch daemon listening on {addr} and {}",
+            socket_path.display()
+        );
+    } else {
+        tracing::info!("orch daemon listening on {addr}");
+    }
     let http = tokio::spawn(serve_tcp(state.clone(), listener));
-    let sock = tokio::spawn(serve_unix(state.clone(), unix));
+    let sock = unix.map(|u| tokio::spawn(serve_unix(state.clone(), u)));
 
     shutdown_signal().await;
     tracing::info!("shutting down");
@@ -206,7 +217,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let _ = state.shutdown.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let _ = http.await;
-        let _ = sock.await;
+        if let Some(sock) = sock {
+            let _ = sock.await;
+        }
     })
     .await;
     let _ = std::fs::remove_file(&socket_path);
