@@ -62,9 +62,9 @@
 {/if}
 
 <style>
-  .composer { display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--bg-elev); }
-  .doneState { color: var(--fg-dim); font-size: 12.5px; justify-content: center; }
-  textarea { flex: 1; resize: none; max-height: 200px; line-height: 1.4; }
+  .composer { display: flex; gap: var(--sp-2); align-items: flex-end; padding: var(--sp-3) max(var(--sp-4), calc((100% - 780px) / 2)); border-top: 1px solid var(--border); background: var(--bg-elev); }
+  .doneState { color: var(--fg-dim); font-size: var(--fs-sm); justify-content: center; text-align: center; }
+  textarea { flex: 1; resize: none; max-height: 200px; line-height: 1.45; padding: 8px 12px; border-radius: var(--r-lg); }
   .btns { display: flex; gap: 6px; }
   .btns kbd { background: transparent; border-color: color-mix(in srgb, currentColor 40%, transparent); color: inherit; }
   @media (max-width: 800px) {

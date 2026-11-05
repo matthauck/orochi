@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { mock, openPalette, saveToken, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { dismissToast, mock, openPalette, saveToken, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { activeScopes, bindings, REGISTRY } from './lib/commands';
   import { normalizeKey, SequenceMatcher } from './lib/keymap';
   import ListPanel from './components/ListPanel.svelte';
@@ -84,26 +84,26 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="app" class:show-pane={ui.mobilePane}>
+<div class="app" class:show-pane={ui.mobilePane} data-focus={ui.focus}>
   <header class="topbar">
     <span class="logo">orch</span>
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
-    <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`}></span>
+    <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
     <ForgeChip />
     <button class="ghost" onclick={() => openPalette('all')} title="Command palette">
       <span class="hide-sm">Search</span> <kbd>⌘K</kbd>
     </button>
-    <button onclick={() => startNewTask()} title="New task (n)">+ <span class="hide-sm">New</span></button>
-    <button class="ghost" onclick={() => (ui.help = true)} title="Keybindings (?)">?</button>
+    <button class="primary" onclick={() => startNewTask()} title="New task (n)">+ <span class="hide-sm">New task</span></button>
+    <button class="ghost" onclick={() => (ui.help = true)} title="Keybindings (?)" aria-label="Keybindings">?</button>
   </header>
 
-  <aside class="list"><ListPanel /></aside>
+  <aside class="list" aria-label="Work list"><ListPanel /></aside>
   <main class="pane"><TaskPane /></main>
 
   <footer class="status">
     {#if ui.pendingKeys}<kbd>{ui.pendingKeys}</kbd> <span class="dim">waiting for next key…</span>
-    {:else}<span class="dim"><kbd>⌘K</kbd> palette · <kbd>n</kbd> new · <kbd>j</kbd><kbd>k</kbd> move · <kbd>s</kbd> snooze · <kbd>?</kbd> help</span>{/if}
+    {:else}<span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>{/if}
     <span class="spacer"></span>
     <ForgeChip full />
   </footer>
@@ -130,49 +130,57 @@
 {/if}
 
 <div class="toasts">
-  {#each ui.toasts as t (t.id)}<div class="toast" class:error={t.kind === 'error'}>{t.text}</div>{/each}
+  {#each ui.toasts as t (t.id)}
+    <div class="toast" class:error={t.kind === 'error'} role={t.kind === 'error' ? 'alert' : 'status'}>
+      <span>{t.text}</span><button aria-label="Dismiss" onclick={() => dismissToast(t.id)}>×</button>
+    </div>
+  {/each}
 </div>
 
 <style>
   .app {
     height: 100%;
     display: grid;
-    grid-template-columns: minmax(280px, 340px) 1fr;
-    grid-template-rows: 38px 1fr 24px;
+    grid-template-columns: var(--list-w) minmax(0, 1fr);
+    grid-template-rows: var(--bar-h) minmax(0, 1fr) var(--status-h);
     grid-template-areas: 'top top' 'list pane' 'status status';
   }
   .topbar {
     grid-area: top;
-    display: flex; align-items: center; gap: 8px;
-    padding: 0 10px;
+    display: flex; align-items: center; gap: var(--sp-2);
+    padding: 0 var(--sp-3);
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
   }
-  .logo { font-weight: 700; letter-spacing: 0.02em; }
+  .logo { font-weight: 750; font-size: var(--fs-md); letter-spacing: 0.01em; margin-right: var(--sp-1); }
   .conn { width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
   .conn.ok { background: var(--ok); }
   .spacer { flex: 1; }
-  .list { grid-area: list; border-right: 1px solid var(--border); overflow: hidden; min-height: 0; background: var(--bg); }
+  .list { grid-area: list; border-right: 1px solid var(--border); overflow: hidden; min-height: 0; background: var(--bg); box-shadow: inset 0 2px 0 transparent; }
+  [data-focus='list'] .list { box-shadow: inset 0 2px 0 var(--accent); }
   .pane { grid-area: pane; overflow: hidden; min-width: 0; min-height: 0; }
   .status {
     grid-area: status;
     border-top: 1px solid var(--border);
     background: var(--bg-elev);
-    padding: 0 10px;
-    display: flex; align-items: center; gap: 6px;
-    font-size: 11.5px; white-space: nowrap; overflow: hidden;
+    padding: 0 var(--sp-3);
+    display: flex; align-items: center; gap: var(--sp-2);
+    font-size: var(--fs-xs); white-space: nowrap; overflow: hidden;
   }
+  .status kbd { margin-right: 2px; }
+  .status .dim kbd:not(:first-child) { margin-left: var(--sp-2); }
   .dim { color: var(--fg-faint); }
-  .chip { font-size: 10.5px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border-strong); color: var(--fg-dim); }
-  .chip.warn { color: var(--warn); border-color: var(--warn); }
+  .chip { font-size: var(--fs-xs); font-weight: 600; padding: 0 8px; line-height: 18px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); color: var(--fg-dim); }
+  .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: var(--warn-soft); }
 
   @media (max-width: 800px) {
-    .app { grid-template-columns: 1fr; grid-template-areas: 'top' 'list' 'status'; grid-template-rows: 38px 1fr 0; }
+    .app { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'list' 'status'; grid-template-rows: var(--bar-h) minmax(0, 1fr) 0; }
     .pane { display: none; }
     .show-pane .list { display: none; }
     .show-pane { grid-template-areas: 'top' 'pane' 'status'; }
     .show-pane .pane { display: block; grid-area: pane; }
     .status { display: none; }
     .hide-sm { display: none; }
+    .toasts { bottom: 12px; }
   }
 </style>

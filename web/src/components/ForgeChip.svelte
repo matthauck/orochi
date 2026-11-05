@@ -39,12 +39,12 @@
 {/if}
 
 <style>
-  .fc { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg-dim); padding: 0 6px; }
+  .fc { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--fg-dim); padding: 0 6px; }
   .d { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
   .bad .d { background: var(--err); }
   .warn .d { background: var(--warn); }
   .spin { animation: pulse 0.8s infinite alternate; }
-  .n { background: var(--warn); color: #fff; border-radius: 8px; padding: 0 5px; font-size: 10px; }
+  .n { background: var(--warn); color: var(--bg); border-radius: 8px; padding: 0 5px; font-size: var(--fs-xs); }
   .bad .n { background: var(--err); }
   @keyframes pulse { from { opacity: 1; } to { opacity: 0.25; } }
   @media (max-width: 800px) { .hide-sm { display: none; } }

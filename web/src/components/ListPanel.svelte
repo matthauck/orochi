@@ -1,132 +1,252 @@
 <script lang="ts">
-  import { cyclePrSort, items, openDraft, openPr, openTask, sections, setListMode, setShowSnoozed, store, toggleShowArchived, toggleShowDone, ui } from '../lib/app.svelte';
+  import { tick } from 'svelte';
+  import {
+    currentRoute, cursorIndex, cyclePrSort, items, navigate, sections, setCursor, setCursorKey, setListMode, setShowSnoozed, store,
+    toggleShowArchived, toggleShowDone, ui,
+  } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { PR_SORT_LABEL, parseFilter, type ListMode } from '../lib/lists';
-  import { prKey } from '../lib/reduce';
+  import { isOpenRow, openTarget } from '../lib/nav';
+  import { draftSignal, prSignal, taskSignal, type Signal } from '../lib/rowsignal';
   import { isSnoozed } from '../lib/snooze';
-  import PrTags from './PrTags.svelte';
-  import ReasonChips from './ReasonChips.svelte';
-  import StateBadge from './StateBadge.svelte';
 
-  const modes: Array<[ListMode, string]> = [['inbox', 'Inbox'], ['prs', 'PRs'], ['tasks', 'Tasks'], ['board', 'Board'], ['tree', 'Tree'], ['ignoring', 'Ignoring'], ['drafts', 'Drafts']];
-  // Tab badges: what needs me (inbox, not snoozed), open PRs, pending drafts.
-  const counts = $derived.by(() => {
-    const open = Object.values(store.prs).filter((p) => p.state === 'open' && !(p.snoozed || isSnoozed(p, ui.now)));
-    return {
-      inbox: store.inbox.filter((i) => !i.snoozed_until).length,
-      prs: open.length,
-      drafts: Object.values(store.drafts).filter((d) => d.status === 'pending' || d.status === 'approving').length,
-    } as Partial<Record<ListMode, number>>;
-  });
+  // Primary navigation: four places. Board/Tree are views of Tasks; Ignoring and the snooze/done/archive
+  // filters live in the View menu (and the palette), not in the nav.
+  type Primary = 'inbox' | 'prs' | 'tasks' | 'drafts';
+  const primary: Array<[Primary, string]> = [['inbox', 'Inbox'], ['prs', 'PRs'], ['tasks', 'Tasks'], ['drafts', 'Drafts']];
+  const groupOf = (m: ListMode): Primary => (m === 'ignoring' ? 'inbox' : m === 'board' || m === 'tree' ? 'tasks' : (m as Primary));
+  const taskViews: Array<[ListMode, string]> = [['tasks', 'List'], ['board', 'Board'], ['tree', 'By repo']];
+
+  const group = $derived(groupOf(ui.listMode));
+  const counts = $derived.by(() => ({
+    inbox: store.inbox.filter((i) => !i.snoozed_until).length,
+    prs: Object.values(store.prs).filter((p) => p.state === 'open' && !(p.snoozed || isSnoozed(p, ui.now))).length,
+    tasks: Object.values(store.tasks).filter((t) => !t.done_at && !t.archived_at).length,
+    drafts: Object.values(store.drafts).filter((d) => d.status === 'pending' || d.status === 'approving').length,
+  }));
+  /** Counts that mean "waiting on you" are emphasised; the others are just totals. */
+  const urgent: Record<Primary, boolean> = { inbox: true, prs: false, tasks: false, drafts: true };
+
   const filtering = $derived(!!ui.filter.trim());
   const hasTerms = $derived(parseFilter(ui.filter).terms.length > 0);
   const prMode = $derived(ui.listMode === 'inbox' || ui.listMode === 'prs');
   const secs = $derived(sections());
   const flat = $derived(items());
-  // Clamp the cursor if the list shrinks.
+  const route = $derived(currentRoute());
+  const cur = $derived(cursorIndex(flat));
+  const cursorRowKey = $derived(cur >= 0 ? flat[cur].key : null);
+
+  function goPrimary(p: Primary) {
+    if (p === 'tasks') setListMode(group === 'tasks' ? ui.listMode : ui.tasksMode);
+    else setListMode(p);
+  }
+
+  // ---- the cursor follows its row, and is committed so a vanished row hands over to its neighbour ----
   $effect(() => {
-    if (ui.cursor >= flat.length) ui.cursor = Math.max(0, flat.length - 1);
+    if (cur >= 0 && flat[cur] && (ui.cursorKey !== flat[cur].key || ui.cursorAt !== cur)) setCursorKey(flat[cur].key, cur);
   });
-  const kindLabel: Record<string, string> = {
-    permission: 'permission', turn_finished: 'finished', error: 'error', draft: 'draft',
-    pr_activity: 'PR', review_request: 'review', watching: 'watching',
-  };
-  const reasonLabel: Record<string, string> = {
-    changes_requested: 'changes requested', ci_failed: 'CI failed', approved: 'approved', activity: 'new activity',
-    review_requested: 'review requested', new_activity: 'new activity',
-  };
-  const open = (idx: number, it: (typeof flat)[number]) => {
-    ui.cursor = idx;
-    if (it.draftId) openDraft(it.draftId);
-    else if (it.pr) openPr(it.pr);
-    else if (it.taskId) openTask(it.taskId);
-  };
+
+  // ---- scroll anchoring: rows inserted/removed above the viewport must not move what you are aiming at ----
+  let scroller: HTMLElement | undefined = $state();
+  let hoverKey: string | null = null;
+  let anchor: { key: string; top: number } | null = null;
+  let newAbove = $state(false);
+
+  const rowEl = (key: string) => scroller?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) ?? null;
+  $effect.pre(() => {
+    flat; // re-run (before the DOM updates) whenever the rows change
+    if (!scroller) return;
+    const box = scroller.getBoundingClientRect();
+    let el = hoverKey ? rowEl(hoverKey) : null;
+    if (!el) {
+      // Otherwise the first row that is at least partly visible.
+      el = [...scroller.querySelectorAll<HTMLElement>('[data-key]')].find((r) => r.getBoundingClientRect().bottom > box.top + 4) ?? null;
+    }
+    anchor = el ? { key: el.dataset.key!, top: el.getBoundingClientRect().top } : null;
+  });
+  $effect(() => {
+    flat;
+    const a = anchor;
+    anchor = null;
+    if (!a || !scroller) return;
+    const el = rowEl(a.key);
+    if (!el) return;
+    const delta = el.getBoundingClientRect().top - a.top;
+    if (Math.abs(delta) > 0.5) {
+      scroller.scrollTop += delta;
+      if (delta > 0) newAbove = true;
+    }
+  });
+  function onScroll() {
+    if (scroller && scroller.scrollTop < 4) newAbove = false;
+  }
+  function toTop() {
+    scroller?.scrollTo({ top: 0, behavior: 'smooth' });
+    newAbove = false;
+  }
+
+  // ---- keep the cursor row visible (j/k, g g, opening via route) without fighting manual scrolling ----
+  let lastCursorKey: string | null = null;
+  $effect(() => {
+    const k = cursorRowKey;
+    if (k === lastCursorKey) return;
+    lastCursorKey = k;
+    if (!k) return;
+    void tick().then(() => {
+      const el = rowEl(k);
+      const box = scroller?.getBoundingClientRect();
+      if (!el || !box) return;
+      const r = el.getBoundingClientRect();
+      const stick = 30; // sticky section header height
+      if (r.top < box.top + stick) scroller!.scrollTop -= box.top + stick - r.top + 4;
+      else if (r.bottom > box.bottom) scroller!.scrollTop += r.bottom - box.bottom + 4;
+    });
+  });
+
+  // ---- view menu ----
+  let menuOpen = $state(false);
+  let menuBtn: HTMLButtonElement | undefined = $state();
+  const menuDirty = $derived(prMode ? ui.showSnoozed || ui.prSort !== 'default' : ui.showDone || ui.showArchived);
+  function closeMenu(refocus = false) {
+    menuOpen = false;
+    if (refocus) menuBtn?.focus();
+  }
+  function onMenuKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      closeMenu(true);
+    }
+  }
+
   const ageOf = (ts: string | null) => (ui.now ? relTime(ts, ui.now) : '');
+  function open(idx: number, it: (typeof flat)[number]) {
+    const r = openTarget(it);
+    if (!r) return;
+    setCursor(idx);
+    navigate(r);
+  }
+
+  function metaOf(it: (typeof flat)[number]): string {
+    const dr = it.draft, t = it.task, ib = it.inbox, p = it.prView;
+    if (dr) return `${dr.kind.replace('_', ' ')} from ${dr.source}${dr.pr ? ` · ${dr.pr.owner}/${dr.pr.repo}#${dr.pr.number}` : ''}`;
+    if (ib?.draft_id) return `draft${ib.pr ? ` · ${ib.pr.owner}/${ib.pr.repo}#${ib.pr.number}` : ''}`;
+    if (it.pr) return `${it.pr.repo}#${it.pr.number}${ib?.author ?? p?.author ? ` · @${ib?.author ?? p?.author}` : ''}`;
+    if (t) return [t.repo_name, t.branch].filter(Boolean).join(' · ');
+    return '';
+  }
+  function signalOf(it: (typeof flat)[number]): Signal | null {
+    if (it.draft) return draftSignal(it.draft);
+    if (it.inbox?.draft_id) return { text: 'needs approval', tone: 'warn' };
+    if (it.pr) {
+      const s = prSignal(it.prView, it.inbox);
+      const p = it.prView;
+      if (p && (p.snoozed || isSnoozed(p, ui.now)) && !s) return { text: 'snoozed', tone: 'dim' };
+      return s;
+    }
+    if (it.task) return taskSignal(it.task);
+    return null;
+  }
 </script>
 
 <div class="panel">
-  <div class="modes" role="tablist">
-    {#each modes as [m, label]}
-      <button class="ghost" class:active={ui.listMode === m} role="tab" aria-selected={ui.listMode === m} onclick={() => setListMode(m)}>{label}{#if counts[m]}<span class="cnt">{counts[m]}</span>{/if}</button>
+  <nav class="primary" aria-label="Views">
+    {#each primary as [p, label]}
+      {@const n = counts[p]}
+      <button class="nav" class:active={group === p} aria-current={group === p ? 'page' : undefined} onclick={() => goPrimary(p)}>
+        {label}{#if n}<span class="cnt" class:urgent={urgent[p]}>{n}</span>{/if}
+      </button>
     {/each}
-    {#if prMode}
-      <label class="done-toggle" title="Show snoozed PRs and tasks, and PRs by muted authors"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> snoozed &amp; muted</label>
-    {:else}
-      <label class="done-toggle" title="Include done tasks in the list"><input type="checkbox" checked={ui.showDone} onchange={toggleShowDone} /> done</label>
-      <label class="done-toggle" title="Include archived tasks in the list (g a)"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> archived</label>
-    {/if}
-  </div>
-  <div class="filter">
-    <input type="text" data-filter placeholder={prMode ? 'Filter  (/)  e.g. is:failing author:bob' : 'Filter  (/)'} bind:value={ui.filter}
-      title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:. Prefix with - to negate.' : ''}
-      onkeydown={(e) => { if (e.key === 'Escape') { ui.filter = ''; (e.target as HTMLElement).blur(); } if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
-    {#if prMode}
-      <button class="ghost sort" onclick={cyclePrSort} title="Cycle PR order (S)">↕ {PR_SORT_LABEL[ui.prSort]}</button>
-    {/if}
+  </nav>
+
+  <div class="tools">
+    <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? 'Filter…  is:failing author:bob' : 'Filter…'} bind:value={ui.filter}
+      title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:. Prefix with - to negate.' : '/ to focus'}
+      onkeydown={(e) => { if (e.key === 'Escape') { ui.filter = ''; (e.target as HTMLElement).blur(); e.stopPropagation(); } if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+    <div class="menuwrap">
+      <button class="menu-btn" class:dirty={menuDirty} bind:this={menuBtn} aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)} title="View options">
+        View<span class="caret" aria-hidden="true">▾</span>
+      </button>
+      {#if menuOpen}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="scrim" onmousedown={() => closeMenu()}></div>
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div class="menu" role="group" aria-label="View options" onkeydown={onMenuKey}>
+          {#if prMode}
+            <label class="mi"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> Show snoozed and muted</label>
+            <button class="mi" onclick={cyclePrSort}>Order: <strong>{PR_SORT_LABEL[ui.prSort]}</strong></button>
+            <div class="sep"></div>
+            <button class="mi" class:on={ui.listMode === 'ignoring'} onclick={() => { setListMode(ui.listMode === 'ignoring' ? 'inbox' : 'ignoring'); closeMenu(); }}>
+              {ui.listMode === 'ignoring' ? 'Back to inbox' : 'Ignoring report'}<span class="sub">review requests you never opened</span>
+            </button>
+          {:else}
+            <label class="mi"><input type="checkbox" checked={ui.showDone} onchange={toggleShowDone} /> Show done tasks</label>
+            <label class="mi"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> Show archived tasks</label>
+          {/if}
+          <div class="sep"></div>
+          <div class="tip">More views and toggles: <kbd>⌘K</kbd></div>
+        </div>
+      {/if}
+    </div>
   </div>
 
-  <div class="scroll">
+  {#if group === 'tasks'}
+    <div class="seg" role="group" aria-label="Task view">
+      {#each taskViews as [m, label]}
+        <button class:active={ui.listMode === m} aria-pressed={ui.listMode === m} onclick={() => setListMode(m)}>{label}</button>
+      {/each}
+    </div>
+  {:else if ui.listMode === 'ignoring'}
+    <div class="crumb">Ignoring report <button class="link" onclick={() => setListMode('inbox')}>Back to inbox</button></div>
+  {/if}
+
+  <div class="scroll" bind:this={scroller} onscroll={onScroll} onmouseleave={() => (hoverKey = null)} role="presentation">
+    {#if newAbove}
+      <button class="newabove" onclick={toTop}>↑ New items above</button>
+    {/if}
     {#if flat.length === 0}
       <div class="empty">
         {#if filtering}
-          No matches for <strong>{ui.filter.trim()}</strong>.{#if prMode && !hasTerms} Try <code>is:failing</code>, <code>author:name</code> or <code>label:bug</code>.{/if}
-          <button class="link" onclick={() => (ui.filter = '')}>Clear filter</button>
+          <p>No matches for <strong>{ui.filter.trim()}</strong>.{#if prMode && !hasTerms} Try <code>is:failing</code>, <code>author:name</code> or <code>label:bug</code>.{/if}</p>
+          <button class="sm" onclick={() => (ui.filter = '')}>Clear filter</button>
         {:else if ui.listMode === 'inbox'}
-          <strong>Inbox zero.</strong> Nothing needs you right now.
-          <div class="hint">Review requests, feedback on your PRs, failing CI and agents waiting on you land here. <kbd>space o</kbd> lists every open PR.</div>
+          <p class="lead"><strong>Inbox zero.</strong> Nothing needs you right now.</p>
+          <p class="hint">Review requests, feedback on your PRs, failing CI and agents waiting on you land here. <kbd>space</kbd> <kbd>o</kbd> lists every open PR.</p>
         {:else if ui.listMode === 'prs'}
-          No open pull requests mirrored yet.
-          <div class="hint">{store.forge.length ? 'Poll the forge from the palette ("Poll forges now").' : 'No forge is configured, see the README.'}</div>
-        {:else if ui.listMode === 'ignoring'}Nothing ignored. Every review request has been opened.
-        {:else if ui.listMode === 'drafts'}No drafts. Agents and rules propose replies, reviews and pushes here for your approval.
-        {:else}No tasks. Press <kbd>n</kbd> to start one.{/if}
+          <p class="lead">No open pull requests mirrored yet.</p>
+          <p class="hint">{store.forge.length ? 'Poll the forge from the palette (“Poll forges now”).' : 'No forge is configured; see the README.'}</p>
+        {:else if ui.listMode === 'ignoring'}
+          <p class="lead">Nothing ignored.</p><p class="hint">Every review request has been opened.</p>
+        {:else if ui.listMode === 'drafts'}
+          <p class="lead">No drafts.</p><p class="hint">Agents and rules propose replies, reviews and pushes here for your approval.</p>
+        {:else}
+          <p class="lead">No tasks.</p><p class="hint">Press <kbd>n</kbd> to start one.</p>
+        {/if}
       </div>
     {/if}
     {#each secs as s (s.id)}
       {@const unseenN = s.items.filter((i) => i.prView?.unseen && !i.draftId).length}
-      <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un" title="{unseenN} unseen">{unseenN} new · </span>{/if}{s.items.length}</span></div>
+      <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{s.items.length}</span></div>
       {#each s.items as it (it.key)}
         {@const idx = flat.indexOf(it)}
-        {@const t = it.draftId ? null : it.task}
         {@const p = it.draftId ? null : it.prView}
-        {@const ib = it.inbox}
-        {@const dr = it.draft}
-        <button class="row" class:cursor={ui.cursor === idx && ui.focus === 'list'}
-          class:open={(it.draftId && it.draftId === ui.draftId) || (!it.draftId && it.taskId && it.taskId === ui.taskId) || (it.pr && ui.prRef && prKey(it.pr) === prKey(ui.prRef))}
-          data-cursor={ui.cursor === idx} disabled={!it.taskId && !it.pr && !it.draftId}
+        {@const sig = signalOf(it)}
+        {@const isOpen = isOpenRow(it, route)}
+        <button class="row" class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
+          data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
+          disabled={!openTarget(it)}
+          onmouseenter={() => (hoverKey = it.key)}
           onclick={() => open(idx, it)}>
-          <div class="l1">
-            <span class="title" class:unseen={p?.unseen}>{#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}{dr ? dr.title : (t?.title ?? ib?.title)}</span>
-            <span class="wait" title={it.since ?? ''}>{ageOf(it.since)}</span>
-          </div>
-          <div class="l2">
-            {#if dr}
-              <span class="meta">{dr.kind.replace('_', ' ')} · from {dr.source}{dr.rule ? ` (${dr.rule})` : ''}{#if dr.pr} · {dr.pr.owner}/{dr.pr.repo}#{dr.pr.number}{/if}</span>
-            {:else if ib?.draft_id}
-              <span class="meta">{ib.reason?.replace('_', ' ')} draft{#if ib.pr} · {ib.pr.owner}/{ib.pr.repo}#{ib.pr.number}{/if}</span>
-            {:else if t}
-              <span class="meta">{t.repo_name}{t.branch ? ` · ${t.branch}` : ''}{t.pr_number ? ` · #${t.pr_number}` : ''}</span>
-            {:else if it.pr}
-              <span class="meta">{it.pr.owner}/{it.pr.repo}#{it.pr.number}{#if ib?.author} · @{ib.author}{/if}{#if p?.signals && (p.signals.additions || p.signals.deletions)} · <span class="plus">+{p.signals.additions}</span> <span class="minus">−{p.signals.deletions}</span>{/if}</span>
-              <PrTags tags={ib?.author_tags} />
+          <span class="l1">
+            {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
+            <span class="title" class:unseen={p?.unseen}>{it.draft?.title ?? it.task?.title ?? it.inbox?.title ?? ''}</span>
+            <span class="age" title={it.since ?? ''}>{ageOf(it.since)}</span>
+          </span>
+          <span class="l2">
+            <span class="meta">{metaOf(it)}</span>
+            {#if sig}
+              <span class="sig {sig.tone}" title={sig.title ?? ''}><i class:live={sig.live}></i>{sig.text}{#if sig.more}<span class="more">+{sig.more}</span>{/if}</span>
             {/if}
-          </div>
-          <div class="l3">
-            {#if dr}<span class="kind st-{dr.status}">{dr.status}</span>{#if dr.error}<span class="reason r-ci_failed" title={dr.error}>last attempt failed</span>{/if}
-            {:else if t && !ib?.draft_id}{#if t.done_at}<span class="donechip">{t.archived_at ? "archived" : "done"}</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} />{/if}{/if}
-            {#if p?.signals?.reasons.length}
-              <ReasonChips pr={p} max={3} />
-            {:else if ib?.reason && !ib.draft_id}<span class="reason r-{ib.reason}">{reasonLabel[ib.reason] ?? ib.reason}</span>
-            {:else if ib && !ib.draft_id && ui.listMode === 'inbox'}<span class="kind">{kindLabel[ib.kind]}</span>{/if}
-            {#if p?.draft}<span class="kind">draft</span>{/if}
-            {#if p && !p.signals && p.ci_state !== 'none'}<span class="kind ci-{p.ci_state}">CI {p.ci_state}</span>{/if}
-            {#if p && (p.snoozed || isSnoozed(p, ui.now)) && p.snoozed_until}<span class="kind" title={p.snoozed_until}>snoozed {p.snooze_until_activity ? 'until activity' : 'for ' + relTime(new Date(ui.now).toISOString(), Date.parse(p.snoozed_until))}</span>
-            {:else if p && (p.snoozed || isSnoozed(p, ui.now))}<span class="kind">snoozed until activity</span>{/if}
-            {#if p?.author_tags.includes('mute') && ui.listMode === 'prs'}<span class="kind">muted author</span>{/if}
-            {#if p && p.state === 'open' && ui.listMode === 'prs' && p.my_role === 'reviewer' && !p.review_requested}<span class="kind">reviewed</span>{/if}
-            {#if t && t.pending_permissions > 0}<span class="perm">{t.pending_permissions} pending</span>{/if}
-            {#if t && t.turn_count > 0}<span class="turns">{t.turn_count} turn{t.turn_count === 1 ? '' : 's'}</span>{/if}
-          </div>
+          </span>
         </button>
       {/each}
     {/each}
@@ -134,53 +254,88 @@
 </div>
 
 <style>
-  .panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-  .modes { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 8px 0; }
-  .modes button { padding: 2px 8px; color: var(--fg-dim); border-radius: 5px; }
-  .modes button.active { background: var(--bg-sel); color: var(--fg); font-weight: 600; }
-  .done-toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--fg-dim); cursor: pointer; }
-  .donechip { font-size: 10.5px; color: var(--fg-faint); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; }
-  .modes { align-items: center; }
-  .filter { padding: 6px 8px; }
-  .filter input { width: 100%; }
-  .scroll { flex: 1; overflow-y: auto; padding-bottom: 12px; }
+  .panel { display: flex; flex-direction: column; height: 100%; min-height: 0; position: relative; }
+
+  /* primary nav */
+  .primary { display: flex; gap: 2px; padding: var(--sp-2) var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+  .nav {
+    flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: var(--r) var(--r) 0 0;
+    padding: 6px 4px 7px; color: var(--fg-dim); font-weight: 500; white-space: nowrap;
+  }
+  .nav:hover { background: var(--bg-hover); color: var(--fg); }
+  .nav.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 650; }
+  .cnt { font-size: var(--fs-xs); color: var(--fg-faint); font-variant-numeric: tabular-nums; font-weight: 500; }
+  .cnt.urgent { background: var(--accent-soft); color: var(--accent); border-radius: var(--r-pill); padding: 0 7px; font-weight: 650; }
+
+  .tools { display: flex; gap: var(--sp-2); padding: var(--sp-2); align-items: center; }
+  .tools input { flex: 1; min-width: 0; }
+  .menuwrap { position: relative; }
+  .menu-btn { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-dim); white-space: nowrap; }
+  .menu-btn.dirty { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border-strong)); }
+  .caret { font-size: 10px; }
+  .scrim { position: fixed; inset: 0; z-index: 19; }
+  .menu {
+    position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 260px;
+    background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow);
+    padding: var(--sp-1);
+  }
+  .mi { display: flex; flex-direction: column; align-items: flex-start; gap: 0; width: 100%; text-align: left; background: transparent; border: 0; border-radius: var(--r); padding: 7px 10px; cursor: pointer; }
+  label.mi { flex-direction: row; align-items: center; gap: var(--sp-2); }
+  .mi:hover { background: var(--bg-hover); }
+  .mi .sub { font-size: var(--fs-xs); color: var(--fg-faint); }
+  .mi.on { color: var(--accent); }
+  .sep { height: 1px; background: var(--border); margin: var(--sp-1) 0; }
+  .tip { padding: 4px 10px 6px; font-size: var(--fs-xs); color: var(--fg-faint); }
+
+  .seg { display: flex; margin: 0 var(--sp-2) var(--sp-2); padding: 2px; background: var(--bg-sunk); border-radius: var(--r); gap: 2px; }
+  .seg button { flex: 1; border: 0; background: transparent; padding: 2px 6px; font-size: var(--fs-sm); color: var(--fg-dim); border-radius: var(--r-sm); }
+  .seg button.active { background: var(--bg-elev); color: var(--fg); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
+  .crumb { display: flex; justify-content: space-between; padding: 0 var(--sp-3) var(--sp-2); color: var(--fg-dim); font-size: var(--fs-sm); }
+  .link { background: none; border: 0; color: var(--accent); text-decoration: underline; cursor: pointer; padding: 0; font: inherit; }
+
+  /* rows */
+  .scroll { flex: 1; overflow-y: auto; overflow-anchor: none; padding-bottom: var(--sp-5); position: relative; }
+  .newabove {
+    position: sticky; top: 36px; z-index: 4; display: block; margin: 0 auto; border-radius: var(--r-pill);
+    background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-size: var(--fs-xs); padding: 1px 12px; box-shadow: var(--shadow);
+  }
   .sec {
-    display: flex; justify-content: space-between;
-    padding: 10px 12px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-faint);
+    position: sticky; top: 0; z-index: 3; height: 30px;
+    display: flex; justify-content: space-between; align-items: flex-end;
+    padding: 0 var(--sp-3) 4px 14px; font-size: var(--fs-xs); font-weight: 650; color: var(--fg-dim);
+    background: var(--bg); border-bottom: 1px solid var(--border);
   }
+  .count { font-weight: 500; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+  .un { color: var(--accent); margin-right: var(--sp-2); font-weight: 600; }
   .row {
-    display: block; width: 100%; text-align: left;
-    background: transparent; border: 0; border-left: 2px solid transparent; border-radius: 0;
-    padding: 6px 12px 7px 10px; cursor: pointer; color: inherit;
+    display: flex; flex-direction: column; justify-content: center; gap: 1px; width: 100%; height: 56px; text-align: left;
+    background: transparent; border: 0; border-bottom: 1px solid var(--border); border-radius: 0;
+    padding: 0 var(--sp-3) 0 14px; cursor: pointer; color: inherit; position: relative; contain: layout style;
   }
+  .row::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: transparent; }
   .row:hover { background: var(--bg-hover); }
   .row.open { background: var(--bg-sel); }
-  .row.cursor { border-left-color: var(--accent); background: var(--bg-hover); }
-  .cnt { margin-left: 5px; font-size: 10.5px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
-  .sort { font-size: 11px; color: var(--fg-dim); white-space: nowrap; padding: 2px 6px; }
-  .filter { display: flex; gap: 4px; align-items: center; }
-  .filter input { flex: 1; min-width: 0; }
-  .title.unseen { font-weight: 650; }
-  .plus { color: var(--ok); } .minus { color: var(--err); }
-  .un { color: var(--accent); }
-  .empty .hint { margin-top: 8px; font-size: 12px; color: var(--fg-faint); }
-  .empty code { background: var(--bg-sunk); padding: 0 4px; border-radius: 3px; }
-  .link { background: none; border: 0; color: var(--accent); text-decoration: underline; cursor: pointer; padding: 0 4px; font: inherit; }
-  .row.open.cursor { background: var(--bg-sel); }
-  .row:disabled { opacity: 0.7; cursor: default; }
-  .l1 { display: flex; justify-content: space-between; gap: 8px; }
-  .title { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .wait { color: var(--fg-faint); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .l2 { color: var(--fg-dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .l3 { display: flex; gap: 5px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
-  .kind, .turns { font-size: 10.5px; color: var(--fg-faint); }
-  .perm { font-size: 10.5px; color: var(--warn); }
-  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; }
-  .reason { font-size: 10.5px; color: var(--warn); }
-  .r-changes_requested, .r-ci_failed { color: var(--err); }
-  .r-approved { color: var(--ok); }
-  .st-pending { color: var(--warn); } .st-approved { color: var(--ok); }
-  .ci-failure { color: var(--err); } .ci-success { color: var(--ok); }
-  .l2 { display: flex; gap: 6px; align-items: center; }
-  .empty { padding: 24px 16px; color: var(--fg-faint); }
+  .row.open::before { background: var(--accent); }
+  .row.cursor { box-shadow: inset 0 0 0 2px var(--accent); }
+  .row:disabled { opacity: 0.6; cursor: default; }
+  .l1, .l2 { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; width: 100%; text-align: left; }
+  .title { flex: 1; min-width: 0; font-size: var(--fs-base); font-weight: 520; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title.unseen { font-weight: 700; }
+  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-left: -11px; margin-right: 4px; }
+  .age { flex: none; font-size: var(--fs-xs); color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+  .meta { flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sig { flex: none; max-width: 55%; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sig i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .sig i.live { animation: pulse 1.2s ease-in-out infinite; }
+  .sig .more { font-weight: 500; color: var(--fg-faint); margin-left: 1px; }
+  .sig.err { color: var(--err); } .sig.warn { color: var(--warn); } .sig.ok { color: var(--ok); }
+  .sig.info { color: var(--accent); } .sig.dim { color: var(--fg-faint); font-weight: 500; }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+
+  .empty { padding: var(--sp-5) var(--sp-4); color: var(--fg-dim); }
+  .empty p { margin: 0 0 var(--sp-2); }
+  .empty .lead { font-size: var(--fs-md); color: var(--fg); }
+  .empty .hint { font-size: var(--fs-sm); color: var(--fg-faint); max-width: 34ch; }
+  .empty code { background: var(--bg-sunk); padding: 0 4px; border-radius: var(--r-sm); }
 </style>

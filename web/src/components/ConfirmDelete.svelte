@@ -52,10 +52,10 @@
 
 <style>
   .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
-  h4 { margin: 0 0 4px; font-size: 12px; color: var(--fg-dim); font-weight: 600; }
-  ul { margin: 0; padding-left: 16px; font-size: 12px; }
+  h4 { margin: 0 0 4px; font-size: var(--fs-sm); color: var(--fg-dim); font-weight: 600; }
+  ul { margin: 0; padding-left: 16px; font-size: var(--fs-sm); }
   li.warn { color: var(--warn); }
   .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-  .dim { color: var(--fg-dim); font-size: 12px; margin: 0; }
+  .dim { color: var(--fg-dim); font-size: var(--fs-sm); margin: 0; }
   @media (max-width: 520px) { .cols { grid-template-columns: 1fr; } }
 </style>

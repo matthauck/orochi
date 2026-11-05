@@ -3,10 +3,11 @@
 import {
   api, cancelEditor, currentTask, discardDraft, draftOpenPr, draftPush, focusedDraftId, openRules, reloadRules, requestApprove, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
-  openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, pushRoute, replyToComment, sendComments,
+  openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, unarchiveTask, setCommentStatus, setListMode, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
   openSettingsPicker, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
+import { openTarget } from './nav';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
 
@@ -26,7 +27,7 @@ const canSet = () => !!ui.taskId && !store.tasks[ui.taskId]?.done_at;
 /** PR the PR commands act on: list cursor, else the open PR, else the open task's linked PR. */
 function currentPr() {
   if (ui.focus === 'list') {
-    const it = items()[ui.cursor];
+    const it = cursorItem();
     if (it?.pr) return prFor(it.pr);
   }
   if (ui.prRef) return prFor(ui.prRef);
@@ -85,9 +86,7 @@ function move(delta: number) {
     document.querySelector<HTMLElement>('[data-scroll]')?.scrollBy({ top: delta * 90, behavior: 'smooth' });
     return;
   }
-  const n = items().length;
-  if (n) ui.cursor = Math.max(0, Math.min(n - 1, ui.cursor + delta));
-  scrollCursorIntoView();
+  moveCursor(delta); // ListPanel scrolls the cursor row into view when the cursor key changes
 }
 function jump(end: boolean) {
   if (ui.focus === 'pane') {
@@ -95,12 +94,7 @@ function jump(end: boolean) {
     el?.scrollTo({ top: end ? el.scrollHeight : 0 });
     return;
   }
-  const n = items().length;
-  ui.cursor = end ? Math.max(0, n - 1) : 0;
-  scrollCursorIntoView();
-}
-function scrollCursorIntoView() {
-  queueMicrotask(() => document.querySelector('[data-cursor="true"]')?.scrollIntoView({ block: 'nearest' }));
+  setCursor(end ? items().length - 1 : 0);
 }
 
 function turnStep(dir: 1 | -1) {
@@ -144,7 +138,7 @@ export const COMMANDS: Command[] = [
         setListMode(m);
         ui.focus = 'list';
         ui.mobilePane = false;
-        if (m === 'inbox' && !ui.taskId && !ui.prRef) pushRoute({ kind: 'inbox' });
+        if (m === 'inbox' && !paneOpen()) navigate({ kind: 'inbox' }, { focusPane: false });
       },
     }),
   ),
@@ -159,13 +153,18 @@ export const COMMANDS: Command[] = [
   { id: 'nav.bottom', title: 'Go to bottom', category: 'Navigate', run: () => jump(true) },
   {
     id: 'task.open', title: 'Open task / PR / draft', category: 'Navigate', hidden: true,
-    when: () => ui.focus === 'list' && !!(items()[ui.cursor]?.draftId || items()[ui.cursor]?.taskId || items()[ui.cursor]?.pr),
-    run: () => { const it = items()[ui.cursor]; if (it.draftId) openDraft(it.draftId); else if (it.pr) openPr(it.pr); else openTask(it.taskId!); },
+    when: () => ui.focus === 'list' && !!(cursorItem()?.draftId || cursorItem()?.taskId || cursorItem()?.pr),
+    run: () => { const it = cursorItem(); const r = it && openTarget(it); if (r) navigate(r); },
   },
   { id: 'task.new', title: 'New task…', category: 'Task', run: () => startNewTask() },
   { id: 'pane.back', title: 'Back to list', category: 'Navigate', hidden: true,
-    when: () => ui.focus === 'pane' || ui.mobilePane,
-    run: () => { ui.focus = 'list'; ui.mobilePane = false; } },
+    // Esc: pane -> list focus (pane stays open on desktop); Esc again in the list closes the pane.
+    when: () => ui.focus === 'pane' || ui.mobilePane || paneOpen(),
+    run: () => {
+      const narrow = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 800px)').matches;
+      if (ui.focus === 'pane' && !narrow) { ui.focus = 'list'; return; }
+      closePane();
+    } },
 
   { id: 'tab.transcript', title: 'Tab: Transcript', category: 'Task', when: hasTask, run: () => setTab('transcript') },
   { id: 'tab.diff', title: 'Tab: Diff', category: 'Task', when: hasTask, run: () => setTab('diff') },
@@ -183,7 +182,7 @@ export const COMMANDS: Command[] = [
     when: () => hasTask() && !currentTask()?.done_at && !window.getSelection()?.toString(),
     run: () => void interrupt(ui.taskId!),
   },
-  { id: 'task.done', title: 'Mark done and release slot', category: 'Task', when: () => { const id = (ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId; return !!id && !store.tasks[id]?.done_at; }, run: () => void markDone((ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId!) },
+  { id: 'task.done', title: 'Mark done and release slot', category: 'Task', when: () => { const id = (ui.focus === 'list' ? cursorItem()?.taskId : null) ?? ui.taskId; return !!id && !store.tasks[id]?.done_at; }, run: () => void markDone((ui.focus === 'list' ? cursorItem()?.taskId : null) ?? ui.taskId!) },
   { id: 'task.set_mode', title: 'Task: set permission mode…', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },
   { id: 'task.set_model', title: 'Task: set model…', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
   { id: 'task.set_effort', title: 'Task: set effort…', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },

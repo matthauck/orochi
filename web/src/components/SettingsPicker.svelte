@@ -72,7 +72,7 @@
 <style>
   .modal { outline: none; }
   .t { margin: 0 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dim { color: var(--fg-faint); font-size: 12px; }
+  .dim { color: var(--fg-faint); font-size: var(--fs-sm); }
   input { width: 100%; margin-bottom: 6px; }
   .opt { display: flex; width: 100%; gap: 10px; align-items: baseline; text-align: left; border-color: transparent; background: transparent; padding: 6px 8px; }
   .opt.sel { background: var(--bg-sel); }
@@ -81,8 +81,8 @@
   .opt.danger .l { color: var(--err); font-weight: 700; }
   .l { white-space: nowrap; }
   .h { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cur { font-size: 10.5px; color: var(--ok); border: 1px solid var(--ok); border-radius: 8px; padding: 0 5px; margin-left: 4px; }
-  .note { font-size: 12px; margin: 8px 0 0; padding: 6px 8px; border-radius: 5px; }
+  .cur { font-size: var(--fs-xs); color: var(--ok); border: 1px solid var(--ok); border-radius: 8px; padding: 0 5px; margin-left: 4px; }
+  .note { font-size: var(--fs-sm); margin: 8px 0 0; padding: 6px 8px; border-radius: 5px; }
   .note.auto { border: 1px solid var(--accent); color: var(--fg-dim); }
   .foot { margin: 8px 0 0; }
 </style>

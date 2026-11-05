@@ -133,22 +133,22 @@
 
 <style>
   .top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-  .scope { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
-  .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: 14px; }
+  .scope { font-size: var(--fs-xs); color: var(--accent); border: 1px solid var(--accent); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
+  .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-base); }
   .list { overflow-y: auto; padding: 4px; }
   .item { display: flex; gap: 10px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
   .item[aria-selected='true'] { background: var(--bg-sel); }
-  .label { flex: 1; } .detail { color: var(--fg-faint); font-size: 11.5px; }
+  .label { flex: 1; } .detail { color: var(--fg-faint); font-size: var(--fs-xs); }
   .none { padding: 18px; color: var(--fg-faint); text-align: center; }
   .form { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
   textarea { resize: vertical; min-height: 120px; }
-  .hint { flex: 1; color: var(--fg-faint); font-size: 11.5px; }
+  .hint { flex: 1; color: var(--fg-faint); font-size: var(--fs-xs); }
   .row.end { margin-top: 0; }
   .opts { display: flex; gap: 8px; flex-wrap: wrap; }
-  .opts label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--fg-dim); flex: 1; min-width: 130px; }
+  .opts label { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--fg-dim); flex: 1; min-width: 130px; }
   select.auto { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   select.danger { border-color: var(--err); color: var(--err); font-weight: 700; }
-  .note { font-size: 12px; padding: 5px 8px; border-radius: 5px; color: var(--fg-dim); }
+  .note { font-size: var(--fs-sm); padding: 5px 8px; border-radius: 5px; color: var(--fg-dim); }
   .note.auto { border: 1px solid var(--accent); }
   .note.danger { border: 1px solid var(--err); color: var(--err); }
 </style>

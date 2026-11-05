@@ -8,7 +8,8 @@ import { createMockApi } from './mock';
 import { fetchAllEntries } from './paginate';
 import { archiveCandidates, notDoneReason } from './archive';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
-import { formatRoute, parseHash, type Route } from './router';
+import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
+import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
@@ -38,8 +39,17 @@ export const ui = $state({
   conn: 'connecting' as 'connecting' | 'open' | 'closed',
   unauthorized: false,
   listMode: (lsGet('orch.listMode') as ListMode | null) ?? ('inbox' as ListMode),
-  cursor: 0,
+  /** Stable key of the list row the cursor is on (never an index: live inserts must not move it). */
+  cursorKey: null as string | null,
+  /** Last known index of that row; used when its row disappears. */
+  cursorAt: 0,
   filter: '',
+  /** First full refetch finished (distinguishes "loading" from "not found" in the pane). */
+  loaded: false,
+  /** Why the pane has nothing to show for the current route (replaces endless spinners and repeat toasts). */
+  missing: null as null | { what: 'task' | 'pull request' | 'draft'; label: string; message: string },
+  /** Last list mode used inside the Tasks group (list / board / tree). */
+  tasksMode: ((): ListMode => { const v = lsGet('orch.tasksMode'); return v === 'board' || v === 'tree' ? v : 'tasks'; })(),
   /** List done tasks too (passes include_done=true). */
   showDone: lsGet('orch.showDone') === '1',
   /** List archived tasks too (fetches `archived=all`). */
@@ -94,12 +104,23 @@ authHooks.onUnauthorized = (v) => (ui.unauthorized = v);
 
 // ---------- toasts ----------
 let toastId = 0;
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+export function dismissToast(id: number) {
+  clearTimeout(toastTimers.get(id));
+  toastTimers.delete(id);
+  ui.toasts = ui.toasts.filter((t) => t.id !== id);
+}
 export function toast(text: string, kind: 'info' | 'error' = 'info') {
+  // An identical toast that is already visible is refreshed, not stacked.
+  const dup = ui.toasts.find((t) => t.text === text && t.kind === kind);
+  if (dup) {
+    clearTimeout(toastTimers.get(dup.id));
+    toastTimers.set(dup.id, setTimeout(() => dismissToast(dup.id), kind === 'error' ? 6000 : 2500));
+    return;
+  }
   const id = ++toastId;
   ui.toasts.push({ id, text, kind });
-  setTimeout(() => {
-    ui.toasts = ui.toasts.filter((t) => t.id !== id);
-  }, kind === 'error' ? 6000 : 2500);
+  toastTimers.set(id, setTimeout(() => dismissToast(id), kind === 'error' ? 6000 : 2500));
 }
 export const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 async function guard<T>(p: Promise<T>): Promise<T | undefined> {
@@ -206,6 +227,12 @@ export async function refetchAll() {
     if (ui.listMode === 'ignoring') void refetchIgnoring();
     if (ui.prRef) void loadPr(ui.prRef, false);
     if (ui.taskId) await loadTask(ui.taskId, true);
+    if (ui.taskId && !store.tasks[ui.taskId] && !ui.missing) ui.missing = { what: 'task', label: ui.taskId, message: 'This task does not exist (or was deleted).' };
+    if (!ui.loaded) {
+      ui.loaded = true;
+      if (!listPickedByUser) revealRoute(currentRoute());
+      syncCursorToRoute();
+    }
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) toast(errMsg(e), 'error');
   }
@@ -225,7 +252,8 @@ export async function loadTask(id: string, force = false) {
     store.comments[id] = comments;
     transcriptLoaded.add(id);
   } catch (e) {
-    toast(errMsg(e), 'error');
+    if (ui.taskId === id && e instanceof ApiError && e.status === 404) ui.missing = { what: 'task', label: id, message: errMsg(e) };
+    else toast(errMsg(e), 'error');
   }
 }
 
@@ -235,12 +263,40 @@ export function saveToken(t: string) {
 }
 
 // ---------- derived helpers ----------
-export function sections(): Section[] {
-  return buildSections(ui.listMode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
+export function sections(mode: ListMode = ui.listMode): Section[] {
+  return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
     prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort,
   });
 }
 export const items = (): ListItem[] => flatItems(sections());
+
+// ---------- list cursor: a stable row key, resolved to an index on demand ----------
+/** Index of the cursor row in the current list (-1 when the list is empty). */
+export function cursorIndex(list: ListItem[] = items()): number {
+  return resolveCursor(list.map((i) => i.key), ui.cursorKey, ui.cursorAt);
+}
+export const cursorItem = (): ListItem | null => items()[cursorIndex()] ?? null;
+export function setCursorKey(key: string | null, at = 0) {
+  ui.cursorKey = key;
+  ui.cursorAt = at;
+}
+export function setCursor(idx: number) {
+  const list = items();
+  const i = Math.max(0, Math.min(list.length - 1, idx));
+  setCursorKey(list[i]?.key ?? null, Math.max(0, i));
+}
+export function moveCursor(delta: number) {
+  const list = items();
+  const i = stepCursor(list.map((x) => x.key), ui.cursorKey, ui.cursorAt, delta);
+  if (i >= 0) setCursorKey(list[i].key, i);
+}
+export const resetCursor = () => setCursorKey(null, 0);
+/** Point the cursor at the row that opens the current route (no-op if the list has no such row). */
+function syncCursorToRoute() {
+  const list = items();
+  const i = indexForRoute(list, currentRoute());
+  if (i >= 0) setCursorKey(list[i].key, i);
+}
 export const currentTask = (): TaskView | null => (ui.taskId ? (store.tasks[ui.taskId] ?? null) : null);
 export const repoName = (id: string) => store.repos.find((r) => r.id === id)?.name ?? '';
 
@@ -253,7 +309,7 @@ export function pendingFor(taskId: string) {
 /** The permission `y`/`x` act on: cursor item in the list, else the open task's oldest pending one. */
 export function focusedPermissionId(): string | null {
   if (ui.focus === 'list') {
-    const it = items()[ui.cursor];
+    const it = cursorItem();
     if (it?.inbox?.permission_id && store.permissions[it.inbox.permission_id]) return it.inbox.permission_id;
     if (it?.taskId) return pendingFor(it.taskId)[0]?.id ?? null;
   }
@@ -264,7 +320,7 @@ export function focusedPermissionId(): string | null {
 // ---------- actions ----------
 export function setShowDone(v: boolean) {
   ui.showDone = v;
-  ui.cursor = 0;
+  resetCursor();
   lsSet('orch.showDone', v ? '1' : '0');
   void refetchAll();
 }
@@ -272,22 +328,31 @@ export const toggleShowDone = () => setShowDone(!ui.showDone);
 
 export function setShowArchived(v: boolean) {
   ui.showArchived = v;
-  ui.cursor = 0;
+  resetCursor();
   lsSet('orch.showArchived', v ? '1' : '0');
   void refetchAll();
 }
 export const toggleShowArchived = () => setShowArchived(!ui.showArchived);
 
-export function setListMode(m: ListMode) {
+/** Set once the user picks a list, so the first-load reveal never overrides their choice. */
+let listPickedByUser = false;
+
+export function setListMode(m: ListMode, opts: { auto?: boolean } = {}) {
+  if (!opts.auto) listPickedByUser = true;
+  if (m === 'tasks' || m === 'board' || m === 'tree') {
+    ui.tasksMode = m;
+    lsSet('orch.tasksMode', m);
+  }
+  if (ui.listMode === m) return;
   ui.listMode = m;
-  ui.cursor = 0;
+  resetCursor();
   lsSet('orch.listMode', m);
   if (m === 'ignoring') void refetchIgnoring();
 }
 
 export function setPrSort(v: PrSort) {
   ui.prSort = v;
-  ui.cursor = 0;
+  resetCursor();
   lsSet('orch.prSort', v);
   toast(`PR order: ${PR_SORT_LABEL[v]}`);
 }
@@ -306,46 +371,128 @@ export async function refetchIgnoring() {
   } catch { /* surfaced elsewhere */ }
 }
 
-// ---------- hash routing (deep links: #/inbox, #/task/<id>, #/pr/<forge>/<owner>/<repo>/<n>) ----------
-let applyingRoute = false;
-let selfHash: string | null = null;
+// ---------- navigation: the route is the single source of truth ----------
+// `taskId` / `prRef` / `draftId` / `rulesOpen` are only ever written by `navigate` (and delete). The URL hash,
+// the pane and the highlighted list row are all derived from them, so they cannot disagree.
 
-/** Reflect the current navigation in the URL (a new history entry, so back/forward work). */
-export function pushRoute(r: Route) {
-  if (applyingRoute || typeof location === 'undefined') return;
-  const h = formatRoute(r);
-  if (!h || location.hash === h) return;
-  selfHash = h;
-  location.hash = h;
+/** What the pane shows right now, as a route. */
+export function currentRoute(): Route {
+  if (ui.rulesOpen) return { kind: 'rules' };
+  if (ui.draftId) return { kind: 'draft', id: ui.draftId };
+  if (ui.prRef) return { kind: 'pr', ref: ui.prRef };
+  if (ui.taskId) return { kind: 'task', id: ui.taskId };
+  return { kind: 'none' };
+}
+export const paneOpen = () => currentRoute().kind !== 'none';
+
+function writeHash(r: Route) {
+  if (typeof location === 'undefined') return;
+  if (r.kind === 'none' && (location.hash === '' || location.hash === '#/')) return;
+  const h = hashFor(r);
+  if (location.hash !== h) location.hash = h;
 }
 
+/** Back/forward and manual hash edits: adopt the URL unless it already describes the current state. */
 function onHashChange() {
-  if (selfHash !== null && selfHash === location.hash) {
-    selfHash = null;
-    return;
-  }
-  selfHash = null;
-  applyRoute(parseHash(location.hash));
+  const r = parseHash(location.hash);
+  const cur = currentRoute();
+  if (routeEquals(r, cur) || (r.kind === 'inbox' && cur.kind === 'none' && ui.listMode === 'inbox')) return;
+  navigate(r, { push: false, reveal: true });
 }
 
 export function applyRoute(r: Route) {
-  applyingRoute = true;
-  try {
-    if (r.kind === 'task') openTask(r.id);
-    else if (r.kind === 'pr') openPr(r.ref);
-    else if (r.kind === 'draft') openDraft(r.id);
-    else if (r.kind === 'rules') openRules();
-    else if (r.kind === 'inbox') {
-      setListMode('inbox');
-      ui.taskId = null;
-      ui.prRef = null;
-      ui.draftId = null;
-      ui.rulesOpen = false;
-      ui.focus = 'list';
-      ui.mobilePane = false;
+  navigate(r, { push: false, reveal: true });
+}
+
+/** Pick a list mode that actually contains the opened item (deep links, history). */
+function revealRoute(r: Route) {
+  if (r.kind === 'none' || r.kind === 'inbox' || r.kind === 'rules') return;
+  if (indexForRoute(items(), r) >= 0) return;
+  const candidates: ListMode[] = r.kind === 'task' ? ['inbox', 'tasks'] : r.kind === 'pr' ? ['inbox', 'prs'] : ['inbox', 'drafts'];
+  for (const m of candidates) {
+    if (indexForRoute(flatItems(sections(m)), r) >= 0) {
+      setListMode(m, { auto: true });
+      return;
     }
-  } finally {
-    applyingRoute = false;
+  }
+}
+
+export interface NavOpts {
+  /** Give the pane keyboard focus (default true). */
+  focusPane?: boolean;
+  /** Write a history entry (default true; false when the change came from the URL). */
+  push?: boolean;
+  /** Switch the list to a mode that contains the item if the current one does not. */
+  reveal?: boolean;
+}
+
+export function navigate(r: Route, opts: NavOpts = {}) {
+  const prev = currentRoute();
+  const same = routeEquals(prev, r);
+  ui.missing = null;
+  ui.taskId = null;
+  ui.prRef = null;
+  ui.draftId = null;
+  ui.rulesOpen = false;
+  switch (r.kind) {
+    case 'task':
+      if (prev.kind !== 'task' || prev.id !== r.id) {
+        ui.diff = { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 };
+        ui.diffFiles = [];
+        diffSel.cursor = null;
+        diffSel.select = null;
+        diffSel.editor = null;
+      }
+      ui.taskId = r.id;
+      void loadTask(r.id);
+      void ensureTask(r.id);
+      break;
+    case 'pr':
+      if (prev.kind !== 'pr' || !same) ui.prTab = 'overview';
+      ui.prRef = refOf(r.ref);
+      void loadPr(r.ref, true);
+      break;
+    case 'draft':
+      ui.draftId = r.id;
+      void ensureDraft(r.id);
+      break;
+    case 'rules':
+      ui.rulesOpen = true;
+      void refetchRules(true);
+      break;
+    case 'inbox':
+      setListMode('inbox');
+      break;
+    default:
+      break;
+  }
+  const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'draft' || r.kind === 'rules';
+  ui.mobilePane = pane;
+  ui.focus = pane && (opts.focusPane ?? true) ? 'pane' : 'list';
+  if (opts.reveal) revealRoute(r);
+  syncCursorToRoute();
+  if (opts.push ?? true) writeHash(r);
+}
+
+/** Close the pane and go back to the bare list (Esc from the list, the mobile back button). */
+export const closePane = () => navigate({ kind: 'none' }, { focusPane: false });
+
+async function ensureTask(id: string) {
+  if (store.tasks[id] || !ui.loaded) return; // before the first load, refetchAll resolves it
+  try {
+    store.tasks[id] = await api.getTask(id);
+  } catch (e) {
+    if (ui.taskId === id && !store.tasks[id]) ui.missing = { what: 'task', label: id, message: errMsg(e) };
+  }
+}
+
+async function ensureDraft(id: string) {
+  if (store.drafts[id]) return;
+  try {
+    const d = await api.getDraft(id);
+    store.drafts[d.id] = d;
+  } catch (e) {
+    if (ui.draftId === id && !store.drafts[id]) ui.missing = { what: 'draft', label: id, message: errMsg(e) };
   }
 }
 
@@ -358,25 +505,22 @@ export const prForTask = (taskId: string): PrView | null =>
 export const prLabel = (p: PrRef) => `${p.owner}/${p.repo}#${p.number}`;
 
 export function openPr(ref: PrRef, opts: { focusPane?: boolean } = {}) {
-  if (!ui.prRef || prKey(ui.prRef) !== prKey(ref)) ui.prTab = 'overview';
-  ui.prRef = refOf(ref);
-  ui.taskId = null;
-  ui.draftId = null;
-  ui.rulesOpen = false;
-  ui.mobilePane = true;
-  if (opts.focusPane ?? true) ui.focus = 'pane';
-  const k = prKey(ref);
-  const idx = items().findIndex((i) => i.pr && prKey(i.pr) === k);
-  if (idx >= 0) ui.cursor = idx;
-  pushRoute({ kind: 'pr', ref: refOf(ref) });
-  void loadPr(ref, true);
+  navigate({ kind: 'pr', ref: refOf(ref) }, opts);
 }
 
 /** Fetch PR detail into the store. `markSeen` also calls POST .../seen (opening a PR counts as looking at it). */
 const markedAt: Record<string, number> = {};
-export async function loadPr(ref: PrRef, markSeen: boolean) {
+const prInflight = new Map<string, Promise<void>>();
+export function loadPr(ref: PrRef, markSeen: boolean): Promise<void> {
   const k = prKey(ref);
-  // openPr and the detail view both ask on open; only the first one marks seen (and keeps the old last_seen).
+  // The route change and the detail view both ask on open: share one request (and one failure).
+  const running = prInflight.get(k);
+  if (running) return running;
+  const p = fetchPr(ref, k, markSeen).finally(() => prInflight.delete(k));
+  prInflight.set(k, p);
+  return p;
+}
+async function fetchPr(ref: PrRef, k: string, markSeen: boolean) {
   if (markSeen && Date.now() - (markedAt[k] ?? 0) < 3000) markSeen = false;
   if (markSeen) markedAt[k] = Date.now();
   try {
@@ -385,8 +529,12 @@ export async function loadPr(ref: PrRef, markSeen: boolean) {
     const { detail: _d, events: _e, ...view } = d;
     store.prs[k] = view;
     if (markSeen) ui.prSeenBefore[k] = d.last_seen;
+    if (ui.prRef && prKey(ui.prRef) === k) ui.missing = null;
   } catch (e) {
-    toast(errMsg(e), 'error');
+    const open = !!ui.prRef && prKey(ui.prRef) === k;
+    // A PR the user is looking at that cannot be loaded gets one clear empty state, not a spinner plus toasts.
+    if (open && !store.prDetail[k]) ui.missing = { what: 'pull request', label: prLabel(ref), message: errMsg(e) };
+    else toast(errMsg(e), 'error');
     return;
   }
   if (markSeen) {
@@ -434,7 +582,7 @@ export async function startPrTask(ref: PrRef, kind: 'review' | 'work', prompt?: 
 // ---------- M3: snooze ----------
 export function snoozeTarget(): NonNullable<typeof ui.snooze.target> | null {
   if (ui.focus === 'list') {
-    const it = items()[ui.cursor];
+    const it = cursorItem();
     if (it?.pr) return { kind: 'pr', ref: refOf(it.pr) };
     if (it?.taskId) return { kind: 'task', id: it.taskId };
     return null;
@@ -501,7 +649,7 @@ export async function toggleTag(login: string, tag: PersonTag) {
 /** Author the `*` / `m` keys act on: the list cursor's PR author, or the open PR's. */
 export function focusedAuthor(): string | null {
   if (ui.focus === 'list') {
-    const it = items()[ui.cursor];
+    const it = cursorItem();
     return it?.inbox?.author ?? it?.prView?.author ?? null;
   }
   if (ui.prRef) return prFor(ui.prRef)?.author ?? null;
@@ -518,23 +666,7 @@ export async function pollNow() {
 }
 
 export function openTask(id: string, opts: { focusPane?: boolean } = {}) {
-  ui.prRef = null;
-  ui.draftId = null;
-  ui.rulesOpen = false;
-  pushRoute({ kind: 'task', id });
-  if (ui.taskId !== id) {
-    ui.taskId = id;
-    ui.diff = { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 };
-    ui.diffFiles = [];
-    diffSel.cursor = null;
-    diffSel.select = null;
-    diffSel.editor = null;
-  }
-  ui.mobilePane = true;
-  if (opts.focusPane ?? true) ui.focus = 'pane';
-  void loadTask(id);
-  const idx = items().findIndex((i) => i.taskId === id);
-  if (idx >= 0) ui.cursor = idx;
+  navigate({ kind: 'task', id }, opts);
 }
 
 // ---------- M4: drafts and rules ----------
@@ -543,33 +675,15 @@ export const pendingDrafts = (): Draft[] =>
   Object.values(store.drafts).filter((d) => d.status === 'pending' || d.status === 'approving');
 
 export function openDraft(id: string, opts: { focusPane?: boolean } = {}) {
-  ui.draftId = id;
-  ui.rulesOpen = false;
-  ui.taskId = null;
-  ui.prRef = null;
-  ui.mobilePane = true;
-  if (opts.focusPane ?? true) ui.focus = 'pane';
-  const idx = items().findIndex((i) => i.draftId === id);
-  if (idx >= 0) ui.cursor = idx;
-  pushRoute({ kind: 'draft', id });
-  if (!store.drafts[id]) void api.getDraft(id).then((d) => (store.drafts[d.id] = d)).catch((e) => toast(errMsg(e), 'error'));
+  navigate({ kind: 'draft', id }, opts);
 }
 
-export function openRules() {
-  ui.rulesOpen = true;
-  ui.draftId = null;
-  ui.taskId = null;
-  ui.prRef = null;
-  ui.mobilePane = true;
-  ui.focus = 'pane';
-  pushRoute({ kind: 'rules' });
-  void refetchRules(true);
-}
+export const openRules = () => navigate({ kind: 'rules' });
 
 /** The draft `y` / `x` / `e` act on: list cursor on a draft row, else the open draft. */
 export function focusedDraftId(): string | null {
   const id =
-    ui.focus === 'list' ? (items()[ui.cursor]?.draftId ?? null) : ui.draftId;
+    ui.focus === 'list' ? (cursorItem()?.draftId ?? null) : ui.draftId;
   const d = draftFor(id);
   return d && d.status === 'pending' ? d.id : null;
 }
@@ -759,7 +873,7 @@ export async function setTaskSetting(taskId: string, field: SettingField, value:
 // ---------- archive / delete ----------
 /** The task archive / delete act on: list cursor, else the open task. */
 export function targetTaskId(): string | null {
-  return (ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId ?? null;
+  return (ui.focus === 'list' ? cursorItem()?.taskId : null) ?? ui.taskId ?? null;
 }
 export const targetTask = (): TaskView | null => {
   const id = targetTaskId();
@@ -789,7 +903,7 @@ export async function archiveAllDone(repoId?: string | null) {
   if (!n) return toast('No done tasks to archive');
   const r = await guard(api.archiveDone(repoId ?? undefined));
   if (r) {
-    ui.cursor = 0;
+    resetCursor();
     toast(`Archived ${r.archived} done task${r.archived === 1 ? '' : 's'}`);
     void refetchAll();
   }
@@ -811,11 +925,7 @@ export async function confirmDeleteTask() {
   ui.confirmDelete = null;
   if (!r) return;
   delete store.tasks[r.task_id];
-  if (ui.taskId === r.task_id) {
-    ui.taskId = null;
-    ui.focus = 'list';
-    ui.mobilePane = false;
-  }
+  if (ui.taskId === r.task_id) closePane();
   toast(r.branch.action === 'kept' ? `Task deleted; kept branch ${r.branch.name} (${r.branch.reason})` : 'Task deleted');
 }
 export const cancelDelete = () => (ui.confirmDelete = null);

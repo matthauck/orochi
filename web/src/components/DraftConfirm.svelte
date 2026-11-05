@@ -78,11 +78,11 @@
 <style>
   .modal.wide { width: min(640px, 100%); padding: 14px 16px; }
   .what { overflow-y: auto; max-height: 50vh; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; background: var(--bg); }
-  .lead { margin: 0 0 6px; color: var(--fg-dim); font-size: 12px; }
+  .lead { margin: 0 0 6px; color: var(--fg-dim); font-size: var(--fs-sm); }
   pre { white-space: pre-wrap; word-break: break-word; margin: 4px 0; font: inherit; }
-  pre.mono { font-family: var(--mono, monospace); font-size: 12px; }
+  pre.mono { font-family: var(--mono, monospace); font-size: var(--fs-sm); }
   .cm { margin-top: 6px; border-left: 2px solid var(--border-strong); padding-left: 8px; }
-  ul { margin: 6px 0; padding-left: 18px; font-size: 12.5px; }
-  .dim { color: var(--fg-faint); font-size: 11.5px; }
-  .warn { color: var(--warn); font-size: 12px; }
+  ul { margin: 6px 0; padding-left: 18px; font-size: var(--fs-sm); }
+  .dim { color: var(--fg-faint); font-size: var(--fs-xs); }
+  .warn { color: var(--warn); font-size: var(--fs-sm); }
 </style>

@@ -123,26 +123,26 @@
   .files { padding-top: 6px; }
   .state { padding: 22px 4px; color: var(--fg-dim); }
   .state.err { color: var(--err); }
-  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; }
+  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: var(--fs-sm); }
   .q { flex: 1; min-width: 120px; max-width: 260px; }
-  .warn { background: var(--bg-sunk); border: 1px solid var(--warn); color: var(--warn); border-radius: 6px; padding: 5px 10px; margin-bottom: 8px; font-size: 12px; }
+  .warn { background: var(--bg-sunk); border: 1px solid var(--warn); color: var(--warn); border-radius: 6px; padding: 5px 10px; margin-bottom: 8px; font-size: var(--fs-sm); }
   .a { color: var(--ok); } .d { color: var(--err); }
-  .dim { color: var(--fg-faint); font-size: 12px; }
+  .dim { color: var(--fg-faint); font-size: var(--fs-sm); }
   .index { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; background: var(--bg-elev); padding: 4px 6px; }
-  .index summary { cursor: pointer; font-size: 12px; color: var(--fg-dim); padding: 2px 4px; }
-  .row { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; padding: 1px 4px; font-size: 12px; border-radius: 4px; }
+  .index summary { cursor: pointer; font-size: var(--fs-sm); color: var(--fg-dim); padding: 2px 4px; }
+  .row { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; padding: 1px 4px; font-size: var(--fs-sm); border-radius: 4px; }
   .row.done { opacity: 0.5; }
   .row:hover { background: var(--bg-hover); }
   .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .n { font-size: 11px; }
-  .tc { font-size: 11px; color: var(--accent); }
-  .s { font: 700 9.5px var(--mono); width: 15px; height: 15px; display: grid; place-items: center; border-radius: 3px; color: #fff; background: var(--fg-faint); }
+  .n { font-size: var(--fs-xs); }
+  .tc { font-size: var(--fs-xs); color: var(--accent); }
+  .s { font: 700 var(--fs-xs) var(--mono); width: 15px; height: 15px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); }
   .s-added { background: var(--ok); } .s-deleted { background: var(--err); } .s-modified { background: var(--accent); }
-  .thr { margin: 4px 8px 6px 56px; border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg-elev); padding: 6px 10px; font: 13px/1.45 var(--sans, inherit); white-space: normal; }
+  .thr { margin: 4px 8px 6px 56px; border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg-elev); padding: 6px 10px; font: var(--fs-sm)/1.45 var(--sans, inherit); white-space: normal; }
   .thr.resolved { opacity: 0.6; border-left-color: var(--fg-faint); }
   .thh { margin-bottom: 2px; }
   .cm + .cm { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
-  .new { margin-left: 6px; font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; }
+  .new { margin-left: 6px; font-size: var(--fs-xs); color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; }
   .md :global(p) { margin: 3px 0; }
   .md :global(pre) { background: var(--bg-sunk); padding: 6px 8px; border-radius: 5px; overflow-x: auto; }
 </style>

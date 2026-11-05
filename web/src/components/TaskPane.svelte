@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
+  import { closePane, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
@@ -7,6 +7,7 @@
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
   import DraftDetail from './DraftDetail.svelte';
+  import NotFound from './NotFound.svelte';
   import RulesView from './RulesView.svelte';
 
   const task = $derived(currentTask());
@@ -17,74 +18,88 @@
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
 </script>
 
-{#if ui.rulesOpen}
+{#snippet head(title: string, sub: string, mono = false)}
+  <div class="head">
+    <button class="ghost back" onclick={closePane} aria-label="Back to list">‹</button>
+    <div class="titles"><h1 class="title">{title}</h1><div class="sub"><span class:mono>{sub}</span></div></div>
+  </div>
+{/snippet}
+
+{#if ui.missing}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
-    <div class="head">
-      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
-      <div class="titles"><div class="title">Rules</div><div class="sub"><span>rules.toml</span></div></div>
-    </div>
+    {@render head(`Unavailable ${ui.missing.what}`, ui.missing.label, true)}
+    <div class="body"><NotFound /></div>
+  </div>
+{:else if ui.rulesOpen}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    {@render head('Rules', 'rules.toml')}
     <div class="body"><RulesView /></div>
   </div>
 {:else if ui.draftId}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
-    <div class="head">
-      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
-      <div class="titles"><div class="title">Draft</div><div class="sub"><span>needs your approval</span></div></div>
-    </div>
+    {@render head('Draft', 'needs your approval')}
     <div class="body">{#key ui.draftId}<DraftDetail id={ui.draftId} />{/key}</div>
   </div>
 {:else if ui.prRef}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
-    <div class="head">
-      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
-      <div class="titles"><div class="title">Pull request</div><div class="sub"><span class="mono">{ui.prRef.owner}/{ui.prRef.repo}#{ui.prRef.number}</span></div></div>
-    </div>
+    {@render head('Pull request', `${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`, true)}
     <div class="body">{#key `${ui.prRef.forge}/${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`}<PrDetail ref={ui.prRef} />{/key}</div>
+  </div>
+{:else if ui.taskId && !task}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    {@render head('Task', ui.taskId, true)}
+    <div class="body"><div class="state">Loading task…</div></div>
   </div>
 {:else if !task}
   <div class="empty">
-    <p>Select a task, or press <kbd>n</kbd> to start one.</p>
-    <p class="dim"><kbd>⌘K</kbd> command palette · <kbd>?</kbd> keybindings</p>
+    <div class="glyph" aria-hidden="true">⌁</div>
+    <p class="lead">Nothing open</p>
+    <p class="hint">Pick something from the list, or press <kbd>n</kbd> to start a task.</p>
+    <p class="hint"><kbd>⌘K</kbd> search and commands &nbsp; <kbd>?</kbd> keybindings</p>
   </div>
 {:else}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
-    <div class="head">
-      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
-      <div class="titles">
-        <div class="title">{task.title}</div>
-        <div class="sub">
-          <span>{task.repo_name}</span>
-          {#if task.branch}<span class="mono">{task.branch}</span>{/if}
-          {#if task.slot_name}<span>slot {task.slot_name}</span>{/if}
-          {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
+    <div class="head tall">
+      <button class="ghost back" onclick={closePane} aria-label="Back to list">‹</button>
+      <div class="main">
+        <div class="r1">
+          <h1 class="title">{task.title}</h1>
+          <div class="actions">
+            {#if !task.done_at}
+              {#if task.agent_state === 'running'}
+                <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
+              {/if}
+              <button onclick={() => draftPush(task.id)} title="Draft a push of this branch for approval (:push)">Push…</button>
+              <button onclick={() => draftOpenPr(task.id)} title="Draft a pull request for approval (:pr open)">Open PR…</button>
+              <button class="done" onclick={() => markDone(task.id)} title="Mark done and release the slot (D)">Mark done</button>
+            {:else}
+              {#if task.archived_at}
+                <button onclick={() => unarchiveTask(task.id)} title="Unarchive (U)">Unarchive</button>
+              {:else}
+                <button onclick={() => archiveTask(task.id)} title="Archive (A)">Archive</button>
+              {/if}
+              <button class="danger" onclick={() => requestDelete(task.id)} title="Delete permanently (X)">Delete…</button>
+            {/if}
+          </div>
         </div>
-      </div>
-      {#if eff}
-        <div class="chips">
-          {#each chipFields as f}
-            {@const risk = f === 'permission_mode' ? modeRisk(eff[f].value, ui.options) : 'normal'}
-            <button class="chip" class:auto={risk === 'auto'} class:danger={risk === 'dangerous'} class:own={eff[f].source === 'task'}
-              disabled={!!task.done_at} title={chipTitle(f, eff[f])} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
-          {/each}
+        <div class="r2">
+          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}</div>
+          <div class="sub">
+            <span>{task.repo_name}</span>
+            {#if task.branch}<span class="mono">{task.branch}</span>{/if}
+            {#if task.slot_name}<span>slot {task.slot_name}</span>{/if}
+            {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
+          </div>
+          {#if eff}
+            <div class="settings" role="group" aria-label="Task settings (apply from the next turn)">
+              {#each chipFields as f}
+                {@const risk = f === 'permission_mode' ? modeRisk(eff[f].value, ui.options) : 'normal'}
+                <button class="chip" class:auto={risk === 'auto'} class:danger={risk === 'dangerous'} class:own={eff[f].source === 'task'}
+                  disabled={!!task.done_at} title={chipTitle(f, eff[f])} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
+              {/each}
+            </div>
+          {/if}
         </div>
-      {/if}
-      <div class="badges">{#if task.archived_at}<span class="donechip">archived</span>{:else if task.done_at}<span class="donechip">done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}</div>
-      <div class="actions">
-        {#if !task.done_at}
-          {#if task.agent_state === 'running'}
-            <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
-          {/if}
-          <button class="ghost" onclick={() => draftPush(task.id)} title="Draft a push of this branch (:push)">Push…</button>
-          <button class="ghost" onclick={() => draftOpenPr(task.id)} title="Draft a pull request (:pr open)">Open PR…</button>
-          <button class="ghost" onclick={() => markDone(task.id)} title="Mark done (D)">Done</button>
-        {:else}
-          {#if task.archived_at}
-            <button class="ghost" onclick={() => unarchiveTask(task.id)} title="Unarchive (U)">Unarchive</button>
-          {:else}
-            <button class="ghost" onclick={() => archiveTask(task.id)} title="Archive (A)">Archive</button>
-          {/if}
-          <button class="danger" onclick={() => requestDelete(task.id)} title="Delete permanently (X)">Delete…</button>
-        {/if}
       </div>
     </div>
     <div class="tabs" role="tablist">
@@ -106,7 +121,7 @@
           <div class="placeholder">
             <h3>Pull request</h3>
             {#if task.pr_number}<p>PR #{task.pr_number} is linked to this task, but the forge has not reported it yet.</p>
-            {:else}<p>No pull request is linked to this task.</p>{/if}
+            {:else}<p>No pull request is linked to this task. Use <strong>Open PR…</strong> to draft one.</p>{/if}
           </div>
         {/if}
       {/if}
@@ -116,33 +131,51 @@
 {/if}
 
 <style>
-  .wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
-  .head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
-  .back { display: none; font-size: 20px; padding: 0 8px; }
-  .titles { flex: 1; min-width: 0; }
-  .title { font-weight: 650; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sub { display: flex; gap: 10px; color: var(--fg-dim); font-size: 11.5px; overflow: hidden; white-space: nowrap; }
-  .donechip { font-size: 11px; color: var(--fg-dim); border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; }
-  .badges { display: flex; gap: 5px; }
-  .chips { display: flex; gap: 4px; }
-  .chip { font-size: 11px; padding: 0 8px; border-radius: 9px; background: transparent; border: 1px solid var(--border); color: var(--fg-dim); white-space: nowrap; }
-  .chip.own { color: var(--fg); border-color: var(--border-strong); }
-  .chip.auto { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); font-weight: 600; }
-  .chip.danger { color: #fff; background: var(--err); border-color: var(--err); font-weight: 700; }
-  .actions { display: flex; gap: 6px; }
-  .tabs { display: flex; gap: 2px; padding: 4px 10px 0; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
-  .tabs button { border-radius: 5px 5px 0 0; padding: 4px 12px; color: var(--fg-dim); border-bottom: 2px solid transparent; }
-  .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
-  .badge { background: var(--warn); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 10.5px; font-weight: 700; }
+  .wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); box-shadow: inset 0 2px 0 transparent; }
+  .wrap.focus { box-shadow: inset 0 2px 0 var(--accent); }
+  .head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-2); background: var(--bg-elev); }
+  .head.tall { align-items: flex-start; padding-bottom: var(--sp-3); }
+  .back { display: none; font-size: 22px; padding: 0 var(--sp-2); line-height: 1; }
+  .titles, .main { flex: 1; min-width: 0; }
+  .r1 { display: flex; align-items: flex-start; gap: var(--sp-4); }
+  .title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-lg); line-height: var(--lh-tight); font-weight: 650; letter-spacing: -0.005em; overflow-wrap: anywhere; }
+  .r2 { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); margin-top: var(--sp-2); }
+  .status { display: flex; gap: var(--sp-1); }
+  .sub { display: flex; gap: var(--sp-3); color: var(--fg-dim); font-size: var(--fs-sm); flex: 1; min-width: 0; flex-wrap: wrap; }
+  .sub span { white-space: nowrap; }
+  .sub span + span::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
+  .donechip { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-dim); background: var(--bg-sunk); border-radius: var(--r-pill); padding: 0 9px; line-height: 20px; }
+  /* settings: one joined control, quieter than actions */
+  .settings { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; background: var(--bg); }
+  .chip { border: 0; border-radius: 0; background: transparent; font-size: var(--fs-xs); padding: 2px 10px; color: var(--fg-dim); white-space: nowrap; }
+  .chip + .chip { border-left: 1px solid var(--border); }
+  .chip.own { color: var(--fg); font-weight: 600; }
+  .chip.auto { color: var(--accent-fg); background: var(--accent); font-weight: 600; }
+  .chip.danger { color: var(--bg-elev); background: var(--err); font-weight: 700; }
+  /* actions: real buttons, the finishing one tinted */
+  .actions { display: flex; gap: var(--sp-2); flex: none; flex-wrap: wrap; justify-content: flex-end; }
+  .actions button.done { border-color: color-mix(in srgb, var(--ok) 50%, var(--border-strong)); color: var(--ok); }
+  .actions button.done:hover { background: var(--ok-soft); }
+  .tabs { display: flex; gap: var(--sp-1); padding: 0 var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg-elev); }
+  .tabs button { border-radius: var(--r) var(--r) 0 0; padding: 7px 14px; color: var(--fg-dim); border-bottom: 2px solid transparent; font-weight: 500; }
+  .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 650; }
+  .tabs kbd { opacity: 0.7; margin-left: 4px; }
+  .badge { background: var(--warn); color: var(--bg); border-radius: var(--r-pill); padding: 0 7px; font-size: var(--fs-xs); font-weight: 700; }
+  .head:not(.tall) { border-bottom: 1px solid var(--border); }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-dim); }
-  .dim { color: var(--fg-faint); }
-  .placeholder { padding: 28px; color: var(--fg-dim); }
-  .placeholder h3 { margin: 0 0 8px; color: var(--fg); }
+  .state { padding: var(--sp-5); color: var(--fg-dim); }
+  .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-dim); gap: var(--sp-1); text-align: center; padding: var(--sp-5); }
+  .glyph { font-size: 34px; color: var(--border-strong); line-height: 1; margin-bottom: var(--sp-2); }
+  .empty .lead { margin: 0; font-size: var(--fs-lg); color: var(--fg); font-weight: 600; }
+  .empty .hint { margin: 0; color: var(--fg-faint); font-size: var(--fs-sm); }
+  .placeholder { padding: var(--sp-5); color: var(--fg-dim); max-width: var(--measure); }
+  .placeholder h3 { margin: 0 0 var(--sp-2); color: var(--fg); font-size: var(--fs-md); }
   @media (max-width: 800px) {
     .back { display: block; }
-    .badges { display: none; }
-    .chips { display: none; }
+    .r1 { flex-direction: column; gap: var(--sp-2); }
+    .actions { justify-content: flex-start; }
+    .settings { display: none; }
+    .sub { flex-basis: 100%; order: 3; gap: var(--sp-1) var(--sp-3); }
     .tabs kbd { display: none; }
     .tabs button { flex: 1; }
   }

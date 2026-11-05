@@ -44,10 +44,10 @@
 </div>
 
 <style>
-  .editor { margin: 4px 8px 6px 56px; padding: 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg-elev); font: 13px/1.45 var(--sans); white-space: normal; }
+  .editor { margin: 4px 8px 6px 56px; padding: 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--bg-elev); font: var(--fs-sm)/1.45 var(--sans); white-space: normal; }
   .editor.flush { margin: 6px 0 0; }
-  .hd { display: flex; gap: 10px; align-items: baseline; margin-bottom: 4px; font-size: 11.5px; }
-  .dim { color: var(--fg-faint); font-size: 11.5px; }
+  .hd { display: flex; gap: 10px; align-items: baseline; margin-bottom: 4px; font-size: var(--fs-xs); }
+  .dim { color: var(--fg-faint); font-size: var(--fs-xs); }
   textarea { width: 100%; resize: vertical; min-height: 56px; }
   .row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
   .sp { flex: 1; }

@@ -53,11 +53,11 @@
 <style>
   .help { width: min(820px, 100%); }
   .hd { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: baseline; }
-  .dim { color: var(--fg-faint); font-size: 12px; }
+  .dim { color: var(--fg-faint); font-size: var(--fs-sm); }
   .body { overflow-y: auto; padding: 8px 14px 14px; columns: 2 300px; column-gap: 28px; }
   section { break-inside: avoid; margin-bottom: 12px; }
-  h4 { margin: 8px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--fg-faint); }
+  h4 { margin: 8px 0 4px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.07em; color: var(--fg-faint); }
   .r { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
-  .sc { color: var(--fg-faint); font-size: 11px; font-style: normal; }
+  .sc { color: var(--fg-faint); font-size: var(--fs-xs); font-style: normal; }
   .ks { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 </style>

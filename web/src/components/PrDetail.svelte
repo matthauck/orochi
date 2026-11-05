@@ -301,32 +301,33 @@
 {/if}
 
 <style>
-  .pr { flex: 1; overflow-y: auto; padding: 14px 18px 40px; min-height: 0; }
-  .state { padding: 28px; color: var(--fg-dim); }
+  .pr { flex: 1; overflow-y: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6); min-height: 0; }
+  .pr > header, .pr > section, .pr > details { max-width: 900px; }
+  .state { padding: var(--sp-5); color: var(--fg-dim); }
   .t1 { display: flex; align-items: baseline; gap: 8px; }
-  h2 { margin: 0; font-size: 16px; line-height: 1.3; }
-  h3 { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-dim); display: flex; gap: 8px; align-items: center; }
-  .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--fg-dim); font-size: 12px; margin: 6px 0 8px; align-items: center; }
+  h2 { margin: 0; font-size: var(--fs-lg); line-height: var(--lh-tight); font-weight: 650; }
+  h3 { margin: var(--sp-5) 0 var(--sp-2); font-size: var(--fs-base); font-weight: 650; color: var(--fg); display: flex; gap: var(--sp-2); align-items: center; }
+  .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--fg-dim); font-size: var(--fs-sm); margin: 6px 0 8px; align-items: center; }
   .why { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; align-items: center; }
-  .label { font-size: 11px; border-radius: 9px; padding: 0 8px; background: var(--bg-sel); color: var(--fg-dim); line-height: 18px; }
+  .label { font-size: var(--fs-xs); border-radius: 9px; padding: 0 8px; background: var(--bg-sel); color: var(--fg-dim); line-height: 18px; }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .actions kbd { margin-left: 4px; opacity: 0.7; }
-  .btn { display: inline-block; padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: 5px; color: inherit; text-decoration: none; background: var(--bg-elev); }
+  .btn { display: inline-block; padding: 4px 11px; border: 1px solid var(--border-strong); border-radius: var(--r); color: inherit; text-decoration: none; background: var(--bg-elev); }
   .btn:hover { background: var(--bg-hover); }
-  .tasks { margin-top: 8px; font-size: 12px; color: var(--fg-dim); }
+  .tasks { margin-top: 8px; font-size: var(--fs-sm); color: var(--fg-dim); }
   .link { background: none; border: 0; color: var(--accent); padding: 0 4px; text-decoration: underline; cursor: pointer; font: inherit; }
-  .tabs { display: flex; gap: 2px; margin-top: 14px; border-bottom: 1px solid var(--border); position: sticky; top: -14px; background: var(--bg); z-index: 5; padding-top: 4px; }
+  .tabs { display: flex; gap: 2px; margin-top: var(--sp-4); border-bottom: 1px solid var(--border); position: sticky; top: calc(var(--sp-4) * -1); background: var(--bg); z-index: 5; padding-top: 4px; }
   .tabs button { padding: 4px 12px; border-radius: 6px 6px 0 0; color: var(--fg-dim); border-bottom: 2px solid transparent; }
   .tabs button.on { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
   .tabs kbd { opacity: 0.55; margin-left: 4px; }
-  .badge { font-size: 10.5px; border: 1px solid var(--border-strong); border-radius: 9px; padding: 0 7px; color: var(--fg-dim); text-transform: none; letter-spacing: 0; white-space: nowrap; }
+  .badge { font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: 9px; padding: 0 7px; color: var(--fg-dim); text-transform: none; letter-spacing: 0; white-space: nowrap; }
   .st-open, .badge.ok { color: var(--ok); border-color: var(--ok); }
-  .st-merged { color: #8250df; border-color: #8250df; }
+  .st-merged { color: var(--merged); border-color: var(--merged); }
   .st-closed, .ci-failure, .rv-changes_requested, .rs-changes_requested, .badge.err { color: var(--err); border-color: var(--err); }
   .ci-success, .rv-approved, .rs-approved { color: var(--ok); border-color: var(--ok); }
   .ci-pending, .badge.warn { color: var(--warn); border-color: var(--warn); }
   .a { color: var(--ok); } .del { color: var(--err); }
-  .dim { color: var(--fg-faint); font-size: 12px; font-weight: normal; text-transform: none; letter-spacing: 0; }
+  .dim { color: var(--fg-faint); font-size: var(--fs-sm); font-weight: normal; text-transform: none; letter-spacing: 0; }
   .checks, .reviewers { list-style: none; margin: 0 0 4px; padding: 0; }
   .checks li, .reviewers li { padding: 2px 0; display: flex; gap: 6px; align-items: baseline; }
   .checks a { color: var(--accent); text-decoration: none; } .checks a:hover { text-decoration: underline; }
@@ -335,13 +336,13 @@
   .ck-passed .ic, .rv-approved .ic { color: var(--ok); }
   .ck-pending .ic, .rv-requested .ic { color: var(--warn); }
   .ck-skipped .ic { color: var(--fg-faint); }
-  .card { border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; margin-bottom: 8px; background: var(--bg-elev); }
+  .card { border: 1px solid var(--border); border-radius: var(--r); padding: var(--sp-3); margin-bottom: 8px; background: var(--bg-elev); }
   .card.newc, .cm.newc { border-left: 3px solid var(--accent); }
   .thread.resolved { opacity: 0.65; }
   .ch { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; flex-wrap: wrap; }
   .cm { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
   .cm:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
-  .newtag { font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; }
+  .newtag { font-size: var(--fs-xs); color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; }
   .md { overflow-wrap: anywhere; }
   .md :global(p) { margin: 4px 0; }
   .md :global(p.h) { font-weight: 650; margin-top: 10px; }
@@ -357,6 +358,6 @@
   .md :global(th), .md :global(td) { border: 1px solid var(--border); padding: 2px 8px; }
   .md :global(hr) { border: 0; border-top: 1px solid var(--border); }
   .desc.clamp { max-height: 15em; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
-  .ev { font-size: 12px; padding: 1px 0; }
+  .ev { font-size: var(--fs-sm); padding: 1px 0; }
   details { margin-top: 12px; color: var(--fg-dim); }
 </style>

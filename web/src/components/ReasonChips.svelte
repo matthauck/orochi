@@ -35,8 +35,8 @@
 {#if rest.length}<span class="chip more {size}" title={rest.map((c) => c.text).join('\n')}>+{rest.length}</span>{/if}
 
 <style>
-  .chip { font-size: 10.5px; border: 1px solid var(--border-strong); border-radius: 9px; padding: 0 6px; white-space: nowrap; color: var(--fg-dim); line-height: 16px; }
-  .chip.md { font-size: 11.5px; line-height: 18px; padding: 0 8px; }
+  .chip { font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: 9px; padding: 0 6px; white-space: nowrap; color: var(--fg-dim); line-height: 16px; }
+  .chip.md { font-size: var(--fs-xs); line-height: 18px; padding: 0 8px; }
   .err { color: var(--err); border-color: var(--err); }
   .warn { color: var(--warn); border-color: var(--warn); }
   .ok { color: var(--ok); border-color: var(--ok); }

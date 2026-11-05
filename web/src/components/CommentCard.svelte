@@ -54,24 +54,24 @@
 </div>
 
 <style>
-  .card { margin: 4px 8px 6px 56px; padding: 6px 10px; border: 1px solid var(--border-strong); border-left: 3px solid var(--fg-faint); border-radius: 8px; background: var(--bg-elev); font: 13px/1.45 var(--sans); white-space: normal; text-align: left; }
+  .card { margin: 4px 8px 6px 56px; padding: 6px 10px; border: 1px solid var(--border-strong); border-left: 3px solid var(--fg-faint); border-radius: 8px; background: var(--bg-elev); font: var(--fs-sm)/1.45 var(--sans); white-space: normal; text-align: left; }
   .card.pending { border-left-color: var(--warn); }
   .card.sent { border-left-color: var(--accent); }
   .card.resolved { border-left-color: var(--ok); opacity: 0.75; }
   .card.warn { border-color: var(--warn); }
   .card.gone { border-color: var(--err); }
   .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px; }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-xs); }
   .sp { flex: 1; }
   .rng { color: var(--fg-dim); }
-  .pill { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border-strong); color: var(--fg-dim); }
+  .pill { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.05em; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border-strong); color: var(--fg-dim); }
   .pill.pending { color: var(--warn); border-color: var(--warn); }
   .pill.sent { color: var(--accent); border-color: var(--accent); }
   .pill.resolved { color: var(--ok); border-color: var(--ok); }
-  .tag { font-size: 10.5px; padding: 0 6px; border-radius: 4px; background: var(--bg-sunk); color: var(--fg-dim); }
+  .tag { font-size: var(--fs-xs); padding: 0 6px; border-radius: 4px; background: var(--bg-sunk); color: var(--fg-dim); }
   .tag.warn { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); font-weight: 600; }
   .tag.err { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); font-weight: 600; }
-  .meta button { padding: 0 7px; font-size: 11.5px; }
+  .meta button { padding: 0 7px; font-size: var(--fs-xs); }
   .body { white-space: pre-wrap; margin-top: 3px; overflow-wrap: anywhere; }
-  .q { margin: 4px 0 0; padding: 4px 8px; background: var(--bg-sunk); border-radius: 5px; font: 11.5px/1.4 var(--mono); overflow-x: auto; }
+  .q { margin: 4px 0 0; padding: 4px 8px; background: var(--bg-sunk); border-radius: 5px; font: var(--fs-xs)/1.4 var(--mono); overflow-x: auto; }
 </style>

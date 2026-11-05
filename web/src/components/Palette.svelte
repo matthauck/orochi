@@ -167,17 +167,17 @@
 </div>
 
 <style>
-  .modal { width: min(660px, 100%); }
-  .top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-  .scope { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
-  input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: 14px; padding: 4px; }
-  .list { overflow-y: auto; padding: 4px; }
-  .item { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
-  .item[aria-selected='true'] { background: var(--bg-sel); }
-  .kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; width: 52px; color: var(--fg-faint); flex-shrink: 0; }
-  .k-pr { color: #8250df; } .k-person, .k-action { color: var(--accent); }
+  .modal { width: min(680px, 100%); }
+  .top { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3); border-bottom: 1px solid var(--border); }
+  .scope { font-size: var(--fs-xs); font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-pill); padding: 0 var(--sp-2); line-height: 20px; white-space: nowrap; }
+  input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-md); padding: var(--sp-1); }
+  .list { overflow-y: auto; padding: var(--sp-1); }
+  .item { display: flex; align-items: center; gap: var(--sp-3); padding: 6px var(--sp-3); border-radius: var(--r); cursor: pointer; }
+  .item[aria-selected='true'] { background: var(--bg-sel); box-shadow: inset 3px 0 0 var(--accent); }
+  .kind { font-size: var(--fs-xs); width: 64px; color: var(--fg-faint); flex-shrink: 0; }
+  .k-pr { color: var(--merged); } .k-person, .k-action { color: var(--accent); }
   .k-command { color: var(--accent); } .k-task { color: var(--ok); } .k-repo { color: var(--warn); }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .detail { color: var(--fg-faint); font-size: 11.5px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .none { padding: 18px; color: var(--fg-faint); text-align: center; }
+  .detail { color: var(--fg-faint); font-size: var(--fs-xs); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .none { padding: var(--sp-5); color: var(--fg-faint); text-align: center; }
 </style>

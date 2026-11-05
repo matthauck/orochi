@@ -68,22 +68,22 @@
 <div class="wrap">
   <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll}>
     <div class="col">
-      {#if entries.length === 0}<div class="empty">No messages yet.</div>{/if}
-      {#each blocks as b (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
+      {#if entries.length === 0}<div class="empty">No messages yet. The agent's first reply will appear here.</div>{/if}
+      {#each blocks as b, bi (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
         {#if b.kind === 'tool'}
           {@const u = b.use}
-          <div class="tool" class:err={b.result && !b.result.ok}>
+          <div class="tool" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
             <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
               <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
               <span class="tname">{u.name}</span>
               <span class="tsum mono">{summarizeInput(u.name, u.input)}</span>
-              <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else}✗{/if}</span>
+              <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else}✗ failed{/if}</span>
             </button>
             {#if open[u.seq]}
               <div class="tbody">
-                <div class="lbl">input</div>
+                <div class="lbl">Input</div>
                 <pre class="code">{prettyJson(u.input)}</pre>
-                <div class="lbl">output</div>
+                <div class="lbl">Output</div>
                 <pre class="code">{b.result ? b.result.summary : '(running…)'}</pre>
               </div>
             {/if}
@@ -91,7 +91,7 @@
         {:else}
           {@const e = b.e}
           {#if e.type === 'user_message'}
-            <div class="user"><div class="bubble">{e.text}{#if e.queued}<span class="queued">queued steer</span>{/if}</div><time>{clockTime(e.ts)}</time></div>
+            <div class="user"><div class="bubble">{e.text}</div><div class="umeta">{#if e.queued}<span class="queued">queued steer</span>{/if}<time>{clockTime(e.ts)}</time></div></div>
           {:else if e.type === 'assistant_text'}
             <div class="asst">
               <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
@@ -113,7 +113,7 @@
             <div class="perm" class:live class:focus={live && e.permission_id === firstPending}>
               <div class="phead">
                 <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>
-                <span class="tname">{e.tool}</span>
+                <span class="tname mono">{e.tool}</span>
               </div>
               <pre class="code">{permText(e.input)}</pre>
               {#if live}
@@ -125,7 +125,14 @@
               {/if}
             </div>
           {:else if e.type === 'system'}
-            <div class="sys {e.level}">{e.text}</div>
+            {#if e.level === 'error' || e.level === 'warning'}
+              <div class="callout {e.level}" role={e.level === 'error' ? 'alert' : undefined}>
+                <span class="cicon" aria-hidden="true">{e.level === 'error' ? '!' : '▲'}</span>
+                <div><strong>{e.level === 'error' ? 'Error' : 'Warning'}</strong><div class="ctext">{e.text}</div></div>
+              </div>
+            {:else}
+              <div class="sys">{e.text}</div>
+            {/if}
           {:else if e.type === 'tool_result'}
             <pre class="code orphan">{e.summary}</pre>
           {/if}
@@ -143,63 +150,85 @@
 </div>
 
 <style>
-  .wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  .scroll { flex: 1; overflow-y: auto; padding: 14px 16px 10px; }
-  .col { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
-  .empty { color: var(--fg-faint); text-align: center; padding: 30px; }
-  .user { align-self: flex-end; max-width: 85%; display: flex; flex-direction: column; align-items: flex-end; }
-  .bubble { background: var(--bg-sel); border-radius: 10px 10px 2px 10px; padding: 6px 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .queued { margin-left: 8px; font-size: 10.5px; color: var(--warn); }
-  .user time { font-size: 10.5px; color: var(--fg-faint); margin-top: 2px; }
+  .wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; --col: 780px; }
+  .scroll { flex: 1; overflow-y: auto; padding: var(--sp-5) var(--sp-4) var(--sp-4); }
+  .col { max-width: var(--col); margin: 0 auto; display: flex; flex-direction: column; gap: var(--sp-4); }
+  .empty { color: var(--fg-faint); text-align: center; padding: var(--sp-6) var(--sp-4); }
+
+  /* you: a quiet tinted block with an accent rail */
+  .user { display: flex; flex-direction: column; gap: 2px; }
+  .bubble { background: var(--bg-sunk); border-left: 3px solid var(--accent); border-radius: 0 var(--r) var(--r) 0; padding: var(--sp-2) var(--sp-3); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-base); }
+  .umeta { display: flex; justify-content: flex-end; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--fg-faint); }
+  .queued { color: var(--warn); font-weight: 600; }
+
+  /* the agent: set as a document */
   .asst { max-width: 100%; }
-  .md :global(p) { margin: 0 0 8px; overflow-wrap: anywhere; }
-  .md :global(p.h) { font-weight: 650; }
-  .md :global(ul) { margin: 0 0 8px; padding-left: 20px; }
-  .md :global(code) { background: var(--bg-sunk); padding: 0 4px; border-radius: 3px; }
-  .md :global(pre.code) { background: var(--bg-sunk); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; overflow-x: auto; margin: 0 0 8px; }
-  .md :global(pre.code code) { background: none; padding: 0; }
+  .md { font-family: var(--serif); font-size: var(--fs-md); line-height: var(--lh-read); overflow-wrap: anywhere; color: var(--fg); }
+  .md :global(p) { margin: 0 0 0.8em; }
+  .md :global(p:last-child) { margin-bottom: 0; }
+  .md :global(p.h) { font-family: var(--sans); font-weight: 650; line-height: var(--lh-tight); margin: 1.2em 0 0.4em; }
+  .md :global(p.h1) { font-size: var(--fs-xl); } .md :global(p.h2) { font-size: var(--fs-lg); } .md :global(p.h3), .md :global(p.h4) { font-size: var(--fs-md); }
+  .md :global(ul), .md :global(ol) { margin: 0 0 0.8em; padding-left: 1.4em; }
+  .md :global(li) { margin: 0.2em 0; }
+  .md :global(li.task) { list-style: none; margin-left: -1.2em; }
+  .md :global(code) { font-family: var(--mono); font-size: 0.84em; background: var(--bg-sunk); border: 1px solid var(--border); padding: 0.05em 0.35em; border-radius: var(--r-sm); }
+  .md :global(pre.code) { font-size: var(--fs-code); line-height: 1.5; background: var(--bg-sunk); border: 1px solid var(--border); border-radius: var(--r); padding: var(--sp-3); overflow-x: auto; margin: 0 0 0.9em; white-space: pre; max-height: none; }
+  .md :global(pre.code code) { background: none; border: 0; padding: 0; font-size: inherit; }
+  .md :global(blockquote) { margin: 0 0 0.8em; padding: 0 var(--sp-3); border-left: 3px solid var(--border-strong); color: var(--fg-dim); }
+  .md :global(a) { color: var(--accent); }
+  .md :global(hr) { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
+  .md :global(table) { border-collapse: collapse; font-family: var(--sans); font-size: var(--fs-sm); margin: 0 0 0.9em; }
+  .md :global(th), .md :global(td) { border: 1px solid var(--border); padding: 3px 10px; text-align: left; }
+  .md :global(th) { background: var(--bg-sunk); }
   .cursor { color: var(--accent); animation: blink 1s steps(2) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
 
-  .tool { border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elev); }
-  .tool.err { border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
-  .thead { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; padding: 4px 8px; color: var(--fg-dim); }
+  /* tool calls: collapsed, one line each, chained into a single rail */
+  .tool { border: 1px solid var(--border); border-radius: var(--r); background: var(--bg-elev); }
+  .tool.chain { margin-top: calc(3px - var(--sp-4)); } /* consecutive calls sit close together */
+  .tool.err { border-color: color-mix(in srgb, var(--err) 50%, var(--border)); background: color-mix(in srgb, var(--err) 5%, var(--bg-elev)); }
+  .thead { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; background: none; border: 0; border-radius: var(--r); padding: 3px var(--sp-3) 3px var(--sp-2); color: var(--fg-dim); font-size: var(--fs-sm); }
   .thead:hover { background: var(--bg-hover); }
-  .caret { width: 10px; color: var(--fg-faint); }
-  .tname { font-weight: 600; color: var(--fg); font-size: 12px; }
-  .tsum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); }
-  .tstat { color: var(--ok); }
+  .caret { width: 10px; color: var(--fg-faint); font-size: 10px; }
+  .tname { font-weight: 650; color: var(--fg); font-size: var(--fs-sm); }
+  .tsum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: var(--fs-xs); }
+  .tstat { color: var(--ok); font-size: var(--fs-xs); font-weight: 600; }
   .tool.err .tstat { color: var(--err); }
-  .spin { display: inline-block; width: 9px; height: 9px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+  .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .tbody { border-top: 1px solid var(--border); padding: 6px 10px 8px; }
-  .lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-faint); margin: 4px 0 2px; }
-  pre.code { margin: 0; background: var(--bg-sunk); border-radius: 5px; padding: 6px 9px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow-y: auto; }
+  .tbody { border-top: 1px solid var(--border); padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+  .lbl { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-faint); margin: var(--sp-1) 0 2px; }
+  pre.code { margin: 0; background: var(--bg-sunk); border-radius: var(--r); padding: var(--sp-2) var(--sp-3); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow-y: auto; font-size: var(--fs-xs); line-height: 1.5; }
 
-  .think { color: var(--fg-faint); }
-  .think .thead { padding: 1px 2px; width: auto; color: var(--fg-faint); border-radius: 4px; }
+  .think { color: var(--fg-faint); margin-top: calc(var(--sp-2) * -1); }
+  .think .thead { padding: 1px var(--sp-2) 1px 2px; width: auto; color: var(--fg-faint); border-radius: var(--r-sm); }
   .think .thead.static { cursor: default; }
-  .tlabel { font-size: 12px; font-style: italic; }
-  .ttext { margin: 2px 0 2px 12px; padding-left: 10px; border-left: 2px solid var(--border); color: var(--fg-faint); font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
-  .activity { display: flex; align-items: center; gap: 8px; color: var(--fg-dim); font-size: 12.5px; padding: 2px 0; font-variant-numeric: tabular-nums; }
-  .activity .spin { border-color: var(--border-strong); border-top-color: var(--accent); }
+  .think .thead.static:hover { background: none; }
+  .tlabel { font-size: var(--fs-sm); font-style: italic; }
+  .ttext { margin: 2px 0 2px 12px; padding-left: var(--sp-3); border-left: 2px solid var(--border-strong); color: var(--fg-dim); font-family: var(--serif); font-style: italic; font-size: var(--fs-base); line-height: var(--lh-read); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
+  .activity { display: flex; align-items: center; gap: var(--sp-2); color: var(--fg-dim); font-size: var(--fs-sm); padding: 2px 0; font-variant-numeric: tabular-nums; }
 
-  .perm { border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; background: var(--bg-elev); }
-  .perm.live { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 7%, var(--bg-elev)); }
-  .perm.focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 35%, transparent); }
-  .phead { display: flex; gap: 8px; align-items: baseline; margin-bottom: 4px; }
-  .pbtns { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .perm { border: 1px solid var(--border-strong); border-radius: var(--r-lg); padding: var(--sp-3); background: var(--bg-elev); }
+  .perm.live { border-color: var(--warn); background: var(--warn-soft); }
+  .perm.focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 30%, transparent); }
+  .phead { display: flex; gap: var(--sp-2); align-items: baseline; margin-bottom: var(--sp-2); }
+  .pbtns { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
   .pbtns kbd { margin-left: 4px; }
-  .sys { font-size: 12px; color: var(--fg-faint); text-align: center; }
-  .sys.warning { color: var(--warn); }
-  .sys.error { color: var(--err); }
+  .sys { font-size: var(--fs-xs); color: var(--fg-faint); text-align: center; }
+  .callout { display: flex; gap: var(--sp-3); align-items: flex-start; padding: var(--sp-3); border-radius: var(--r); border: 1px solid; border-left-width: 4px; font-size: var(--fs-sm); }
+  .callout.error { background: var(--err-soft); border-color: var(--err); color: var(--err); }
+  .callout.warning { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+  .cicon { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: var(--fs-xs); color: var(--bg-elev); }
+  .callout.error .cicon { background: var(--err); }
+  .callout.warning .cicon { background: var(--warn); }
+  .ctext { color: var(--fg); margin-top: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
   @media (prefers-reduced-motion: reduce) {
     .spin, .cursor { animation: none; }
     .activity .spin { border-top-color: var(--accent); border-right-color: var(--accent); }
   }
   @media (max-width: 800px) {
-    .scroll { padding: 10px; }
-    .pbtns button { flex: 1; padding: 10px; font-size: 14px; }
+    .scroll { padding: var(--sp-3); }
+    .pbtns button { flex: 1; padding: 10px; font-size: var(--fs-base); }
     .pbtns kbd { display: none; }
   }
 </style>

@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { prSignal, taskSignal } from './rowsignal';
+import type { PrView, TaskView } from './types';
+
+const pr = (reasons: string[], extra: Record<string, unknown> = {}) =>
+  ({ ci_state: 'none', draft: false, signals: { reasons, new_comments: 2 }, ...extra }) as unknown as PrView;
+
+describe('prSignal', () => {
+  it('shows only the most urgent reason and folds the rest', () => {
+    const s = prSignal(pr(['approved', 'ci_failed', 'new_comments']), null)!;
+    expect(s.text).toBe('CI failed');
+    expect(s.tone).toBe('err');
+    expect(s.more).toBe(2);
+    expect(s.title).toContain('approved');
+  });
+  it('falls back to the inbox reason, then CI, then draft', () => {
+    expect(prSignal(pr([]), { reason: 'approved' } as never)!.text).toBe('approved');
+    expect(prSignal(pr([], { ci_state: 'failure' }), null)!.text).toBe('CI failed');
+    expect(prSignal(pr([], { draft: true }), null)!.text).toBe('draft');
+    expect(prSignal(pr([]), null)).toBeNull();
+  });
+});
+
+describe('taskSignal', () => {
+  const t = (x: Partial<TaskView>) => ({ archived_at: null, done_at: null, pending_permissions: 0, agent_state: 'idle', ...x }) as TaskView;
+  it('prioritises done, then pending approvals, then agent state', () => {
+    expect(taskSignal(t({ done_at: 'x', pending_permissions: 2 }))!.text).toBe('done');
+    expect(taskSignal(t({ pending_permissions: 2 }))!.text).toBe('2 need approval');
+    expect(taskSignal(t({ agent_state: 'running' }))!.live).toBe(true);
+    expect(taskSignal(t({ agent_state: null }))).toBeNull();
+  });
+});

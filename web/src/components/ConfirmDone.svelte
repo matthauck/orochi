@@ -38,5 +38,5 @@
 <style>
   .reason { white-space: pre-wrap; word-break: break-word; color: var(--warn); }
   .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-  .dim { color: var(--fg-dim); font-size: 12px; }
+  .dim { color: var(--fg-dim); font-size: var(--fs-sm); }
 </style>

@@ -1,0 +1,79 @@
+// One primary status signal per list row (calm rows: title, quiet meta, a single coloured word).
+
+import type { AgentState, Draft, InboxItem, PrReason, PrView, TaskView } from './types';
+
+export type Tone = 'err' | 'warn' | 'ok' | 'info' | 'dim';
+export interface Signal {
+  text: string;
+  tone: Tone;
+  /** Extra tooltip: other signals that were folded away. */
+  title?: string;
+  /** Number of further signals not shown. */
+  more?: number;
+  /** Pulse the dot (agent is working). */
+  live?: boolean;
+}
+
+/** Most urgent first. */
+const PR_ORDER: PrReason[] = ['changes_requested', 'ci_failed', 'conflicts', 'review_requested', 'new_comments', 'ready_to_merge', 'approved', 'ci_pending'];
+const PR_TONE: Record<PrReason, Tone> = {
+  changes_requested: 'err', ci_failed: 'err', conflicts: 'err', review_requested: 'warn', new_comments: 'info',
+  ready_to_merge: 'ok', approved: 'ok', ci_pending: 'dim',
+};
+function prReasonText(r: PrReason, p: PrView): string {
+  const s = p.signals;
+  switch (r) {
+    case 'changes_requested': return 'changes requested';
+    case 'ci_failed': return 'CI failed';
+    case 'conflicts': return 'conflicts';
+    case 'review_requested': return 'review requested';
+    case 'new_comments': return `${s?.new_comments ?? ''} new comment${s?.new_comments === 1 ? '' : 's'}`.trim();
+    case 'ready_to_merge': return 'ready to merge';
+    case 'approved': return 'approved';
+    case 'ci_pending': return 'CI running';
+  }
+}
+const INBOX_REASON: Record<string, [string, Tone]> = {
+  changes_requested: ['changes requested', 'err'], ci_failed: ['CI failed', 'err'], approved: ['approved', 'ok'],
+  activity: ['new activity', 'info'], new_activity: ['new activity', 'info'], review_requested: ['review requested', 'warn'],
+};
+
+export function prSignal(p: PrView | null, ib: InboxItem | null): Signal | null {
+  const reasons = p?.signals?.reasons ?? [];
+  if (p && reasons.length) {
+    const sorted = [...reasons].sort((a, b) => PR_ORDER.indexOf(a) - PR_ORDER.indexOf(b));
+    const first = sorted[0];
+    const rest = sorted.slice(1);
+    return {
+      text: prReasonText(first, p), tone: PR_TONE[first],
+      more: rest.length || undefined, title: rest.length ? sorted.map((r) => prReasonText(r, p)).join('\n') : undefined,
+    };
+  }
+  if (ib?.reason && INBOX_REASON[ib.reason]) return { text: INBOX_REASON[ib.reason][0], tone: INBOX_REASON[ib.reason][1] };
+  if (p?.ci_state === 'failure') return { text: 'CI failed', tone: 'err' };
+  if (p?.draft) return { text: 'draft', tone: 'dim' };
+  return null;
+}
+
+const STATE_TEXT: Record<AgentState, [string, Tone]> = {
+  running: ['running', 'info'], waiting_permission: ['needs approval', 'warn'], waiting_input: ['waiting for you', 'warn'],
+  idle: ['idle', 'dim'], errored: ['errored', 'err'], stopped: ['stopped', 'dim'],
+};
+export function taskSignal(t: TaskView): Signal | null {
+  if (t.archived_at) return { text: 'archived', tone: 'dim' };
+  if (t.done_at) return { text: 'done', tone: 'dim' };
+  if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
+  if (!t.agent_state) return null;
+  const [text, tone] = STATE_TEXT[t.agent_state];
+  return { text, tone, live: t.agent_state === 'running' };
+}
+
+export function draftSignal(d: Draft): Signal {
+  if (d.error && d.status === 'pending') return { text: 'last attempt failed', tone: 'err', title: d.error };
+  switch (d.status) {
+    case 'pending': return { text: 'needs approval', tone: 'warn' };
+    case 'approving': return { text: 'sending', tone: 'info', live: true };
+    case 'approved': return { text: 'approved', tone: 'ok' };
+    default: return { text: d.status, tone: 'dim' };
+  }
+}

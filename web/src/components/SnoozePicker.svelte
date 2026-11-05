@@ -52,7 +52,7 @@
 <style>
   .modal { outline: none; }
   .t { margin: 0 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dim { color: var(--fg-faint); font-size: 12px; }
+  .dim { color: var(--fg-faint); font-size: var(--fs-sm); }
   .opt { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left; border-color: transparent; background: transparent; padding: 6px 8px; }
   .opt.sel { background: var(--bg-sel); }
   .l { flex: 1; }

@@ -412,28 +412,28 @@
   .seg button { border: 0; border-radius: 0; background: transparent; padding: 3px 10px; color: var(--fg-dim); }
   .seg button + button { border-left: 1px solid var(--border-strong); }
   .seg button.on { background: var(--accent); color: var(--accent-fg); }
-  .stepper { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .stepper { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); }
   .sum { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .spacer { flex: 1; }
   .dim { color: var(--fg-faint); }
-  .stats { font-size: 11.5px; } .a { color: var(--ok); } .d { color: var(--err); }
-  .livebadge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--ok); }
+  .stats { font-size: var(--fs-xs); } .a { color: var(--ok); } .d { color: var(--err); }
+  .livebadge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--ok); }
   .livebadge i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: p 1.6s ease-in-out infinite; }
   @keyframes p { 50% { opacity: 0.25; } }
   .main { flex: 1; display: flex; min-height: 0; }
   .tree { width: 230px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--border); background: var(--bg); padding: 6px 0; }
-  .dir { color: var(--fg-faint); font-size: 11px; padding: 4px 8px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dir { color: var(--fg-faint); font-size: var(--fs-xs); padding: 4px 8px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tf { display: flex; align-items: center; gap: 5px; padding-right: 8px; }
   .tf.active { background: var(--bg-sel); }
   .tf input { margin: 0; }
   .name { flex: 1; min-width: 0; text-align: left; padding: 1px 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; }
   .name.done { color: var(--fg-faint); text-decoration: line-through; }
-  .st { font: 700 9.5px var(--mono); color: var(--fg-faint); }
+  .st { font: 700 var(--fs-xs) var(--mono); color: var(--fg-faint); }
   .st-added { color: var(--ok); } .st-deleted { color: var(--err); } .st-modified { color: var(--accent); }
   .selbar { display: inline-flex; gap: 6px; }
   .selbar button.on { background: var(--accent); color: var(--accent-fg); }
   .orph { border: 1px solid var(--err); border-radius: 8px; margin-bottom: 12px; padding-bottom: 4px; background: var(--bg-elev); }
-  .oh { padding: 4px 10px; color: var(--err); font-size: 12px; font-weight: 600; }
+  .oh { padding: 4px 10px; color: var(--err); font-size: var(--fs-sm); font-weight: 600; }
   .scroll.dragging { user-select: none; }
   .scroll { flex: 1; min-width: 0; overflow: auto; padding: 12px; }
   .msg { color: var(--fg-dim); padding: 30px; text-align: center; }
@@ -442,6 +442,6 @@
     .tree { position: absolute; z-index: 5; right: 0; width: 70%; height: 60%; box-shadow: var(--shadow); }
     .hide-sm { display: none; }
     .scroll { padding: 6px; }
-    .seg button { padding: 3px 6px; font-size: 12px; }
+    .seg button { padding: 3px 6px; font-size: var(--fs-sm); }
   }
 </style>
