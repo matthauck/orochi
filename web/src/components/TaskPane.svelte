@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { currentTask, draftOpenPr, draftPush, interrupt, markDone, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
+  import { currentTask, draftOpenPr, draftPush, interrupt, markDone, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
+  import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
   import DiffView from './DiffView.svelte';
   import CommentTray from './CommentTray.svelte';
@@ -11,6 +12,8 @@
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
   const linkedPr = $derived(task ? prForTask(task.id) : null);
+  const eff = $derived(task ? effectiveOf(task, ui.options) : null);
+  const chipFields: SettingField[] = ['permission_mode', 'model', 'effort'];
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
 </script>
 
@@ -56,6 +59,15 @@
           {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
         </div>
       </div>
+      {#if eff}
+        <div class="chips">
+          {#each chipFields as f}
+            {@const risk = f === 'permission_mode' ? modeRisk(eff[f].value, ui.options) : 'normal'}
+            <button class="chip" class:auto={risk === 'auto'} class:danger={risk === 'dangerous'} class:own={eff[f].source === 'task'}
+              disabled={!!task.done_at} title={chipTitle(f, eff[f])} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
+          {/each}
+        </div>
+      {/if}
       <div class="badges">{#if task.done_at}<span class="donechip">done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}</div>
       <div class="actions">
         {#if !task.done_at}
@@ -105,6 +117,11 @@
   .sub { display: flex; gap: 10px; color: var(--fg-dim); font-size: 11.5px; overflow: hidden; white-space: nowrap; }
   .donechip { font-size: 11px; color: var(--fg-dim); border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; }
   .badges { display: flex; gap: 5px; }
+  .chips { display: flex; gap: 4px; }
+  .chip { font-size: 11px; padding: 0 8px; border-radius: 9px; background: transparent; border: 1px solid var(--border); color: var(--fg-dim); white-space: nowrap; }
+  .chip.own { color: var(--fg); border-color: var(--border-strong); }
+  .chip.auto { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+  .chip.danger { color: #fff; background: var(--err); border-color: var(--err); font-weight: 700; }
   .actions { display: flex; gap: 6px; }
   .tabs { display: flex; gap: 2px; padding: 4px 10px 0; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
   .tabs button { border-radius: 5px 5px 0 0; padding: 4px 12px; color: var(--fg-dim); border-bottom: 2px solid transparent; }
@@ -118,6 +135,7 @@
   @media (max-width: 800px) {
     .back { display: block; }
     .badges { display: none; }
+    .chips { display: none; }
     .tabs kbd { display: none; }
     .tabs button { flex: 1; }
   }

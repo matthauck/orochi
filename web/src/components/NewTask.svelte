@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { addRepo, createTask, store, ui } from '../lib/app.svelte';
   import { fuzzyFilter } from '../lib/fuzzy';
+  import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
 
   let step = $state<'repo' | 'prompt'>(ui.newTask.repoId ? 'prompt' : 'repo');
   let repoId = $state<string | null>(ui.newTask.repoId);
@@ -10,6 +11,13 @@
   let prompt = $state('');
   let title = $state('');
   let busy = $state(false);
+  let mode = $state('');
+  let model = $state('');
+  let effort = $state('');
+  const opts = $derived(ui.options);
+  const modeChoices = $derived(choicesFor('permission_mode', opts, 'work').filter((c) => c.value !== null));
+  const effortChoices = $derived(opts.efforts);
+  const risk = $derived(mode ? modeRisk(mode, opts) : 'normal');
   let qInput: HTMLInputElement | undefined = $state();
   let pInput: HTMLTextAreaElement | undefined = $state();
 
@@ -51,7 +59,7 @@
   async function submit() {
     if (!repoId || !prompt.trim() || busy) return;
     busy = true;
-    const t = await createTask(repoId, prompt.trim(), title.trim());
+    const t = await createTask(repoId, prompt.trim(), title.trim(), createFields({ permission_mode: mode, model, effort }));
     busy = false;
     if (t) close();
   }
@@ -92,6 +100,26 @@
       <div class="top"><span class="scope">New task · {repo?.full_name ?? repo?.name}</span></div>
       <div class="form">
         <input type="text" bind:value={title} placeholder="Title (optional, derived from the prompt)" />
+        <div class="opts">
+          <label>Mode
+            <select bind:value={mode} class:auto={risk === 'auto'} class:danger={risk === 'dangerous'}>
+              <option value="">{defaultLabel('permission_mode', opts, 'work')}</option>
+              {#each modeChoices as c}<option value={c.value} disabled={!c.enabled}>{c.label}{c.risk === 'dangerous' ? ' (dangerous)' : ''}</option>{/each}
+            </select>
+          </label>
+          <label>Model
+            <input list="model-suggestions" bind:value={model} placeholder={defaultLabel('model', opts, 'work')} spellcheck="false" autocomplete="off" />
+            <datalist id="model-suggestions">{#each opts.suggested_models as m}<option value={m}></option>{/each}</datalist>
+          </label>
+          <label>Effort
+            <select bind:value={effort}>
+              <option value="">{defaultLabel('effort', opts, 'work')}</option>
+              {#each effortChoices as e}<option value={e}>{e}</option>{/each}
+            </select>
+          </label>
+        </div>
+        {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
+        {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orch's approval flow.</div>{/if}
         <textarea bind:this={pInput} bind:value={prompt} onkeydown={promptKey} rows="7" placeholder="What should the agent do?"></textarea>
         <div class="row end">
           <span class="hint"><kbd>esc</kbd> back · <kbd>⌃enter</kbd> create</span>
@@ -116,4 +144,11 @@
   textarea { resize: vertical; min-height: 120px; }
   .hint { flex: 1; color: var(--fg-faint); font-size: 11.5px; }
   .row.end { margin-top: 0; }
+  .opts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .opts label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--fg-dim); flex: 1; min-width: 130px; }
+  select.auto { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  select.danger { border-color: var(--err); color: var(--err); font-weight: 700; }
+  .note { font-size: 12px; padding: 5px 8px; border-radius: 5px; color: var(--fg-dim); }
+  .note.auto { border: 1px solid var(--accent); }
+  .note.danger { border: 1px solid var(--err); color: var(--err); }
 </style>

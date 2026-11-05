@@ -58,6 +58,11 @@ export interface TaskView {
   // M3 (docs/api-m3.md)
   snoozed_until: string | null;
   snooze_until_activity: boolean;
+  // Per-task Claude settings (docs/api.md): own overrides + what the task effectively runs with.
+  permission_mode?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  effective?: import('./taskSettings').EffectiveSettings | null;
 }
 
 export type SystemLevel = 'info' | 'warning' | 'error';

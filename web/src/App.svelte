@@ -8,6 +8,7 @@
   import Palette from './components/Palette.svelte';
   import HelpOverlay from './components/HelpOverlay.svelte';
   import NewTask from './components/NewTask.svelte';
+  import SettingsPicker from './components/SettingsPicker.svelte';
   import ConfirmDone from './components/ConfirmDone.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
@@ -110,6 +111,7 @@
 {#if ui.palette.open}<Palette />{/if}
 {#if ui.help}<HelpOverlay />{/if}
 {#if ui.newTask.open}<NewTask />{/if}
+{#if ui.picker.open}<SettingsPicker />{/if}
 {#if ui.confirm}<ConfirmDone />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
 {#if ui.draftConfirm}<DraftConfirm />{/if}

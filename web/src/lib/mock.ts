@@ -7,6 +7,7 @@ import * as D from './mockdata';
 import { createMockDrafts } from './mockdrafts';
 import { createMockPrs } from './mockprs';
 import { isSnoozed } from './snooze';
+import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
   AgentState,
@@ -75,6 +76,7 @@ export function createMockApi(): Api {
       turn, agent_state: state, pending_permissions: 0, turn_count: 0, repo_name: r.name, slot_name: '00',
       waiting_since: turn === 'me' ? ago(age) : null, snoozed_until: null, snooze_until_activity: false, ...extra,
     };
+    t.effective = mockEffective(t);
     tasks[tid] = t;
     transcripts[tid] = [];
     turns[tid] = [];
@@ -375,7 +377,8 @@ export function createMockApi(): Api {
     async createTask(r) {
       const title = r.title || r.prompt.split('\n')[0].slice(0, 60);
       const tid = id('T');
-      mkTask(tid, title, r.repo_id, `me/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`, 'agent', 'running', 0, { kind: r.kind ?? 'work' });
+      const settings = validateMockSettings(r);
+      mkTask(tid, title, r.repo_id, `me/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`, 'agent', 'running', 0, { kind: r.kind ?? 'work', ...settings });
       versions[tid] = { '0': {}, live: {} };
       emit({ type: 'task_updated', task: { ...tasks[tid] } });
       push(tid, { type: 'user_message', text: r.prompt, queued: false });
@@ -383,6 +386,18 @@ export function createMockApi(): Api {
       return { ...tasks[tid] };
     },
     async getTask(tid) { return { ...get(tid) }; },
+    async options() { return structuredClone(MOCK_OPTIONS); },
+    async updateTaskSettings(tid, body) {
+      const t = get(tid);
+      if (t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is done`);
+      const clean = validateMockSettings(body);
+      Object.assign(t, clean);
+      for (const k of ['permission_mode', 'model', 'effort'] as const) if (t[k] == null) delete t[k];
+      t.effective = mockEffective(t);
+      if (t.agent_state !== 'running') push(tid, { type: 'system', level: 'info', text: 'settings changed; applies from the next message' });
+      setTask(tid, {});
+      return { ...t };
+    },
     async sendMessage(tid, text) {
       const t = get(tid);
       const queued = t.agent_state === 'running';

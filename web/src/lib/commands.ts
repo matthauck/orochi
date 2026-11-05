@@ -5,7 +5,7 @@ import {
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, pushRoute, replyToComment, sendComments,
   sendPending, setCommentStatus, setListMode, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
-  startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
+  openSettingsPicker, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
@@ -21,6 +21,7 @@ export interface Command {
 }
 
 const hasTask = () => !!ui.taskId;
+const canSet = () => !!ui.taskId && !store.tasks[ui.taskId]?.done_at;
 
 /** PR the PR commands act on: list cursor, else the open PR, else the open task's linked PR. */
 function currentPr() {
@@ -183,6 +184,9 @@ export const COMMANDS: Command[] = [
     run: () => void interrupt(ui.taskId!),
   },
   { id: 'task.done', title: 'Mark done and release slot', category: 'Task', when: () => { const id = (ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId; return !!id && !store.tasks[id]?.done_at; }, run: () => void markDone((ui.focus === 'list' ? items()[ui.cursor]?.taskId : null) ?? ui.taskId!) },
+  { id: 'task.set_mode', title: 'Task: set permission mode…', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },
+  { id: 'task.set_model', title: 'Task: set model…', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
+  { id: 'task.set_effort', title: 'Task: set effort…', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
   { id: 'task.snooze', title: 'Snooze…', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
   { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },

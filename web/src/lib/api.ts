@@ -1,5 +1,6 @@
 // Typed client for docs/api.md. Same-origin by default; token from ?token= (stored once).
 
+import type { Options } from './taskSettings';
 import type {
   Comment,
   CommentStatus,
@@ -125,8 +126,14 @@ export interface Api {
     prompt: string;
     title?: string;
     kind?: TaskKind;
+    permission_mode?: string;
+    model?: string;
+    effort?: string;
   }): Promise<TaskView>;
   getTask(id: string): Promise<TaskView>;
+  /** `null` clears a field back to the configured default. */
+  updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>>): Promise<TaskView>;
+  options(): Promise<Options>;
   sendMessage(id: string, text: string): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   interrupt(id: string): Promise<{ ok: boolean }>;
   markDone(id: string, force?: boolean): Promise<TaskView>;
@@ -306,6 +313,8 @@ export function createHttpApi(): Api {
       req('GET', `/api/tasks${qs({ include_done: q.include_done, repo_id: q.repo_id, turn: q.turn })}`),
     createTask: (r) => req('POST', '/api/tasks', r),
     getTask: (id) => req('GET', `/api/tasks/${id}`),
+    updateTaskSettings: (id, body) => req('PATCH', `/api/tasks/${id}`, body),
+    options: () => req('GET', '/api/options'),
     sendMessage: (id, text) => req('POST', `/api/tasks/${id}/messages`, { text }),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     markDone: (id, force = false) => req('POST', `/api/tasks/${id}/done`, { force }),

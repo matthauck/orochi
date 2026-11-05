@@ -9,6 +9,7 @@ import { fetchAllEntries } from './paginate';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
 import { formatRoute, parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
+import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
   Comment, CommentAnchor, Decision, Draft, DraftPatch, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskView,
 } from './types';
@@ -68,6 +69,10 @@ export const ui = $state({
   palette: { open: false, scope: 'all' as PaletteScope },
   help: false,
   newTask: { open: false, repoId: null as string | null },
+  /** Picker for a task's permission mode / model / effort (header chips and task.set_* commands). */
+  picker: { open: false, field: 'permission_mode' as SettingField, taskId: null as string | null },
+  /** GET /api/options (allowed values + defaults); fallback until loaded. */
+  options: FALLBACK_OPTIONS as Options,
   composerTick: 0,
   layout: (lsGet('orch.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
   diff: { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 } as DiffView,
@@ -145,6 +150,7 @@ export function startSync(): () => void {
     onOpen() {
       ui.conn = 'open';
       void refetchAll();
+      void loadOptions();
     },
     onClose() {
       ui.conn = 'closed';
@@ -714,8 +720,34 @@ export async function confirmForceDone() {
 }
 export const cancelConfirm = () => (ui.confirm = null);
 
-export async function createTask(repoId: string, prompt: string, title?: string) {
-  const t = await guard(api.createTask({ repo_id: repoId, prompt, title: title || undefined, kind: 'work' }));
+export async function loadOptions() {
+  try {
+    ui.options = await api.options();
+  } catch {
+    /* older daemon: keep the fallback */
+  }
+}
+
+export function openSettingsPicker(field: SettingField, taskId: string | null = ui.taskId) {
+  const t = taskId ? store.tasks[taskId] : null;
+  if (!t || t.done_at) return toast('Open an active task first');
+  ui.picker = { open: true, field, taskId: t.id };
+}
+
+export async function setTaskSetting(taskId: string, field: SettingField, value: string | null) {
+  const t = await guard(api.updateTaskSettings(taskId, patchBody(field, value)));
+  if (t) {
+    store.tasks[t.id] = t;
+    toast('Applies from the next turn');
+  }
+  return t;
+}
+
+export async function createTask(
+  repoId: string, prompt: string, title?: string,
+  settings: Partial<Record<SettingField, string>> = {},
+) {
+  const t = await guard(api.createTask({ repo_id: repoId, prompt, title: title || undefined, kind: 'work', ...settings }));
   if (t) {
     store.tasks[t.id] = t;
     setListMode('tasks');

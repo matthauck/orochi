@@ -130,6 +130,16 @@ describe('formatKeys', () => {
   });
 });
 
+describe('task settings commands', () => {
+  it('space m / M / e open the mode, model and effort pickers', () => {
+    for (const [key, command] of [['m', 'task.set_mode'], ['M', 'task.set_model'], ['e', 'task.set_effort']] as const) {
+      const k = m();
+      k.feed('space', ['list']);
+      expect(k.feed(key, ['list'])).toMatchObject({ kind: 'match', command });
+    }
+  });
+});
+
 describe('M4 draft scope', () => {
   it('y / x approve / discard a focused draft, and stay permission keys otherwise', () => {
     expect(m().feed('y', ['draft', 'list'])).toMatchObject({ kind: 'match', command: 'draft.approve' });
