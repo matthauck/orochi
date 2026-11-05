@@ -56,7 +56,7 @@ export const SOURCE_LABEL: Record<SettingSource, string> = {
   task: 'set on this task',
   kind: 'config, per task kind',
   global: 'config',
-  default: "claude's default",
+  default: 'not set in orch; claude uses its own default (your ~/.claude settings or account default)',
 };
 
 /** Defaults for a task kind (falls back to `work`, then nothing). */
@@ -66,15 +66,15 @@ export function defaultsFor(opts: Options, kind: string): EffectiveSettings | nu
 
 /** Display text of a raw value. */
 export function valueLabel(f: SettingField, value: string | null, opts: Options): string {
-  if (value == null) return "claude's choice";
+  if (value == null) return "Claude Code default";
   if (f === 'permission_mode') return opts.permission_modes.find((m) => m.id === value)?.label ?? value;
   return value;
 }
 
-/** "Default (sonnet)" / "Default (claude's choice)" for the option that clears the override. */
+/** "Default (sonnet)" / "Default (Claude Code default)" for the option that clears the override. */
 export function defaultLabel(f: SettingField, opts: Options, kind: string): string {
   const d = defaultsFor(opts, kind)?.[f];
-  if (!d) return "Default (claude's choice)";
+  if (!d) return "Default (Claude Code default)";
   return `Default (${valueLabel(f, d.value, opts)})`;
 }
 
@@ -106,7 +106,7 @@ export function chipText(f: SettingField, r: Resolved, opts: Options): string {
 }
 
 export function chipTitle(f: SettingField, r: Resolved): string {
-  return `${FIELD_NAME[f]}: ${r.value ?? "claude's choice"} (${SOURCE_LABEL[r.source]}) — click to change`;
+  return `${FIELD_NAME[f]}: ${r.value ?? "Claude Code default"} (${SOURCE_LABEL[r.source]}) — click to change`;
 }
 
 /** Models matching what is typed: suggestions first, then free text as its own entry. */

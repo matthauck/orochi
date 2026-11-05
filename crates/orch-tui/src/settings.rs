@@ -94,7 +94,7 @@ fn source_word(s: SettingSource) -> &'static str {
 pub fn describe(r: &Resolved) -> String {
     format!(
         "{} ({})",
-        r.value.as_deref().unwrap_or("claude's choice"),
+        r.value.as_deref().unwrap_or("Claude Code default"),
         source_word(r.source)
     )
 }
@@ -126,7 +126,7 @@ pub fn choices(field: SettingField, kind: &str, options: Option<&Value>) -> Vec<
     let default_label = options
         .and_then(|o| o.pointer(&format!("/defaults/{kind}/{key}/value")))
         .and_then(Value::as_str)
-        .map_or("claude's choice".to_string(), str::to_string);
+        .map_or("Claude Code default".to_string(), str::to_string);
     let mut out = vec![Choice {
         value: None,
         label: format!("Default ({default_label})"),
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(r[0].label, "Default (sonnet)");
         assert_eq!(r[0].value, None);
         let r = choices(SettingField::Effort, "work", Some(&o));
-        assert_eq!(r[0].label, "Default (claude's choice)");
+        assert_eq!(r[0].label, "Default (Claude Code default)");
         assert_eq!(
             r.iter()
                 .filter_map(|c| c.value.as_deref())
@@ -280,7 +280,7 @@ mod tests {
         assert!(!r[3].enabled);
         assert_eq!(r[3].risk, Risk::Dangerous);
         let fb = choices(SettingField::Mode, "work", None);
-        assert_eq!(fb[0].label, "Default (claude's choice)");
+        assert_eq!(fb[0].label, "Default (Claude Code default)");
         assert!(fb.iter().any(|c| c.value.as_deref() == Some("auto")));
         assert!(
             !fb.iter()

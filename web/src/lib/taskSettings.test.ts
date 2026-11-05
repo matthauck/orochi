@@ -23,13 +23,13 @@ const opts: Options = {
 describe('default labels', () => {
   it('names the configured default per task kind', () => {
     expect(defaultLabel('model', opts, 'work')).toBe('Default (sonnet)');
-    expect(defaultLabel('effort', opts, 'work')).toBe("Default (claude's choice)");
+    expect(defaultLabel('effort', opts, 'work')).toBe("Default (Claude Code default)");
     expect(defaultLabel('permission_mode', opts, 'review')).toBe('Default (Plan)');
     expect(defaultLabel('effort', opts, 'review')).toBe('Default (low)');
   });
   it('falls back to work defaults, and to claude when nothing is known', () => {
     expect(defaultLabel('model', opts, 'scratch')).toBe('Default (sonnet)');
-    expect(defaultLabel('model', FALLBACK_OPTIONS, 'work')).toBe("Default (claude's choice)");
+    expect(defaultLabel('model', FALLBACK_OPTIONS, 'work')).toBe("Default (Claude Code default)");
   });
 });
 
