@@ -1,0 +1,376 @@
+// In-memory fake backend + fake event stream implementing `Api`. Enabled with VITE_MOCK=1 or ?mock=1.
+
+import type { Api, EventHandlers, TaskQuery } from './api';
+import { ApiError } from './api';
+import { diffFile } from './mockdiff';
+import * as D from './mockdata';
+import type {
+  AgentState,
+  Decision,
+  DiffFile,
+  DiffResponse,
+  InboxItem,
+  OrchEvent,
+  PendingPermission,
+  Repo,
+  TaskView,
+  TranscriptEntry,
+  Turn,
+  TurnRecord,
+} from './types';
+
+const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+const now = () => new Date().toISOString();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let idc = 0;
+const id = (p: string) => `${p}${(++idc).toString().padStart(4, '0')}`;
+
+const LANG: Record<string, string> = {
+  rs: 'rust', ts: 'typescript', js: 'javascript', json: 'json', py: 'python', go: 'go',
+  sh: 'shell', md: 'markdown', toml: 'toml', yml: 'yaml', yaml: 'yaml', css: 'css', svelte: 'svelte',
+};
+const langOf = (p: string) => LANG[p.split('.').pop() ?? ''] ?? null;
+
+type Files = Record<string, string>;
+/** Versions: key '0' = base, '1'..'N' = snapshots, 'live' = working tree. */
+type Versions = Record<string, Files>;
+
+export function createMockApi(): Api {
+  const handlers = new Set<EventHandlers>();
+  const emit = (e: OrchEvent) => handlers.forEach((h) => h.onEvent(e));
+
+  const repos: Repo[] = [
+    mkRepo('R1', 'orch', 'mhauck/orch'),
+    mkRepo('R2', 'webapp', 'acme/webapp'),
+    mkRepo('R3', 'infra', 'acme/infra'),
+  ];
+  const tasks: Record<string, TaskView> = {};
+  const transcripts: Record<string, TranscriptEntry[]> = {};
+  const perms: Record<string, PendingPermission> = {};
+  const turns: Record<string, TurnRecord[]> = {};
+  const versions: Record<string, Versions> = {};
+
+  function mkRepo(rid: string, name: string, full: string): Repo {
+    return {
+      id: rid, name, full_name: full, root_path: `/Users/me/src/github.com/${full}`,
+      bare_path: `/Users/me/src/github.com/${full}/.bare`, remote_url: `git@github.com:${full}.git`,
+      default_branch: 'main', forge_id: null, pool_size: 3, created_at: ago(86400 * 9),
+    };
+  }
+
+  function mkTask(
+    tid: string, title: string, repo: string, branch: string, turn: Turn, state: AgentState | null,
+    age: number, extra: Partial<TaskView> = {},
+  ): TaskView {
+    const r = repos.find((x) => x.id === repo)!;
+    const t: TaskView = {
+      id: tid, title, repo_id: repo, slot_id: `S-${tid}`, branch, kind: 'work', base_commit: 'a1b2c3d',
+      pr_number: null, created_at: ago(age + 3600), updated_at: ago(age), done_at: null, seen_turn: 0,
+      turn, agent_state: state, pending_permissions: 0, turn_count: 0, repo_name: r.name, slot_name: '00',
+      waiting_since: turn === 'me' ? ago(age) : null, ...extra,
+    };
+    tasks[tid] = t;
+    transcripts[tid] = [];
+    turns[tid] = [];
+    return t;
+  }
+
+  function put(tid: string, e: Record<string, unknown>, ts = now()): TranscriptEntry {
+    const list = transcripts[tid];
+    const entry = { seq: list.length + 1, task_id: tid, session_id: `SES-${tid}`, ts, ...e } as TranscriptEntry;
+    list.push(entry);
+    return entry;
+  }
+  const push = (tid: string, e: Record<string, unknown>) => {
+    const entry = put(tid, e);
+    emit({ type: 'transcript_appended', entry });
+    return entry;
+  };
+
+  function setTask(tid: string, patch: Partial<TaskView>) {
+    const t = tasks[tid];
+    Object.assign(t, patch, { updated_at: now() });
+    t.waiting_since = t.turn === 'me' ? (patch.waiting_since ?? t.waiting_since ?? now()) : null;
+    emit({ type: 'task_updated', task: { ...t } });
+    emit({ type: 'inbox_changed' });
+  }
+
+  /** Stream an assistant message in growing partial chunks (same seq/message_id). */
+  async function stream(tid: string, text: string) {
+    const mid = id('msg_');
+    const entry = put(tid, { type: 'assistant_text', message_id: mid, text: '', partial: true });
+    for (let i = 0; i < text.length; ) {
+      i = Math.min(text.length, i + 6 + Math.floor(Math.random() * 10));
+      const e = entry as Extract<TranscriptEntry, { type: 'assistant_text' }>;
+      e.text = text.slice(0, i);
+      e.partial = i < text.length;
+      emit({ type: 'transcript_appended', entry: { ...e } });
+      await sleep(60);
+    }
+  }
+
+  async function finishTurn(tid: string, state: AgentState = 'idle') {
+    const t = tasks[tid];
+    const n = t.turn_count + 1;
+    const rec: TurnRecord = {
+      n, task_id: tid, session_id: `SES-${tid}`, snapshot_ref: `${n}`.padStart(7, 'f'), summary: null,
+      files_touched: Object.keys(versions[tid]?.live ?? {}).slice(0, 2),
+      usage: { input_tokens: 1200, output_tokens: 340, cache_read_tokens: 9000, cache_creation_tokens: 0, cost_usd: 0.04 },
+      created_at: now(),
+    };
+    turns[tid].push(rec);
+    if (versions[tid]) versions[tid][String(n)] = { ...versions[tid].live };
+    emit({ type: 'turn_snapshotted', task_id: tid, turn: rec });
+    setTask(tid, { agent_state: state, turn: 'me', turn_count: n });
+    emit({ type: 'session_state_changed', task_id: tid, session_id: `SES-${tid}`, state, turn: 'me' });
+  }
+
+  async function reply(tid: string, userText: string) {
+    setTask(tid, { agent_state: 'running', turn: 'agent' });
+    await sleep(500);
+    await stream(tid, `Understood: "${userText.slice(0, 60)}". Let me take a look at the relevant code.`);
+    const tu = id('toolu_');
+    push(tid, { type: 'tool_use', tool_use_id: tu, name: 'Grep', input: { pattern: userText.split(' ')[0] || 'todo', path: 'src' } });
+    await sleep(700);
+    push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'src/config.rs:12\nsrc/main.rs:4' });
+    await stream(tid, 'Found two relevant places. I made the change and the build is green. (This reply is simulated by the mock backend.)');
+    await finishTurn(tid);
+  }
+
+  // ---------------- seed data ----------------
+
+  // A: running + live streaming script
+  mkTask('T1', 'Fix flaky scheduler test', 'R1', 'mhauck/fix-flaky-scheduler', 'agent', 'running', 95);
+  put('T1', { type: 'user_message', text: 'The scheduler_leases_in_order test is flaky on CI. Find the race and fix it without sleeping.', queued: false }, ago(300));
+  put('T1', { type: 'assistant_text', message_id: 'm1', text: "I'll start by reading the test and the pool implementation.", partial: false }, ago(290));
+  put('T1', { type: 'tool_use', tool_use_id: 'tu1', name: 'Read', input: { file_path: 'crates/orch-daemon/src/scheduler.rs' } }, ago(285));
+  put('T1', { type: 'tool_result', tool_use_id: 'tu1', ok: true, summary: '212 lines (pool, lease, release, wait_idle)' }, ago(284));
+  versions['T1'] = { '0': { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_BASE }, live: { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_BASE } };
+
+  // B: waiting on permission
+  mkTask('T2', 'Add retry with backoff to HTTP client', 'R2', 'mhauck/http-retry', 'me', 'waiting_permission', 240, { pending_permissions: 1 });
+  put('T2', { type: 'user_message', text: 'Add exponential backoff with jitter to src/http/client.ts. Retry on 429 and 5xx, max 4 attempts.', queued: false }, ago(900));
+  put('T2', { type: 'assistant_text', message_id: 'm2', text: 'I added `retryWithBackoff` and wired it into `request()`. Now I want to run the unit tests to confirm the timing behavior.\n\n- jitter is full-jitter, capped at 8s\n- `Retry-After` is respected when present', partial: false }, ago(300));
+  const p: PendingPermission = { id: 'P1', task_id: 'T2', session_id: 'SES-T2', tool: 'Bash', input: { command: 'npm test -- --run src/http/client.test.ts', description: 'Run HTTP client tests' }, requested_at: ago(240) };
+  perms.P1 = p;
+  put('T2', { type: 'permission_prompt', permission_id: 'P1', tool: 'Bash', input: p.input, decision: null }, ago(240));
+  versions['T2'] = { '0': {}, live: {} };
+
+  // C: idle, finished 3 turns, multi-file diff
+  mkTask('T3', 'Refactor config loader', 'R1', 'mhauck/config-loader', 'me', 'idle', 1500, { turn_count: 3, seen_turn: 1 });
+  put('T3', { type: 'user_message', text: "Split config loading out of config.rs into its own module and stop silently swallowing parse errors.", queued: false }, ago(3000));
+  put('T3', { type: 'assistant_text', message_id: 'm3a', text: "Plan: (1) extract `loader.rs`, (2) make `load` return `Result`, (3) update `main.rs`, (4) add tests.", partial: false }, ago(2990));
+  put('T3', { type: 'tool_use', tool_use_id: 'tc1', name: 'Edit', input: { file_path: 'src/config/loader.rs', old_string: '', new_string: 'pub fn load(...)' } }, ago(2900));
+  put('T3', { type: 'tool_result', tool_use_id: 'tc1', ok: true, summary: 'Created src/config/loader.rs' }, ago(2899));
+  put('T3', { type: 'tool_use', tool_use_id: 'tc2', name: 'Bash', input: { command: 'cargo test -p orch-cli' } }, ago(1700));
+  put('T3', { type: 'tool_result', tool_use_id: 'tc2', ok: false, summary: 'error[E0599]: no method named `unwrap_or_default` found for enum `Result<Config, LoadError>`\n  --> src/config/loader.rs:14:41' }, ago(1690));
+  put('T3', { type: 'assistant_text', message_id: 'm3b', text: 'Fixed the compile error and added two tests for the missing-file and malformed-TOML cases. Everything passes.\n\n```rust\nlet c = load(&path)?;\n```\n\nI also noted the behavior change in the README.', partial: false }, ago(1520));
+  put('T3', { type: 'system', level: 'info', text: 'Turn 3 finished (cost $0.12)' }, ago(1500));
+  versions['T3'] = {
+    '0': { 'src/config.rs': D.CONFIG_V0, 'src/main.rs': D.MAIN_V0, 'Cargo.toml': D.CARGO_V0 },
+    '1': { 'src/config.rs': D.CONFIG_V1, 'src/config/loader.rs': D.LOADER_V1, 'src/main.rs': D.MAIN_V0, 'Cargo.toml': D.CARGO_V0 },
+    '2': { 'src/config.rs': D.CONFIG_V2, 'src/config/loader.rs': D.LOADER_V2, 'src/main.rs': D.MAIN_V2, 'Cargo.toml': D.CARGO_V2 },
+    '3': { 'src/config.rs': D.CONFIG_V2, 'src/config/loader.rs': D.LOADER_V3, 'src/main.rs': D.MAIN_V2, 'Cargo.toml': D.CARGO_V2, 'README.md': D.README_V3 },
+    live: { 'src/config.rs': D.CONFIG_V2, 'src/config/loader.rs': D.LOADER_V3, 'src/main.rs': D.MAIN_V2, 'Cargo.toml': D.CARGO_V2, 'README.md': D.README_V3 },
+  };
+  turns['T3'] = [1, 2, 3].map((n) => ({
+    n, task_id: 'T3', session_id: 'SES-T3', snapshot_ref: `${n}`.repeat(7), created_at: ago(3000 - n * 600),
+    summary: ['Extract loader module', 'Return Result, update main', 'Tests and README'][n - 1],
+    files_touched: Object.keys(versions['T3'][String(n)]),
+    usage: { input_tokens: 4000, output_tokens: 900, cache_read_tokens: 30000, cache_creation_tokens: 0, cost_usd: 0.04 },
+  }));
+
+  // D: errored
+  mkTask('T4', 'Investigate slow CI cache restore', 'R3', 'mhauck/ci-cache', 'me', 'errored', 3700);
+  put('T4', { type: 'user_message', text: 'Why is the cache restore step taking 4 minutes? Look at .github/workflows/ci.yml', queued: false }, ago(4000));
+  put('T4', { type: 'system', level: 'error', text: 'claude process exited with status 1: API error (overloaded)' }, ago(3700));
+  versions['T4'] = { '0': {}, live: {} };
+
+  // E: waiting on others (PR open)
+  mkTask('T5', 'Docs: API examples for tasks endpoint', 'R2', 'mhauck/docs-api', 'others', 'idle', 7200, { pr_number: 482, turn_count: 1, seen_turn: 1 });
+  put('T5', { type: 'user_message', text: 'Add curl examples to docs/api.md for POST /api/tasks', queued: false }, ago(9000));
+  put('T5', { type: 'assistant_text', message_id: 'm5', text: 'Added examples and opened PR #482. Waiting on review.', partial: false }, ago(7300));
+  versions['T5'] = { '0': {}, '1': {}, live: {} };
+
+  // ---------------- live script for T1 ----------------
+  (async () => {
+    await sleep(3000);
+    await stream('T1', 'The test sleeps 50ms and assumes the release task has run by then. That is the race: `release` is spawned, not awaited. I will add a `wait_idle()` that resolves once all spawned release tasks complete, and use it in the test instead of the sleep.');
+    const tu = id('toolu_');
+    push('T1', { type: 'tool_use', tool_use_id: tu, name: 'Edit', input: { file_path: 'crates/orch-daemon/tests/scheduler.rs', old_string: 'tokio::time::sleep(Duration::from_millis(50)).await;', new_string: 'pool.wait_idle().await;' } });
+    await sleep(1200);
+    versions['T1'].live = { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_LIVE };
+    emit({ type: 'diff_changed', task_id: 'T1' });
+    push('T1', { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'Edited crates/orch-daemon/tests/scheduler.rs' });
+    const tb = id('toolu_');
+    push('T1', { type: 'tool_use', tool_use_id: tb, name: 'Bash', input: { command: 'cargo test -p orch-daemon scheduler -- --test-threads=1 --nocapture' } });
+    await sleep(2500);
+    push('T1', { type: 'tool_result', tool_use_id: tb, ok: true, summary: 'test scheduler_leases_in_order ... ok\n\ntest result: ok. 1 passed; 0 failed' });
+    await stream('T1', 'Test passes 200/200 in a loop. Done: replaced the sleep with `wait_idle()`.');
+    await finishTurn('T1');
+  })();
+
+  // ---------------- Api ----------------
+
+  const get = (tid: string) => {
+    const t = tasks[tid];
+    if (!t) throw new ApiError(404, 'not_found', `task ${tid} not found`);
+    return t;
+  };
+
+  function inbox(): InboxItem[] {
+    const out: InboxItem[] = [];
+    for (const t of Object.values(tasks)) {
+      if (t.done_at || t.turn !== 'me') continue;
+      const pend = Object.values(perms).filter((x) => x.task_id === t.id);
+      if (pend.length) {
+        for (const x of pend) out.push({ id: `inb-${x.id}`, kind: 'permission', task_id: t.id, permission_id: x.id, title: `${x.tool}: ${t.title}`, since: x.requested_at, snoozed_until: null });
+      } else {
+        const kind = t.agent_state === 'errored' ? 'error' : 'turn_finished';
+        out.push({ id: `inb-${t.id}`, kind, task_id: t.id, permission_id: null, title: t.title, since: t.waiting_since ?? t.updated_at, snoozed_until: null });
+      }
+    }
+    return out.sort((a, b) => (a.since < b.since ? -1 : 1));
+  }
+
+  function resolveVersion(tid: string, ref: string): Files {
+    const v = versions[tid] ?? { '0': {}, live: {} };
+    const t = tasks[tid];
+    let key: string;
+    if (ref === 'base') key = '0';
+    else if (ref === 'live') key = 'live';
+    else if (ref === 'seen') key = String(t.seen_turn ?? 0);
+    else if (ref.startsWith('turn:')) key = ref.slice(5);
+    else throw new ApiError(400, 'bad_request', `bad ref ${ref}`);
+    if (key === 'live') return v.live;
+    let n = Number(key);
+    if (!Number.isInteger(n) || n < 0) throw new ApiError(400, 'bad_request', `bad ref ${ref}`);
+    if (n > t.turn_count) throw new ApiError(404, 'not_found', `snapshot ${n} does not exist`);
+    while (n > 0 && !v[String(n)]) n--;
+    return v[String(n)] ?? v['0'];
+  }
+
+  return {
+    async health() { return { ok: true, version: 'mock' }; },
+    async listRepos() { return repos.map((r) => ({ ...r })); },
+    async addRepo(url) {
+      const name = url.replace(/\.git$/, '').split(/[/:]/).pop() ?? 'repo';
+      const r = mkRepo(id('R'), name, `you/${name}`);
+      r.remote_url = url;
+      repos.push(r);
+      emit({ type: 'repo_updated', repo: r });
+      return { repo: r, slots: [] };
+    },
+    async discoverRepos() { return { imported: [], already_known: repos.length }; },
+    async listSlots(rid) {
+      return [0, 1, 2].map((i) => ({ id: `S${rid}${i}`, repo_id: rid, name: `0${i}`, path: `/wt/0${i}`, state: 'free' as const, leased_task: null, last_reset: null }));
+    },
+    async listTasks(q: TaskQuery = {}) {
+      return Object.values(tasks)
+        .filter((t) => (q.include_done || !t.done_at) && (!q.repo_id || t.repo_id === q.repo_id) && (!q.turn || t.turn === q.turn))
+        .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))
+        .map((t) => ({ ...t }));
+    },
+    async createTask(r) {
+      const title = r.title || r.prompt.split('\n')[0].slice(0, 60);
+      const tid = id('T');
+      mkTask(tid, title, r.repo_id, `me/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`, 'agent', 'running', 0, { kind: r.kind ?? 'work' });
+      versions[tid] = { '0': {}, live: {} };
+      emit({ type: 'task_updated', task: { ...tasks[tid] } });
+      push(tid, { type: 'user_message', text: r.prompt, queued: false });
+      void reply(tid, r.prompt);
+      return { ...tasks[tid] };
+    },
+    async getTask(tid) { return { ...get(tid) }; },
+    async sendMessage(tid, text) {
+      const t = get(tid);
+      const queued = t.agent_state === 'running';
+      const entry = push(tid, { type: 'user_message', text, queued });
+      if (!queued) void reply(tid, text);
+      return { queued, entry };
+    },
+    async interrupt(tid) {
+      const t = get(tid);
+      if (t.agent_state === 'running') {
+        push(tid, { type: 'system', level: 'warning', text: 'Interrupted by user' });
+        setTask(tid, { agent_state: 'idle', turn: 'me' });
+      }
+      return { ok: true };
+    },
+    async markDone(tid) {
+      get(tid);
+      setTask(tid, { done_at: now(), turn: 'nobody', agent_state: 'stopped', slot_id: null });
+      return { ...tasks[tid] };
+    },
+    async markSeen(tid) {
+      const t = get(tid);
+      t.seen_turn = t.turn_count;
+      return { seen_turn: t.turn_count };
+    },
+    async transcript(tid, after = 0, limit = 500) {
+      get(tid);
+      const entries = transcripts[tid].filter((e) => e.seq > after).slice(0, limit).map((e) => ({ ...e }));
+      return { entries, last_seq: transcripts[tid].length };
+    },
+    async listPermissions() { return Object.values(perms).map((x) => ({ ...x })); },
+    async decidePermission(pid, body: { decision: Decision; message?: string; remember?: boolean }) {
+      const x = perms[pid];
+      if (!x) throw new ApiError(404, 'not_found', `permission ${pid} not found`);
+      delete perms[pid];
+      const e = transcripts[x.task_id].find((q) => q.type === 'permission_prompt' && q.permission_id === pid);
+      if (e && e.type === 'permission_prompt') {
+        e.decision = body.decision;
+        emit({ type: 'transcript_appended', entry: { ...e } });
+      }
+      emit({ type: 'permission_resolved', permission_id: pid, task_id: x.task_id, decision: body.decision });
+      const left = Object.values(perms).filter((q) => q.task_id === x.task_id).length;
+      setTask(x.task_id, { pending_permissions: left, agent_state: left ? 'waiting_permission' : 'running', turn: left ? 'me' : 'agent' });
+      if (!left) {
+        void (async () => {
+          await sleep(800);
+          if (body.decision === 'allow') {
+            const tu = id('toolu_');
+            push(x.task_id, { type: 'tool_use', tool_use_id: tu, name: x.tool, input: x.input });
+            await sleep(1200);
+            push(x.task_id, { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'Test Files  1 passed (1)\n     Tests  6 passed (6)' });
+            await stream(x.task_id, 'All 6 tests pass, including the new backoff timing tests.');
+          } else {
+            await stream(x.task_id, `Understood, I will not run that. ${body.message ?? ''}`);
+          }
+          await finishTurn(x.task_id);
+        })();
+      }
+      return { ok: true };
+    },
+    async inbox() { return inbox(); },
+    async turns(tid) { get(tid); return turns[tid].map((x) => ({ ...x })); },
+    async diff(tid, q = {}) {
+      const t = get(tid);
+      const from = q.from ?? 'base';
+      const to = q.to ?? 'live';
+      const a = resolveVersion(tid, from);
+      const b = resolveVersion(tid, to);
+      const paths = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+      const files = paths.map((p) => diffFile(p, a[p], b[p], langOf(p))).filter((f): f is DiffFile => !!f);
+      const res: DiffResponse = {
+        task_id: t.id, from, to, from_commit: 'a1b2c3d', to_commit: to === 'live' ? null : 'e4f5a6b',
+        stats: { files: files.length, additions: files.reduce((s, f) => s + f.additions, 0), deletions: files.reduce((s, f) => s + f.deletions, 0) },
+        files,
+      };
+      await sleep(80);
+      return res;
+    },
+    async usage() {
+      const z = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: 0 };
+      return { days: [], total: z };
+    },
+    connectEvents(h) {
+      handlers.add(h);
+      queueMicrotask(() => {
+        h.onOpen();
+        h.onEvent({ type: 'hello', version: 'mock' });
+      });
+      return () => handlers.delete(h);
+    },
+  };
+}

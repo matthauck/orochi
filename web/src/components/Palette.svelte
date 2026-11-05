@@ -1,0 +1,143 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { diffCtl, items, openTask, startNewTask, store, ui, setTab } from '../lib/app.svelte';
+  import { COMMANDS, keysFor, runCommand } from '../lib/commands';
+  import { fuzzyFilter } from '../lib/fuzzy';
+  import { formatKeys } from '../lib/keymap';
+  import type { PaletteScope } from '../lib/app.svelte';
+
+  interface Entry {
+    kind: 'command' | 'task' | 'repo' | 'file';
+    label: string;
+    detail: string;
+    keys?: string;
+    run: () => void;
+  }
+
+  let query = $state('');
+  let scope: PaletteScope = $state(ui.palette.scope);
+  let sel = $state(0);
+  let input: HTMLInputElement | undefined = $state();
+  let list: HTMLElement | undefined = $state();
+
+  const commandEntries = $derived(
+    COMMANDS.filter((c) => !c.hidden && (!c.when || c.when())).map(
+      (c): Entry => ({
+        kind: 'command', label: c.title, detail: c.category,
+        keys: keysFor(c.id).map(formatKeys).join(' / ') || undefined,
+        run: () => runCommand(c.id),
+      }),
+    ),
+  );
+  const taskEntries = $derived(
+    Object.values(store.tasks).filter((t) => !t.done_at).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).map(
+      (t): Entry => ({
+        kind: 'task', label: t.title,
+        detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · '),
+        run: () => openTask(t.id),
+      }),
+    ),
+  );
+  const repoEntries = $derived(
+    store.repos.map((r): Entry => ({ kind: 'repo', label: r.full_name ?? r.name, detail: 'new task in repo', run: () => startNewTask(r.id) })),
+  );
+  const fileEntries = $derived(
+    ui.taskId
+      ? ui.diffFiles.map((p): Entry => ({
+          kind: 'file', label: p, detail: 'jump to diff',
+          run: () => { setTab('diff'); setTimeout(() => diffCtl.scrollToFile?.(p), 200); },
+        }))
+      : [],
+  );
+
+  const text = (e: Entry) => `${e.label} ${e.detail}`;
+  const results = $derived.by((): Entry[] => {
+    const q = query.trim();
+    switch (scope) {
+      case 'commands': return fuzzyFilter(commandEntries, q, text, 80).map((r) => r.item);
+      case 'tasks': return fuzzyFilter(taskEntries, q, text, 80).map((r) => r.item);
+      case 'repos': return fuzzyFilter(repoEntries, q, text, 80).map((r) => r.item);
+      case 'files': return fuzzyFilter(fileEntries, q, (e) => e.label, 80).map((r) => r.item);
+      case 'prs': return [];
+      default: {
+        if (!q) return [...commandEntries.slice(0, 8), ...taskEntries.slice(0, 8), ...repoEntries.slice(0, 4)];
+        return fuzzyFilter([...commandEntries, ...taskEntries, ...repoEntries], q, text, 60).map((r) => r.item);
+      }
+    }
+  });
+
+  $effect(() => {
+    results;
+    sel = 0;
+  });
+
+  const scopeLabel: Record<PaletteScope, string> = {
+    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in task', prs: 'PRs (M3)',
+  };
+
+  function close() { ui.palette.open = false; }
+  function choose(e: Entry | undefined) {
+    if (!e) return;
+    close();
+    // Run after the modal unmounts so focus-sensitive commands (composer) work.
+    setTimeout(() => e.run(), 0);
+  }
+  function oninput() {
+    if (scope === 'all' && query.length === 1) {
+      const m: Record<string, PaletteScope> = { '>': 'commands', '/': 'files', '#': 'prs' };
+      if (m[query]) {
+        scope = m[query];
+        query = '';
+      }
+    }
+  }
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'))) { e.preventDefault(); sel = Math.min(results.length - 1, sel + 1); scrollSel(); }
+    else if (e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'))) { e.preventDefault(); sel = Math.max(0, sel - 1); scrollSel(); }
+    else if (e.key === 'Enter') { e.preventDefault(); choose(results[sel]); }
+    else if (e.key === 'Backspace' && query === '' && scope !== 'all' && ui.palette.scope === 'all') { scope = 'all'; }
+  }
+  async function scrollSel() {
+    await tick();
+    list?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+  onMount(() => input?.focus());
+  void items;
+</script>
+
+<div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
+  <div class="modal" role="dialog" aria-label="Command palette">
+    <div class="top">
+      <span class="scope">{scopeLabel[scope]}</span>
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? 'Type to search commands, tasks, repos…   > commands   / files' : 'Type to filter…'} spellcheck="false" autocomplete="off" />
+    </div>
+    <div class="list" bind:this={list} role="listbox">
+      {#each results as r, i}
+        <div class="item" role="option" tabindex="-1" aria-selected={i === sel} onmousemove={() => (sel = i)} onclick={() => choose(r)} onkeydown={() => {}}>
+          <span class="kind k-{r.kind}">{r.kind}</span>
+          <span class="label">{r.label}</span>
+          <span class="detail">{r.detail}</span>
+          {#if r.keys}<kbd>{r.keys}</kbd>{/if}
+        </div>
+      {:else}
+        <div class="none">{scope === 'prs' ? 'PR inbox arrives in M3.' : scope === 'files' && !ui.taskId ? 'Open a task first.' : 'No matches.'}</div>
+      {/each}
+    </div>
+  </div>
+</div>
+
+<style>
+  .modal { width: min(660px, 100%); }
+  .top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  .scope { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
+  input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: 14px; padding: 4px; }
+  .list { overflow-y: auto; padding: 4px; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
+  .item[aria-selected='true'] { background: var(--bg-sel); }
+  .kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; width: 52px; color: var(--fg-faint); flex-shrink: 0; }
+  .k-command { color: var(--accent); } .k-task { color: var(--ok); } .k-repo { color: var(--warn); }
+  .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .detail { color: var(--fg-faint); font-size: 11.5px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .none { padding: 18px; color: var(--fg-faint); text-align: center; }
+</style>

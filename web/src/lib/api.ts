@@ -1,0 +1,243 @@
+// Typed client for docs/api.md. Same-origin by default; token from ?token= (stored once).
+
+import type {
+  Decision,
+  DiffResponse,
+  InboxItem,
+  OrchEvent,
+  PendingPermission,
+  Repo,
+  Slot,
+  TaskKind,
+  TaskView,
+  TranscriptEntry,
+  TurnRecord,
+  UsageResponse,
+} from './types';
+
+const TOKEN_KEY = 'orch.token';
+const MOCK_KEY = 'orch.mock';
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+// ---------- token + mock detection ----------
+
+function safeGet(k: string): string | null {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+function safeSet(k: string, v: string | null) {
+  try {
+    if (v === null) localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Read `?token=` (and `?mock=1`) from the URL once, persist, and strip them from the address bar. */
+export function initFromUrl(): void {
+  if (typeof location === 'undefined') return;
+  const url = new URL(location.href);
+  let changed = false;
+  const t = url.searchParams.get('token');
+  if (t) {
+    safeSet(TOKEN_KEY, t);
+    url.searchParams.delete('token');
+    changed = true;
+  }
+  const m = url.searchParams.get('mock');
+  if (m !== null) {
+    safeSet(MOCK_KEY, m === '0' ? null : '1');
+    url.searchParams.delete('mock');
+    changed = true;
+  }
+  if (changed) history.replaceState(null, '', url.pathname + url.search + url.hash);
+}
+
+export const getToken = () => safeGet(TOKEN_KEY);
+export const setToken = (t: string | null) => safeSet(TOKEN_KEY, t);
+export function isMock(): boolean {
+  return import.meta.env.VITE_MOCK === '1' || safeGet(MOCK_KEY) === '1';
+}
+
+// ---------- interface ----------
+
+export interface TaskQuery {
+  include_done?: boolean;
+  repo_id?: string;
+  turn?: string;
+}
+export interface DiffQuery {
+  from?: string;
+  to?: string;
+}
+
+export interface Api {
+  health(): Promise<{ ok: boolean; version: string }>;
+  listRepos(): Promise<Repo[]>;
+  addRepo(remote_url: string, pool_size?: number): Promise<{ repo: Repo; slots: Slot[] }>;
+  discoverRepos(path?: string): Promise<{ imported: Repo[]; already_known: number }>;
+  listSlots(repoId: string): Promise<Slot[]>;
+  listTasks(q?: TaskQuery): Promise<TaskView[]>;
+  createTask(req: {
+    repo_id: string;
+    prompt: string;
+    title?: string;
+    kind?: TaskKind;
+  }): Promise<TaskView>;
+  getTask(id: string): Promise<TaskView>;
+  sendMessage(id: string, text: string): Promise<{ queued: boolean; entry: TranscriptEntry }>;
+  interrupt(id: string): Promise<{ ok: boolean }>;
+  markDone(id: string, force?: boolean): Promise<TaskView>;
+  markSeen(id: string): Promise<{ seen_turn: number }>;
+  transcript(
+    id: string,
+    after?: number,
+    limit?: number,
+  ): Promise<{ entries: TranscriptEntry[]; last_seq: number }>;
+  listPermissions(): Promise<PendingPermission[]>;
+  decidePermission(
+    id: string,
+    body: { decision: Decision; message?: string; remember?: boolean },
+  ): Promise<{ ok: boolean }>;
+  inbox(): Promise<InboxItem[]>;
+  turns(id: string): Promise<TurnRecord[]>;
+  diff(id: string, q?: DiffQuery): Promise<DiffResponse>;
+  usage(): Promise<UsageResponse>;
+  /** Subscribe to the event stream. Returns an unsubscribe function. */
+  connectEvents(h: EventHandlers): () => void;
+}
+
+export interface EventHandlers {
+  onEvent(e: OrchEvent): void;
+  /** Called on every (re)connect, after the socket opens: refetch state here. */
+  onOpen(): void;
+  onClose(): void;
+}
+
+// ---------- real client ----------
+
+function qs(params: Record<string, string | number | boolean | undefined>): string {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') u.set(k, String(v));
+  const s = u.toString();
+  return s ? `?${s}` : '';
+}
+
+/** Set by the app store: called with true on 401, false on any successful response. */
+export const authHooks: { onUnauthorized: (v: boolean) => void } = { onUnauthorized: () => {} };
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  const tok = getToken();
+  if (tok) headers['Authorization'] = `Bearer ${tok}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new ApiError(0, 'network', e instanceof Error ? e.message : 'network error');
+  }
+  if (!res.ok) {
+    let code = 'internal';
+    let message = res.statusText;
+    try {
+      const j = await res.json();
+      code = j?.error?.code ?? code;
+      message = j?.error?.message ?? message;
+    } catch {
+      /* non-JSON error body */
+    }
+    if (res.status === 401) authHooks.onUnauthorized(true);
+    throw new ApiError(res.status, code, message);
+  }
+  authHooks.onUnauthorized(false);
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export function eventsUrl(): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const tok = getToken();
+  return `${proto}//${location.host}/api/events${tok ? `?token=${encodeURIComponent(tok)}` : ''}`;
+}
+
+/** WebSocket with exponential-backoff auto-reconnect. */
+function connectWs(h: EventHandlers): () => void {
+  let ws: WebSocket | null = null;
+  let stopped = false;
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const open = () => {
+    if (stopped) return;
+    ws = new WebSocket(eventsUrl());
+    ws.onopen = () => {
+      attempt = 0;
+      h.onOpen();
+    };
+    ws.onmessage = (m) => {
+      try {
+        h.onEvent(JSON.parse(String(m.data)) as OrchEvent);
+      } catch (e) {
+        console.warn('bad event frame', e);
+      }
+    };
+    ws.onclose = () => {
+      h.onClose();
+      if (stopped) return;
+      const delay = Math.min(10_000, 500 * 2 ** attempt++);
+      timer = setTimeout(open, delay);
+    };
+    ws.onerror = () => ws?.close();
+  };
+  open();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    ws?.close();
+  };
+}
+
+export function createHttpApi(): Api {
+  return {
+    health: () => req('GET', '/api/health'),
+    listRepos: () => req('GET', '/api/repos'),
+    addRepo: (remote_url, pool_size) => req('POST', '/api/repos', { remote_url, pool_size }),
+    discoverRepos: (path) => req('POST', '/api/repos/discover', path ? { path } : {}),
+    listSlots: (id) => req('GET', `/api/repos/${id}/slots`),
+    listTasks: (q = {}) =>
+      req('GET', `/api/tasks${qs({ include_done: q.include_done, repo_id: q.repo_id, turn: q.turn })}`),
+    createTask: (r) => req('POST', '/api/tasks', r),
+    getTask: (id) => req('GET', `/api/tasks/${id}`),
+    sendMessage: (id, text) => req('POST', `/api/tasks/${id}/messages`, { text }),
+    interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
+    markDone: (id, force = false) => req('POST', `/api/tasks/${id}/done`, { force }),
+    markSeen: (id) => req('POST', `/api/tasks/${id}/seen`),
+    transcript: (id, after = 0, limit = 500) =>
+      req('GET', `/api/tasks/${id}/transcript${qs({ after, limit })}`),
+    listPermissions: () => req('GET', '/api/permissions'),
+    decidePermission: (id, body) => req('POST', `/api/permissions/${id}`, body),
+    inbox: () => req('GET', '/api/inbox'),
+    turns: (id) => req('GET', `/api/tasks/${id}/turns`),
+    diff: (id, q = {}) => req('GET', `/api/tasks/${id}/diff${qs({ from: q.from, to: q.to })}`),
+    usage: () => req('GET', '/api/usage'),
+    connectEvents: connectWs,
+  };
+}

@@ -1,0 +1,21 @@
+import { describe, expect, it } from 'vitest';
+import { applyEvent, emptyState } from './reduce';
+
+// Regression: the reducer must mutate through the reactive proxy ($state), not a detached raw object.
+describe('applyEvent on a $state proxy', () => {
+  it('appends and replaces transcript entries visibly', () => {
+    const s = $state(emptyState());
+    const e = (seq: number, text: string) =>
+      ({ seq, task_id: 'T', session_id: null, ts: '', type: 'assistant_text', message_id: 'm', text, partial: true }) as never;
+    applyEvent(s, { type: 'transcript_appended', entry: e(1, 'a') });
+    applyEvent(s, { type: 'transcript_appended', entry: e(1, 'ab') });
+    applyEvent(s, { type: 'transcript_appended', entry: e(2, 'c') });
+    expect(s.transcripts.T).toHaveLength(2);
+    expect((s.transcripts.T[0] as { text: string }).text).toBe('ab');
+  });
+  it('records turns visibly', () => {
+    const s = $state(emptyState());
+    applyEvent(s, { type: 'turn_snapshotted', task_id: 'T', turn: { n: 1 } as never });
+    expect(s.turns.T).toHaveLength(1);
+  });
+});

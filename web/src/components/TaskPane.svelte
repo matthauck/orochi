@@ -1,0 +1,83 @@
+<script lang="ts">
+  import { currentTask, interrupt, markDone, setTab, ui } from '../lib/app.svelte';
+  import StateBadge from './StateBadge.svelte';
+  import Transcript from './Transcript.svelte';
+  import DiffView from './DiffView.svelte';
+
+  const task = $derived(currentTask());
+  const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
+</script>
+
+{#if !task}
+  <div class="empty">
+    <p>Select a task, or press <kbd>n</kbd> to start one.</p>
+    <p class="dim"><kbd>⌘K</kbd> command palette · <kbd>?</kbd> keybindings</p>
+  </div>
+{:else}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    <div class="head">
+      <button class="ghost back" onclick={() => { ui.mobilePane = false; ui.focus = 'list'; }} aria-label="Back to list">‹</button>
+      <div class="titles">
+        <div class="title">{task.title}</div>
+        <div class="sub">
+          <span>{task.repo_name}</span>
+          {#if task.branch}<span class="mono">{task.branch}</span>{/if}
+          {#if task.slot_name}<span>slot {task.slot_name}</span>{/if}
+          {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
+        </div>
+      </div>
+      <div class="badges"><StateBadge state={task.agent_state} turn={task.turn} /></div>
+      <div class="actions">
+        {#if task.agent_state === 'running'}
+          <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
+        {/if}
+        <button class="ghost" onclick={() => markDone(task.id)} title="Mark done (D)">Done</button>
+      </div>
+    </div>
+    <div class="tabs" role="tablist">
+      {#each tabs as [id, label, key]}
+        <button role="tab" aria-selected={ui.tab === id} class="ghost" class:active={ui.tab === id} onclick={() => setTab(id)}>
+          {label} <kbd>{key}</kbd>
+        </button>
+      {/each}
+    </div>
+    <div class="body">
+      {#if ui.tab === 'transcript'}
+        {#key task.id}<Transcript {task} />{/key}
+      {:else if ui.tab === 'diff'}
+        {#key task.id}<DiffView {task} />{/key}
+      {:else}
+        <div class="placeholder">
+          <h3>Pull request</h3>
+          <p>PR status, checks and review threads arrive in M3.</p>
+          {#if task.pr_number}<p class="mono">PR #{task.pr_number} is linked to this task.</p>{/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
+  .head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
+  .back { display: none; font-size: 20px; padding: 0 8px; }
+  .titles { flex: 1; min-width: 0; }
+  .title { font-weight: 650; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub { display: flex; gap: 10px; color: var(--fg-dim); font-size: 11.5px; overflow: hidden; white-space: nowrap; }
+  .badges { display: flex; gap: 5px; }
+  .actions { display: flex; gap: 6px; }
+  .tabs { display: flex; gap: 2px; padding: 4px 10px 0; border-bottom: 1px solid var(--border); background: var(--bg-elev); }
+  .tabs button { border-radius: 5px 5px 0 0; padding: 4px 12px; color: var(--fg-dim); border-bottom: 2px solid transparent; }
+  .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+  .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-dim); }
+  .dim { color: var(--fg-faint); }
+  .placeholder { padding: 28px; color: var(--fg-dim); }
+  .placeholder h3 { margin: 0 0 8px; color: var(--fg); }
+  @media (max-width: 800px) {
+    .back { display: block; }
+    .badges { display: none; }
+    .tabs kbd { display: none; }
+    .tabs button { flex: 1; }
+  }
+</style>

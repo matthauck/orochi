@@ -1,0 +1,23 @@
+.overlay {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(10, 12, 18, 0.45);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 10vh 12px 12px;
+}
+.modal {
+  width: min(640px, 100%);
+  max-height: 80vh;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.modal.narrow { width: min(440px, 100%); padding: 14px; }
+.modal h3 { margin: 0 0 8px; font-size: 14px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row.end { justify-content: flex-end; margin-top: 8px; }
+.toasts { position: fixed; bottom: 34px; right: 12px; display: flex; flex-direction: column; gap: 6px; z-index: 60; }
+.toast { background: var(--fg); color: var(--bg); padding: 6px 12px; border-radius: 6px; font-size: 12px; box-shadow: var(--shadow); max-width: 360px; }
+.toast.error { background: var(--err); color: #fff; }

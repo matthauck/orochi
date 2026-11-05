@@ -1,0 +1,96 @@
+<script lang="ts">
+  import { items, openTask, sections, setListMode, ui } from '../lib/app.svelte';
+  import { relTime } from '../lib/format';
+  import type { ListMode } from '../lib/lists';
+  import StateBadge from './StateBadge.svelte';
+
+  const modes: Array<[ListMode, string]> = [['inbox', 'Inbox'], ['tasks', 'Tasks'], ['board', 'Board'], ['tree', 'Tree']];
+  const secs = $derived(sections());
+  const flat = $derived(items());
+  // Clamp the cursor if the list shrinks.
+  $effect(() => {
+    if (ui.cursor >= flat.length) ui.cursor = Math.max(0, flat.length - 1);
+  });
+  const kindLabel: Record<string, string> = {
+    permission: 'permission', turn_finished: 'finished', error: 'error', draft: 'draft',
+    pr_activity: 'PR', review_request: 'review', watching: 'watching',
+  };
+</script>
+
+<div class="panel">
+  <div class="modes" role="tablist">
+    {#each modes as [m, label]}
+      <button class="ghost" class:active={ui.listMode === m} role="tab" aria-selected={ui.listMode === m} onclick={() => setListMode(m)}>{label}</button>
+    {/each}
+  </div>
+  <div class="filter">
+    <input type="text" data-filter placeholder="Filter  (/)" bind:value={ui.filter}
+      onkeydown={(e) => { if (e.key === 'Escape') { ui.filter = ''; (e.target as HTMLElement).blur(); } if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+  </div>
+
+  <div class="scroll">
+    {#if flat.length === 0}
+      <div class="empty">
+        {#if ui.listMode === 'inbox'}Inbox zero. Nothing needs you.{:else}No tasks. Press <kbd>n</kbd> to start one.{/if}
+      </div>
+    {/if}
+    {#each secs as s (s.id)}
+      <div class="sec"><span>{s.label}</span><span class="count">{s.items.length}</span></div>
+      {#each s.items as it (it.key)}
+        {@const idx = flat.indexOf(it)}
+        {@const t = it.task}
+        <button class="row" class:cursor={ui.cursor === idx && ui.focus === 'list'} class:open={it.taskId && it.taskId === ui.taskId}
+          data-cursor={ui.cursor === idx} disabled={!it.taskId}
+          onclick={() => { ui.cursor = idx; if (it.taskId) openTask(it.taskId); }}>
+          <div class="l1">
+            <span class="title">{t?.title ?? it.inbox?.title}</span>
+            <span class="wait" title={it.since ?? ''}>{ui.now ? relTime(it.since, ui.now) : ''}</span>
+          </div>
+          <div class="l2">
+            {#if t}
+              <span class="meta">{t.repo_name}{t.branch ? ` · ${t.branch}` : ''}{t.pr_number ? ` · #${t.pr_number}` : ''}</span>
+            {/if}
+          </div>
+          <div class="l3">
+            {#if t}<StateBadge state={t.agent_state} turn={t.turn} />{/if}
+            {#if it.inbox && ui.listMode === 'inbox'}<span class="kind">{kindLabel[it.inbox.kind]}</span>{/if}
+            {#if t && t.pending_permissions > 0}<span class="perm">{t.pending_permissions} pending</span>{/if}
+            {#if t && t.turn_count > 0}<span class="turns">{t.turn_count} turn{t.turn_count === 1 ? '' : 's'}</span>{/if}
+          </div>
+        </button>
+      {/each}
+    {/each}
+  </div>
+</div>
+
+<style>
+  .panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .modes { display: flex; gap: 2px; padding: 6px 8px 0; }
+  .modes button { padding: 2px 8px; color: var(--fg-dim); border-radius: 5px; }
+  .modes button.active { background: var(--bg-sel); color: var(--fg); font-weight: 600; }
+  .filter { padding: 6px 8px; }
+  .filter input { width: 100%; }
+  .scroll { flex: 1; overflow-y: auto; padding-bottom: 12px; }
+  .sec {
+    display: flex; justify-content: space-between;
+    padding: 10px 12px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-faint);
+  }
+  .row {
+    display: block; width: 100%; text-align: left;
+    background: transparent; border: 0; border-left: 2px solid transparent; border-radius: 0;
+    padding: 6px 12px 7px 10px; cursor: pointer; color: inherit;
+  }
+  .row:hover { background: var(--bg-hover); }
+  .row.open { background: var(--bg-sel); }
+  .row.cursor { border-left-color: var(--accent); background: var(--bg-hover); }
+  .row.open.cursor { background: var(--bg-sel); }
+  .row:disabled { opacity: 0.7; cursor: default; }
+  .l1 { display: flex; justify-content: space-between; gap: 8px; }
+  .title { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wait { color: var(--fg-faint); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .l2 { color: var(--fg-dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .l3 { display: flex; gap: 5px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
+  .kind, .turns { font-size: 10.5px; color: var(--fg-faint); }
+  .perm { font-size: 10.5px; color: var(--warn); }
+  .empty { padding: 24px 16px; color: var(--fg-faint); }
+</style>

@@ -1,0 +1,132 @@
+// Pure event reducer: applies one WS event to the client state (mutating; callers pass a reactive proxy).
+
+import type {
+  InboxItem,
+  OrchEvent,
+  PendingPermission,
+  Repo,
+  TaskView,
+  TranscriptEntry,
+  TurnRecord,
+} from './types';
+
+export interface State {
+  version: string | null;
+  tasks: Record<string, TaskView>;
+  repos: Repo[];
+  inbox: InboxItem[];
+  permissions: Record<string, PendingPermission>;
+  transcripts: Record<string, TranscriptEntry[]>;
+  turns: Record<string, TurnRecord[]>;
+  /** Bumped on `diff_changed`; live diff views refetch when it changes. */
+  diffVersion: Record<string, number>;
+}
+
+export function emptyState(): State {
+  return {
+    version: null,
+    tasks: {},
+    repos: [],
+    inbox: [],
+    permissions: {},
+    transcripts: {},
+    turns: {},
+    diffVersion: {},
+  };
+}
+
+/** Insert or replace by `seq`, keeping ascending order. */
+export function upsertEntry(list: TranscriptEntry[], e: TranscriptEntry): void {
+  const last = list[list.length - 1];
+  if (!last || e.seq > last.seq) {
+    list.push(e);
+    return;
+  }
+  // Streaming updates usually hit a recent entry: search from the end.
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].seq === e.seq) {
+      list[i] = e;
+      return;
+    }
+    if (list[i].seq < e.seq) {
+      list.splice(i + 1, 0, e);
+      return;
+    }
+  }
+  list.unshift(e);
+}
+
+function upsertBy<T>(list: T[], item: T, same: (a: T) => boolean) {
+  const i = list.findIndex(same);
+  if (i >= 0) list[i] = item;
+  else list.push(item);
+}
+
+export interface Effects {
+  /** Inbox membership changed: caller should refetch `GET /api/inbox`. */
+  refetchInbox?: boolean;
+}
+
+export function applyEvent(s: State, ev: OrchEvent): Effects {
+  switch (ev.type) {
+    case 'hello':
+      s.version = ev.version;
+      return {};
+    case 'task_updated':
+      s.tasks[ev.task.id] = ev.task;
+      return {};
+    case 'task_removed':
+      delete s.tasks[ev.task_id];
+      delete s.transcripts[ev.task_id];
+      delete s.turns[ev.task_id];
+      s.inbox = s.inbox.filter((i) => i.task_id !== ev.task_id);
+      return {};
+    case 'session_state_changed': {
+      const t = s.tasks[ev.task_id];
+      if (t) {
+        t.agent_state = ev.state;
+        t.turn = ev.turn;
+      }
+      return {};
+    }
+    case 'transcript_appended': {
+      s.transcripts[ev.entry.task_id] ??= [];
+      const list = s.transcripts[ev.entry.task_id];
+      upsertEntry(list, ev.entry);
+      return {};
+    }
+    case 'permission_requested':
+      s.permissions[ev.permission.id] = ev.permission;
+      return { refetchInbox: true };
+    case 'permission_resolved': {
+      delete s.permissions[ev.permission_id];
+      const list = s.transcripts[ev.task_id];
+      if (list) {
+        for (const e of list) {
+          if (e.type === 'permission_prompt' && e.permission_id === ev.permission_id) {
+            e.decision = ev.decision;
+          }
+        }
+      }
+      return { refetchInbox: true };
+    }
+    case 'turn_snapshotted': {
+      s.turns[ev.task_id] ??= [];
+      const list = s.turns[ev.task_id];
+      upsertBy(list, ev.turn, (t) => t.n === ev.turn.n);
+      list.sort((a, b) => a.n - b.n);
+      const t = s.tasks[ev.task_id];
+      if (t && t.turn_count < ev.turn.n) t.turn_count = ev.turn.n;
+      s.diffVersion[ev.task_id] = (s.diffVersion[ev.task_id] ?? 0) + 1;
+      return {};
+    }
+    case 'diff_changed':
+      s.diffVersion[ev.task_id] = (s.diffVersion[ev.task_id] ?? 0) + 1;
+      return {};
+    case 'inbox_changed':
+      return { refetchInbox: true };
+    case 'repo_updated':
+      upsertBy(s.repos, ev.repo, (r) => r.id === ev.repo.id);
+      return {};
+  }
+}
