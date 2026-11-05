@@ -105,9 +105,11 @@ struct SettingsReq {
     model: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     effort: Option<Option<String>>,
+    #[serde(default)]
+    title: Option<String>,
 }
 
-/// `PATCH /api/tasks/:id`: change permission mode / model / effort (`null` = back to default).
+/// `PATCH /api/tasks/:id`: change title / permission mode / model / effort (`null` = back to default).
 pub async fn patch_settings(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -121,6 +123,7 @@ pub async fn patch_settings(
                 permission_mode: req.permission_mode,
                 model: req.model,
                 effort: req.effort,
+                title: req.title,
             },
         )
         .await?;

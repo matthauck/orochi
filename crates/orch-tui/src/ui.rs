@@ -744,6 +744,15 @@ fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                     input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
                 );
             }
+            InputKind::Rename { .. } => {
+                let r = centered(area, (area.width * 3 / 4).max(50), 3);
+                popup(
+                    f,
+                    r,
+                    "rename task  (enter save · esc cancel)",
+                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
+                );
+            }
             InputKind::NewTask { repo_name, .. } => {
                 let r = centered(area, (area.width * 3 / 4).max(50), 5);
                 popup(

@@ -314,10 +314,12 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 
 | Keys | Action |
 |---|---|
-| `j` `k` · `gg` `ge` · `/` | move · top / bottom · filter |
+| `j` `k` (or `↓` `↑`) · `gg` `ge` (or `Home` `End`) · `/` | move · top / bottom · filter |
+| `←` · `→` | web: focus the list · focus the open pane |
 | `space space` / `ctrl-k` | command palette |
 | `space i` · `space b` · `space t` | inbox · board · tree |
-| `space f` · `space r` · `space p` | task finder · repo picker · PR finder |
+| `space f` · `space R` · `space p` | task finder · repo picker · PR finder |
+| `ctrl-r` · `space r` | rename the task (inline in the web header, a one-line input in the TUI) |
 | `n` | new task: repo picker, then prompt |
 | `enter` | open task |
 | `1` `2` `3` | transcript · diff · PR tab |

@@ -2011,6 +2011,58 @@ async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {
 }
 
 #[tokio::test]
+async fn rename_task_validates_and_works_on_done_tasks() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "old name").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    let t = e.task(&id).await;
+    let branch = t["branch"].clone();
+    let slot = t["slot_id"].clone();
+
+    let (st, v) = patch_task(&e, &id, json!({"title": "  New name  "})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["title"], "New name");
+    assert_eq!(v["branch"], branch);
+    assert_eq!(v["slot_id"], slot);
+    assert_eq!(e.task(&id).await["title"], "New name");
+    let audit = e.store.list_audit(Some("task_renamed"), 10).await.unwrap();
+    assert_eq!(audit.len(), 1, "{audit:?}");
+
+    let too_long = "x".repeat(201);
+    for bad in [
+        json!(""),
+        json!("   "),
+        json!("a\nb"),
+        json!(too_long),
+        json!(5),
+    ] {
+        let (st, v) = patch_task(&e, &id, json!({ "title": bad })).await;
+        assert_eq!(st, 400, "{v}");
+    }
+    assert_eq!(e.task(&id).await["title"], "New name");
+    let (st, _) = patch_task(&e, "nope", json!({"title": "x"})).await;
+    assert_eq!(st, 404);
+
+    // Done: renaming still works, a mode change does not.
+    let (st, done) = e
+        .post(&format!("/api/tasks/{id}/done?force=true"), Value::Null)
+        .await;
+    assert_eq!(st, 200, "{done}");
+    let (st, v) = patch_task(&e, &id, json!({"title": "Renamed after done"})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["title"], "Renamed after done");
+    assert!(v["done_at"].is_string());
+    let (st, v) = patch_task(&e, &id, json!({"permission_mode": "plan"})).await;
+    assert_eq!(st, 409, "{v}");
+    let (st, v) = patch_task(&e, &id, json!({"title": "Both", "model": "haiku"})).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(e.task(&id).await["title"], "Renamed after done");
+}
+
+#[tokio::test]
 async fn task_settings_create_validate_and_effective() {
     let e = setup().await;
     let repo = e.add_repo().await;

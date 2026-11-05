@@ -1,5 +1,6 @@
 // In-memory fake backend + fake event stream implementing `Api`. Enabled with VITE_MOCK=1 or ?mock=1.
 
+import { cleanTitle } from './rename';
 import type { Api, EventHandlers, TaskQuery } from './api';
 import { ApiError } from './api';
 import { diffFile } from './mockdiff';
@@ -400,8 +401,22 @@ export function createMockApi(): Api {
     async options() { return structuredClone(MOCK_OPTIONS); },
     async updateTaskSettings(tid, body) {
       const t = get(tid);
-      if (t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is done`);
-      const clean = validateMockSettings(body);
+      const { title, ...rest } = body;
+      let newTitle: string | undefined;
+      if (title !== undefined) {
+        const c = cleanTitle(String(title));
+        if (!c.ok) throw new ApiError(400, 'bad_request', c.error.toLowerCase());
+        newTitle = c.title;
+      }
+      if (t.done_at && Object.keys(rest).length) throw new ApiError(409, 'conflict', `task ${tid} is done`);
+      if (newTitle !== undefined) {
+        t.title = newTitle;
+        if (!Object.keys(rest).length) {
+          setTask(tid, {});
+          return { ...t };
+        }
+      }
+      const clean = validateMockSettings(rest);
       Object.assign(t, clean);
       for (const k of ['permission_mode', 'model', 'effort'] as const) if (t[k] == null) delete t[k];
       t.effective = mockEffective(t);

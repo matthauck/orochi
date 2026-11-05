@@ -226,6 +226,14 @@ enum TaskCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// Rename a task. Only the title changes; the branch name and slot stay as they are.
+    Rename {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        /// The new title (several words are joined with spaces).
+        #[arg(required = true, num_args = 1..)]
+        title: Vec<String>,
+    },
     /// Propose pushing the task's branch: creates a `push` DRAFT only. Nothing is pushed until
     /// you approve it (web: Drafts, `space d`; TUI: drafts view).
     Push {
@@ -847,6 +855,22 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 .call("PATCH", &format!("/api/tasks/{id}"), Some(body))
                 .await?;
             println!("{}", describe_settings(&v));
+        }
+        TaskCommand::Rename { task, title } => {
+            let id = resolve_task(&client, &task).await?;
+            let title = orch_core::settings::clean_title(&title.join(" "))
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let v = client
+                .call(
+                    "PATCH",
+                    &format!("/api/tasks/{id}"),
+                    Some(json!({ "title": title })),
+                )
+                .await?;
+            println!(
+                "renamed {id}: {}",
+                v["title"].as_str().unwrap_or(title.as_str())
+            );
         }
         TaskCommand::Push { task } => {
             let id = resolve_task(&client, &task).await?;

@@ -316,6 +316,24 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 Err(_) => vec![],
             })
         }
+        Effect::Rename { task, title, prev } => {
+            match env
+                .send(
+                    "PATCH",
+                    &format!("/api/tasks/{task}"),
+                    Some(json!({ "title": title })),
+                )
+                .await
+            {
+                Ok(_) => note("renamed"),
+                Err(e) => Ok(vec![Msg::RenameFailed {
+                    task,
+                    attempted: title,
+                    prev,
+                    message: format!("{e:#}"),
+                }]),
+            }
+        }
         Effect::SetSetting { task, field, value } => {
             let v = env
                 .send(

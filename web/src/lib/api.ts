@@ -135,7 +135,7 @@ export interface Api {
   }): Promise<TaskView>;
   getTask(id: string): Promise<TaskView>;
   /** `null` clears a field back to the configured default. */
-  updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>>): Promise<TaskView>;
+  updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>> & { title?: string }): Promise<TaskView>;
   options(): Promise<Options>;
   sendMessage(id: string, text: string): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   interrupt(id: string): Promise<{ ok: boolean }>;

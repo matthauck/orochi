@@ -49,6 +49,13 @@ pub enum Msg {
     Notice(String),
     Options(serde_json::Value),
     Failure(String),
+    /// A rename was refused: put the old title back (unless the title has moved on since).
+    RenameFailed {
+        task: String,
+        attempted: String,
+        prev: String,
+        message: String,
+    },
     /// Dry-run summary of deleting a task: opens the confirm overlay.
     DeletePreview(Box<orch_core::TaskDeleteSummary>),
     DoneConflict {
@@ -122,6 +129,12 @@ pub enum Effect {
     Snooze {
         target: Target,
         choice: SnoozeChoice,
+    },
+    /// `PATCH /api/tasks/:id` with a new title. `prev` is restored if the daemon refuses.
+    Rename {
+        task: String,
+        title: String,
+        prev: String,
     },
     /// Fetch `GET /api/options` once.
     LoadOptions,
@@ -252,6 +265,19 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Notice(t) => m.set_toast(t, false),
         Msg::Failure(t) => m.set_toast(t, true),
+        Msg::RenameFailed {
+            task,
+            attempted,
+            prev,
+            message,
+        } => {
+            if let Some(t) = m.tasks.get_mut(&task) {
+                if t.task.title == attempted {
+                    t.task.title = prev;
+                }
+            }
+            m.set_toast(format!("could not rename: {message}"), true);
+        }
         Msg::DeletePreview(s) => {
             m.overlay = Some(Overlay::Confirm {
                 title: format!("Delete \"{}\" permanently?", s.title),
@@ -1292,6 +1318,15 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 m.set_toast("interrupt sent", false);
             }
         }
+        "task.rename" => {
+            if let Some(t) = task_id {
+                let buf = m.task(&t).map(|t| t.task.title.clone()).unwrap_or_default();
+                m.overlay = Some(Overlay::Input(InputState {
+                    kind: InputKind::Rename { task: t },
+                    buf,
+                }));
+            }
+        }
         "task.done" => {
             if let Some(t) = task_id {
                 fx.push(Effect::Done {
@@ -1646,6 +1681,7 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                     m.clamp_cursor();
                 }
                 InputKind::NewTask { .. }
+                | InputKind::Rename { .. }
                 | InputKind::Comment { .. }
                 | InputKind::CommentEdit { .. }
                 | InputKind::CommentNote(_) => {}
@@ -1661,6 +1697,22 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 p.follow = true;
                             }
                             fx.push(Effect::SendMessage { task: t, text });
+                        }
+                    }
+                    InputKind::Rename { task } => {
+                        let prev = m.task(&task).map(|t| t.task.title.clone());
+                        match (orch_core::settings::clean_title(&st.buf), prev) {
+                            (Err(e), _) => {
+                                m.set_toast(e, true);
+                                m.overlay = Some(Overlay::Input(st));
+                            }
+                            (Ok(title), Some(prev)) if title != prev => {
+                                if let Some(t) = m.tasks.get_mut(&task) {
+                                    t.task.title = title.clone();
+                                }
+                                fx.push(Effect::Rename { task, title, prev });
+                            }
+                            _ => {}
                         }
                     }
                     InputKind::NewTask { repo_id, .. } => {
@@ -1713,6 +1765,25 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                         }
                     }
                     InputKind::Filter => {}
+                }
+            }
+            _ if ctrl(&k, 'r') => {
+                // Rename from inside the composer (keeping the draft); in any other input it does nothing.
+                if let InputKind::Message(t) = &st.kind {
+                    if !st.buf.is_empty() {
+                        m.composers.insert(t.clone(), st.buf.clone());
+                    }
+                    let task = t.clone();
+                    let buf = m
+                        .task(&task)
+                        .map(|t| t.task.title.clone())
+                        .unwrap_or_default();
+                    m.overlay = Some(Overlay::Input(InputState {
+                        kind: InputKind::Rename { task },
+                        buf,
+                    }));
+                } else {
+                    m.overlay = Some(Overlay::Input(st));
                 }
             }
             _ => {
@@ -2444,6 +2515,86 @@ pub(crate) mod tests {
         let fx = press(&mut m, "6");
         assert!(fx.is_empty());
         assert!(matches!(m.overlay, Some(Overlay::Setting(_))));
+    }
+
+    #[test]
+    fn rename_task_with_ctrl_r_and_space_r() {
+        let mut m = sample_model();
+        press(&mut m, "enter");
+        let Screen::Task(p) = &m.screen else {
+            panic!("task screen open")
+        };
+        let tid = p.id.clone();
+        let old = m.task(&tid).unwrap().task.title.clone();
+        // space r opens a one-line input prefilled with the title; esc cancels.
+        press(&mut m, "space r");
+        assert!(matches!(
+            &m.overlay,
+            Some(Overlay::Input(InputState { kind: InputKind::Rename { task }, buf })) if *task == tid && *buf == old
+        ));
+        assert!(press(&mut m, "esc").is_empty());
+        assert!(m.overlay.is_none());
+        assert_eq!(m.task(&tid).unwrap().task.title, old);
+        // ctrl-r: ctrl-r inside the rename input does nothing; empty is refused and stays open.
+        press(&mut m, "ctrl-r");
+        assert!(matches!(&m.overlay, Some(Overlay::Input(_))));
+        press(&mut m, "ctrl-r");
+        assert!(matches!(
+            &m.overlay,
+            Some(Overlay::Input(InputState {
+                kind: InputKind::Rename { .. },
+                ..
+            }))
+        ));
+        press(&mut m, "ctrl-u");
+        assert!(press(&mut m, "enter").is_empty());
+        assert!(matches!(&m.overlay, Some(Overlay::Input(_))), "stays open");
+        assert!(m.toast.as_ref().is_some_and(|t| t.error));
+        type_text(&mut m, "  Better name ");
+        let fx = press(&mut m, "enter");
+        assert!(m.overlay.is_none());
+        assert!(matches!(
+            &fx[..],
+            [Effect::Rename { task, title, prev }] if *task == tid && title == "Better name" && *prev == old
+        ));
+        assert_eq!(m.task(&tid).unwrap().task.title, "Better name");
+        // A refused rename is rolled back.
+        update(
+            &mut m,
+            Msg::RenameFailed {
+                task: tid.clone(),
+                attempted: "Better name".into(),
+                prev: old.clone(),
+                message: "nope".into(),
+            },
+        );
+        assert_eq!(m.task(&tid).unwrap().task.title, old);
+        // Unchanged title: nothing to send.
+        press(&mut m, "ctrl-r");
+        assert!(press(&mut m, "enter").is_empty());
+        assert!(m.overlay.is_none());
+        // From the composer, ctrl-r keeps the draft and switches to rename.
+        press(&mut m, "i");
+        type_text(&mut m, "draft msg");
+        press(&mut m, "ctrl-r");
+        assert!(matches!(
+            &m.overlay,
+            Some(Overlay::Input(InputState {
+                kind: InputKind::Rename { .. },
+                ..
+            }))
+        ));
+        assert_eq!(m.composers.get(&tid).map(String::as_str), Some("draft msg"));
+        // space R is the repo finder now.
+        press(&mut m, "esc");
+        press(&mut m, "space R");
+        assert!(matches!(
+            &m.overlay,
+            Some(Overlay::Palette(PaletteState {
+                mode: PaletteMode::Repos,
+                ..
+            }))
+        ));
     }
 
     #[test]

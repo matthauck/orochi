@@ -64,6 +64,7 @@ pub static COMMANDS: &[Command] = &[
     ),
     c("permission.deny", "Deny permission", "Task"),
     c("task.interrupt", "Interrupt the agent", "Task"),
+    c("task.rename", "Rename task", "Task"),
     c("task.done", "Mark done and release slot", "Task"),
     c(
         "task.archive",
@@ -217,6 +218,7 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "task.interrupt" | "cmd.push" | "cmd.pr.open" => {
             target_task(m).is_some_and(|t| t.task.done_at.is_none())
         }
+        "task.rename" => target_task(m).is_some(),
         "task.done" => target_task(m).is_some_and(|t| t.task.done_at.is_none()),
         "task.archive" => target_task(m).is_some_and(|t| t.task.archived_at.is_none()),
         "task.unarchive" => target_task(m).is_some_and(|t| t.task.archived_at.is_some()),
@@ -281,6 +283,7 @@ mod tests {
             "permission.allow",
             "permission.deny",
             "task.interrupt",
+            "task.rename",
             "task.done",
             "task.archive",
             "task.unarchive",

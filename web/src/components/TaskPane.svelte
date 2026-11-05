@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { closePane, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
@@ -15,6 +15,31 @@
   const linkedPr = $derived(task ? prForTask(task.id) : null);
   const eff = $derived(task ? effectiveOf(task, ui.options) : null);
   const chipFields: SettingField[] = ['permission_mode', 'model', 'effort'];
+  let draft = $state('');
+  let finished = false;
+  const editing = $derived(!!task && ui.renaming === task.id);
+  function titleInput(el: HTMLInputElement) {
+    draft = task?.title ?? '';
+    finished = false;
+    el.focus();
+    // bind:value writes the input after this action runs, which would drop the selection.
+    queueMicrotask(() => { el.focus(); el.select(); });
+  }
+  async function commit(el: HTMLInputElement, why: 'enter' | 'blur') {
+    if (finished || !task) return;
+    const id = task.id;
+    const ok = await renameTask(id, draft);
+    if (!ok && why === 'enter') { el.focus(); return; } // keep editing; a toast says why
+    finished = true;
+    if (ui.renaming === id) cancelRename();
+    if (why === 'enter') ui.focus = 'pane';
+  }
+  function titleKey(e: KeyboardEvent) {
+    const el = e.currentTarget as HTMLInputElement;
+    if (e.isComposing) return;
+    if (e.key === 'Enter') { e.preventDefault(); void commit(el, 'enter'); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished = true; cancelRename(); }
+  }
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
 </script>
 
@@ -63,7 +88,14 @@
       <button class="ghost back" onclick={closePane} aria-label="Back to list">‹</button>
       <div class="main">
         <div class="r1">
-          <h1 class="title">{task.title}</h1>
+          {#if editing}
+            <div class="title editing">
+              <input class="rename" use:titleInput bind:value={draft} onkeydown={titleKey} onblur={(e) => void commit(e.currentTarget, 'blur')}
+                maxlength="200" spellcheck="false" autocomplete="off" aria-label="Task title (Enter saves, Esc cancels)" />
+            </div>
+          {:else}
+            <h1 class="title">{task.title}</h1>
+          {/if}
           <div class="actions">
             {#if !task.done_at}
               {#if task.agent_state === 'running'}
@@ -139,6 +171,8 @@
   .titles, .main { flex: 1; min-width: 0; }
   .r1 { display: flex; align-items: flex-start; gap: var(--sp-4); }
   .title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-lg); line-height: var(--lh-tight); font-weight: 650; letter-spacing: -0.005em; overflow-wrap: anywhere; }
+  .title.editing { margin: -3px 0 -4px; }
+  .rename { width: 100%; font: inherit; letter-spacing: inherit; line-height: inherit; padding: 2px 8px; margin-left: -9px; border-radius: var(--r); border: 1px solid var(--accent); background: var(--bg); color: var(--fg); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
   .r2 { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); margin-top: var(--sp-2); }
   .status { display: flex; gap: var(--sp-1); }
   .sub { display: flex; gap: var(--sp-3); color: var(--fg-dim); font-size: var(--fs-sm); flex: 1; min-width: 0; flex-wrap: wrap; }

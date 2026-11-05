@@ -28,6 +28,8 @@ pub struct TaskSettingsChange {
     pub permission_mode: Option<Option<String>>,
     pub model: Option<Option<String>>,
     pub effort: Option<Option<String>>,
+    /// New title (renaming is allowed on done and archived tasks too).
+    pub title: Option<String>,
 }
 
 impl AppState {
@@ -87,7 +89,19 @@ impl AppState {
         task_id: &TaskId,
         change: TaskSettingsChange,
     ) -> ApiResult<TaskView> {
-        self.task_not_done(task_id).await?;
+        let has_settings =
+            change.permission_mode.is_some() || change.model.is_some() || change.effort.is_some();
+        let title = change
+            .title
+            .as_deref()
+            .map(|t| orch_core::settings::clean_title(t).map_err(ApiError::BadRequest))
+            .transpose()?;
+        if has_settings {
+            self.task_not_done(task_id).await?;
+        } else {
+            // Existence check (404) for a title-only change.
+            self.store.get_task_view(task_id).await?;
+        }
         let mut patch = TaskPatch::default();
         if let Some(m) = &change.permission_mode {
             patch.permission_mode = Some(m.as_deref().map(|m| self.clean_mode(m)).transpose()?);
@@ -98,25 +112,47 @@ impl AppState {
         if let Some(e) = &change.effort {
             patch.effort = Some(e.as_deref().map(Self::clean_effort).transpose()?);
         }
-        if patch.permission_mode.is_none() && patch.model.is_none() && patch.effort.is_none() {
+        if patch.permission_mode.is_none()
+            && patch.model.is_none()
+            && patch.effort.is_none()
+            && title.is_none()
+        {
             return Ok(self.store.get_task_view(task_id).await?);
         }
+        let old_title = if title.is_some() {
+            Some(self.store.get_task(task_id).await?.title)
+        } else {
+            None
+        };
+        patch.title = title.clone();
         let before = self.store.get_task_view(task_id).await?.effective;
         let updated = self.store.update_task(task_id, &patch).await?;
         let view = self.store.get_task_view(task_id).await?;
         let changed = before != view.effective;
-        self.audit(
-            "task_settings_changed",
-            Some(task_id.as_str()),
-            json!({
-                "permission_mode": updated.permission_mode,
-                "model": updated.model,
-                "effort": updated.effort,
-            }),
-        )
-        .await;
+        if let (Some(new), Some(old)) = (&title, old_title) {
+            if *new != old {
+                self.audit(
+                    "task_renamed",
+                    Some(task_id.as_str()),
+                    json!({ "from": old, "to": new }),
+                )
+                .await;
+            }
+        }
+        if has_settings {
+            self.audit(
+                "task_settings_changed",
+                Some(task_id.as_str()),
+                json!({
+                    "permission_mode": updated.permission_mode,
+                    "model": updated.model,
+                    "effort": updated.effort,
+                }),
+            )
+            .await;
+        }
         self.publish(orch_core::Event::TaskUpdated { task: view.clone() });
-        if changed {
+        if has_settings && changed {
             if let Some(h) = self.session_handle(task_id) {
                 let describe = describe_effective(&view);
                 if h.running() {

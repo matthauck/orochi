@@ -41,6 +41,7 @@ orch task archive <task>             # hide a done task (reversible); --done [--
 orch task unarchive <task>
 orch task rm <task> [--yes]          # delete a done/archived task for good: shows what goes, asks first
 orch stop                # gracefully stop the daemon (also `make stop`, `orch daemon --stop`)
+orch task rename <task> <new title...>   # rename a task (branch and slot are unchanged)
 orch task push <task>    # propose a push: creates a DRAFT only; approve it in the web (space d) or TUI
 orch task pr <task> [--title T --body B --base B --ready]   # propose a PR (draft only, same approval)
 orch attach <task>       # tmux attach, for tasks using the claude-tmux harness
@@ -52,7 +53,7 @@ orch service install     # launchd plist / systemd user unit
 
 Archive and delete: web/TUI keys `D` done, `A` archive, `U` unarchive, `X` delete (confirm shows what goes and which branch is kept), `space A` archive all done, `g a` show archived. Only done tasks can be archived or deleted; the local branch is deleted only when it is fully pushed or merged, and nothing touches the remote. `archive_done_after_days` in the config auto-archives old done tasks.
 
-Web client: press `?` for the keys; `space space` or `ctrl-k` opens the command palette. The terminal UI uses the same command ids and Helix-style keys ([docs/tui.md](docs/tui.md)).
+Web client: press `?` for the keys. Cheat sheet: `j`/`k` or `↑`/`↓` move, `←` focus the list, `→` focus the open pane, `enter` open, `ctrl-r` or `space r` rename the task (Enter saves, Esc cancels; the title only, the branch and slot stay), `space R` repo finder, `space f` task finder; `space space` or `ctrl-k` opens the command palette. The terminal UI uses the same command ids and Helix-style keys ([docs/tui.md](docs/tui.md)).
 
 ## Turning on the PR inbox
 

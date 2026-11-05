@@ -102,6 +102,26 @@ pub fn normalize_model(s: &str) -> Result<String, String> {
     Ok(t.to_string())
 }
 
+/// Longest allowed task title, in characters.
+pub const MAX_TITLE_CHARS: usize = 200;
+
+/// Validate a task title for a rename: trimmed, non-empty, one line, at most 200 characters.
+pub fn clean_title(s: &str) -> Result<String, String> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Err("title must not be empty".into());
+    }
+    if t.contains(['\n', '\r']) {
+        return Err("title must be a single line".into());
+    }
+    if t.chars().count() > MAX_TITLE_CHARS {
+        return Err(format!(
+            "title must be at most {MAX_TITLE_CHARS} characters"
+        ));
+    }
+    Ok(t.to_string())
+}
+
 /// `bypassPermissions` skips every safety check, so it is refused unless the config opts in.
 pub fn check_mode_allowed(mode: &str, cfg: &Config) -> Result<(), String> {
     if mode == BYPASS_MODE && !cfg.allow_bypass_permissions {

@@ -272,6 +272,10 @@ pub enum InputKind {
         repo_id: String,
         repo_name: String,
     },
+    /// Rename a task (the buffer starts as the current title).
+    Rename {
+        task: String,
+    },
     Filter,
 }
 

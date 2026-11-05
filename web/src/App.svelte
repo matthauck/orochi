@@ -46,6 +46,13 @@
       else openPalette('all');
       return;
     }
+    // ctrl-r / cmd-r renames the task, also from the composer; never reloads the page while the app has focus.
+    if (key === 'ctrl-r') {
+      e.preventDefault();
+      if (modalOpen() || e.repeat || (e.target as HTMLElement | null)?.classList?.contains('rename')) return;
+      fire('task.rename');
+      return;
+    }
     if (modalOpen()) {
       if (key === 'esc' || (key === '?' && ui.help && !isTyping(e.target))) {
         // modals handle their own esc; help closes here
@@ -103,7 +110,7 @@
 
   <footer class="status">
     {#if ui.pendingKeys}<kbd>{ui.pendingKeys}</kbd> <span class="dim">waiting for next key…</span>
-    {:else}<span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>{/if}
+    {:else}<span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>^R</kbd> rename <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>{/if}
     <span class="spacer"></span>
     <ForgeChip full />
   </footer>

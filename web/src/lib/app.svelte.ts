@@ -1,5 +1,6 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
+import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
@@ -89,6 +90,8 @@ export const ui = $state({
   /** GET /api/options (allowed values + defaults); fallback until loaded. */
   options: FALLBACK_OPTIONS as Options,
   composerTick: 0,
+  /** Task whose title is being edited inline in the pane header. */
+  renaming: null as string | null,
   layout: (lsGet('orch.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
   diff: { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 } as DiffView,
   diffFiles: [] as string[],
@@ -430,6 +433,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
   const prev = currentRoute();
   const same = routeEquals(prev, r);
   ui.missing = null;
+  ui.renaming = null;
   ui.taskId = null;
   ui.prRef = null;
   ui.draftId = null;
@@ -879,6 +883,41 @@ export const targetTask = (): TaskView | null => {
   const id = targetTaskId();
   return id ? (store.tasks[id] ?? null) : null;
 };
+
+/** Rename: open the inline title editor for the target task (opening the task first if needed). */
+export function startRename() {
+  const t = targetTask();
+  if (!t) return toast('No task to rename');
+  if (ui.taskId !== t.id) navigate({ kind: 'task', id: t.id });
+  ui.focus = 'pane';
+  ui.mobilePane = true;
+  ui.renaming = t.id;
+}
+export const cancelRename = () => (ui.renaming = null);
+
+/** Optimistic rename: the title changes at once and is rolled back (with a toast) if the daemon refuses. */
+export async function renameTask(id: string, raw: string): Promise<boolean> {
+  const t = store.tasks[id];
+  const c = cleanTitle(raw);
+  if (!t) return false;
+  if (!c.ok) {
+    toast(c.error, 'error');
+    return false;
+  }
+  if (c.title === t.title) return true;
+  const prev = t.title;
+  t.title = c.title;
+  try {
+    const r = await api.updateTaskSettings(id, { title: c.title });
+    store.tasks[r.id] = r;
+    return true;
+  } catch (e) {
+    const cur = store.tasks[id];
+    if (cur && cur.title === c.title) cur.title = prev;
+    toast(`Could not rename: ${errMsg(e)}`, 'error');
+    return false;
+  }
+}
 
 export async function archiveTask(id: string) {
   const why = notDoneReason(store.tasks[id], 'archive');
