@@ -1,0 +1,152 @@
+//! Shared daemon state.
+
+use crate::bus::EventBus;
+use crate::error::{ApiError, ApiResult};
+use crate::supervisor::SessionHandle;
+use orch_core::{Config, Decision, Event, PermissionId, TaskId};
+use orch_harness::Harness;
+use orch_store::Store;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
+
+/// Lock a std mutex, ignoring poisoning (we never hold it across awaits or panics).
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a user (or the system) decided for a permission request.
+#[derive(Debug, Clone)]
+pub struct Resolution {
+    pub decision: Decision,
+    pub message: Option<String>,
+}
+
+/// Paths and URLs the daemon advertises (to child processes and clients).
+#[derive(Debug, Clone)]
+pub struct DaemonInfo {
+    pub data_dir: PathBuf,
+    pub token_path: PathBuf,
+    pub socket_path: PathBuf,
+    /// Base URL children use to reach the daemon, e.g. `http://127.0.0.1:7878`.
+    pub url: String,
+    pub web_dir: Option<PathBuf>,
+}
+
+pub struct AppState {
+    pub config: Config,
+    pub store: Store,
+    pub bus: EventBus,
+    pub harness: Arc<dyn Harness>,
+    pub token: String,
+    pub info: DaemonInfo,
+    pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
+    pub(crate) waiters: Mutex<HashMap<PermissionId, oneshot::Sender<Resolution>>>,
+    pub(crate) watchers: Mutex<HashMap<TaskId, JoinHandle<()>>>,
+    pub(crate) snapshot_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Serializes slot leasing / queue dispatch.
+    pub(crate) queue_lock: tokio::sync::Mutex<()>,
+    /// Serializes session process spawning.
+    pub(crate) spawn_lock: tokio::sync::Mutex<()>,
+    pub shutting_down: AtomicBool,
+    /// Flips to `true` when the servers should stop (closes WebSockets).
+    pub shutdown: watch::Sender<bool>,
+}
+
+impl AppState {
+    pub fn new(
+        config: Config,
+        store: Store,
+        harness: Arc<dyn Harness>,
+        token: String,
+        info: DaemonInfo,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            store,
+            bus: EventBus::default(),
+            harness,
+            token,
+            info,
+            sessions: Mutex::new(HashMap::new()),
+            waiters: Mutex::new(HashMap::new()),
+            watchers: Mutex::new(HashMap::new()),
+            snapshot_locks: Mutex::new(HashMap::new()),
+            queue_lock: tokio::sync::Mutex::new(()),
+            spawn_lock: tokio::sync::Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
+            shutdown: watch::channel(false).0,
+        })
+    }
+
+    pub fn publish(&self, ev: Event) {
+        self.bus.publish(ev);
+    }
+
+    /// Publish `task_updated` with the current derived view.
+    pub async fn emit_task_updated(&self, task_id: &TaskId) -> ApiResult<()> {
+        let task = self.store.get_task_view(task_id).await?;
+        self.publish(Event::TaskUpdated { task });
+        Ok(())
+    }
+
+    /// Best-effort variant for background paths.
+    pub async fn emit_task_updated_quiet(&self, task_id: &TaskId) {
+        if let Err(e) = self.emit_task_updated(task_id).await {
+            tracing::warn!(%task_id, error = %e, "emit task_updated failed");
+        }
+    }
+
+    pub async fn audit(&self, kind: &str, subject: Option<&str>, detail: serde_json::Value) {
+        if let Err(e) = self.store.append_audit(kind, subject, &detail).await {
+            tracing::warn!(kind, error = %e, "audit append failed");
+        }
+    }
+
+    pub(crate) fn snapshot_lock(&self, task_id: &TaskId) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.snapshot_locks)
+            .entry(task_id.clone())
+            .or_default()
+            .clone()
+    }
+
+    pub fn session_handle(&self, task_id: &TaskId) -> Option<Arc<SessionHandle>> {
+        lock(&self.sessions).get(task_id).cloned()
+    }
+
+    /// Append a system transcript entry and broadcast it.
+    pub async fn system_note(
+        &self,
+        task_id: &TaskId,
+        session_id: Option<&orch_core::SessionId>,
+        level: orch_core::transcript::SystemLevel,
+        text: impl Into<String>,
+    ) {
+        match self
+            .store
+            .append_transcript(
+                task_id,
+                session_id,
+                orch_core::TranscriptKind::System {
+                    level,
+                    text: text.into(),
+                },
+            )
+            .await
+        {
+            Ok(entry) => self.publish(Event::TranscriptAppended { entry }),
+            Err(e) => tracing::warn!(error = %e, "system note failed"),
+        }
+    }
+
+    pub async fn task_not_done(&self, task_id: &TaskId) -> ApiResult<orch_core::Task> {
+        let task = self.store.get_task(task_id).await?;
+        if task.done_at.is_some() {
+            return Err(ApiError::Conflict(format!("task {task_id} is done")));
+        }
+        Ok(task)
+    }
+}

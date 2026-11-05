@@ -1,0 +1,719 @@
+//! Session supervisor: one tokio task per harness session, turning `HarnessEvent`s into
+//! transcript entries, agent-state changes, usage and turn snapshots.
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::{lock, AppState};
+use futures::StreamExt;
+use orch_core::transcript::SystemLevel;
+use orch_core::{
+    AgentState, Event, Session, SessionId, Slot, Task, TaskId, TranscriptEntry, TranscriptKind,
+    Usage,
+};
+use orch_harness::{HarnessEvent, HarnessSession, SessionSpec, UserMessage};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+
+/// Why a session process is being shut down (decides what happens to its DB state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitMode {
+    /// Idle timeout / capacity: process goes away, state stays as is, resumable.
+    Reap,
+    /// Task done: session becomes `stopped`.
+    Done,
+    /// Daemon shutdown: leave everything marked active so it resumes on restart.
+    Daemon,
+}
+
+pub(crate) enum Cmd {
+    Send {
+        text: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Interrupt,
+    Shutdown {
+        mode: ExitMode,
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// Handle to a live session actor.
+pub struct SessionHandle {
+    pub session_id: SessionId,
+    pub task_id: TaskId,
+    tx: mpsc::UnboundedSender<Cmd>,
+    /// Turns sent but not yet ended (initial prompt + messages).
+    pending_turns: AtomicUsize,
+    last_activity: Mutex<Instant>,
+    exit_mode: Mutex<Option<ExitMode>>,
+}
+
+impl SessionHandle {
+    pub fn running(&self) -> bool {
+        self.pending_turns.load(Ordering::SeqCst) > 0
+    }
+
+    fn begin_turn(&self) {
+        self.pending_turns.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+    }
+
+    /// Returns the number of turns still pending.
+    fn end_turn(&self) -> usize {
+        self.touch();
+        let prev = self
+            .pending_turns
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                Some(n.saturating_sub(1))
+            })
+            .unwrap_or(0);
+        prev.saturating_sub(1)
+    }
+
+    fn touch(&self) {
+        *lock(&self.last_activity) = Instant::now();
+    }
+
+    pub fn idle_for(&self) -> Duration {
+        lock(&self.last_activity).elapsed()
+    }
+}
+
+fn summarize(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut s: String = t.chars().take(200).collect();
+    if t.chars().count() > 200 {
+        s.push('…');
+    }
+    Some(s)
+}
+
+impl AppState {
+    /// Permission mode for a task kind.
+    pub(crate) fn permission_mode_for(&self, kind: orch_core::TaskKind) -> String {
+        let key = serde_json::to_value(kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        self.config
+            .permission_modes
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| self.config.permission_mode.clone())
+    }
+
+    /// Persist and broadcast an agent state change for a session.
+    pub async fn set_agent_state(&self, session_id: &SessionId, task_id: &TaskId, st: AgentState) {
+        if let Err(e) = self.store.update_session_state(session_id, st).await {
+            tracing::warn!(%session_id, error = %e, "update session state failed");
+            return;
+        }
+        match self.store.get_task_view(task_id).await {
+            Ok(view) => {
+                self.publish(Event::SessionStateChanged {
+                    task_id: task_id.clone(),
+                    session_id: session_id.clone(),
+                    state: st,
+                    turn: view.turn,
+                });
+                self.publish(Event::TaskUpdated { task: view });
+                self.publish(Event::InboxChanged);
+            }
+            Err(e) => tracing::warn!(%task_id, error = %e, "task view failed"),
+        }
+    }
+
+    /// Start (or resume) a harness process for `session` and register its actor.
+    pub(crate) async fn spawn_session(
+        self: &Arc<Self>,
+        task: &Task,
+        slot: &Slot,
+        session: &Session,
+        resume_id: Option<&str>,
+        initial_prompt: Option<String>,
+    ) -> ApiResult<Arc<SessionHandle>> {
+        self.enforce_capacity().await;
+        let mut spec = SessionSpec::new(slot.path.clone(), session.id.clone(), task.id.clone());
+        spec.initial_prompt = initial_prompt.clone();
+        spec.permission_mode = self.permission_mode_for(task.kind);
+        spec.model = self.config.model.clone();
+        spec.env = vec![
+            ("ORCH_DAEMON_URL".into(), self.info.url.clone()),
+            (
+                "ORCH_TOKEN_FILE".into(),
+                self.info.token_path.display().to_string(),
+            ),
+            (
+                "ORCH_SOCKET".into(),
+                self.info.socket_path.display().to_string(),
+            ),
+        ];
+        let hs = match resume_id {
+            Some(id) => self.harness.resume(spec, id).await?,
+            None => self.harness.start(spec).await?,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let handle = Arc::new(SessionHandle {
+            session_id: session.id.clone(),
+            task_id: task.id.clone(),
+            tx,
+            pending_turns: AtomicUsize::new(usize::from(initial_prompt.is_some())),
+            last_activity: Mutex::new(Instant::now()),
+            exit_mode: Mutex::new(None),
+        });
+        lock(&self.sessions).insert(task.id.clone(), handle.clone());
+        let runner = Runner {
+            state: self.clone(),
+            handle: handle.clone(),
+            cur: None,
+            dirty: false,
+            turn_errored: false,
+            last_text: String::new(),
+        };
+        tokio::spawn(runner.run(hs, rx));
+        Ok(handle)
+    }
+
+    /// Make sure the task has a live session process, resuming it if it was reaped/stopped.
+    pub(crate) async fn ensure_session(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+    ) -> ApiResult<Arc<SessionHandle>> {
+        let _g = self.spawn_lock.lock().await;
+        if let Some(h) = self.session_handle(task_id) {
+            return Ok(h);
+        }
+        let task = self.task_not_done(task_id).await?;
+        let slot = self.store.slot_for_task(task_id).await?.ok_or_else(|| {
+            ApiError::Conflict("task is queued waiting for a free worktree".into())
+        })?;
+        let session = match self.store.latest_session_for_task(task_id).await? {
+            Some(s) => s,
+            None => self.store.create_session(task_id, "claude").await?,
+        };
+        let resume = session.harness_session_id.clone();
+        if resume.is_some() {
+            tracing::info!(%task_id, "resuming session");
+        }
+        self.spawn_session(&task, &slot, &session, resume.as_deref(), None)
+            .await
+    }
+
+    /// Send a user message to a task's agent (resuming the session if needed).
+    pub async fn send_message(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        if text.trim().is_empty() {
+            return Err(ApiError::BadRequest("text must not be empty".into()));
+        }
+        let handle = self.ensure_session(task_id).await?;
+        let queued = handle.running();
+        let entry = self
+            .store
+            .append_transcript(
+                task_id,
+                Some(&handle.session_id),
+                TranscriptKind::UserMessage {
+                    text: text.clone(),
+                    queued,
+                },
+            )
+            .await?;
+        self.publish(Event::TranscriptAppended {
+            entry: entry.clone(),
+        });
+        handle.begin_turn();
+        if !queued {
+            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                .await;
+        }
+        let (reply, rx) = oneshot::channel();
+        if handle.tx.send(Cmd::Send { text, reply }).is_err() {
+            handle.end_turn();
+            return Err(ApiError::Conflict("session is shutting down".into()));
+        }
+        match rx.await {
+            Ok(Ok(())) => {}
+            Ok(Err(msg)) => {
+                handle.end_turn();
+                self.system_note(
+                    task_id,
+                    Some(&handle.session_id),
+                    SystemLevel::Error,
+                    format!("failed to send message: {msg}"),
+                )
+                .await;
+                self.set_agent_state(&handle.session_id, task_id, AgentState::Errored)
+                    .await;
+                return Err(ApiError::Internal(msg));
+            }
+            Err(_) => return Err(ApiError::Conflict("session ended".into())),
+        }
+        Ok((queued, entry))
+    }
+
+    /// Interrupt the running turn (no-op when idle or no process).
+    pub async fn interrupt(&self, task_id: &TaskId) -> ApiResult<()> {
+        self.store.get_task(task_id).await?;
+        if let Some(h) = self.session_handle(task_id) {
+            if h.running() {
+                let _ = h.tx.send(Cmd::Interrupt);
+            }
+        }
+        Ok(())
+    }
+
+    /// Shut one session process down and wait for it.
+    pub(crate) async fn shutdown_session(&self, handle: &Arc<SessionHandle>, mode: ExitMode) {
+        let (reply, rx) = oneshot::channel();
+        if handle.tx.send(Cmd::Shutdown { mode, reply }).is_err() {
+            let mut s = lock(&self.sessions);
+            if s.get(&handle.task_id)
+                .is_some_and(|h| Arc::ptr_eq(h, handle))
+            {
+                s.remove(&handle.task_id);
+            }
+            return;
+        }
+        if tokio::time::timeout(Duration::from_secs(20), rx)
+            .await
+            .is_err()
+        {
+            tracing::warn!(session = %handle.session_id, "session shutdown timed out");
+        }
+    }
+
+    /// Reap sessions idle longer than `idle` (process goes away; state stays resumable).
+    pub async fn reap_idle(&self, idle: Duration) -> usize {
+        let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        let mut n = 0;
+        for h in handles {
+            if h.running() || h.idle_for() < idle {
+                continue;
+            }
+            match self
+                .store
+                .list_pending_permissions_for_task(&h.task_id)
+                .await
+            {
+                Ok(p) if p.is_empty() => {}
+                _ => continue,
+            }
+            tracing::info!(task = %h.task_id, "reaping idle session");
+            self.shutdown_session(&h, ExitMode::Reap).await;
+            n += 1;
+        }
+        n
+    }
+
+    /// Keep at most `max_sessions` processes: reap the longest-idle non-running one if full.
+    async fn enforce_capacity(&self) {
+        let max = self.config.max_sessions as usize;
+        if max == 0 {
+            return;
+        }
+        let candidate = {
+            let s = lock(&self.sessions);
+            if s.len() < max {
+                return;
+            }
+            s.values()
+                .filter(|h| !h.running())
+                .max_by_key(|h| h.idle_for())
+                .cloned()
+        };
+        match candidate {
+            Some(h) => {
+                tracing::info!(task = %h.task_id, "reaping idle session to stay under max_sessions");
+                self.shutdown_session(&h, ExitMode::Reap).await;
+            }
+            None => tracing::warn!("max_sessions reached and all sessions are busy"),
+        }
+    }
+
+    /// Graceful daemon shutdown: stop every process, leave DB state marked active.
+    pub async fn shutdown_all(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        futures::future::join_all(
+            handles
+                .iter()
+                .map(|h| self.shutdown_session(h, ExitMode::Daemon)),
+        )
+        .await;
+        for (_, w) in lock(&self.watchers).drain() {
+            w.abort();
+        }
+    }
+
+    /// On startup: resolve stale permissions and bring active sessions back with `--resume`.
+    pub async fn recover(self: &Arc<Self>) -> ApiResult<()> {
+        self.deny_stale_permissions().await;
+        let mut latest: std::collections::HashMap<TaskId, Session> = Default::default();
+        for s in self.store.list_active_sessions().await? {
+            latest.insert(s.task_id.clone(), s);
+        }
+        let mut sessions: Vec<_> = latest.into_values().collect();
+        sessions.sort_by_key(|s| s.started_at);
+        for s in sessions {
+            let Ok(task) = self.store.get_task(&s.task_id).await else {
+                continue;
+            };
+            let Ok(Some(slot)) = self.store.slot_for_task(&task.id).await else {
+                continue;
+            };
+            self.start_watcher(&task, &slot).await;
+            if matches!(s.state, AgentState::Running | AgentState::WaitingPermission) {
+                self.system_note(
+                    &task.id,
+                    Some(&s.id),
+                    SystemLevel::Warning,
+                    "daemon restarted while a turn was in progress; the turn was interrupted",
+                )
+                .await;
+                self.set_agent_state(&s.id, &task.id, AgentState::Idle)
+                    .await;
+            }
+            let Some(hid) = s.harness_session_id.clone() else {
+                continue;
+            };
+            if lock(&self.sessions).len() >= self.config.max_sessions as usize {
+                continue; // resumed lazily on the next message
+            }
+            let _g = self.spawn_lock.lock().await;
+            if let Err(e) = self.spawn_session(&task, &slot, &s, Some(&hid), None).await {
+                tracing::warn!(task = %task.id, error = %e, "resume failed");
+                self.system_note(
+                    &task.id,
+                    Some(&s.id),
+                    SystemLevel::Error,
+                    format!("failed to resume session: {e}"),
+                )
+                .await;
+                self.set_agent_state(&s.id, &task.id, AgentState::Errored)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Runner {
+    state: Arc<AppState>,
+    handle: Arc<SessionHandle>,
+    /// The assistant message currently streaming.
+    cur: Option<TranscriptEntry>,
+    dirty: bool,
+    turn_errored: bool,
+    /// Text of the current turn's assistant output (for the turn summary).
+    last_text: String,
+}
+
+impl Runner {
+    fn sid(&self) -> &SessionId {
+        &self.handle.session_id
+    }
+
+    fn tid(&self) -> &TaskId {
+        &self.handle.task_id
+    }
+
+    async fn run(
+        mut self,
+        mut session: Box<dyn HarnessSession>,
+        mut rx: mpsc::UnboundedReceiver<Cmd>,
+    ) {
+        let mut events = session.events();
+        let mut tick = tokio::time::interval(Duration::from_millis(150));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut shutdown_reply: Option<oneshot::Sender<()>> = None;
+        let mut code = None;
+        loop {
+            tokio::select! {
+                cmd = rx.recv() => {
+                    let Some(cmd) = cmd else { break };
+                    match cmd {
+                        Cmd::Send { text, reply } => {
+                            self.turn_errored = false;
+                            let r = session.send(UserMessage::text(text)).await.map_err(|e| e.to_string());
+                            let _ = reply.send(r);
+                        }
+                        Cmd::Interrupt => {
+                            if let Err(e) = session.interrupt().await {
+                                self.state.system_note(self.tid(), Some(self.sid()), SystemLevel::Warning,
+                                    format!("interrupt failed: {e}")).await;
+                            }
+                        }
+                        Cmd::Shutdown { mode, reply } => {
+                            *lock(&self.handle.exit_mode) = Some(mode);
+                            shutdown_reply = Some(reply);
+                            if let Err(e) = session.shutdown().await {
+                                tracing::warn!(error = %e, "session shutdown error");
+                            }
+                            // keep draining events until Exited (bounded)
+                            let drain = async {
+                                while let Some(ev) = events.next().await {
+                                    if let HarnessEvent::Exited { code: c } = ev {
+                                        return c;
+                                    }
+                                    self.on_event(ev).await;
+                                }
+                                None
+                            };
+                            code = tokio::time::timeout(Duration::from_secs(15), drain)
+                                .await
+                                .unwrap_or(None);
+                            break;
+                        }
+                    }
+                }
+                ev = events.next() => {
+                    match ev {
+                        Some(HarnessEvent::Exited { code: c }) => { code = c; break; }
+                        Some(ev) => self.on_event(ev).await,
+                        None => break,
+                    }
+                }
+                _ = tick.tick() => {
+                    if self.dirty {
+                        self.flush(false).await;
+                    }
+                }
+            }
+        }
+        self.finish(code).await;
+        if let Some(r) = shutdown_reply {
+            let _ = r.send(());
+        }
+    }
+
+    /// Persist + broadcast the streaming assistant message; `final_` closes it.
+    async fn flush(&mut self, final_: bool) {
+        let Some(mut e) = self.cur.take() else { return };
+        if !self.dirty && !final_ {
+            self.cur = Some(e);
+            return;
+        }
+        if let TranscriptKind::AssistantText { partial, .. } = &mut e.kind {
+            *partial = !final_;
+        }
+        self.dirty = false;
+        match self.state.store.upsert_transcript(&e).await {
+            Ok(()) => self
+                .state
+                .publish(Event::TranscriptAppended { entry: e.clone() }),
+            Err(err) => tracing::warn!(error = %err, "upsert transcript failed"),
+        }
+        if !final_ {
+            self.cur = Some(e);
+        }
+    }
+
+    async fn append(&self, kind: TranscriptKind) {
+        match self
+            .state
+            .store
+            .append_transcript(self.tid(), Some(self.sid()), kind)
+            .await
+        {
+            Ok(entry) => self.state.publish(Event::TranscriptAppended { entry }),
+            Err(e) => tracing::warn!(error = %e, "append transcript failed"),
+        }
+    }
+
+    async fn on_event(&mut self, ev: HarnessEvent) {
+        self.handle.touch();
+        match ev {
+            HarnessEvent::Init {
+                harness_id, model, ..
+            } => {
+                if let Err(e) = self
+                    .state
+                    .store
+                    .set_harness_session_id(self.sid(), &harness_id)
+                    .await
+                {
+                    tracing::warn!(error = %e, "store harness id failed");
+                }
+                let text = match model {
+                    Some(m) => format!("session started (model {m})"),
+                    None => "session started".to_string(),
+                };
+                self.state
+                    .system_note(self.tid(), Some(self.sid()), SystemLevel::Info, text)
+                    .await;
+            }
+            HarnessEvent::AssistantText { delta } => {
+                self.last_text.push_str(&delta);
+                if let Some(TranscriptEntry {
+                    kind: TranscriptKind::AssistantText { text, .. },
+                    ..
+                }) = self.cur.as_mut()
+                {
+                    text.push_str(&delta);
+                    self.dirty = true;
+                } else {
+                    let kind = TranscriptKind::AssistantText {
+                        message_id: format!("msg_{}", ulid::Ulid::new()),
+                        text: delta,
+                        partial: true,
+                    };
+                    match self
+                        .state
+                        .store
+                        .append_transcript(self.tid(), Some(self.sid()), kind)
+                        .await
+                    {
+                        Ok(entry) => {
+                            self.state.publish(Event::TranscriptAppended {
+                                entry: entry.clone(),
+                            });
+                            self.cur = Some(entry);
+                            self.dirty = false;
+                        }
+                        Err(e) => tracing::warn!(error = %e, "append assistant failed"),
+                    }
+                }
+            }
+            HarnessEvent::ToolUse { id, name, input } => {
+                self.flush(true).await;
+                self.append(TranscriptKind::ToolUse {
+                    tool_use_id: id,
+                    name,
+                    input,
+                })
+                .await;
+            }
+            HarnessEvent::ToolResult { id, ok, summary } => {
+                self.flush(true).await;
+                self.append(TranscriptKind::ToolResult {
+                    tool_use_id: id,
+                    ok,
+                    summary,
+                })
+                .await;
+            }
+            HarnessEvent::PermissionRequest {
+                id,
+                tool,
+                input,
+                reply,
+            } => {
+                self.flush(true).await;
+                let state = self.state.clone();
+                let sid = self.sid().clone();
+                tokio::spawn(async move {
+                    match state
+                        .request_permission(&sid, &tool, Some(&id), input)
+                        .await
+                    {
+                        Ok(res) => {
+                            reply.send(res.decision);
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "permission request failed");
+                            reply.send(orch_core::Decision::Deny);
+                        }
+                    }
+                });
+            }
+            HarnessEvent::TurnEnd { stop_reason, usage } => self.turn_end(stop_reason, usage).await,
+            HarnessEvent::Error { message } => {
+                self.flush(true).await;
+                self.turn_errored = true;
+                self.state
+                    .system_note(self.tid(), Some(self.sid()), SystemLevel::Error, message)
+                    .await;
+                let (sid, tid) = (self.sid().clone(), self.tid().clone());
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Errored)
+                    .await;
+            }
+            HarnessEvent::Exited { .. } => {}
+        }
+    }
+
+    async fn turn_end(&mut self, stop_reason: String, usage: Usage) {
+        self.flush(true).await;
+        let remaining = self.handle.end_turn();
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        if let Err(e) = self.state.store.add_session_usage(&sid, &usage).await {
+            tracing::warn!(error = %e, "add usage failed");
+        }
+        if stop_reason == "aborted_streaming" {
+            self.state
+                .system_note(&tid, Some(&sid), SystemLevel::Info, "turn interrupted")
+                .await;
+        }
+        let summary = summarize(&self.last_text);
+        self.last_text.clear();
+        if let Err(e) = self
+            .state
+            .take_turn_snapshot(&tid, Some(sid.clone()), usage, summary)
+            .await
+        {
+            tracing::warn!(%tid, error = %e, "turn snapshot failed");
+            self.state
+                .system_note(
+                    &tid,
+                    Some(&sid),
+                    SystemLevel::Warning,
+                    format!("snapshot failed: {e}"),
+                )
+                .await;
+        }
+        if remaining == 0 {
+            let st = if self.turn_errored {
+                AgentState::Errored
+            } else {
+                AgentState::Idle
+            };
+            self.state.set_agent_state(&sid, &tid, st).await;
+        } else {
+            self.state.emit_task_updated_quiet(&tid).await;
+        }
+    }
+
+    /// Process is gone: clean up registry, permissions and (if unexpected) state.
+    async fn finish(&mut self, code: Option<i32>) {
+        self.flush(true).await;
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        {
+            let mut s = lock(&self.state.sessions);
+            if s.get(&tid).is_some_and(|h| Arc::ptr_eq(h, &self.handle)) {
+                s.remove(&tid);
+            }
+        }
+        self.state
+            .deny_session_permissions(&sid, "agent session ended")
+            .await;
+        let mode = *lock(&self.handle.exit_mode);
+        match mode {
+            Some(ExitMode::Reap) | Some(ExitMode::Daemon) => {}
+            Some(ExitMode::Done) => {
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Stopped)
+                    .await;
+            }
+            None => {
+                self.state
+                    .system_note(
+                        &tid,
+                        Some(&sid),
+                        SystemLevel::Warning,
+                        format!("agent process exited (code {code:?})"),
+                    )
+                    .await;
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Stopped)
+                    .await;
+            }
+        }
+    }
+}

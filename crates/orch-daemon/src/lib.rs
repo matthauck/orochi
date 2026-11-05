@@ -1,15 +1,214 @@
-//! orch-daemon: supervisor, HTTP/WS API (see docs/api.md), orch MCP approve server.
-//! Stub: the daemon agent fills this in.
+//! orch-daemon: supervisor, event bus, HTTP/WS + Unix-socket API (docs/api.md) and the
+//! `orch mcp-approve` MCP server implementation.
 
+pub mod api;
+pub mod auth;
+pub mod bus;
+pub mod client;
+pub mod error;
+pub mod mcp;
+mod permissions;
+mod repos;
+mod snapshots;
+pub mod state;
+mod supervisor;
+mod tasks;
+
+pub use api::router;
+pub use mcp::mcp_approve;
+pub use state::{AppState, DaemonInfo, Resolution};
+pub use supervisor::{ExitMode, SessionHandle};
+pub use tasks::CreateTask;
+
+use anyhow::Context;
 use orch_core::Config;
+use orch_harness::claude::{ClaudeAdapter, ClaudeConfig};
+use orch_harness::Harness;
+use orch_store::Store;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
-/// Run the daemon until shutdown. TODO.
-pub async fn run(_config: Config) -> anyhow::Result<()> {
-    anyhow::bail!("daemon not implemented")
+/// Resolve the web client dir: `ORCH_WEB_DIR`, config `web_dir`, then `web/dist` near the
+/// executable or cwd (dev checkouts). Returns the first that has an `index.html`, else the
+/// configured one (so it can appear later), else `None`.
+pub fn resolve_web_dir(config: &Config) -> Option<PathBuf> {
+    let configured = std::env::var_os("ORCH_WEB_DIR")
+        .map(PathBuf::from)
+        .or_else(|| config.web_dir.clone())
+        .map(|p| repos::expand_home(&p));
+    if let Some(p) = &configured {
+        if p.join("index.html").is_file() {
+            return configured;
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        candidates.extend(exe.ancestors().skip(1).take(5).map(|a| a.join("web/dist")));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("web/dist"));
+    }
+    candidates
+        .into_iter()
+        .find(|c| c.join("index.html").is_file())
+        .or(configured)
 }
 
-/// Stdio MCP server exposing the `approve` tool; forwards to the daemon via
-/// `POST /internal/permissions`. TODO.
-pub async fn mcp_approve(_session: String, _daemon_url: String) -> anyhow::Result<()> {
-    anyhow::bail!("mcp-approve not implemented")
+/// URL that child processes (hooks, MCP server) use to reach a daemon bound at `addr`.
+pub fn client_url(addr: &std::net::SocketAddr) -> String {
+    let ip = match addr.ip() {
+        ip if ip.is_unspecified() && ip.is_ipv6() => "[::1]".to_string(),
+        ip if ip.is_unspecified() => "127.0.0.1".to_string(),
+        ip if ip.is_ipv6() => format!("[{ip}]"),
+        ip => ip.to_string(),
+    };
+    format!("http://{ip}:{}", addr.port())
+}
+
+/// Serve the router on a TCP listener until the state's shutdown flag flips.
+pub async fn serve_tcp(
+    state: Arc<AppState>,
+    listener: tokio::net::TcpListener,
+) -> std::io::Result<()> {
+    let mut stop = state.shutdown.subscribe();
+    axum::serve(listener, router(state).into_make_service())
+        .with_graceful_shutdown(async move {
+            let _ = stop.wait_for(|v| *v).await;
+        })
+        .await
+}
+
+/// Serve the same router on a Unix socket.
+pub async fn serve_unix(
+    state: Arc<AppState>,
+    listener: tokio::net::UnixListener,
+) -> std::io::Result<()> {
+    let mut stop = state.shutdown.subscribe();
+    axum::serve(listener, router(state).into_make_service())
+        .with_graceful_shutdown(async move {
+            let _ = stop.wait_for(|v| *v).await;
+        })
+        .await
+}
+
+fn bind_unix(path: &Path) -> anyhow::Result<tokio::net::UnixListener> {
+    let _ = std::fs::remove_file(path);
+    let l = tokio::net::UnixListener::bind(path)
+        .with_context(|| format!("binding unix socket {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(l)
+}
+
+/// Background maintenance: idle reaping and snapshot retention.
+fn spawn_maintenance(state: Arc<AppState>) {
+    tokio::spawn({
+        let state = state.clone();
+        async move {
+            let mut t = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                t.tick().await;
+                let mins = u64::from(state.config.idle_reap_minutes);
+                if mins > 0 {
+                    state.reap_idle(Duration::from_secs(mins * 60)).await;
+                }
+            }
+        }
+    });
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            t.tick().await;
+            let n = state.prune_expired_snapshots().await;
+            if n > 0 {
+                tracing::info!(pruned = n, "pruned expired snapshot refs");
+            }
+        }
+    });
+}
+
+async fn shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = async {
+            match term.as_mut() {
+                Some(t) => { t.recv().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
+    }
+}
+
+/// Run the daemon until SIGINT/SIGTERM.
+pub async fn run(config: Config) -> anyhow::Result<()> {
+    let data_dir = config.data_dir();
+    std::fs::create_dir_all(&data_dir)?;
+    let token_path = config.token_path();
+    let token = auth::load_or_create_token(&token_path).context("token file")?;
+    let store = Store::open(&config.db_path())
+        .await
+        .context("opening database")?;
+
+    let listener = tokio::net::TcpListener::bind(&config.bind)
+        .await
+        .with_context(|| format!("binding {}", config.bind))?;
+    let addr = listener.local_addr()?;
+    let socket_path = data_dir.join("orch.sock");
+    let unix = bind_unix(&socket_path)?;
+    let url = client_url(&addr);
+
+    let orch_bin = std::env::var_os("ORCH_BIN")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("orch"));
+    let mut cc = ClaudeConfig::new(orch_bin, url.clone(), token_path.clone());
+    cc.binary = config.claude_bin.clone().into();
+    cc.runtime_dir = data_dir.join("run");
+    let adapter = ClaudeAdapter::new(cc);
+    match adapter.check_version().await {
+        Ok((a, b, c)) => tracing::info!("claude {a}.{b}.{c} found"),
+        Err(e) => tracing::warn!("claude version check failed: {e} (sessions may not start)"),
+    }
+    let harness: Arc<dyn Harness> = Arc::new(adapter);
+
+    let info = DaemonInfo {
+        data_dir: data_dir.clone(),
+        token_path,
+        socket_path: socket_path.clone(),
+        url: url.clone(),
+        web_dir: resolve_web_dir(&config),
+    };
+    match &info.web_dir {
+        Some(d) => tracing::info!("serving web client from {}", d.display()),
+        None => tracing::info!("no web client found (run `npm run build` in web/)"),
+    }
+    let state = AppState::new(config, store, harness, token, info);
+    state.recover().await.context("recovering sessions")?;
+    state.dispatch_all_queues().await;
+    spawn_maintenance(state.clone());
+
+    tracing::info!(
+        "orch daemon listening on {addr} and {}",
+        socket_path.display()
+    );
+    let http = tokio::spawn(serve_tcp(state.clone(), listener));
+    let sock = tokio::spawn(serve_unix(state.clone(), unix));
+
+    shutdown_signal().await;
+    tracing::info!("shutting down");
+    state.shutdown_all().await;
+    let _ = state.shutdown.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let _ = http.await;
+        let _ = sock.await;
+    })
+    .await;
+    let _ = std::fs::remove_file(&socket_path);
+    Ok(())
 }

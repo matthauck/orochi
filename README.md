@@ -4,18 +4,34 @@ A personal, keyboard-first control plane for agent-driven development: a long-ru
 
 ## Status
 
-Pre-M1 skeleton. The workspace compiles; `orch-core` (domain types, events, config) is real; other crates are stubs being filled in. The API contract is in [docs/api.md](docs/api.md).
+M1 daemon + CLI implemented: repo registry (bare clones + worktree pool), tasks leased to slots, Claude Code sessions over stream-json with permission routing, turn snapshots and diffs, HTTP/WS/Unix-socket API ([docs/api.md](docs/api.md)). The web client in `web/` is built separately.
 
 ## Build
 
 ```sh
-cargo build
-cargo test
-cargo clippy --workspace --all-targets
-cargo run -p orch-cli -- --help      # binary is `orch`
+cargo build                                   # binary: target/debug/orch
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+(cd web && npm install && npm run build)      # optional: web client, served by the daemon
 ```
 
-Requires a recent stable Rust and the `git` CLI. The web client lives in `web/` (Svelte 5 + Vite).
+Requires a recent stable Rust, the `git` CLI and Claude Code (`claude` >= 2.1) logged in.
+
+## Quickstart
+
+```sh
+export PATH="$PWD/target/debug:$PATH"
+orch daemon                          # detached; add --foreground to stay attached (logs: <data dir>/daemon.log)
+orch token --url                     # prints http://127.0.0.1:7878/?token=...  (open it: the web client stores the token)
+orch repo add git@github.com:you/project.git     # bare clone + 3 worktree slots under ~/src/<host>/<owner>/<repo>
+orch repo list
+orch task new --repo project "Fix the flaky test in tests/net.rs"
+orch task list
+```
+
+Then open the URL from `orch token --url` in a browser to watch the transcript, approve permission prompts and review diffs. `orch service install` writes a launchd plist (macOS) or systemd user unit (Linux) and prints the command to load it.
+
+Config is optional: `~/.config/orch/config.toml` (override with `ORCH_CONFIG`), data in `~/.local/share/orch` (`ORCH_DATA_DIR`): `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `idle_reap_minutes`, `snapshot_retention_days`, `web_dir` (or `ORCH_WEB_DIR`). See `crates/orch-core/src/config.rs`.
 
 ## Layout
 

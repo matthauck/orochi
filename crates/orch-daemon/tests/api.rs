@@ -1,0 +1,1020 @@
+//! Integration tests: real HTTP server on an ephemeral port, FakeHarness, tempdir git repos.
+
+use orch_core::{Config, TaskId};
+use orch_daemon::{AppState, DaemonInfo};
+use orch_harness::fake::FakeHarness;
+use orch_harness::HarnessEvent;
+use orch_store::Store;
+use serde_json::{json, Value};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn make_remote(base: &Path) -> PathBuf {
+    let remote = base.join("origin").join("proj");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "main"]);
+    std::fs::write(remote.join("README.md"), "# proj\n").unwrap();
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "init"]);
+    remote
+}
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    state: Arc<AppState>,
+    base: String,
+    addr: std::net::SocketAddr,
+    http: reqwest::Client,
+    fake: FakeHarness,
+    remote: PathBuf,
+    store: Store,
+    config: Config,
+}
+
+const TOKEN: &str = "testtoken";
+
+async fn start_state(
+    config: &Config,
+    store: &Store,
+    fake: &FakeHarness,
+    tmp: &Path,
+    url: &str,
+) -> Arc<AppState> {
+    let info = DaemonInfo {
+        data_dir: tmp.join("data"),
+        token_path: tmp.join("data/token"),
+        socket_path: tmp.join("data/orch.sock"),
+        url: url.to_string(),
+        web_dir: None,
+    };
+    AppState::new(
+        config.clone(),
+        store.clone(),
+        Arc::new(fake.clone()),
+        TOKEN.to_string(),
+        info,
+    )
+}
+
+async fn setup_with(fake: FakeHarness, pool_size: u32) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let config = Config {
+        repos_root: tmp.path().join("src"),
+        data_dir: Some(tmp.path().join("data")),
+        pool_size,
+        branch_prefix: "tester".into(),
+        ..Config::default()
+    };
+    let store = Store::open_in_memory().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let state = start_state(&config, &store, &fake, tmp.path(), &base).await;
+    tokio::spawn(orch_daemon::serve_tcp(state.clone(), listener));
+    Env {
+        state,
+        base,
+        addr,
+        http: reqwest::Client::new(),
+        fake,
+        remote,
+        store,
+        config,
+        _tmp: tmp,
+    }
+}
+
+async fn setup() -> Env {
+    setup_with(FakeHarness::new(), 2).await
+}
+
+impl Env {
+    async fn req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut rb = self
+            .http
+            .request(m, format!("{}{path}", self.base))
+            .bearer_auth(TOKEN);
+        if let Some(b) = body {
+            rb = rb.json(&b);
+        }
+        let r = rb.send().await.unwrap();
+        let status = r.status().as_u16();
+        let bytes = r.bytes().await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        self.req("GET", path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.req("POST", path, Some(body)).await
+    }
+
+    async fn add_repo(&self) -> Value {
+        let (st, v) = self
+            .post(
+                "/api/repos",
+                json!({"remote_url": self.remote.display().to_string()}),
+            )
+            .await;
+        assert_eq!(st, 201, "{v}");
+        v
+    }
+
+    async fn new_task(&self, repo_id: &str, prompt: &str) -> Value {
+        let (st, v) = self
+            .post("/api/tasks", json!({"repo_id": repo_id, "prompt": prompt}))
+            .await;
+        assert_eq!(st, 201, "{v}");
+        v
+    }
+
+    async fn task(&self, id: &str) -> Value {
+        let (st, v) = self.get(&format!("/api/tasks/{id}")).await;
+        assert_eq!(st, 200, "{v}");
+        v
+    }
+
+    /// Wait until the task has `n` snapshotted turns and is idle.
+    async fn wait_turns(&self, id: &str, n: u64) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..200 {
+            last = self.task(id).await;
+            if last["turn_count"].as_u64() == Some(n) && last["agent_state"] == "idle" {
+                return last;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("task never reached {n} turns idle: {last}");
+    }
+
+    async fn slot_path(&self, repo_id: &str, task: &Value) -> PathBuf {
+        let (_, slots) = self.get(&format!("/api/repos/{repo_id}/slots")).await;
+        let sid = task["slot_id"].as_str().unwrap();
+        let s = slots
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == sid)
+            .unwrap();
+        PathBuf::from(s["path"].as_str().unwrap())
+    }
+}
+
+async fn wait_for<F, Fut>(what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    for _ in 0..200 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn auth_and_errors() {
+    let e = setup().await;
+    let r = e
+        .http
+        .get(format!("{}/api/health", e.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["ok"], true);
+
+    let r = e
+        .http
+        .get(format!("{}/api/repos", e.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "unauthorized");
+    let r = e
+        .http
+        .get(format!("{}/api/repos?token={TOKEN}", e.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let r = e
+        .http
+        .get(format!("{}/api/repos", e.base))
+        .bearer_auth("wrong")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    // internal endpoints need the token too
+    let r = e
+        .http
+        .post(format!("{}/internal/snapshot", e.base))
+        .json(&json!({"task_id": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+
+    let (st, v) = e.get("/api/tasks/nope").await;
+    assert_eq!(st, 404);
+    assert_eq!(v["error"]["code"], "not_found");
+    let (st, v) = e.get("/api/nonsense").await;
+    assert_eq!(st, 404);
+    assert_eq!(v["error"]["code"], "not_found");
+    let (st, v) = e.post("/api/tasks", json!({"nope": 1})).await;
+    assert_eq!(st, 400);
+    assert_eq!(v["error"]["code"], "bad_request");
+
+    // SPA placeholder page when no web build is configured
+    let r = e.http.get(format!("{}/", e.base)).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.text().await.unwrap().contains("npm run build"));
+}
+
+#[tokio::test]
+async fn repo_add_duplicate_and_discover() {
+    let e = setup().await;
+    let v = e.add_repo().await;
+    assert_eq!(v["repo"]["name"], "proj");
+    assert_eq!(v["repo"]["default_branch"], "main");
+    assert_eq!(v["slots"].as_array().unwrap().len(), 2);
+    assert_eq!(v["slots"][0]["state"], "free");
+
+    let (st, v) = e
+        .post(
+            "/api/repos",
+            json!({"remote_url": e.remote.display().to_string()}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+
+    let (_, list) = e.get("/api/repos").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (st, v) = e.post("/api/repos/discover", json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["already_known"], 1);
+    assert_eq!(v["imported"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn task_flow_snapshots_and_diff() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+
+    let t = e
+        .new_task(&rid, "Fix the flaky test\nmore detail here")
+        .await;
+    assert_eq!(t["title"], "Fix the flaky test");
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    assert_eq!(v["branch"], "tester/fix-the-flaky-test");
+    assert!(v["base_commit"].is_string());
+    assert_eq!(v["turn"], "me");
+    assert_eq!(v["repo_name"], "proj");
+    assert!(v["slot_id"].is_string());
+
+    // transcript: user prompt, init note, assistant reply
+    let (st, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert_eq!(st, 200);
+    let entries = tr["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["type"], "user_message");
+    assert_eq!(entries[0]["seq"], 1);
+    assert!(entries.iter().any(|x| x["type"] == "assistant_text"
+        && x["partial"] == false
+        && x["text"].as_str().unwrap().contains("Fix the flaky test")));
+    assert_eq!(tr["last_seq"], entries.last().unwrap()["seq"]);
+    let (_, after) = e
+        .get(&format!(
+            "/api/tasks/{tid}/transcript?after={}",
+            tr["last_seq"]
+        ))
+        .await;
+    assert_eq!(after["entries"].as_array().unwrap().len(), 0);
+
+    // inbox lists it (turn == me)
+    let (_, inbox) = e.get("/api/inbox").await;
+    assert!(inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["task_id"] == tid.as_str() && i["kind"] == "turn_finished"));
+
+    // agent "edits" a file, then a second turn snapshots it
+    let slot = e.slot_path(&rid, &v).await;
+    std::fs::write(slot.join("hello.txt"), "hi\n").unwrap();
+    let (st, m) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "go on"}),
+        )
+        .await;
+    assert_eq!(st, 202, "{m}");
+    assert_eq!(m["queued"], false);
+    assert_eq!(m["entry"]["type"], "user_message");
+    e.wait_turns(&tid, 2).await;
+    assert!(e.fake.sent().contains(&"go on".to_string()));
+
+    let (_, turns) = e.get(&format!("/api/tasks/{tid}/turns")).await;
+    let turns = turns.as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["n"], 1);
+    assert_eq!(turns[0]["files_touched"], json!([]));
+    assert_eq!(turns[1]["files_touched"], json!(["hello.txt"]));
+    assert!(turns[1]["snapshot_ref"].is_string());
+
+    // diffs
+    let (st, d) = e
+        .get(&format!("/api/tasks/{tid}/diff?from=turn:1&to=turn:2"))
+        .await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(d["task_id"], tid.as_str());
+    assert_eq!(d["files"][0]["path"], "hello.txt");
+    assert_eq!(d["files"][0]["status"], "added");
+    assert_eq!(d["stats"]["files"], 1);
+    let (_, d) = e.get(&format!("/api/tasks/{tid}/diff")).await;
+    assert_eq!(d["from"], "base");
+    assert_eq!(d["to"], "live");
+    assert_eq!(d["files"][0]["path"], "hello.txt");
+    assert_eq!(d["files"][0]["hunks"][0]["lines"][0]["kind"], "add");
+    let (st, _) = e.get(&format!("/api/tasks/{tid}/diff?from=bogus")).await;
+    assert_eq!(st, 400);
+    let (st, _) = e.get(&format!("/api/tasks/{tid}/diff?to=turn:9")).await;
+    assert_eq!(st, 404);
+
+    // seen
+    let (st, s) = e.post(&format!("/api/tasks/{tid}/seen"), json!({})).await;
+    assert_eq!(st, 200);
+    assert_eq!(s["seen_turn"], 2);
+    let (_, d) = e
+        .get(&format!("/api/tasks/{tid}/diff?from=seen&to=live"))
+        .await;
+    assert_eq!(d["files"].as_array().unwrap().len(), 0);
+
+    // usage + interrupt + list filters
+    let (st, u) = e.get("/api/usage").await;
+    assert_eq!(st, 200);
+    assert!(u["days"].is_array() && u["total"]["cost_usd"].is_number());
+    let (st, i) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert_eq!((st, i["ok"].clone()), (200, json!(true)));
+    let (_, list) = e.get(&format!("/api/tasks?repo_id={rid}&turn=me")).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (_, list) = e.get("/api/tasks?turn=agent").await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn streaming_transcript_mapping() {
+    use orch_core::Usage;
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::AssistantText {
+            delta: "Hel".into(),
+        },
+        HarnessEvent::AssistantText { delta: "lo".into() },
+        HarnessEvent::ToolUse {
+            id: "toolu_1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "ls"}),
+        },
+        HarnessEvent::ToolResult {
+            id: "toolu_1".into(),
+            ok: true,
+            summary: "a b".into(),
+        },
+        HarnessEvent::AssistantText {
+            delta: "done".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cost_usd: 0.25,
+                ..Usage::default()
+            },
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap();
+    e.wait_turns(tid, 1).await;
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let kinds: Vec<(String, String)> = tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] != "system")
+        .map(|x| {
+            (
+                x["type"].as_str().unwrap().to_string(),
+                x["text"]
+                    .as_str()
+                    .or(x["tool_use_id"].as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("user_message".into(), "hello".into()),
+            ("assistant_text".into(), "Hello".into()),
+            ("tool_use".into(), "toolu_1".into()),
+            ("tool_result".into(), "toolu_1".into()),
+            ("assistant_text".into(), "done".into()),
+        ]
+    );
+    assert!(tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] == "assistant_text")
+        .all(|x| x["partial"] == false));
+    let (_, u) = e.get("/api/usage").await;
+    assert_eq!(u["total"]["output_tokens"], 5);
+    assert_eq!(u["days"][0]["sessions"], 1);
+    let (_, turns) = e.get(&format!("/api/tasks/{tid}/turns")).await;
+    assert_eq!(turns[0]["usage"]["cost_usd"], 0.25);
+    assert_eq!(turns[0]["summary"], "Hellodone");
+}
+
+#[tokio::test]
+async fn permission_roundtrip() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "do things")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let input = json!({"file_path": "/x/hello.txt", "content": "hi\n"});
+    let body = json!({"session_id": session.id, "tool_name": "Write", "input": input, "tool_use_id": "toolu_9"});
+    let (http, base) = (e.http.clone(), e.base.clone());
+    let b = body.clone();
+    let pending = tokio::spawn(async move {
+        http.post(format!("{base}/internal/permissions"))
+            .bearer_auth(TOKEN)
+            .json(&b)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+
+    let mut perm = Value::Null;
+    for _ in 0..100 {
+        let (_, list) = e.get("/api/permissions").await;
+        if let Some(p) = list.as_array().and_then(|a| a.first()) {
+            perm = p.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(perm["tool"], "Write", "no pending permission appeared");
+    assert_eq!(perm["task_id"], tid.as_str());
+    assert_eq!(perm["input"], input);
+    let pid = perm["id"].as_str().unwrap();
+    assert!(!pending.is_finished(), "long-poll must stay open");
+
+    let v = e.task(&tid).await;
+    assert_eq!(v["agent_state"], "waiting_permission");
+    assert_eq!(v["pending_permissions"], 1);
+    assert_eq!(v["turn"], "me");
+    let (_, inbox) = e.get("/api/inbox").await;
+    assert!(inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["kind"] == "permission" && i["permission_id"] == pid));
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert!(tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["type"] == "permission_prompt"
+            && x["permission_id"] == pid
+            && x["decision"].is_null()));
+
+    let (st, r) = e
+        .post(
+            &format!("/api/permissions/{pid}"),
+            json!({"decision": "allow", "remember": true}),
+        )
+        .await;
+    assert_eq!((st, r["ok"].clone()), (200, json!(true)));
+    let res = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res, json!({"behavior": "allow", "updatedInput": input}));
+
+    let (st, r) = e
+        .post(
+            &format!("/api/permissions/{pid}"),
+            json!({"decision": "deny"}),
+        )
+        .await;
+    assert_eq!(st, 409, "{r}");
+    let (st, _) = e
+        .post("/api/permissions/nonexistent", json!({"decision": "deny"}))
+        .await;
+    assert_eq!(st, 404);
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert!(tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["type"] == "permission_prompt" && x["decision"] == "allow"));
+    assert_eq!(e.task(&tid).await["pending_permissions"], 0);
+
+    // remembered -> auto-allowed immediately
+    let r: Value = tokio::time::timeout(
+        Duration::from_secs(5),
+        e.http
+            .post(format!("{}/internal/permissions", e.base))
+            .bearer_auth(TOKEN)
+            .json(&body)
+            .send(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(r["behavior"], "allow");
+
+    // a different tool: deny with a message
+    let (http, base) = (e.http.clone(), e.base.clone());
+    let b =
+        json!({"session_id": session.id, "tool_name": "Bash", "input": {"command": "rm -rf x"}});
+    let pending = tokio::spawn(async move {
+        http.post(format!("{base}/internal/permissions"))
+            .bearer_auth(TOKEN)
+            .json(&b)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    let mut pid2 = String::new();
+    for _ in 0..100 {
+        let (_, list) = e.get("/api/permissions").await;
+        if let Some(p) = list.as_array().and_then(|a| a.first()) {
+            pid2 = p["id"].as_str().unwrap().to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!pid2.is_empty());
+    e.post(
+        &format!("/api/permissions/{pid2}"),
+        json!({"decision": "deny", "message": "too risky"}),
+    )
+    .await;
+    let res = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res, json!({"behavior": "deny", "message": "too risky"}));
+
+    // audit trail has the decisions
+    let audit = e
+        .store
+        .list_audit(Some("permission_decision"), 10)
+        .await
+        .unwrap();
+    assert!(audit.len() >= 3, "{audit:?}");
+}
+
+#[tokio::test]
+async fn dropped_longpoll_denies_permission() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "x").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let http = e.http.clone();
+    let url = format!("{}/internal/permissions", e.base);
+    let b = json!({"session_id": session.id, "tool_name": "Bash", "input": {"command": "ls -la"}});
+    let h = tokio::spawn(async move {
+        let _ = http.post(url).bearer_auth(TOKEN).json(&b).send().await;
+    });
+    wait_for("pending permission", || async {
+        !e.get("/api/permissions")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    h.abort(); // client goes away
+    wait_for("permission auto-denied", || async {
+        e.get("/api/permissions")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    assert_ne!(e.task(&tid).await["agent_state"], "waiting_permission");
+}
+
+#[tokio::test]
+async fn done_releases_slot_and_starts_queued_task() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let a = e.new_task(&rid, "task a").await;
+    let aid = a["id"].as_str().unwrap().to_string();
+    assert!(a["slot_id"].is_string());
+    let b = e.new_task(&rid, "task b").await;
+    let bid = b["id"].as_str().unwrap().to_string();
+    assert!(b["slot_id"].is_null());
+    assert_eq!(b["turn"], "others");
+    let av = e.wait_turns(&aid, 1).await;
+    // queued task can't be messaged or diffed yet
+    let (st, _) = e
+        .post(&format!("/api/tasks/{bid}/messages"), json!({"text": "hi"}))
+        .await;
+    assert_eq!(st, 409);
+    let (st, _) = e.get(&format!("/api/tasks/{bid}/diff")).await;
+    assert_eq!(st, 409);
+
+    // unsaved work blocks `done` unless forced
+    let slot = e.slot_path(&rid, &av).await;
+    std::fs::write(slot.join("scratch.txt"), "wip").unwrap();
+    let (st, err) = e.post(&format!("/api/tasks/{aid}/done"), json!({})).await;
+    assert_eq!(st, 409, "{err}");
+    assert_eq!(err["error"]["code"], "conflict");
+    assert!(err["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("uncommitted"));
+    assert!(e.task(&bid).await["slot_id"].is_null());
+    let (st, done) = e
+        .post(&format!("/api/tasks/{aid}/done?force=true"), Value::Null)
+        .await;
+    assert_eq!(st, 200, "{done}");
+    assert_eq!(done["turn"], "nobody");
+    assert!(done["done_at"].is_string());
+    assert!(done["slot_id"].is_null());
+
+    // B gets the slot and runs
+    let bv = e.wait_turns(&bid, 1).await;
+    assert!(bv["slot_id"].is_string());
+    assert_eq!(bv["slot_name"], "00");
+    assert!(!slot.join("scratch.txt").exists(), "slot was reset");
+    // A is gone from the default list, present with include_done
+    let (_, list) = e.get("/api/tasks").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (_, list) = e.get("/api/tasks?include_done=true").await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    // A's snapshot refs are kept (retention 7d) and idempotent done works
+    let (st, _) = e.post(&format!("/api/tasks/{aid}/done"), json!({})).await;
+    assert_eq!(st, 200);
+    // messaging a done task is a conflict
+    let (st, _) = e
+        .post(&format!("/api/tasks/{aid}/messages"), json!({"text": "x"}))
+        .await;
+    assert_eq!(st, 409);
+    assert!(e.fake.started() == 2);
+    // done B cleanly (no changes)
+    let (st, d) = e
+        .post(&format!("/api/tasks/{bid}/done"), json!({"force": false}))
+        .await;
+    assert_eq!(st, 200, "{d}");
+    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
+    assert_eq!(slots[0]["state"], "free");
+}
+
+#[tokio::test]
+async fn hook_snapshot_is_idempotent() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "hook me").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    // the TurnEnd snapshot already covers the tree: hook is a no-op
+    let (st, r) = e
+        .post(
+            "/internal/snapshot",
+            json!({"task_id": tid, "reason": "stop"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["created"], false);
+    assert_eq!(e.task(&tid).await["turn_count"], 1);
+    // a change made outside a turn gets one new snapshot, once
+    let slot = e.slot_path(&rid, &v).await;
+    std::fs::write(slot.join("a.txt"), "a").unwrap();
+    let (_, r) = e
+        .post(
+            "/internal/snapshot",
+            json!({"task_id": tid, "reason": "manual"}),
+        )
+        .await;
+    assert_eq!(r["created"], true);
+    assert_eq!(r["turn"]["n"], 2);
+    assert_eq!(r["turn"]["files_touched"], json!(["a.txt"]));
+    let (_, r) = e
+        .post(
+            "/internal/snapshot",
+            json!({"task_id": tid, "reason": "post_tool_use"}),
+        )
+        .await;
+    assert_eq!(r["created"], false);
+    assert_eq!(e.task(&tid).await["turn_count"], 2);
+    let (st, _) = e
+        .post("/internal/snapshot", json!({"task_id": "missing"}))
+        .await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn reap_resume_and_restart_recovery() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "first")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let task_id = TaskId(tid.clone());
+
+    // idle reap: process goes away, task stays idle
+    assert!(e.state.session_handle(&task_id).is_some());
+    assert_eq!(e.state.reap_idle(Duration::ZERO).await, 1);
+    assert!(e.state.session_handle(&task_id).is_none());
+    assert_eq!(e.task(&tid).await["agent_state"], "idle");
+    assert!(e.fake.resumed().is_empty());
+    // next message transparently resumes it
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&tid, 2).await;
+    assert_eq!(e.fake.resumed(), vec!["fake-0".to_string()]);
+
+    // daemon restart: processes stop, state stays active, new daemon resumes them
+    e.state.shutdown_all().await;
+    assert!(e.state.session_handle(&task_id).is_none());
+    assert_eq!(e.task(&tid).await["agent_state"], "idle");
+    let tmp = e._tmp.path().to_path_buf();
+    let state2 = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+    state2.recover().await.unwrap();
+    assert!(state2.session_handle(&task_id).is_some());
+    assert_eq!(e.fake.resumed().len(), 2);
+    let (queued, _) = state2
+        .send_message(&task_id, "after restart".into())
+        .await
+        .unwrap();
+    assert!(!queued);
+    wait_for("third turn", || async {
+        e.task(&tid).await["turn_count"] == 3
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn restart_denies_stale_permissions() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let a = e.new_task(&rid, "a").await;
+    let aid = a["id"].as_str().unwrap().to_string();
+    e.wait_turns(&aid, 1).await;
+    let b = e.new_task(&rid, "b").await;
+    assert!(b["slot_id"].is_null());
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(aid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    // leave a permission pending, then "crash" (shutdown_all denies on session end)
+    let perm = e
+        .store
+        .create_permission(
+            &TaskId(aid.clone()),
+            &session.id,
+            "Bash",
+            None,
+            &json!({"command": "ls"}),
+        )
+        .await
+        .unwrap();
+    let tmp = e._tmp.path().to_path_buf();
+    let state2 = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+    state2.recover().await.unwrap();
+    let rec = e.store.get_permission(&perm.id).await.unwrap();
+    assert_eq!(rec.decision, Some(orch_core::Decision::Deny));
+    assert_eq!(rec.message.as_deref(), Some("daemon restarted"));
+}
+
+/// Minimal WebSocket client (no extra deps): handshake + unmasked server text frames.
+async fn ws_connect(addr: std::net::SocketAddr) -> tokio::io::BufReader<tokio::net::TcpStream> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /api/events?token={TOKEN} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut r = tokio::io::BufReader::new(s);
+    let mut status = String::new();
+    r.read_line(&mut status).await.unwrap();
+    assert!(status.contains("101"), "handshake failed: {status}");
+    loop {
+        let mut l = String::new();
+        r.read_line(&mut l).await.unwrap();
+        if l == "\r\n" {
+            break;
+        }
+    }
+    r
+}
+
+async fn ws_next(r: &mut tokio::io::BufReader<tokio::net::TcpStream>) -> Option<Value> {
+    use tokio::io::AsyncReadExt;
+    loop {
+        let mut h = [0u8; 2];
+        r.read_exact(&mut h).await.ok()?;
+        let opcode = h[0] & 0x0f;
+        let mut len = u64::from(h[1] & 0x7f);
+        if len == 126 {
+            len = u64::from(r.read_u16().await.ok()?);
+        } else if len == 127 {
+            len = r.read_u64().await.ok()?;
+        }
+        let mut payload = vec![0u8; len as usize];
+        r.read_exact(&mut payload).await.ok()?;
+        match opcode {
+            1 => return serde_json::from_slice(&payload).ok(),
+            8 => return None,
+            _ => continue,
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_streams_events() {
+    let e = setup().await;
+    let mut ws = ws_connect(e.addr).await;
+    let hello = tokio::time::timeout(Duration::from_secs(5), ws_next(&mut ws))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hello["type"], "hello");
+    assert!(hello["version"].is_string());
+
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "stream me")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+
+    let mut seen = std::collections::BTreeSet::new();
+    let collect = async {
+        while let Some(ev) = ws_next(&mut ws).await {
+            let ty = ev["type"].as_str().unwrap().to_string();
+            if ty == "turn_snapshotted" {
+                assert_eq!(ev["task_id"], tid.as_str());
+                assert_eq!(ev["turn"]["n"], 1);
+            }
+            if ty == "task_updated" {
+                assert_eq!(ev["task"]["id"], tid.as_str());
+            }
+            seen.insert(ty);
+            if [
+                "repo_updated",
+                "task_updated",
+                "transcript_appended",
+                "session_state_changed",
+                "turn_snapshotted",
+                "inbox_changed",
+            ]
+            .iter()
+            .all(|k| seen.contains(*k))
+            {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), collect)
+        .await
+        .unwrap_or_else(|_| panic!("missing events; got {seen:?}"));
+
+    // diff_changed arrives when files change in the slot
+    e.wait_turns(&tid, 1).await;
+    let v = e.task(&tid).await;
+    let slot = e.slot_path(repo["repo"]["id"].as_str().unwrap(), &v).await;
+    std::fs::write(slot.join("watched.txt"), "x").unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(ev) = ws_next(&mut ws).await {
+            if ev["type"] == "diff_changed" {
+                return ev;
+            }
+        }
+        Value::Null
+    })
+    .await
+    .expect("diff_changed");
+    assert_eq!(got["task_id"], tid.as_str());
+}
+
+#[tokio::test]
+async fn websocket_requires_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let e = setup().await;
+    let mut s = tokio::net::TcpStream::connect(e.addr).await.unwrap();
+    let req = format!(
+        "GET /api/events HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        e.addr
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 64];
+    let n = s.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("401"));
+}
+
+#[tokio::test]
+async fn unix_socket_serves_same_router() {
+    let e = setup().await;
+    let sock = e._tmp.path().join("t.sock");
+    let l = tokio::net::UnixListener::bind(&sock).unwrap();
+    tokio::spawn(orch_daemon::serve_unix(e.state.clone(), l));
+    let (st, body) = orch_daemon::client::unix_request(&sock, "GET", "/api/repos", TOKEN, None)
+        .await
+        .unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!([]));
+    let (st, _) = orch_daemon::client::unix_request(&sock, "GET", "/api/repos", "bad", None)
+        .await
+        .unwrap();
+    assert_eq!(st, 401);
+}

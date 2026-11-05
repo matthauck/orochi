@@ -1,0 +1,56 @@
+use super::{parse_body, parse_body_or_empty};
+use crate::error::ApiResult;
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use orch_core::{Repo, RepoId, Slot};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub async fn list(State(s): State<Arc<AppState>>) -> ApiResult<Json<Vec<Repo>>> {
+    Ok(Json(s.store.list_repos().await?))
+}
+
+#[derive(Deserialize)]
+struct AddReq {
+    remote_url: String,
+    pool_size: Option<u32>,
+}
+
+pub async fn add(
+    State(s): State<Arc<AppState>>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let req: AddReq = parse_body(&body)?;
+    let (repo, slots) = s.add_repo(&req.remote_url, req.pool_size).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"repo": repo, "slots": slots})),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct DiscoverReq {
+    path: Option<PathBuf>,
+}
+
+pub async fn discover(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: DiscoverReq = parse_body_or_empty(&body)?;
+    let (imported, already) = s.discover_repos(req.path).await?;
+    Ok(Json(
+        json!({"imported": imported, "already_known": already}),
+    ))
+}
+
+pub async fn slots(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<Slot>>> {
+    let id = RepoId(id);
+    s.store.get_repo(&id).await?;
+    Ok(Json(s.store.list_slots(&id).await?))
+}

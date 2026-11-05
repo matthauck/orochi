@@ -10,7 +10,8 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 - **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. The WebSocket also accepts `?token=<token>`. Token lives in `<data_dir>/token` (0600), printed by `orch token`. Missing/invalid -> `401`.
 - **Errors**: non-2xx responses have body `{"error": {"code": "not_found", "message": "task X not found"}}`. Codes: `bad_request` (400), `unauthorized` (401), `not_found` (404), `conflict` (409), `internal` (500).
 - Lists are returned bare (JSON arrays) unless noted. No pagination in v1.
-- Web client static files are served at `/` from `web_dir` if configured (SPA fallback to `index.html`).
+- Web client static files are served at `/` (no auth, SPA fallback to `index.html`) from `ORCH_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.
+- The same router is also served on a Unix socket, `<data_dir>/orch.sock` (0600), for local clients and hooks; bearer auth still applies.
 
 ## Shared shapes
 
@@ -36,7 +37,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null" }
 
-// TranscriptEntry (flat; `type` discriminates). seq is per-task, starts at 1.
+// TranscriptEntry (flat; the daemon also writes `system` entries such as "session started (model ...)", "turn interrupted"; `type` discriminates). seq is per-task, starts at 1.
 { "seq": 1, "task_id": "...", "session_id": "...|null", "ts": "...", "type": "user_message", "text": "...", "queued": false }
 { "seq": 2, "task_id": "...", "session_id": "...", "ts": "...", "type": "assistant_text", "message_id": "msg_1", "text": "...", "partial": false }
 { "seq": 3, ..., "type": "tool_use", "tool_use_id": "toolu_1", "name": "Bash", "input": { "command": "ls" } }
@@ -109,8 +110,8 @@ Interrupt the running turn. `200` -> `{ "ok": true }` (no-op if idle).
 
 ### `POST /api/tasks/:id/done`
 Mark done: stop the session, confirm nothing unpushed/unsaved (unless `force`), run teardown, reset and free the slot, prune snapshot refs per retention.
-Request: `{ "force": false }` (optional body).
-`200` -> `TaskView`. `409` with `{"error":{"code":"conflict","message":"unpushed commits ..."}}` if unsafe and not forced.
+Request: `{ "force": false }` (optional body; `?force=true` also works). `done` on an already-done task is a no-op returning the view. The returned task has `slot_id: null`, `turn: "nobody"`.
+`200` -> `TaskView`. `409` with `{"error":{"code":"conflict","message":"unpushed commits (2): ..., uncommitted changes in 1 file(s) (pass force=true to discard)"}}` if unsafe and not forced (nothing is changed and the session keeps running). Snapshot refs are pruned after `snapshot_retention_days` (config, default 7; 0 = immediately).
 
 ### `POST /api/tasks/:id/seen`
 Record "since I looked": marks the latest snapshot as seen (`seen_turn = turn_count`).
@@ -199,7 +200,7 @@ Per-day totals (UTC dates), newest first, last 30 days, plus overall totals.
 
 ## WebSocket: `GET /api/events` (upgrade)
 
-Auth via `Authorization` header or `?token=<token>`. Server -> client text frames, each one JSON `Event` (`orch_core::Event`, internally tagged by `type`). Client -> server frames are ignored (ping/pong handled at protocol level). On connect the first frame is `hello`. Clients should refetch state (`/api/tasks`, `/api/inbox`) after (re)connecting; events are not replayed. Slow consumers may be dropped and should reconnect.
+Auth via `Authorization` header or `?token=<token>`. Server -> client text frames, each one JSON `Event` (`orch_core::Event`, internally tagged by `type`). Client -> server frames are ignored (ping/pong handled at protocol level). On connect the first frame is `hello`. Clients should refetch state (`/api/tasks`, `/api/inbox`) after (re)connecting; events are not replayed. Slow consumers are dropped (socket closed) and should reconnect; the server also closes all sockets on daemon shutdown.
 
 Event types (`type`) and payloads:
 
@@ -230,6 +231,7 @@ Request (from the MCP `approve` tool call that claude makes via `--permission-pr
 ```
 The daemon creates a `PendingPermission`, emits `permission_requested` + `inbox_changed`, sets the session `waiting_permission`, and **holds the HTTP response open** until the user decides via `POST /api/permissions/:id` (no server-side timeout; the client must use no read timeout; if the connection drops the permission is denied and resolved).
 `200` -> the JSON claude expects as the tool's text result:
+Auto-allow: if the per-task allowlist already covers the call (tool name, plus exact `command` for `Bash`) the response is immediate and no permission is created. `404` for an unknown `session_id`. Every decision (user, allowlist, disconnect, session end) is written to the audit log.
 - allow: `{ "behavior": "allow", "updatedInput": { ...original or edited input... } }`
 - deny:  `{ "behavior": "deny", "message": "User denied" }` (message from the user's decision if given)
 
@@ -237,5 +239,7 @@ The daemon creates a `PendingPermission`, emits `permission_requested` + `inbox_
 
 ### `POST /internal/snapshot`  -- from the `Stop`/`PostToolUse` hook (`orch snapshot <task>`)
 Request: `{ "task_id": "01J...", "reason": "stop|post_tool_use|manual" }`
-Daemon snapshots the slot working tree (see design.md "Snapshots"); idempotent: if the tree is identical to the latest snapshot and `reason != "stop"`, no new turn is created.
-`200` -> `{ "created": true, "turn": TurnRecord|null }`
+Daemon snapshots the slot working tree (see design.md "Snapshots"). To avoid duplicating the snapshot the daemon takes itself when the harness reports `TurnEnd`: while the task's agent is mid-turn the call is a no-op (the `TurnEnd` snapshot will cover it) unless `reason == "manual"`; otherwise a turn is created only if the tree differs from the latest snapshot (any `reason`, including `stop`). `404` for an unknown task.
+`200` -> `{ "created": true|false, "turn": TurnRecord|null }`
+
+The hook command installed by the Claude adapter is `orch snapshot --task <id>` (reason defaults to `stop`); it finds the daemon via `ORCH_SOCKET` / `ORCH_DAEMON_URL` / `ORCH_TOKEN_FILE`, which the daemon sets in the session's environment, and always exits 0.

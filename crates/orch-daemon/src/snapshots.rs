@@ -1,0 +1,156 @@
+//! Turn snapshots, hook snapshots and the fs watcher feeding `diff_changed`.
+
+use crate::error::ApiResult;
+use crate::state::{lock, AppState};
+use orch_core::{now, Event, SessionId, Slot, Task, TaskId, TurnRecord, Usage};
+use orch_git::DiffSide;
+use std::sync::Arc;
+use std::time::Duration;
+
+impl AppState {
+    /// Snapshot the slot as the next turn. `only_if_changed` skips (returns `None`) when the
+    /// working tree equals the previous snapshot (hook path); the TurnEnd path always records.
+    pub(crate) async fn record_snapshot(
+        &self,
+        task_id: &TaskId,
+        session_id: Option<SessionId>,
+        usage: Usage,
+        summary: Option<String>,
+        only_if_changed: bool,
+    ) -> ApiResult<Option<TurnRecord>> {
+        let lock_arc = self.snapshot_lock(task_id);
+        let _g = lock_arc.lock().await;
+        let task = self.store.get_task(task_id).await?;
+        let Some(slot) = self.store.slot_for_task(task_id).await? else {
+            return Ok(None);
+        };
+        let Some(base) = task.base_commit.clone() else {
+            return Ok(None);
+        };
+        let parent = match self.store.latest_turn(task_id).await? {
+            Some(t) => t.snapshot_ref.unwrap_or_else(|| base.clone()),
+            None => base,
+        };
+        let n = self.store.next_turn_number(task_id).await?;
+        let snap = if only_if_changed {
+            match orch_git::snapshot_if_changed(&slot.path, task_id.as_str(), n, &parent).await? {
+                Some(s) => s,
+                None => return Ok(None),
+            }
+        } else {
+            orch_git::snapshot(&slot.path, task_id.as_str(), n, &parent).await?
+        };
+        let files_touched = match orch_git::diff(
+            &slot.path,
+            &DiffSide::commit(parent.clone()),
+            &DiffSide::commit(snap.commit.clone()),
+        )
+        .await
+        {
+            Ok(d) => d.files.into_iter().map(|f| f.path).collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "diff for files_touched failed");
+                vec![]
+            }
+        };
+        let rec = TurnRecord {
+            n,
+            task_id: task_id.clone(),
+            session_id,
+            snapshot_ref: Some(snap.commit),
+            summary,
+            files_touched,
+            usage,
+            created_at: now(),
+        };
+        self.store.record_turn(&rec).await?;
+        self.publish(Event::TurnSnapshotted {
+            task_id: task_id.clone(),
+            turn: rec.clone(),
+        });
+        self.emit_task_updated_quiet(task_id).await;
+        self.publish(Event::InboxChanged);
+        Ok(Some(rec))
+    }
+
+    /// After a harness `TurnEnd`: always record a turn.
+    pub async fn take_turn_snapshot(
+        &self,
+        task_id: &TaskId,
+        session_id: Option<SessionId>,
+        usage: Usage,
+        summary: Option<String>,
+    ) -> ApiResult<Option<TurnRecord>> {
+        self.record_snapshot(task_id, session_id, usage, summary, false)
+            .await
+    }
+
+    /// `POST /internal/snapshot` (Stop / PostToolUse hook, or manual).
+    ///
+    /// While a turn is in flight the harness `TurnEnd` will snapshot, so hook calls are skipped;
+    /// otherwise a snapshot is taken only if the tree changed since the last one, which keeps
+    /// the hook idempotent with the TurnEnd snapshot.
+    pub async fn hook_snapshot(
+        &self,
+        task_id: &TaskId,
+        reason: &str,
+    ) -> ApiResult<Option<TurnRecord>> {
+        let task = self.store.get_task(task_id).await?;
+        if task.done_at.is_some() {
+            return Ok(None);
+        }
+        if reason != "manual" && self.session_handle(task_id).is_some_and(|h| h.running()) {
+            return Ok(None);
+        }
+        let session_id = self
+            .store
+            .latest_session_for_task(task_id)
+            .await?
+            .map(|s| s.id);
+        self.record_snapshot(
+            task_id,
+            session_id,
+            Usage::default(),
+            Some(format!("snapshot ({reason})")),
+            true,
+        )
+        .await
+    }
+
+    /// Watch the slot and emit debounced `diff_changed` events.
+    pub(crate) async fn start_watcher(self: &Arc<Self>, task: &Task, slot: &Slot) {
+        let repo = match self.store.get_repo(&task.repo_id).await {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let excludes = orch_git::RepoConfig::load(&repo.root_path)
+            .map(|c| c.clean_exclude)
+            .unwrap_or_default();
+        let mut watcher =
+            match orch_git::watch_slot(&slot.path, &excludes, Duration::from_millis(500)) {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::warn!(task = %task.id, error = %e, "watch_slot failed");
+                    return;
+                }
+            };
+        let bus = self.bus.clone();
+        let tid = task.id.clone();
+        let handle = tokio::spawn(async move {
+            while watcher.changed().await.is_some() {
+                bus.publish(Event::DiffChanged {
+                    task_id: tid.clone(),
+                });
+            }
+        });
+        if let Some(old) = lock(&self.watchers).insert(task.id.clone(), handle) {
+            old.abort();
+        }
+    }
+
+    pub(crate) fn stop_watcher(&self, task_id: &TaskId) {
+        if let Some(h) = lock(&self.watchers).remove(task_id) {
+            h.abort();
+        }
+    }
+}

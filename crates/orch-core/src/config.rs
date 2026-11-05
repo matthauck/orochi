@@ -2,6 +2,7 @@
 //! Data dir: `~/.local/share/orch` (override `ORCH_DATA_DIR`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,8 +24,13 @@ pub struct Config {
     pub claude_bin: String,
     /// Default permission mode passed to claude.
     pub permission_mode: String,
+    /// Per task-kind permission mode overrides (`work`, `review`, `triage`, `scratch`);
+    /// kinds not listed use `permission_mode`.
+    pub permission_modes: BTreeMap<String, String>,
     /// Optional default model.
     pub model: Option<String>,
+    /// Days to keep snapshot refs after a task is done (0 = prune immediately).
+    pub snapshot_retention_days: u32,
     /// Directory with the built web client to serve at `/` (optional).
     pub web_dir: Option<PathBuf>,
     /// Data dir override (normally derived from ORCH_DATA_DIR / default).
@@ -42,7 +48,12 @@ impl Default for Config {
             idle_reap_minutes: 30,
             claude_bin: "claude".into(),
             permission_mode: "default".into(),
+            permission_modes: BTreeMap::from([
+                ("review".to_string(), "plan".to_string()),
+                ("triage".to_string(), "plan".to_string()),
+            ]),
             model: None,
+            snapshot_retention_days: 7,
             web_dir: None,
             data_dir: None,
         }

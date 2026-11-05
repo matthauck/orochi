@@ -1,0 +1,114 @@
+//! HTTP + WebSocket API (see docs/api.md).
+
+mod diff;
+mod internal;
+mod misc;
+mod repos;
+mod tasks;
+mod ws;
+
+use crate::auth::require_token;
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::{header, StatusCode};
+use axum::middleware;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{any, get, post};
+use axum::{Json, Router};
+use serde::de::DeserializeOwned;
+use std::sync::Arc;
+use tower::ServiceExt;
+use tower_http::services::{ServeDir, ServeFile};
+
+/// Parse a JSON body leniently (empty body -> `T::default()`-style via `empty`), with our error shape.
+pub(crate) fn parse_body<T: DeserializeOwned>(b: &Bytes) -> ApiResult<T> {
+    serde_json::from_slice(b).map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {e}")))
+}
+
+/// Like [`parse_body`] but an empty body is treated as `{}`.
+pub(crate) fn parse_body_or_empty<T: DeserializeOwned>(b: &Bytes) -> ApiResult<T> {
+    if b.iter().all(u8::is_ascii_whitespace) || b.trim_ascii() == b"null" {
+        return parse_body(&Bytes::from_static(b"{}"));
+    }
+    parse_body(b)
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
+}
+
+async fn api_not_found() -> ApiError {
+    ApiError::NotFound("no such endpoint".into())
+}
+
+const NO_WEB: &str = "<!doctype html><meta charset=utf-8><title>orch</title>\
+<body style=\"font-family:system-ui;max-width:40rem;margin:4rem auto;padding:0 1rem\">\
+<h1>orch daemon is running</h1>\
+<p>The web client has not been built. Run <code>npm install &amp;&amp; npm run build</code> in <code>web/</code>, \
+or set <code>web_dir</code> in the config (or <code>ORCH_WEB_DIR</code>) to a built <code>dist</code> directory.</p>\
+<p>The API is available under <code>/api</code> (see docs/api.md).</p></body>";
+
+/// Serve the SPA build with `index.html` fallback; a hint page when it is missing.
+async fn static_files(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let dir = state
+        .info
+        .web_dir
+        .clone()
+        .filter(|d| d.join("index.html").is_file());
+    let Some(dir) = dir else {
+        return (StatusCode::OK, Html(NO_WEB)).into_response();
+    };
+    let index = dir.join("index.html");
+    let svc = ServeDir::new(dir).fallback(ServeFile::new(index));
+    match svc.oneshot(req).await {
+        Ok(r) => r.into_response(),
+        Err(e) => match e {},
+    }
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    let protected = Router::new()
+        // repos
+        .route("/api/repos", get(repos::list).post(repos::add))
+        .route("/api/repos/discover", post(repos::discover))
+        .route("/api/repos/{id}/slots", get(repos::slots))
+        // tasks
+        .route("/api/tasks", get(tasks::list).post(tasks::create))
+        .route("/api/tasks/{id}", get(tasks::get))
+        .route("/api/tasks/{id}/messages", post(tasks::message))
+        .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
+        .route("/api/tasks/{id}/done", post(tasks::done))
+        .route("/api/tasks/{id}/seen", post(tasks::seen))
+        .route("/api/tasks/{id}/transcript", get(tasks::transcript))
+        .route("/api/tasks/{id}/turns", get(tasks::turns))
+        .route("/api/tasks/{id}/diff", get(diff::diff))
+        // permissions / inbox / usage
+        .route("/api/permissions", get(misc::pending_permissions))
+        .route("/api/permissions/{id}", post(misc::decide))
+        .route("/api/inbox", get(misc::inbox))
+        .route("/api/usage", get(misc::usage))
+        .route("/api/events", get(ws::events))
+        // internal
+        .route("/internal/permissions", post(internal::permissions))
+        .route("/internal/snapshot", post(internal::snapshot))
+        .route("/api/{*rest}", any(api_not_found))
+        .layer(middleware::from_fn_with_state(state.clone(), require_token));
+    Router::new()
+        .route("/api/health", get(health))
+        .merge(protected)
+        .fallback(static_files)
+        .layer(
+            tower_http::cors::CorsLayer::new()
+                .allow_origin(tower_http::cors::AllowOrigin::predicate(|o, _| {
+                    // Same-machine dev servers (vite) only.
+                    o.to_str().is_ok_and(|s| {
+                        s.starts_with("http://localhost:") || s.starts_with("http://127.0.0.1:")
+                    })
+                }))
+                .allow_methods(tower_http::cors::Any)
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
+        )
+        .with_state(state)
+}

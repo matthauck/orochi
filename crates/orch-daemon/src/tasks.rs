@@ -1,0 +1,339 @@
+//! Task lifecycle: create -> lease -> prepare -> session; queueing; done.
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use orch_core::event::TaskView;
+use orch_core::transcript::SystemLevel;
+use orch_core::{
+    now, AgentState, Event, RepoId, Session, Slot, Task, TaskId, TaskKind, TranscriptKind,
+};
+use orch_store::{NewTask, TaskFilter, TaskPatch};
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct CreateTask {
+    pub repo_id: RepoId,
+    pub title: Option<String>,
+    pub prompt: String,
+    pub kind: Option<TaskKind>,
+}
+
+fn derive_title(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("task");
+    let mut t: String = line.chars().take(72).collect();
+    if line.chars().count() > 72 {
+        t.push('…');
+    }
+    t
+}
+
+fn describe_unsafe(status: &orch_git::SlotStatus) -> String {
+    let mut parts = Vec::new();
+    if !status.unpushed.is_empty() {
+        parts.push(format!(
+            "unpushed commits ({}): {}",
+            status.unpushed.len(),
+            status
+                .unpushed
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    if !status.uncommitted.is_empty() {
+        parts.push(format!(
+            "uncommitted changes in {} file(s)",
+            status.uncommitted.len()
+        ));
+    }
+    format!("{} (pass force=true to discard)", parts.join(", "))
+}
+
+impl AppState {
+    /// Create a task; leases a slot now if one is free, otherwise queues it.
+    pub async fn create_task(self: &Arc<Self>, req: CreateTask) -> ApiResult<TaskView> {
+        if req.prompt.trim().is_empty() {
+            return Err(ApiError::BadRequest("prompt must not be empty".into()));
+        }
+        self.store.get_repo(&req.repo_id).await?;
+        let title = req
+            .title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| derive_title(&req.prompt));
+        let task = self
+            .store
+            .create_task(&NewTask::new(
+                req.repo_id.clone(),
+                title,
+                req.kind.unwrap_or(TaskKind::Work),
+            ))
+            .await?;
+        let entry = self
+            .store
+            .append_transcript(
+                &task.id,
+                None,
+                TranscriptKind::UserMessage {
+                    text: req.prompt,
+                    queued: false,
+                },
+            )
+            .await?;
+        self.audit(
+            "task_created",
+            Some(task.id.as_str()),
+            serde_json::json!({"repo_id": task.repo_id, "title": task.title}),
+        )
+        .await;
+        self.emit_task_updated(&task.id).await?;
+        self.publish(Event::TranscriptAppended { entry });
+        self.publish(Event::InboxChanged);
+        self.dispatch_queue(&req.repo_id).await;
+        Ok(self.store.get_task_view(&task.id).await?)
+    }
+
+    /// Give free slots of `repo_id` to queued tasks, oldest first.
+    pub async fn dispatch_queue(self: &Arc<Self>, repo_id: &RepoId) {
+        let _g = self.queue_lock.lock().await;
+        let mut queued: Vec<Task> = match self
+            .store
+            .list_tasks(&TaskFilter {
+                repo_id: Some(repo_id.clone()),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(v) => v.into_iter().filter(|t| t.slot_id.is_none()).collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "list queued tasks failed");
+                return;
+            }
+        };
+        queued.sort_by_key(|t| (t.created_at, t.id.clone()));
+        for task in queued {
+            match self.store.lease_free_slot(repo_id, &task.id).await {
+                Ok(Some(slot)) => self.launch_leased(task, slot).await,
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!(error = %e, "lease slot failed");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Dispatch every repo's queue (startup).
+    pub async fn dispatch_all_queues(self: &Arc<Self>) {
+        if let Ok(repos) = self.store.list_repos().await {
+            for r in repos {
+                self.dispatch_queue(&r.id).await;
+            }
+        }
+    }
+
+    async fn launch_leased(self: &Arc<Self>, task: Task, slot: Slot) {
+        let patch = TaskPatch {
+            slot_id: Some(Some(slot.id.clone())),
+            ..Default::default()
+        };
+        if let Err(e) = self.store.update_task(&task.id, &patch).await {
+            tracing::warn!(error = %e, "attach slot failed");
+            return;
+        }
+        let session = match self.store.create_session(&task.id, "claude").await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "create session failed");
+                return;
+            }
+        };
+        self.set_agent_state(&session.id, &task.id, AgentState::Running)
+            .await;
+        let this = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = this.activate(&task, &slot, &session).await {
+                tracing::warn!(task = %task.id, error = %e, "task activation failed");
+                this.system_note(
+                    &task.id,
+                    Some(&session.id),
+                    SystemLevel::Error,
+                    format!("could not start task: {e}"),
+                )
+                .await;
+                this.set_agent_state(&session.id, &task.id, AgentState::Errored)
+                    .await;
+            }
+        });
+    }
+
+    async fn pick_branch(&self, task: &Task) -> ApiResult<String> {
+        let name = orch_git::branch_name(&self.config.branch_prefix, &task.title);
+        let all = self
+            .store
+            .list_tasks(&TaskFilter {
+                include_done: true,
+                ..Default::default()
+            })
+            .await?;
+        let taken = all
+            .iter()
+            .any(|t| t.id != task.id && t.branch.as_deref() == Some(name.as_str()));
+        if !taken {
+            return Ok(name);
+        }
+        let id = task.id.as_str().to_lowercase();
+        let suffix = &id[id.len().saturating_sub(6)..];
+        Ok(format!("{name}-{suffix}"))
+    }
+
+    async fn activate(
+        self: &Arc<Self>,
+        task: &Task,
+        slot: &Slot,
+        session: &Session,
+    ) -> ApiResult<()> {
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "bad .orch/repo.toml; using defaults");
+            Default::default()
+        });
+        let branch = self.pick_branch(task).await?;
+        let prep = orch_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await?;
+        let task = self
+            .store
+            .update_task(
+                &task.id,
+                &TaskPatch {
+                    branch: Some(Some(prep.branch.clone())),
+                    base_commit: Some(Some(prep.base_commit.clone())),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        self.emit_task_updated_quiet(&task.id).await;
+        self.start_watcher(&task, slot).await;
+        let prompt = self
+            .store
+            .list_transcript(&task.id, 0, Some(1))
+            .await?
+            .into_iter()
+            .find_map(|e| match e.kind {
+                TranscriptKind::UserMessage { text, .. } => Some(text),
+                _ => None,
+            });
+        let _g = self.spawn_lock.lock().await;
+        self.spawn_session(&task, slot, session, None, prompt)
+            .await?;
+        Ok(())
+    }
+
+    /// Mark a task done: stop the session, release the slot, prune, start queued work.
+    pub async fn finish_task(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        force: bool,
+    ) -> ApiResult<TaskView> {
+        let task = self.store.get_task(task_id).await?;
+        if task.done_at.is_some() {
+            return Ok(self.store.get_task_view(task_id).await?);
+        }
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let slot = self.store.slot_for_task(task_id).await?;
+        let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
+        if let (Some(slot), false) = (&slot, force) {
+            let status = orch_git::slot_status(&slot.path).await?;
+            if !status.is_clean() {
+                return Err(ApiError::Conflict(describe_unsafe(&status)));
+            }
+        }
+        // Stop the agent first so it cannot write while we reset the slot.
+        if let Some(h) = self.session_handle(task_id) {
+            self.shutdown_session(&h, crate::supervisor::ExitMode::Done)
+                .await;
+        } else if let Some(s) = self.store.latest_session_for_task(task_id).await? {
+            self.deny_session_permissions(&s.id, "task done").await;
+            if s.state != AgentState::Stopped {
+                self.set_agent_state(&s.id, task_id, AgentState::Stopped)
+                    .await;
+            }
+        }
+        self.stop_watcher(task_id);
+        if let Some(slot) = &slot {
+            match orch_git::release_slot(&slot.path, &repo.default_branch, &cfg, force).await {
+                Ok(orch_git::ReleaseOutcome::Released) => {
+                    self.store.release_slot(&slot.id, true).await?;
+                }
+                Ok(orch_git::ReleaseOutcome::NeedsConfirmation { status }) => {
+                    return Err(ApiError::Conflict(describe_unsafe(&status)));
+                }
+                Err(e) => {
+                    if let Err(e2) = self.store.mark_slot_dirty(&slot.id).await {
+                        tracing::warn!(error = %e2, "mark slot dirty failed");
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
+        self.store
+            .update_task(
+                task_id,
+                &TaskPatch {
+                    done_at: Some(Some(now())),
+                    slot_id: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if self.config.snapshot_retention_days == 0 {
+            if let Err(e) = orch_git::prune_snapshots(&repo.bare_path, task_id.as_str()).await {
+                tracing::warn!(error = %e, "prune snapshots failed");
+            }
+        }
+        self.audit(
+            "task_done",
+            Some(task_id.as_str()),
+            serde_json::json!({"forced": force, "slot": slot.as_ref().map(|s| s.name.clone())}),
+        )
+        .await;
+        self.emit_task_updated_quiet(task_id).await;
+        self.publish(Event::InboxChanged);
+        self.dispatch_queue(&repo.id).await;
+        Ok(self.store.get_task_view(task_id).await?)
+    }
+
+    /// Delete snapshot refs of tasks done longer ago than the retention period.
+    pub async fn prune_expired_snapshots(&self) -> usize {
+        let days = i64::from(self.config.snapshot_retention_days);
+        let cutoff = now() - chrono::Duration::days(days);
+        let tasks = match self
+            .store
+            .list_tasks(&TaskFilter {
+                include_done: true,
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(t) => t,
+            Err(_) => return 0,
+        };
+        let mut n = 0;
+        for t in tasks {
+            if !t.done_at.is_some_and(|d| d <= cutoff) {
+                continue;
+            }
+            if let Ok(repo) = self.store.get_repo(&t.repo_id).await {
+                match orch_git::prune_snapshots(&repo.bare_path, t.id.as_str()).await {
+                    Ok(k) => n += k,
+                    Err(e) => tracing::warn!(error = %e, "prune failed"),
+                }
+            }
+        }
+        n
+    }
+}
