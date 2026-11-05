@@ -85,6 +85,19 @@ pub async fn fetch_snapshot(env: &Env, include_done: bool) -> anyhow::Result<Sna
     })
 }
 
+/// Percent-encode a path segment (rule names contain spaces and punctuation).
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn pr_path(k: &PrKey) -> String {
     format!("/api/prs/{}/{}/{}/{}", k.forge, k.owner, k.repo, k.number)
 }
@@ -253,6 +266,7 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 Target::Task(id) => format!("/api/tasks/{id}/snooze"),
                 Target::Pr(k) => format!("{}/snooze", pr_path(k)),
                 Target::Draft(_) => return note("drafts can't be snoozed"),
+                Target::Rule(_) | Target::Firing(_) => return note("rules can't be snoozed"),
             };
             match snooze_body(choice) {
                 Some(b) => {
@@ -338,6 +352,153 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 .await?;
             note("marked as seen")
         }
+        Effect::LoadComments { task } => {
+            let list: Vec<Comment> = env.get(&format!("/api/tasks/{task}/comments")).await?;
+            Ok(vec![Msg::Comments { task, list }])
+        }
+        Effect::CreateComment {
+            task,
+            anchor,
+            quote,
+            body,
+            reply_to,
+        } => {
+            let v = env
+                .send(
+                    "POST",
+                    &format!("/api/tasks/{task}/comments"),
+                    Some(json!({"anchor": anchor, "quote": quote, "body": body, "reply_to": reply_to})),
+                )
+                .await?;
+            let comment: Comment = serde_json::from_value(v)?;
+            Ok(vec![
+                Msg::Server(Event::CommentCreated { comment }),
+                Msg::Notice("comment saved as pending (space c: tray)".into()),
+            ])
+        }
+        Effect::UpdateComment {
+            task,
+            id,
+            body,
+            status,
+        } => {
+            let mut patch = serde_json::Map::new();
+            if let Some(b) = body {
+                patch.insert("body".into(), json!(b));
+            }
+            if let Some(s) = status {
+                patch.insert("status".into(), json!(s));
+            }
+            let v = env
+                .send(
+                    "PATCH",
+                    &format!("/api/tasks/{task}/comments/{id}"),
+                    Some(Value::Object(patch)),
+                )
+                .await?;
+            let comment: Comment = serde_json::from_value(v)?;
+            Ok(vec![Msg::Server(Event::CommentUpdated { comment })])
+        }
+        Effect::DeleteComment { task, id } => {
+            env.send("DELETE", &format!("/api/tasks/{task}/comments/{id}"), None)
+                .await?;
+            Ok(vec![
+                Msg::Server(Event::CommentDeleted {
+                    task_id: TaskId(task),
+                    comment_id: CommentId(id),
+                }),
+                Msg::Notice("comment deleted".into()),
+            ])
+        }
+        Effect::SendComments { task, ids, note } => {
+            // The daemon composes the message (docs/api-m2.md); we only choose ids and the note.
+            let all = ids.is_none();
+            let mut body = serde_json::Map::new();
+            if let Some(ids) = ids {
+                body.insert("comment_ids".into(), json!(ids));
+            }
+            if !note.trim().is_empty() {
+                body.insert("note".into(), json!(note.trim()));
+            }
+            let v = env
+                .send(
+                    "POST",
+                    &format!("/api/tasks/{task}/comments/send"),
+                    Some(Value::Object(body)),
+                )
+                .await?;
+            let n = v["comment_ids"].as_array().map_or(0, Vec::len);
+            let queued = v["queued"].as_bool().unwrap_or(false);
+            let mut out = vec![Msg::Notice(format!(
+                "sent {n} comment{}{}",
+                if n == 1 { "" } else { "s" },
+                if queued { " (queued as steer)" } else { "" }
+            ))];
+            if let Ok(entry) = serde_json::from_value::<TranscriptEntry>(v["entry"].clone()) {
+                out.push(Msg::Transcript {
+                    task: task.clone(),
+                    entries: vec![entry],
+                });
+            }
+            if let Ok(list) = env
+                .get::<Vec<Comment>>(&format!("/api/tasks/{task}/comments"))
+                .await
+            {
+                out.push(Msg::Comments {
+                    task: task.clone(),
+                    list,
+                });
+            }
+            if all {
+                out.push(Msg::NoteSent(task));
+            }
+            Ok(out)
+        }
+        Effect::LoadRules => {
+            let (rules, status, firings) = tokio::try_join!(
+                env.get::<Vec<RuleView>>("/api/rules"),
+                env.get::<RulesStatus>("/api/rules/status"),
+                env.get::<Vec<RuleFiring>>("/api/rules/firings?limit=50"),
+            )?;
+            Ok(vec![Msg::Rules {
+                rules,
+                status: Some(status),
+                firings: Some(firings),
+            }])
+        }
+        Effect::ReloadRules => {
+            let v = env.send("POST", "/api/rules/reload", None).await?;
+            let rules: Vec<RuleView> = serde_json::from_value(v["rules"].clone())?;
+            let status: RulesStatus = serde_json::from_value(v)?;
+            let notice = match &status.error {
+                Some(e) => Msg::Failure(format!("reload failed, previous rules kept: {e}")),
+                None => Msg::Notice(format!("reloaded {} rule(s)", rules.len())),
+            };
+            Ok(vec![
+                Msg::Rules {
+                    rules,
+                    status: Some(status),
+                    firings: None,
+                },
+                notice,
+            ])
+        }
+        Effect::ToggleRule { name, enabled } => {
+            let v = env
+                .send(
+                    "PATCH",
+                    &format!("/api/rules/{}", url_encode(&name)),
+                    Some(json!({"enabled": enabled})),
+                )
+                .await?;
+            let rule: RuleView = serde_json::from_value(v)?;
+            let msg = format!(
+                "{} {}",
+                rule.name,
+                if rule.enabled { "enabled" } else { "disabled" }
+            );
+            Ok(vec![Msg::RuleUpdated(rule), Msg::Notice(msg)])
+        }
         Effect::Quit | Effect::OpenHelix(_) | Effect::OpenUrl(_) => Ok(vec![]),
     }
 }
@@ -403,4 +564,19 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_encode;
+
+    #[test]
+    fn rule_names_are_path_encoded() {
+        assert_eq!(
+            url_encode("pre-review watched authors"),
+            "pre-review%20watched%20authors"
+        );
+        assert_eq!(url_encode("a/b?c#d"), "a%2Fb%3Fc%23d");
+        assert_eq!(url_encode("é"), "%C3%A9");
+    }
 }

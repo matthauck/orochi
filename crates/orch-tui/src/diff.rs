@@ -3,6 +3,9 @@
 //! The built-in renderer is always available; when `delta` is on PATH each file's unified text is
 //! piped through it instead and the ANSI output is parsed back into styled lines.
 
+use crate::review::{self, Stop, ViewSnapshot};
+use crate::transcript::wrap;
+use orch_core::{Comment, CommentSide, CommentStatus};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde::Deserialize;
@@ -15,6 +18,9 @@ pub struct DiffData {
     pub from: String,
     #[serde(default)]
     pub to: String,
+    /// Commit of the `to` side; `None` for the live working tree.
+    #[serde(default)]
+    pub to_commit: Option<String>,
     #[serde(default)]
     pub files: Vec<DiffFile>,
 }
@@ -65,6 +71,23 @@ pub struct DiffRender {
     pub file_offsets: Vec<usize>,
     /// Empty when rendered by an external tool (hunks can't be located in its output).
     pub hunk_offsets: Vec<usize>,
+    /// Rows the line cursor can rest on (diff lines and comment cards), ascending by row. Only
+    /// the built-in renderer produces them.
+    pub stops: Vec<(usize, Stop)>,
+    /// At least one comment card is part of this render.
+    pub has_comments: bool,
+}
+
+impl DiffRender {
+    pub fn stop_at(&self, row: usize) -> Option<&Stop> {
+        self.stops
+            .binary_search_by_key(&row, |(r, _)| *r)
+            .ok()
+            .map(|i| &self.stops[i].1)
+    }
+    pub fn row_of(&self, stop: &Stop) -> Option<usize> {
+        self.stops.iter().find(|(_, s)| s == stop).map(|(r, _)| *r)
+    }
 }
 
 impl DiffData {
@@ -136,12 +159,125 @@ pub fn unified_text(d: &DiffData) -> String {
     d.files.iter().map(unified_file_text).collect()
 }
 
-/// Built-in colored unified rendering with line-number gutters.
+/// Built-in colored unified rendering with line-number gutters (no comments).
 pub fn render_builtin(d: &DiffData) -> DiffRender {
+    render_review(d, &[], &ViewSnapshot::default(), 100)
+}
+
+fn status_style(s: CommentStatus) -> Style {
+    match s {
+        CommentStatus::Pending => Style::new().fg(Color::Yellow),
+        CommentStatus::Sent => Style::new().fg(Color::Cyan),
+        CommentStatus::Resolved => Style::new().fg(Color::DarkGray),
+    }
+}
+
+/// The card shown under a commented line: a header (the cursor stop) and the wrapped body.
+fn card_lines(c: &Comment, v: &ViewSnapshot, width: usize) -> Vec<Line<'static>> {
+    let st = status_style(c.status);
+    let a = &c.anchor;
+    let mut head = format!(
+        "{} · {}{}",
+        review::status_str(c.status),
+        review::range_label(a.start_line, a.end_line),
+        if a.side == CommentSide::Old {
+            " (old)"
+        } else {
+            ""
+        }
+    );
+    if v.latest && review::hasmoved(c) {
+        if let (Some(s), Some(e)) = (c.current_start_line, c.current_end_line) {
+            head.push_str(&format!(" · moved to {}", review::range_label(s, e)));
+        }
+    }
+    if c.outdated {
+        head.push_str(" · outdated (quoted code is gone)");
+    }
+    if c.lines_changed_since_sent {
+        head.push_str(" · code changed since sent");
+    }
+    if let Some(n) = c
+        .sent_in_turn
+        .filter(|_| c.status != CommentStatus::Pending)
+    {
+        head.push_str(&format!(" · sent in turn {n}"));
+    }
+    if c.reply_to.is_some() {
+        head.push_str(" · reply");
+    }
+    let mut out = vec![Line::from(vec![
+        Span::styled("      ┃ ", st),
+        Span::styled(head, st.add_modifier(Modifier::BOLD)),
+    ])];
+    let body_w = width.saturating_sub(10).max(20);
+    for raw in c.body.trim().split('\n') {
+        let wrapped = if raw.is_empty() {
+            vec![String::new()]
+        } else {
+            wrap(raw, body_w)
+        };
+        for l in wrapped {
+            out.push(Line::from(vec![Span::styled("      ┃ ", st), Span::raw(l)]));
+        }
+    }
+    out
+}
+
+/// Built-in rendering with line-comment markers and cards (docs/api-m2.md "Re-anchoring": cards
+/// sit under `current_end_line` in the latest view, under `anchor.end_line` in the exact snapshot).
+pub fn render_review(
+    d: &DiffData,
+    comments: &[Comment],
+    view: &ViewSnapshot,
+    width: usize,
+) -> DiffRender {
     let mut r = DiffRender::default();
     let file_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
     let hunk_style = Style::new().fg(Color::Magenta);
     let dim = Style::new().fg(Color::DarkGray);
+    let by_line = review::comments_by_line(comments, view);
+    let items = review::nav_items(d);
+    // Gutter marker per commented line (strongest status wins: pending > sent > resolved).
+    let rank = |s: CommentStatus| match s {
+        CommentStatus::Pending => 0,
+        CommentStatus::Sent => 1,
+        CommentStatus::Resolved => 2,
+    };
+    let mut marks: std::collections::HashMap<String, CommentStatus> = Default::default();
+    for c in comments {
+        if let Some((s, e)) = review::display_range(c, view) {
+            for n in s..=e {
+                let k = review::key(&c.anchor.path, c.anchor.side, n);
+                match marks.get(&k) {
+                    Some(old) if rank(*old) <= rank(c.status) => {}
+                    _ => {
+                        marks.insert(k, c.status);
+                    }
+                }
+            }
+        }
+    }
+    let push_cards = |r: &mut DiffRender, idx: &[usize]| {
+        for &i in idx {
+            let c = &comments[i];
+            r.stops.push((r.lines.len(), Stop::Comment(c.id.0.clone())));
+            r.lines.extend(card_lines(c, view, width));
+            r.has_comments = true;
+        }
+    };
+    let orphans = review::orphans(comments, view, &items);
+    if !orphans.is_empty() {
+        r.lines.push(Line::styled(
+            format!(
+                "── unplaced comments ({}): their lines are not in this diff ──",
+                orphans.len()
+            ),
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+        push_cards(&mut r, &orphans);
+        r.lines.push(Line::raw(""));
+    }
     for f in &d.files {
         r.file_offsets.push(r.lines.len());
         let name = match &f.old_path {
@@ -167,16 +303,31 @@ pub fn render_builtin(d: &DiffData) -> DiffRender {
                     "del" => ('-', Style::new().fg(Color::Red)),
                     _ => (' ', Style::new()),
                 };
+                let anchor = review::anchor_of(&f.path, l);
+                let k = anchor
+                    .as_ref()
+                    .map(|a| review::key(&a.path, a.side, a.line));
+                let marker = match k.as_ref().and_then(|k| marks.get(k)) {
+                    Some(s) => Span::styled("●", status_style(*s)),
+                    None => Span::raw(" "),
+                };
                 let n = |v: Option<u32>| v.map_or("    ".to_string(), |v| format!("{v:>4}"));
+                if let Some(a) = anchor {
+                    r.stops.push((r.lines.len(), Stop::Line(a)));
+                }
                 r.lines.push(Line::from(vec![
+                    marker,
                     Span::styled(format!("{} {} ", n(l.old), n(l.new)), dim),
                     Span::styled(format!("{mark}{}", l.text.replace('\t', "    ")), st),
                 ]));
+                if let Some(idx) = k.and_then(|k| by_line.get(&k)) {
+                    push_cards(&mut r, idx);
+                }
             }
         }
         r.lines.push(Line::raw(""));
     }
-    if d.files.is_empty() {
+    if d.files.is_empty() && r.lines.is_empty() {
         r.lines.push(Line::styled("No changes.", dim));
     }
     r

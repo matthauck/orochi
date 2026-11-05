@@ -1,7 +1,7 @@
 //! Command registry: every action is a named command (same ids as `web/src/lib/commands.ts`);
 //! keys are just bindings (see `keymap.rs`). Execution lives in `update.rs`.
 
-use crate::model::{Model, Screen, Tab, Target};
+use crate::model::{DiffState, Model, Screen, Tab, Target};
 
 pub struct Command {
     pub id: &'static str,
@@ -84,6 +84,13 @@ pub static COMMANDS: &[Command] = &[
         ":pr open — draft a pull request for this task",
         "Drafts",
     ),
+    c("rules.open", ":rules — rules and recent firings", "Rules"),
+    c("rules.reload", "Rules: reload rules.toml", "Rules"),
+    c(
+        "rules.toggle",
+        "Rules: enable / disable the rule under the cursor",
+        "Rules",
+    ),
     c("forge.poll", "Poll forges now", "Forge"),
     c("pr.review", "PR: start review task", "PR"),
     c("pr.work", "PR: start work task", "PR"),
@@ -98,6 +105,39 @@ pub static COMMANDS: &[Command] = &[
     c("diff.whole", "Diff: whole change (base → live)", "Diff"),
     c("diff.seen", "Diff: since I looked", "Diff"),
     c("diff.markSeen", "Diff: mark as seen", "Diff"),
+    c(
+        "diff.select",
+        "Diff: select lines (j/k extends, then c)",
+        "Comments",
+    ),
+    c(
+        "diff.comment",
+        "Diff: comment on selection / line",
+        "Comments",
+    ),
+    h(
+        "diff.cancel",
+        "Diff: cancel selection / leave line mode",
+        "Comments",
+    ),
+    c("comment.prev", "Comment: previous", "Comments"),
+    c("comment.next", "Comment: next", "Comments"),
+    c(
+        "comment.send",
+        "Comment: send this one now (single steer)",
+        "Comments",
+    ),
+    c("comment.edit", "Comment: edit (pending)", "Comments"),
+    c("comment.delete", "Comment: delete (pending)", "Comments"),
+    c("comment.resolve", "Comment: resolve / reopen", "Comments"),
+    c("comment.reply", "Comment: reply (new comment)", "Comments"),
+    c(
+        "comments.send",
+        "Comments: send all pending as steering",
+        "Comments",
+    ),
+    c("comments.tray", "Comments: pending tray", "Comments"),
+    c("comments.note", "Comments: write overall note", "Comments"),
     c("task.openHelix", "Open slot / file in Helix", "Task"),
     c("task.openWeb", "Open in web client", "Task"),
     c(
@@ -118,6 +158,13 @@ fn in_task(m: &Model) -> bool {
 fn in_diff(m: &Model) -> bool {
     m.task_pane().is_some_and(|p| p.tab == Tab::Diff)
 }
+fn diff_ready(m: &Model) -> bool {
+    m.task_pane()
+        .is_some_and(|p| p.tab == Tab::Diff && matches!(p.diff.state, DiffState::Ready { .. }))
+}
+fn open_task_id(m: &Model) -> Option<String> {
+    m.task_pane().map(|p| p.id.clone())
+}
 fn target_task(m: &Model) -> Option<&orch_core::event::TaskView> {
     match m.focus_target()? {
         Target::Task(id) => m.task(&id),
@@ -131,6 +178,17 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "tab.transcript" | "tab.diff" | "diff.prevTurn" | "diff.nextTurn" | "diff.whole"
         | "diff.seen" | "diff.markSeen" | "transcript.tools" => in_task(m),
         "diff.prevFile" | "diff.nextFile" | "diff.prevHunk" | "diff.nextHunk" => in_diff(m),
+        "diff.select" | "diff.comment" | "comment.prev" | "comment.next" => diff_ready(m),
+        "diff.cancel" => m.task_pane().is_some_and(|p| p.diff.cursor.is_some()),
+        "comment.send" | "comment.edit" | "comment.delete" => m
+            .focused_comment()
+            .is_some_and(|c| c.status == orch_core::CommentStatus::Pending),
+        "comment.resolve" | "comment.reply" => m.focused_comment().is_some(),
+        "comments.send" | "comments.note" => {
+            open_task_id(m).is_some_and(|t| !m.pending_comments(&t).is_empty())
+        }
+        "comments.tray" => in_task(m),
+        "rules.toggle" => m.focused_rule().is_some(),
         "composer.focus" => target_task(m).is_some_and(|t| t.task.done_at.is_none()) && in_task(m),
         "permission.allow" | "permission.allowAlways" | "permission.deny" => {
             m.focused_permission().is_some()
@@ -206,6 +264,21 @@ mod tests {
             "diff.nextFile",
             "pr.review",
             "cmd.push",
+            "rules.open",
+            "rules.reload",
+            "diff.select",
+            "diff.comment",
+            "diff.cancel",
+            "comment.prev",
+            "comment.next",
+            "comment.send",
+            "comment.edit",
+            "comment.delete",
+            "comment.resolve",
+            "comment.reply",
+            "comments.send",
+            "comments.tray",
+            "comments.note",
         ] {
             assert!(find(id).is_some(), "{id} missing in TUI");
             assert!(

@@ -1,5 +1,5 @@
 //! orch-tui: the ratatui client. Pure modules (`keymap`, `fuzzy`, `model`, `update`, `diff`,
-//! `transcript`, `ui`) are unit-tested; `api` and `term` do the IO.
+//! `review`, `transcript`, `ui`) are unit-tested; `api` and `term` do the IO.
 
 pub mod api;
 pub mod commands;
@@ -7,6 +7,7 @@ pub mod diff;
 pub mod fuzzy;
 pub mod keymap;
 pub mod model;
+pub mod review;
 pub mod term;
 pub mod transcript;
 pub mod ui;

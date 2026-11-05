@@ -4,6 +4,7 @@ use crate::commands;
 use crate::diff::{DiffData, DiffRender};
 use crate::fuzzy;
 use crate::keymap::{default_bindings, Binding, Scope, SequenceMatcher};
+use crate::review::{self, LineAnchor, Stop};
 use orch_core::event::TaskView;
 use orch_core::*;
 use std::collections::HashMap;
@@ -15,15 +16,17 @@ pub enum ListView {
     Tree,
     Tasks,
     Drafts,
+    Rules,
 }
 
 impl ListView {
-    pub const ALL: [ListView; 5] = [
+    pub const ALL: [ListView; 6] = [
         ListView::Inbox,
         ListView::Board,
         ListView::Tree,
         ListView::Tasks,
         ListView::Drafts,
+        ListView::Rules,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -32,6 +35,7 @@ impl ListView {
             ListView::Tree => "Tree",
             ListView::Tasks => "Tasks",
             ListView::Drafts => "Drafts",
+            ListView::Rules => "Rules",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -46,6 +50,10 @@ pub enum Target {
     Task(String),
     Pr(PrKey),
     Draft(String),
+    /// A rule by name (Rules view).
+    Rule(String),
+    /// A rule firing by id (Rules view).
+    Firing(i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +142,42 @@ pub struct DiffPane {
     pub mode: DiffMode,
     pub state: DiffState,
     pub scroll: usize,
+    /// `delta` rendering of the same data (plain viewing only: it has no line cursor or comments).
+    pub delta: Option<DiffRender>,
+    /// Line mode: where the cursor rests. `None` = plain pager (j/k scroll).
+    pub cursor: Option<Stop>,
+    /// Start of a line selection; the cursor is its head.
+    pub select: Option<LineAnchor>,
+    /// A comment to land the cursor on once the diff is (re)loaded.
+    pub jump: Option<String>,
+}
+
+impl DiffPane {
+    /// The render on screen: `delta` for plain viewing, the built-in one (cursor, comments) otherwise.
+    pub fn shown(&self) -> Option<&DiffRender> {
+        let DiffState::Ready { render, .. } = &self.state else {
+            return None;
+        };
+        match &self.delta {
+            Some(d) if self.cursor.is_none() && !render.has_comments => Some(d),
+            _ => Some(render),
+        }
+    }
+
+    pub fn shows_delta(&self) -> bool {
+        matches!(self.state, DiffState::Ready { .. })
+            && self.delta.is_some()
+            && self.cursor.is_none()
+            && matches!(&self.state, DiffState::Ready { render, .. } if !render.has_comments)
+    }
+
+    /// Rows (inclusive) covered by the current selection, if any.
+    pub fn selection(&self) -> Option<(LineAnchor, LineAnchor)> {
+        match (&self.select, &self.cursor) {
+            (Some(a), Some(Stop::Line(h))) => Some((a.clone(), h.clone())),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +203,10 @@ impl TaskPane {
                 mode: DiffMode::Whole,
                 state: DiffState::NotLoaded,
                 scroll: 0,
+                delta: None,
+                cursor: None,
+                select: None,
+                jump: None,
             },
         }
     }
@@ -206,7 +254,24 @@ pub struct PaletteItem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputKind {
     Message(String),
-    NewTask { repo_id: String, repo_name: String },
+    /// A new line comment (or a reply) on the quoted lines.
+    Comment {
+        task: String,
+        anchor: orch_core::CommentAnchor,
+        quote: Vec<String>,
+        reply_to: Option<String>,
+    },
+    /// Edit the body of a pending comment.
+    CommentEdit {
+        task: String,
+        id: String,
+    },
+    /// The overall note sent with the pending comments.
+    CommentNote(String),
+    NewTask {
+        repo_id: String,
+        repo_name: String,
+    },
     Filter,
 }
 
@@ -250,6 +315,11 @@ pub enum Overlay {
     },
     Pr(PrKey),
     Snooze(Target),
+    /// Pending-comments tray of the open task.
+    Tray {
+        sel: usize,
+        preview: bool,
+    },
     Confirm {
         title: String,
         lines: Vec<String>,
@@ -280,6 +350,19 @@ pub struct ListState {
     pub show_done: bool,
 }
 
+/// `GET /api/rules/status` (docs/api-m4.md).
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+pub struct RulesStatus {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub loaded_at: Option<Timestamp>,
+    #[serde(default)]
+    pub rule_count: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 pub struct Model {
     pub tasks: HashMap<String, TaskView>,
     pub repos: Vec<Repo>,
@@ -288,6 +371,14 @@ pub struct Model {
     pub prs: Vec<PrView>,
     pub drafts: Vec<Draft>,
     pub permissions: Vec<PendingPermission>,
+    /// Line comments per task (loaded when a task opens, kept live by events).
+    pub comments: HashMap<String, Vec<Comment>>,
+    /// Overall note per task, sent with the pending comments.
+    pub comment_notes: HashMap<String, String>,
+    pub rules: Vec<RuleView>,
+    pub rules_status: Option<RulesStatus>,
+    pub firings: Vec<RuleFiring>,
+    pub rules_loaded: bool,
     pub transcripts: HashMap<String, Vec<TranscriptEntry>>,
     pub composers: HashMap<String, String>,
     pub conn: Conn,
@@ -318,6 +409,12 @@ impl Model {
             prs: vec![],
             drafts: vec![],
             permissions: vec![],
+            comments: HashMap::new(),
+            comment_notes: HashMap::new(),
+            rules: vec![],
+            rules_status: None,
+            firings: vec![],
+            rules_loaded: false,
             transcripts: HashMap::new(),
             composers: HashMap::new(),
             conn: Conn::Connecting,
@@ -433,6 +530,37 @@ impl Model {
         Some((p.pr.author.clone(), p.author_tags.clone()))
     }
 
+    pub fn comments_of(&self, task: &str) -> &[Comment] {
+        self.comments.get(task).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn pending_comments(&self, task: &str) -> Vec<Comment> {
+        review::pending_sorted(self.comments_of(task))
+    }
+
+    /// The comment card under the diff cursor.
+    pub fn focused_comment(&self) -> Option<&Comment> {
+        let p = self.task_pane()?;
+        if p.tab != Tab::Diff {
+            return None;
+        }
+        match &p.diff.cursor {
+            Some(Stop::Comment(id)) => self.comments_of(&p.id).iter().find(|c| c.id.as_str() == id),
+            _ => None,
+        }
+    }
+
+    /// The rule under the list cursor (Rules view).
+    pub fn focused_rule(&self) -> Option<&RuleView> {
+        if self.list.view != ListView::Rules || !matches!(self.screen, Screen::List) {
+            return None;
+        }
+        match self.cursor_target() {
+            Some(Target::Rule(n)) => self.rules.iter().find(|r| r.name == n),
+            _ => None,
+        }
+    }
+
     /// Scopes live right now, most specific first.
     pub fn scopes(&self) -> Vec<Scope> {
         let mut s = vec![];
@@ -441,10 +569,21 @@ impl Model {
                 if self.focused_draft().is_some() {
                     s.push(Scope::Draft);
                 }
+                if self.list.view == ListView::Rules {
+                    s.push(Scope::Rules);
+                }
                 s.push(Scope::List);
             }
             Screen::Task(p) => {
                 if p.tab == Tab::Diff {
+                    match &p.diff.cursor {
+                        Some(Stop::Comment(_)) => {
+                            s.push(Scope::Comment);
+                            s.push(Scope::Select);
+                        }
+                        Some(Stop::Line(_)) => s.push(Scope::Select),
+                        None => {}
+                    }
                     s.push(Scope::Diff);
                 }
                 s.push(Scope::Pane);
@@ -467,6 +606,7 @@ impl Model {
                 k.forge, k.owner, k.repo, k.number
             ),
             Target::Draft(_) => format!("{base}/#/inbox"),
+            Target::Rule(_) | Target::Firing(_) => format!("{base}/#/rules"),
         }
     }
 
@@ -487,6 +627,7 @@ impl Model {
             ListView::Tree => self.tree_groups(),
             ListView::Tasks => self.task_groups(),
             ListView::Drafts => self.draft_groups(),
+            ListView::Rules => self.rule_groups(),
         };
         if !self.list.filter.is_empty() {
             for (_, rows) in groups.iter_mut() {
@@ -667,6 +808,87 @@ impl Model {
         vec![(None, rows)]
     }
 
+    fn rule_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let mut head = format!(
+            "Rules ({}) · * = overridden here, rules.toml is untouched",
+            self.rules.len()
+        );
+        if let Some(e) = self.rules_status.as_ref().and_then(|s| s.error.as_ref()) {
+            head.push_str(&format!(" · last reload failed, previous rules kept: {e}"));
+        }
+        let rules = self
+            .rules
+            .iter()
+            .map(|r| {
+                let (badge, tone) = if r.error.is_some() {
+                    ("invalid", Tone::Err)
+                } else if r.enabled {
+                    ("on", Tone::Ok)
+                } else {
+                    ("off", Tone::Dim)
+                };
+                let mut meta = vec![
+                    r.on.clone(),
+                    format!("{}/{}/h", r.fired_last_hour, r.max_per_hour),
+                ];
+                if let Some(t) = r.last_fired_at {
+                    meta.push(format!("last {}", self.age(t)));
+                }
+                let badge = if r.overridden && r.error.is_none() {
+                    format!("{badge}*")
+                } else {
+                    badge.to_string()
+                };
+                Row {
+                    header: false,
+                    target: Some(Target::Rule(r.name.clone())),
+                    title: r.name.clone(),
+                    meta: meta.join(" · "),
+                    badge,
+                    tone,
+                    indent: 0,
+                }
+            })
+            .collect();
+        let firings = self
+            .firings
+            .iter()
+            .map(|f| {
+                let (badge, tone) = firing_badge(f.outcome);
+                let mut meta = vec![];
+                if let Some(p) = &f.pr {
+                    meta.push(p.to_string());
+                }
+                meta.push(self.age(f.at));
+                Row {
+                    header: false,
+                    target: Some(Target::Firing(f.id)),
+                    title: format!("{} · {}", f.rule, f.detail),
+                    meta: meta.join(" · "),
+                    badge,
+                    tone,
+                    indent: 0,
+                }
+            })
+            .collect();
+        let mut out = vec![];
+        if !self.rules.is_empty()
+            || self
+                .rules_status
+                .as_ref()
+                .is_some_and(|s| s.error.is_some())
+        {
+            out.push((Some(head), rules));
+        }
+        if !self.firings.is_empty() {
+            out.push((
+                Some(format!("Recent firings ({})", self.firings.len())),
+                firings,
+            ));
+        }
+        out
+    }
+
     /// Keep the cursor on a selectable row.
     pub fn clamp_cursor(&mut self) {
         let rows = self.rows();
@@ -821,6 +1043,27 @@ impl Model {
             }
         }
         out
+    }
+}
+
+/// The single `do` action of a rule (`start_task`, `notify`, ...).
+pub fn rule_action(r: &RuleView) -> String {
+    r.action
+        .as_object()
+        .and_then(|o| o.keys().next().cloned())
+        .unwrap_or_default()
+}
+
+pub fn firing_badge(o: FiringOutcome) -> (String, Tone) {
+    match o {
+        FiringOutcome::Fired => ("fired".into(), Tone::Ok),
+        FiringOutcome::Failed => ("failed".into(), Tone::Err),
+        FiringOutcome::SkippedRateLimit => ("rate-limit".into(), Tone::Warn),
+        FiringOutcome::SkippedDedupe => ("dedupe".into(), Tone::Dim),
+        FiringOutcome::SkippedCapacity => ("capacity".into(), Tone::Warn),
+        FiringOutcome::SkippedNoRepo => ("no repo".into(), Tone::Warn),
+        FiringOutcome::SkippedExistingTask => ("has task".into(), Tone::Dim),
+        FiringOutcome::SkippedNoTask => ("no task".into(), Tone::Dim),
     }
 }
 

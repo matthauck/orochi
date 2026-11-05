@@ -206,7 +206,7 @@ async fn open_helix(
 pub struct DumpOpts {
     pub width: u16,
     pub height: u16,
-    /// Start in this list view (`inbox`, `board`, `tree`, `tasks`, `drafts`).
+    /// Start in this list view (`inbox`, `board`, `tree`, `tasks`, `drafts`, `rules`).
     pub view: Option<String>,
     /// Open this task (id, or a case-insensitive title substring).
     pub task: Option<String>,
@@ -256,10 +256,14 @@ pub async fn dump(conn: Connection, o: DumpOpts) -> anyhow::Result<String> {
         );
     }
     if let Some(v) = &o.view {
-        let v = ListView::parse(v)
-            .with_context(|| format!("unknown view {v:?} (inbox, board, tree, tasks, drafts)"))?;
+        let v = ListView::parse(v).with_context(|| {
+            format!("unknown view {v:?} (inbox, board, tree, tasks, drafts, rules)")
+        })?;
         model.list.view = v;
         model.clamp_cursor();
+        if v == ListView::Rules {
+            settle(&env, &mut model, vec![Effect::LoadRules]).await;
+        }
     }
     if let Some(t) = &o.task {
         let needle = t.to_lowercase();
@@ -269,13 +273,9 @@ pub async fn dump(conn: Connection, o: DumpOpts) -> anyhow::Result<String> {
             .find(|x| x.task.id.0 == *t || x.task.title.to_lowercase().contains(&needle))
             .map(|x| x.task.id.0.clone())
             .with_context(|| format!("no task matching {t:?}"))?;
-        update::open_task(&mut model, &id, &mut vec![]);
-        settle(
-            &env,
-            &mut model,
-            vec![Effect::LoadTranscript { task: id, after: 0 }],
-        )
-        .await;
+        let mut fx = vec![];
+        update::open_task(&mut model, &id, &mut fx);
+        settle(&env, &mut model, fx).await;
     }
     for tok in o.keys.as_deref().unwrap_or("").split_whitespace() {
         let events: Vec<_> = match tok.strip_prefix("text:") {

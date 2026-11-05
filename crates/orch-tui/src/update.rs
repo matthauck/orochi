@@ -4,6 +4,7 @@ use crate::commands;
 use crate::diff::{self, DiffData, DiffRender};
 use crate::keymap::{normalize_key, MatchResult};
 use crate::model::*;
+use crate::review::{self, LineAnchor, Stop};
 use crate::transcript::transcript_lines;
 use orch_core::event::TaskView;
 use orch_core::*;
@@ -52,6 +53,19 @@ pub enum Msg {
         message: String,
     },
     TaskCreated(Box<TaskView>),
+    /// A task's full comment list (replaces what we hold).
+    Comments {
+        task: String,
+        list: Vec<Comment>,
+    },
+    /// The overall note went out with a send; forget it.
+    NoteSent(String),
+    Rules {
+        rules: Vec<RuleView>,
+        status: Option<RulesStatus>,
+        firings: Option<Vec<RuleFiring>>,
+    },
+    RuleUpdated(RuleView),
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +128,38 @@ pub enum Effect {
     PrSeen(PrKey),
     PollForge,
     Discover,
+    LoadComments {
+        task: String,
+    },
+    CreateComment {
+        task: String,
+        anchor: CommentAnchor,
+        quote: Vec<String>,
+        body: String,
+        reply_to: Option<String>,
+    },
+    UpdateComment {
+        task: String,
+        id: String,
+        body: Option<String>,
+        status: Option<CommentStatus>,
+    },
+    DeleteComment {
+        task: String,
+        id: String,
+    },
+    /// `ids: None` = every pending comment.
+    SendComments {
+        task: String,
+        ids: Option<Vec<String>>,
+        note: String,
+    },
+    LoadRules,
+    ReloadRules,
+    ToggleRule {
+        name: String,
+        enabled: bool,
+    },
     MarkSeen(String),
     OpenHelix(PathBuf),
     OpenUrl(String),
@@ -125,7 +171,10 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Key(k) => key(m, k, &mut fx),
         Msg::Tick => tick(m, &mut fx),
-        Msg::Resize(w, h) => m.size = (w, h),
+        Msg::Resize(w, h) => {
+            m.size = (w, h);
+            relayout(m);
+        }
         Msg::Server(ev) => server_event(m, ev, &mut fx),
         Msg::Conn(c) => m.conn = c,
         Msg::Snapshot(s) => apply_snapshot(m, *s),
@@ -138,20 +187,26 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
             merge_entries(list, entries);
         }
         Msg::Diff { task, mode, result } => {
+            let tc = m.tasks.get(&task).map_or(0, |t| t.turn_count);
+            let (width, delta) = (m.size.0, m.opts.delta);
+            let comments = m.comments.get(&task).map(Vec::as_slice).unwrap_or(&[]);
             if let Screen::Task(p) = &mut m.screen {
                 if p.id == task && p.diff.mode == mode {
                     match result {
                         Ok(data) => {
-                            let render = diff::render_builtin(&data);
-                            if m.opts.delta {
+                            let render = make_render(&data, comments, tc, width);
+                            if delta {
                                 fx.push(Effect::RenderDelta {
                                     task,
                                     mode,
                                     data: data.clone(),
-                                    width: m.size.0.saturating_sub(2),
+                                    width: width.saturating_sub(2),
                                 });
                             }
+                            p.diff.delta = None;
                             p.diff.state = DiffState::Ready { data, render };
+                            validate_cursor(&mut p.diff);
+                            apply_jump(m);
                         }
                         Err(e) => p.diff.state = DiffState::Error(e),
                     }
@@ -160,10 +215,11 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::DiffRendered { task, mode, render } => {
             if let Screen::Task(p) = &mut m.screen {
-                if p.id == task && p.diff.mode == mode {
-                    if let DiffState::Ready { render: r, .. } = &mut p.diff.state {
-                        *r = render;
-                    }
+                if p.id == task
+                    && p.diff.mode == mode
+                    && matches!(p.diff.state, DiffState::Ready { .. })
+                {
+                    p.diff.delta = Some(render);
                 }
             }
         }
@@ -180,6 +236,32 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                 action: ConfirmAction::ForceDone(task),
             });
         }
+        Msg::Comments { task, list } => {
+            m.comments.insert(task.clone(), list);
+            relayout_if_open(m, &task);
+        }
+        Msg::NoteSent(task) => {
+            m.comment_notes.remove(&task);
+        }
+        Msg::Rules {
+            rules,
+            status,
+            firings,
+        } => {
+            m.rules = rules;
+            if status.is_some() {
+                m.rules_status = status;
+            }
+            if let Some(f) = firings {
+                m.firings = f;
+            }
+            m.rules_loaded = true;
+            m.clamp_cursor();
+        }
+        Msg::RuleUpdated(r) => match m.rules.iter_mut().find(|x| x.name == r.name) {
+            Some(x) => *x = r,
+            None => m.rules.push(r),
+        },
         Msg::TaskCreated(t) => {
             let id = t.task.id.0.clone();
             m.tasks.insert(id.clone(), *t);
@@ -212,6 +294,85 @@ fn apply_snapshot(m: &mut Model, s: Snapshot) {
     m.clamp_cursor();
 }
 
+/// Layout of a diff with this task's comments (line cursor stops, markers, cards).
+pub fn make_render(
+    data: &DiffData,
+    comments: &[Comment],
+    turn_count: u32,
+    width: u16,
+) -> DiffRender {
+    let (view, _) = review::view_of(data, turn_count);
+    diff::render_review(data, comments, &view, width as usize)
+}
+
+/// Drop a cursor / selection that no longer exists in the (new) layout.
+fn validate_cursor(d: &mut DiffPane) {
+    let DiffState::Ready { render, .. } = &d.state else {
+        d.cursor = None;
+        d.select = None;
+        return;
+    };
+    let cursor_ok = d
+        .cursor
+        .as_ref()
+        .map_or(true, |c| render.row_of(c).is_some());
+    let select_ok = d
+        .select
+        .as_ref()
+        .map_or(true, |a| render.row_of(&Stop::Line(a.clone())).is_some());
+    if !cursor_ok {
+        d.cursor = None;
+    }
+    if !cursor_ok || !select_ok {
+        d.select = None;
+    }
+}
+
+/// Rebuild the open task's diff layout (comments, width or turn count changed).
+fn relayout(m: &mut Model) {
+    let width = m.size.0;
+    let Screen::Task(p) = &mut m.screen else {
+        return;
+    };
+    let tc = m.tasks.get(&p.id).map_or(0, |t| t.turn_count);
+    let comments = m.comments.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
+    if let DiffState::Ready { data, render } = &mut p.diff.state {
+        *render = make_render(data, comments, tc, width);
+    }
+    validate_cursor(&mut p.diff);
+    apply_jump(m);
+}
+
+fn relayout_if_open(m: &mut Model, task: &str) {
+    if matches!(&m.screen, Screen::Task(p) if p.id == task) {
+        relayout(m);
+    }
+}
+
+/// Land the cursor on a comment requested by the tray once the diff shows it.
+fn apply_jump(m: &mut Model) {
+    let h = body_height(m);
+    let Screen::Task(p) = &mut m.screen else {
+        return;
+    };
+    let Some(id) = p.diff.jump.clone() else {
+        return;
+    };
+    let DiffState::Ready { render, .. } = &p.diff.state else {
+        return;
+    };
+    let stop = Stop::Comment(id);
+    let found = render.row_of(&stop).is_some();
+    p.diff.jump = None;
+    if found {
+        p.diff.cursor = Some(stop);
+        p.diff.select = None;
+        reveal(p, h);
+    } else {
+        m.set_toast("that comment is not visible in this diff view", false);
+    }
+}
+
 pub fn merge_entries(list: &mut Vec<TranscriptEntry>, new: Vec<TranscriptEntry>) {
     for e in new {
         match list.binary_search_by_key(&e.seq, |x| x.seq) {
@@ -239,11 +400,23 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
                     task: p.id.clone(),
                     after,
                 });
+                fx.push(Effect::LoadComments { task: p.id.clone() });
+            }
+            if m.list.view == ListView::Rules && matches!(m.screen, Screen::List) {
+                fx.push(Effect::LoadRules);
             }
         }
         Event::TaskUpdated { task } => {
-            m.tasks.insert(task.task.id.0.clone(), task);
+            let id = task.task.id.0.clone();
+            let turns_changed = m
+                .tasks
+                .get(&id)
+                .is_some_and(|t| t.turn_count != task.turn_count);
+            m.tasks.insert(id.clone(), task);
             m.clamp_cursor();
+            if turns_changed {
+                relayout_if_open(m, &id);
+            }
         }
         Event::TaskRemoved { task_id } => {
             m.tasks.remove(task_id.as_str());
@@ -301,14 +474,40 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             }
             m.clamp_cursor();
         }
+        Event::CommentCreated { comment } | Event::CommentUpdated { comment } => {
+            let task = comment.task_id.0.clone();
+            review::upsert(m.comments.entry(task.clone()).or_default(), comment);
+            relayout_if_open(m, &task);
+        }
+        Event::CommentDeleted {
+            task_id,
+            comment_id,
+        } => {
+            if let Some(l) = m.comments.get_mut(task_id.as_str()) {
+                l.retain(|c| c.id != comment_id);
+            }
+            relayout_if_open(m, task_id.as_str());
+        }
+        Event::CommentsSent {
+            task_id, comments, ..
+        } => {
+            let list = m.comments.entry(task_id.0.clone()).or_default();
+            for c in comments {
+                review::upsert(list, c);
+            }
+            relayout_if_open(m, task_id.as_str());
+        }
+        Event::RuleFired { firing } => {
+            m.firings.retain(|f| f.id != firing.id);
+            m.firings.insert(0, firing);
+            m.firings.truncate(100);
+            if m.list.view == ListView::Rules && matches!(m.screen, Screen::List) {
+                fx.push(Effect::LoadRules);
+            }
+        }
         Event::SessionStateChanged { .. }
         | Event::TurnSnapshotted { .. }
-        | Event::CommentCreated { .. }
-        | Event::CommentUpdated { .. }
-        | Event::CommentDeleted { .. }
-        | Event::CommentsSent { .. }
-        | Event::ForgeStatus { .. }
-        | Event::RuleFired { .. } => {}
+        | Event::ForgeStatus { .. } => {}
     }
 }
 
@@ -367,6 +566,7 @@ pub fn open_task(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         task: id.into(),
         after,
     });
+    fx.push(Effect::LoadComments { task: id.into() });
 }
 
 fn set_view(m: &mut Model, v: ListView) {
@@ -388,6 +588,10 @@ fn scroll_to(cur: usize, total: usize, h: usize, delta: isize) -> usize {
 fn nav(m: &mut Model, delta: isize, to: Option<bool>) {
     let h = body_height(m);
     let width = (m.size.0 as usize).saturating_sub(2);
+    if matches!(&m.screen, Screen::Task(p) if p.tab == Tab::Diff && p.diff.cursor.is_some()) {
+        cursor_step(m, delta, to);
+        return;
+    }
     let id = match &m.screen {
         Screen::List => {
             match to {
@@ -423,10 +627,7 @@ fn nav(m: &mut Model, delta: isize, to: Option<bool>) {
             }
         }
         Tab::Diff => {
-            let total = match &p.diff.state {
-                DiffState::Ready { render, .. } => render.lines.len(),
-                _ => 0,
-            };
+            let total = p.diff.shown().map_or(0, |r| r.lines.len());
             p.diff.scroll = match to {
                 Some(true) => total.saturating_sub(h),
                 Some(false) => 0,
@@ -440,7 +641,7 @@ fn diff_jump(m: &mut Model, files: bool, forward: bool) {
     let Screen::Task(p) = &mut m.screen else {
         return;
     };
-    let DiffState::Ready { render, .. } = &p.diff.state else {
+    let Some(render) = p.diff.shown() else {
         return;
     };
     let offs = if files {
@@ -454,12 +655,27 @@ fn diff_jump(m: &mut Model, files: bool, forward: bool) {
     } else {
         offs.iter().copied().rev().find(|o| *o < cur)
     };
+    let no_markers = offs.is_empty();
     match target {
         Some(t) => p.diff.scroll = t,
         None if !forward => p.diff.scroll = 0,
         None => {
-            if offs.is_empty() {
+            if no_markers {
                 m.set_toast("no hunk markers with an external diff renderer", false);
+            }
+            return;
+        }
+    }
+    // In line mode the cursor follows the jump (a selection stays put until cancelled).
+    if p.diff.select.is_none() && p.diff.cursor.is_some() {
+        if let DiffState::Ready { render, .. } = &p.diff.state {
+            let top = p.diff.scroll;
+            if let Some((_, s)) = render
+                .stops
+                .iter()
+                .find(|(r, s)| *r >= top && matches!(s, Stop::Line(_)))
+            {
+                p.diff.cursor = Some(s.clone());
             }
         }
     }
@@ -471,10 +687,21 @@ fn current_diff_file(m: &Model) -> Option<String> {
     if p.tab != Tab::Diff {
         return None;
     }
-    let DiffState::Ready { data, render } = &p.diff.state else {
+    let DiffState::Ready { data, .. } = &p.diff.state else {
         return None;
     };
-    let idx = render
+    match &p.diff.cursor {
+        Some(Stop::Line(a)) => return Some(a.path.clone()),
+        Some(Stop::Comment(id)) => {
+            if let Some(c) = m.comments_of(&p.id).iter().find(|c| c.id.as_str() == id) {
+                return Some(c.anchor.path.clone());
+            }
+        }
+        None => {}
+    }
+    let idx = p
+        .diff
+        .shown()?
         .file_offsets
         .iter()
         .rposition(|o| *o <= p.diff.scroll)?;
@@ -485,6 +712,9 @@ fn load_diff(m: &mut Model, fx: &mut Vec<Effect>) {
     if let Screen::Task(p) = &mut m.screen {
         p.diff.state = DiffState::Loading;
         p.diff.scroll = 0;
+        p.diff.delta = None;
+        p.diff.cursor = None;
+        p.diff.select = None;
         fx.push(Effect::LoadDiff {
             task: p.id.clone(),
             mode: p.diff.mode,
@@ -498,6 +728,242 @@ fn set_diff_mode(m: &mut Model, mode: DiffMode, fx: &mut Vec<Effect>) {
         p.diff.mode = mode;
     }
     load_diff(m, fx);
+}
+
+// ---- line mode (cursor, selection, comment editors) ----
+
+/// Keep the cursor row on screen.
+fn reveal(p: &mut TaskPane, h: usize) {
+    let Some(cur) = p.diff.cursor.clone() else {
+        return;
+    };
+    let DiffState::Ready { render, .. } = &p.diff.state else {
+        return;
+    };
+    let Some(row) = render.row_of(&cur) else {
+        return;
+    };
+    let total = render.lines.len();
+    let max = total.saturating_sub(h);
+    let top = p.diff.scroll;
+    if row < top + 1 {
+        p.diff.scroll = row.saturating_sub(1);
+    } else if row + 2 > top + h {
+        p.diff.scroll = (row + 2).saturating_sub(h);
+    }
+    p.diff.scroll = p.diff.scroll.min(max);
+}
+
+/// Start line mode at the first diff line in view. `None` if the diff has no lines.
+fn ensure_cursor(m: &mut Model) -> Option<Stop> {
+    let h = body_height(m);
+    let Screen::Task(p) = &mut m.screen else {
+        return None;
+    };
+    if let Some(c) = &p.diff.cursor {
+        return Some(c.clone());
+    }
+    let was_delta = p.diff.shows_delta();
+    // Map the scroll position of an external (delta) render onto the built-in layout by file.
+    let file_idx = p
+        .diff
+        .shown()
+        .and_then(|r| r.file_offsets.iter().rposition(|o| *o <= p.diff.scroll));
+    let DiffState::Ready { render, .. } = &p.diff.state else {
+        return None;
+    };
+    let top = if was_delta {
+        file_idx
+            .and_then(|i| render.file_offsets.get(i).copied())
+            .unwrap_or(0)
+    } else {
+        p.diff.scroll
+    };
+    let stop = render
+        .stops
+        .iter()
+        .find(|(r, s)| *r >= top && matches!(s, Stop::Line(_)))
+        .or_else(|| {
+            render
+                .stops
+                .iter()
+                .find(|(_, s)| matches!(s, Stop::Line(_)))
+        })
+        .map(|(_, s)| s.clone())?;
+    p.diff.scroll = top;
+    p.diff.cursor = Some(stop.clone());
+    reveal(p, h);
+    Some(stop)
+}
+
+/// j/k/page/top/bottom in line mode. With a selection active only the head extends.
+fn cursor_step(m: &mut Model, delta: isize, to: Option<bool>) {
+    let h = body_height(m);
+    let Screen::Task(p) = &mut m.screen else {
+        return;
+    };
+    let DiffState::Ready { data, render } = &p.diff.state else {
+        return;
+    };
+    let Some(cur) = p.diff.cursor.clone() else {
+        return;
+    };
+    if let Some(anchor) = p.diff.select.clone() {
+        let Stop::Line(mut head) = cur else {
+            return;
+        };
+        let items = review::nav_items(data);
+        let n = match to {
+            Some(true) => isize::MAX / 2,
+            Some(false) => isize::MIN / 2,
+            None => delta,
+        };
+        for _ in 0..n.unsigned_abs().min(100_000) {
+            let next = review::step_head(&items, &anchor, &head, n > 0);
+            if next == head {
+                break;
+            }
+            head = next;
+        }
+        p.diff.cursor = Some(Stop::Line(head));
+    } else {
+        let len = render.stops.len();
+        if len == 0 {
+            return;
+        }
+        let idx = render
+            .stops
+            .iter()
+            .position(|(_, s)| *s == cur)
+            .unwrap_or(0) as isize;
+        let new = match to {
+            Some(true) => len - 1,
+            Some(false) => 0,
+            None => (idx + delta).clamp(0, len as isize - 1) as usize,
+        };
+        p.diff.cursor = Some(render.stops[new].1.clone());
+    }
+    reveal(p, h);
+}
+
+fn comment_step(m: &mut Model, forward: bool) {
+    let h = body_height(m);
+    let Screen::Task(p) = &mut m.screen else {
+        return;
+    };
+    let DiffState::Ready { render, .. } = &p.diff.state else {
+        return;
+    };
+    let from = p.diff.cursor.as_ref().and_then(|c| render.row_of(c));
+    let mut cards = render
+        .stops
+        .iter()
+        .filter(|(_, s)| matches!(s, Stop::Comment(_)));
+    let found = if forward {
+        match from {
+            Some(r) => cards.find(|(row, _)| *row > r),
+            None => cards.find(|(row, _)| *row >= p.diff.scroll),
+        }
+    } else {
+        let top = from.unwrap_or(p.diff.scroll);
+        cards.rev().find(|(row, _)| *row < top)
+    }
+    .map(|(_, s)| s.clone());
+    match found {
+        Some(s) => {
+            p.diff.cursor = Some(s);
+            p.diff.select = None;
+            reveal(p, h);
+        }
+        None => m.set_toast("no more comments in this view", false),
+    }
+}
+
+/// The comment editor for the selection (or the cursor line).
+fn comment_editor(m: &mut Model) -> Result<Overlay, &'static str> {
+    ensure_cursor(m).ok_or("no lines to comment on")?;
+    let Screen::Task(p) = &mut m.screen else {
+        return Err("no task open");
+    };
+    let tc = m.tasks.get(&p.id).map_or(0, |t| t.turn_count);
+    let DiffState::Ready { data, .. } = &p.diff.state else {
+        return Err("diff not loaded");
+    };
+    let Some(Stop::Line(head)) = p.diff.cursor.clone() else {
+        return Err("move onto a diff line first (R replies to a comment)");
+    };
+    let from = p.diff.select.clone().unwrap_or_else(|| head.clone());
+    let items = review::nav_items(data);
+    let r = review::range_of(&items, &from, &head)
+        .ok_or("select contiguous lines in one file and side")?;
+    let (view, turn) = review::view_of(data, tc);
+    p.diff.select = None;
+    p.diff.cursor = Some(Stop::Line(LineAnchor {
+        path: r.path.clone(),
+        side: r.side,
+        line: r.end,
+    }));
+    Ok(Overlay::Input(InputState {
+        kind: InputKind::Comment {
+            task: p.id.clone(),
+            anchor: CommentAnchor {
+                snapshot: view.snapshot,
+                turn,
+                path: r.path,
+                start_line: r.start,
+                end_line: r.end,
+                side: r.side,
+            },
+            quote: r.quote,
+            reply_to: None,
+        },
+        buf: String::new(),
+    }))
+}
+
+fn reply_editor(m: &Model, c: &Comment) -> Option<Overlay> {
+    let p = m.task_pane()?;
+    let tc = m.tasks.get(&p.id).map_or(0, |t| t.turn_count);
+    let view = match &p.diff.state {
+        DiffState::Ready { data, .. } => review::view_of(data, tc).0,
+        _ => review::ViewSnapshot::default(),
+    };
+    let (s, e) =
+        review::display_range(c, &view).unwrap_or((c.anchor.start_line, c.anchor.end_line));
+    Some(Overlay::Input(InputState {
+        kind: InputKind::Comment {
+            task: p.id.clone(),
+            anchor: CommentAnchor {
+                start_line: s,
+                end_line: e,
+                ..c.anchor.clone()
+            },
+            quote: c.quote.clone(),
+            reply_to: Some(c.id.0.clone()),
+        },
+        buf: String::new(),
+    }))
+}
+
+/// Show a comment in the diff (from the tray): switch to the diff tab and, when the current view
+/// cannot show it, to the turn it was made in.
+fn jump_to_comment(m: &mut Model, c: &Comment, fx: &mut Vec<Effect>) {
+    let Screen::Task(p) = &mut m.screen else {
+        return;
+    };
+    p.tab = Tab::Diff;
+    p.diff.jump = Some(c.id.0.clone());
+    let live = matches!(p.diff.mode, DiffMode::Whole | DiffMode::Seen);
+    let shows_turn = matches!((p.diff.mode, c.anchor.turn), (DiffMode::Turn(a), Some(b)) if a == b);
+    let need_load = matches!(p.diff.state, DiffState::NotLoaded);
+    if !live && !shows_turn {
+        p.diff.mode = c.anchor.turn.map_or(DiffMode::Whole, DiffMode::Turn);
+        load_diff(m, fx);
+    } else if need_load {
+        load_diff(m, fx);
+    } else {
+        apply_jump(m);
+    }
 }
 
 fn turn_step(m: &mut Model, dir: i32, fx: &mut Vec<Effect>) {
@@ -562,6 +1028,23 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "view.board" => set_view(m, ListView::Board),
         "view.tree" => set_view(m, ListView::Tree),
         "view.drafts" => set_view(m, ListView::Drafts),
+        "rules.open" => {
+            set_view(m, ListView::Rules);
+            fx.push(Effect::LoadRules);
+        }
+        "rules.reload" => fx.push(Effect::ReloadRules),
+        "rules.toggle" => {
+            if let Some(r) = m.focused_rule() {
+                if r.error.is_some() {
+                    m.set_toast("invalid rules cannot be enabled: fix rules.toml", true);
+                } else {
+                    fx.push(Effect::ToggleRule {
+                        name: r.name.clone(),
+                        enabled: !r.enabled,
+                    });
+                }
+            }
+        }
         "view.showDone" => {
             m.list.show_done = !m.list.show_done;
             m.set_toast(
@@ -594,6 +1077,19 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                     id: d,
                     mode: DraftMode::View,
                 })
+            }
+            Some(Target::Rule(_)) => run_command(m, "rules.toggle", fx),
+            Some(Target::Firing(i)) => {
+                let task = m
+                    .firings
+                    .iter()
+                    .find(|f| f.id == i)
+                    .and_then(|f| f.task_id.clone())
+                    .filter(|t| m.tasks.contains_key(t.as_str()));
+                match task {
+                    Some(t) => open_task(m, t.as_str(), fx),
+                    None => m.set_toast("that firing has no open task", false),
+                }
             }
             None => {}
         },
@@ -719,6 +1215,104 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 fx.push(Effect::MarkSeen(t));
             }
         }
+        "diff.select" => {
+            if ensure_cursor(m).is_none() {
+                m.set_toast("no lines to select", false);
+            } else if let Screen::Task(p) = &mut m.screen {
+                match (&p.diff.select, &p.diff.cursor) {
+                    (Some(_), _) => p.diff.select = None,
+                    (None, Some(Stop::Line(a))) => p.diff.select = Some(a.clone()),
+                    _ => m.set_toast("move onto a diff line to select", false),
+                }
+            }
+        }
+        "diff.cancel" => {
+            if let Screen::Task(p) = &mut m.screen {
+                if p.diff.select.is_some() {
+                    p.diff.select = None;
+                } else {
+                    p.diff.cursor = None;
+                }
+            }
+        }
+        "diff.comment" => match comment_editor(m) {
+            Ok(o) => m.overlay = Some(o),
+            Err(e) => m.set_toast(e, false),
+        },
+        "comment.prev" => comment_step(m, false),
+        "comment.next" => comment_step(m, true),
+        "comment.send" => {
+            if let (Some(t), Some(c)) = (&task_id, m.focused_comment()) {
+                fx.push(Effect::SendComments {
+                    task: t.clone(),
+                    ids: Some(vec![c.id.0.clone()]),
+                    note: String::new(),
+                });
+            }
+        }
+        "comment.edit" => {
+            if let Some(c) = m.focused_comment() {
+                m.overlay = Some(Overlay::Input(InputState {
+                    kind: InputKind::CommentEdit {
+                        task: c.task_id.0.clone(),
+                        id: c.id.0.clone(),
+                    },
+                    buf: c.body.clone(),
+                }));
+            }
+        }
+        "comment.delete" => {
+            if let Some(c) = m.focused_comment() {
+                fx.push(Effect::DeleteComment {
+                    task: c.task_id.0.clone(),
+                    id: c.id.0.clone(),
+                });
+            }
+        }
+        "comment.resolve" => {
+            if let Some(c) = m.focused_comment() {
+                let status = if c.status == CommentStatus::Resolved {
+                    CommentStatus::Sent
+                } else {
+                    CommentStatus::Resolved
+                };
+                fx.push(Effect::UpdateComment {
+                    task: c.task_id.0.clone(),
+                    id: c.id.0.clone(),
+                    body: None,
+                    status: Some(status),
+                });
+            }
+        }
+        "comment.reply" => {
+            if let Some(o) = m.focused_comment().and_then(|c| reply_editor(m, c)) {
+                m.overlay = Some(o);
+            }
+        }
+        "comments.send" => {
+            if let Some(t) = open_pane_task(m) {
+                let note = m.comment_notes.get(&t).cloned().unwrap_or_default();
+                fx.push(Effect::SendComments {
+                    task: t,
+                    ids: None,
+                    note,
+                });
+            }
+        }
+        "comments.tray" => {
+            m.overlay = Some(Overlay::Tray {
+                sel: 0,
+                preview: false,
+            })
+        }
+        "comments.note" => {
+            if let Some(t) = open_pane_task(m) {
+                m.overlay = Some(Overlay::Input(InputState {
+                    buf: m.comment_notes.get(&t).cloned().unwrap_or_default(),
+                    kind: InputKind::CommentNote(t),
+                }));
+            }
+        }
         "transcript.tools" => {
             if let Screen::Task(p) = &mut m.screen {
                 p.expand_tools = !p.expand_tools;
@@ -753,6 +1347,10 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         }
         _ => {}
     }
+}
+
+fn open_pane_task(m: &Model) -> Option<String> {
+    m.task_pane().map(|p| p.id.clone())
 }
 
 fn pr_action(m: &mut Model, k: &PrKey, id: &str, fx: &mut Vec<Effect>) {
@@ -871,7 +1469,10 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                     m.list.filter.clear();
                     m.clamp_cursor();
                 }
-                InputKind::NewTask { .. } => {}
+                InputKind::NewTask { .. }
+                | InputKind::Comment { .. }
+                | InputKind::CommentEdit { .. }
+                | InputKind::CommentNote(_) => {}
             },
             KeyCode::Enter => {
                 let text = st.buf.trim().to_string();
@@ -896,6 +1497,45 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                             });
                         }
                     }
+                    InputKind::Comment {
+                        task,
+                        anchor,
+                        quote,
+                        reply_to,
+                    } => {
+                        if text.is_empty() {
+                            m.overlay = Some(Overlay::Input(st));
+                        } else {
+                            fx.push(Effect::CreateComment {
+                                task,
+                                anchor,
+                                quote,
+                                body: text,
+                                reply_to,
+                            });
+                        }
+                    }
+                    InputKind::CommentEdit { task, id } => {
+                        if text.is_empty() {
+                            m.overlay = Some(Overlay::Input(st));
+                        } else {
+                            fx.push(Effect::UpdateComment {
+                                task,
+                                id,
+                                body: Some(text),
+                                status: None,
+                            });
+                        }
+                    }
+                    InputKind::CommentNote(task) => {
+                        if text.is_empty() {
+                            m.comment_notes.remove(&task);
+                            m.set_toast("note cleared", false);
+                        } else {
+                            m.comment_notes.insert(task, text);
+                            m.set_toast("note saved; it goes out with the pending comments", false);
+                        }
+                    }
                     InputKind::Filter => {}
                 }
             }
@@ -912,6 +1552,63 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 m.overlay = Some(Overlay::Input(st));
             }
         },
+        Overlay::Tray { sel, preview } => {
+            let Some(task) = open_pane_task(m) else {
+                return;
+            };
+            let pending = m.pending_comments(&task);
+            let sel = sel.min(pending.len().saturating_sub(1));
+            let picked = pending.get(sel).cloned();
+            let (mut sel, mut preview) = (sel, preview);
+            match (is_char(&k), k.code) {
+                (_, KeyCode::Esc) | (Some('q'), _) => return,
+                (Some('j'), _) | (_, KeyCode::Down) => {
+                    sel = (sel + 1).min(pending.len().saturating_sub(1))
+                }
+                (Some('k'), _) | (_, KeyCode::Up) => sel = sel.saturating_sub(1),
+                (Some('p'), _) => preview = !preview,
+                (Some('S'), _) => {
+                    run_command(m, "comments.send", fx);
+                    return;
+                }
+                _ if k.code == KeyCode::Enter && k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    run_command(m, "comments.send", fx);
+                    return;
+                }
+                (Some('n'), _) => {
+                    run_command(m, "comments.note", fx);
+                    return;
+                }
+                (_, KeyCode::Enter) => {
+                    if let Some(c) = picked {
+                        jump_to_comment(m, &c, fx);
+                    }
+                    return;
+                }
+                (Some('d'), _) => {
+                    if let Some(c) = picked {
+                        fx.push(Effect::DeleteComment {
+                            task,
+                            id: c.id.0.clone(),
+                        });
+                    }
+                }
+                (Some('e'), _) => {
+                    if let Some(c) = picked {
+                        m.overlay = Some(Overlay::Input(InputState {
+                            kind: InputKind::CommentEdit {
+                                task,
+                                id: c.id.0.clone(),
+                            },
+                            buf: c.body.clone(),
+                        }));
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            m.overlay = Some(Overlay::Tray { sel, preview });
+        }
         Overlay::Draft { id, mode } => {
             let Some(d) = m.draft(&id) else { return };
             let rev = d.rev;
@@ -1208,7 +1905,11 @@ pub(crate) mod tests {
         let mut m = sample_model();
         let fx = press(&mut m, "enter");
         assert!(matches!(&m.screen, Screen::Task(p) if p.id == "T1"));
-        assert!(matches!(&fx[..], [Effect::LoadTranscript { task, after: 0 }] if task == "T1"));
+        assert!(matches!(
+            &fx[..],
+            [Effect::LoadTranscript { task, after: 0 }, Effect::LoadComments { task: t2 }]
+                if task == "T1" && t2 == "T1"
+        ));
         press(&mut m, "esc");
         assert!(matches!(m.screen, Screen::List));
     }
@@ -1559,5 +2260,765 @@ pub(crate) mod tests {
             update(&mut m, Msg::Tick);
         }
         assert!(matches!(m.cursor_target(), Some(Target::Pr(_))));
+    }
+
+    // ---- M2 line comments ----
+
+    use crate::review::tests::comment as mkc;
+
+    fn diff_model() -> Model {
+        let mut m = sample_model();
+        press(&mut m, "enter 2");
+        update(
+            &mut m,
+            Msg::Diff {
+                task: "T1".into(),
+                mode: DiffMode::Whole,
+                result: Ok(crate::diff::tests::sample()),
+            },
+        );
+        m
+    }
+
+    fn add_comment(m: &mut Model, c: Comment) {
+        update(m, Msg::Server(Event::CommentCreated { comment: c }));
+    }
+
+    fn cursor(m: &Model) -> Option<Stop> {
+        m.task_pane().unwrap().diff.cursor.clone()
+    }
+
+    fn render_of(m: &Model) -> &DiffRender {
+        match &m.task_pane().unwrap().diff.state {
+            DiffState::Ready { render, .. } => render,
+            _ => panic!("diff not ready"),
+        }
+    }
+
+    fn ctrl_enter(m: &mut Model) -> Vec<Effect> {
+        update(
+            m,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+        )
+    }
+
+    #[test]
+    fn opening_a_task_loads_its_comments_and_events_keep_them_live() {
+        let mut m = sample_model();
+        let fx = press(&mut m, "enter");
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::LoadComments { task } if task == "T1")));
+        add_comment(
+            &mut m,
+            mkc("c1", "a.rs", CommentSide::New, 1, 1, CommentStatus::Pending),
+        );
+        assert_eq!(m.pending_comments("T1").len(), 1);
+        let mut c2 = mkc("c1", "a.rs", CommentSide::New, 1, 1, CommentStatus::Sent);
+        c2.sent_in_turn = Some(3);
+        update(&mut m, Msg::Server(Event::CommentUpdated { comment: c2 }));
+        assert_eq!(m.comments_of("T1").len(), 1);
+        assert!(m.pending_comments("T1").is_empty());
+        update(
+            &mut m,
+            Msg::Server(Event::CommentDeleted {
+                task_id: "T1".into(),
+                comment_id: "c1".into(),
+            }),
+        );
+        assert!(m.comments_of("T1").is_empty());
+    }
+
+    #[test]
+    fn select_a_range_and_comment_posts_anchor_and_quote() {
+        let mut m = diff_model();
+        assert_eq!(cursor(&m), None);
+        // v starts line mode on the first visible line and anchors a selection there; j extends
+        // along the new side (10 -> 11, skipping the deleted line).
+        press(&mut m, "v j");
+        let p = m.task_pane().unwrap();
+        assert!(p.diff.select.is_some());
+        assert!(
+            matches!(&cursor(&m), Some(Stop::Line(a)) if a.line == 11 && a.side == CommentSide::New)
+        );
+        assert_eq!(m.scopes()[0], crate::keymap::Scope::Select);
+        press(&mut m, "c");
+        let Some(Overlay::Input(st)) = &m.overlay else {
+            panic!("editor expected: {:?}", m.overlay)
+        };
+        let InputKind::Comment {
+            task,
+            anchor,
+            quote,
+            reply_to,
+        } = &st.kind
+        else {
+            panic!()
+        };
+        assert_eq!(task, "T1");
+        assert_eq!(
+            (
+                anchor.path.as_str(),
+                anchor.start_line,
+                anchor.end_line,
+                anchor.side
+            ),
+            ("src/lib.rs", 10, 11, CommentSide::New)
+        );
+        assert_eq!((anchor.snapshot.as_str(), anchor.turn), ("live", None));
+        assert_eq!(
+            quote,
+            &vec!["    let a = 1;".to_string(), "    new();".to_string()]
+        );
+        assert!(reply_to.is_none());
+        // An empty comment does not send; text then enter does and closes the editor.
+        assert!(press(&mut m, "enter").is_empty());
+        assert!(m.overlay.is_some());
+        type_text(&mut m, "use a typed error");
+        let fx = press(&mut m, "enter");
+        assert!(m.overlay.is_none());
+        assert!(
+            matches!(&fx[..], [Effect::CreateComment { task, body, reply_to: None, anchor, .. }]
+            if task == "T1" && body == "use a typed error" && anchor.end_line == 11)
+        );
+        // the selection is consumed, line mode stays
+        assert!(m.task_pane().unwrap().diff.select.is_none());
+        assert!(cursor(&m).is_some());
+    }
+
+    #[test]
+    fn deleted_lines_comment_on_the_old_side_and_selection_cannot_cross_sides() {
+        let mut m = diff_model();
+        press(&mut m, "c"); // cursor starts on new:10; single-line comment
+        assert!(
+            matches!(&m.overlay, Some(Overlay::Input(InputState { kind: InputKind::Comment { anchor, .. }, .. })) if anchor.start_line == 10)
+        );
+        press(&mut m, "esc"); // cancel editor
+        assert!(m.overlay.is_none());
+        press(&mut m, "j"); // old:11
+        press(&mut m, "c");
+        let Some(Overlay::Input(st)) = &m.overlay else {
+            panic!()
+        };
+        let InputKind::Comment { anchor, quote, .. } = &st.kind else {
+            panic!()
+        };
+        assert_eq!((anchor.side, anchor.start_line), (CommentSide::Old, 11));
+        assert_eq!(quote, &vec!["    old();".to_string()]);
+        press(&mut m, "esc v j"); // selection on the old side cannot extend (nothing contiguous)
+        assert!(
+            matches!(&cursor(&m), Some(Stop::Line(a)) if a.side == CommentSide::Old && a.line == 11)
+        );
+    }
+
+    #[test]
+    fn line_mode_keys_move_cursor_and_esc_leaves_it() {
+        let mut m = diff_model();
+        let fx = press(&mut m, "j"); // plain pager: scrolls, no cursor
+        assert!(fx.is_empty() && cursor(&m).is_none());
+        press(&mut m, "v"); // enter line mode (and start a selection)
+        press(&mut m, "esc"); // first esc drops the selection
+        assert!(m.task_pane().unwrap().diff.select.is_none() && cursor(&m).is_some());
+        press(&mut m, "j j");
+        assert!(
+            matches!(cursor(&m), Some(Stop::Line(a)) if a.line == 11 && a.side == CommentSide::New)
+        );
+        press(&mut m, "g e");
+        assert!(matches!(cursor(&m), Some(Stop::Line(a)) if a.path == "new.txt"));
+        press(&mut m, "g g");
+        assert!(
+            matches!(cursor(&m), Some(Stop::Line(a)) if a.path == "src/lib.rs" && a.line == 10)
+        );
+        press(&mut m, "esc"); // second esc leaves line mode, third goes back
+        assert!(cursor(&m).is_none() && matches!(m.screen, Screen::Task(_)));
+        press(&mut m, "esc");
+        assert!(matches!(m.screen, Screen::List));
+    }
+
+    #[test]
+    fn comments_render_as_cards_and_reanchored_ones_follow_current_lines() {
+        let mut m = diff_model();
+        // Made on line 10, a later turn moved the quote to line 11.
+        let mut moved = mkc(
+            "c1",
+            "src/lib.rs",
+            CommentSide::New,
+            10,
+            10,
+            CommentStatus::Sent,
+        );
+        moved.sent_in_turn = Some(1);
+        moved.current_start_line = Some(11);
+        moved.current_end_line = Some(11);
+        add_comment(&mut m, moved);
+        // Quote gone and nowhere in the diff: unplaced.
+        let mut gone = mkc(
+            "c2",
+            "src/lib.rs",
+            CommentSide::New,
+            40,
+            41,
+            CommentStatus::Sent,
+        );
+        gone.sent_in_turn = Some(1);
+        gone.outdated = true;
+        gone.lines_changed_since_sent = true;
+        gone.current_start_line = None;
+        gone.current_end_line = None;
+        add_comment(&mut m, gone);
+        // Old-side comment sits under the deleted line.
+        add_comment(
+            &mut m,
+            mkc(
+                "c3",
+                "src/lib.rs",
+                CommentSide::Old,
+                11,
+                11,
+                CommentStatus::Pending,
+            ),
+        );
+        let r = render_of(&m);
+        assert!(r.has_comments);
+        let rows: Vec<(usize, Stop)> = r.stops.clone();
+        let row = |s: &Stop| r.row_of(s).unwrap();
+        let line = |side, n| {
+            row(&Stop::Line(LineAnchor {
+                path: "src/lib.rs".into(),
+                side,
+                line: n,
+            }))
+        };
+        let card = |id: &str| row(&Stop::Comment(id.into()));
+        assert_eq!(
+            card("c1"),
+            line(CommentSide::New, 11) + 1,
+            "moved comment sits under line 11"
+        );
+        assert_eq!(card("c3"), line(CommentSide::Old, 11) + 1);
+        assert!(
+            card("c2") < line(CommentSide::New, 10),
+            "unplaced comments come first: {rows:?}"
+        );
+        let text: Vec<String> = r
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect();
+        assert!(
+            text[card("c1")].contains("moved to 11"),
+            "{}",
+            text[card("c1")]
+        );
+        assert!(
+            text[card("c2")].contains("outdated")
+                && text[card("c2")].contains("code changed since sent")
+        );
+        assert!(text[card("c3")].contains("pending") && text[card("c3")].contains("(old)"));
+        assert!(text.iter().any(|l| l.contains("unplaced comments (1)")));
+        // gutter marker on the commented lines
+        assert!(
+            text[line(CommentSide::New, 11)].starts_with('●'),
+            "{}",
+            text[line(CommentSide::New, 11)]
+        );
+    }
+
+    #[test]
+    fn exact_snapshot_view_places_comments_at_their_original_lines() {
+        let mut m = diff_model();
+        let mut d = crate::diff::tests::sample();
+        d.to = "turn:1".into(); // not the newest turn (T1 has 2)
+        d.to_commit = Some("abc".into());
+        let mut c = mkc(
+            "c1",
+            "src/lib.rs",
+            CommentSide::New,
+            10,
+            10,
+            CommentStatus::Pending,
+        );
+        c.anchor.snapshot = "abc".into();
+        c.anchor.turn = Some(1);
+        c.current_start_line = Some(11);
+        c.current_end_line = Some(11);
+        add_comment(&mut m, c.clone());
+        let mut other = mkc(
+            "c2",
+            "src/lib.rs",
+            CommentSide::New,
+            11,
+            11,
+            CommentStatus::Pending,
+        );
+        other.anchor.snapshot = "zzz".into();
+        add_comment(&mut m, other);
+        if let Screen::Task(p) = &mut m.screen {
+            p.diff.mode = DiffMode::Turn(1);
+        }
+        update(
+            &mut m,
+            Msg::Diff {
+                task: "T1".into(),
+                mode: DiffMode::Turn(1),
+                result: Ok(d),
+            },
+        );
+        let r = render_of(&m);
+        let line10 = r
+            .row_of(&Stop::Line(LineAnchor {
+                path: "src/lib.rs".into(),
+                side: CommentSide::New,
+                line: 10,
+            }))
+            .unwrap();
+        assert_eq!(r.row_of(&Stop::Comment("c1".into())), Some(line10 + 1));
+        assert_eq!(
+            r.row_of(&Stop::Comment("c2".into())),
+            None,
+            "made on another snapshot: not shown here"
+        );
+        // a new comment made here records this snapshot and turn
+        press(&mut m, "c");
+        let Some(Overlay::Input(st)) = &m.overlay else {
+            panic!()
+        };
+        let InputKind::Comment { anchor, .. } = &st.kind else {
+            panic!()
+        };
+        assert_eq!((anchor.snapshot.as_str(), anchor.turn), ("abc", Some(1)));
+    }
+
+    #[test]
+    fn comment_cards_have_their_own_keys() {
+        let mut m = diff_model();
+        add_comment(
+            &mut m,
+            mkc(
+                "c1",
+                "src/lib.rs",
+                CommentSide::New,
+                10,
+                10,
+                CommentStatus::Pending,
+            ),
+        );
+        let mut sent = mkc(
+            "c2",
+            "src/lib.rs",
+            CommentSide::New,
+            11,
+            11,
+            CommentStatus::Sent,
+        );
+        sent.sent_in_turn = Some(1);
+        add_comment(&mut m, sent);
+        press(&mut m, "] c");
+        assert_eq!(cursor(&m), Some(Stop::Comment("c1".into())));
+        assert_eq!(m.scopes()[0], crate::keymap::Scope::Comment);
+        // s sends just this one (a single steer), not snooze
+        let fx = press(&mut m, "s");
+        assert!(
+            matches!(&fx[..], [Effect::SendComments { task, ids: Some(ids), .. }] if task == "T1" && ids == &vec!["c1".to_string()])
+        );
+        // e edits with the current body
+        press(&mut m, "e");
+        let Some(Overlay::Input(st)) = &m.overlay else {
+            panic!()
+        };
+        assert!(matches!(&st.kind, InputKind::CommentEdit { id, .. } if id == "c1"));
+        assert_eq!(st.buf, "body c1");
+        type_text(&mut m, "!");
+        let fx = press(&mut m, "enter");
+        assert!(
+            matches!(&fx[..], [Effect::UpdateComment { id, body: Some(b), status: None, .. }] if id == "c1" && b == "body c1!")
+        );
+        // r resolves, then reopens a resolved one
+        let fx = press(&mut m, "r");
+        assert!(matches!(
+            &fx[..],
+            [Effect::UpdateComment {
+                status: Some(CommentStatus::Resolved),
+                ..
+            }]
+        ));
+        // dd deletes a pending comment
+        let fx = press(&mut m, "d d");
+        assert!(matches!(&fx[..], [Effect::DeleteComment { id, .. }] if id == "c1"));
+        // R replies: new comment on the same lines quoting the same code
+        press(&mut m, "R");
+        let Some(Overlay::Input(st)) = &m.overlay else {
+            panic!()
+        };
+        let InputKind::Comment {
+            reply_to,
+            anchor,
+            quote,
+            ..
+        } = &st.kind
+        else {
+            panic!()
+        };
+        assert_eq!(reply_to.as_deref(), Some("c1"));
+        assert_eq!((anchor.start_line, quote.len()), (10, 1));
+        press(&mut m, "esc");
+        // next comment is the sent one: it cannot be sent, edited or deleted, only resolved/replied
+        press(&mut m, "] c");
+        assert_eq!(cursor(&m), Some(Stop::Comment("c2".into())));
+        assert!(press(&mut m, "s").is_empty());
+        assert!(press(&mut m, "e").is_empty() && m.overlay.is_none());
+        assert!(press(&mut m, "d d").is_empty());
+        let fx = press(&mut m, "r");
+        assert!(matches!(
+            &fx[..],
+            [Effect::UpdateComment {
+                status: Some(CommentStatus::Resolved),
+                ..
+            }]
+        ));
+        // and back
+        press(&mut m, "[ c");
+        assert_eq!(cursor(&m), Some(Stop::Comment("c1".into())));
+        press(&mut m, "[ c");
+        assert_eq!(
+            cursor(&m),
+            Some(Stop::Comment("c1".into())),
+            "no earlier comment"
+        );
+    }
+
+    #[test]
+    fn tray_note_and_send_all_use_the_send_endpoint() {
+        let mut m = diff_model();
+        for (id, line) in [("c1", 11), ("c2", 10)] {
+            add_comment(
+                &mut m,
+                mkc(
+                    id,
+                    "src/lib.rs",
+                    CommentSide::New,
+                    line,
+                    line,
+                    CommentStatus::Pending,
+                ),
+            );
+        }
+        assert!(press(&mut m, "space s").len() == 1); // sends without opening the tray
+        press(&mut m, "space n");
+        type_text(&mut m, "also add a test");
+        press(&mut m, "enter");
+        assert_eq!(m.comment_notes.get("T1").unwrap(), "also add a test");
+        let fx = press(&mut m, "space s");
+        assert!(
+            matches!(&fx[..], [Effect::SendComments { ids: None, note, task }] if note == "also add a test" && task == "T1")
+        );
+        let fx = ctrl_enter(&mut m);
+        assert!(matches!(&fx[..], [Effect::SendComments { ids: None, .. }]));
+        update(&mut m, Msg::NoteSent("T1".into()));
+        assert!(!m.comment_notes.contains_key("T1"));
+        // tray: list in send order, preview is the shared composer's output
+        press(&mut m, "space c");
+        assert!(matches!(m.overlay, Some(Overlay::Tray { .. })));
+        press(&mut m, "j p");
+        assert!(matches!(
+            m.overlay,
+            Some(Overlay::Tray {
+                sel: 1,
+                preview: true
+            })
+        ));
+        let fx = press(&mut m, "S");
+        assert!(matches!(&fx[..], [Effect::SendComments { ids: None, .. }]));
+        assert!(m.overlay.is_none());
+        // d in the tray deletes the selected pending comment
+        press(&mut m, "space c");
+        let fx = press(&mut m, "d");
+        assert!(
+            matches!(&fx[..], [Effect::DeleteComment { id, .. }] if id == "c2"),
+            "{fx:?}"
+        ); // line 10 sorts first
+    }
+
+    #[test]
+    fn nothing_pending_means_send_and_note_do_nothing() {
+        let mut m = diff_model();
+        assert!(press(&mut m, "space s").is_empty());
+        press(&mut m, "space n");
+        assert!(m.overlay.is_none());
+        press(&mut m, "space c");
+        assert!(
+            matches!(m.overlay, Some(Overlay::Tray { .. })),
+            "tray opens even when empty"
+        );
+    }
+
+    #[test]
+    fn tray_enter_jumps_to_the_comment_in_the_diff() {
+        let mut m = sample_model();
+        press(&mut m, "enter");
+        add_comment(
+            &mut m,
+            mkc(
+                "c1",
+                "src/lib.rs",
+                CommentSide::New,
+                11,
+                11,
+                CommentStatus::Pending,
+            ),
+        );
+        // transcript tab, diff not loaded: the jump loads it and lands once it arrives
+        press(&mut m, "space c");
+        let fx = press(&mut m, "enter");
+        assert!(matches!(
+            &fx[..],
+            [Effect::LoadDiff {
+                mode: DiffMode::Whole,
+                ..
+            }]
+        ));
+        assert_eq!(m.task_pane().unwrap().tab, Tab::Diff);
+        update(
+            &mut m,
+            Msg::Diff {
+                task: "T1".into(),
+                mode: DiffMode::Whole,
+                result: Ok(crate::diff::tests::sample()),
+            },
+        );
+        assert_eq!(cursor(&m), Some(Stop::Comment("c1".into())));
+        assert!(m.task_pane().unwrap().diff.jump.is_none());
+    }
+
+    #[test]
+    fn comment_events_for_other_tasks_do_not_touch_the_open_layout() {
+        let mut m = diff_model();
+        press(&mut m, "v");
+        let mut c = mkc(
+            "x",
+            "src/lib.rs",
+            CommentSide::New,
+            10,
+            10,
+            CommentStatus::Pending,
+        );
+        c.task_id = "T2".into();
+        add_comment(&mut m, c);
+        assert!(!render_of(&m).has_comments);
+        assert!(cursor(&m).is_some());
+    }
+
+    #[test]
+    fn a_cursor_on_a_vanished_card_is_dropped() {
+        let mut m = diff_model();
+        add_comment(
+            &mut m,
+            mkc(
+                "c1",
+                "src/lib.rs",
+                CommentSide::New,
+                10,
+                10,
+                CommentStatus::Pending,
+            ),
+        );
+        press(&mut m, "] c");
+        assert!(cursor(&m).is_some());
+        update(
+            &mut m,
+            Msg::Server(Event::CommentDeleted {
+                task_id: "T1".into(),
+                comment_id: "c1".into(),
+            }),
+        );
+        assert!(cursor(&m).is_none());
+        assert_eq!(m.scopes()[0], crate::keymap::Scope::Diff);
+    }
+
+    #[test]
+    fn external_renderer_is_used_only_for_plain_viewing() {
+        let mut m = diff_model();
+        let delta = DiffRender {
+            lines: vec![ratatui::text::Line::raw("delta output")],
+            ..Default::default()
+        };
+        update(
+            &mut m,
+            Msg::DiffRendered {
+                task: "T1".into(),
+                mode: DiffMode::Whole,
+                render: delta,
+            },
+        );
+        assert_eq!(m.task_pane().unwrap().diff.shown().unwrap().lines.len(), 1);
+        press(&mut m, "v"); // line mode needs the built-in layout
+        assert!(m.task_pane().unwrap().diff.shown().unwrap().lines.len() > 1);
+        press(&mut m, "esc esc");
+        assert_eq!(m.task_pane().unwrap().diff.shown().unwrap().lines.len(), 1);
+        add_comment(
+            &mut m,
+            mkc(
+                "c1",
+                "src/lib.rs",
+                CommentSide::New,
+                10,
+                10,
+                CommentStatus::Pending,
+            ),
+        );
+        assert!(
+            m.task_pane().unwrap().diff.shown().unwrap().lines.len() > 1,
+            "comments force the built-in layout"
+        );
+    }
+
+    // ---- M4 rules view ----
+
+    fn rule_json(name: &str, enabled: bool, error: Option<&str>) -> RuleView {
+        serde_json::from_value(json!({
+            "name": name, "enabled": enabled, "file_enabled": true, "overridden": !enabled, "on": "ReviewRequested",
+            "when": {"author_tag": "watch"}, "do": {"start_task": {"kind": "review"}}, "max_per_hour": 5,
+            "error": error, "warnings": [], "fired_last_hour": 1, "last_fired_at": "2026-11-05T11:50:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn firing_json(id: i64, task: Option<&str>) -> RuleFiring {
+        serde_json::from_value(json!({
+            "id": id, "rule": "pre-review", "event": "ReviewRequested",
+            "pr": {"forge": "github", "owner": "acme", "repo": "widgets", "number": 42}, "head_sha": null,
+            "outcome": "fired", "action": "start_task", "task_id": task, "detail": "started review task",
+            "at": "2026-11-05T11:55:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn rules_model() -> Model {
+        let mut m = sample_model();
+        let fx = press(&mut m, "space u");
+        assert!(matches!(&fx[..], [Effect::LoadRules]));
+        update(
+            &mut m,
+            Msg::Rules {
+                rules: vec![
+                    rule_json("pre-review", true, None),
+                    rule_json("broken", false, Some("unknown key")),
+                ],
+                status: Some(RulesStatus {
+                    path: "/c/rules.toml".into(),
+                    rule_count: 2,
+                    ..Default::default()
+                }),
+                firings: Some(vec![firing_json(2, Some("T1")), firing_json(1, None)]),
+            },
+        );
+        m
+    }
+
+    #[test]
+    fn rules_view_lists_rules_then_firings() {
+        let m = rules_model();
+        assert_eq!(m.list.view, ListView::Rules);
+        let rows = m.rows();
+        let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert!(titles[0].starts_with("Rules (2)"));
+        assert_eq!(titles[1], "pre-review");
+        assert_eq!(titles[3], "Recent firings (2)");
+        assert_eq!(rows[1].badge, "on");
+        assert_eq!(rows[2].badge, "invalid");
+        assert!(rows[4].title.contains("started review task") && rows[4].badge == "fired");
+        assert!(matches!(m.cursor_target(), Some(Target::Rule(n)) if n == "pre-review"));
+        assert!(m.focused_rule().is_some());
+    }
+
+    #[test]
+    fn toggling_rules_and_reload_go_through_the_api_effects() {
+        let mut m = rules_model();
+        let fx = press(&mut m, "e");
+        assert!(
+            matches!(&fx[..], [Effect::ToggleRule { name, enabled: false }] if name == "pre-review")
+        );
+        // enter toggles too (disabled -> enabled after the server answers)
+        update(
+            &mut m,
+            Msg::RuleUpdated(rule_json("pre-review", false, None)),
+        );
+        let fx = press(&mut m, "enter");
+        assert!(matches!(
+            &fx[..],
+            [Effect::ToggleRule { enabled: true, .. }]
+        ));
+        // an invalid rule cannot be enabled
+        press(&mut m, "j");
+        let fx = press(&mut m, "e");
+        assert!(fx.is_empty());
+        assert!(m
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.error && t.text.contains("invalid")));
+        let fx = press(&mut m, "R");
+        assert!(matches!(&fx[..], [Effect::ReloadRules]));
+        assert!(
+            !m.rules
+                .iter()
+                .find(|r| r.name == "pre-review")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn firings_open_their_task_and_live_firings_prepend() {
+        let mut m = rules_model();
+        press(&mut m, "j j"); // first firing row (headers are skipped)
+        assert!(matches!(m.cursor_target(), Some(Target::Firing(2))));
+        let fx = press(&mut m, "enter");
+        assert!(matches!(&m.screen, Screen::Task(p) if p.id == "T1"));
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::LoadTranscript { .. })));
+        press(&mut m, "esc");
+        press(&mut m, "j");
+        assert!(matches!(m.cursor_target(), Some(Target::Firing(1))));
+        press(&mut m, "enter");
+        assert!(
+            matches!(m.screen, Screen::List),
+            "no open task: stays in the list"
+        );
+        let fx = update(
+            &mut m,
+            Msg::Server(Event::RuleFired {
+                firing: firing_json(3, None),
+            }),
+        );
+        assert_eq!(m.firings[0].id, 3);
+        assert!(matches!(&fx[..], [Effect::LoadRules]));
+    }
+
+    #[test]
+    fn empty_rules_view_and_status_error() {
+        let mut m = sample_model();
+        press(&mut m, "space u");
+        assert!(m.rows().is_empty());
+        update(
+            &mut m,
+            Msg::Rules {
+                rules: vec![],
+                status: Some(RulesStatus {
+                    error: Some("bad toml".into()),
+                    ..Default::default()
+                }),
+                firings: Some(vec![]),
+            },
+        );
+        assert!(m.rows()[0].title.contains("bad toml"));
+    }
+
+    #[test]
+    fn rules_keys_do_not_leak_into_other_views() {
+        let mut m = rules_model();
+        press(&mut m, "space i");
+        assert!(press(&mut m, "e").is_empty());
+        assert!(press(&mut m, "R").is_empty());
     }
 }

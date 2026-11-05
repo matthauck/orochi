@@ -15,6 +15,12 @@ pub enum Scope {
     Diff,
     /// A pending draft is focused (list cursor on a draft row).
     Draft,
+    /// The Rules list view.
+    Rules,
+    /// Diff line mode: the line cursor is active (selecting / commenting).
+    Select,
+    /// The line cursor rests on a comment card.
+    Comment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +60,9 @@ pub fn default_bindings() -> Vec<Binding> {
         b("space r", "palette.repos"),
         b("space p", "palette.prs"),
         b("space d", "view.drafts"),
+        b("space u", "rules.open"),
+        bs("e", "rules.toggle", Rules),
+        bs("R", "rules.reload", Rules),
         b("j", "nav.down"),
         b("k", "nav.up"),
         b("down", "nav.down"),
@@ -84,6 +93,21 @@ pub fn default_bindings() -> Vec<Binding> {
         b("] f", "diff.nextFile"),
         b("[ h", "diff.prevHunk"),
         b("] h", "diff.nextHunk"),
+        // M2 line comments (ids and keys as in the web client; `esc` leaves line mode).
+        bs("v", "diff.select", Diff),
+        bs("c", "diff.comment", Diff),
+        bs("esc", "diff.cancel", Select),
+        bs("[ c", "comment.prev", Diff),
+        bs("] c", "comment.next", Diff),
+        bs("s", "comment.send", Comment),
+        bs("e", "comment.edit", Comment),
+        bs("d d", "comment.delete", Comment),
+        bs("r", "comment.resolve", Comment),
+        bs("R", "comment.reply", Comment),
+        bs("ctrl-enter", "comments.send", Pane),
+        b("space s", "comments.send"),
+        b("space c", "comments.tray"),
+        b("space n", "comments.note"),
         b("D", "task.done"),
         bs("s", "task.snooze", List),
         bs("s", "task.snooze", Pane),
@@ -157,6 +181,7 @@ pub fn parse_key(tok: &str) -> Option<KeyEvent> {
         "pagedown" => KeyCode::PageDown,
         "home" => KeyCode::Home,
         "end" => KeyCode::End,
+        "ctrl-enter" => return Some(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
         t => {
             if let Some(r) = t.strip_prefix("ctrl-") {
                 let mut cs = r.chars();
@@ -443,5 +468,49 @@ mod tests {
             keys_for(&default_bindings(), "palette.open"),
             vec!["^k", "space space"]
         );
+    }
+
+    #[test]
+    fn comment_scopes_win_over_task_keys() {
+        use Scope::*;
+        let cmd = |keys: &[&str], scopes: &[Scope]| {
+            let mut m = m();
+            let mut last = MatchResult::None;
+            for k in keys {
+                last = m.feed(k, scopes);
+            }
+            match last {
+                MatchResult::Match { command, .. } => command,
+                other => format!("{other:?}"),
+            }
+        };
+        // `s` snoozes in the pane but sends a focused comment; `e` toggles tools vs edits.
+        assert_eq!(cmd(&["s"], &[Pane]), "task.snooze");
+        assert_eq!(cmd(&["s"], &[Comment, Select, Diff, Pane]), "comment.send");
+        assert_eq!(cmd(&["e"], &[Pane]), "transcript.tools");
+        assert_eq!(cmd(&["e"], &[Comment, Select, Diff, Pane]), "comment.edit");
+        assert_eq!(
+            cmd(&["d", "d"], &[Comment, Select, Diff, Pane]),
+            "comment.delete"
+        );
+        assert_eq!(cmd(&["d", "d"], &[Pane]), "None");
+        // esc leaves line mode only while it is active
+        assert_eq!(cmd(&["esc"], &[Select, Diff, Pane]), "diff.cancel");
+        assert_eq!(cmd(&["esc"], &[Diff, Pane]), "pane.back");
+        // line-comment keys exist only in the diff
+        assert_eq!(cmd(&["v"], &[Diff, Pane]), "diff.select");
+        assert_eq!(cmd(&["c"], &[Diff, Pane]), "diff.comment");
+        assert_eq!(cmd(&["v"], &[Pane]), "None");
+        assert_eq!(cmd(&["[", "c"], &[Diff, Pane]), "comment.prev");
+        assert_eq!(cmd(&["]", "c"], &[Diff, Pane]), "comment.next");
+        // rules view
+        assert_eq!(cmd(&["e"], &[Rules, List]), "rules.toggle");
+        assert_eq!(cmd(&["R"], &[Rules, List]), "rules.reload");
+        assert_eq!(cmd(&["R"], &[List]), "None");
+        assert_eq!(cmd(&["space", "u"], &[List]), "rules.open");
+        assert_eq!(cmd(&["space", "c"], &[Pane]), "comments.tray");
+        assert_eq!(cmd(&["ctrl-enter"], &[Pane]), "comments.send");
+        let ce = parse_key("ctrl-enter").unwrap();
+        assert_eq!(normalize_key(&ce).unwrap(), "ctrl-enter");
     }
 }

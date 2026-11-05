@@ -3,6 +3,7 @@
 use crate::commands::COMMANDS;
 use crate::keymap::keys_for;
 use crate::model::*;
+use crate::review::{self, Stop};
 use crate::transcript::{transcript_lines, truncate, wrap};
 use orch_core::*;
 use ratatui::buffer::Buffer;
@@ -135,8 +136,17 @@ fn draw_footer(f: &mut Frame, area: Rect, m: &Model) {
         Line::raw("")
     };
     let hint = match &m.screen {
+        Screen::List if m.list.view == ListView::Rules => {
+            "e/enter enable·disable · R reload · space u refresh · space space palette · ? help · q quit"
+        }
         Screen::List => {
             "enter open · n new · y/x approve/deny · space space palette · ? help · q quit"
+        }
+        Screen::Task(p) if p.tab == Tab::Diff && p.diff.cursor.is_some() => {
+            "j/k move · v select · c comment · [c ]c comments · space c tray · space s send · esc leave"
+        }
+        Screen::Task(p) if p.tab == Tab::Diff => {
+            "v/c line comments · [f ]f files · [t ]t turns · space c tray · 1/2 tabs · esc back"
         }
         Screen::Task(_) => {
             "i message · y/x approve/deny · 1/2 tabs · ^c interrupt · o helix · w web · esc back"
@@ -159,6 +169,17 @@ fn draw_footer(f: &mut Frame, area: Rect, m: &Model) {
 // ---- list ----
 
 pub fn draw_list(f: &mut Frame, area: Rect, m: &Model) {
+    let mut area = area;
+    if m.list.view == ListView::Rules && m.loaded {
+        let detail = rule_detail_lines(m);
+        if !detail.is_empty() && area.height > 8 {
+            let [top, bottom] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(detail.len() as u16)])
+                    .areas(area);
+            f.render_widget(Paragraph::new(detail), bottom);
+            area = top;
+        }
+    }
     let rows = m.rows();
     let h = area.height as usize;
     if !m.loaded {
@@ -170,6 +191,10 @@ pub fn draw_list(f: &mut Frame, area: Rect, m: &Model) {
             (_, false) => "  nothing matches the filter",
             (ListView::Inbox, _) => "  inbox zero. nothing needs you.",
             (ListView::Drafts, _) => "  no drafts waiting for approval.",
+            (ListView::Rules, _) if !m.rules_loaded => "  loading rules…",
+            (ListView::Rules, _) => {
+                "  no rules. copy docs/examples/rules.toml next to your config, then press R."
+            }
             _ => "  no tasks. press n to start one.",
         };
         f.render_widget(Paragraph::new(Line::styled(msg, DIM)), area);
@@ -275,6 +300,16 @@ fn draw_task(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
         format!("   {}  ·  {} turn(s)", meta.join(" · "), t.turn_count),
         DIM,
     ));
+    let pending = m.pending_comments(&p.id).len();
+    if pending > 0 {
+        l2.push(Span::styled(
+            format!(
+                "  ✎ {pending} pending comment{}",
+                if pending == 1 { "" } else { "s" }
+            ),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
     f.render_widget(Paragraph::new(vec![l1, Line::from(l2)]), top);
 
     if perm_h > 0 {
@@ -360,6 +395,15 @@ fn draw_transcript(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
     }
 }
 
+/// Replace a row's first column with a marker (cursor / selection), keeping the rest.
+fn mark_row(l: &mut Line<'static>, mark: char, color: Color) {
+    if let Some(sp) = l.spans.first_mut() {
+        let rest: String = sp.content.chars().skip(1).collect();
+        sp.content = format!("{mark}{rest}").into();
+        sp.style = sp.style.fg(color);
+    }
+}
+
 fn draw_diff(f: &mut Frame, area: Rect, p: &TaskPane) {
     match &p.diff.state {
         DiffState::NotLoaded | DiffState::Loading => {
@@ -369,14 +413,47 @@ fn draw_diff(f: &mut Frame, area: Rect, p: &TaskPane) {
             Paragraph::new(Line::styled(format!("  {e}"), Style::new().fg(Color::Red))),
             area,
         ),
-        DiffState::Ready { render, data } => {
+        DiffState::Ready { data, .. } => {
+            let Some(render) = p.diff.shown() else {
+                return;
+            };
             let h = area.height as usize;
             let start = p.diff.scroll.min(render.lines.len().saturating_sub(h));
-            let shown: Vec<Line> = render.lines.iter().skip(start).take(h).cloned().collect();
+            let cursor_row = p.diff.cursor.as_ref().and_then(|c| render.row_of(c));
+            let sel = p.diff.selection();
+            let shown: Vec<Line> = render
+                .lines
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(h)
+                .map(|(i, l)| {
+                    let mut l = l.clone();
+                    let selected = sel.as_ref().is_some_and(|(a, hd)| {
+                        matches!(render.stop_at(i), Some(Stop::Line(x))
+                            if x.path == a.path && x.side == a.side
+                                && x.line >= a.line.min(hd.line) && x.line <= a.line.max(hd.line))
+                    });
+                    if selected {
+                        mark_row(&mut l, '▍', Color::LightBlue);
+                        l = l.style(Style::new().bg(Color::Rgb(28, 44, 80)));
+                    }
+                    if Some(i) == cursor_row {
+                        mark_row(&mut l, '▌', Color::Cyan);
+                        l = l.style(Style::new().bg(Color::Rgb(44, 50, 64)));
+                    }
+                    l
+                })
+                .collect();
             f.render_widget(Paragraph::new(shown), area);
             let (a, d) = data.totals();
+            let mode = match (&p.diff.select, &p.diff.cursor) {
+                (Some(_), _) => " SELECT ",
+                (None, Some(_)) => " LINE ",
+                _ => "",
+            };
             let tag = format!(
-                " {} file(s) +{a} -{d}  {}% ",
+                "{mode} {} file(s) +{a} -{d}  {}% ",
                 data.files.len(),
                 if render.lines.len() <= h {
                     100
@@ -393,12 +470,75 @@ fn draw_diff(f: &mut Frame, area: Rect, p: &TaskPane) {
             f.render_widget(
                 Paragraph::new(Line::styled(
                     tag,
-                    Style::new().fg(Color::Black).bg(Color::DarkGray),
+                    Style::new().fg(Color::Black).bg(if mode.is_empty() {
+                        Color::DarkGray
+                    } else {
+                        Color::Cyan
+                    }),
                 )),
                 r,
             );
         }
     }
+}
+
+/// `author_tag=watch repo=*` / `start_task(kind=review draft_only=true)`; long strings are cut.
+fn fmt_rule_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Object(o) if !o.is_empty() => o
+            .iter()
+            .map(|(k, v)| match v {
+                serde_json::Value::Object(_) => format!("{k}({})", fmt_rule_value(v)),
+                serde_json::Value::String(s) => format!("{k}={}", truncate(s, 40)),
+                other => format!("{k}={other}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => "(always)".to_string(),
+    }
+}
+
+/// Detail of the rule under the cursor (its `when` / `do`, warnings, error).
+fn rule_detail_lines(m: &Model) -> Vec<Line<'static>> {
+    let Some(r) = m.focused_rule() else {
+        return vec![];
+    };
+    let fmt = fmt_rule_value;
+    let mut out = vec![Line::styled(
+        format!(" ── {} ", r.name),
+        BOLD.fg(Color::DarkGray),
+    )];
+    out.push(Line::from(vec![
+        Span::styled("   on ", DIM),
+        Span::raw(r.on.clone()),
+        Span::styled("  when ", DIM),
+        Span::raw(fmt(&r.when)),
+        Span::styled("  do ", DIM),
+        Span::raw(fmt(&r.action)),
+    ]));
+    if let Some(e) = &r.error {
+        out.push(Line::styled(
+            format!("   error: {e} (this rule never fires)"),
+            Style::new().fg(Color::Red),
+        ));
+    }
+    for w in r.warnings.iter().take(2) {
+        out.push(Line::styled(
+            format!("   warning: {w}"),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    if r.overridden {
+        out.push(Line::styled(
+            format!(
+                "   overridden here ({}); rules.toml says {}",
+                if r.enabled { "on" } else { "off" },
+                if r.file_enabled { "on" } else { "off" }
+            ),
+            DIM,
+        ));
+    }
+    out
 }
 
 // ---- overlays ----
@@ -519,6 +659,72 @@ fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                     input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
                 );
             }
+            InputKind::Comment {
+                anchor,
+                quote,
+                reply_to,
+                ..
+            } => {
+                let shown = quote.len().min(4);
+                let h = shown as u16 + 3;
+                let r = Rect {
+                    x: area.x,
+                    y: area.y + area.height.saturating_sub(h + 1),
+                    width: area.width,
+                    height: h,
+                };
+                let side = if anchor.side == CommentSide::Old {
+                    " (old)"
+                } else {
+                    ""
+                };
+                let title = format!(
+                    "{} {}:{}{side}  (enter save as pending · esc cancel)",
+                    if reply_to.is_some() {
+                        "reply on"
+                    } else {
+                        "comment on"
+                    },
+                    anchor.path,
+                    review::range_label(anchor.start_line, anchor.end_line)
+                );
+                let w = (r.width as usize).saturating_sub(4);
+                let mut lines: Vec<Line> = quote
+                    .iter()
+                    .take(shown)
+                    .map(|q| Line::styled(format!("│ {}", truncate(q, w)), DIM))
+                    .collect();
+                lines.extend(input_lines(&st.buf, (r.width as usize).saturating_sub(2)));
+                popup(f, r, &title, lines);
+            }
+            InputKind::CommentEdit { .. } => {
+                let r = Rect {
+                    x: area.x,
+                    y: area.y + area.height.saturating_sub(4),
+                    width: area.width,
+                    height: 3,
+                };
+                popup(
+                    f,
+                    r,
+                    "edit comment  (enter save · esc cancel)",
+                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
+                );
+            }
+            InputKind::CommentNote(_) => {
+                let r = Rect {
+                    x: area.x,
+                    y: area.y + area.height.saturating_sub(4),
+                    width: area.width,
+                    height: 3,
+                };
+                popup(
+                    f,
+                    r,
+                    "overall note for the pending comments  (enter save · empty clears · esc cancel)",
+                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
+                );
+            }
             InputKind::NewTask { repo_name, .. } => {
                 let r = centered(area, (area.width * 3 / 4).max(50), 5);
                 popup(
@@ -590,6 +796,82 @@ fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
             ];
             let h = lines.len() as u16 + 2;
             popup(f, centered(area, 84, h), "pull request", lines);
+        }
+        Overlay::Tray { sel, preview } => {
+            let Screen::Task(tp) = &m.screen else { return };
+            let pending = m.pending_comments(&tp.id);
+            let note = m.comment_notes.get(&tp.id).cloned().unwrap_or_default();
+            let w = (area.width * 4 / 5).max(60).min(area.width);
+            let inner = (w as usize).saturating_sub(4);
+            let mut lines = vec![];
+            if pending.is_empty() {
+                lines.push(Line::styled(
+                    "  no pending comments. select lines in the diff (v) and press c.",
+                    DIM,
+                ));
+            }
+            let sel = (*sel).min(pending.len().saturating_sub(1));
+            for (i, c) in pending.iter().enumerate() {
+                let a = &c.anchor;
+                let label = format!(
+                    "{}:{}{}",
+                    a.path,
+                    review::range_label(a.start_line, a.end_line),
+                    if a.side == CommentSide::Old {
+                        " (old)"
+                    } else {
+                        ""
+                    }
+                );
+                let mut line = Line::from(vec![
+                    Span::styled(
+                        if i == sel { "▌" } else { " " },
+                        Style::new().fg(Color::Cyan),
+                    ),
+                    Span::styled(format!("{} ", i + 1), DIM),
+                    Span::styled(label.clone(), Style::new().fg(Color::Yellow)),
+                    Span::raw("  "),
+                    Span::raw(truncate(
+                        c.body.trim(),
+                        inner.saturating_sub(label.chars().count() + 6),
+                    )),
+                ]);
+                if i == sel {
+                    line = line.style(Style::new().bg(Color::Rgb(40, 44, 52)));
+                }
+                lines.push(line);
+            }
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled("overall note: ", DIM),
+                if note.is_empty() {
+                    Span::styled("(none; n to write one)", DIM)
+                } else {
+                    Span::raw(truncate(&note, inner.saturating_sub(14)))
+                },
+            ]));
+            if *preview && !pending.is_empty() {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled("message that will be sent:", DIM));
+                for l in review::preview_message(m.comments_of(&tp.id), &note).lines() {
+                    lines.push(Line::raw(format!(
+                        "  {}",
+                        truncate(l, inner.saturating_sub(2))
+                    )));
+                }
+            }
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "S send all · enter jump to it · j/k · e edit · d delete · n note · p preview · esc",
+                DIM,
+            ));
+            let h = (lines.len() as u16 + 2).min(area.height);
+            popup(
+                f,
+                centered(area, w, h),
+                &format!("pending comments ({})", pending.len()),
+                lines,
+            );
         }
         Overlay::Snooze(_) => {
             let lines = vec![
@@ -1088,5 +1370,220 @@ mod tests {
                 && t.contains("changed    M a.rs"),
             "{t}"
         );
+    }
+
+    fn diff_screen() -> Model {
+        let mut m = sample_model();
+        press(&mut m, "enter 2");
+        update(
+            &mut m,
+            Msg::Diff {
+                task: "T1".into(),
+                mode: DiffMode::Whole,
+                result: Ok(crate::diff::tests::sample()),
+            },
+        );
+        m
+    }
+
+    fn add_comment(m: &mut Model, c: Comment) {
+        update(m, Msg::Server(Event::CommentCreated { comment: c }));
+    }
+
+    #[test]
+    fn diff_shows_comment_cards_markers_and_pending_count() {
+        use crate::review::tests::comment;
+        let mut m = diff_screen();
+        let mut c = comment(
+            "c1",
+            "src/lib.rs",
+            CommentSide::New,
+            10,
+            10,
+            CommentStatus::Sent,
+        );
+        c.sent_in_turn = Some(1);
+        c.current_start_line = Some(11);
+        c.current_end_line = Some(11);
+        c.body = "Return a typed error here.".into();
+        add_comment(&mut m, c);
+        add_comment(
+            &mut m,
+            comment(
+                "c2",
+                "src/lib.rs",
+                CommentSide::Old,
+                11,
+                11,
+                CommentStatus::Pending,
+            ),
+        );
+        let s = screen(&m);
+        assert!(s.contains("sent · 10 · moved to 11"), "{s}");
+        assert!(s.contains("┃ Return a typed error here."), "{s}");
+        assert!(
+            s.contains("pending · 11 (old)") && s.contains("body c2"),
+            "{s}"
+        );
+        assert!(s.contains("✎ 1 pending comment"), "{s}");
+        assert!(s.contains("●") && s.contains("space c tray"), "{s}");
+    }
+
+    #[test]
+    fn line_mode_shows_cursor_selection_and_hint() {
+        let mut m = diff_screen();
+        press(&mut m, "v j");
+        let s = screen(&m);
+        assert!(s.contains("SELECT"), "{s}");
+        let sel: Vec<&str> = s
+            .lines()
+            .filter(|l| l.starts_with('▍') || l.starts_with('▌'))
+            .collect();
+        assert_eq!(sel.len(), 2, "anchor row and cursor row: {s}");
+        assert!(
+            sel[0].contains("let a = 1;") && sel[1].contains("+    new();"),
+            "{sel:?}"
+        );
+        assert!(s.contains("j/k move · v select · c comment"), "{s}");
+        press(&mut m, "c");
+        type_text(&mut m, "typed error");
+        let s = screen(&m);
+        assert!(
+            s.contains("comment on src/lib.rs:10-11") && !s.contains("│ +"),
+            "{s}"
+        );
+        assert!(
+            s.contains("│     let a = 1;") && s.contains("typed error█"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn tray_lists_pending_and_previews_the_shared_message() {
+        use crate::review::tests::comment;
+        let mut m = diff_screen();
+        add_comment(
+            &mut m,
+            comment(
+                "c1",
+                "src/lib.rs",
+                CommentSide::New,
+                10,
+                10,
+                CommentStatus::Pending,
+            ),
+        );
+        add_comment(
+            &mut m,
+            comment("c2", "a.rs", CommentSide::New, 3, 4, CommentStatus::Pending),
+        );
+        press(&mut m, "space n");
+        type_text(&mut m, "ship it");
+        press(&mut m, "enter space c p");
+        let s = screen(&m);
+        assert!(s.contains("pending comments (2)"), "{s}");
+        // send order: path then line
+        let a = s.find("a.rs:3-4").expect(&s);
+        let b = s.find("src/lib.rs:10").expect(&s);
+        assert!(a < b, "{s}");
+        assert!(s.contains("overall note: ship it"), "{s}");
+        assert!(
+            s.contains("Review comments on your changes (2):") && s.contains("## 1. a.rs:3-4"),
+            "{s}"
+        );
+        assert!(s.contains("## Overall") && s.contains("S send all"), "{s}");
+    }
+
+    #[test]
+    fn rules_view_renders_state_detail_and_firings() {
+        let mut m = sample_model();
+        press(&mut m, "space u");
+        assert!(screen(&m).contains("loading rules"));
+        let rule = |name: &str, enabled: bool, err: Option<&str>| -> RuleView {
+            serde_json::from_value(json!({
+                "name": name, "enabled": enabled, "file_enabled": true, "overridden": !enabled, "on": "ReviewRequested",
+                "when": {"author_tag": "watch", "repo": "acme/*"}, "do": {"start_task": {"kind": "review"}}, "max_per_hour": 5,
+                "error": err, "warnings": ["unknown template variable pr.nope"], "fired_last_hour": 2, "last_fired_at": "2026-11-05T11:50:00Z"
+            }))
+            .unwrap()
+        };
+        update(
+            &mut m,
+            Msg::Rules {
+                rules: vec![rule("pre-review", true, None), rule("off one", false, None), rule("broken", false, Some("unknown key `foo`"))],
+                status: None,
+                firings: Some(vec![serde_json::from_value(json!({
+                    "id": 1, "rule": "pre-review", "event": "ReviewRequested",
+                    "pr": {"forge": "github", "owner": "acme", "repo": "widgets", "number": 42}, "head_sha": null,
+                    "outcome": "skipped_rate_limit", "action": "start_task", "task_id": null, "detail": "5 fired in the last hour",
+                    "at": "2026-11-05T11:55:00Z"
+                })).unwrap()]),
+            },
+        );
+        let s = screen(&m);
+        assert!(
+            s.contains("Rules (3)") && s.contains("Recent firings (1)"),
+            "{s}"
+        );
+        assert!(
+            s.contains("▌on")
+                && s.contains("pre-review")
+                && s.contains("ReviewRequested · 2/5/h · last"),
+            "{s}"
+        );
+        assert!(
+            s.contains("off*") && s.contains("invalid") && s.contains("* = overridden"),
+            "{s}"
+        );
+        assert!(
+            s.contains("rate-limit") && s.contains("acme/widgets#42"),
+            "{s}"
+        );
+        // detail of the focused rule
+        assert!(
+            s.contains("when author_tag=watch repo=acme/*")
+                && s.contains("do start_task(kind=review)"),
+            "{s}"
+        );
+        assert!(
+            s.contains("warning: unknown template variable pr.nope"),
+            "{s}"
+        );
+        assert!(s.contains("Rules") && s.contains("e/enter enable"), "{s}");
+        press(&mut m, "j j");
+        assert!(screen(&m).contains("error: unknown key `foo` (this rule never fires)"));
+    }
+
+    #[test]
+    fn help_and_palette_list_comment_and_rules_commands() {
+        let m = sample_model();
+        let all: String = help_lines(&m)
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for needle in [
+            "diff.select",
+            "diff.comment",
+            "comment.next",
+            "comment.send",
+            "comment.resolve",
+            "comments.send",
+            "comments.tray",
+            "rules.open",
+            "rules.reload",
+            "rules.toggle",
+            "space u",
+            "space c",
+            "ctrl-enter",
+        ] {
+            let needle = needle.replace("ctrl-enter", "^enter");
+            assert!(all.contains(&needle), "help is missing {needle}:\n{all}");
+        }
     }
 }
