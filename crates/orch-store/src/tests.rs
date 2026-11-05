@@ -1085,7 +1085,10 @@ async fn task_claude_settings_roundtrip_and_effective() {
     let (s, repo) = setup().await;
     // Without a config attached there is no effective block.
     let t = mk_task(&s, &repo, "plain").await;
-    assert_eq!((&t.permission_mode, &t.model, &t.effort), (&None, &None, &None));
+    assert_eq!(
+        (&t.permission_mode, &t.model, &t.effort),
+        (&None, &None, &None)
+    );
     assert!(s.get_task_view(&t.id).await.unwrap().effective.is_none());
 
     let mut new = NewTask::new(repo.id.clone(), "set", TaskKind::Review);

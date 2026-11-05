@@ -104,7 +104,11 @@ pub fn describe(r: &Resolved) -> String {
 pub fn header_chips(t: &TaskView) -> Option<String> {
     let e = t.effective.as_ref()?;
     let one = |name: &str, r: &Resolved| {
-        let star = if r.source == SettingSource::Task { "*" } else { "" };
+        let star = if r.source == SettingSource::Task {
+            "*"
+        } else {
+            ""
+        };
         format!("{name} {}{star}", r.value.as_deref().unwrap_or("default"))
     };
     Some(format!(
@@ -261,7 +265,9 @@ mod tests {
         let r = choices(SettingField::Effort, "work", Some(&o));
         assert_eq!(r[0].label, "Default (claude's choice)");
         assert_eq!(
-            r.iter().filter_map(|c| c.value.as_deref()).collect::<Vec<_>>(),
+            r.iter()
+                .filter_map(|c| c.value.as_deref())
+                .collect::<Vec<_>>(),
             ["low", "high"]
         );
     }
@@ -276,11 +282,12 @@ mod tests {
         let fb = choices(SettingField::Mode, "work", None);
         assert_eq!(fb[0].label, "Default (claude's choice)");
         assert!(fb.iter().any(|c| c.value.as_deref() == Some("auto")));
-        assert!(!fb
-            .iter()
-            .find(|c| c.value.as_deref() == Some("bypassPermissions"))
-            .unwrap()
-            .enabled);
+        assert!(
+            !fb.iter()
+                .find(|c| c.value.as_deref() == Some("bypassPermissions"))
+                .unwrap()
+                .enabled
+        );
     }
 
     #[test]

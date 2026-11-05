@@ -289,7 +289,8 @@ fn draw_task(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
             crate::settings::Risk::Auto => Color::Magenta,
             crate::settings::Risk::Normal => Color::DarkGray,
         };
-        l1.spans.push(Span::styled(format!("  [{chips}]"), Style::new().fg(color)));
+        l1.spans
+            .push(Span::styled(format!("  [{chips}]"), Style::new().fg(color)));
     }
     let tab = |label: &str, on: bool| {
         Span::styled(
@@ -931,10 +932,7 @@ fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
             popup(
                 f,
                 centered(area, 100.min(area.width), h),
-                &format!(
-                    "task {}  (j/k, enter, 0-9, esc)",
-                    st.field.label()
-                ),
+                &format!("task {}  (j/k, enter, 0-9, esc)", st.field.label()),
                 lines,
             );
         }

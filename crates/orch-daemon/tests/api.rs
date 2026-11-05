@@ -2006,7 +2006,8 @@ async fn delete_keeps_branch_with_unpushed_commits_but_deletes_pushed_one() {
 // ---- per-task permission mode / model / effort ----
 
 async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {
-    e.req("PATCH", &format!("/api/tasks/{id}"), Some(body)).await
+    e.req("PATCH", &format!("/api/tasks/{id}"), Some(body))
+        .await
 }
 
 #[tokio::test]
@@ -2049,7 +2050,10 @@ async fn task_settings_create_validate_and_effective() {
 
     // Validation.
     for (body, needle) in [
-        (json!({"permission_mode": "yolo"}), "unknown permission mode"),
+        (
+            json!({"permission_mode": "yolo"}),
+            "unknown permission mode",
+        ),
         (json!({"effort": "turbo"}), "unknown effort"),
         (json!({"model": "   "}), "invalid model"),
         (

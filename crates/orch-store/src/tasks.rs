@@ -237,7 +237,7 @@ impl Store {
                base_commit   = CASE WHEN ?6  THEN ?7  ELSE base_commit END,
                pr_number     = CASE WHEN ?8  THEN ?9  ELSE pr_number END,
                done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
-               archived_at   = CASE WHEN ?19 THEN ?20 ELSE archived_at END,
+               archived_at   = CASE WHEN ?25 THEN ?26 ELSE archived_at END,
                seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
                snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,
                snooze_until_activity = COALESCE(?16, snooze_until_activity),

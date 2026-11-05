@@ -783,7 +783,11 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
         } => {
             let repo_id = resolve_repo(&client, &repo).await?;
             let mut body = json!({"repo_id": repo_id, "prompt": prompt});
-            for (k, v) in [("permission_mode", mode), ("model", model), ("effort", effort)] {
+            for (k, v) in [
+                ("permission_mode", mode),
+                ("model", model),
+                ("effort", effort),
+            ] {
                 if let Some(v) = v {
                     body[k] = json!(v);
                 }
@@ -818,7 +822,11 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
         } => {
             let id = resolve_task(&client, &task).await?;
             let mut body = json!({});
-            for (k, v) in [("permission_mode", mode), ("model", model), ("effort", effort)] {
+            for (k, v) in [
+                ("permission_mode", mode),
+                ("model", model),
+                ("effort", effort),
+            ] {
                 if let Some(v) = v {
                     body[k] = json!(v);
                 }
@@ -832,7 +840,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 };
                 body[key] = serde_json::Value::Null;
             }
-            if body.as_object().is_none_or(|o| o.is_empty()) {
+            if body.as_object().map_or(true, |o| o.is_empty()) {
                 bail!("nothing to change: pass --mode, --model, --effort or --clear");
             }
             let v = client

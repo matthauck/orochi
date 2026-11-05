@@ -269,12 +269,7 @@ review = "low"
         assert_eq!(e.effort.value.as_deref(), Some("low"));
         assert_eq!(e.effort.source, SettingSource::Kind);
         // Task wins.
-        let e = cfg.effective_settings(
-            TaskKind::Review,
-            Some("auto"),
-            Some("haiku"),
-            Some("max"),
-        );
+        let e = cfg.effective_settings(TaskKind::Review, Some("auto"), Some("haiku"), Some("max"));
         assert_eq!(e.permission_mode.value.as_deref(), Some("auto"));
         assert_eq!(e.permission_mode.source, SettingSource::Task);
         assert_eq!(e.model.value.as_deref(), Some("haiku"));
@@ -303,9 +298,15 @@ review = "low"
     fn config_validation() {
         assert!(Config::default().validate_settings().is_ok());
         let bad = Config::from_toml("permission_mode = \"nope\"").unwrap();
-        assert!(bad.validate_settings().unwrap_err().contains("permission_mode"));
+        assert!(bad
+            .validate_settings()
+            .unwrap_err()
+            .contains("permission_mode"));
         let bad = Config::from_toml("[efforts]\nwork = \"turbo\"").unwrap();
-        assert!(bad.validate_settings().unwrap_err().contains("efforts.work"));
+        assert!(bad
+            .validate_settings()
+            .unwrap_err()
+            .contains("efforts.work"));
         let bad = Config::from_toml("permission_mode = \"bypassPermissions\"").unwrap();
         assert!(bad.validate_settings().is_err());
         let ok = Config::from_toml(

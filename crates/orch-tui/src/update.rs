@@ -2418,7 +2418,11 @@ pub(crate) mod tests {
         let fx = press(&mut m, "0");
         assert!(matches!(
             &fx[..],
-            [Effect::SetSetting { field: SettingField::Effort, value: None, .. }]
+            [Effect::SetSetting {
+                field: SettingField::Effort,
+                value: None,
+                ..
+            }]
         ));
         // Model: "Other..." opens free text; bad names are refused, good ones sent.
         press(&mut m, "space M");
