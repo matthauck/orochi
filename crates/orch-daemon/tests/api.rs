@@ -1473,3 +1473,159 @@ async fn sqlx_set_event_time(e: &Env, at: orch_core::Timestamp) {
         .unwrap();
     e.store.backdate_forge_event(id, &at).await.unwrap();
 }
+
+// ---- harness selection and attach (claude-tmux) ----
+
+fn state_with(e: &Env, f: impl FnOnce(&mut Config)) -> Arc<AppState> {
+    let mut config = e.config.clone();
+    f(&mut config);
+    let info = DaemonInfo {
+        data_dir: e._tmp.path().join("data"),
+        token_path: e._tmp.path().join("data/token"),
+        socket_path: e._tmp.path().join("data/orch.sock"),
+        url: e.base.clone(),
+        web_dir: None,
+    };
+    AppState::new(
+        config,
+        e.store.clone(),
+        Arc::new(e.fake.clone()),
+        TOKEN.to_string(),
+        info,
+    )
+}
+
+#[tokio::test]
+async fn harness_resolution_order() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let tid = TaskId(t["id"].as_str().unwrap().to_string());
+    e.wait_turns(tid.as_str(), 1).await;
+    let task = e.store.get_task(&tid).await.unwrap();
+    assert_eq!(task.harness, None);
+    assert_eq!(e.state.harness_name_for(&task).await, "claude");
+
+    // per-kind config beats default_harness; repo.toml beats both; the task beats repo.toml
+    let by_kind = state_with(&e, |c| {
+        c.default_harness = "claude".into();
+        c.harnesses.insert("work".into(), "claude-tmux".into());
+    });
+    assert_eq!(by_kind.harness_name_for(&task).await, "claude-tmux");
+    let global = state_with(&e, |c| c.default_harness = "claude-tmux".into());
+    assert_eq!(global.harness_name_for(&task).await, "claude-tmux");
+    let bogus = state_with(&e, |c| c.default_harness = "nope".into());
+    assert_eq!(bogus.harness_name_for(&task).await, "claude");
+
+    let root = e.store.get_repo(&task.repo_id).await.unwrap().root_path;
+    std::fs::create_dir_all(root.join(".orch")).unwrap();
+    std::fs::write(
+        root.join(".orch/repo.toml"),
+        "default_harness = \"claude-tmux\"\n",
+    )
+    .unwrap();
+    assert_eq!(e.state.harness_name_for(&task).await, "claude-tmux");
+    let mut explicit = task.clone();
+    explicit.harness = Some("claude".into());
+    assert_eq!(e.state.harness_name_for(&explicit).await, "claude");
+}
+
+#[tokio::test]
+async fn create_task_validates_harness_and_tmux_availability() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, v) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "harness": "gpt"}),
+        )
+        .await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown harness"));
+
+    let no_tmux = state_with(&e, |c| c.tmux_bin = "/nonexistent/tmux".into());
+    let err = no_tmux
+        .create_task(orch_daemon::CreateTask {
+            repo_id: orch_core::RepoId(rid.clone()),
+            title: None,
+            prompt: "x".into(),
+            kind: None,
+            pr_number: None,
+            harness: Some("claude-tmux".into()),
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("tmux not found"), "{err}");
+
+    // explicit plain claude is stored on the task
+    let (st, v) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "harness": "claude"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["harness"], "claude");
+}
+
+#[tokio::test]
+async fn attach_endpoint() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "attach me").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+
+    // headless session: nothing to attach to
+    let (st, v) = e.get(&format!("/api/tasks/{tid}/attach")).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no terminal"));
+
+    // a claude-tmux session whose tmux session is gone
+    let sess = e
+        .store
+        .create_session(&TaskId(tid.clone()), "claude-tmux")
+        .await
+        .unwrap();
+    let (st, v) = e.get(&format!("/api/tasks/{tid}/attach")).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("not running"));
+
+    // ... and with a live tmux session (a private tmux server; skipped without tmux)
+    if Command::new("tmux").arg("-V").output().is_err() {
+        return;
+    }
+    let sock = format!("orch-attach-test-{}", std::process::id());
+    let name = format!("orch-{}", sess.id);
+    let ok = Command::new("tmux")
+        .args(["-L", &sock, "new-session", "-d", "-s", &name, "sleep 60"])
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let with_sock = state_with(&e, |c| c.tmux_socket = Some(sock.clone()));
+    let info = with_sock.attach_info(&TaskId(tid.clone())).await;
+    let _ = Command::new("tmux")
+        .args(["-L", &sock, "kill-server"])
+        .status();
+    let info = info.unwrap();
+    assert_eq!(info["kind"], "tmux");
+    assert_eq!(info["target"], name);
+    assert_eq!(info["socket"], sock);
+    assert_eq!(
+        info["command"],
+        format!("tmux -L {sock} attach-session -t {name}")
+    );
+}

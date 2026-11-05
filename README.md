@@ -27,11 +27,17 @@ orch repo add git@github.com:you/project.git     # bare clone + 3 worktree slots
 orch repo list
 orch task new --repo project "Fix the flaky test in tests/net.rs"
 orch task list
+orch task new --repo project --harness claude-tmux "Try the interactive harness"
+orch attach flaky            # tmux attach to a claude-tmux task (id or title substring)
 ```
 
 Then open the URL from `orch token --url` in a browser to watch the transcript, approve permission prompts and review diffs. `orch service install` writes a launchd plist (macOS) or systemd user unit (Linux) and prints the command to load it.
 
-Config is optional: `~/.config/orch/config.toml` (override with `ORCH_CONFIG`), data in `~/.local/share/orch` (`ORCH_DATA_DIR`): `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `idle_reap_minutes`, `snapshot_retention_days`, `forge_event_retention_days`, `web_dir` (or `ORCH_WEB_DIR`). See `crates/orch-core/src/config.rs`.
+Config is optional: `~/.config/orch/config.toml` (override with `ORCH_CONFIG`), data in `~/.local/share/orch` (`ORCH_DATA_DIR`): `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket` (see below), `idle_reap_minutes`, `snapshot_retention_days`, `forge_event_retention_days`, `web_dir` (or `ORCH_WEB_DIR`). See `crates/orch-core/src/config.rs`.
+
+### Interactive harness (`claude-tmux`)
+
+By default each task runs headless `claude -p` (stream-json). With `default_harness = "claude-tmux"` (global), `[harnesses] review = "claude-tmux"` (per task kind), `default_harness = "claude-tmux"` in a repo's `.orch/repo.toml`, or `orch task new --harness claude-tmux`, the session instead runs interactive `claude` in a detached tmux session `orch-<session id>` in the slot, and `orch attach <task>` drops you into that pane. Needs `tmux` (a task that selects it without tmux fails with a clear error). Events come from tailing claude's transcript file; permission prompts still go to orch through a `PermissionRequest` hook. Known limits (turns you type yourself are not tracked as running, no streaming text, start-up takes a few seconds, orch accepts claude's folder-trust prompt for the slot) are in [`crates/orch-harness/PROTOCOL.md`](crates/orch-harness/PROTOCOL.md).
 
 ### PR inbox and notifications (M3)
 

@@ -89,6 +89,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}", get(tasks::get))
         .route("/api/tasks/{id}/messages", post(tasks::message))
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
+        .route("/api/tasks/{id}/attach", get(tasks::attach))
         .route("/api/tasks/{id}/done", post(tasks::done))
         .route("/api/tasks/{id}/seen", post(tasks::seen))
         .route(

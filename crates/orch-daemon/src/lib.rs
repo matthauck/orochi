@@ -22,7 +22,7 @@ mod tasks;
 pub mod webhook;
 
 pub use api::router;
-pub use mcp::mcp_approve;
+pub use mcp::{hook_permission, mcp_approve};
 pub use state::{AppState, DaemonInfo, Resolution};
 pub use supervisor::{ExitMode, SessionHandle};
 pub use tasks::CreateTask;
@@ -30,6 +30,7 @@ pub use tasks::CreateTask;
 use anyhow::Context;
 use orch_core::Config;
 use orch_harness::claude::{ClaudeAdapter, ClaudeConfig};
+use orch_harness::tmux::{TmuxClaudeAdapter, TmuxClaudeConfig};
 use orch_harness::Harness;
 use orch_store::Store;
 use std::path::{Path, PathBuf};
@@ -190,6 +191,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let mut cc = ClaudeConfig::new(orch_bin, url.clone(), agent_token_path.clone());
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
+    let claude_cfg = cc.clone();
     let adapter = ClaudeAdapter::new(cc);
     match adapter.check_version().await {
         Ok((a, b, c)) => tracing::info!("claude {a}.{b}.{c} found"),
@@ -210,6 +212,15 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
     let state = AppState::new(config, store, harness, token, info);
     auth::write_token(&agent_token_path, &state.agent_token).context("agent token file")?;
+    {
+        let mut tc = TmuxClaudeConfig::new(claude_cfg);
+        tc.tmux_bin = state.config.tmux_bin.clone().into();
+        tc.socket = state.config.tmux_socket.clone();
+        state.register_harness(
+            orch_harness::tmux::HARNESS_NAME,
+            Arc::new(TmuxClaudeAdapter::new(tc)),
+        );
+    }
     state.recover().await.context("recovering sessions")?;
     state.dispatch_all_queues().await;
     spawn_maintenance(state.clone());

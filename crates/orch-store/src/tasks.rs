@@ -18,6 +18,7 @@ pub struct NewTask {
     pub branch: Option<String>,
     pub base_commit: Option<String>,
     pub pr_number: Option<u64>,
+    pub harness: Option<String>,
 }
 
 impl NewTask {
@@ -30,6 +31,7 @@ impl NewTask {
             branch: None,
             base_commit: None,
             pr_number: None,
+            harness: None,
         }
     }
 }
@@ -82,6 +84,7 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
         kind: parse_enum(&r.try_get::<String, _>("kind")?)?,
         base_commit: r.try_get("base_commit")?,
         pr_number: r.try_get::<Option<i64>, _>("pr_number")?.map(|n| n as u64),
+        harness: r.try_get("harness")?,
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
         updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
         done_at: parse_ts_opt(r.try_get("done_at")?)?,
@@ -153,8 +156,8 @@ impl Store {
         let id = TaskId::new();
         let at = ts(&now());
         sqlx::query(
-            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,created_at,updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,created_at,updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(id.as_str())
         .bind(&new.title)
@@ -164,6 +167,7 @@ impl Store {
         .bind(enum_str(&new.kind))
         .bind(&new.base_commit)
         .bind(new.pr_number.map(|n| n as i64))
+        .bind(&new.harness)
         .bind(&at)
         .bind(&at)
         .execute(&self.pool)

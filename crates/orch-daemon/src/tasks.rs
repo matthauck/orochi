@@ -18,6 +18,15 @@ pub struct CreateTask {
     pub kind: Option<TaskKind>,
     /// Link the task to a PR of the repo and check out its head (M3).
     pub pr_number: Option<u64>,
+    /// `claude` or `claude-tmux`; `None` = repo.toml / config default.
+    pub harness: Option<String>,
+}
+
+/// Harness names a task or config may select.
+pub const HARNESSES: [&str; 2] = ["claude", orch_harness::tmux::HARNESS_NAME];
+
+fn valid_harness(h: &str) -> Option<&'static str> {
+    HARNESSES.iter().copied().find(|k| *k == h)
 }
 
 fn derive_title(prompt: &str) -> String {
@@ -64,6 +73,20 @@ impl AppState {
             return Err(ApiError::BadRequest("prompt must not be empty".into()));
         }
         self.store.get_repo(&req.repo_id).await?;
+        if let Some(h) = &req.harness {
+            if valid_harness(h).is_none() {
+                return Err(ApiError::BadRequest(format!(
+                    "unknown harness {h:?} (expected one of: {})",
+                    HARNESSES.join(", ")
+                )));
+            }
+            if h == orch_harness::tmux::HARNESS_NAME {
+                // Fail the request, not the later session start, when tmux is missing.
+                orch_harness::tmux::check_tmux(std::path::Path::new(&self.config.tmux_bin))
+                    .await
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            }
+        }
         let title = req
             .title
             .filter(|t| !t.trim().is_empty())
@@ -74,6 +97,7 @@ impl AppState {
             req.kind.unwrap_or(TaskKind::Work),
         );
         new.pr_number = req.pr_number;
+        new.harness = req.harness.clone();
         let task = self.store.create_task(&new).await?;
         let entry = self
             .store
@@ -141,6 +165,79 @@ impl AppState {
         }
     }
 
+    /// Which harness a new session of `task` uses: the task's own choice, then the repo's
+    /// `.orch/repo.toml` `default_harness`, then the config's per-kind `harnesses`, then
+    /// `default_harness`, then `claude`. Unknown names are skipped with a warning.
+    pub async fn harness_name_for(&self, task: &Task) -> String {
+        let pick = |src: &str, name: Option<&str>| -> Option<String> {
+            let name = name?;
+            match valid_harness(name) {
+                Some(h) => Some(h.to_string()),
+                None => {
+                    tracing::warn!(harness = name, source = src, "unknown harness; ignoring");
+                    None
+                }
+            }
+        };
+        if let Some(h) = pick("task", task.harness.as_deref()) {
+            return h;
+        }
+        if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
+            if let Ok(cfg) = orch_git::RepoConfig::load(&repo.root_path) {
+                if let Some(h) = pick("repo.toml", cfg.default_harness.as_deref()) {
+                    return h;
+                }
+            }
+        }
+        let kind = serde_json::to_value(task.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        if let Some(h) = pick(
+            "config harnesses",
+            self.config.harnesses.get(&kind).map(String::as_str),
+        ) {
+            return h;
+        }
+        pick(
+            "config default_harness",
+            Some(self.config.default_harness.as_str()),
+        )
+        .unwrap_or_else(|| "claude".to_string())
+    }
+
+    /// Where a human can attach to the task's interactive session (`claude-tmux` only).
+    pub async fn attach_info(&self, task_id: &TaskId) -> ApiResult<serde_json::Value> {
+        self.store.get_task(task_id).await?;
+        let session = self
+            .store
+            .latest_session_for_task(task_id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("task has no session yet".into()))?;
+        if session.harness != orch_harness::tmux::HARNESS_NAME {
+            return Err(ApiError::Conflict(format!(
+                "task uses the `{}` harness, which has no terminal; create it with harness `claude-tmux` to attach",
+                session.harness
+            )));
+        }
+        let socket = self.config.tmux_socket.as_deref();
+        let tmux = std::path::Path::new(&self.config.tmux_bin);
+        if !orch_harness::tmux::session_alive(tmux, socket, session.id.as_str()).await {
+            return Err(ApiError::Conflict(
+                "the tmux session is not running (idle-reaped, exited, or the task is done); send a message to start it again".into(),
+            ));
+        }
+        let t = orch_harness::tmux::AttachTarget::new(session.id.as_str(), socket);
+        Ok(serde_json::json!({
+            "kind": "tmux",
+            "target": t.target,
+            "socket": t.socket,
+            "tmux_bin": self.config.tmux_bin,
+            "command": t.command(&self.config.tmux_bin),
+            "session_id": session.id,
+        }))
+    }
+
     pub(crate) async fn launch_leased(self: &Arc<Self>, task: Task, slot: Slot) {
         let patch = TaskPatch {
             slot_id: Some(Some(slot.id.clone())),
@@ -150,7 +247,8 @@ impl AppState {
             tracing::warn!(error = %e, "attach slot failed");
             return;
         }
-        let session = match self.store.create_session(&task.id, "claude").await {
+        let harness = self.harness_name_for(&task).await;
+        let session = match self.store.create_session(&task.id, &harness).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(error = %e, "create session failed");

@@ -49,6 +49,8 @@ pub struct AppState {
     pub store: Store,
     pub bus: EventBus,
     pub harness: Arc<dyn Harness>,
+    /// Additional harnesses by name (`claude-tmux`); `harness` serves `claude`.
+    pub(crate) extra_harnesses: Mutex<HashMap<String, Arc<dyn Harness>>>,
     pub token: String,
     pub info: DaemonInfo,
     pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
@@ -95,6 +97,7 @@ impl AppState {
             store,
             bus: EventBus::default(),
             harness,
+            extra_harnesses: Mutex::new(HashMap::new()),
             token,
             info,
             sessions: Mutex::new(HashMap::new()),
@@ -114,6 +117,24 @@ impl AppState {
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
         })
+    }
+
+    /// Register an additional harness under `name` (e.g. `claude-tmux`).
+    pub fn register_harness(&self, name: &str, h: Arc<dyn Harness>) {
+        lock(&self.extra_harnesses).insert(name.to_string(), h);
+    }
+
+    /// The harness for a session's `harness` name; `claude` is the default one.
+    pub fn harness_for(&self, name: &str) -> ApiResult<Arc<dyn Harness>> {
+        if let Some(h) = lock(&self.extra_harnesses).get(name) {
+            return Ok(h.clone());
+        }
+        if name == "claude" {
+            return Ok(self.harness.clone());
+        }
+        Err(ApiError::BadRequest(format!(
+            "harness {name:?} is not available"
+        )))
     }
 
     /// Install the notification hub (producers find it via [`AppState::notifier`]).

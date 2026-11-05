@@ -924,6 +924,7 @@ impl AppState {
                     .unwrap_or(default_prompt),
                 kind: Some(kind),
                 pr_number: Some(key.number),
+                harness: None,
             })
             .await?;
         self.audit(

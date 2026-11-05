@@ -1,0 +1,165 @@
+//! Interactive transcript -> HarnessEvent mapping, from real captures (no tokens spent).
+
+use orch_harness::tmux::transcript::{last_cost, project_slug, transcript_path, TranscriptParser};
+use orch_harness::HarnessEvent;
+use std::path::Path;
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .unwrap()
+}
+
+fn run(name: &str) -> Vec<HarnessEvent> {
+    let mut p = TranscriptParser::new();
+    let mut ev: Vec<HarnessEvent> = fixture(name)
+        .lines()
+        .flat_map(|l| p.parse_line(l))
+        .collect();
+    ev.extend(p.flush());
+    ev
+}
+
+#[test]
+fn plain_turn() {
+    let ev = run("tmux_plain_turn.jsonl");
+    assert_eq!(ev.len(), 2, "{ev:?}");
+    assert!(
+        matches!(&ev[0], HarnessEvent::AssistantText { delta } if delta == "pong\nsecond line")
+    );
+    match &ev[1] {
+        HarnessEvent::TurnEnd { stop_reason, usage } => {
+            assert_eq!(stop_reason, "end_turn");
+            assert!(usage.output_tokens > 0);
+            assert!(
+                usage.cost_usd > 0.0,
+                "cost comes from the trailing cost-state line"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn tool_turn() {
+    let ev = run("tmux_tool_turn.jsonl");
+    let kinds: Vec<&str> = ev
+        .iter()
+        .map(|e| match e {
+            HarnessEvent::ToolUse { .. } => "tool_use",
+            HarnessEvent::ToolResult { .. } => "tool_result",
+            HarnessEvent::AssistantText { .. } => "text",
+            HarnessEvent::TurnEnd { .. } => "turn_end",
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["tool_use", "tool_result", "text", "turn_end"]);
+    let HarnessEvent::ToolUse { id, name, input } = &ev[0] else {
+        unreachable!()
+    };
+    assert_eq!(name, "Write");
+    assert_eq!(input["file_path"], "/work/slot/hello.txt");
+    let HarnessEvent::ToolResult {
+        id: rid,
+        ok,
+        summary,
+    } = &ev[1]
+    else {
+        unreachable!()
+    };
+    assert_eq!(rid, id);
+    assert!(*ok);
+    assert!(summary.starts_with("File created"));
+    let HarnessEvent::TurnEnd { usage, .. } = &ev[3] else {
+        unreachable!()
+    };
+    // two API calls (tool_use, then the final answer): usage is summed per message id
+    assert_eq!(usage.output_tokens, 91 + 5);
+    assert_eq!(usage.input_tokens, 4);
+}
+
+#[test]
+fn interrupt_is_an_aborted_turn_and_message_blocks_are_not_double_counted() {
+    let ev = run("tmux_interrupt.jsonl");
+    let texts = ev
+        .iter()
+        .filter(|e| matches!(e, HarnessEvent::AssistantText { .. }))
+        .count();
+    assert_eq!(texts, 1, "thinking blocks are skipped: {ev:?}");
+    let ends: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TurnEnd { stop_reason, usage } => Some((stop_reason, usage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].0, "aborted_streaming");
+    // thinking line + text line share one message id: counted once
+    assert!(ends[0].1.output_tokens > 0);
+}
+
+#[test]
+fn held_turn_end_is_released_by_flush_or_next_message() {
+    let text = fixture("tmux_plain_turn.jsonl");
+    let lines: Vec<&str> = text.lines().collect();
+    let cut = lines
+        .iter()
+        .position(|l| l.contains("\"cost-state\""))
+        .unwrap();
+    let mut p = TranscriptParser::new();
+    let mut ev = Vec::new();
+    for l in &lines[..cut] {
+        ev.extend(p.parse_line(l));
+    }
+    assert!(!ev.iter().any(|e| matches!(e, HarnessEvent::TurnEnd { .. })));
+    let flushed = p.flush();
+    assert!(matches!(&flushed[..], [HarnessEvent::TurnEnd { usage, .. }] if usage.cost_usd == 0.0));
+    assert!(p.flush().is_empty());
+}
+
+#[test]
+fn cost_is_a_delta_against_the_baseline() {
+    let text = fixture("tmux_plain_turn.jsonl");
+    let total = last_cost(&text);
+    assert!(total > 0.0);
+    let mut p = TranscriptParser::new().with_cost_baseline(total - 0.01);
+    let ev: Vec<_> = text.lines().flat_map(|l| p.parse_line(l)).collect();
+    let HarnessEvent::TurnEnd { usage, .. } = ev.last().unwrap() else {
+        panic!()
+    };
+    assert!((usage.cost_usd - 0.01).abs() < 1e-9, "{}", usage.cost_usd);
+}
+
+#[test]
+fn garbage_and_sidechains_are_ignored() {
+    let mut p = TranscriptParser::new();
+    assert!(p.parse_line("not json").is_empty());
+    assert!(p.parse_line("").is_empty());
+    let side = r#"{"type":"assistant","isSidechain":true,"message":{"id":"m","content":[{"type":"text","text":"x"}]}}"#;
+    assert!(p.parse_line(side).is_empty());
+    let api_err = r#"{"type":"assistant","isApiErrorMessage":true,"message":{"id":"m","content":[{"type":"text","text":"rate limited"}]}}"#;
+    assert!(
+        matches!(&p.parse_line(api_err)[..], [HarnessEvent::Error { message }] if message == "rate limited")
+    );
+}
+
+#[test]
+fn slug_rule() {
+    assert_eq!(
+        project_slug(Path::new("/nonexistent/a.b/c_d")),
+        "-nonexistent-a-b-c-d"
+    );
+    let p = transcript_path(
+        Path::new("/home/u/.claude"),
+        Path::new("/nonexistent/x"),
+        "abc",
+    );
+    assert_eq!(
+        p,
+        Path::new("/home/u/.claude/projects/-nonexistent-x/abc.jsonl")
+    );
+}

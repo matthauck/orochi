@@ -64,6 +64,22 @@ enum Command {
         #[arg(long)]
         token_file: PathBuf,
     },
+    /// `PermissionRequest` hook for interactive (`claude-tmux`) sessions: asks the daemon and
+    /// prints the hook decision (spawned by claude).
+    HookPermission {
+        #[arg(long)]
+        session: String,
+        #[arg(long, env = "ORCH_DAEMON_URL", default_value = "http://127.0.0.1:7878")]
+        daemon: String,
+        #[arg(long)]
+        token_file: PathBuf,
+    },
+    /// Attach to a task's interactive session (`claude-tmux` harness): `tmux attach`, or
+    /// `switch-client` when already inside tmux.
+    Attach {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+    },
     /// Terminal UI (ratatui): inbox, board, tree, task transcripts, approvals, drafts, diffs.
     Tui {
         /// Render one frame as plain text to stdout and exit (connects to the live daemon; for
@@ -117,6 +133,9 @@ enum TaskCommand {
         /// work | review | triage | scratch
         #[arg(long)]
         kind: Option<String>,
+        /// Harness: claude | claude-tmux (default: repo.toml / config `default_harness`).
+        #[arg(long)]
+        harness: Option<String>,
         /// Initial prompt.
         prompt: String,
     },
@@ -191,7 +210,10 @@ fn main() -> ExitCode {
     // Hooks must be silent and never fail.
     let quiet = matches!(
         cli.command,
-        Command::Snapshot { .. } | Command::McpApprove { .. } | Command::Tui { .. }
+        Command::Snapshot { .. }
+            | Command::McpApprove { .. }
+            | Command::HookPermission { .. }
+            | Command::Tui { .. }
     );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new(if matches!(cli.command, Command::Tui { .. }) {
@@ -237,6 +259,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             daemon,
             token_file,
         } => orch_daemon::mcp_approve(session, daemon, &token_file).await,
+        Command::HookPermission {
+            session,
+            daemon,
+            token_file,
+        } => orch_daemon::hook_permission(session, daemon, &token_file).await,
+        Command::Attach { task } => attach(Ctx::load(cli.config)?, &task).await,
         Command::Daemon { bind, foreground } => {
             let mut ctx = Ctx::load(cli.config.clone())?;
             if let Some(b) = bind {
@@ -415,6 +443,63 @@ async fn resolve_repo(client: &DaemonClient, name_or_id: &str) -> anyhow::Result
     }
 }
 
+/// Resolve a task by id or a unique substring of its id/title among open tasks.
+async fn resolve_task(client: &DaemonClient, needle: &str) -> anyhow::Result<String> {
+    let v = client.call("GET", "/api/tasks", None).await?;
+    let tasks = v.as_array().cloned().unwrap_or_default();
+    let s = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
+    if let Some(t) = tasks.iter().find(|t| s(t, "id") == needle) {
+        return Ok(s(t, "id"));
+    }
+    let lower = needle.to_lowercase();
+    let hits: Vec<_> = tasks
+        .iter()
+        .filter(|t| {
+            s(t, "id").to_lowercase().contains(&lower)
+                || s(t, "title").to_lowercase().contains(&lower)
+        })
+        .collect();
+    match hits.as_slice() {
+        [one] => Ok(s(one, "id")),
+        [] => bail!("no open task matches {needle:?} (see `orch task list`)"),
+        many => bail!(
+            "{needle:?} matches {} tasks; use an id: {}",
+            many.len(),
+            many.iter()
+                .map(|t| s(t, "id"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// `orch attach <task>`: exec `tmux attach`, or `switch-client` inside tmux.
+async fn attach(ctx: Ctx, needle: &str) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let client = ctx.client()?;
+    let id = resolve_task(&client, needle).await?;
+    let v = client
+        .call("GET", &format!("/api/tasks/{id}/attach"), None)
+        .await?;
+    if v["kind"] != "tmux" {
+        bail!("unsupported attach kind {}", v["kind"]);
+    }
+    let target = orch_harness::tmux::AttachTarget {
+        target: v["target"].as_str().unwrap_or_default().to_string(),
+        socket: v["socket"].as_str().map(str::to_string),
+    };
+    let tmux = v["tmux_bin"].as_str().unwrap_or("tmux");
+    // Inside tmux on the same server, switch instead of nesting a client. (A different server,
+    // `-L`, cannot be switched to, so nesting is unavoidable there.)
+    let argv = if std::env::var_os("TMUX").is_some() && target.socket.is_none() {
+        target.switch_argv(tmux)
+    } else {
+        target.attach_argv(tmux)
+    };
+    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
+    bail!("cannot run {}: {err}", argv.join(" "))
+}
+
 async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
     let client = ctx.client()?;
     match cmd {
@@ -422,6 +507,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             repo,
             title,
             kind,
+            harness,
             prompt,
         } => {
             let repo_id = resolve_repo(&client, &repo).await?;
@@ -431,6 +517,9 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             }
             if let Some(k) = kind {
                 body["kind"] = json!(k);
+            }
+            if let Some(h) = harness {
+                body["harness"] = json!(h);
             }
             let v = client.call("POST", "/api/tasks", Some(body)).await?;
             println!(

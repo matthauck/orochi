@@ -447,7 +447,7 @@ impl Drop for ClaudeSession {
     }
 }
 
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-:=@".contains(c))
@@ -458,7 +458,7 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-async fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+pub(crate) async fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = path.to_owned();
     let bytes = bytes.to_vec();

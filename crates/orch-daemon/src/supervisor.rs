@@ -155,9 +155,10 @@ impl AppState {
                 self.info.socket_path.display().to_string(),
             ),
         ];
+        let harness = self.harness_for(&session.harness)?;
         let hs = match resume_id {
-            Some(id) => self.harness.resume(spec, id).await?,
-            None => self.harness.start(spec).await?,
+            Some(id) => harness.resume(spec, id).await?,
+            None => harness.start(spec).await?,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = Arc::new(SessionHandle {
@@ -196,7 +197,10 @@ impl AppState {
         })?;
         let session = match self.store.latest_session_for_task(task_id).await? {
             Some(s) => s,
-            None => self.store.create_session(task_id, "claude").await?,
+            None => {
+                let harness = self.harness_name_for(&task).await;
+                self.store.create_session(task_id, &harness).await?
+            }
         };
         let resume = session.harness_session_id.clone();
         if resume.is_some() {

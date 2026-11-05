@@ -22,6 +22,16 @@ pub struct Config {
     pub idle_reap_minutes: u32,
     /// Path to the `claude` binary.
     pub claude_bin: String,
+    /// Default harness for new sessions: `claude` (headless stream-json) or `claude-tmux`
+    /// (interactive claude in a tmux session). Overridden per task kind by `harnesses`, per repo
+    /// by `.orch/repo.toml` `default_harness`, and per task at creation.
+    pub default_harness: String,
+    /// Per task-kind harness overrides (`work`, `review`, `triage`, `scratch`).
+    pub harnesses: BTreeMap<String, String>,
+    /// Path to the `tmux` binary (used by the `claude-tmux` harness).
+    pub tmux_bin: String,
+    /// Optional tmux server socket name (`tmux -L <name>`); default: the default server.
+    pub tmux_socket: Option<String>,
     /// Default permission mode passed to claude.
     pub permission_mode: String,
     /// Per task-kind permission mode overrides (`work`, `review`, `triage`, `scratch`);
@@ -234,6 +244,10 @@ impl Default for Config {
             max_sessions: 6,
             idle_reap_minutes: 30,
             claude_bin: "claude".into(),
+            default_harness: "claude".into(),
+            harnesses: BTreeMap::new(),
+            tmux_bin: "tmux".into(),
+            tmux_socket: None,
             permission_mode: "default".into(),
             permission_modes: BTreeMap::from([
                 ("review".to_string(), "plan".to_string()),

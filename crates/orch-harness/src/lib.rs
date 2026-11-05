@@ -5,6 +5,7 @@
 
 pub mod claude;
 pub mod fake;
+pub mod tmux;
 mod types;
 
 pub use types::*;

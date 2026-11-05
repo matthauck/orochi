@@ -46,6 +46,7 @@ struct CreateReq {
     title: Option<String>,
     prompt: String,
     kind: Option<TaskKind>,
+    harness: Option<String>,
 }
 
 pub async fn create(
@@ -60,6 +61,7 @@ pub async fn create(
             prompt: req.prompt,
             kind: req.kind,
             pr_number: None,
+            harness: req.harness,
         })
         .await?;
     Ok((StatusCode::CREATED, Json(view)))
@@ -75,6 +77,14 @@ pub async fn get(
 #[derive(Deserialize)]
 struct MessageReq {
     text: String,
+}
+
+/// `GET /api/tasks/:id/attach`: tmux target of an interactive (`claude-tmux`) session.
+pub async fn attach(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(s.attach_info(&TaskId(id)).await?))
 }
 
 pub async fn message(

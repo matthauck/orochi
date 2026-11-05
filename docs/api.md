@@ -93,8 +93,9 @@ Query params optional. Default hides done tasks. Sorted by `updated_at` desc.
 ### `POST /api/tasks`
 Request:
 ```json
-{ "repo_id": "01J...", "title": "optional; derived from prompt if absent", "prompt": "Fix the flaky test in ...", "kind": "work" }
+{ "repo_id": "01J...", "title": "optional; derived from prompt if absent", "prompt": "Fix the flaky test in ...", "kind": "work", "harness": "claude-tmux" }
 ```
+`harness` is optional: `claude` (headless stream-json, the default) or `claude-tmux` (interactive claude in a tmux session you can `orch attach` to). When absent the harness is resolved at session start: `.orch/repo.toml` `default_harness`, then the config's `harnesses.<kind>`, then `default_harness`, then `claude`. The task echoes the explicit choice as `harness`. `400` for an unknown name, or for `claude-tmux` when `tmux` is not installed (a `claude-tmux` default chosen by config instead fails the task start with a `could not start task: tmux not found ...` system note).
 Daemon creates the task, leases a slot (or queues it with `turn = others` / `slot_id = null` if none free), prepares the branch, starts a session and sends `prompt` as the first user message. Returns immediately after the task row exists; progress arrives via WS.
 `201` -> `TaskView`
 
@@ -107,6 +108,11 @@ Request: `{ "text": "also handle the empty case" }`. If the agent is mid-turn th
 
 ### `POST /api/tasks/:id/interrupt`
 Interrupt the running turn. `200` -> `{ "ok": true }` (no-op if idle).
+
+### `GET /api/tasks/:id/attach`
+Where a human can attach to the task's interactive session. Only `claude-tmux` sessions have one.
+`200` -> `{ "kind": "tmux", "target": "orch-<session id>", "socket": null | "<tmux -L name>", "tmux_bin": "tmux", "command": "tmux attach-session -t orch-01J...", "session_id": "01J..." }`.
+`409` if the latest session uses the headless `claude` harness, or its tmux session is not running (idle-reaped, exited, task done; send a message to start it again). `404` if the task has no session yet. `orch attach <task>` runs `tmux attach-session`, or `switch-client` when already inside tmux (same server). Typing in the pane works, but turns started there are not tracked as "running" by orch (see `crates/orch-harness/PROTOCOL.md`).
 
 ### `POST /api/tasks/:id/done`
 Mark done: stop the session, confirm nothing unpushed/unsaved (unless `force`), run teardown, reset and free the slot, prune snapshot refs per retention.

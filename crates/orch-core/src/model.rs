@@ -85,6 +85,10 @@ pub struct Task {
     /// Merge-base commit recorded at lease time (turn 0 of snapshots).
     pub base_commit: Option<String>,
     pub pr_number: Option<u64>,
+    /// Harness requested for this task at creation (`claude`, `claude-tmux`); `None` = resolve
+    /// from `.orch/repo.toml` / config at session start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     /// Set when the user marks the task done (slot released).

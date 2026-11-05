@@ -308,6 +308,51 @@ pub async fn mcp_approve(
     Ok(())
 }
 
+/// Translate the daemon's permission answer into the JSON a `PermissionRequest` hook prints.
+/// Fails closed: any error becomes a deny.
+pub fn hook_permission_output(answer: Result<Value, String>) -> Value {
+    let decision = match answer {
+        // The daemon echoes the input back unchanged; a bare allow keeps the hook contract minimal.
+        Ok(v) if v["behavior"] == "allow" => json!({"behavior": "allow"}),
+        Ok(v) => json!({
+            "behavior": "deny",
+            "message": v["message"].as_str().unwrap_or("denied"),
+        }),
+        Err(e) => json!({"behavior": "deny", "message": format!("orch approval unavailable: {e}")}),
+    };
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+}
+
+/// Entry point for `orch hook-permission`: the `PermissionRequest` hook of interactive
+/// (`claude-tmux`) sessions, where `--permission-prompt-tool` does not apply. Reads the hook
+/// input from stdin, asks the daemon (long-poll) and prints the hook decision JSON.
+pub async fn hook_permission(
+    session: String,
+    daemon_url: String,
+    token_file: &Path,
+) -> anyhow::Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut raw = String::new();
+    tokio::io::stdin().read_to_string(&mut raw).await?;
+    let hook: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let token = std::fs::read_to_string(token_file)
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default();
+    let approver = HttpApprover::new(&daemon_url, token, session);
+    let answer = if hook["tool_name"].is_string() {
+        approver
+            .approve(json!({
+                "tool_name": hook["tool_name"],
+                "input": hook.get("tool_input").cloned().unwrap_or_else(|| json!({})),
+            }))
+            .await
+    } else {
+        Err("hook input has no tool_name".into())
+    };
+    println!("{}", hook_permission_output(answer));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +377,25 @@ mod tests {
 
     fn mock(r: Result<Value, String>) -> Mock {
         Mock(Mutex::new(vec![]), r)
+    }
+
+    #[test]
+    fn hook_output_allow_deny_and_fail_closed() {
+        let allow = hook_permission_output(Ok(
+            json!({"behavior": "allow", "updatedInput": {"command": "ls"}}),
+        ));
+        assert_eq!(
+            allow["hookSpecificOutput"]["hookEventName"],
+            "PermissionRequest"
+        );
+        assert_eq!(allow["hookSpecificOutput"]["decision"]["behavior"], "allow");
+        assert!(allow["hookSpecificOutput"]["decision"]
+            .get("updatedInput")
+            .is_none());
+        let deny = hook_permission_output(Ok(json!({"behavior": "deny", "message": "no"})));
+        assert_eq!(deny["hookSpecificOutput"]["decision"]["message"], "no");
+        let err = hook_permission_output(Err("boom".into()));
+        assert_eq!(err["hookSpecificOutput"]["decision"]["behavior"], "deny");
     }
 
     #[tokio::test]
