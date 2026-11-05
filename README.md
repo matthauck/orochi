@@ -61,6 +61,10 @@ exclude_owners = ["example-org"]         # owners/orgs that are never queried
 
 It uses `GH_TOKEN` / `GITHUB_TOKEN` or your `gh auth login`. Add the repos you review with `orch repo add` so review tasks can be opened from a PR. Notifications (ntfy), rules, drafts and the webhook accelerator are in [docs/configuration.md](docs/configuration.md).
 
+### Using the inbox
+
+Each row says why it's there: changes requested, CI failed (with the check name), review requested, new comments since you last looked, conflicts, ready to merge. `space i` is the inbox, `space o` lists every open PR by your role, `S` changes the sort and `/` filters (`is:failing`, `is:unseen`, `author:bob`, `label:bug`, `repo:api`, `-is:draft`). Open a PR for the rendered description, checks with links, reviewers, open threads and a Files changed tab (`2`) with threads inline. `u` toggles seen/unread, `g r` refreshes one PR, `g o` opens it on GitHub, `space v` starts a review task and `space a` an address-feedback task; snooze presets (1h, tonight, tomorrow, until activity) are in the palette. The inbox only reads from GitHub: replies and reviews are drafts you approve. To see every state without a daemon or GitHub: `make mock`.
+
 ## Configuration
 
 `orch init` writes a commented `~/.config/orch/config.toml` (`ORCH_CONFIG` overrides the path; `ORCH_DATA_DIR` the data dir). Everything is optional. Full reference (keys, web asset lookup, interactive `claude-tmux` harness, notifications, rules and drafts, webhook): [docs/configuration.md](docs/configuration.md). HTTP/WS contract: [docs/api.md](docs/api.md).
