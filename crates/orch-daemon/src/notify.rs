@@ -609,8 +609,11 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                             continue;
                         }
                         let errored = st == AgentState::Errored;
+                        // A turn that ended asking for input always notifies; others only
+                        // after a long run.
+                        let asks = st == AgentState::WaitingInput && started.is_some();
                         let long = started.is_some_and(|s| s.elapsed() >= long_run);
-                        if !(errored || long) {
+                        if !(errored || asks || long) {
                             continue;
                         }
                         let title = task_title(&state, &task_id).await;
@@ -629,6 +632,8 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                             key: task_id.to_string(),
                             title: if errored {
                                 format!("Agent error: {title}")
+                            } else if asks {
+                                format!("Needs input: {title}")
                             } else {
                                 format!("Turn finished: {title}")
                             },

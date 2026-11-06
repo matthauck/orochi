@@ -2852,11 +2852,31 @@ async fn status_line_sets_waiting_input_and_new_message_clears_it() {
         working_turn(),
     ]);
     let e = setup_with(fake, 1).await;
+    // A turn that ends needing input pushes even when it was short (long_run is an hour).
+    use orch_daemon::notify::{HubConfig, NotifyHub, RecordingNotifier};
+    let rec = RecordingNotifier::new();
+    let hub = NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(50),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    );
+    orch_daemon::notify::spawn_task_watcher(e.state.clone(), hub, Duration::from_secs(3600));
     let repo = e.add_repo().await;
     let t = e
         .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
         .await;
     let tid = t["id"].as_str().unwrap();
+    wait_for("needs input push", || async { !rec.sent().is_empty() }).await;
+    let p = &rec.sent()[0];
+    assert!(p.title.starts_with("Needs input: "), "{}", p.title);
+    assert_eq!(p.body, "needs your input: wants a go-ahead");
     wait_for("waiting_input", || async {
         let v = e.task(tid).await;
         v["agent_state"] == "waiting_input" && v["turn_count"] == 1

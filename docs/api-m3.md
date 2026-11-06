@@ -233,7 +233,7 @@ topic = "orch-my-secret-topic"
 # token = "tk_..."             # sent as `Authorization: Bearer`
 quiet_hours = "22:00-07:00"    # local time, may wrap midnight; pushes in this window are held and delivered as one digest push when it ends (the inbox has them too). Empty/absent = never quiet
 web_base_url = "http://my-box.tailnet.ts.net:7878"   # used for deep links
-long_run_secs = 60             # "turn finished" only notifies after a run at least this long
+long_run_secs = 60             # "turn finished" only notifies after a run at least this long (a turn that ends needing input always notifies)
 coalesce_secs = 10             # bursts within this window become one push
 
 [notifications.kinds]          # per-kind toggles, all default true
@@ -248,7 +248,7 @@ The token is never returned by any endpoint.
 
 ## Notifications
 
-Pushes fire on transitions into "my move": a permission is requested; an agent turn ends (idle/waiting) after a run of at least `long_run_secs`; changes are requested on a PR I authored; checks fail on a PR I authored; a review is requested of me. Nothing is pushed for the first sync of a forge (existing review requests are not announced after a fresh start) or for my own activity.
+Pushes fire on transitions into "my move": a permission is requested; an agent turn ends needing input (`orch-status: needs_input`), or ends at all after a run of at least `long_run_secs`; changes are requested on a PR I authored; checks fail on a PR I authored; a review is requested of me. Nothing is pushed for the first sync of a forge (existing review requests are not announced after a fresh start) or for my own activity.
 
 - Candidates are collected for `coalesce_secs`; the batch (de-duplicated) is filtered by the per-kind toggles and quiet hours, then sent as ONE push: the single item itself, or a summary ("3 items need you", body = one line per item) for several.
 - Quiet hours: candidates that pass the per-kind toggles but fall inside the window are held, not dropped. Held items are persisted in `<data_dir>/held-notifications.json` (so a restart does not lose them; at most 200, oldest dropped) and, once the window has ended (checked every 30 s, and at daemon start), sent as ONE digest push: a single held item as itself, several as "N items held during quiet hours" (one line each, highest priority, link to the inbox). A failed send is retried on the next check.
