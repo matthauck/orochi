@@ -129,6 +129,8 @@ pub fn default_bindings() -> Vec<Binding> {
         b("?", "help.toggle"),
         // Split layout: ctrl-b hides the list (same id and key as the web client).
         b("ctrl-b", "view.toggleList"),
+        // tmux eats ctrl-b (its default prefix), so `g b` does the same everywhere.
+        b("g b", "view.toggleList"),
         // TUI-only.
         b("<", "view.listNarrower"),
         b(">", "view.listWider"),
