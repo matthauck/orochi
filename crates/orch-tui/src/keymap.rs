@@ -294,6 +294,25 @@ impl SequenceMatcher {
         r
     }
 
+    /// Is the pending buffer itself a complete binding (so a timeout fires it)? Without one the matcher
+    /// waits for the next key indefinitely.
+    pub fn pending_is_exact(&self, scopes: &[Scope]) -> bool {
+        !self.buf.is_empty() && self.live(scopes).iter().any(|(t, _)| *t == self.buf)
+    }
+
+    /// The which-key list for the pending buffer: what each next key does (see [`next_keys`]).
+    /// `title` maps a command id to its title, `available` is the command's `when`.
+    pub fn next_keys(
+        &self,
+        scopes: &[Scope],
+        title: impl Fn(&str) -> Option<String>,
+        available: impl Fn(&str) -> bool,
+    ) -> Vec<NextKey> {
+        let live = self.live(scopes);
+        let cands: Vec<&Binding> = live.iter().map(|(_, b)| b).collect();
+        next_keys(&self.buf, &cands, title, available)
+    }
+
     /// Timeout: the exact match for the pending buffer, if any.
     pub fn flush(&mut self, scopes: &[Scope]) -> Option<String> {
         let buf = std::mem::take(&mut self.buf);
@@ -322,6 +341,67 @@ impl SequenceMatcher {
         }
         MatchResult::None
     }
+}
+
+/// One row of the which-key popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextKey {
+    /// Display form of the next key token (`g`, `space`, `^k`).
+    pub key: String,
+    /// The command title when the key completes a binding, else `+N more…` for a deeper prefix.
+    pub label: String,
+}
+
+fn key_rank(tok: &str) -> u8 {
+    let mut cs = tok.chars();
+    match (cs.next(), cs.next()) {
+        (Some(c), None) if c.is_ascii_lowercase() => 0,
+        (Some(c), None) if c.is_ascii_uppercase() => 1,
+        (Some(c), None) if c.is_ascii_digit() => 2,
+        _ => 3,
+    }
+}
+
+/// What each possible next key does after `pending`. `candidates` must be in priority order (most
+/// specific scope first); duplicates of the same key sequence collapse to the first, `available`
+/// drops commands that cannot run right now. Sorted a-z, A-Z, digits, the rest. Pure.
+pub fn next_keys(
+    pending: &[String],
+    candidates: &[&Binding],
+    title: impl Fn(&str) -> Option<String>,
+    available: impl Fn(&str) -> bool,
+) -> Vec<NextKey> {
+    use std::collections::{BTreeMap, HashSet};
+    let n = pending.len();
+    let mut seen: HashSet<&str> = HashSet::new();
+    // token -> (leaf command, count of deeper bindings)
+    let mut groups: BTreeMap<String, (Option<String>, usize)> = BTreeMap::new();
+    for b in candidates {
+        let toks: Vec<&str> = b.keys.split_whitespace().collect();
+        if toks.len() <= n || !pending.iter().zip(&toks).all(|(p, t)| p == t) {
+            continue;
+        }
+        if !seen.insert(b.keys.as_str()) || !available(&b.command) {
+            continue;
+        }
+        let g = groups.entry(toks[n].to_string()).or_default();
+        if toks.len() == n + 1 {
+            g.0.get_or_insert_with(|| b.command.clone());
+        } else {
+            g.1 += 1;
+        }
+    }
+    let mut v: Vec<(String, (Option<String>, usize))> = groups.into_iter().collect();
+    v.sort_by(|a, b| key_rank(&a.0).cmp(&key_rank(&b.0)).then(a.0.cmp(&b.0)));
+    v.into_iter()
+        .map(|(tok, (leaf, more))| NextKey {
+            key: format_keys(&tok),
+            label: match leaf {
+                Some(c) => title(&c).unwrap_or(c),
+                None => format!("+{more} more…"),
+            },
+        })
+        .collect()
 }
 
 /// Keys bound to a command, for help and the palette.
@@ -400,6 +480,64 @@ mod tests {
         );
         assert_eq!(normalize_key(&parse_key("D").unwrap()).unwrap(), "D");
         assert!(parse_key("nope").is_none());
+    }
+
+    #[test]
+    fn next_keys_sorted_deduped_grouped() {
+        let bs = [
+            b("space i", "a"),
+            b("space R", "r"),
+            b("space a", "z"),
+            b("space 1", "n"),
+            b("space space", "p"),
+            b("space x y", "d"),
+            b("space x z", "e"),
+            b("space i", "dup"),
+            b("g a", "other"),
+        ];
+        let refs: Vec<&Binding> = bs.iter().collect();
+        let got = next_keys(
+            &["space".to_string()],
+            &refs,
+            |c| Some(format!("T:{c}")),
+            |_| true,
+        );
+        let pairs: Vec<(&str, &str)> = got
+            .iter()
+            .map(|k| (k.key.as_str(), k.label.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("a", "T:z"),
+                ("i", "T:a"),
+                ("x", "+2 more…"),
+                ("R", "T:r"),
+                ("1", "T:n"),
+                ("space", "T:p"),
+            ]
+        );
+        let got = next_keys(
+            &["space".to_string()],
+            &refs,
+            |c| Some(c.to_string()),
+            |c| c != "z",
+        );
+        assert!(got.iter().all(|k| k.key != "a"));
+    }
+
+    #[test]
+    fn matcher_next_keys_and_exactness() {
+        let mut m = SequenceMatcher::new(vec![b("g", "x"), b("g g", "y"), b("space i", "z")]);
+        let sc = [Scope::List];
+        m.feed("g", &sc);
+        assert!(m.pending_is_exact(&sc));
+        let nk = m.next_keys(&sc, |c| Some(c.to_string()), |_| true);
+        assert_eq!(nk.len(), 1);
+        assert_eq!((nk[0].key.as_str(), nk[0].label.as_str()), ("g", "y"));
+        m.reset();
+        m.feed("space", &sc);
+        assert!(!m.pending_is_exact(&sc));
     }
 
     #[test]

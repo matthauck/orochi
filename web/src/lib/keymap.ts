@@ -244,3 +244,46 @@ export function formatKeys(keys: string): string {
   const single = toks.every((t) => t.length === 1);
   return single ? toks.join('') : toks.join(' ');
 }
+
+export interface NextKey {
+  /** Display form of the next key token ("g", "space", "⌃k"). */
+  key: string;
+  /** Command title when the key completes a binding, else "+N more…" for a deeper prefix. */
+  label: string;
+}
+
+const keyRank = (tok: string) => (/^[a-z]$/.test(tok) ? 0 : /^[A-Z]$/.test(tok) ? 1 : /^[0-9]$/.test(tok) ? 2 : 3);
+
+/**
+ * The "which key" list: what each possible next key does after `pending`. `candidates` are the bindings
+ * `SequenceMatcher.feed` reported (already limited to the live scopes, most specific first). Duplicates of the
+ * same key sequence collapse to the first (the one that would fire); `available` drops commands whose `when`
+ * is false. Sorted: a-z, A-Z, digits, then the rest.
+ */
+export function nextKeys(
+  pending: readonly string[],
+  candidates: readonly Binding[],
+  title: (command: string) => string | undefined,
+  available: (command: string) => boolean = () => true,
+): NextKey[] {
+  const n = pending.length;
+  const seen = new Set<string>();
+  const groups = new Map<string, { leaf: Binding | null; more: number }>();
+  for (const b of candidates) {
+    const toks = b.keys.trim().split(/\s+/);
+    if (toks.length <= n || !pending.every((p, i) => toks[i] === p)) continue;
+    if (seen.has(b.keys)) continue;
+    seen.add(b.keys);
+    if (!available(b.command)) continue;
+    const g = groups.get(toks[n]) ?? { leaf: null, more: 0 };
+    if (toks.length === n + 1) g.leaf = g.leaf ?? b;
+    else g.more++;
+    groups.set(toks[n], g);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => keyRank(a) - keyRank(b) || (a < b ? -1 : a > b ? 1 : 0))
+    .map(([tok, g]) => ({
+      key: formatKeys(tok),
+      label: g.leaf ? (title(g.leaf.command) ?? g.leaf.command) : `+${g.more} more…`,
+    }));
+}

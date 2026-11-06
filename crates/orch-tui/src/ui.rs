@@ -6,6 +6,7 @@
 //! comes from bold / dim / one accent colour, never from boxes: rounded borders exist only on
 //! overlays (`overlay.rs`).
 
+use crate::keymap::NextKey;
 use crate::layout;
 use crate::model::*;
 use crate::review::Stop;
@@ -134,6 +135,7 @@ pub fn draw(f: &mut Frame, m: &Model) {
         }
     }
     draw_status(f, g.status, m);
+    draw_which_key(f, area, g.status, m);
     if let Some(ov) = &m.overlay {
         crate::overlay::draw_overlay(f, area, m, ov);
     }
@@ -318,6 +320,95 @@ pub fn hints(m: &Model) -> Vec<(&'static str, &'static str)> {
     h
 }
 
+/// Longest label shown in the which-key popup, in columns.
+const WHICH_LABEL_MAX: usize = 32;
+
+/// Which-key popup: while a multi-key sequence is pending, a bordered box at the bottom-right
+/// (above the status line) listing each possible next key and what it does.
+fn draw_which_key(f: &mut Frame, area: Rect, status: Rect, m: &Model) {
+    let pending = m.matcher.pending();
+    if pending.is_empty() || m.overlay.is_some() {
+        return;
+    }
+    let scopes = m.scopes();
+    let items = m.matcher.next_keys(
+        &scopes,
+        |id| crate::commands::find(id).map(|c| c.title.to_string()),
+        |id| crate::commands::enabled(m, id),
+    );
+    if items.is_empty() {
+        return;
+    }
+    // Rows available between the top of the frame and the status line, less the border.
+    let avail = (status.y.saturating_sub(area.y) as usize)
+        .saturating_sub(2)
+        .max(1);
+    let max_cols = 3usize;
+    let rows = items.len().min(avail);
+    let cols = items.len().div_ceil(rows).min(max_cols);
+    let cap = rows * cols;
+    let truncated = items.len() > cap;
+    let t = th();
+    let shown = &items[..items.len().min(cap)];
+    // Column widths: key column + 2 gap + label column (capped), columns joined by 3 spaces.
+    let col_of = |c: usize| -> &[NextKey] {
+        &shown[(c * rows).min(shown.len())..((c + 1) * rows).min(shown.len())]
+    };
+    let widths: Vec<(usize, usize)> = (0..cols)
+        .map(|c| {
+            let s = col_of(c);
+            (
+                s.iter().map(|k| tw(&k.key)).max().unwrap_or(0),
+                s.iter()
+                    .map(|k| tw(&k.label))
+                    .max()
+                    .unwrap_or(0)
+                    .min(WHICH_LABEL_MAX),
+            )
+        })
+        .collect();
+    let inner_w: usize =
+        widths.iter().map(|(k, l)| k + 2 + l).sum::<usize>() + 3 * cols.saturating_sub(1);
+    let title = format!(" {} ", pending.join(" "));
+    let w = (inner_w.max(tw(&title)) + 4).min(area.width as usize) as u16;
+    let h = (rows + 2 + usize::from(truncated)) as u16;
+    let h = h.min(status.y.saturating_sub(area.y));
+    if w < 6 || h < 3 {
+        return;
+    }
+    let r = Rect {
+        x: area.right().saturating_sub(w),
+        y: status.y.saturating_sub(h),
+        width: w,
+        height: h,
+    };
+    let room = (w as usize).saturating_sub(4);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for row in 0..rows {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        for (c, (kw, lw)) in widths.iter().enumerate() {
+            if let Some(it) = col_of(c).get(row) {
+                if c > 0 {
+                    spans.push(Span::raw("   "));
+                }
+                spans.push(Span::styled(
+                    format!("{}{}", it.key, " ".repeat(kw - tw(&it.key))),
+                    t.accent,
+                ));
+                spans.push(Span::raw("  "));
+                let label = fit(&it.label, *lw);
+                let pad = lw.saturating_sub(tw(&label));
+                spans.push(Span::styled(format!("{label}{}", " ".repeat(pad)), t.text));
+            }
+        }
+        lines.push(Line::from(clip(spans, room)));
+    }
+    if truncated {
+        lines.push(Line::styled("…", t.faint));
+    }
+    crate::overlay::popup(f, r, pending.join(" ").as_str(), None, t.dim, lines);
+}
+
 fn draw_status(f: &mut Frame, area: Rect, m: &Model) {
     let t = th();
     let w = area.width as usize;
@@ -334,11 +425,6 @@ fn draw_status(f: &mut Frame, area: Rect, m: &Model) {
         } else {
             show_hints = false;
         }
-    } else if !m.matcher.pending().is_empty() {
-        left = vec![Span::styled(
-            format!(" {} …", m.matcher.pending().join(" ")),
-            t.warn,
-        )];
     } else if let Some(toast) = &m.toast {
         // Fade over the last second: bright, then dim, then gone.
         let base = if toast.error { t.err } else { t.ok };
@@ -1166,6 +1252,24 @@ mod tests {
 
     fn screen(m: &Model) -> String {
         render_text(m, 110, 32)
+    }
+
+    #[test]
+    fn which_key_popup_shows_while_a_prefix_is_pending() {
+        let mut m = sample_model();
+        assert!(!screen(&m).contains("Board (by turn)"));
+        press(&mut m, "space");
+        let s = screen(&m);
+        assert!(s.contains("Board (by turn)") && s.contains("space"), "{s}");
+        // No timeout while the prefix is not itself a binding.
+        for _ in 0..30 {
+            update(&mut m, Msg::Tick);
+        }
+        assert!(screen(&m).contains("Board (by turn)"));
+        // Esc cancels without going back.
+        press(&mut m, "esc");
+        assert!(m.matcher.pending().is_empty());
+        assert!(!screen(&m).contains("Board (by turn)"));
     }
 
     #[test]

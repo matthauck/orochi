@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { activeScopes, bindings, REGISTRY } from './lib/commands';
-  import { normalizeKey, SequenceMatcher } from './lib/keymap';
+  import { nextKeys, normalizeKey, SequenceMatcher, type NextKey } from './lib/keymap';
   import { DoubleKey } from './lib/interrupt';
   import ListPanel from './components/ListPanel.svelte';
   import TaskPane from './components/TaskPane.svelte';
@@ -16,6 +16,7 @@
   import ForgeChip from './components/ForgeChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
   import DraftConfirm from './components/DraftConfirm.svelte';
+  import WhichKey from './components/WhichKey.svelte';
   import { formatCost, totalCost } from './lib/usage';
 
   const matcher = new SequenceMatcher(bindings);
@@ -23,6 +24,13 @@
   // esc esc (outside text fields) interrupts. Not a keymap sequence: that would delay a single Esc.
   const doubleEsc = new DoubleKey(500);
   let tokenInput = $state('');
+  // Which-key popup: the typed prefix and what each next key does. null = no sequence pending.
+  let which = $state<{ keys: string; items: NextKey[] } | null>(null);
+  function cancelPending() {
+    clearTimeout(timer);
+    matcher.reset();
+    which = null;
+  }
   const spendTasks = $derived(Object.values(store.tasks));
   const spendTotal = $derived(totalCost(spendTasks));
 
@@ -49,6 +57,7 @@
     // ctrl-k / cmd-k works everywhere, including inside text fields and modals.
     if (key === 'ctrl-k') {
       e.preventDefault();
+      cancelPending();
       if (ui.palette.open) ui.palette.open = false;
       else openPalette('all');
       return;
@@ -76,6 +85,13 @@
     if (key === 'ctrl-c' && e.metaKey) return;
     // A single Esc acts at once (pane.back etc.). A second one within 500ms interrupts the open task if the
     // first did not navigate away from it (the pane closed => no task => nothing to interrupt) and it is running.
+    // Esc cancels a pending multi-key sequence and does nothing else.
+    if (key === 'esc' && matcher.pending.length > 0) {
+      cancelPending();
+      doubleEsc.reset();
+      e.preventDefault();
+      return;
+    }
     if (key === 'esc') {
       if (doubleEsc.hit(performance.now()) && fire('task.interrupt.esc', e)) {
         ui.pendingKeys = '';
@@ -86,18 +102,24 @@
     clearTimeout(timer);
     const r = matcher.feed(key, activeScopes());
     if (r.kind === 'match') {
-      ui.pendingKeys = '';
+      which = null;
       fire(r.command, e);
     } else if (r.kind === 'pending') {
       e.preventDefault();
-      ui.pendingKeys = r.keys.join(' ');
-      timer = setTimeout(() => {
-        const cmd = matcher.flush();
-        ui.pendingKeys = '';
-        if (cmd) fire(cmd);
-      }, 900);
+      which = {
+        keys: r.keys.join(' '),
+        items: nextKeys(r.keys, r.candidates, (id) => REGISTRY.get(id)?.title, (id) => REGISTRY.get(id)?.when?.() ?? true),
+      };
+      // Only a prefix that is itself a binding times out (and then fires it); any other waits for the next key (esc cancels).
+      if (r.exact) {
+        timer = setTimeout(() => {
+          const cmd = matcher.flush();
+          which = null;
+          if (cmd) fire(cmd);
+        }, 900);
+      }
     } else {
-      ui.pendingKeys = '';
+      which = null;
     }
   }
 
@@ -137,7 +159,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onpointerdown={() => which && cancelPending()} />
 
 <div class="app" class:show-pane={ui.mobilePane} class:list-hidden={ui.listHidden} class:dragging data-focus={ui.focus}
   style:--list-w={ui.listW ? `min(${ui.listW}px, 60vw)` : undefined}>
@@ -170,14 +192,14 @@
   <main class="pane"><TaskPane /></main>
 
   <footer class="status">
-    {#if ui.pendingKeys}<kbd>{ui.pendingKeys}</kbd> <span class="dim">waiting for next key…</span>
-    {:else}<span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>^R</kbd> rename <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>{/if}
+    <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>^R</kbd> rename <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>
     <span class="spacer"></span>
     {#if spendTotal > 0}<span class="spend" title="Total cost of the {spendTasks.length} tasks loaded in the list">spent {formatCost(spendTotal)}</span>{/if}
     <ForgeChip full />
   </footer>
 </div>
 
+{#if which && which.items.length > 0}<WhichKey keys={which.keys} items={which.items} />{/if}
 {#if ui.palette.open}<Palette />{/if}
 {#if ui.help}<HelpOverlay />{/if}
 {#if ui.newTask.open}<NewTask />{/if}

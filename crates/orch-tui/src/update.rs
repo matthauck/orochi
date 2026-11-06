@@ -689,13 +689,19 @@ fn tick(m: &mut Model, fx: &mut Vec<Effect>) {
         }
     }
     if !m.matcher.pending().is_empty() {
-        m.pending_ticks += 1;
-        if m.pending_ticks >= 10 {
-            m.pending_ticks = 0;
-            let scopes = m.scopes();
-            if let Some(cmd) = m.matcher.flush(&scopes) {
-                run_command(m, &cmd, fx);
+        let scopes = m.scopes();
+        // Only a prefix that is itself a binding times out (and fires); any other waits for the
+        // next key while the which-key popup shows, until esc.
+        if m.matcher.pending_is_exact(&scopes) {
+            m.pending_ticks += 1;
+            if m.pending_ticks >= 10 {
+                m.pending_ticks = 0;
+                if let Some(cmd) = m.matcher.flush(&scopes) {
+                    run_command(m, &cmd, fx);
+                }
             }
+        } else {
+            m.pending_ticks = 0;
         }
     }
     if m.inbox_dirty {
@@ -790,6 +796,11 @@ fn key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
         return;
     }
     let Some(tok) = normalize_key(&k) else { return };
+    // Esc cancels a pending multi-key sequence and does nothing else.
+    if tok == "esc" && !m.matcher.pending().is_empty() {
+        m.matcher.reset();
+        return;
+    }
     let scopes = m.scopes();
     // A binding that doesn't apply right now must not eat the key: only fire enabled commands.
     match m.matcher.feed(&tok, &scopes) {

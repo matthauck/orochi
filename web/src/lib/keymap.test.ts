@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_BINDINGS, SequenceMatcher, formatKeys, normalizeKey } from './keymap';
+import { DEFAULT_BINDINGS, SequenceMatcher, formatKeys, nextKeys, normalizeKey, type Binding } from './keymap';
 
 const m = () => new SequenceMatcher(DEFAULT_BINDINGS);
 
@@ -174,5 +174,30 @@ describe('archive / delete bindings', () => {
     expect(feed('g', 'a')).toMatchObject({ kind: 'match', command: 'view.showArchived' });
     // lowercase keys keep their old meaning
     expect(feed('space', 'a')).toMatchObject({ command: 'pr.address' });
+  });
+});
+
+describe('nextKeys', () => {
+  const title = (c: string) => `T:${c}`;
+  const b = (keys: string, command: string): Binding => ({ keys, command });
+  it('lists next keys sorted, deduped, with groups for deeper prefixes', () => {
+    const cands = [b('space i', 'a'), b('space R', 'r'), b('space a', 'z'), b('space 1', 'n'), b('space space', 'p'), b('space x y', 'd'), b('space x z', 'e'), b('space i', 'dup')];
+    expect(nextKeys(['space'], cands, title)).toEqual([
+      { key: 'a', label: 'T:z' },
+      { key: 'i', label: 'T:a' },
+      { key: 'x', label: '+2 more…' },
+      { key: 'R', label: 'T:r' },
+      { key: '1', label: 'T:n' },
+      { key: 'space', label: 'T:p' },
+    ]);
+  });
+  it('hides unavailable commands and ignores other prefixes', () => {
+    const cands = [b('g a', 'x'), b('g b', 'y'), b('h c', 'z')];
+    expect(nextKeys(['g'], cands, title, (c) => c !== 'x')).toEqual([{ key: 'b', label: 'T:y' }]);
+  });
+  it('works from a real matcher', () => {
+    const r = m().feed('g', ['list']);
+    expect(r.kind).toBe('pending');
+    if (r.kind === 'pending') expect(nextKeys(r.keys, r.candidates, title).map((k) => k.key)).toContain('g');
   });
 });
