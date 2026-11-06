@@ -8,6 +8,7 @@ pub mod bus;
 pub mod client;
 mod comments;
 mod completions;
+mod config_reload;
 pub mod error;
 pub mod forge;
 pub mod mcp;
@@ -154,7 +155,7 @@ fn spawn_maintenance(state: Arc<AppState>) {
             let mut t = tokio::time::interval(Duration::from_secs(30));
             loop {
                 t.tick().await;
-                let mins = u64::from(state.config.idle_reap_minutes);
+                let mins = u64::from(state.config().idle_reap_minutes);
                 if mins > 0 {
                     state.reap_idle(Duration::from_secs(mins * 60)).await;
                 }
@@ -257,8 +258,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     auth::write_token(&agent_token_path, &state.agent_token).context("agent token file")?;
     {
         let mut tc = TmuxClaudeConfig::new(claude_cfg);
-        tc.tmux_bin = state.config.tmux_bin.clone().into();
-        tc.socket = state.config.tmux_socket.clone();
+        tc.tmux_bin = state.config().tmux_bin.clone().into();
+        tc.socket = state.config().tmux_socket.clone();
         state.register_harness(
             orch_harness::tmux::HARNESS_NAME,
             Arc::new(TmuxClaudeAdapter::new(tc)),
@@ -268,12 +269,13 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.install_all_clone_hooks().await;
     state.start_unstarted_tasks().await;
     spawn_maintenance(state.clone());
-    let hub = notify::hub_from_config(&state.config.notifications, &data_dir, state.bus.clone());
+    config_reload::spawn_sighup(state.clone());
+    let hub = notify::hub_from_config(&state.config().notifications, &data_dir, state.bus.clone());
     state.set_notifier(hub.clone());
     notify::spawn_task_watcher(
         state.clone(),
         hub,
-        Duration::from_secs(state.config.notifications.long_run_secs),
+        Duration::from_secs(state.config().notifications.long_run_secs),
     );
     let rules = state.reload_rules().await;
     tracing::info!(path = %rules.path.display(), rules = rules.rules.len(), "rules loaded");
@@ -289,19 +291,19 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     } else {
         tracing::info!("orch daemon listening on {addr}");
     }
-    if state.config.webhook.enabled {
-        match state.config.webhook.resolved_secret() {
+    if state.config().webhook.enabled {
+        match state.config().webhook.resolved_secret() {
             None => tracing::error!(
                 "[webhook] is enabled but has no secret (set `secret` or ORCH_WEBHOOK_SECRET); listener not started"
             ),
-            Some(secret) => match tokio::net::TcpListener::bind(&state.config.webhook.bind).await {
+            Some(secret) => match tokio::net::TcpListener::bind(&state.config().webhook.bind).await {
                 Ok(l) => {
                     tracing::info!("webhook listener on {:?}", l.local_addr().ok());
                     tokio::spawn(webhook::serve_webhook(state.clone(), l, secret));
                 }
                 Err(e) => tracing::error!(
                     "binding webhook listener {}: {e}",
-                    state.config.webhook.bind
+                    state.config().webhook.bind
                 ),
             },
         }

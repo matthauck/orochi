@@ -592,7 +592,7 @@ async fn restart_does_not_replay_events() {
         web_dir: None,
     };
     let state2 = AppState::new(
-        e.state.config.clone(),
+        (*e.state.config()).clone(),
         e.state.store.clone(),
         Arc::new(FakeHarness::new()),
         TOKEN.into(),
@@ -1170,7 +1170,7 @@ async fn etags_persist_across_restart() {
         web_dir: None,
     };
     let state2 = AppState::new(
-        e.state.config.clone(),
+        (*e.state.config()).clone(),
         e.state.store.clone(),
         Arc::new(FakeHarness::new()),
         TOKEN.into(),

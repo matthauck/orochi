@@ -35,7 +35,7 @@ pub struct TaskSettingsChange {
 impl AppState {
     fn clean_mode(&self, m: &str) -> ApiResult<String> {
         let m = normalize_permission_mode(m).map_err(ApiError::BadRequest)?;
-        check_mode_allowed(&m, &self.config).map_err(ApiError::BadRequest)?;
+        check_mode_allowed(&m, &self.config()).map_err(ApiError::BadRequest)?;
         Ok(m)
     }
 
@@ -70,14 +70,14 @@ impl AppState {
         &self,
         task: &Task,
     ) -> ApiResult<(String, Option<String>, Option<String>)> {
-        let e = self.config.effective_settings(
+        let e = self.config().effective_settings(
             task.kind,
             task.permission_mode.as_deref(),
             task.model.as_deref(),
             task.effort.as_deref(),
         );
         let mode = e.permission_mode.value.unwrap_or_else(|| "manual".into());
-        check_mode_allowed(&mode, &self.config).map_err(ApiError::Conflict)?;
+        check_mode_allowed(&mode, &self.config()).map_err(ApiError::Conflict)?;
         Ok((mode, e.model.value, e.effort.value))
     }
 
@@ -182,7 +182,8 @@ impl AppState {
     /// `GET /api/options`: allowed values, suggestions and the per-kind defaults so clients do
     /// not hardcode them.
     pub fn options_json(&self) -> Value {
-        let cfg = &self.config;
+        let cfg_arc = self.config();
+        let cfg = &*cfg_arc;
         let modes: Vec<Value> = PERMISSION_MODES
             .iter()
             .map(|m| {

@@ -762,25 +762,28 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                                 .ok()
                                 .and_then(|v| v.agent_status.map(|s| (s, v.agent_status_reason)))
                         };
-                        hub.submit(Candidate {
-                            kind: NotifyKind::TurnFinished,
-                            key: task_id.to_string(),
-                            title: if errored {
-                                format!("Agent error: {title}")
-                            } else if asks {
-                                format!("Needs input: {title}")
-                            } else {
-                                format!("Turn finished: {title}")
-                            },
-                            body: if errored {
-                                "The session hit an error and needs you.".into()
-                            } else if let Some((s, reason)) = status {
-                                status_body(s, reason.as_deref())
-                            } else {
-                                "The agent finished and is waiting for you.".into()
-                            },
-                            link: Some(Link::Task(task_id)),
-                        });
+                        state
+                            .notifier()
+                            .unwrap_or_else(|| hub.clone())
+                            .submit(Candidate {
+                                kind: NotifyKind::TurnFinished,
+                                key: task_id.to_string(),
+                                title: if errored {
+                                    format!("Agent error: {title}")
+                                } else if asks {
+                                    format!("Needs input: {title}")
+                                } else {
+                                    format!("Turn finished: {title}")
+                                },
+                                body: if errored {
+                                    "The session hit an error and needs you.".into()
+                                } else if let Some((s, reason)) = status {
+                                    status_body(s, reason.as_deref())
+                                } else {
+                                    "The agent finished and is waiting for you.".into()
+                                },
+                                link: Some(Link::Task(task_id)),
+                            });
                     }
                     AgentState::Stopped => {
                         running_since.remove(&task_id);
@@ -788,13 +791,16 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                 },
                 Event::PermissionRequested { permission } => {
                     let title = task_title(&state, &permission.task_id).await;
-                    hub.submit(Candidate {
-                        kind: NotifyKind::Permission,
-                        key: permission.id.to_string(),
-                        title: format!("Permission needed: {title}"),
-                        body: format!("The agent wants to use {}.", permission.tool),
-                        link: Some(Link::Task(permission.task_id)),
-                    });
+                    state
+                        .notifier()
+                        .unwrap_or_else(|| hub.clone())
+                        .submit(Candidate {
+                            kind: NotifyKind::Permission,
+                            key: permission.id.to_string(),
+                            title: format!("Permission needed: {title}"),
+                            body: format!("The agent wants to use {}.", permission.tool),
+                            link: Some(Link::Task(permission.task_id)),
+                        });
                 }
                 _ => {}
             }

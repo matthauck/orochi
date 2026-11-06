@@ -100,7 +100,7 @@ impl AppState {
             }
             if h == orch_harness::tmux::HARNESS_NAME {
                 // Fail the request, not the later session start, when tmux is missing.
-                orch_harness::tmux::check_tmux(std::path::Path::new(&self.config.tmux_bin))
+                orch_harness::tmux::check_tmux(std::path::Path::new(&self.config().tmux_bin))
                     .await
                     .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             }
@@ -180,13 +180,13 @@ impl AppState {
             .unwrap_or_default();
         if let Some(h) = pick(
             "config harnesses",
-            self.config.harnesses.get(&kind).map(String::as_str),
+            self.config().harnesses.get(&kind).map(String::as_str),
         ) {
             return h;
         }
         pick(
             "config default_harness",
-            Some(self.config.default_harness.as_str()),
+            Some(self.config().default_harness.as_str()),
         )
         .unwrap_or_else(|| "claude".to_string())
     }
@@ -205,8 +205,9 @@ impl AppState {
                 session.harness
             )));
         }
-        let socket = self.config.tmux_socket.as_deref();
-        let tmux = std::path::Path::new(&self.config.tmux_bin);
+        let cfg = self.config();
+        let socket = cfg.tmux_socket.as_deref();
+        let tmux = std::path::Path::new(&cfg.tmux_bin);
         if !orch_harness::tmux::session_alive(tmux, socket, session.id.as_str()).await {
             return Err(ApiError::Conflict(
                 "the tmux session is not running (idle-reaped, exited, or the task is done); send a message to start it again".into(),
@@ -217,8 +218,8 @@ impl AppState {
             "kind": "tmux",
             "target": t.target,
             "socket": t.socket,
-            "tmux_bin": self.config.tmux_bin,
-            "command": t.command(&self.config.tmux_bin),
+            "tmux_bin": self.config().tmux_bin,
+            "command": t.command(&self.config().tmux_bin),
             "session_id": session.id,
         }))
     }
@@ -278,11 +279,11 @@ impl AppState {
     pub(crate) fn neutral_branch(&self, task: &Task) -> String {
         let id = task.id.as_str().to_lowercase();
         let suffix = &id[id.len().saturating_sub(8)..];
-        orch_git::branch_name(&self.config.branch_prefix, &format!("task {suffix}"))
+        orch_git::branch_name(&self.config().branch_prefix, &format!("task {suffix}"))
     }
 
     pub(crate) async fn pick_branch(&self, task: &Task) -> ApiResult<String> {
-        let name = orch_git::branch_name(&self.config.branch_prefix, &task.title);
+        let name = orch_git::branch_name(&self.config().branch_prefix, &task.title);
         let all = self
             .store
             .list_tasks(&TaskFilter {
@@ -462,7 +463,7 @@ impl AppState {
         // the slot queue lock: do it after replying.
         let (state, tid) = (self.clone(), task_id.clone());
         tokio::spawn(async move {
-            if state.config.snapshot_retention_days == 0 {
+            if state.config().snapshot_retention_days == 0 {
                 if let Err(e) = orch_git::prune_snapshots(&repo.bare_path, tid.as_str()).await {
                     tracing::warn!(error = %e, "prune snapshots failed");
                 }
@@ -477,7 +478,7 @@ impl AppState {
     pub async fn run_retention_sweep(&self) -> (usize, u64) {
         let refs = self.prune_expired_snapshots().await;
         self.trim_all_pools().await;
-        let days = self.config.forge_event_retention_days;
+        let days = self.config().forge_event_retention_days;
         let events = if days == 0 {
             0
         } else {
@@ -495,7 +496,7 @@ impl AppState {
 
     /// Delete snapshot refs of tasks done longer ago than the retention period.
     pub async fn prune_expired_snapshots(&self) -> usize {
-        let days = i64::from(self.config.snapshot_retention_days);
+        let days = i64::from(self.config().snapshot_retention_days);
         let cutoff = now() - chrono::Duration::days(days);
         let tasks = match self
             .store

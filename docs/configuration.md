@@ -116,6 +116,10 @@ Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{p
 
 Rules never touch the forge themselves: they start or wake agent sessions (which run in your permission mode), notify and tag. Agent sessions use a token that is accepted on `/internal/*` only.
 
+## Reloading
+
+`orch config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]` and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
+
 ## Environment of agent sessions
 
 Sessions inherit the daemon's environment, minus one thing: if the daemon was started from inside a Claude Code host (the Claude desktop app's Code tab or terminal panel, an IDE extension, another `claude`), orch removes that host's session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_AGENT_SDK_*`, `ANTHROPIC_BASE_URL`, `MCP_CONNECTION_NONBLOCKING`, ...) before starting `claude`. Otherwise the session acts like one embedded in that host (its auth, its MCP setup), and MCP servers you signed into with the CLI show as needing authentication. Nothing is removed when the daemon wasn't started from such a host. To keep specific names anyway, list them in `ORCH_KEEP_CLAUDE_ENV` (comma separated) in the daemon's environment.

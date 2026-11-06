@@ -205,6 +205,7 @@ export interface Api {
   listRules(): Promise<RuleView[]>;
   rulesStatus(): Promise<RulesStatus>;
   reloadRules(): Promise<RulesStatus & { rules: RuleView[] }>;
+  reloadConfig(): Promise<{ applied: boolean; restart_required: string[] }>;
   setRuleEnabled(name: string, enabled: boolean): Promise<RuleView>;
   ruleFirings(q?: { rule?: string; limit?: number }): Promise<RuleFiring[]>;
   /** Subscribe to the event stream. Returns an unsubscribe function. */
@@ -365,6 +366,7 @@ export function createHttpApi(): Api {
     listRules: () => req('GET', '/api/rules'),
     rulesStatus: () => req('GET', '/api/rules/status'),
     reloadRules: () => req('POST', '/api/rules/reload'),
+    reloadConfig: () => req('POST', '/api/config/reload'),
     setRuleEnabled: (name, enabled) => req('PATCH', `/api/rules/${encodeURIComponent(name)}`, { enabled }),
     ruleFirings: (q = {}) => req('GET', `/api/rules/firings${qs({ rule: q.rule, limit: q.limit })}`),
     connectEvents: connectWs,

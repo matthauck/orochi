@@ -382,7 +382,7 @@ impl AppState {
     /// forge's excluded owners (run once at startup, before polling). Returns rows removed.
     pub async fn purge_excluded(&self) -> u64 {
         let mut total = 0;
-        for cfg in &self.config.forges {
+        for cfg in &self.config().forges {
             for owner in &cfg.exclude_owners {
                 match self.store.purge_forge_owner(&cfg.id, owner).await {
                     Ok((p, e, c)) => {
@@ -403,7 +403,7 @@ impl AppState {
 
     /// Register the forges from config and start one poll loop each.
     pub fn start_forges(self: &Arc<Self>) {
-        for cfg in self.config.forges.iter().filter(|f| f.enabled) {
+        for cfg in self.config().forges.iter().filter(|f| f.enabled) {
             if cfg.kind != "github" {
                 tracing::warn!(id = %cfg.id, kind = %cfg.kind, "unsupported forge kind; skipped");
                 continue;
@@ -1050,8 +1050,8 @@ impl AppState {
         // `[pr_commands] review` (e.g. `/review-pr {{pr.url}}`) replaces the built-in review
         // prompt when the user starts a review without one.
         let default_prompt = match kind {
-            orch_core::TaskKind::Review if !self.config.pr_commands.review.trim().is_empty() => {
-                pr_command(&self.config.pr_commands.review, key, &row)
+            orch_core::TaskKind::Review if !self.config().pr_commands.review.trim().is_empty() => {
+                pr_command(&self.config().pr_commands.review, key, &row)
             }
             _ => default_prompt,
         };

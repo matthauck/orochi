@@ -47,7 +47,8 @@ impl DaemonInfo {
 }
 
 pub struct AppState {
-    pub config: Config,
+    /// Current config; swap with [`AppState::set_config`], read with [`AppState::config`].
+    config: std::sync::RwLock<Arc<Config>>,
     pub store: Store,
     pub bus: EventBus,
     pub harness: Arc<dyn Harness>,
@@ -110,7 +111,7 @@ impl AppState {
     ) -> Arc<Self> {
         store.set_settings_config(config.clone());
         Arc::new(Self {
-            config,
+            config: std::sync::RwLock::new(Arc::new(config)),
             store,
             bus: EventBus::default(),
             harness,
@@ -140,6 +141,20 @@ impl AppState {
             shutdown: watch::channel(false).0,
             stop_requested: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Snapshot of the current config (cheap; never hold across a reload expectation).
+    pub fn config(&self) -> Arc<Config> {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replace the config (and the copy the store uses to resolve task settings).
+    pub fn set_config(&self, config: Config) {
+        self.store.set_settings_config(config.clone());
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
     }
 
     /// Register an additional harness under `name` (e.g. `claude-tmux`).

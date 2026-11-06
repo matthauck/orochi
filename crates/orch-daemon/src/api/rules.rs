@@ -68,3 +68,11 @@ pub async fn rules_firings(
             .await?,
     ))
 }
+
+/// `POST /api/config/reload`: re-read `config.toml` (docs/api.md).
+pub async fn config_reload(State(s): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    let restart = s.reload_config().await?;
+    Ok(Json(
+        json!({ "applied": true, "restart_required": restart }),
+    ))
+}

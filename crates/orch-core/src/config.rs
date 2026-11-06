@@ -77,6 +77,9 @@ pub struct Config {
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
     pub source_dir: Option<PathBuf>,
+    /// Full path of the file this config was loaded from (for reloads).
+    #[serde(skip)]
+    pub source_path: Option<PathBuf>,
 }
 
 /// `[webhook]` section: a separate listener that only accepts signed `POST /webhook/github`.
@@ -325,6 +328,7 @@ impl Default for Config {
             pr_commands: PrCommandsConfig::default(),
             webhook: WebhookConfig::default(),
             source_dir: None,
+            source_path: None,
         }
     }
 }
@@ -425,6 +429,7 @@ impl Config {
         };
         c.validate_settings().map_err(ConfigError::Invalid)?;
         c.source_dir = path.parent().map(Path::to_path_buf);
+        c.source_path = Some(path.to_path_buf());
         Ok(c)
     }
 
@@ -576,6 +581,7 @@ ci_failed = false
         let mut c = Config::load(Path::new("/nonexistent/orch.toml")).unwrap();
         assert_eq!(c.config_dir(), Path::new("/nonexistent"));
         c.source_dir = None;
+        c.source_path = None;
         assert_eq!(c, Config::default());
     }
 

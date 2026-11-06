@@ -124,6 +124,10 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "created_at": "..." }
 ```
 
+## Config reload
+
+`POST /api/config/reload` re-reads the config file the daemon started with (`ORCH_CONFIG` / default path), validates it and swaps it in, rebuilds the notification hub and reloads rules. `200 -> { "applied": true, "restart_required": ["bind", ...] }`; `restart_required` names changed fields that only take effect after a restart (see docs/configuration.md "Reloading"). A parse or validation error returns `400` and the running config is kept. SIGHUP does the same.
+
 ## Health
 
 ### `GET /api/health` (no auth)

@@ -1,7 +1,7 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
 import {
-  api, cancelEditor, currentTask, openRules, reloadRules, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
+  api, cancelEditor, currentTask, openRules, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
@@ -205,6 +205,7 @@ export const COMMANDS: Command[] = [
   // ---- M4: rules ----
   { id: 'rules.open', title: ':rules — rules and recent firings', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
+  { id: 'config.reload', title: 'Reload config', category: 'Config', run: () => void reloadConfig() },
   { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },
   { id: 'pr.review', title: 'PR: open its review session (starts one if none is running)', category: 'PR', when: () => !!currentPr(), run: () => void openOrStartPrTask(currentPr()!, 'review') },
   { id: 'pr.review.new', title: 'PR: start another review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },

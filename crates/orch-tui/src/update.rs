@@ -201,6 +201,7 @@ pub enum Effect {
     },
     LoadRules,
     ReloadRules,
+    ReloadConfig,
     ToggleRule {
         name: String,
         enabled: bool,
@@ -1282,6 +1283,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             fx.push(Effect::LoadRules);
         }
         "rules.reload" => fx.push(Effect::ReloadRules),
+        "config.reload" => fx.push(Effect::ReloadConfig),
         "rules.toggle" => {
             if let Some(r) = m.focused_rule() {
                 if r.error.is_some() {

@@ -537,6 +537,21 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 firings: Some(firings),
             }])
         }
+        Effect::ReloadConfig => {
+            let v = env.send("POST", "/api/config/reload", None).await?;
+            let restart: Vec<&str> = v["restart_required"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            Ok(vec![Msg::Notice(if restart.is_empty() {
+                "config reloaded".to_string()
+            } else {
+                format!(
+                    "config reloaded; restart needed for: {}",
+                    restart.join(", ")
+                )
+            })])
+        }
         Effect::ReloadRules => {
             let v = env.send("POST", "/api/rules/reload", None).await?;
             let rules: Vec<RuleView> = serde_json::from_value(v["rules"].clone())?;

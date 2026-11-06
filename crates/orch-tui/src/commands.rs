@@ -87,6 +87,7 @@ pub static COMMANDS: &[Command] = &[
     c("author.priority", "Toggle priority for PR author", "Inbox"),
     c("rules.open", ":rules — rules and recent firings", "Rules"),
     c("rules.reload", "Rules: reload rules.toml", "Rules"),
+    c("config.reload", "Reload config", "Config"),
     c(
         "rules.toggle",
         "Rules: enable / disable the rule under the cursor",

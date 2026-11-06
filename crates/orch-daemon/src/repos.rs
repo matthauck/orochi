@@ -47,7 +47,7 @@ fn to_model(info: &RepoInfo, pool_size: u32) -> (Repo, Vec<Slot>) {
 
 impl AppState {
     fn repos_root(&self) -> PathBuf {
-        expand_home(&self.config.repos_root)
+        expand_home(&self.config().repos_root)
     }
 
     async fn persist_repo(&self, info: &RepoInfo, pool_size: u32) -> ApiResult<(Repo, Vec<Slot>)> {
@@ -71,7 +71,7 @@ impl AppState {
             return Ok(());
         };
         let top = spec.owner.split('/').next().unwrap_or("");
-        for f in &self.config.forges {
+        for f in &self.config().forges {
             if f.host.eq_ignore_ascii_case(&spec.host)
                 && (f.is_excluded(&spec.owner) || f.is_excluded(top))
             {
@@ -100,7 +100,7 @@ impl AppState {
             )));
         }
         self.check_remote_not_excluded(remote_url)?;
-        let pool = pool_size.unwrap_or(self.config.pool_size).max(1);
+        let pool = pool_size.unwrap_or(self.config().pool_size).max(1);
         let mut info = orch_git::add_repo(remote_url, &self.repos_root(), pool).await?;
         // Keep the URL the user typed as the identity (git may normalise it).
         info.remote_url = remote_url.to_string();

@@ -103,6 +103,7 @@ async fn setup_with(rules_toml: &str, pr_commands: PrCommandsConfig) -> Env {
         pool_size: 2,
         branch_prefix: "tester".into(),
         source_dir: Some(cfg_dir.clone()),
+        source_path: None,
         rules: RulesConfig {
             path: None,
             max_per_hour: 5,

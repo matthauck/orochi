@@ -24,6 +24,12 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ConfigCommand {
+    /// Re-read config.toml in the running daemon (no restart).
+    Reload,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Run the daemon (detached unless --foreground).
     Daemon {
@@ -43,6 +49,11 @@ enum Command {
     },
     /// Gracefully stop the running daemon (detached or foreground) and wait for it to exit.
     Stop,
+    /// Config file operations on the running daemon.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Open the web UI (with the token) in your browser. The daemon must already be running.
     Open {
         /// Open it in its own app window (Chrome/Edge/Brave `--app` mode: no tabs or address
@@ -452,6 +463,34 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Stop => stop_daemon(Ctx::load(cli.config)?).await,
+        Command::Config {
+            command: ConfigCommand::Reload,
+        } => {
+            let ctx = Ctx::load(cli.config)?;
+            let (status, v) = ctx
+                .client()?
+                .request("POST", "/api/config/reload", Some(json!({})), None)
+                .await?;
+            if !(200..300).contains(&status) {
+                bail!(
+                    "reload failed (HTTP {status}): {}",
+                    v.pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error")
+                );
+            }
+            let restart = v["restart_required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if restart.is_empty() {
+                println!("config reloaded");
+            } else {
+                let names: Vec<&str> = restart.iter().filter_map(Value::as_str).collect();
+                println!("config reloaded; restart needed for: {}", names.join(", "));
+            }
+            Ok(())
+        }
         Command::Open { app } => {
             let ctx = Ctx::load(cli.config)?;
             if !daemon_running(&ctx).await {

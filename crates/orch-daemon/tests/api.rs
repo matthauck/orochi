@@ -3485,3 +3485,43 @@ async fn diff_base_follows_the_live_worktree() {
     let v = e.task(&tid).await;
     assert_eq!(v["base_commit"], old_base.as_str());
 }
+
+#[tokio::test]
+async fn config_reload_applies_new_values_and_rejects_bad_toml() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let path = e._tmp.path().join("cfg/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let base = format!(
+        "repos_root = {:?}\ndata_dir = {:?}\npool_size = 2\nbranch_prefix = \"tester\"\n",
+        e._tmp.path().join("src"),
+        e._tmp.path().join("data")
+    );
+    std::fs::write(&path, &base).unwrap();
+    e.state.set_config(Config::load(&path).unwrap());
+
+    let t = e.new_task(&rid, "before").await;
+    assert_eq!(t["effective"]["permission_mode"]["value"], "auto");
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+
+    std::fs::write(
+        &path,
+        format!("{base}permission_mode = \"plan\"\nbind = \"127.0.0.1:1\"\n[pr_commands]\nreview = \"/rv\"\n"),
+    )
+    .unwrap();
+    let (st, r) = e.post("/api/config/reload", json!({})).await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["applied"], true);
+    assert_eq!(r["restart_required"], json!(["bind"]));
+    assert_eq!(e.state.config().pr_commands.review, "/rv");
+    let t = e.new_task(&rid, "after").await;
+    assert_eq!(t["effective"]["permission_mode"]["value"], "plan");
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+
+    std::fs::write(&path, "permission_mode = [broken").unwrap();
+    let (st, r) = e.post("/api/config/reload", json!({})).await;
+    assert_eq!(st, 400, "{r}");
+    assert!(r.to_string().contains("parse"), "{r}");
+    assert_eq!(e.state.config().permission_mode, "plan");
+}

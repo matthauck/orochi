@@ -853,6 +853,14 @@ export async function reloadRules() {
   }
 }
 
+export async function reloadConfig() {
+  const r = await guard(api.reloadConfig());
+  if (r) {
+    toast(r.restart_required.length ? `Config reloaded; restart needed for: ${r.restart_required.join(', ')}` : 'Config reloaded');
+    void refetchRules(true);
+  }
+}
+
 export async function toggleRule(name: string) {
   const cur = store.rules.find((r) => r.name === name);
   if (!cur) return;

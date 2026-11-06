@@ -568,7 +568,7 @@ impl AppState {
 
     /// Keep at most `max_sessions` processes: reap the longest-idle non-running one if full.
     async fn enforce_capacity(&self) {
-        let max = self.config.max_sessions as usize;
+        let max = self.config().max_sessions as usize;
         if max == 0 {
             return;
         }
@@ -656,7 +656,7 @@ impl AppState {
             let Some(hid) = s.harness_session_id.clone() else {
                 continue;
             };
-            if lock(&self.sessions).len() >= self.config.max_sessions as usize {
+            if lock(&self.sessions).len() >= self.config().max_sessions as usize {
                 continue; // resumed lazily on the next message
             }
             let cwd = match &slot {

@@ -70,8 +70,8 @@ impl AppState {
     /// (Re)read `rules.toml`. A missing file means no rules; a syntax error keeps the previous
     /// rules and records the error.
     pub async fn reload_rules(&self) -> Arc<RuleSet> {
-        let path = self.config.rules_path();
-        let dir = self.config.config_dir();
+        let path = self.config().rules_path();
+        let dir = self.config().config_dir();
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => Some(t),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -92,7 +92,7 @@ impl AppState {
                 file_error: None,
             },
             Some(t) => {
-                let parsed = rules::parse_rules(&t, &dir, self.config.rules.max_per_hour);
+                let parsed = rules::parse_rules(&t, &dir, self.config().rules.max_per_hour);
                 match parsed.file_error {
                     Some(e) => {
                         let mut prev = (*self.rule_set()).clone();
@@ -124,7 +124,8 @@ impl AppState {
 
     /// File rules followed by the `[pr_commands]` built-ins the file does not redefine.
     fn with_builtins(&self, mut file: Vec<CompiledRule>) -> Vec<CompiledRule> {
-        for b in rules::builtin_rules(&self.config.pr_commands, self.config.rules.max_per_hour) {
+        for b in rules::builtin_rules(&self.config().pr_commands, self.config().rules.max_per_hour)
+        {
             if !file.iter().any(|r| r.name == b.name) {
                 file.push(b);
             }
@@ -193,12 +194,12 @@ impl AppState {
                 }
             }
         });
-        if self.config.rules.watch_file {
+        if self.config().rules.watch_file {
             let me = self.clone();
             let mut stop = self.shutdown.subscribe();
             tokio::spawn(async move {
-                let path = me.config.rules_path();
-                let dir = me.config.config_dir();
+                let path = me.config().rules_path();
+                let dir = me.config().config_dir();
                 let mut last = rules::file_signature(&path, &dir);
                 let mut t = tokio::time::interval(Duration::from_secs(3));
                 loop {
@@ -392,7 +393,7 @@ impl AppState {
         }
         // Global cap on concurrently running sessions, for actions that run an agent.
         let spawns = matches!(action, Action::StartTask { .. } | Action::WakeTask { .. });
-        let max = self.config.max_sessions as usize;
+        let max = self.config().max_sessions as usize;
         if spawns && max > 0 && self.running_sessions() >= max {
             self.skip(
                 r,

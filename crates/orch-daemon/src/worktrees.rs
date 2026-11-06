@@ -643,7 +643,7 @@ impl AppState {
         let repo = self.repo_for_path(cwd).await?;
         let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         let base = orch_git::branch_name(
-            &self.config.branch_prefix,
+            &self.config().branch_prefix,
             name.filter(|n| !n.trim().is_empty()).unwrap_or("worktree"),
         );
         let mut last_err = None;

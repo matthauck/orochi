@@ -132,7 +132,7 @@ pub fn target_of(event: &str, p: &Value) -> Option<Target> {
 impl AppState {
     /// Which configured forge a delivery belongs to.
     fn webhook_forge(&self, host: Option<&str>) -> Option<String> {
-        if let Some(f) = &self.config.webhook.forge {
+        if let Some(f) = &self.config().webhook.forge {
             return self.forge_runtime(f).map(|r| r.cfg.id.clone());
         }
         let rts = self.forge_runtimes();

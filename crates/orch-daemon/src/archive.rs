@@ -120,7 +120,7 @@ impl AppState {
 
     /// Hourly: archive tasks done longer ago than `archive_done_after_days` (0 = off).
     pub async fn auto_archive_done(self: &Arc<Self>) -> usize {
-        let days = self.config.archive_done_after_days;
+        let days = self.config().archive_done_after_days;
         if days == 0 {
             return 0;
         }

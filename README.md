@@ -40,6 +40,7 @@ orch task archive <task> [--force]   # finish and hide: stop the session, free t
                                      # --done [--repo X] archives any leftover finished tasks
 orch task unarchive <task>
 orch task rm <task> [--yes]          # delete a done/archived task for good: shows what goes, asks first
+orch config reload     # re-read config.toml in the running daemon (see docs/configuration.md)
 orch stop                # gracefully stop the daemon (also `make stop`, `orch daemon --stop`)
 orch task rename <task> <new title...>   # rename a task (branch and slot are unchanged)
 orch attach <task>       # tmux attach, for tasks using the claude-tmux harness
