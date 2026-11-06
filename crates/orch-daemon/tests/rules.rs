@@ -955,9 +955,16 @@ async fn builtin_respond_wakes_the_task_whose_branch_is_the_pr_head() {
 
     let key = PrRef::new("origin", "proj", 1);
     e.forge.set_pr(sample_pr(key.clone(), "me", Utc::now()));
-    e.poll().await;
-    // The poller linked the PR to the task.
-    let (_, t) = e.get(&format!("/api/tasks/{tid}")).await;
+    // The poller links the PR to the task (re-poll: a background poll may hold the lock).
+    let mut t = Value::Null;
+    for _ in 0..40 {
+        e.poll().await;
+        t = e.get(&format!("/api/tasks/{tid}")).await.1;
+        if t["pr_number"] == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(t["pr_number"], 1, "{t}");
 
     e.forge.update_pr(&key, |d| {
