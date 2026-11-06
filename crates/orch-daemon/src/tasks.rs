@@ -427,11 +427,6 @@ impl AppState {
                 },
             )
             .await?;
-        if self.config.snapshot_retention_days == 0 {
-            if let Err(e) = orch_git::prune_snapshots(&repo.bare_path, task_id.as_str()).await {
-                tracing::warn!(error = %e, "prune snapshots failed");
-            }
-        }
         self.audit(
             "task_done",
             Some(task_id.as_str()),
@@ -441,7 +436,17 @@ impl AppState {
         .await;
         self.emit_task_updated_quiet(task_id).await;
         self.publish(Event::InboxChanged);
-        self.trim_pool(&repo).await;
+        // Housekeeping (snapshot refs, surplus worktrees) can be slow on a big repo and waits on
+        // the slot queue lock: do it after replying.
+        let (state, tid) = (self.clone(), task_id.clone());
+        tokio::spawn(async move {
+            if state.config.snapshot_retention_days == 0 {
+                if let Err(e) = orch_git::prune_snapshots(&repo.bare_path, tid.as_str()).await {
+                    tracing::warn!(error = %e, "prune snapshots failed");
+                }
+            }
+            state.trim_pool(&repo).await;
+        });
         Ok(self.store.get_task_view(task_id).await?)
     }
 

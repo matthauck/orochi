@@ -634,6 +634,7 @@ export function createMockApi(): Api {
     },
     async markDone(tid) {
       get(tid);
+      await new Promise((r) => setTimeout(r, 1200)); // a real daemon stops the agent and resets the worktree
       setTask(tid, { done_at: now(), turn: 'nobody', agent_state: 'stopped', slot_id: null });
       return { ...tasks[tid] };
     },

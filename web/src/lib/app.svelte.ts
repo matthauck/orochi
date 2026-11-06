@@ -1071,8 +1071,12 @@ export function restoreToComposer(taskId: string, texts: string[]) {
   ui.restore = { taskId, texts, tick: ui.restore.tick + 1 };
 }
 
+/** Tasks whose "done" request is in flight (stopping the agent and resetting the worktree takes a moment). */
+export const finishing = $state<Record<string, boolean>>({});
+
 export async function markDone(taskId: string) {
-  if (store.tasks[taskId]?.done_at) return;
+  if (store.tasks[taskId]?.done_at || finishing[taskId]) return;
+  finishing[taskId] = true;
   try {
     await api.markDone(taskId, false);
     toast('Task marked done');
@@ -1080,14 +1084,18 @@ export async function markDone(taskId: string) {
     if (e instanceof ApiError && e.status === 409) {
       ui.confirm = { taskId, title: store.tasks[taskId]?.title ?? taskId, message: e.message };
     } else toast(errMsg(e), 'error');
+  } finally {
+    delete finishing[taskId];
   }
 }
 
 export async function confirmForceDone() {
   const c = ui.confirm;
   ui.confirm = null;
-  if (!c) return;
+  if (!c || finishing[c.taskId]) return;
+  finishing[c.taskId] = true;
   const r = await guard(api.markDone(c.taskId, true));
+  delete finishing[c.taskId];
   if (r) toast('Task marked done (forced)');
 }
 export const cancelConfirm = () => (ui.confirm = null);

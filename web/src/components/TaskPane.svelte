@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isQuestionTool } from '../lib/questions';
-  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
@@ -127,7 +127,7 @@
               {/if}
               <button onclick={() => draftPush(task.id)} title="Draft a push of this branch for approval (:push)">Push…</button>
               {#if !linkedPr && !task.pr_number}<button onclick={() => draftOpenPr(task.id)} title="Draft a pull request for approval (:pr open)">Open PR…</button>{/if}
-              <button class="done" onclick={() => markDone(task.id)} title="Mark done and release the slot (D)">Mark done</button>
+              <button class="done" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => markDone(task.id)} title="Mark done and release the slot (D)">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Finishing…{:else}Mark done{/if}</button>
             {:else}
               {#if task.archived_at}
                 <button onclick={() => unarchiveTask(task.id)} title="Unarchive (U)">Unarchive</button>
@@ -215,6 +215,9 @@
     border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 10px; line-height: 22px; cursor: pointer;
   }
   .prchip { text-decoration: none; color: inherit; }
+  .done.busy { cursor: progress; opacity: 0.8; display: inline-flex; align-items: center; gap: 6px; }
+  .spin { width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   .prchip:hover { border-color: var(--accent); }
   .prchip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
   .prchip.st-draft i { background: var(--fg-faint); }

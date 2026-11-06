@@ -933,10 +933,8 @@ async fn done_releases_slot_and_trims_the_extra_one() {
     // B keeps running in 01; the released slot 00 is beyond pool_size (1) and was removed
     let bv = e.task(&bid).await;
     assert_eq!(bv["slot_name"], "01");
-    assert!(
-        !slot.exists(),
-        "the extra slot was removed once released clean"
-    );
+    // Trimming happens after the reply.
+    wait_for("extra slot removed", || async { !slot.exists() }).await;
     let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
     assert_eq!(slots.as_array().unwrap().len(), 1, "{slots}");
     // A is gone from the default list, present with include_done
