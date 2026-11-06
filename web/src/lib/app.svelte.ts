@@ -111,7 +111,6 @@ export const ui = $state({
   layout: (lsGet('orch.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
   diff: { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 } as DiffView,
   diffFiles: [] as string[],
-  pendingKeys: '',
   tray: { open: true, note: '' },
   /** Resolved comments / review threads render as full cards (otherwise a one-line stub); remembered per browser. */
   showResolved: lsGet('orch.showResolved') === '1',

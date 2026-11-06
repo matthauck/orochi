@@ -93,10 +93,7 @@
       return;
     }
     if (key === 'esc') {
-      if (doubleEsc.hit(performance.now()) && fire('task.interrupt.esc', e)) {
-        ui.pendingKeys = '';
-        return;
-      }
+      if (doubleEsc.hit(performance.now()) && fire('task.interrupt.esc', e)) return;
     } else doubleEsc.reset();
 
     clearTimeout(timer);
