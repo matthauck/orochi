@@ -3338,18 +3338,18 @@ async fn enter_worktree_uses_the_branch_name_the_agent_asked_for() {
     assert_eq!(v["branch"], "mh/ATLS-1-openapi", "{v}");
     assert_eq!(e.task(&tid).await["branch"], "mh/ATLS-1-openapi");
 
-    // An unusable name falls back to the title-derived branch.
+    // An unusable name falls back to a neutral branch: never the (renamable) title.
     let t = new_task_main(&e, &rid, "second thing").await;
     let tid = t["id"].as_str().unwrap().to_string();
     e.wait_turns(&tid, 1).await;
+    let (st, _) = patch_task(&e, &tid, json!({"title": "me: renamed"})).await;
+    assert_eq!(st, 200);
     let body = enter_as(&e, tid.clone(), "bad name..x").await;
     let (st, v) = e.post("/internal/enter-worktree", body).await;
     assert_eq!(st, 200, "{v}");
-    assert_ne!(v["branch"], "bad name..x");
-    assert!(
-        v["branch"].as_str().unwrap().contains("second-thing"),
-        "{v}"
-    );
+    let b = v["branch"].as_str().unwrap();
+    assert!(b.starts_with("tester/task-"), "{v}");
+    assert!(!b.contains("renamed") && !b.contains("second"), "{v}");
 }
 
 fn diff_paths(d: &Value) -> Vec<String> {

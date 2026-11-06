@@ -403,11 +403,11 @@ impl AppState {
                         .await?
                     }
                     None => {
-                        // The agent's own name for the branch (e.g. a ticket branch) wins over
-                        // the title-derived one, the first time the task gets a worktree.
+                        // The agent's own name for the branch (e.g. a ticket branch); otherwise
+                        // a neutral one. Never the title: the user may have renamed the task.
                         let mut branch = match requested_branch(&task, requested) {
                             Some(b) if !self.branch_taken(&task, &b).await? => b,
-                            _ => self.pick_branch(&task).await?,
+                            _ => self.neutral_branch(&task),
                         };
                         if attempt > 0 {
                             branch = format!("{branch}-{}", attempt + 1);
@@ -496,7 +496,7 @@ impl AppState {
                 }
                 _ => {
                     fresh = true;
-                    branch = self.pick_branch(task).await?;
+                    branch = self.neutral_branch(task);
                     note = Some(format!(
                         "the previous branch {} was gone and no snapshot was left; started a fresh branch {branch} from {}",
                         if old.is_empty() { "(none)" } else { &old },

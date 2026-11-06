@@ -273,6 +273,14 @@ impl AppState {
             .any(|t| t.id != task.id && t.branch.as_deref() == Some(branch)))
     }
 
+    /// Branch for a worktree entered after the task started (the title may have been renamed by
+    /// then, and must not leak into git): `<prefix>/task-<id suffix>`.
+    pub(crate) fn neutral_branch(&self, task: &Task) -> String {
+        let id = task.id.as_str().to_lowercase();
+        let suffix = &id[id.len().saturating_sub(8)..];
+        orch_git::branch_name(&self.config.branch_prefix, &format!("task {suffix}"))
+    }
+
     pub(crate) async fn pick_branch(&self, task: &Task) -> ApiResult<String> {
         let name = orch_git::branch_name(&self.config.branch_prefix, &task.title);
         let all = self
