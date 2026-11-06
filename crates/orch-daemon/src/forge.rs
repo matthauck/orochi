@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 use orch_core::config::ForgeConfig;
 use orch_core::{
     now, CiState, Event, ForgePollError, ForgeRateLimit, ForgeStatus, PersonTag, PrKey, PrRole,
-    PrView, PullRequest, Repo, RepoId, ReviewDecision, Task, TaskId, Timestamp,
+    PrState, PrView, PullRequest, Repo, RepoId, ReviewDecision, Task, TaskId, Timestamp,
 };
 use orch_forge::{
     ChecksConclusion, Forge, ForgeError, ForgeEvent, GitHubConfig, GitHubForge, PollResult,
@@ -753,8 +753,17 @@ impl AppState {
             };
             let detail = serde_json::to_value(d).map_err(ApiError::internal)?;
             self.store
-                .upsert_pr_from_poll(&PrRow { pr, detail }, !evs.is_empty())
+                .upsert_pr_from_poll(
+                    &PrRow {
+                        pr: pr.clone(),
+                        detail,
+                    },
+                    !evs.is_empty(),
+                )
                 .await?;
+            if role == PrRole::Author && pr.state == PrState::Open {
+                self.link_branch_tasks(&pr).await;
+            }
             let time_snoozed = prev
                 .as_ref()
                 .is_some_and(|p| !p.snooze_until_activity && p.snoozed(at));
@@ -834,6 +843,65 @@ impl AppState {
     pub async fn pr_views(&self, prs: Vec<PullRequest>) -> ApiResult<Vec<PrView>> {
         let ctx = self.view_ctx().await?;
         Ok(prs.into_iter().map(|p| ctx.view(p)).collect())
+    }
+
+    /// Tasks (any state, best first) in the PR's repo that work on its head branch: not
+    /// archived before archived, open before done, newest first. Review/triage tasks excluded.
+    pub(crate) async fn branch_tasks(
+        &self,
+        pr: &PullRequest,
+        repo_id: &orch_core::RepoId,
+    ) -> ApiResult<Vec<orch_core::Task>> {
+        if pr.head_ref.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut tasks: Vec<_> = self
+            .store
+            .list_tasks(&orch_store::TaskFilter {
+                archived: orch_store::ArchivedFilter::All,
+                repo_id: Some(repo_id.clone()),
+                ..Default::default()
+            })
+            .await?
+            .into_iter()
+            .filter(|t| {
+                !matches!(
+                    t.kind,
+                    orch_core::TaskKind::Review | orch_core::TaskKind::Triage
+                ) && t.branch.as_deref() == Some(pr.head_ref.as_str())
+                    && t.pr_number.map_or(true, |n| n == pr.number)
+            })
+            .collect();
+        tasks.sort_by_key(|t| {
+            (
+                t.archived_at.is_some(),
+                t.done_at.is_some(),
+                std::cmp::Reverse(t.created_at),
+            )
+        });
+        Ok(tasks)
+    }
+
+    /// My PR's head branch equals a task's branch (the agent opened the PR itself): record the
+    /// PR number on that task so the UI and rules agree.
+    async fn link_branch_tasks(&self, pr: &PullRequest) {
+        let Ok(view) = self.pr_view(pr.clone()).await else {
+            return;
+        };
+        let Some(repo_id) = view.repo_id else { return };
+        let Ok(tasks) = self.branch_tasks(pr, &repo_id).await else {
+            return;
+        };
+        for t in tasks.into_iter().filter(|t| t.pr_number.is_none()) {
+            let patch = orch_store::TaskPatch {
+                pr_number: Some(Some(pr.number)),
+                ..Default::default()
+            };
+            match self.store.update_task(&t.id, &patch).await {
+                Ok(_) => self.emit_task_updated_quiet(&t.id).await,
+                Err(e) => tracing::warn!(task = %t.id, error = %e, "linking task to PR failed"),
+            }
+        }
     }
 
     pub async fn pr_view(&self, pr: PullRequest) -> ApiResult<PrView> {

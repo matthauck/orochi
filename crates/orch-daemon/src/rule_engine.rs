@@ -495,7 +495,27 @@ impl AppState {
                     }
                 }
                 tasks.sort_by_key(|t| t.created_at);
-                if let Some(t) = tasks.pop() {
+                let mut found = tasks.pop();
+                // The agent may have opened the PR itself: fall back to the task working on the
+                // PR's head branch (possibly archived: bring it back rather than start afresh).
+                if found.is_none() && !matches!(kind, Some(TaskKind::Review | TaskKind::Triage)) {
+                    if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(&n.key).await) {
+                        if let Some(t) = self.branch_tasks(&row, rid).await?.into_iter().next() {
+                            if t.archived_at.is_some() {
+                                self.unarchive_task(&t.id).await?;
+                            }
+                            if t.pr_number.is_none() {
+                                let patch = orch_store::TaskPatch {
+                                    pr_number: Some(Some(n.key.number)),
+                                    ..Default::default()
+                                };
+                                self.store.update_task(&t.id, &patch).await?;
+                            }
+                            found = Some(self.store.get_task(&t.id).await?);
+                        }
+                    }
+                }
+                if let Some(t) = found {
                     let mut detail = "sent message to existing task".to_string();
                     if matches!(n.event, ForgeEvent::PushedToPr { .. })
                         && kind_matches(Some(TaskKind::Review), t.kind)

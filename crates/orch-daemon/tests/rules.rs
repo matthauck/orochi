@@ -928,6 +928,63 @@ fn review_by(id: u64, who: &str, state: orch_forge::ReviewState) -> orch_forge::
 const PR_URL: &str = "https://example.test/origin/proj/pull/1";
 
 #[tokio::test]
+async fn builtin_respond_wakes_the_task_whose_branch_is_the_pr_head() {
+    let cmds = PrCommandsConfig {
+        debounce_secs: 1,
+        ..PrCommandsConfig::default()
+    };
+    let e = setup_with("", cmds).await;
+    let repo = e.add_repo().await;
+    e.poll().await;
+    // A task whose agent opened the PR itself with `gh`: branch set, no pr_number.
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": repo, "prompt": "do it"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    let patch = orch_store::TaskPatch {
+        branch: Some(Some("branch-1".into())),
+        ..Default::default()
+    };
+    e.state
+        .store
+        .update_task(&tid.as_str().into(), &patch)
+        .await
+        .unwrap();
+
+    let key = PrRef::new("origin", "proj", 1);
+    e.forge.set_pr(sample_pr(key.clone(), "me", Utc::now()));
+    e.poll().await;
+    // The poller linked the PR to the task.
+    let (_, t) = e.get(&format!("/api/tasks/{tid}")).await;
+    assert_eq!(t["pr_number"], 1, "{t}");
+
+    e.forge.update_pr(&key, |d| {
+        d.reviews.push(review_by(
+            11,
+            "bob",
+            orch_forge::ReviewState::ChangesRequested,
+        ));
+        d.updated_at = Utc::now();
+    });
+    e.poll().await;
+    wait_for("firing", || async {
+        e.firings()
+            .await
+            .first()
+            .is_some_and(|f| !f["detail"].as_str().unwrap_or("").is_empty())
+    })
+    .await;
+    let f = e.firings().await;
+    assert_eq!(f[0]["outcome"], "fired", "{f:?}");
+    assert_eq!(f[0]["detail"], "sent message to existing task");
+    assert_eq!(f[0]["task_id"], tid.as_str());
+    let (_, all) = e.get("/api/tasks").await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+}
+
+#[tokio::test]
 async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
     let cmds = PrCommandsConfig {
         debounce_secs: 1,
