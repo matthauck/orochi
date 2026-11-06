@@ -192,10 +192,13 @@ export const desktop = $state({
   permission: notifyApi()?.permission as Permission | undefined,
 });
 
+// The native Mac app injects a Notification shim backed by UNUserNotificationCenter; it works over plain http.
+const nativeBridge = () => !!(window as { webkit?: { messageHandlers?: { notify?: unknown } } }).webkit?.messageHandlers?.notify;
+
 export function desktopSupport(): Support {
   return support({
     hasApi: !!notifyApi(),
-    secure: typeof window !== 'undefined' && window.isSecureContext !== false,
+    secure: nativeBridge() || (typeof window !== 'undefined' && window.isSecureContext !== false),
     permission: desktop.permission,
   });
 }

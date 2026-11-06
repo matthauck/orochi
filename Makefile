@@ -6,7 +6,7 @@ ORCH := ./target/debug/orch
 WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) $(wildcard web/index.html web/package.json web/vite.config.ts web/svelte.config.js web/tsconfig*.json)
 
 .DEFAULT_GOAL := help
-.PHONY: help run stop dev mock web build install test check
+.PHONY: help run stop dev mock web build install test check mac-app install-mac-app
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | awk -F'\t' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -55,3 +55,11 @@ check: web/node_modules ## fmt check, clippy, svelte-check, vitest
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cd web && npm run check && npm test
+
+mac-app: ## Build the native macOS app at target/Orch.app (Xcode CLT only)
+	apps/macos/build.sh target
+
+install-mac-app: mac-app ## Copy Orch.app to ~/Applications
+	mkdir -p "$(HOME)/Applications"
+	rm -rf "$(HOME)/Applications/Orch.app"
+	cp -R target/Orch.app "$(HOME)/Applications/Orch.app"

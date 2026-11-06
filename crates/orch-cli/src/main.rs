@@ -60,6 +60,9 @@ enum Command {
         /// bar, its own Dock/Cmd-Tab entry), falling back to the normal browser.
         #[arg(long)]
         app: bool,
+        /// Print the full UI URL (with the token) instead of opening it; used by the Mac app.
+        #[arg(long, conflicts_with = "app")]
+        print_url: bool,
     },
     /// Write a commented starter config (never overwrites an existing file).
     Init,
@@ -491,8 +494,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Open { app } => {
+        Command::Open { app, print_url } => {
             let ctx = Ctx::load(cli.config)?;
+            if print_url {
+                println!("{}/?token={}", ctx.url(), ctx.token()?);
+                return Ok(());
+            }
             if !daemon_running(&ctx).await {
                 bail!(
                     "the daemon is not running at {}. Start it with `orch daemon` (detached) or `make run` (from the repo), then retry",

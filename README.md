@@ -70,6 +70,17 @@ The web UI is installable, so it gets its own window, Dock icon and Cmd-Tab entr
 
 Keep the daemon running (`orch service install` makes it start at login) so the app always has something to talk to.
 
+### Mac app
+
+A native wrapper (one WKWebView window, no Electron) so links open in your default browser instead of the app browser:
+
+```sh
+make mac-app           # builds target/Orch.app (ad-hoc signed; needs the Xcode command line tools)
+make install-mac-app   # copies it to ~/Applications
+```
+
+On launch it finds `orch` (`~/.local/bin`, Homebrew, `~/.cargo/bin`, or your login shell's PATH) and runs `orch open --print-url` for the URL and token; while the daemon is down it shows a retry page and retries every few seconds. For a remote daemon use the menu orch > Server URL... (stored in the app's preferences; paste the full URL incl. `?token=...`, empty goes back to local). Links to other origins and `target=_blank` open in the default browser. Desktop notifications work via a native bridge (macOS asks for permission when you turn the toggle on; clicking one opens the matching task), including over plain http. Cmd-W hides the window (Dock click reopens), Cmd-R reloads, Cmd-[ / Cmd-] go back/forward; only cmd shortcuts are claimed, so the web app's keys still work.
+
 ### Line comments on a diff
 
 Select lines in the Diff tab and comment on them; Send delivers them to the agent as one message with a compact `[c:<id>] path:lines @ commit` line per comment (no quoted code; [docs/api-m2.md](docs/api-m2.md)). In the transcript each token is a `💬 loader.rs:14-15` chip that jumps to the comment in the diff. The agent can answer with the `comment_reply` tool (optionally resolving the thread); its replies appear under your comment, marked "Claude", and you can reply back.
