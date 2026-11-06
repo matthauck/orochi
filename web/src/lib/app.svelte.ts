@@ -273,6 +273,10 @@ export function startSync(): () => void {
         }
       }
       const fx = applyEvent(store, e);
+      // An archive in flight stays hidden while the daemon streams updates for the task.
+      if (e.type === 'task_updated' && finishing[e.task.id] && !store.tasks[e.task.id]?.archived_at) {
+        store.tasks[e.task.id] = { ...store.tasks[e.task.id], archived_at: new Date().toISOString() };
+      }
       if (fx.refetchInbox) scheduleInbox();
       if (fx.refetchRules) void refetchRules();
       if (e.type === 'notification') showDesktopNotification(e);
@@ -988,17 +992,29 @@ export function restoreToComposer(taskId: string, texts: string[]) {
 export const finishing = $state<Record<string, boolean>>({});
 
 /** Archive = finish (stop the agent, free the worktree) + hide, in one step. */
-export async function archiveTask(taskId: string) {
-  if (store.tasks[taskId]?.archived_at || finishing[taskId]) return;
+/** Hide a task right away (archive is optimistic); `undo` puts the previous view back. */
+function hideTask(taskId: string): () => void {
+  const prev = store.tasks[taskId];
+  if (prev) store.tasks[taskId] = { ...prev, archived_at: new Date().toISOString() };
+  if (ui.taskId === taskId) closePane();
+  return () => {
+    if (prev && store.tasks[taskId]?.archived_at && !store.tasks[taskId]?.done_at) store.tasks[taskId] = prev;
+  };
+}
+
+export async function archiveTask(taskId: string, force = false) {
+  if ((store.tasks[taskId]?.archived_at && !force) || finishing[taskId]) return;
   finishing[taskId] = true;
+  const undo = hideTask(taskId);
+  toast(force ? 'Task archived (forced)' : 'Task archived (unarchive from the Archived list)');
   try {
-    const r = await api.archiveTask(taskId, false);
+    const r = await api.archiveTask(taskId, force);
     store.tasks[r.id] = r;
-    toast('Task archived (unarchive from the Archived list)');
   } catch (e) {
+    undo();
     if (e instanceof ApiError && e.status === 409) {
       ui.confirm = { taskId, title: store.tasks[taskId]?.title ?? taskId, message: e.message };
-    } else toast(errMsg(e), 'error');
+    } else toast(`Archive failed: ${errMsg(e)}`, 'error');
   } finally {
     delete finishing[taskId];
   }
@@ -1007,14 +1023,7 @@ export async function archiveTask(taskId: string) {
 export async function confirmForceArchive() {
   const c = ui.confirm;
   ui.confirm = null;
-  if (!c || finishing[c.taskId]) return;
-  finishing[c.taskId] = true;
-  const r = await guard(api.archiveTask(c.taskId, true));
-  delete finishing[c.taskId];
-  if (r) {
-    store.tasks[r.id] = r;
-    toast('Task archived (forced)');
-  }
+  if (c) await archiveTask(c.taskId, true);
 }
 export const cancelConfirm = () => (ui.confirm = null);
 
