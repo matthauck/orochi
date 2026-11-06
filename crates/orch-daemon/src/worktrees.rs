@@ -1036,6 +1036,26 @@ pub(crate) fn status_prompt() -> String {
         .to_string()
 }
 
+/// A branch name the agent asked for in `EnterWorktree`, if usable: only for a task that has
+/// never had a branch, and only a plain, valid ref name (no spaces, `..`, `@{`, leading `-`/`/`).
+fn requested_branch(task: &Task, name: Option<&str>) -> Option<String> {
+    if task.branch.is_some() {
+        return None;
+    }
+    let n = name?.trim();
+    let ok = !n.is_empty()
+        && n.len() <= 200
+        && !n.starts_with(['-', '/', '.'])
+        && !n.ends_with(['/', '.'])
+        && !n.ends_with(".lock")
+        && !n.contains("..")
+        && !n.contains("//")
+        && !n.contains("@{")
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    ok.then(|| n.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,24 +1112,4 @@ mod tests {
         let t = std::fs::read_to_string(dir.path().join("info/exclude")).unwrap();
         assert_eq!(t.matches("settings.local.json").count(), 1);
     }
-}
-
-/// A branch name the agent asked for in `EnterWorktree`, if usable: only for a task that has
-/// never had a branch, and only a plain, valid ref name (no spaces, `..`, `@{`, leading `-`/`/`).
-fn requested_branch(task: &Task, name: Option<&str>) -> Option<String> {
-    if task.branch.is_some() {
-        return None;
-    }
-    let n = name?.trim();
-    let ok = !n.is_empty()
-        && n.len() <= 200
-        && !n.starts_with(['-', '/', '.'])
-        && !n.ends_with(['/', '.'])
-        && !n.ends_with(".lock")
-        && !n.contains("..")
-        && !n.contains("//")
-        && !n.contains("@{")
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
-    ok.then(|| n.to_string())
 }

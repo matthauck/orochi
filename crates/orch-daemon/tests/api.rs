@@ -1882,7 +1882,8 @@ async fn enter_worktree_leases_on_demand_idempotently_and_snapshots_the_slot() {
     assert_eq!(a["created"], true);
     let path = PathBuf::from(a["path"].as_str().unwrap());
     assert!(path.is_absolute() && path.join("README.md").exists());
-    assert_eq!(a["branch"], "tester/fix-the-flaky-test");
+    // The agent named the worktree: that name is the branch.
+    assert_eq!(a["branch"], "whatever");
     assert_ne!(path, root.join("wt").join("main"));
     // idempotent
     let (_, b) = e
@@ -1895,7 +1896,7 @@ async fn enter_worktree_leases_on_demand_idempotently_and_snapshots_the_slot() {
     assert_eq!(b["path"], a["path"]);
     let v = e.task(&tid).await;
     assert_eq!(v["slot_name"], a["slot_name"]);
-    assert_eq!(v["branch"], "tester/fix-the-flaky-test");
+    assert_eq!(v["branch"], "whatever");
     assert!(v["base_commit"].is_string());
     // snapshot hook snapshots the worktree, diff shows the edit
     std::fs::write(path.join("edit.txt"), "edited\n").unwrap();
