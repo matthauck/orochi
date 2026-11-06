@@ -80,3 +80,25 @@ pub async fn delete_branch(repo: &Path, branch: &str) -> Result<()> {
     run(repo, &["branch", "-D", branch]).await?;
     Ok(())
 }
+
+/// Whether `refs/heads/<branch>` exists in `repo` (a slot or the bare repo).
+pub async fn branch_exists(repo: &Path, branch: &str) -> Result<bool> {
+    crate::push::check_branch(branch)?;
+    succeeds(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+}
+
+/// Create `branch` at `commit` (e.g. a snapshot ref's commit). Fails if it already exists.
+pub async fn create_branch_at(repo: &Path, branch: &str, commit: &str) -> Result<()> {
+    crate::push::check_branch(branch)?;
+    run(repo, &["branch", "--no-track", branch, commit]).await?;
+    Ok(())
+}

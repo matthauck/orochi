@@ -1167,7 +1167,7 @@ export async function unarchiveTask(id: string) {
   const r = await guard(api.unarchiveTask(id));
   if (r) {
     store.tasks[r.id] = r;
-    toast('Task restored');
+    toast('Task restored; message it to continue');
   }
 }
 

@@ -357,7 +357,7 @@ impl AppState {
         self.start_watcher(&task, slot).await;
         let prompt = self.first_prompt(&task.id).await?;
         let _g = self.spawn_lock.lock().await;
-        self.spawn_session(&task, &slot.path, session, None, prompt)
+        self.spawn_session(&task, &slot.path, session, None, prompt, None)
             .await?;
         Ok(())
     }

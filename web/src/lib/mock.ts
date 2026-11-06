@@ -642,8 +642,8 @@ export function createMockApi(): Api {
       return { ...tasks[tid] };
     },
     async unarchiveTask(tid) {
-      get(tid);
-      setTask(tid, { archived_at: null });
+      const t = get(tid);
+      setTask(tid, { archived_at: null, done_at: null, ...(t.done_at ? { turn: 'me', agent_state: 'idle' } : {}) });
       return { ...tasks[tid] };
     },
     async deleteTask(tid, dryRun) {

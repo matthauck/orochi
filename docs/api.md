@@ -230,7 +230,7 @@ Finishes the task if it is not done yet (stop the session, confirm nothing unpus
 `200` -> `TaskView`. `409` if the task is not done.
 
 #### `POST /api/tasks/:id/unarchive`
-Clears `archived_at` (idempotent). `200` -> `TaskView`. Emits `task_updated`.
+Brings the task back so it can be worked on again: clears `archived_at` and `done_at` (idempotent; a task that is not archived is left alone). The task has no slot and no live agent, and its `turn` is `me`. A task that had a branch gets a fresh idle session and a transcript note. The next `POST /api/tasks/:id/messages` leases a worktree slot on the task's branch (a free slot, or the pool grows), then starts the agent and delivers the message. The branch survives archive (only the slot is detached); if it was deleted meanwhile it is recreated from the latest snapshot ref `refs/orch/<task>/<n>`, and if there is none either the task gets a fresh branch from the default branch (a transcript note says so). Claude Code keeps sessions per working directory, so the old session is not resumed from the new slot: a new Claude session starts with a bounded recap in its system prompt (task title, branch, original request, last ~20 user/assistant messages). Tasks that never had a branch (started in the shared main checkout) resume their session as usual. `200` -> `TaskView`. Emits `task_updated`.
 
 #### `POST /api/tasks/archive_done`
 (Rarely needed now; the retention sweep uses it.) Archive every done, not yet archived task. Optional body `{ "repo_id": "01J..." }` limits it to one repo (`404` for an unknown repo). Each task emits `task_updated`.

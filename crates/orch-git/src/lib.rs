@@ -15,7 +15,9 @@ mod url;
 mod watch;
 
 pub use branch::{branch_name, slugify};
-pub use cleanup::{assess_branch, delete_branch, BranchDisposition};
+pub use cleanup::{
+    assess_branch, branch_exists, create_branch_at, delete_branch, BranchDisposition,
+};
 pub use diff::{
     diff, file_diff_from_patch, language_for, Diff, DiffLine, DiffSide, DiffStats, FileDiff,
     FileStatus, Hunk, LineKind,

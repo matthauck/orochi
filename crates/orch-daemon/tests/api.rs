@@ -2297,6 +2297,152 @@ async fn archive_refused_while_running_hidden_and_reversible() {
 }
 
 #[tokio::test]
+async fn unarchived_task_gets_its_branch_back_in_a_slot_and_runs_on_a_message() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let done = finished_task(&e, &rid, "carry on later", true, false).await;
+    let id = done["id"].as_str().unwrap().to_string();
+    let branch = done["branch"].as_str().unwrap().to_string();
+    let (st, a) = e.post(&format!("/api/tasks/{id}/archive"), json!({})).await;
+    assert_eq!(st, 200, "{a}");
+    assert!(a["slot_id"].is_null() && a["done_at"].is_string());
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    let tip = git_out(&bare, &["rev-parse", &format!("refs/heads/{branch}")]);
+
+    let (st, u) = e
+        .post(&format!("/api/tasks/{id}/unarchive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{u}");
+    assert!(u["archived_at"].is_null() && u["done_at"].is_null(), "{u}");
+    assert!(u["slot_id"].is_null());
+    assert_eq!(u["turn"], "me");
+
+    let starts = e.fake.specs().len();
+    let (st, m) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "now add the tests"}),
+        )
+        .await;
+    assert_eq!(st, 202, "{m}");
+    let v = e.wait_turns(&id, 2).await;
+    assert!(v["done_at"].is_null() && v["slot_id"].is_string(), "{v}");
+    let slot = e.slot_path(&rid, &v).await;
+    assert_eq!(
+        git_out(&slot, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        branch
+    );
+    assert_eq!(git_out(&slot, &["rev-parse", "HEAD"]), tip);
+    assert!(slot.join(format!("{id}.txt")).exists());
+    // A fresh session started in the slot, with a recap of the old conversation.
+    let specs = e.fake.specs();
+    assert_eq!(specs.len(), starts + 1);
+    let last = specs.last().unwrap();
+    assert_eq!(last.cwd, slot);
+    let prompt = last.append_system_prompt.clone().unwrap();
+    assert!(
+        prompt.contains("carry on later") && prompt.contains(&branch),
+        "{prompt}"
+    );
+    assert!(e.fake.resumed().is_empty());
+}
+
+#[tokio::test]
+async fn unarchive_restores_a_missing_branch_from_its_snapshot_or_starts_fresh() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    let done = finished_task(&e, &rid, "branch vanishes", true, false).await;
+    let id = done["id"].as_str().unwrap().to_string();
+    let branch = done["branch"].as_str().unwrap().to_string();
+    e.post(&format!("/api/tasks/{id}/archive"), json!({})).await;
+    let snap_commit = git_out(
+        &bare,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            &format!("refs/orch/{id}/"),
+        ],
+    );
+    assert!(!snap_commit.is_empty(), "snapshot refs are kept after done");
+    git(&bare, &["branch", "-D", &branch]);
+    e.post(&format!("/api/tasks/{id}/unarchive"), json!({}))
+        .await;
+    let (st, _) = e
+        .post(&format!("/api/tasks/{id}/messages"), json!({"text": "go"}))
+        .await;
+    assert_eq!(st, 202);
+    let v = e.wait_turns(&id, 2).await;
+    let slot = e.slot_path(&rid, &v).await;
+    assert_eq!(v["branch"], branch.as_str());
+    assert_eq!(
+        git_out(&slot, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        branch
+    );
+    // (the snapshot predates the test's commit, so the branch is at the snapshot, not the commit)
+    assert_eq!(
+        git_out(&slot, &["rev-parse", "HEAD"]),
+        snap_commit.lines().last().unwrap()
+    );
+
+    // No branch and no snapshot: a fresh branch from the default branch, and a note.
+    let done = finished_task(&e, &rid, "nothing left", true, false).await;
+    let id = done["id"].as_str().unwrap().to_string();
+    let branch = done["branch"].as_str().unwrap().to_string();
+    e.post(&format!("/api/tasks/{id}/archive"), json!({})).await;
+    git(&bare, &["branch", "-D", &branch]);
+    let refs = git_out(
+        &bare,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("refs/orch/{id}/"),
+        ],
+    );
+    for r in refs.lines() {
+        git(&bare, &["update-ref", "-d", r]);
+    }
+    e.post(&format!("/api/tasks/{id}/unarchive"), json!({}))
+        .await;
+    let (st, _) = e
+        .post(&format!("/api/tasks/{id}/messages"), json!({"text": "go"}))
+        .await;
+    assert_eq!(st, 202);
+    let v = e.wait_turns(&id, 2).await;
+    let slot = e.slot_path(&rid, &v).await;
+    assert!(!slot.join(format!("{id}.txt")).exists());
+    let (_, tr) = e.get(&format!("/api/tasks/{id}/transcript")).await;
+    assert!(tr.to_string().contains("no snapshot was left"), "{tr}");
+}
+
+#[tokio::test]
+async fn unarchiving_a_task_that_was_never_done_is_harmless() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "still running").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    let before = e.wait_turns(&id, 1).await;
+    let (st, u) = e
+        .post(&format!("/api/tasks/{id}/unarchive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{u}");
+    assert_eq!(u["slot_id"], before["slot_id"]);
+    assert!(u["done_at"].is_null() && u["archived_at"].is_null());
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "more"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&id, 2).await;
+    assert!(e.fake.resumed().is_empty());
+}
+
+#[tokio::test]
 async fn archive_finishes_a_running_task_with_a_dirty_worktree_only_when_forced() {
     let e = setup().await;
     let repo = e.add_repo().await;

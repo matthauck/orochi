@@ -44,14 +44,33 @@ impl AppState {
         Ok(view)
     }
 
+    /// Bring a task back: clears `archived_at` and `done_at`. It has no slot and no live
+    /// session; the next message re-leases a worktree on its branch and starts the agent again.
     pub async fn unarchive_task(self: &Arc<Self>, id: &TaskId) -> ApiResult<TaskView> {
         let task = self.store.get_task(id).await?;
         if task.archived_at.is_some() {
+            // A task that had a branch gets a fresh, idle session now: the next message sees it
+            // has no Claude session id yet and sets the worktree up before starting the agent.
+            if task.done_at.is_some() && task.branch.is_some() {
+                let harness = self.harness_name_for(&task).await;
+                let session = self.store.create_session(id, &harness).await?;
+                self.system_note(
+                    id,
+                    Some(&session.id),
+                    orch_core::transcript::SystemLevel::Info,
+                    format!(
+                        "unarchived; a worktree on branch {} is set up when you send a message",
+                        task.branch.as_deref().unwrap_or_default()
+                    ),
+                )
+                .await;
+            }
             self.store
                 .update_task(
                     id,
                     &TaskPatch {
                         archived_at: Some(None),
+                        done_at: Some(None),
                         ..Default::default()
                     },
                 )

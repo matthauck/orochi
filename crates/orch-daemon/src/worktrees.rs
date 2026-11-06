@@ -329,7 +329,7 @@ impl AppState {
         self.install_clone_hooks(&repo, &cwd);
         let prompt = self.first_prompt(&task.id).await?;
         let _g = self.spawn_lock.lock().await;
-        self.spawn_session(task, &cwd, session, None, prompt)
+        self.spawn_session(task, &cwd, session, None, prompt, None)
             .await?;
         Ok(())
     }
@@ -465,6 +465,175 @@ impl AppState {
             });
         }
         Err(last_err.unwrap_or_else(|| ApiError::Internal("could not prepare a worktree".into())))
+    }
+
+    /// Give an unarchived task that worked in a worktree before (it has a branch but its slot
+    /// went back to the pool) a slot on that branch again, so the agent continues where it
+    /// left off. The branch survives a release (the slot is only detached); if it is gone the
+    /// latest snapshot ref restores it, and failing that the task gets a fresh branch. Returns
+    /// the slot and a note for the transcript.
+    pub(crate) async fn reattach_task_worktree(
+        self: &Arc<Self>,
+        task: &Task,
+    ) -> ApiResult<(Slot, String)> {
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
+        let old = task.branch.clone().unwrap_or_default();
+        let mut branch = old.clone();
+        let mut note = None;
+        let mut fresh = false;
+        if old.is_empty() || !orch_git::branch_exists(&repo.bare_path, &old).await? {
+            let snaps = orch_git::list_snapshots(&repo.bare_path, task.id.as_str())
+                .await
+                .unwrap_or_default();
+            match snaps.last() {
+                Some(s) if !old.is_empty() => {
+                    orch_git::create_branch_at(&repo.bare_path, &old, &s.commit).await?;
+                    note = Some(format!(
+                        "branch {old} was gone; restored it from snapshot {}",
+                        s.n
+                    ));
+                }
+                _ => {
+                    fresh = true;
+                    branch = self.pick_branch(task).await?;
+                    note = Some(format!(
+                        "the previous branch {} was gone and no snapshot was left; started a fresh branch {branch} from {}",
+                        if old.is_empty() { "(none)" } else { &old },
+                        repo.default_branch
+                    ));
+                }
+            }
+        }
+        let mut last_err = None;
+        for _ in 0..3u32 {
+            let slot = match self.acquire_slot(&repo, SlotOwner::Task(task)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let prep = match (fresh, task.pr_number) {
+                (true, Some(n)) => {
+                    orch_git::prepare_slot_for_pr(
+                        &slot.path,
+                        &branch,
+                        n,
+                        &repo.default_branch,
+                        &cfg,
+                    )
+                    .await
+                }
+                _ => orch_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await,
+            };
+            let prep = match prep {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(task = %task.id, slot = %slot.name, error = %e, "preparing a worktree failed; trying another");
+                    self.hand_back(&repo, &slot, &cfg).await;
+                    last_err = Some(e.into());
+                    continue;
+                }
+            };
+            let updated = self
+                .store
+                .update_task(
+                    &task.id,
+                    &TaskPatch {
+                        slot_id: Some(Some(slot.id.clone())),
+                        branch: Some(Some(prep.branch.clone())),
+                        base_commit: Some(Some(prep.base_commit.clone())),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            self.start_watcher(&updated, &slot).await;
+            self.audit(
+                "worktree_reattached",
+                Some(task.id.as_str()),
+                serde_json::json!({"slot": slot.name, "branch": prep.branch, "fresh_branch": fresh}),
+            )
+            .await;
+            let note = note.unwrap_or_else(|| {
+                format!("back in worktree {} on branch {}", slot.name, prep.branch)
+            });
+            self.emit_task_updated_quiet(&task.id).await;
+            self.publish(Event::DiffChanged {
+                task_id: task.id.clone(),
+            });
+            return Ok((slot, note));
+        }
+        Err(last_err.unwrap_or_else(|| ApiError::Internal("could not prepare a worktree".into())))
+    }
+
+    /// Plain-text recap handed to a fresh Claude session that continues an old task (the old
+    /// session cannot be resumed from another working directory): title, branch, the original
+    /// prompt and the tail of the conversation, bounded.
+    pub(crate) async fn continuation_prompt(&self, task: &Task) -> String {
+        use orch_core::TranscriptKind as K;
+        fn clip(s: &str, max: usize) -> String {
+            let s = s.trim();
+            if s.chars().count() <= max {
+                return s.to_string();
+            }
+            let mut t: String = s.chars().take(max).collect();
+            t.push('…');
+            t
+        }
+        const TOTAL: usize = 8000;
+        let entries = self
+            .store
+            .list_transcript(&task.id, 0, None)
+            .await
+            .unwrap_or_default();
+        let mut turns: Vec<(&str, String)> = Vec::new();
+        for e in &entries {
+            match &e.kind {
+                K::UserMessage {
+                    text,
+                    withdrawn: false,
+                    ..
+                } => turns.push(("User", clip(text, 600))),
+                K::AssistantText { text, .. } if !text.trim().is_empty() => {
+                    turns.push(("Assistant", clip(text, 600)))
+                }
+                _ => {}
+            }
+        }
+        let first = turns
+            .iter()
+            .find(|(w, _)| *w == "User")
+            .map(|(_, t)| t.clone());
+        let mut tail: Vec<String> = Vec::new();
+        let mut used = 0;
+        for (who, text) in turns.iter().rev().take(20) {
+            let line = format!("{who}: {text}");
+            used += line.len();
+            if used > TOTAL {
+                break;
+            }
+            tail.push(line);
+        }
+        tail.reverse();
+        let mut out = format!(
+            "You are continuing an earlier task, \"{}\". The previous conversation could not be \
+             resumed, so this is a recap of it.",
+            task.title
+        );
+        if let Some(b) = &task.branch {
+            out.push_str(&format!(
+                " Your worktree is checked out on branch {b}, with the work done so far."
+            ));
+        }
+        if let Some(f) = first {
+            out.push_str(&format!("\n\nOriginal request:\n{f}"));
+        }
+        if !tail.is_empty() {
+            out.push_str("\n\nMost recent messages (oldest first):\n");
+            out.push_str(&tail.join("\n"));
+        }
+        out
     }
 
     async fn enter_external_worktree(

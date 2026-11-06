@@ -155,6 +155,7 @@ impl AppState {
         session: &Session,
         resume_id: Option<&str>,
         initial_prompt: Option<String>,
+        extra_system: Option<&str>,
     ) -> ApiResult<Arc<SessionHandle>> {
         self.enforce_capacity().await;
         let mut spec = SessionSpec::new(cwd.to_path_buf(), session.id.clone(), task.id.clone());
@@ -164,6 +165,10 @@ impl AppState {
             crate::worktrees::worktree_prompt(in_slot),
             crate::worktrees::status_prompt()
         ));
+        if let (Some(extra), Some(p)) = (extra_system, spec.append_system_prompt.as_mut()) {
+            p.push_str("\n\n");
+            p.push_str(extra);
+        }
         spec.initial_prompt = initial_prompt.clone();
         let (mode, model, effort) = self.session_settings(task)?;
         spec.permission_mode = mode;
@@ -227,8 +232,32 @@ impl AppState {
         if let Some(h) = self.session_handle(task_id) {
             return Ok(h);
         }
-        let task = self.task_not_done(task_id).await?;
+        let mut task = self.task_not_done(task_id).await?;
+        // An unarchived task that worked on a branch comes back with a fresh session (made by
+        // `unarchive_task`, no Claude id yet) and no worktree: lease one on its branch. Claude
+        // Code keeps sessions per working directory, so the old session cannot be resumed from
+        // the new slot; the fresh one starts with a recap of the old conversation instead.
+        let mut recap = None;
+        if task.branch.is_some() && self.store.slot_for_task(task_id).await?.is_none() {
+            if let Some(session) = self
+                .store
+                .latest_session_for_task(task_id)
+                .await?
+                .filter(|s| s.harness_session_id.is_none())
+            {
+                let (_slot, note) = self.reattach_task_worktree(&task).await?;
+                task = self.store.get_task(task_id).await?;
+                self.system_note(task_id, Some(&session.id), SystemLevel::Info, note)
+                    .await;
+                recap = Some((session, self.continuation_prompt(&task).await));
+            }
+        }
         let cwd = self.task_cwd(&task).await?;
+        if let Some((session, recap)) = recap {
+            return self
+                .spawn_session(&task, &cwd, &session, None, None, Some(&recap))
+                .await;
+        }
         let session = match self.store.latest_session_for_task(task_id).await? {
             Some(s) => s,
             None => {
@@ -240,7 +269,7 @@ impl AppState {
         if resume.is_some() {
             tracing::info!(%task_id, "resuming session");
         }
-        self.spawn_session(&task, &cwd, &session, resume.as_deref(), None)
+        self.spawn_session(&task, &cwd, &session, resume.as_deref(), None, None)
             .await
     }
 
@@ -647,7 +676,10 @@ impl AppState {
                 },
             };
             let _g = self.spawn_lock.lock().await;
-            if let Err(e) = self.spawn_session(&task, &cwd, &s, Some(&hid), None).await {
+            if let Err(e) = self
+                .spawn_session(&task, &cwd, &s, Some(&hid), None, None)
+                .await
+            {
                 tracing::warn!(task = %task.id, error = %e, "resume failed");
                 self.system_note(
                     &task.id,
