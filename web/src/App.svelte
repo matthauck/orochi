@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { dismissToast, mock, openPalette, saveToken, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { dismissToast, mock, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { activeScopes, bindings, REGISTRY } from './lib/commands';
   import { normalizeKey, SequenceMatcher } from './lib/keymap';
   import ListPanel from './components/ListPanel.svelte';
@@ -121,9 +121,13 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="app" class:show-pane={ui.mobilePane} class:dragging data-focus={ui.focus}
+<div class="app" class:show-pane={ui.mobilePane} class:list-hidden={ui.listHidden} class:dragging data-focus={ui.focus}
   style:--list-w={ui.listW ? `min(${ui.listW}px, 60vw)` : undefined}>
   <header class="topbar">
+    <button class="ghost sidebar-toggle" class:on={!ui.listHidden} onclick={() => setListHidden(!ui.listHidden)}
+      title={ui.listHidden ? 'Show the list (⌘B)' : 'Hide the list (⌘B)'} aria-label={ui.listHidden ? 'Show the list' : 'Hide the list'} aria-pressed={!ui.listHidden}>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" /><path d="M6 3v10" />{#if !ui.listHidden}<path class="fill" d="M2.5 3.5h3v9h-3z" />{/if}</svg>
+    </button>
     <span class="logo">orch</span>
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
@@ -197,6 +201,12 @@
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
   }
+  .app.list-hidden { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'pane' 'status'; }
+  .app.list-hidden .list { display: none; }
+  .sidebar-toggle { padding: 4px 6px; margin-left: -4px; color: var(--fg-dim); display: inline-grid; place-items: center; }
+  .sidebar-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+  .sidebar-toggle svg .fill { fill: currentColor; stroke: none; opacity: 0.35; }
+  .sidebar-toggle:hover { color: var(--fg); }
   .logo { font-weight: 750; font-size: var(--fs-md); letter-spacing: 0.01em; margin-right: var(--sp-1); }
   .conn { width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
   .conn.ok { background: var(--ok); }
@@ -232,6 +242,10 @@
     .show-pane .list { display: none; }
     .show-pane { grid-template-areas: 'top' 'pane' 'status'; }
     .show-pane .pane { display: block; grid-area: pane; }
+    /* Narrow screens already switch between list and pane: ignore the hidden setting. */
+    .app.list-hidden:not(.show-pane) { grid-template-areas: 'top' 'list' 'status'; }
+    .app.list-hidden:not(.show-pane) .list { display: block; }
+    .sidebar-toggle { display: none; }
     .status { display: none; }
     .hide-sm { display: none; }
     .toasts { bottom: 12px; }

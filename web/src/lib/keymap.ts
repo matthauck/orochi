@@ -18,6 +18,7 @@ export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'draft' | 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'ctrl-k', command: 'palette.open' },
+  { keys: 'ctrl-b', command: 'view.toggleList' },
   { keys: 'space space', command: 'palette.open' },
   { keys: 'space i', command: 'view.inbox' },
   { keys: 'space b', command: 'view.board' },

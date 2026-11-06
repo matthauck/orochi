@@ -80,6 +80,7 @@ export const ui = $state({
   /** Show the wide PR table in the main pane when the PRs list is active and no PR is open. */
   prTable: lsGet('orch.prTable') !== '0',
   /** Width in px of the list column on desktop layouts (null = default `--list-w`). */
+  listHidden: lsGet('orch.listHidden') === '1',
   listW: ((): number | null => { const v = Number(lsGet('orch.listW')); return Number.isFinite(v) && v > 0 ? v : null; })(),
   /** Tab of the open PR detail. */
   prTab: 'overview' as PrTab,
@@ -379,6 +380,13 @@ export function sortTableBy(col: PrCol | 'updated') {
 export function setPrTable(v: boolean) {
   ui.prTable = v;
   lsSet('orch.prTable', v ? '1' : '0');
+}
+/** Hide or show the left list column (desktop layout); remembered per browser. */
+export function setListHidden(v: boolean) {
+  ui.listHidden = v;
+  lsSet('orch.listHidden', v ? '1' : '0');
+  if (!v) return;
+  if (ui.focus === 'list') ui.focus = 'pane';
 }
 export function setListW(w: number | null) {
   ui.listW = w;

@@ -5,7 +5,7 @@ import {
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
-  openSettingsPicker, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
+  openSettingsPicker, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
@@ -150,7 +150,8 @@ export const COMMANDS: Command[] = [
 
   { id: 'nav.down', title: 'Move down', category: 'Navigate', hidden: true, run: () => move(1) },
   { id: 'nav.up', title: 'Move up', category: 'Navigate', hidden: true, run: () => move(-1) },
-  { id: 'focus.list', title: 'Focus the list', category: 'Navigate', hidden: true, when: () => ui.focus === 'pane', run: () => { ui.focus = 'list'; ui.mobilePane = false; } },
+  { id: 'focus.list', title: 'Focus the list', category: 'Navigate', hidden: true, when: () => ui.focus === 'pane', run: () => { if (ui.listHidden) setListHidden(false); ui.focus = 'list'; ui.mobilePane = false; } },
+  { id: 'view.toggleList', title: 'Hide / show the list', category: 'View', run: () => setListHidden(!ui.listHidden) },
   { id: 'focus.pane', title: 'Focus the open pane', category: 'Navigate', hidden: true, when: () => ui.focus === 'list' && paneOpen(), run: () => { ui.focus = 'pane'; ui.mobilePane = true; } },
   { id: 'nav.top', title: 'Go to top', category: 'Navigate', run: () => jump(false) },
   { id: 'nav.bottom', title: 'Go to bottom', category: 'Navigate', run: () => jump(true) },
