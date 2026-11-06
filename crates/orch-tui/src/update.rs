@@ -21,6 +21,8 @@ pub struct Snapshot {
     pub prs: Vec<PrView>,
     pub drafts: Vec<Draft>,
     pub permissions: Vec<PendingPermission>,
+    /// `GET /api/forge/status` (best effort: empty when it fails).
+    pub forges: Vec<ForgeStatus>,
 }
 
 #[derive(Debug, Clone)]
@@ -377,6 +379,7 @@ fn apply_snapshot(m: &mut Model, s: Snapshot) {
         .map(|t| (t.task.id.0.clone(), t))
         .collect();
     m.repos = s.repos;
+    m.forges = s.forges;
     m.slots = s.slots.into_iter().map(|s| (s.id.0.clone(), s)).collect();
     m.inbox = s.inbox;
     m.prs = s.prs;
@@ -651,9 +654,11 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
                 fx.push(Effect::LoadRules);
             }
         }
-        Event::SessionStateChanged { .. }
-        | Event::TurnSnapshotted { .. }
-        | Event::ForgeStatus { .. } => {}
+        Event::ForgeStatus { status } => match m.forges.iter_mut().find(|f| f.id == status.id) {
+            Some(f) => *f = status,
+            None => m.forges.push(status),
+        },
+        Event::SessionStateChanged { .. } | Event::TurnSnapshotted { .. } => {}
     }
 }
 
@@ -2342,6 +2347,7 @@ pub(crate) mod tests {
                 prs: vec![pr],
                 drafts: vec![draft],
                 permissions: vec![perm],
+                forges: vec![],
             })),
         );
         m.conn = Conn::Live;

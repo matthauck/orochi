@@ -411,6 +411,8 @@ pub struct Model {
     pub prs: Vec<PrView>,
     pub drafts: Vec<Draft>,
     pub permissions: Vec<PendingPermission>,
+    /// Forge sync state (top bar), from the snapshot and `forge_status` events.
+    pub forges: Vec<ForgeStatus>,
     /// Line comments per task (loaded when a task opens, kept live by events).
     pub comments: HashMap<String, Vec<Comment>>,
     /// Overall note per task, sent with the pending comments.
@@ -454,6 +456,7 @@ impl Model {
             prs: vec![],
             drafts: vec![],
             permissions: vec![],
+            forges: vec![],
             comments: HashMap::new(),
             comment_notes: HashMap::new(),
             rules: vec![],
@@ -1256,5 +1259,79 @@ pub fn human_age(secs: i64) -> String {
         s if s < 3600 => format!("{}m", (s + 30) / 60),
         s if s < 86_400 => format!("{}h", s / 3600),
         s => format!("{}d", s / 86_400),
+    }
+}
+
+/// How the top bar sums up forge sync: (text, is it an error). `None` without enabled forges.
+pub fn sync_label(forges: &[ForgeStatus], now: Timestamp) -> Option<(String, bool)> {
+    let on: Vec<&ForgeStatus> = forges.iter().filter(|f| f.enabled).collect();
+    if on.is_empty() {
+        return None;
+    }
+    if on.iter().any(|f| f.polling) {
+        return Some(("syncing".into(), false));
+    }
+    if let Some(f) = on.iter().find(|f| f.last_poll_ok == Some(false)) {
+        let why = f.last_error.as_deref().unwrap_or("error");
+        let why: String = why.chars().take(24).collect();
+        return Some((format!("sync failed ({}): {why}", f.host), true));
+    }
+    match on.iter().filter_map(|f| f.last_poll_at).min() {
+        Some(at) => Some((
+            format!("synced {} ago", human_age((now - at).num_seconds())),
+            false,
+        )),
+        None => Some(("not synced (g R)".into(), false)),
+    }
+}
+
+/// What the loaded tasks have cost so far (the web status bar shows the same sum).
+pub fn total_spend(m: &Model) -> f64 {
+    m.tasks.values().map(|t| t.usage.cost_usd).sum()
+}
+
+#[cfg(test)]
+mod topbar_tests {
+    use super::*;
+
+    fn forge(json: serde_json::Value) -> ForgeStatus {
+        let mut base = serde_json::json!({"id": "github", "kind": "github", "host": "github.com", "enabled": true,
+            "me": "me", "interval_secs": 0, "polling": false, "last_poll_at": null, "last_poll_ok": null,
+            "last_error": null, "last_poll_ms": null, "next_poll_at": null, "rate_limit": null, "pr_count": 0, "poll_errors": []});
+        for (k, v) in json.as_object().unwrap() {
+            base[k] = v.clone();
+        }
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn sync_label_prefers_syncing_then_failure_then_oldest_sync() {
+        let now: Timestamp = "2026-11-05T12:00:00Z".parse().unwrap();
+        assert_eq!(sync_label(&[], now), None);
+        assert_eq!(
+            sync_label(&[forge(serde_json::json!({"enabled": false}))], now),
+            None
+        );
+        assert_eq!(
+            sync_label(&[forge(serde_json::json!({}))], now),
+            Some(("not synced (g R)".into(), false))
+        );
+        let ok = forge(
+            serde_json::json!({"last_poll_at": "2026-11-05T11:57:00Z", "last_poll_ok": true}),
+        );
+        assert_eq!(
+            sync_label(std::slice::from_ref(&ok), now).unwrap().0,
+            format!("synced {} ago", human_age(180))
+        );
+        let bad = forge(
+            serde_json::json!({"id": "ghe", "host": "ghe.corp", "last_poll_ok": false, "last_error": "401 bad credentials"}),
+        );
+        let (t, err) = sync_label(&[ok.clone(), bad], now).unwrap();
+        assert!(err && t.starts_with("sync failed (ghe.corp)"), "{t}");
+        let busy = forge(serde_json::json!({"polling": true}));
+        assert_eq!(
+            sync_label(&[ok, busy], now),
+            Some(("syncing".into(), false))
+        );
     }
 }

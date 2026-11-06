@@ -71,6 +71,11 @@ pub async fn fetch_snapshot(
         env.get::<Vec<Draft>>("/api/drafts"),
         env.get::<Vec<PendingPermission>>("/api/permissions"),
     )?;
+    // Older daemons or a forge-less setup: the top bar just shows no sync state.
+    let forges = env
+        .get::<Vec<ForgeStatus>>("/api/forge/status")
+        .await
+        .unwrap_or_default();
     let mut slots = vec![];
     for r in &repos {
         if let Ok(s) = env
@@ -88,6 +93,7 @@ pub async fn fetch_snapshot(
         prs,
         drafts,
         permissions,
+        forges,
     })
 }
 

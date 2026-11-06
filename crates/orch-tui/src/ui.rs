@@ -190,6 +190,16 @@ fn top_right(m: &Model) -> Vec<Span<'static>> {
         ));
         right.push(Span::raw("   "));
     }
+    if let Some((text, err)) = sync_label(&m.forges, m.now) {
+        let st = if err { t.err } else { t.dim };
+        right.push(Span::styled(text, st));
+        right.push(Span::raw("   "));
+    }
+    let spent = total_spend(m);
+    if spent >= 0.005 {
+        right.push(Span::styled(format!("${spent:.2}"), t.dim));
+        right.push(Span::raw("   "));
+    }
     let conn = match &m.conn {
         Conn::Live => Span::styled("● live", t.ok),
         Conn::Connecting => Span::styled("○ connecting", t.warn),

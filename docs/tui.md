@@ -12,7 +12,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
 ## Screen
 
 ```
- orch  Inbox 4  Board  Tree  Tasks  Drafts 1  Rules              ⠋ 1 running   ● live   top bar
+ orch  Inbox 4  Board  Tree  Tasks  Drafts 1  Rules              ⠋ 1 running   synced 2m ago   $5.09   ● live   top bar
  Agent needs me  3                │  Fix flaky retry test in the scheduler       ● your turn
 ▎ Fix flaky retry test in the…12m │  widgets · fix-flaky-retry-test · 2 turns          $0.02   detail:
   widgets             ● your turn │  Transcript   Diff · base → live              manual       task header
@@ -22,7 +22,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
  enter open   n new task   …                          space space palette   ? help   status line
 ```
 
-- **Top bar**: views (counts in the warn colour), a spinner with the number of running agents, the connection.
+- **Top bar**: views (counts in the warn colour), a spinner with the number of running agents, forge sync (`syncing`, `synced 3m ago`, `not synced (g R)`, or `sync failed (host): ...` in red; hidden without forges), what the loaded tasks have cost so far (`$5.09`, like the web status bar), the connection.
 - **List** (left) and **detail** (right) are separated by a single divider; no boxes. At 100+ columns both show: the detail is the open task, or a read-only preview of the item under the cursor (task header and transcript tail, draft, rule, PR). Below 100 columns one pane shows at a time (the list, or the open task).
 - **Rows** take two lines: title and age, then quiet meta (repo, branch, author) and one coloured status word at the right. The row under the cursor has a full-width background bar and an accent `▎`; the open task keeps its `▎` while you read it.
 - **Status line** shows the keys that apply to the focused pane (list, transcript, diff, line mode) plus `space space` palette and `?` help; it also shows pending key sequences (`space …`), the filter, and toasts (which fade).
