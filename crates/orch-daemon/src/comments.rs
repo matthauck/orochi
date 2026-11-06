@@ -135,7 +135,55 @@ impl AppState {
         }
         self.store.save_comment(&c).await?;
         self.publish(Event::CommentUpdated { comment: c.clone() });
+        if let Some(status @ (CommentStatus::Resolved | CommentStatus::Sent)) = patch.status {
+            self.propagate_thread_status(task_id, &c, status).await?;
+        }
         Ok(c)
+    }
+
+    /// Resolving or reopening a comment applies to its whole thread (root and all replies).
+    async fn propagate_thread_status(
+        &self,
+        task_id: &TaskId,
+        changed: &Comment,
+        status: CommentStatus,
+    ) -> ApiResult<()> {
+        let all = self.store.list_comments(task_id, None).await?;
+        let parent_of: HashMap<&CommentId, Option<&CommentId>> =
+            all.iter().map(|c| (&c.id, c.reply_to.as_ref())).collect();
+        let root_of = |start: &CommentId| {
+            let mut cur = start;
+            // Bounded walk: guards against a (corrupt) reply cycle.
+            for _ in 0..all.len() {
+                match parent_of.get(cur) {
+                    Some(Some(p)) => cur = p,
+                    _ => break,
+                }
+            }
+            cur.clone()
+        };
+        let root = root_of(&changed.id);
+        let latest = self.store.latest_turn(task_id).await?.map_or(0, |t| t.n);
+        for mut m in all.iter().cloned() {
+            if m.id == changed.id || root_of(&m.id) != root {
+                continue;
+            }
+            let next = match (m.status, status) {
+                (CommentStatus::Resolved, CommentStatus::Resolved) => continue,
+                (_, CommentStatus::Resolved) => CommentStatus::Resolved,
+                (CommentStatus::Resolved, _) if m.sent_at.is_some() => CommentStatus::Sent,
+                (CommentStatus::Resolved, _) => CommentStatus::Pending,
+                _ => continue,
+            };
+            m.status = next;
+            m.lines_changed_since_sent = m.anchor.side == CommentSide::New
+                && m.status != CommentStatus::Pending
+                && m.sent_in_turn.is_some_and(|t| latest >= t)
+                && m.outdated;
+            self.store.save_comment(&m).await?;
+            self.publish(Event::CommentUpdated { comment: m });
+        }
+        Ok(())
     }
 
     pub async fn delete_comment(&self, task_id: &TaskId, id: &CommentId) -> ApiResult<()> {
@@ -263,8 +311,12 @@ impl AppState {
             if root.status != CommentStatus::Resolved {
                 root.status = CommentStatus::Resolved;
                 self.store.save_comment(&root).await?;
-                self.publish(Event::CommentUpdated { comment: root });
+                self.publish(Event::CommentUpdated {
+                    comment: root.clone(),
+                });
             }
+            self.propagate_thread_status(&task_id, &root, CommentStatus::Resolved)
+                .await?;
             resolved = true;
         }
         Ok((reply, resolved))

@@ -1660,7 +1660,7 @@ mod tests {
         assert!(a < b, "{s}");
         assert!(s.contains("overall note: ship it"), "{s}");
         assert!(
-            s.contains("Review comments on your changes (2).")
+            s.contains("Review comments on your changes (2):")
                 && s.contains("[c:c2] a.rs:3-4 @ working tree"),
             "{s}"
         );

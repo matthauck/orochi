@@ -109,7 +109,7 @@ fn draft_tool_schemas() -> Vec<Value> {
 fn comment_reply_schema() -> Value {
     json!({
         "name": COMMENT_REPLY_TOOL,
-        "description": "Reply to a diff line comment the user sent you (the `[c:<id>]` tokens in a \"Review comments\" message). The reply shows up under that comment in the user's diff view. Set `resolve` to true when the comment is fully addressed.",
+        "description": "Reply to a diff line comment the user sent you (the `[c:<id>]` tokens in a \"Review comments on your changes (N):\" message; line numbers are as of the commit shown, so read the file there with `git show <commit>:<path>` if it has moved). The reply shows up under that comment in the user's diff view. Set `resolve` to true when the comment is fully addressed.",
         "inputSchema": {"type": "object", "properties": {
             "comment_id": {"type": "string", "description": "The id inside `[c:<id>]`"},
             "body": {"type": "string", "description": "Your reply (markdown)"},
@@ -137,6 +137,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                 "protocolVersion": proto,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "orch", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": crate::worktrees::COMMENT_HELP,
             })
         }
         "ping" => json!({}),

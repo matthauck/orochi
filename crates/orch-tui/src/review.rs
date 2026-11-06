@@ -567,7 +567,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             msg,
-            "Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.\n\n\
+            "Review comments on your changes (2):\n\n\
 [c:bb] src/config/loader.rs:14-15 @ working tree\nReturn a typed error here instead of unwrap.\n\n\
 [c:a] src/main.rs:30 (old side, base 9e1d5a7c3b2f)\nWhy was this removed?\n\n\
 Overall:\nPlease also add a test."

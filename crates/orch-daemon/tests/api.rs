@@ -1427,7 +1427,7 @@ async fn comments_flow() {
     assert_eq!(st, 200, "{r}");
     let short = &sha[..12];
     let expected = format!(
-        "Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.\n\n[c:{id2}] code.txt:2-3 @ {short}\nFirst\n\n[c:{id1}] code.txt:4-5 @ {short}\nSecond thought\n\nOverall:\nOverall note"
+        "Review comments on your changes (2):\n\n[c:{id2}] code.txt:2-3 @ {short}\nFirst\n\n[c:{id1}] code.txt:4-5 @ {short}\nSecond thought\n\nOverall:\nOverall note"
     );
 
     assert_eq!(r["message_text"], expected.as_str());
@@ -1602,6 +1602,35 @@ async fn comments_flow() {
         .unwrap()
         .iter()
         .any(|c| c["id"] == id2.as_str()));
+    // resolving applies to the whole thread: every reply of id2 is resolved too
+    let (_, all) = e.get(&base).await;
+    let thread: Vec<&Value> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"] == id2.as_str() || c["reply_to"].is_string())
+        .collect();
+    assert!(thread.len() >= 2);
+    assert!(
+        thread.iter().all(|c| c["status"] == "resolved"),
+        "{thread:?}"
+    );
+    // reopening the root reopens its replies
+    let (st, _) = e
+        .req(
+            "PATCH",
+            &format!("{base}/{id2}"),
+            Some(json!({"status": "sent"})),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (_, all) = e.get(&base).await;
+    assert!(all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"] == id2.as_str() || c["reply_to"].is_string())
+        .all(|c| c["status"] == "sent"));
     // unknown comment / comment of another task -> 404; blank body -> 400
     let (st, _) = reply(session.id.as_str(), "nope", false).await;
     assert_eq!(st, 404);

@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
   import { nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
-  import { decide, store, ui, withdrawMessage } from '../lib/app.svelte';
+  import { decide, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
   import Composer from './Composer.svelte';
@@ -38,6 +38,7 @@
     const used = new Set<string>();
     for (const e of entries) {
       if (parentOf(e)) continue; // a subagent's own call: drawn inside its Agent block
+      if (e.type === 'user_message' && e.queued && !e.withdrawn) continue; // held: shown above the composer until delivered
       if (e.type === 'tool_use') {
         out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) });
         used.add(e.tool_use_id);
@@ -167,11 +168,11 @@
           {@const e = b.e}
           {#if e.type === 'user_message'}
             <div class="user" class:withdrawn={e.withdrawn}>
-              <div class="bubble" class:waiting={e.queued}>{#each splitCommentRefs(e.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}</div>
+              <div class="bubble" >{#each splitCommentRefs(e.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}</div>
               <div class="umeta">
                 {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
                 {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
-                {:else if e.queued}<span class="queued">queued: sent when the agent finishes</span><button class="takeback" onclick={() => void withdrawMessage(task.id, e.seq)} title="Take this message back into the message box " aria-label="Withdraw queued message">x</button>{/if}
+                {/if}
                 <time>{clockTime(e.ts)}</time>
               </div>
             </div>

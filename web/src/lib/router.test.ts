@@ -4,15 +4,24 @@ import { formatRoute, parseHash } from './router';
 describe('router', () => {
   it('parses inbox, task and pr deep links', () => {
     expect(parseHash('#/inbox')).toEqual({ kind: 'inbox' });
-    expect(parseHash('#/task/01JABC')).toEqual({ kind: 'task', id: '01JABC' });
+    expect(parseHash('#/task/01JABC')).toEqual({ kind: 'task', id: '01JABC', tab: 'transcript' });
     expect(parseHash('#/pr/github/acme/widgets/42')).toEqual({
       kind: 'pr', ref: { forge: 'github', owner: 'acme', repo: 'widgets', number: 42 },
     });
   });
   it('tolerates trailing slashes, a missing leading slash and a query', () => {
     expect(parseHash('#inbox/')).toEqual({ kind: 'inbox' });
-    expect(parseHash('#/task/T1/')).toEqual({ kind: 'task', id: 'T1' });
+    expect(parseHash('#/task/T1/')).toEqual({ kind: 'task', id: 'T1', tab: 'transcript' });
     expect(parseHash('#/inbox?x=1')).toEqual({ kind: 'inbox' });
+  });
+  it('parses and formats the task tab', () => {
+    expect(parseHash('#/task/T1/diff')).toEqual({ kind: 'task', id: 'T1', tab: 'diff' });
+    expect(parseHash('#/task/T1/transcript')).toEqual({ kind: 'task', id: 'T1', tab: 'transcript' });
+    expect(parseHash('#/task/T1/nope')).toEqual({ kind: 'none' });
+    expect(formatRoute({ kind: 'task', id: 'T1', tab: 'diff' })).toBe('#/task/T1/diff');
+    expect(formatRoute({ kind: 'task', id: 'T1', tab: 'transcript' })).toBe('#/task/T1');
+    expect(formatRoute({ kind: 'task', id: 'T1' })).toBe('#/task/T1');
+    expect(parseHash(formatRoute({ kind: 'task', id: 'T 1', tab: 'diff' }))).toEqual({ kind: 'task', id: 'T 1', tab: 'diff' });
   });
   it('rejects malformed routes', () => {
     for (const h of ['', '#', '#/', '#/task', '#/pr/github/a/b', '#/pr/github/a/b/x', '#/pr/github/a/b/0', '#/nope', '#/task/%E0%A4%A']) {

@@ -3,6 +3,8 @@
   import { completionsFor, interrupt, sendMessage, store, ui, withdrawMessage } from '../lib/app.svelte';
   import { appendRestored, queuedOf } from '../lib/interrupt';
   import { acceptSlash, filterSlash, moveSelection, slashTrigger } from '../lib/slash';
+  import { splitCommentRefs } from '../lib/comments';
+  import CommentChip from './CommentChip.svelte';
   import type { Completions, TaskView } from '../lib/types';
 
   let { task }: { task: TaskView } = $props();
@@ -117,7 +119,8 @@
     });
   }
 
-  const queuedCount = $derived(queuedOf(store.transcripts[task.id]).length);
+  const queuedMsgs = $derived(queuedOf(store.transcripts[task.id]));
+  const queuedCount = $derived(queuedMsgs.length);
   const multiline = $derived(text.includes('\n'));
   const canSend = $derived(!!text.trim() && !sending);
 
@@ -194,6 +197,17 @@
   <div class="dock"><div class="doneState" role="status">This task is done. Messages, approvals and interrupts are disabled; the diff shows its final snapshots.</div></div>
 {:else}
 <div class="dock">
+  {#if queuedMsgs.length}
+    <div class="queue" role="status" aria-label="Queued messages">
+      <div class="qhead">Queued — sent when the agent finishes</div>
+      {#each queuedMsgs as q (q.seq)}
+        <div class="qitem">
+          <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}</span>
+          <button class="takeback" onclick={() => void withdrawMessage(task.id, q.seq)} title="Take this message back into the message box" aria-label="Withdraw queued message">x</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
   <div class="anchor">
   {#if popupOpen}
     <ul class="slash" id="slash-list" role="listbox" aria-label="Skills and commands">
@@ -272,6 +286,12 @@
   }
   .doneState { color: var(--fg-dim); font-size: var(--fs-sm); text-align: center; padding: var(--sp-3); border: 1px dashed var(--border); border-radius: var(--r-lg); }
 
+  .queue { margin-bottom: var(--sp-2); padding: 6px 10px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg); background: var(--bg-elev); font-size: var(--fs-sm); }
+  .qhead { color: var(--warn); font-weight: 600; font-size: var(--fs-xs); margin-bottom: 3px; }
+  .qitem { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; }
+  .qtext { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6em; overflow-y: auto; }
+  .takeback { padding: 0 6px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim); cursor: pointer; flex: none; }
+  .takeback:hover { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--border-strong)); }
   .anchor { position: relative; }
   .slash {
     position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20;

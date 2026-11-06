@@ -52,6 +52,7 @@ Request:
 Request (all optional): `{ "body": "new text", "status": "resolved" }`.
 - `body`: only while `pending` (else `409`).
 - `status`: `"resolved"` from `pending` or `sent`; `"sent"` reopens a `resolved` comment that had been sent (`409` if it was never sent); `"pending"` is only accepted as a no-op on a pending comment. Sending is done through `/send`, never by PATCH.
+- Resolving / reopening applies to the whole thread: the root comment and every reply (found via `reply_to`) get the same transition, and `comment_updated` is emitted for each comment that changed. Clients show one Resolve/Unresolve control per thread.
 `200` -> `Comment`. Emits `comment_updated`. `404` unknown.
 
 ### `DELETE /api/tasks/:id/comments/:cid`
@@ -68,7 +69,7 @@ Behaviour:
 
 `200` ->
 ```json
-{ "message_text": "Review comments on your changes (2). Each [c:<id>] ...\n\n[c:01J...] src/a.rs:14-15 @ 3f9a2c1d7e0b\n...",
+{ "message_text": "Review comments on your changes (2):\n\n[c:01J...] src/a.rs:14-15 @ 3f9a2c1d7e0b\n...",
   "comment_ids": ["01J...", "01J..."],       // in message order
   "queued": false,
   "entry": { /* the user_message TranscriptEntry, as in POST /messages */ } }
@@ -91,8 +92,8 @@ Overall:                                      <- only if note is non-blank
 <note>
 ```
 
-- `<header>` is exactly (N = number of comments):
-  `Review comments on your changes (N). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.`
+- `<header>` is exactly (N = number of comments; the explanation of `[c:<id>]`, `comment_reply` and snapshot line numbers lives once in the agent system prompt and the orch MCP instructions, not in each message):
+  `Review comments on your changes (N):`
 - Blocks are joined with one blank line (`"\n\n"`): header, then each comment block, then the optional `Overall:` block. There is no trailing newline.
 - `<id>` is the full comment id (ULID); the token `[c:<id>]` is what clients link and what `comment_reply` takes.
 - `<range>` is `<start_line>` when `start_line == end_line`, else `<start_line>-<end_line>`.
@@ -107,7 +108,7 @@ Overall:                                      <- only if note is non-blank
 Example (two comments plus a note; task base commit `9e1d5a7c3b2f0011...`):
 
 ```
-Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.
+Review comments on your changes (2):
 
 [c:01JABC...] src/config/loader.rs:14-15 @ 3f9a2c1d7e0b
 Return a typed error here instead of unwrap.
@@ -129,7 +130,7 @@ The `orch` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it
 Request: `{ "session_id": "...", "comment_id": "01J...", "body": "text", "resolve": false }`. `resolve` is optional (default `false`).
 - `404` when `comment_id` does not exist in the task of `session_id` (a comment of another task counts as unknown); `400` for a blank `body`.
 - Creates a comment with `reply_to = comment_id`, the same `anchor` and `quote` as the comment it answers, `status = "sent"` (`sent_at = now`, `sent_in_turn = turn_count + 1`) and `author = "agent"`. Emits `comment_created`.
-- `resolve: true` also sets the thread's root comment (follow `reply_to` up from `comment_id`) to `resolved` and emits `comment_updated` for it (a no-op if it already is).
+- `resolve: true` also resolves the whole thread (the root, found by following `reply_to` up from `comment_id`, and all replies) and emits `comment_updated` for each that changed.
 - `201` -> `{ "comment_id": "<new id>", "reply_to": "<comment_id>", "resolved": false, "message": "..." }`.
 
 Users reply back with the ordinary `POST /api/tasks/:id/comments` (`reply_to` = the agent's comment); that reply is sent with the next Send and is announced with ` (reply to [c:<id>])`.

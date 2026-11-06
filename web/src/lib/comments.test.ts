@@ -42,7 +42,7 @@ describe('composeMessage (docs/api-m2.md "Message format")', () => {
       ].join('\n'),
     );
     expect(COMMENT_HEADER(2)).toBe(
-      'Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.',
+      'Review comments on your changes (2):',
     );
   });
 

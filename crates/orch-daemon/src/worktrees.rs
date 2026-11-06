@@ -1023,6 +1023,12 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
     }
 }
 
+/// Explains the user's "Review comments on your changes (N):" messages (diff line comments).
+pub(crate) const COMMENT_HELP: &str = "The user may send diff line comments in a message starting \
+     `Review comments on your changes (N):`. Each `[c:<id>]` block is one comment; answer one \
+     with the orch `comment_reply` tool if useful. Line numbers are as of the commit shown; \
+     read the file there (`git show <commit>:<path>`) if it has moved since.";
+
 /// Add-on asking for the end-of-turn `orch-status:` line (parsed by `orch_core::status`).
 pub(crate) fn status_prompt() -> String {
     "At the very end of every final reply of a turn (the reply after which you stop and wait), \

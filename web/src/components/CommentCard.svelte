@@ -43,7 +43,9 @@
       <button class="ghost" onclick={() => deleteComment(c)} title="Delete (dd)">Delete</button>
       <button onclick={() => sendComments(c.task_id, [c.id])} title="Send just this comment as a steer (s)">Send <kbd>s</kbd></button>
     {:else}
-      <button class="ghost" onclick={() => setCommentStatus(c, c.status === 'resolved' ? 'sent' : 'resolved')} title="Resolve / reopen (r)">{c.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>
+      {#if !c.reply_to}
+        <button class="ghost" onclick={() => setCommentStatus(c, c.status === 'resolved' ? 'sent' : 'resolved')} title="Resolve / reopen the whole thread (r)">{c.status === 'resolved' ? 'Unresolve' : 'Resolve'}</button>
+      {/if}
       <button class="ghost" onclick={() => replyToComment(c)} title="Reply as a new comment (R)">Reply</button>
     {/if}
   </div>

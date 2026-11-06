@@ -546,7 +546,7 @@ export function currentRoute(): Route {
   if (ui.rulesOpen) return { kind: 'rules' };
   if (ui.draftId) return { kind: 'draft', id: ui.draftId };
   if (ui.prRef) return { kind: 'pr', ref: ui.prRef };
-  if (ui.taskId) return { kind: 'task', id: ui.taskId };
+  if (ui.taskId) return { kind: 'task', id: ui.taskId, tab: ui.tab };
   return { kind: 'none' };
 }
 export const paneOpen = () => currentRoute().kind !== 'none';
@@ -562,6 +562,10 @@ function writeHash(r: Route) {
 function onHashChange() {
   const r = parseHash(location.hash);
   const cur = currentRoute();
+  if (r.kind === 'task' && cur.kind === 'task' && r.id === cur.id) {
+    ui.tab = r.tab ?? 'transcript'; // Back/forward between the task's tabs
+    return;
+  }
   if (routeEquals(r, cur) || (r.kind === 'inbox' && cur.kind === 'none' && ui.listMode === 'inbox')) return;
   navigate(r, { push: false, reveal: true });
 }
@@ -610,6 +614,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
         diffSel.select = null;
         diffSel.editor = null;
       }
+      ui.tab = r.tab ?? (prev.kind === 'task' && prev.id === r.id ? ui.tab : 'transcript');
       ui.taskId = r.id;
       void loadTask(r.id);
       void ensureTask(r.id);
@@ -638,7 +643,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
   ui.focus = pane && (opts.focusPane ?? true) ? 'pane' : 'list';
   if (opts.reveal) revealRoute(r);
   syncCursorToRoute();
-  if (opts.push ?? true) writeHash(r);
+  if (opts.push ?? true) writeHash(currentRoute());
 }
 
 /** Close the pane and go back to the bare list (Esc from the list, the mobile back button). */
@@ -737,7 +742,7 @@ export async function openOrStartPrTask(ref: PrRef, kind: 'review' | 'work') {
   const t = activePrTask(prFor(ref), store.tasks, kind);
   if (t) {
     openTask(t.id);
-    ui.tab = 'transcript';
+    setTab('transcript');
     return t;
   }
   return startPrTask(ref, kind);
@@ -749,7 +754,7 @@ export async function startPrTask(ref: PrRef, kind: 'review' | 'work', prompt?: 
     store.tasks[t.id] = t;
     toast(`${kind === 'review' ? 'Review' : 'Work'} task started`);
     openTask(t.id);
-    ui.tab = 'transcript';
+    setTab('transcript');
   }
   return t;
 }
@@ -970,7 +975,10 @@ export async function draftOpenPr(taskId: string) {
 
 export function setTab(t: Tab) {
   if (!ui.taskId) return;
-  ui.tab = asTab(t);
+  const next = asTab(t);
+  if (next === ui.tab) return;
+  ui.tab = next;
+  writeHash(currentRoute()); // a history entry: Back returns to the previous tab
 }
 
 export function toggleLayout() {
@@ -1201,7 +1209,7 @@ export async function createTask(
     store.tasks[t.id] = t;
     setListMode('tasks');
     openTask(t.id);
-    ui.tab = 'transcript';
+    setTab('transcript');
   }
   return t;
 }
@@ -1345,7 +1353,7 @@ export const previewMessage = (taskId: string, note: string) => composeMessage(p
 
 /** Scroll to a comment in the diff, switching the diff view to its snapshot when needed. */
 export function jumpToComment(c: Comment) {
-  ui.tab = 'diff';
+  setTab('diff');
   ui.focus = 'pane';
   const d = ui.diff;
   const showsTurn = d.mode === 'turn' && d.turn === c.anchor.turn;

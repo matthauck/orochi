@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { cancelApprove, discardDraft, draftFor, editDraft, openPr, openTask, requestApprove, store, ui } from '../lib/app.svelte';
+  import { cancelApprove, discardDraft, draftFor, editDraft, openPr, openTask, requestApprove, setTab, store, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import type { Draft, DraftComment, ReviewVerdict } from '../lib/types';
 
@@ -179,7 +179,7 @@
             {/each}
           </tbody>
         </table>
-        {#if task}<button class="link" onclick={() => { openTask(task.id); ui.tab = 'diff'; }}>See the full diff in the task</button>{/if}
+        {#if task}<button class="link" onclick={() => { openTask(task.id); setTab('diff'); }}>See the full diff in the task</button>{/if}
       </section>
     {/if}
 

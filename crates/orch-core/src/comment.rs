@@ -144,7 +144,7 @@ pub fn compose_message(
 ) -> String {
     sort_for_send(comments);
     let mut parts = vec![format!(
-        "Review comments on your changes ({}). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.",
+        "Review comments on your changes ({}):",
         comments.len()
     )];
     for c in comments.iter() {
@@ -273,7 +273,7 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    const HEADER: &str = "Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.";
+    const HEADER: &str = "Review comments on your changes (2):";
 
     /// Mirrors the documented example in docs/api-m2.md and `composeMessage` tests in
     /// web/src/lib/comments.test.ts.

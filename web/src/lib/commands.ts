@@ -100,7 +100,7 @@ function jump(end: boolean) {
 function turnStep(dir: 1 | -1) {
   const t = currentTask();
   if (!t || t.turn_count === 0) return toast('No turns yet');
-  ui.tab = 'diff';
+  setTab('diff');
   if (ui.diff.mode !== 'turn') {
     ui.diff = { ...ui.diff, mode: 'turn', turn: dir === 1 ? 1 : t.turn_count };
     return;
@@ -109,7 +109,7 @@ function turnStep(dir: 1 | -1) {
 }
 
 const diffMode = (mode: 'whole' | 'seen') => () => {
-  ui.tab = 'diff';
+  setTab('diff');
   ui.diff.mode = mode;
 };
 
@@ -174,7 +174,7 @@ export const COMMANDS: Command[] = [
 
   {
     id: 'composer.focus', title: 'Write a message to the agent', category: 'Task', when: () => hasTask() && !currentTask()?.done_at,
-    run: () => { ui.tab = 'transcript'; ui.focus = 'pane'; ui.mobilePane = true; ui.composerTick++; },
+    run: () => { setTab('transcript'); ui.focus = 'pane'; ui.mobilePane = true; ui.composerTick++; },
   },
   { id: 'permission.allow', title: 'Approve permission', category: 'Task', when: () => !!focusedPermissionId(), run: () => void decide(focusedPermissionId()!, 'allow') },
   { id: 'permission.allowAlways', title: 'Approve permission and remember for this task', category: 'Task', when: () => !!focusedPermissionId(), run: () => void decide(focusedPermissionId()!, 'allow', true) },

@@ -17,7 +17,7 @@ export function routeEquals(a: Route | null, b: Route | null): boolean {
   if (!a || !b) return a === b;
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
-    case 'task': return b.kind === 'task' && a.id === b.id;
+    case 'task': return b.kind === 'task' && a.id === b.id; // the tab is not part of identity
     case 'draft': return b.kind === 'draft' && a.id === b.id;
     case 'pr': return b.kind === 'pr' && prKey(a.ref) === prKey(b.ref);
     default: return true;

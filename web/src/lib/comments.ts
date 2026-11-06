@@ -26,7 +26,7 @@ export const SHA_LEN = 12;
 const shortSha = (s: string) => s.slice(0, SHA_LEN);
 
 export const COMMENT_HEADER = (n: number) =>
-  `Review comments on your changes (${n}). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.`;
+  `Review comments on your changes (${n}):`;
 
 /**
  * Compose the single steering message. Format is specified in docs/api-m2.md ("Message format").
