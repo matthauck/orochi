@@ -1,0 +1,856 @@
+//! Worktrees on demand: the shared main checkout, slot leasing with pool growth, and the
+//! enter/exit-worktree flow behind Claude Code's `WorktreeCreate` / `WorktreeRemove` hooks.
+//!
+//! A new task starts in the repo's shared `wt/main` checkout (no slot, no branch). It gets a
+//! slot when it is a review/PR task or created with `worktree: true`, or when the agent calls
+//! `EnterWorktree`. A slot is always available: when every one is taken the pool grows, and
+//! extra slots beyond `pool_size` are removed again once they are free and clean.
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::{lock, AppState};
+use orch_core::transcript::SystemLevel;
+use orch_core::TaskKind;
+use orch_core::{AgentState, Event, Repo, Session, SessionId, Slot, SlotId, SlotState, Task};
+use orch_store::{TaskFilter, TaskPatch};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Answer of [`AppState::enter_worktree`].
+#[derive(Debug, Clone, Serialize)]
+pub struct EnteredWorktree {
+    /// Absolute path of the worktree (what the `WorktreeCreate` hook prints).
+    pub path: PathBuf,
+    pub slot_name: String,
+    pub branch: Option<String>,
+    /// False when the task already had this worktree (the call was idempotent).
+    pub created: bool,
+}
+
+/// Answer of [`AppState::exit_worktree`].
+#[derive(Debug, Clone, Serialize)]
+pub struct ExitedWorktree {
+    /// The slot went back to the pool.
+    pub released: bool,
+    /// Why it stayed with the task (unpushed commits, uncommitted changes, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_reason: Option<String>,
+}
+
+/// `p` with symlinks resolved; for a path that does not exist (yet), its deepest existing
+/// ancestor is resolved and the rest appended (so `/var/..` and `/private/var/..` compare equal).
+fn canonical(p: &std::path::Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(p) {
+        return c;
+    }
+    let mut rest = Vec::new();
+    let mut cur = p;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            rest.push(name.to_os_string());
+        }
+        if let Ok(mut c) = std::fs::canonicalize(parent) {
+            for n in rest.iter().rev() {
+                c.push(n);
+            }
+            return c;
+        }
+        cur = parent;
+    }
+    p.to_path_buf()
+}
+
+impl AppState {
+    /// Start a fresh task: lease a slot now (review/PR/`worktree` tasks) or begin in the shared
+    /// main checkout. Never waits for a slot: the pool grows instead.
+    pub(crate) async fn start_task(self: &Arc<Self>, task: Task, want_slot: bool) {
+        if !want_slot {
+            self.launch_in_main(task).await;
+            return;
+        }
+        let leased = match self.store.get_repo(&task.repo_id).await {
+            Ok(repo) => self.acquire_slot(&repo, SlotOwner::Task(&task)).await,
+            Err(e) => Err(e.into()),
+        };
+        match leased {
+            Ok(slot) => self.launch_leased(task, slot).await,
+            Err(e) => {
+                tracing::warn!(task = %task.id, error = %e, "could not get a worktree slot");
+                self.fail_start(&task, format!("could not get a worktree: {e}"))
+                    .await;
+            }
+        }
+    }
+
+    /// Record a start failure: a session in `errored` state plus a transcript note.
+    async fn fail_start(self: &Arc<Self>, task: &Task, msg: String) {
+        let harness = self.harness_name_for(task).await;
+        let Ok(session) = self.store.create_session(&task.id, &harness).await else {
+            return;
+        };
+        self.system_note(
+            &task.id,
+            Some(&session.id),
+            SystemLevel::Error,
+            format!("could not start task: {msg}"),
+        )
+        .await;
+        self.set_agent_state(&session.id, &task.id, AgentState::Errored)
+            .await;
+    }
+
+    /// Tasks that never got a session (created while the daemon was stopping, or queued by an
+    /// older version that waited for slots) are started at daemon start.
+    pub async fn start_unstarted_tasks(self: &Arc<Self>) {
+        let tasks = match self.store.list_tasks(&TaskFilter::default()).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "list tasks failed");
+                return;
+            }
+        };
+        for task in tasks {
+            if task.slot_id.is_some() || task.done_at.is_some() {
+                continue;
+            }
+            match self.store.latest_session_for_task(&task.id).await {
+                Ok(None) => {
+                    let want = task.kind == TaskKind::Review || task.pr_number.is_some();
+                    self.start_task(task, want).await;
+                }
+                Ok(Some(_)) => {}
+                Err(e) => tracing::warn!(error = %e, "session lookup failed"),
+            }
+        }
+    }
+
+    /// Lease a free slot of `repo` to `owner`, creating a new `wt/NN` when every one is taken.
+    /// A dirty slot is only ever offered for reset (a `reset_slot` draft), never waited for.
+    pub(crate) async fn acquire_slot(&self, repo: &Repo, owner: SlotOwner<'_>) -> ApiResult<Slot> {
+        let _g = self.queue_lock.lock().await;
+        let leased = match owner {
+            SlotOwner::Task(t) => self.store.lease_free_slot(&repo.id, &t.id).await?,
+            SlotOwner::External(o) => self.store.lease_free_slot_external(&repo.id, o).await?,
+        };
+        if let Some(slot) = leased {
+            self.install_clone_hooks(repo, &slot.path);
+            return Ok(slot);
+        }
+        let existing = self.store.list_slots(&repo.id).await?;
+        if let SlotOwner::Task(task) = owner {
+            // A new task re-opens the question for dirty slots the user declined to reset.
+            {
+                let mut declined = lock(&self.declined_resets);
+                for s in &existing {
+                    declined.remove(s.id.as_str());
+                }
+            }
+            self.propose_slot_reset(&repo.id, task).await;
+        }
+        let mut taken: Vec<String> = existing.iter().map(|s| s.name.clone()).collect();
+        let wt = repo.root_path.join("wt");
+        // A name can be blocked by a stray directory or stale git metadata: try the next one.
+        let mut last_err = None;
+        for _ in 0..5 {
+            let name = orch_git::next_slot_name(&wt, &taken);
+            match orch_git::add_slot(&repo.bare_path, &wt, &name, &repo.default_branch).await {
+                Ok(path) => {
+                    let slot = Slot {
+                        id: SlotId::new(),
+                        repo_id: repo.id.clone(),
+                        name,
+                        path,
+                        state: SlotState::Leased,
+                        leased_task: match owner {
+                            SlotOwner::Task(t) => Some(t.id.clone()),
+                            SlotOwner::External(_) => None,
+                        },
+                        last_reset: None,
+                    };
+                    self.store.insert_slot(&slot).await?;
+                    if let SlotOwner::External(o) = owner {
+                        self.store.set_slot_external(&slot.id, o).await?;
+                    }
+                    self.install_clone_hooks(repo, &slot.path);
+                    tracing::info!(repo = %repo.name, slot = %slot.name, "pool grown: created a worktree slot");
+                    return Ok(slot);
+                }
+                Err(e) => {
+                    tracing::warn!(repo = %repo.name, slot = %name, error = %e, "creating a slot failed; trying another name");
+                    taken.push(name);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err
+            .map(ApiError::from)
+            .unwrap_or_else(|| ApiError::Internal("could not create a worktree slot".into())))
+    }
+
+    /// Remove free slots beyond the repo's `pool_size` (highest names first). Leased and dirty
+    /// slots are never touched. Returns how many were removed.
+    pub async fn trim_pool(&self, repo: &Repo) -> usize {
+        let _g = self.queue_lock.lock().await;
+        let keep = orch_git::RepoConfig::load(&repo.root_path)
+            .unwrap_or_default()
+            .pool_size as usize;
+        let slots = match self.store.list_slots(&repo.id).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "list slots failed");
+                return 0;
+            }
+        };
+        let mut total = slots.len();
+        let mut removed = 0;
+        let mut free: Vec<&Slot> = slots
+            .iter()
+            .filter(|s| s.state == SlotState::Free && s.leased_task.is_none())
+            .collect();
+        free.sort_by(|a, b| b.name.cmp(&a.name));
+        for s in free {
+            if total <= keep {
+                break;
+            }
+            // The row goes first (atomic against a concurrent lease), then the worktree.
+            match self.store.delete_slot_if_free(&s.id).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    tracing::warn!(error = %e, "delete slot failed");
+                    continue;
+                }
+            }
+            total -= 1;
+            removed += 1;
+            match orch_git::remove_slot(&repo.bare_path, &s.path).await {
+                Ok(()) => {
+                    tracing::info!(repo = %repo.name, slot = %s.name, "pool trimmed: removed extra slot")
+                }
+                Err(e) => tracing::warn!(slot = %s.name, error = %e, "removing extra slot failed"),
+            }
+        }
+        removed
+    }
+
+    /// [`Self::trim_pool`] for every repo (retention sweep).
+    pub async fn trim_all_pools(&self) -> usize {
+        let mut n = 0;
+        if let Ok(repos) = self.store.list_repos().await {
+            for r in repos {
+                n += self.trim_pool(&r).await;
+            }
+        }
+        n
+    }
+
+    /// Absolute path of the repo's shared main checkout, creating it if needed.
+    pub(crate) async fn ensure_main_checkout(&self, repo: &Repo) -> ApiResult<PathBuf> {
+        let _g = self.main_lock.lock().await;
+        let path = orch_git::ensure_main(
+            &repo.bare_path,
+            &repo.root_path.join("wt"),
+            &repo.default_branch,
+        )
+        .await?;
+        self.install_clone_hooks(repo, &path);
+        Ok(path)
+    }
+
+    /// Where a task's session runs: its slot, else the clone's root folder (the bare repo with
+    /// `wt/` beside it). The root is not a worktree, so Claude's EnterWorktree is never turned
+    /// down as "already in a worktree"; `wt/main` is there to read.
+    pub(crate) async fn task_cwd(&self, task: &Task) -> ApiResult<PathBuf> {
+        if let Some(slot) = self.store.slot_for_task(&task.id).await? {
+            return Ok(slot.path);
+        }
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        self.ensure_main_checkout(&repo).await?;
+        self.install_clone_hooks(&repo, &repo.root_path);
+        Ok(repo.root_path.clone())
+    }
+
+    async fn launch_in_main(self: &Arc<Self>, task: Task) {
+        let harness = self.harness_name_for(&task).await;
+        let session = match self.store.create_session(&task.id, &harness).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "create session failed");
+                return;
+            }
+        };
+        self.set_agent_state(&session.id, &task.id, AgentState::Running)
+            .await;
+        let this = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = this.activate_main(&task, &session).await {
+                tracing::warn!(task = %task.id, error = %e, "task activation failed");
+                this.system_note(
+                    &task.id,
+                    Some(&session.id),
+                    SystemLevel::Error,
+                    format!("could not start task: {e}"),
+                )
+                .await;
+                this.set_agent_state(&session.id, &task.id, AgentState::Errored)
+                    .await;
+            }
+        });
+    }
+
+    /// Start a task at the clone root: create the shared `wt/main` checkout lazily, fast-forward
+    /// it from origin when clean (never reset when dirty; warn instead), then start the session
+    /// in the root folder.
+    async fn activate_main(self: &Arc<Self>, task: &Task, session: &Session) -> ApiResult<()> {
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let cwd = {
+            let _g = self.main_lock.lock().await;
+            let wt = repo.root_path.join("wt");
+            let path = orch_git::ensure_main(&repo.bare_path, &wt, &repo.default_branch).await?;
+            match orch_git::refresh_main(&path, &repo.default_branch).await {
+                Ok(
+                    orch_git::MainRefresh::Dirty { reason }
+                    | orch_git::MainRefresh::Skipped { reason },
+                ) => {
+                    self.system_note(
+                        &task.id,
+                        Some(&session.id),
+                        SystemLevel::Warning,
+                        format!("the main checkout was not updated from origin: {reason}"),
+                    )
+                    .await;
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "refreshing the main checkout failed"),
+            }
+            drop(path);
+            repo.root_path.clone()
+        };
+        self.install_clone_hooks(&repo, &cwd);
+        let prompt = self.first_prompt(&task.id).await?;
+        let _g = self.spawn_lock.lock().await;
+        self.spawn_session(task, &cwd, session, None, prompt)
+            .await?;
+        Ok(())
+    }
+
+    /// `POST /internal/enter-worktree` (`WorktreeCreate`): for an orch session, give its task a
+    /// slot on the task's branch (or return the one it has); for a plain `claude` run inside a
+    /// clone (`claude_session_id` + `cwd`), lease it a slot on a fresh branch. Never refused for
+    /// lack of slots: the pool grows, and a failed slot is swapped for another.
+    pub async fn enter_worktree(
+        self: &Arc<Self>,
+        req: &EnterWorktreeReq,
+    ) -> ApiResult<EnteredWorktree> {
+        let _one_at_a_time = self.enter_lock.lock().await;
+        match &req.session_id {
+            Some(id) => self.enter_task_worktree(id).await,
+            None => {
+                let owner = req
+                    .claude_session_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ApiError::BadRequest("session_id or claude_session_id required".into())
+                    })?;
+                let cwd = req
+                    .cwd
+                    .as_deref()
+                    .ok_or_else(|| ApiError::BadRequest("cwd required".into()))?;
+                self.enter_external_worktree(owner, cwd, req.name.as_deref())
+                    .await
+            }
+        }
+    }
+
+    async fn enter_task_worktree(
+        self: &Arc<Self>,
+        session_id: &SessionId,
+    ) -> ApiResult<EnteredWorktree> {
+        let session = self.store.get_session(session_id).await?;
+        let task = self.store.get_task(&session.task_id).await?;
+        if let Some(slot) = self.store.slot_for_task(&task.id).await? {
+            return Ok(EnteredWorktree {
+                path: canonical(&slot.path),
+                slot_name: slot.name,
+                branch: task.branch,
+                created: false,
+            });
+        }
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
+        let mut last_err = None;
+        for attempt in 0..3u32 {
+            let slot = match self.acquire_slot(&repo, SlotOwner::Task(&task)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let prepared = async {
+                Ok::<_, ApiError>(match task.pr_number {
+                    Some(n) => {
+                        let branch = self.pick_pr_branch(&task, &repo, n).await?;
+                        orch_git::prepare_slot_for_pr(
+                            &slot.path,
+                            &branch,
+                            n,
+                            &repo.default_branch,
+                            &cfg,
+                        )
+                        .await?
+                    }
+                    None => {
+                        let mut branch = self.pick_branch(&task).await?;
+                        if attempt > 0 {
+                            branch = format!("{branch}-{}", attempt + 1);
+                        }
+                        orch_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg)
+                            .await?
+                    }
+                })
+            }
+            .await;
+            let prep = match prepared {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(task = %task.id, slot = %slot.name, error = %e, "preparing a worktree failed; trying another");
+                    self.hand_back(&repo, &slot, &cfg).await;
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let task = self
+                .store
+                .update_task(
+                    &task.id,
+                    &TaskPatch {
+                        slot_id: Some(Some(slot.id.clone())),
+                        branch: Some(Some(prep.branch.clone())),
+                        base_commit: Some(Some(prep.base_commit.clone())),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            self.start_watcher(&task, &slot).await;
+            self.system_note(
+                &task.id,
+                Some(session_id),
+                SystemLevel::Info,
+                format!("entered worktree {} on branch {}", slot.name, prep.branch),
+            )
+            .await;
+            self.audit(
+                "worktree_entered",
+                Some(task.id.as_str()),
+                serde_json::json!({"slot": slot.name, "branch": prep.branch}),
+            )
+            .await;
+            self.emit_task_updated_quiet(&task.id).await;
+            self.publish(Event::DiffChanged {
+                task_id: task.id.clone(),
+            });
+            return Ok(EnteredWorktree {
+                path: canonical(&slot.path),
+                slot_name: slot.name,
+                branch: Some(prep.branch),
+                created: true,
+            });
+        }
+        Err(last_err.unwrap_or_else(|| ApiError::Internal("could not prepare a worktree".into())))
+    }
+
+    async fn enter_external_worktree(
+        self: &Arc<Self>,
+        owner: &str,
+        cwd: &std::path::Path,
+        name: Option<&str>,
+    ) -> ApiResult<EnteredWorktree> {
+        if let Some(slot) = self.store.slot_for_external(owner).await? {
+            return Ok(EnteredWorktree {
+                path: canonical(&slot.path),
+                slot_name: slot.name,
+                branch: None,
+                created: false,
+            });
+        }
+        let repo = self.repo_for_path(cwd).await?;
+        let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
+        let base = orch_git::branch_name(
+            &self.config.branch_prefix,
+            name.filter(|n| !n.trim().is_empty()).unwrap_or("worktree"),
+        );
+        let mut last_err = None;
+        for attempt in 0..3u32 {
+            let slot = match self.acquire_slot(&repo, SlotOwner::External(owner)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let branch = if attempt == 0 {
+                base.clone()
+            } else {
+                format!("{base}-{}", slot.name)
+            };
+            match orch_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await {
+                Ok(prep) => {
+                    tracing::info!(repo = %repo.name, slot = %slot.name, branch = %prep.branch, "plain claude session entered a worktree");
+                    return Ok(EnteredWorktree {
+                        path: canonical(&slot.path),
+                        slot_name: slot.name,
+                        branch: Some(prep.branch),
+                        created: true,
+                    });
+                }
+                Err(e) => {
+                    self.hand_back(&repo, &slot, &cfg).await;
+                    last_err = Some(e.into());
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| ApiError::Internal("could not prepare a worktree".into())))
+    }
+
+    /// Give back a slot we just leased and failed to prepare (nothing of value is in it).
+    async fn hand_back(&self, repo: &Repo, slot: &Slot, cfg: &orch_git::RepoConfig) {
+        let clean = orch_git::release_slot(&slot.path, &repo.default_branch, cfg, true).await;
+        if let Err(e) = self.store.release_slot(&slot.id, clean.is_ok()).await {
+            tracing::warn!(error = %e, "releasing slot after failed enter failed");
+        }
+    }
+
+    /// The registered repo whose clone contains `path`.
+    async fn repo_for_path(&self, path: &std::path::Path) -> ApiResult<Repo> {
+        let p = canonical(path);
+        self.store
+            .list_repos()
+            .await?
+            .into_iter()
+            .filter(|r| p.starts_with(canonical(&r.root_path)))
+            .max_by_key(|r| r.root_path.as_os_str().len())
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("{} is not inside an orch clone", path.display()))
+            })
+    }
+
+    /// `POST /internal/exit-worktree`: the agent left its worktree (`WorktreeRemove`). A clean
+    /// slot with nothing unpushed goes back to the pool. Otherwise an orch task keeps it, and a
+    /// plain `claude` session's slot is parked as dirty (offered for reset later), so no work
+    /// is ever lost. A `path` that is not the session's slot is ignored.
+    pub async fn exit_worktree(
+        self: &Arc<Self>,
+        req: &ExitWorktreeReq,
+    ) -> ApiResult<ExitedWorktree> {
+        let _one_at_a_time = self.enter_lock.lock().await;
+        let kept = |reason: String| ExitedWorktree {
+            released: false,
+            kept_reason: Some(reason),
+        };
+        let (task, slot) = match (&req.session_id, req.claude_session_id.as_deref()) {
+            (Some(id), _) => {
+                let session = self.store.get_session(id).await?;
+                let task = self.store.get_task(&session.task_id).await?;
+                let slot = self.store.slot_for_task(&task.id).await?;
+                (Some(task), slot)
+            }
+            (None, Some(owner)) => (None, self.store.slot_for_external(owner).await?),
+            (None, None) => {
+                return Err(ApiError::BadRequest(
+                    "session_id or claude_session_id required".into(),
+                ))
+            }
+        };
+        let Some(slot) = slot else {
+            return Ok(kept("no worktree is leased to this session".into()));
+        };
+        if req
+            .path
+            .as_deref()
+            .is_some_and(|p| canonical(p) != canonical(&slot.path))
+        {
+            return Ok(kept("not this session's worktree".into()));
+        }
+        let repo = self.store.get_repo(&slot.repo_id).await?;
+        let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
+        let unsafe_reason =
+            match orch_git::release_slot(&slot.path, &repo.default_branch, &cfg, false).await {
+                Ok(orch_git::ReleaseOutcome::Released) => None,
+                Ok(orch_git::ReleaseOutcome::NeedsConfirmation { status }) => {
+                    Some(crate::tasks::describe_unsafe(&status))
+                }
+                Err(e) => Some(format!("release failed: {e}")),
+            };
+        let Some(task) = task else {
+            // Plain claude session: never keep the lease (its owner is gone once it exits).
+            let clean = unsafe_reason.is_none();
+            self.store.release_slot(&slot.id, clean).await?;
+            if clean {
+                self.trim_pool(&repo).await;
+                return Ok(ExitedWorktree {
+                    released: true,
+                    kept_reason: None,
+                });
+            }
+            return Ok(kept(format!(
+                "{} (slot {} parked as dirty)",
+                unsafe_reason.unwrap_or_default(),
+                slot.name
+            )));
+        };
+        if let Some(reason) = unsafe_reason {
+            return Ok(kept(reason));
+        }
+        self.stop_watcher(&task.id);
+        self.store.release_slot(&slot.id, true).await?;
+        self.store
+            .update_task(
+                &task.id,
+                &TaskPatch {
+                    slot_id: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        self.system_note(
+            &task.id,
+            req.session_id.as_ref(),
+            SystemLevel::Info,
+            format!("left worktree {} (released)", slot.name),
+        )
+        .await;
+        self.emit_task_updated_quiet(&task.id).await;
+        self.trim_pool(&repo).await;
+        Ok(ExitedWorktree {
+            released: true,
+            kept_reason: None,
+        })
+    }
+
+    /// The `hooks` block orch owns in a clone's `.claude/settings.local.json`.
+    pub(crate) fn clone_hooks(&self) -> serde_json::Value {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "orch".into());
+        let cmd = |action: &str| {
+            serde_json::json!([{"hooks": [{"type": "command", "timeout": 120, "command": format!(
+                "{} hook-worktree {action} --daemon {} --token-file {}",
+                sh_quote(&exe),
+                sh_quote(&self.info.url),
+                sh_quote(&self.info.agent_token_path().display().to_string()),
+            )}]}])
+        };
+        serde_json::json!({"WorktreeCreate": cmd("create"), "WorktreeRemove": cmd("remove")})
+    }
+
+    /// Write orch's WorktreeCreate / WorktreeRemove hooks into `<clone>/.claude/settings.local.json`
+    /// (keeping anything else in the file) and keep that file out of git status via the shared
+    /// `info/exclude`. Best effort: failures are logged, never fatal.
+    pub(crate) fn install_clone_hooks(&self, repo: &Repo, clone: &std::path::Path) {
+        if let Err(e) = exclude_local_settings(&repo.bare_path) {
+            tracing::warn!(repo = %repo.name, error = %e, "could not update info/exclude");
+        }
+        if let Err(e) = merge_hooks(clone, &self.clone_hooks()) {
+            tracing::warn!(path = %clone.display(), error = %e, "could not install worktree hooks");
+        }
+    }
+
+    /// [`Self::install_clone_hooks`] for every repo's main checkout and slots (daemon start).
+    pub async fn install_all_clone_hooks(&self) {
+        let Ok(repos) = self.store.list_repos().await else {
+            return;
+        };
+        for repo in repos {
+            if repo.root_path.is_dir() {
+                self.install_clone_hooks(&repo, &repo.root_path);
+            }
+            let main = orch_git::main_path(&repo.root_path.join("wt"));
+            if main.join(".git").exists() {
+                self.install_clone_hooks(&repo, &main);
+            }
+            if let Ok(slots) = self.store.list_slots(&repo.id).await {
+                for s in slots.iter().filter(|s| s.path.exists()) {
+                    self.install_clone_hooks(&repo, &s.path);
+                }
+            }
+        }
+    }
+}
+
+/// Who a slot is leased to.
+#[derive(Clone, Copy)]
+pub(crate) enum SlotOwner<'a> {
+    Task(&'a Task),
+    /// A plain `claude` session, by Claude's session id.
+    External(&'a str),
+}
+
+/// Body of `POST /internal/enter-worktree`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct EnterWorktreeReq {
+    /// orch session id (set for sessions orch started, via `ORCH_SESSION_ID`).
+    #[serde(default)]
+    pub session_id: Option<SessionId>,
+    /// Claude Code's own session id (plain `claude` runs).
+    #[serde(default)]
+    pub claude_session_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    /// Name Claude proposed; used for a plain session's branch.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Body of `POST /internal/exit-worktree`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ExitWorktreeReq {
+    #[serde(default)]
+    pub session_id: Option<SessionId>,
+    #[serde(default)]
+    pub claude_session_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+}
+
+const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
+
+fn sh_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-:@=+,".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+/// Add `/.claude/settings.local.json` to `<bare>/info/exclude` (shared by all worktrees).
+pub(crate) fn exclude_local_settings(bare: &std::path::Path) -> std::io::Result<()> {
+    let line = format!("/{LOCAL_SETTINGS}");
+    let path = bare.join("info").join("exclude");
+    let cur = std::fs::read_to_string(&path).unwrap_or_default();
+    if cur.lines().any(|l| l.trim() == line) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(bare.join("info"))?;
+    let mut next = cur;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(&line);
+    next.push('\n');
+    std::fs::write(&path, next)
+}
+
+/// Set `hooks.WorktreeCreate` / `hooks.WorktreeRemove` in `<clone>/.claude/settings.local.json`,
+/// keeping every other key. A file that is not a JSON object is left alone (error).
+pub(crate) fn merge_hooks(
+    clone: &std::path::Path,
+    hooks: &serde_json::Value,
+) -> Result<(), String> {
+    let path = clone.join(LOCAL_SETTINGS);
+    let mut doc = match std::fs::read_to_string(&path) {
+        Ok(raw) if !raw.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
+        _ => serde_json::json!({}),
+    };
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
+    let before = serde_json::Value::Object(obj.clone());
+    let h = obj.entry("hooks").or_insert_with(|| serde_json::json!({}));
+    let h = h
+        .as_object_mut()
+        .ok_or_else(|| format!("{}: `hooks` is not an object", path.display()))?;
+    if let Some(src) = hooks.as_object() {
+        for (k, v) in src {
+            h.insert(k.clone(), v.clone());
+        }
+    }
+    if serde_json::Value::Object(obj.clone()) == before {
+        return Ok(());
+    }
+    std::fs::create_dir_all(clone.join(".claude")).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text + "\n").map_err(|e| e.to_string())
+}
+
+/// Add-on to the session system prompt (`--append-system-prompt`).
+pub(crate) fn worktree_prompt(in_slot: bool) -> String {
+    if in_slot {
+        "You are working in your own git worktree on your own branch; commit there as usual.\n\
+         To leave it, use the ExitWorktree tool."
+            .to_string()
+    } else {
+        "You start in the root folder of this repository's orch clone. It is not a checkout: \
+         `.bare/` is the bare git repository and `wt/main/` is a shared, up-to-date checkout of \
+         the default branch that other tasks use too. Read, search and run read-only commands \
+         in `wt/main/` to investigate; never edit there. Before you edit, create or delete any \
+         file, or create a branch or commit, call the EnterWorktree tool (the user explicitly \
+         asks you to use a worktree for every change): it gives you a private worktree on a \
+         fresh branch and switches your working directory into it. Do all editing, testing and \
+         committing inside that worktree."
+            .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_hooks_keeps_other_settings_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(
+            dir.path().join(LOCAL_SETTINGS),
+            r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[1]}}"#,
+        )
+        .unwrap();
+        let hooks = serde_json::json!({"WorktreeCreate": [2], "WorktreeRemove": [3]});
+        merge_hooks(dir.path(), &hooks).unwrap();
+        let v: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join(LOCAL_SETTINGS)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["permissions"]["allow"][0], "Bash(ls)");
+        assert_eq!(v["hooks"]["Stop"][0], 1);
+        assert_eq!(v["hooks"]["WorktreeCreate"][0], 2);
+        let mtime = std::fs::metadata(dir.path().join(LOCAL_SETTINGS))
+            .unwrap()
+            .modified()
+            .unwrap();
+        merge_hooks(dir.path(), &hooks).unwrap();
+        assert_eq!(
+            std::fs::metadata(dir.path().join(LOCAL_SETTINGS))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            mtime
+        );
+    }
+
+    #[test]
+    fn merge_hooks_refuses_non_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(dir.path().join(LOCAL_SETTINGS), "not json").unwrap();
+        assert!(merge_hooks(dir.path(), &serde_json::json!({})).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(LOCAL_SETTINGS)).unwrap(),
+            "not json"
+        );
+    }
+
+    #[test]
+    fn exclude_is_added_once() {
+        let dir = tempfile::tempdir().unwrap();
+        exclude_local_settings(dir.path()).unwrap();
+        exclude_local_settings(dir.path()).unwrap();
+        let t = std::fs::read_to_string(dir.path().join("info/exclude")).unwrap();
+        assert_eq!(t.matches("settings.local.json").count(), 1);
+    }
+}

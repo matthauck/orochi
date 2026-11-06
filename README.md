@@ -33,7 +33,7 @@ orch daemon              # start in the background (logs: <data dir>/daemon.log)
 orch open                # open the web UI with your token (--app: in its own app window)
 orch token --url         # print the UI URL with the token
 orch repo add <git-url>  # register a repo; orch repo list
-orch task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] "<prompt>"
+orch task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] [--worktree] "<prompt>"
 orch task set <task> [--mode <m>] [--model <m>] [--effort <e>] [--clear mode|model|effort]   # applies from the next turn
 orch task list [--all | --archived]
 orch task done <task> [--force]      # stop the session, free the worktree slot
@@ -50,6 +50,8 @@ orch init                # write a commented starter config
 orch doctor              # check git, claude, tmux, GitHub auth, web assets, config, daemon
 orch service install     # launchd plist / systemd user unit
 ```
+
+Worktrees: a new task starts at the repo's clone root (`~/src/<host>/<owner>/<repo>`, not a checkout) and reads the shared `wt/main`; Claude takes its own worktree with `EnterWorktree` when it wants to change something, and `ExitWorktree` hands a clean one back. `--worktree` (and every review/PR task) leases one up front instead. There is no "no worktree available": the pool grows when every slot is busy and shrinks back to `pool_size` later. The hooks behind this live in each clone's `.claude/settings.local.json`, so a plain `claude` you start inside an orch clone uses the same pool.
 
 Archive and delete: web/TUI keys `D` done, `A` archive, `U` unarchive, `X` delete (confirm shows what goes and which branch is kept), `space A` archive all done, `g a` show archived. Only done tasks can be archived or deleted; the local branch is deleted only when it is fully pushed or merged, and nothing touches the remote. `archive_done_after_days` in the config auto-archives old done tasks.
 

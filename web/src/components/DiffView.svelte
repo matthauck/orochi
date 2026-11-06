@@ -431,6 +431,8 @@
         <div class="msg err">{error}</div>
       {:else if !data}
         <div class="msg">Loading diff…</div>
+      {:else if data.files.length === 0 && data.no_worktree}
+        <div class="msg">No worktree yet. The agent is reading at the clone root and takes a worktree (EnterWorktree) when it starts changing files.</div>
       {:else if data.files.length === 0}
         <div class="msg">No changes in this view.</div>
       {:else}

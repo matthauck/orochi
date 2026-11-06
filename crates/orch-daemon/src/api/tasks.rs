@@ -57,6 +57,9 @@ struct CreateReq {
     permission_mode: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    /// Lease a worktree slot up front instead of starting in the shared main checkout.
+    #[serde(default)]
+    worktree: bool,
 }
 
 pub async fn create(
@@ -77,6 +80,7 @@ pub async fn create(
                 model: req.model,
                 effort: req.effort,
             },
+            worktree: req.worktree,
         })
         .await?;
     Ok((StatusCode::CREATED, Json(view)))

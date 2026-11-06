@@ -149,7 +149,10 @@ impl Env {
 
     async fn new_task(&self, repo_id: &str, prompt: &str) -> Value {
         let (st, v) = self
-            .post("/api/tasks", json!({"repo_id": repo_id, "prompt": prompt}))
+            .post(
+                "/api/tasks",
+                json!({"repo_id": repo_id, "prompt": prompt, "worktree": true}),
+            )
             .await;
         assert_eq!(st, 201, "{v}");
         v
@@ -784,25 +787,19 @@ async fn dropped_longpoll_denies_permission() {
 }
 
 #[tokio::test]
-async fn done_releases_slot_and_starts_queued_task() {
+async fn done_releases_slot_and_trims_the_extra_one() {
     let e = setup_with(FakeHarness::new(), 1).await;
     let repo = e.add_repo().await;
     let rid = repo["repo"]["id"].as_str().unwrap().to_string();
     let a = e.new_task(&rid, "task a").await;
     let aid = a["id"].as_str().unwrap().to_string();
     assert!(a["slot_id"].is_string());
+    // pool_size is 1 and slot 00 is taken: B gets a new slot instead of queueing
     let b = e.new_task(&rid, "task b").await;
     let bid = b["id"].as_str().unwrap().to_string();
-    assert!(b["slot_id"].is_null());
-    assert_eq!(b["turn"], "others");
+    assert_eq!(b["slot_name"], "01");
     let av = e.wait_turns(&aid, 1).await;
-    // queued task can't be messaged or diffed yet
-    let (st, _) = e
-        .post(&format!("/api/tasks/{bid}/messages"), json!({"text": "hi"}))
-        .await;
-    assert_eq!(st, 409);
-    let (st, _) = e.get(&format!("/api/tasks/{bid}/diff")).await;
-    assert_eq!(st, 409);
+    e.wait_turns(&bid, 1).await;
 
     // unsaved work blocks `done` unless forced
     let slot = e.slot_path(&rid, &av).await;
@@ -814,7 +811,6 @@ async fn done_releases_slot_and_starts_queued_task() {
         .as_str()
         .unwrap()
         .contains("uncommitted"));
-    assert!(e.task(&bid).await["slot_id"].is_null());
     let (st, done) = e
         .post(&format!("/api/tasks/{aid}/done?force=true"), Value::Null)
         .await;
@@ -823,11 +819,15 @@ async fn done_releases_slot_and_starts_queued_task() {
     assert!(done["done_at"].is_string());
     assert!(done["slot_id"].is_null());
 
-    // B gets the slot and runs
-    let bv = e.wait_turns(&bid, 1).await;
-    assert!(bv["slot_id"].is_string());
-    assert_eq!(bv["slot_name"], "00");
-    assert!(!slot.join("scratch.txt").exists(), "slot was reset");
+    // B keeps running in 01; the released slot 00 is beyond pool_size (1) and was removed
+    let bv = e.task(&bid).await;
+    assert_eq!(bv["slot_name"], "01");
+    assert!(
+        !slot.exists(),
+        "the extra slot was removed once released clean"
+    );
+    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
+    assert_eq!(slots.as_array().unwrap().len(), 1, "{slots}");
     // A is gone from the default list, present with include_done
     let (_, list) = e.get("/api/tasks").await;
     assert_eq!(list.as_array().unwrap().len(), 1);
@@ -960,7 +960,10 @@ async fn restart_denies_stale_permissions() {
     let aid = a["id"].as_str().unwrap().to_string();
     e.wait_turns(&aid, 1).await;
     let b = e.new_task(&rid, "b").await;
-    assert!(b["slot_id"].is_null());
+    assert!(
+        b["slot_id"].is_string(),
+        "the pool grows instead of queueing"
+    );
     let session = e
         .store
         .latest_session_for_task(&TaskId(aid.clone()))
@@ -1420,132 +1423,393 @@ async fn pending_resets(e: &Env) -> usize {
         .len()
 }
 
-#[tokio::test]
-async fn discarded_reset_proposes_another_dirty_slot_promptly() {
-    let e = setup_with(FakeHarness::new(), 2).await;
-    let repo = e.add_repo().await;
-    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
-    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
-    for (i, s) in slots.as_array().unwrap().iter().enumerate() {
-        std::fs::write(
-            PathBuf::from(s["path"].as_str().unwrap()).join("wip.txt"),
-            format!("wip {i}"),
-        )
-        .unwrap();
-        let sid = orch_core::SlotId(s["id"].as_str().unwrap().to_string());
-        e.store.mark_slot_dirty(&sid).await.unwrap();
-    }
-    let t = e.new_task(&rid, "needs a slot").await;
-    assert!(t["slot_id"].is_null());
-    let first = e.get("/api/drafts?kind=reset_slot&status=pending").await.1;
-    assert_eq!(first.as_array().unwrap().len(), 1);
-    let first_slot = first[0]["payload"]["slot_name"]
-        .as_str()
+async fn slots_of(e: &Env, rid: &str) -> Vec<Value> {
+    e.get(&format!("/api/repos/{rid}/slots"))
+        .await
+        .1
+        .as_array()
         .unwrap()
-        .to_string();
-    let did = first[0]["id"].as_str().unwrap().to_string();
-    let (st, _) = e
-        .post(&format!("/api/drafts/{did}/discard"), json!({}))
+        .clone()
+}
+
+async fn new_task_main(e: &Env, rid: &str, prompt: &str) -> Value {
+    let (st, v) = e
+        .post("/api/tasks", json!({"repo_id": rid, "prompt": prompt}))
         .await;
-    assert_eq!(st, 200);
-    // No further dispatch needed: the other dirty slot is proposed right away.
-    let second = e.get("/api/drafts?kind=reset_slot&status=pending").await.1;
-    assert_eq!(second.as_array().unwrap().len(), 1, "{second:?}");
-    let second_slot = second[0]["payload"]["slot_name"].as_str().unwrap();
-    assert_ne!(second_slot, first_slot);
-    // Discarding that one too ends it: both were declined and nothing changed.
-    let did = second[0]["id"].as_str().unwrap().to_string();
-    e.post(&format!("/api/drafts/{did}/discard"), json!({}))
-        .await;
-    assert_eq!(pending_resets(&e).await, 0);
-    // A new task queued for the repo asks again.
-    e.new_task(&rid, "another").await;
-    assert_eq!(pending_resets(&e).await, 1);
+    assert_eq!(st, 201, "{v}");
+    v
 }
 
 #[tokio::test]
-async fn dirty_slot_needs_approved_reset_before_lease() {
+async fn pool_grows_beyond_pool_size_and_extra_slots_go_when_released_clean() {
     let e = setup_with(FakeHarness::new(), 1).await;
     let repo = e.add_repo().await;
     let rid = repo["repo"]["id"].as_str().unwrap().to_string();
-    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
+    let mut ids = vec![];
+    for i in 0..3 {
+        let t = e.new_task(&rid, &format!("task {i}")).await;
+        assert!(t["slot_id"].is_string(), "{t}");
+        ids.push(t["id"].as_str().unwrap().to_string());
+    }
+    let names: Vec<_> = slots_of(&e, &rid)
+        .await
+        .iter()
+        .map(|s| s["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, vec!["00", "01", "02"]);
+    for id in &ids {
+        e.wait_turns(id, 1).await;
+    }
+    // Finishing clean tasks shrinks the pool back to pool_size (1).
+    for id in &ids {
+        let (st, _) = e.post(&format!("/api/tasks/{id}/done"), json!({})).await;
+        assert_eq!(st, 200);
+    }
+    let slots = slots_of(&e, &rid).await;
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    assert_eq!(slots[0]["state"], "free");
+}
+
+#[tokio::test]
+async fn extra_slot_with_unsaved_work_is_kept_and_swept_later() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let a = e.new_task(&rid, "a").await;
+    let b = e.new_task(&rid, "b").await;
+    let (aid, bid) = (
+        a["id"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    e.wait_turns(&bid, 1).await;
+    let bpath = e.slot_path(&rid, &b).await;
+    std::fs::write(bpath.join("wip.txt"), "precious").unwrap();
+    // Forced done resets b's slot (the user chose to discard); to model "kept dirty", mark it
+    // dirty the way a failed release does.
+    let sid = orch_core::SlotId(b["slot_id"].as_str().unwrap().to_string());
+    e.store.mark_slot_dirty(&sid).await.unwrap();
+    e.store
+        .update_task(
+            &TaskId(bid.clone()),
+            &orch_store::TaskPatch {
+                slot_id: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    e.store.release_slot(&sid, false).await.unwrap();
+    e.wait_turns(&aid, 1).await;
+    let (st, _) = e.post(&format!("/api/tasks/{aid}/done"), json!({})).await;
+    assert_eq!(st, 200);
+    let rid_c = orch_core::RepoId(rid.clone());
+    let repo_row = e.store.get_repo(&rid_c).await.unwrap();
+    assert_eq!(e.state.trim_all_pools().await, 0);
+    let slots = slots_of(&e, &rid).await;
+    // 00 (free) was trimmed or kept as the only warm one; the dirty extra is never removed.
+    assert!(slots
+        .iter()
+        .any(|s| s["name"] == "01" && s["state"] == "dirty"));
+    assert!(bpath.join("wip.txt").exists(), "dirty work survives");
+    let _ = repo_row;
+}
+
+#[tokio::test]
+async fn dirty_slot_is_offered_for_reset_but_never_blocks_a_new_task() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let slots = slots_of(&e, &rid).await;
     let sid = orch_core::SlotId(slots[0]["id"].as_str().unwrap().to_string());
     let spath = PathBuf::from(slots[0]["path"].as_str().unwrap());
     std::fs::write(spath.join("precious.txt"), "wip").unwrap();
     e.store.mark_slot_dirty(&sid).await.unwrap();
 
-    // The task queues; nothing is reset; a reset_slot draft appears with the status.
+    // The task does not wait: it gets a new slot 01, and a reset_slot draft appears.
     let t = e.new_task(&rid, "needs a slot").await;
     let tid = t["id"].as_str().unwrap().to_string();
-    assert!(t["slot_id"].is_null());
+    assert_eq!(t["slot_name"], "01");
+    e.wait_turns(&tid, 1).await;
     let (_, drafts) = e.get("/api/drafts?kind=reset_slot").await;
     let drafts = drafts.as_array().unwrap();
     assert_eq!(drafts.len(), 1, "{drafts:?}");
     let d = &drafts[0];
-    assert_eq!(d["kind"], "reset_slot");
-    assert_eq!(d["task_id"], tid.as_str());
     assert_eq!(d["payload"]["slot_name"], "00");
-    assert!(d["payload"]["summary"]
-        .as_str()
-        .unwrap()
-        .contains("uncommitted"));
     assert!(d["title"]
         .as_str()
         .unwrap()
         .starts_with("Reset slot 00 (dirty:"));
     assert!(spath.join("precious.txt").exists());
-    // no duplicate proposal for a second queued task
+    // no duplicate while one is pending
     e.new_task(&rid, "second").await;
-    assert_eq!(
-        e.get("/api/drafts?kind=reset_slot")
-            .await
-            .1
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    // it shows up in the inbox
-    let (_, inbox) = e.get("/api/inbox").await;
-    assert!(inbox.to_string().contains("Reset slot"), "{inbox}");
+    assert_eq!(pending_resets(&e).await, 1);
 
-    // Discard: still nothing reset.
+    // Discard: nothing reset; not proposed again while unchanged...
     let did = d["id"].as_str().unwrap().to_string();
     let (st, _) = e
         .post(&format!("/api/drafts/{did}/discard"), json!({}))
         .await;
     assert_eq!(st, 200);
     assert!(spath.join("precious.txt").exists());
-    assert!(e.task(&tid).await["slot_id"].is_null());
-
-    // Discarding re-evaluated the queue at once, but the same dirty slot is not proposed again
-    // (neither promptly nor on later dispatches) while its state is unchanged.
-    assert_eq!(pending_resets(&e).await, 0, "no loop of re-proposals");
-    e.state
-        .dispatch_queue(&orch_core::RepoId::from(rid.clone()))
-        .await;
     assert_eq!(pending_resets(&e).await, 0);
-    // The slot changed (more work in it): the next dispatch asks again, and it can be approved:
-    // reset + lease to the OLDEST task.
-    std::fs::write(spath.join("more.txt"), "more").unwrap();
-    e.state
-        .dispatch_queue(&orch_core::RepoId::from(rid.clone()))
-        .await;
+    // ...but a new task that needs a slot asks again, and approving resets and frees it.
+    e.new_task(&rid, "third").await;
     let (_, drafts) = e.get("/api/drafts?kind=reset_slot&status=pending").await;
     let did = drafts[0]["id"].as_str().unwrap().to_string();
     let (st, ap) = e
         .post(&format!("/api/drafts/{did}/approve"), json!({}))
         .await;
     assert_eq!(st, 200, "{ap}");
-    assert_eq!(ap["status"], "approved");
     assert!(!spath.join("precious.txt").exists(), "slot was reset");
-    let tv = e.wait_turns(&tid, 1).await;
-    assert_eq!(tv["slot_name"], "00");
-    // approving twice is a conflict
+    let s0 = slots_of(&e, &rid)
+        .await
+        .into_iter()
+        .find(|s| s["name"] == "00")
+        .unwrap();
+    assert_eq!(s0["state"], "free");
     let (st, _) = e
         .post(&format!("/api/drafts/{did}/approve"), json!({}))
         .await;
     assert_eq!(st, 409);
+}
+
+#[tokio::test]
+async fn task_without_worktree_starts_in_main_and_leases_nothing() {
+    let e = setup_with(FakeHarness::new(), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let t = new_task_main(&e, &rid, "just read a file").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    assert!(t["slot_id"].is_null() && t["slot_name"].is_null(), "{t}");
+    let v = e.wait_turns(&tid, 1).await;
+    assert!(v["branch"].is_null() && v["base_commit"].is_null());
+    // The session runs in the clone root (not a worktree); wt/main is there to read and no
+    // pool slot is leased.
+    let main = root.join("wt").join("main");
+    assert!(main.join("README.md").exists());
+    let specs = e.fake.specs();
+    assert_eq!(specs[0].cwd, root);
+    assert!(specs[0]
+        .env
+        .iter()
+        .any(|(k, v)| k == "ORCH_SESSION_ID" && v == specs[0].session_id.as_str()));
+    // The clone root carries the WorktreeCreate / WorktreeRemove hooks for plain claude runs.
+    let local: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".claude/settings.local.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(local["hooks"]["WorktreeCreate"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("hook-worktree create"));
+    assert!(specs[0]
+        .append_system_prompt
+        .as_deref()
+        .unwrap()
+        .contains("EnterWorktree"));
+    let slots = slots_of(&e, &rid).await;
+    assert_eq!(slots.len(), 2);
+    assert!(slots.iter().all(|s| s["state"] == "free"));
+    // Diff tab state: 200 with no_worktree instead of an error.
+    let (st, d) = e.get(&format!("/api/tasks/{tid}/diff")).await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(d["no_worktree"], true);
+    assert_eq!(d["files"], json!([]));
+    // A second task shares main.
+    let t2 = new_task_main(&e, &rid, "also read").await;
+    e.wait_turns(t2["id"].as_str().unwrap(), 1).await;
+    assert_eq!(e.fake.specs()[1].cwd, root);
+}
+
+#[tokio::test]
+async fn plain_claude_session_in_a_clone_leases_and_returns_a_pooled_worktree() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    // Adding the repo already installed the hooks (no task or daemon restart needed).
+    assert!(root.join(".claude/settings.local.json").exists());
+    // Two plain sessions at once on a pool of one: the pool grows instead of refusing.
+    let enter = |cs: &'static str| json!({"claude_session_id": cs, "cwd": root.join("wt").join("main"), "name": "spike"});
+    let (st, a) = e.post("/internal/enter-worktree", enter("cs-1")).await;
+    assert_eq!(st, 200, "{a}");
+    let (st, b) = e.post("/internal/enter-worktree", enter("cs-2")).await;
+    assert_eq!(st, 200, "{b}");
+    assert_ne!(a["path"], b["path"]);
+    assert_ne!(a["branch"], b["branch"]);
+    let pa = PathBuf::from(a["path"].as_str().unwrap());
+    assert!(pa.join("README.md").exists());
+    assert!(pa.join(".claude/settings.local.json").exists());
+    // Idempotent per Claude session.
+    let (_, again) = e.post("/internal/enter-worktree", enter("cs-1")).await;
+    assert_eq!(again["path"], a["path"]);
+    assert_eq!(again["created"], false);
+    // The hooks file does not make the slot look dirty, so a clean exit releases it.
+    let (st, x) = e
+        .post(
+            "/internal/exit-worktree",
+            json!({"claude_session_id": "cs-1", "path": a["path"]}),
+        )
+        .await;
+    assert_eq!(st, 200, "{x}");
+    assert_eq!(x["released"], true, "{x}");
+    // Unsaved work is never thrown away: the slot is parked as dirty.
+    let pb = PathBuf::from(b["path"].as_str().unwrap());
+    std::fs::write(pb.join("wip.txt"), "x").unwrap();
+    let (_, y) = e
+        .post(
+            "/internal/exit-worktree",
+            json!({"claude_session_id": "cs-2"}),
+        )
+        .await;
+    assert_eq!(y["released"], false, "{y}");
+    assert!(pb.join("wip.txt").exists());
+    let slots = slots_of(&e, &rid).await;
+    assert!(slots.iter().any(|s| s["state"] == "dirty"), "{slots:?}");
+    // Outside any clone: an error the hook answers with its local fallback.
+    let (st, _) = e
+        .post(
+            "/internal/enter-worktree",
+            json!({"claude_session_id": "cs-3", "cwd": "/"}),
+        )
+        .await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn main_checkout_fast_forwards_when_clean_and_warns_when_dirty() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let main = root.join("wt").join("main");
+    let t = new_task_main(&e, &rid, "first").await;
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+    // New commit upstream: a clean main is fast-forwarded at the next task start.
+    std::fs::write(e.remote.join("new.txt"), "n").unwrap();
+    git(&e.remote, &["add", "-A"]);
+    git(&e.remote, &["commit", "-q", "-m", "more"]);
+    let t = new_task_main(&e, &rid, "second").await;
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+    assert!(main.join("new.txt").exists());
+    // Dirty main is never reset; the task gets a warning.
+    std::fs::write(e.remote.join("newer.txt"), "n").unwrap();
+    git(&e.remote, &["add", "-A"]);
+    git(&e.remote, &["commit", "-q", "-m", "even more"]);
+    std::fs::write(main.join("README.md"), "local edit").unwrap();
+    let t = new_task_main(&e, &rid, "third").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    assert!(!main.join("newer.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(main.join("README.md")).unwrap(),
+        "local edit"
+    );
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert!(
+        tr.to_string().contains("main checkout was not updated"),
+        "{tr}"
+    );
+}
+
+#[tokio::test]
+async fn enter_worktree_leases_on_demand_idempotently_and_snapshots_the_slot() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let t = new_task_main(&e, &rid, "fix the flaky test").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let (st, a) = e
+        .post(
+            "/internal/enter-worktree",
+            json!({"session_id": session.id.as_str(), "name": "whatever"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert_eq!(a["created"], true);
+    let path = PathBuf::from(a["path"].as_str().unwrap());
+    assert!(path.is_absolute() && path.join("README.md").exists());
+    assert_eq!(a["branch"], "tester/fix-the-flaky-test");
+    assert_ne!(path, root.join("wt").join("main"));
+    // idempotent
+    let (_, b) = e
+        .post(
+            "/internal/enter-worktree",
+            json!({"session_id": session.id.as_str()}),
+        )
+        .await;
+    assert_eq!(b["created"], false);
+    assert_eq!(b["path"], a["path"]);
+    let v = e.task(&tid).await;
+    assert_eq!(v["slot_name"], a["slot_name"]);
+    assert_eq!(v["branch"], "tester/fix-the-flaky-test");
+    assert!(v["base_commit"].is_string());
+    // snapshot hook snapshots the worktree, diff shows the edit
+    std::fs::write(path.join("edit.txt"), "edited\n").unwrap();
+    let (st, s) = e
+        .post(
+            "/internal/snapshot",
+            json!({"task_id": tid, "reason": "manual"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{s}");
+    assert_eq!(s["created"], true);
+    let (_, d) = e.get(&format!("/api/tasks/{tid}/diff")).await;
+    assert!(d["no_worktree"].is_null());
+    let files: Vec<_> = d["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(files, vec!["edit.txt"]);
+    // exit with unsaved work keeps the slot; once clean it is released
+    let (_, x) = e
+        .post(
+            "/internal/exit-worktree",
+            json!({"session_id": session.id.as_str(), "path": a["path"]}),
+        )
+        .await;
+    assert_eq!(x["released"], false, "{x}");
+    assert!(path.join("edit.txt").exists());
+    std::fs::remove_file(path.join("edit.txt")).unwrap();
+    let (_, x) = e
+        .post(
+            "/internal/exit-worktree",
+            json!({"session_id": session.id.as_str(), "path": a["path"]}),
+        )
+        .await;
+    assert_eq!(x["released"], true, "{x}");
+    assert!(e.task(&tid).await["slot_id"].is_null());
+}
+
+#[tokio::test]
+async fn review_tasks_and_worktree_flag_lease_a_slot_at_creation() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    // worktree: true -> slot now (shown by new_task)
+    let t = e.new_task(&rid, "wants one").await;
+    assert!(t["slot_id"].is_string());
+    // kind=review without a PR still gets its own slot
+    let (st, r) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "review it", "kind": "review"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{r}");
+    assert!(r["slot_id"].is_string(), "{r}");
+    assert_ne!(r["slot_id"], t["slot_id"]);
 }
 
 #[tokio::test]
@@ -1723,6 +1987,7 @@ async fn create_task_validates_harness_and_tmux_availability() {
             pr_number: None,
             harness: Some("claude-tmux".into()),
             settings: Default::default(),
+            worktree: false,
         })
         .await
         .unwrap_err();
@@ -2236,6 +2501,7 @@ async fn bypass_permissions_needs_config_opt_in() {
             kind: None,
             pr_number: None,
             harness: None,
+            worktree: false,
             settings: orch_daemon::TaskSettingsInput {
                 permission_mode: Some("bypassPermissions".into()),
                 ..Default::default()

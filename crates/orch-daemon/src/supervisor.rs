@@ -6,8 +6,7 @@ use crate::state::{lock, AppState};
 use futures::StreamExt;
 use orch_core::transcript::{RestoredMessage, SystemLevel, WithdrawReason};
 use orch_core::{
-    AgentState, Event, Session, SessionId, Slot, Task, TaskId, TranscriptEntry, TranscriptKind,
-    Usage,
+    AgentState, Event, Session, SessionId, Task, TaskId, TranscriptEntry, TranscriptKind, Usage,
 };
 use orch_harness::{HarnessEvent, HarnessSession, SessionSpec, UserMessage};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -145,19 +144,27 @@ impl AppState {
     pub(crate) async fn spawn_session(
         self: &Arc<Self>,
         task: &Task,
-        slot: &Slot,
+        cwd: &std::path::Path,
         session: &Session,
         resume_id: Option<&str>,
         initial_prompt: Option<String>,
     ) -> ApiResult<Arc<SessionHandle>> {
         self.enforce_capacity().await;
-        let mut spec = SessionSpec::new(slot.path.clone(), session.id.clone(), task.id.clone());
+        let mut spec = SessionSpec::new(cwd.to_path_buf(), session.id.clone(), task.id.clone());
+        let in_slot = self.store.slot_for_task(&task.id).await?.is_some();
+        spec.append_system_prompt = Some(crate::worktrees::worktree_prompt(in_slot));
         spec.initial_prompt = initial_prompt.clone();
         let (mode, model, effort) = self.session_settings(task)?;
         spec.permission_mode = mode;
         spec.model = model;
         spec.effort = effort;
+        // The clone's WorktreeCreate hook tells orch sessions apart from plain `claude` runs
+        // by ORCH_SESSION_ID; (re)install it so the session's cwd always has it.
+        if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
+            self.install_clone_hooks(&repo, cwd);
+        }
         spec.env = vec![
+            ("ORCH_SESSION_ID".into(), session.id.as_str().to_string()),
             ("ORCH_DAEMON_URL".into(), self.info.url.clone()),
             (
                 "ORCH_TOKEN_FILE".into(),
@@ -209,9 +216,7 @@ impl AppState {
             return Ok(h);
         }
         let task = self.task_not_done(task_id).await?;
-        let slot = self.store.slot_for_task(task_id).await?.ok_or_else(|| {
-            ApiError::Conflict("task is queued waiting for a free worktree".into())
-        })?;
+        let cwd = self.task_cwd(&task).await?;
         let session = match self.store.latest_session_for_task(task_id).await? {
             Some(s) => s,
             None => {
@@ -223,7 +228,7 @@ impl AppState {
         if resume.is_some() {
             tracing::info!(%task_id, "resuming session");
         }
-        self.spawn_session(&task, &slot, &session, resume.as_deref(), None)
+        self.spawn_session(&task, &cwd, &session, resume.as_deref(), None)
             .await
     }
 
@@ -579,10 +584,10 @@ impl AppState {
             let Ok(task) = self.store.get_task(&s.task_id).await else {
                 continue;
             };
-            let Ok(Some(slot)) = self.store.slot_for_task(&task.id).await else {
-                continue;
-            };
-            self.start_watcher(&task, &slot).await;
+            let slot = self.store.slot_for_task(&task.id).await.ok().flatten();
+            if let Some(slot) = &slot {
+                self.start_watcher(&task, slot).await;
+            }
             if matches!(s.state, AgentState::Running | AgentState::WaitingPermission) {
                 self.system_note(
                     &task.id,
@@ -619,8 +624,18 @@ impl AppState {
             if lock(&self.sessions).len() >= self.config.max_sessions as usize {
                 continue; // resumed lazily on the next message
             }
+            let cwd = match &slot {
+                Some(slot) => slot.path.clone(),
+                None => match self.task_cwd(&task).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(task = %task.id, error = %e, "no checkout to resume in");
+                        continue;
+                    }
+                },
+            };
             let _g = self.spawn_lock.lock().await;
-            if let Err(e) = self.spawn_session(&task, &slot, &s, Some(&hid), None).await {
+            if let Err(e) = self.spawn_session(&task, &cwd, &s, Some(&hid), None).await {
                 tracing::warn!(task = %task.id, error = %e, "resume failed");
                 self.system_note(
                     &task.id,

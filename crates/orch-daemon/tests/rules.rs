@@ -694,7 +694,7 @@ async fn push_draft_approval_pushes_branch_to_bare_remote() {
     let (_, t) = e
         .post(
             "/api/tasks",
-            json!({"repo_id": rid, "prompt": "Make a change"}),
+            json!({"repo_id": rid, "prompt": "Make a change", "worktree": true}),
         )
         .await;
     let tid = t["id"].as_str().unwrap().to_string();
@@ -837,7 +837,7 @@ async fn open_pr_draft_calls_forge_only_on_approval() {
     let (_, t) = e
         .post(
             "/api/tasks",
-            json!({"repo_id": rid, "prompt": "Make a change"}),
+            json!({"repo_id": rid, "prompt": "Make a change", "worktree": true}),
         )
         .await;
     let tid = t["id"].as_str().unwrap().to_string();

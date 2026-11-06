@@ -24,9 +24,10 @@ mod supervisor;
 mod task_settings;
 mod tasks;
 pub mod webhook;
+mod worktrees;
 
 pub use api::router;
-pub use mcp::{hook_permission, mcp_approve};
+pub use mcp::{hook_permission, hook_worktree, mcp_approve};
 pub use state::{AppState, DaemonInfo, Resolution};
 pub use supervisor::{ExitMode, SessionHandle};
 pub use task_settings::{TaskSettingsChange, TaskSettingsInput};
@@ -265,7 +266,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         );
     }
     state.recover().await.context("recovering sessions")?;
-    state.dispatch_all_queues().await;
+    state.install_all_clone_hooks().await;
+    state.start_unstarted_tasks().await;
     spawn_maintenance(state.clone());
     let hub = notify::hub_from_config(&state.config.notifications, &data_dir);
     state.set_notifier(hub.clone());

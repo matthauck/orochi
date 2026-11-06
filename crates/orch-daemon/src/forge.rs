@@ -963,6 +963,7 @@ impl AppState {
                 pr_number: Some(key.number),
                 harness: None,
                 settings: Default::default(),
+                worktree: true,
             })
             .await?;
         self.audit(

@@ -421,6 +421,8 @@ export interface DiffResponse {
   to_commit: string | null;
   stats: { files: number; additions: number; deletions: number };
   files: DiffFile[];
+  /** The task works at the clone root and has not entered a worktree yet. */
+  no_worktree?: boolean;
 }
 
 export interface UsageResponse {

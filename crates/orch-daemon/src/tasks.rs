@@ -1,4 +1,5 @@
-//! Task lifecycle: create -> lease -> prepare -> session; queueing; done.
+//! Task lifecycle: create -> (shared main checkout | leased slot) -> session; entering a
+//! worktree on demand; done.
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -22,6 +23,9 @@ pub struct CreateTask {
     pub harness: Option<String>,
     /// Per-task Claude settings; `None` fields use the config defaults.
     pub settings: crate::TaskSettingsInput,
+    /// Lease a worktree slot up front instead of starting in the shared main checkout. Review
+    /// tasks and PR tasks always do.
+    pub worktree: bool,
 }
 
 /// Harness names a task or config may select.
@@ -44,7 +48,7 @@ fn derive_title(prompt: &str) -> String {
     t
 }
 
-fn describe_unsafe(status: &orch_git::SlotStatus) -> String {
+pub(crate) fn describe_unsafe(status: &orch_git::SlotStatus) -> String {
     let mut parts = Vec::new();
     if !status.unpushed.is_empty() {
         parts.push(format!(
@@ -127,57 +131,11 @@ impl AppState {
         self.emit_task_updated(&task.id).await?;
         self.publish(Event::TranscriptAppended { entry });
         self.publish(Event::InboxChanged);
-        // A newly queued task re-opens the question for slots the user declined to reset.
-        if let Ok(slots) = self.store.list_slots(&req.repo_id).await {
-            let mut declined = crate::state::lock(&self.declined_resets);
-            for s in slots {
-                declined.remove(s.id.as_str());
-            }
-        }
-        self.dispatch_queue(&req.repo_id).await;
+        // Review and PR tasks check out a PR head, so they need a slot of their own now; others
+        // start in the shared main checkout unless a worktree was asked for.
+        let want_slot = req.worktree || task.kind == TaskKind::Review || task.pr_number.is_some();
+        self.start_task(task.clone(), want_slot).await;
         Ok(self.store.get_task_view(&task.id).await?)
-    }
-
-    /// Give free slots of `repo_id` to queued tasks, oldest first.
-    pub async fn dispatch_queue(self: &Arc<Self>, repo_id: &RepoId) {
-        let _g = self.queue_lock.lock().await;
-        let mut queued: Vec<Task> = match self
-            .store
-            .list_tasks(&TaskFilter {
-                repo_id: Some(repo_id.clone()),
-                ..Default::default()
-            })
-            .await
-        {
-            Ok(v) => v.into_iter().filter(|t| t.slot_id.is_none()).collect(),
-            Err(e) => {
-                tracing::warn!(error = %e, "list queued tasks failed");
-                return;
-            }
-        };
-        queued.sort_by_key(|t| (t.created_at, t.id.clone()));
-        for task in queued {
-            match self.store.lease_free_slot(repo_id, &task.id).await {
-                Ok(Some(slot)) => self.launch_leased(task, slot).await,
-                Ok(None) => {
-                    self.propose_slot_reset(repo_id, &task).await;
-                    break;
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "lease slot failed");
-                    break;
-                }
-            }
-        }
-    }
-
-    /// Dispatch every repo's queue (startup).
-    pub async fn dispatch_all_queues(self: &Arc<Self>) {
-        if let Ok(repos) = self.store.list_repos().await {
-            for r in repos {
-                self.dispatch_queue(&r.id).await;
-            }
-        }
     }
 
     /// Which harness a new session of `task` uses: the task's own choice, then the repo's
@@ -289,7 +247,7 @@ impl AppState {
         });
     }
 
-    async fn pick_branch(&self, task: &Task) -> ApiResult<String> {
+    pub(crate) async fn pick_branch(&self, task: &Task) -> ApiResult<String> {
         let name = orch_git::branch_name(&self.config.branch_prefix, &task.title);
         let all = self
             .store
@@ -311,7 +269,7 @@ impl AppState {
 
     /// Branch for a PR task: work tasks use the PR's head branch (so pushes update the PR),
     /// review tasks a unique throwaway name.
-    async fn pick_pr_branch(
+    pub(crate) async fn pick_pr_branch(
         &self,
         task: &Task,
         repo: &orch_core::Repo,
@@ -371,22 +329,26 @@ impl AppState {
             .await?;
         self.emit_task_updated_quiet(&task.id).await;
         self.start_watcher(&task, slot).await;
-        let prompt = self
+        let prompt = self.first_prompt(&task.id).await?;
+        let _g = self.spawn_lock.lock().await;
+        self.spawn_session(&task, &slot.path, session, None, prompt)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn first_prompt(&self, task_id: &TaskId) -> ApiResult<Option<String>> {
+        Ok(self
             .store
-            .list_transcript(&task.id, 0, Some(1))
+            .list_transcript(task_id, 0, Some(1))
             .await?
             .into_iter()
             .find_map(|e| match e.kind {
                 TranscriptKind::UserMessage { text, .. } => Some(text),
                 _ => None,
-            });
-        let _g = self.spawn_lock.lock().await;
-        self.spawn_session(&task, slot, session, None, prompt)
-            .await?;
-        Ok(())
+            }))
     }
 
-    /// Mark a task done: stop the session, release the slot, prune, start queued work.
+    /// Mark a task done: stop the session, release its slot (if it has one) and prune.
     pub async fn finish_task(
         self: &Arc<Self>,
         task_id: &TaskId,
@@ -461,7 +423,7 @@ impl AppState {
         .await;
         self.emit_task_updated_quiet(task_id).await;
         self.publish(Event::InboxChanged);
-        self.dispatch_queue(&repo.id).await;
+        self.trim_pool(&repo).await;
         Ok(self.store.get_task_view(task_id).await?)
     }
 
@@ -469,6 +431,7 @@ impl AppState {
     /// and the audit log are kept forever. Returns (snapshot refs, forge events) removed.
     pub async fn run_retention_sweep(&self) -> (usize, u64) {
         let refs = self.prune_expired_snapshots().await;
+        self.trim_all_pools().await;
         let days = self.config.forge_event_retention_days;
         let events = if days == 0 {
             0

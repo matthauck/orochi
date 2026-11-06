@@ -6,8 +6,8 @@
 
 pub mod transcript;
 
+use crate::claude::{allowed_tools, parse_version, MIN_CLAUDE_VERSION};
 use crate::claude::{claude_version, shell_quote, write_private, ClaudeAdapter, ClaudeConfig};
-use crate::claude::{parse_version, DRAFT_TOOLS, MIN_CLAUDE_VERSION};
 use crate::types::*;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -195,7 +195,7 @@ impl TmuxClaudeAdapter {
         }
         a.extend(["--permission-mode".into(), spec.permission_mode.clone()]);
         a.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
-        a.extend(["--allowedTools".into(), DRAFT_TOOLS.join(",")]);
+        a.extend(["--allowedTools".into(), allowed_tools()]);
         if let Some(m) = &spec.model {
             a.extend(["--model".into(), m.clone()]);
         }
@@ -223,6 +223,8 @@ impl TmuxClaudeAdapter {
             shell_quote(&c.daemon_url),
             shell_quote(&c.token_file.display().to_string()),
         )}]);
+        // WorktreeCreate / WorktreeRemove live in each clone's `.claude/settings.local.json`
+        // (installed by the daemon), so a plain `claude` run there uses the pool too.
         json!({"hooks": {
             "Stop": [{"hooks": snap}],
             "PostToolUse": [{"matcher": "*", "hooks": snap}],

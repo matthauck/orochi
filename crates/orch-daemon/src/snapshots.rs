@@ -21,11 +21,33 @@ impl AppState {
         let lock_arc = self.snapshot_lock(task_id);
         let _g = lock_arc.lock().await;
         let task = self.store.get_task(task_id).await?;
-        let Some(slot) = self.store.slot_for_task(task_id).await? else {
-            return Ok(None);
-        };
-        let Some(base) = task.base_commit.clone() else {
-            return Ok(None);
+        let slot = self.store.slot_for_task(task_id).await?;
+        let (Some(slot), Some(base)) = (slot, task.base_commit.clone()) else {
+            // The task is working in the shared main checkout (no worktree yet): nothing to
+            // snapshot, but a finished turn is still recorded (without a snapshot ref) so turn
+            // counts, summaries and usage keep working. Hooks never create such turns.
+            if only_if_changed {
+                return Ok(None);
+            }
+            let n = self.store.next_turn_number(task_id).await?;
+            let rec = TurnRecord {
+                n,
+                task_id: task_id.clone(),
+                session_id,
+                snapshot_ref: None,
+                summary,
+                files_touched: vec![],
+                usage,
+                created_at: now(),
+            };
+            self.store.record_turn(&rec).await?;
+            self.publish(Event::TurnSnapshotted {
+                task_id: task_id.clone(),
+                turn: rec.clone(),
+            });
+            self.emit_task_updated_quiet(task_id).await;
+            self.publish(Event::InboxChanged);
+            return Ok(Some(rec));
         };
         let parent = match self.store.latest_turn(task_id).await? {
             Some(t) => t.snapshot_ref.unwrap_or_else(|| base.clone()),

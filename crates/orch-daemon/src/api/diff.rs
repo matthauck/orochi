@@ -61,10 +61,20 @@ pub async fn diff(
     // A finished task has no slot, but its snapshot refs live in the shared repo, so snapshot-to-snapshot
     // diffs still work; `to=live` then means "the latest snapshot".
     let slot = s.store.slot_for_task(&id).await?;
-    let base = task
-        .base_commit
-        .clone()
-        .ok_or_else(|| ApiError::Conflict("task worktree is still being prepared".into()))?;
+    // A task that has not entered a worktree works in the shared main checkout: nothing to diff.
+    // Not an error; clients show "No worktree yet".
+    let Some(base) = task.base_commit.clone() else {
+        return Ok(Json(json!({
+            "task_id": id,
+            "from": "base",
+            "to": "live",
+            "no_worktree": true,
+            "from_commit": "",
+            "to_commit": null,
+            "stats": {"files": 0, "additions": 0, "deletions": 0},
+            "files": [],
+        })));
+    };
     let from = q
         .get("from")
         .map(String::as_str)
@@ -82,11 +92,7 @@ pub async fn diff(
             resolve(&s, &task, &base, to, false).await?,
         ),
         None => {
-            if task.done_at.is_none() {
-                return Err(ApiError::Conflict(
-                    "task has no worktree slot (queued)".into(),
-                ));
-            }
+            // No slot (done, or the agent left its worktree): snapshots in the shared repo.
             let repo = s.store.get_repo(&task.repo_id).await?;
             let to_side = if to == "live" {
                 match s.store.latest_turn(&id).await? {

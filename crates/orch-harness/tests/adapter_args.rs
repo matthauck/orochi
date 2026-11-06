@@ -25,7 +25,7 @@ fn args_pin_required_flags() {
     assert!(has(&["--resume", "abc"]));
     assert!(has(&[
         "--allowedTools",
-        "mcp__orch__draft_review,mcp__orch__draft_reply,mcp__orch__propose_push,mcp__orch__propose_pr"
+        "mcp__orch__draft_review,mcp__orch__draft_reply,mcp__orch__propose_push,mcp__orch__propose_pr,EnterWorktree,ExitWorktree"
     ]));
     assert!(
         !args

@@ -17,6 +17,7 @@ pub const REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoConfig {
+    /// Slots kept warm. More are created on demand and removed again once released clean.
     pub pool_size: u32,
     /// Harness to use by default for tasks in this repo.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +334,9 @@ pub async fn list_slots(repo: &RepoInfo) -> Result<Vec<SlotInfo>> {
         let Some(name) = canon.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             continue;
         };
+        if name == crate::pool::MAIN_NAME {
+            continue; // the shared main checkout is not a pool slot
+        }
         slots.push(SlotInfo {
             path: wt.join(&name),
             name,

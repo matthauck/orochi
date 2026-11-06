@@ -578,7 +578,6 @@ impl AppState {
         self.publish_draft(&d, false).await;
         drop(g);
         if let DraftBody::ResetSlot {
-            repo_id,
             slot_id,
             head,
             uncommitted,
@@ -586,14 +585,12 @@ impl AppState {
             ..
         } = &d.body
         {
-            // Remember what was declined, then re-evaluate the queue right away: another dirty
-            // slot may be proposed, but not this one again until it changes.
+            // Remember what was declined: not proposed again until the slot changes or a new
+            // task needs a slot while none is free.
             lock(&self.declined_resets).insert(
                 slot_id.clone(),
                 reset_fingerprint(head.as_deref(), uncommitted, unpushed),
             );
-            self.dispatch_queue(&orch_core::RepoId::from(repo_id.clone()))
-                .await;
         }
         Ok(d)
     }
@@ -930,34 +927,13 @@ impl AppState {
                 slot.name
             )));
         }
-        // The draft's task if it is still queued, else the oldest queued task of the repo.
-        let mut queued: Vec<Task> = self
-            .store
-            .list_tasks(&orch_store::TaskFilter {
-                repo_id: Some(repo_id.clone()),
-                ..Default::default()
-            })
-            .await?
-            .into_iter()
-            .filter(|t| t.slot_id.is_none())
-            .collect();
-        queued.sort_by_key(|t| (t.created_at, t.id.clone()));
-        let task = queued
-            .iter()
-            .find(|t| Some(&t.id) == d.task_id.as_ref())
-            .or_else(|| queued.first())
-            .cloned()
-            .ok_or_else(|| ApiError::Conflict("no queued task needs a slot".into()))?;
+        // Forced release discards everything in the slot; it then returns to the pool (free).
+        // The pool never waits for it: a task that needed a slot got a new one already.
         let repo = self.store.get_repo(&repo_id).await?;
         let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         orch_git::release_slot(&slot.path, &repo.default_branch, &cfg, true).await?;
-        let leased = self
-            .store
-            .lease_reset_slot(&slot.id, &task.id)
-            .await?
-            .ok_or_else(|| ApiError::Conflict("slot was taken meanwhile".into()))?;
-        self.launch_leased(task.clone(), leased).await;
-        Ok(json!({"reset": {"slot": slot.name, "task_id": task.id}}))
+        self.store.release_slot(&slot.id, true).await?;
+        Ok(json!({"reset": {"slot": slot.name, "task_id": d.task_id}}))
     }
 }
 

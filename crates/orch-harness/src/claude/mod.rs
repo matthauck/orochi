@@ -131,7 +131,7 @@ impl ClaudeAdapter {
         a.extend(["--permission-mode".into(), spec.permission_mode.clone()]);
         a.extend(["--permission-prompt-tool".into(), APPROVE_TOOL.into()]);
         a.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
-        a.extend(["--allowedTools".into(), DRAFT_TOOLS.join(",")]);
+        a.extend(["--allowedTools".into(), allowed_tools()]);
         if let Some(id) = resume {
             a.extend(["--resume".into(), id.into()]);
         }
@@ -171,6 +171,8 @@ impl ClaudeAdapter {
             shell_quote(spec.task_id.as_str())
         );
         let hook = json!([{"type": "command", "command": cmd}]);
+        // WorktreeCreate / WorktreeRemove live in each clone's `.claude/settings.local.json`
+        // (installed by the daemon), so a plain `claude` run there uses the pool too.
         json!({"hooks": {
             "Stop": [{"hooks": hook}],
             "PostToolUse": [{"matcher": "*", "hooks": hook}],
@@ -452,6 +454,21 @@ impl Drop for ClaudeSession {
             }
         }
     }
+}
+
+/// Claude Code's worktree tools. Pre-allowed: entering a worktree goes through the
+/// `WorktreeCreate` hook (`orch hook-worktree`, in the clone's settings), which the daemon
+/// controls.
+pub const WORKTREE_TOOLS: [&str; 2] = ["EnterWorktree", "ExitWorktree"];
+
+/// `--allowedTools` value shared by both harnesses.
+pub(crate) fn allowed_tools() -> String {
+    DRAFT_TOOLS
+        .iter()
+        .chain(WORKTREE_TOOLS.iter())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub(crate) fn shell_quote(s: &str) -> String {

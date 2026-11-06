@@ -185,6 +185,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         // internal
         .route("/internal/permissions", post(internal::permissions))
         .route("/internal/snapshot", post(internal::snapshot))
+        .route("/internal/enter-worktree", post(internal::enter_worktree))
+        .route("/internal/exit-worktree", post(internal::exit_worktree))
         .route("/internal/drafts", post(drafts::internal_create))
         .route("/api/{*rest}", any(api_not_found))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));

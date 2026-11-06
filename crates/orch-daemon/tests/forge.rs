@@ -742,7 +742,7 @@ async fn task_notifications_and_task_snooze() {
     let (_, t) = e
         .post(
             "/api/tasks",
-            json!({"repo_id": rid, "prompt": "Do the thing"}),
+            json!({"repo_id": rid, "prompt": "Do the thing", "worktree": true}),
         )
         .await;
     let tid = t["id"].as_str().unwrap().to_string();

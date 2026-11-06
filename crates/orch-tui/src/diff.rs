@@ -23,6 +23,9 @@ pub struct DiffData {
     pub to_commit: Option<String>,
     #[serde(default)]
     pub files: Vec<DiffFile>,
+    /// The task works at the clone root and has not entered a worktree yet.
+    #[serde(default)]
+    pub no_worktree: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -348,7 +351,15 @@ pub fn render_review(
         r.lines.push(Line::raw(""));
     }
     if d.files.is_empty() && r.lines.is_empty() {
-        r.lines.push(Line::styled("  No changes.", dim));
+        if d.no_worktree {
+            r.lines.push(Line::styled("  No worktree yet.", dim));
+            r.lines.push(Line::styled(
+                "  The agent is reading at the clone root; it takes a worktree (EnterWorktree) when it starts changing files.",
+                dim,
+            ));
+        } else {
+            r.lines.push(Line::styled("  No changes.", dim));
+        }
     }
     r
 }

@@ -353,10 +353,215 @@ pub async fn hook_permission(
     Ok(())
 }
 
+/// What `orch hook-worktree` prints for Claude Code's `WorktreeCreate` hook: the absolute path
+/// of the worktree on stdout, one line, nothing else. `Err` becomes stderr + exit 1 (Claude
+/// then reports the hook failure to the model).
+pub fn worktree_create_output(answer: Result<Value, String>) -> Result<String, String> {
+    let v = answer?;
+    match v["path"].as_str() {
+        Some(p) if p.starts_with('/') => Ok(p.to_string()),
+        _ => Err("the daemon returned no worktree path".into()),
+    }
+}
+
+/// Entry point for `orch hook-worktree create|remove`: the `WorktreeCreate` / `WorktreeRemove`
+/// hooks installed in each clone's `.claude/settings.local.json` (stdin: Claude's hook JSON).
+/// `session` is orch's session id (`ORCH_SESSION_ID`, set for sessions orch started); without
+/// it the run is a plain `claude` session and Claude's own session id + cwd identify it.
+///
+/// `create` returns the path to print. It is never refused: daemon calls are retried, and if
+/// the daemon still cannot help, a worktree is created locally with `git worktree add` so the
+/// agent can carry on. `remove` never fails either (a release problem only keeps the slot).
+pub async fn hook_worktree(
+    action: &str,
+    session: Option<String>,
+    daemon_url: String,
+    token_file: &Path,
+) -> Result<String, String> {
+    use tokio::io::AsyncReadExt;
+    let mut raw = String::new();
+    // A missing stdin is not fatal: Claude always sends one, tests may not.
+    let _ = tokio::io::stdin().read_to_string(&mut raw).await;
+    let hook: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let token = std::fs::read_to_string(token_file)
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default();
+    let session = session.filter(|s| !s.is_empty());
+    let cwd = hook["cwd"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    let (endpoint, body) = match action {
+        "create" => (
+            "enter-worktree",
+            json!({"session_id": session, "claude_session_id": hook["session_id"],
+                   "cwd": cwd, "name": hook["name"]}),
+        ),
+        "remove" => (
+            "exit-worktree",
+            json!({"session_id": session, "claude_session_id": hook["session_id"],
+                   "path": hook["worktree_path"]}),
+        ),
+        other => return Err(format!("unknown action {other:?} (create or remove)")),
+    };
+    let url = format!("{}/internal/{endpoint}", daemon_url.trim_end_matches('/'));
+    let mut answer = Err(String::new());
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(400 * attempt)).await;
+        }
+        answer = post_json(&url, &token, &body).await;
+        if answer.is_ok() {
+            break;
+        }
+    }
+    if action == "remove" {
+        if let Err(e) = answer {
+            eprintln!("orch: could not release the worktree ({e}); it stays as it is");
+        }
+        return Ok(String::new());
+    }
+    match worktree_create_output(answer) {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            eprintln!("orch: the daemon could not provide a worktree ({e}); creating one locally");
+            let cwd = cwd.ok_or_else(|| format!("{e}; and no working directory"))?;
+            local_worktree(&cwd, hook["name"].as_str())
+                .await
+                .map_err(|e2| format!("{e}; local fallback failed: {e2}"))
+        }
+    }
+}
+
+/// Last resort for `WorktreeCreate`: `git worktree add -b <name>` next to the clone (under
+/// `<root>/wt/` for an orch clone, else `<toplevel>/.claude/worktrees/`). Returns the path.
+async fn local_worktree(cwd: &Path, name: Option<&str>) -> Result<String, String> {
+    async fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+    let slug: String = name
+        .unwrap_or("worktree")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let leaf = format!("{}-{stamp}", slug.trim_matches('-'));
+    let common = git(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let common = std::path::PathBuf::from(common);
+    let dir = match common.parent() {
+        Some(root) if root.join("wt").is_dir() => root.join("wt"),
+        _ => {
+            let top = git(cwd, &["rev-parse", "--show-toplevel"]).await?;
+            std::path::PathBuf::from(top)
+                .join(".claude")
+                .join("worktrees")
+        }
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("adhoc-{leaf}"));
+    let p = path.to_string_lossy().into_owned();
+    git(cwd, &["worktree", "add", "-b", &leaf, &p, "HEAD"]).await?;
+    Ok(p)
+}
+
+async fn post_json(url: &str, token: &str, body: &Value) -> Result<Value, String> {
+    let resp = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| format!("daemon unreachable: {e}"))?;
+    let status = resp.status();
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("bad daemon response: {e}"))?;
+    if !status.is_success() {
+        return Err(v
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("request failed")
+            .to_string());
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn local_worktree_fallback_creates_a_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        g(&["init", "-q"]);
+        g(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ]);
+        let p = local_worktree(dir.path(), Some("My Spike")).await.unwrap();
+        let p = std::path::PathBuf::from(p);
+        assert!(p.join(".git").exists());
+        assert!(
+            p.starts_with(dir.path().join(".claude/worktrees"))
+                || p.to_string_lossy().contains(".claude/worktrees")
+        );
+        assert!(p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("adhoc-my-spike-"));
+    }
+
+    #[test]
+    fn worktree_create_prints_only_the_path() {
+        let ok = worktree_create_output(Ok(json!({"path": "/r/wt/01", "slot_name": "01"})));
+        assert_eq!(ok.unwrap(), "/r/wt/01");
+        assert!(worktree_create_output(Ok(json!({"path": "rel"}))).is_err());
+        assert!(worktree_create_output(Ok(json!({}))).is_err());
+        assert_eq!(
+            worktree_create_output(Err("boom".into())).unwrap_err(),
+            "boom"
+        );
+    }
 
     struct Mock(Mutex<Vec<Value>>, Result<Value, String>);
 

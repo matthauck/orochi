@@ -6,6 +6,7 @@ mod cleanup;
 mod cmd;
 mod diff;
 mod error;
+mod pool;
 mod push;
 mod repo;
 mod slot;
@@ -20,6 +21,10 @@ pub use diff::{
     FileStatus, Hunk, LineKind,
 };
 pub use error::{GitError, Result};
+pub use pool::{
+    add_slot, ensure_main, main_path, next_slot_name, refresh_main, remove_slot, MainRefresh,
+    MAIN_NAME,
+};
 pub use push::{branch_head, push_commit, push_summary, CommitInfo, FileStat, PushSummary};
 pub use repo::{
     add_repo, detect_default_branch, discover, ensure_pool, list_slots, Hooks, RepoConfig,

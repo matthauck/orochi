@@ -59,6 +59,10 @@ pub struct AppState {
     pub(crate) snapshot_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
     /// Serializes slot leasing / queue dispatch.
     pub(crate) queue_lock: tokio::sync::Mutex<()>,
+    /// Serializes creating / updating the shared main checkouts.
+    pub(crate) main_lock: tokio::sync::Mutex<()>,
+    /// Serializes enter/exit-worktree calls (idempotent per task).
+    pub(crate) enter_lock: tokio::sync::Mutex<()>,
     /// Serializes session process spawning.
     pub(crate) spawn_lock: tokio::sync::Mutex<()>,
     /// Serializes `POST /comments/send` so a comment is never sent twice.
@@ -116,6 +120,8 @@ impl AppState {
             watchers: Mutex::new(HashMap::new()),
             snapshot_locks: Mutex::new(HashMap::new()),
             queue_lock: tokio::sync::Mutex::new(()),
+            main_lock: tokio::sync::Mutex::new(()),
+            enter_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),
             comment_send_lock: tokio::sync::Mutex::new(()),
             forges: Mutex::new(Vec::new()),

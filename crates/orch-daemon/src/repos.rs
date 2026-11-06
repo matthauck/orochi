@@ -56,6 +56,11 @@ impl AppState {
         for s in &slots {
             self.store.insert_slot(s).await?;
         }
+        // WorktreeCreate/Remove hooks right away, so a plain `claude` run there uses the pool.
+        self.install_clone_hooks(&repo, &repo.root_path);
+        for s in slots.iter().filter(|s| s.path.exists()) {
+            self.install_clone_hooks(&repo, &s.path);
+        }
         self.publish(Event::RepoUpdated { repo: repo.clone() });
         Ok((repo, slots))
     }

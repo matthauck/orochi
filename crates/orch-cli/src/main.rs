@@ -96,6 +96,20 @@ enum Command {
         #[arg(long)]
         token_file: PathBuf,
     },
+    /// `WorktreeCreate` / `WorktreeRemove` hook (installed in each clone's
+    /// `.claude/settings.local.json`): `create` prints the path of a pooled worktree for the
+    /// session; `remove` releases it unless it holds work.
+    HookWorktree {
+        /// `create` or `remove`.
+        action: String,
+        /// orch session id; unset for a plain `claude` run in a clone.
+        #[arg(long, env = "ORCH_SESSION_ID")]
+        session: Option<String>,
+        #[arg(long, env = "ORCH_DAEMON_URL", default_value = "http://127.0.0.1:7878")]
+        daemon: String,
+        #[arg(long, env = "ORCH_TOKEN_FILE")]
+        token_file: PathBuf,
+    },
     /// Attach to a task's interactive session (`claude-tmux` harness): `tmux attach`, or
     /// `switch-client` when already inside tmux.
     Attach {
@@ -175,6 +189,10 @@ enum TaskCommand {
         /// Effort: low | medium | high | xhigh | max (default: config / claude's).
         #[arg(long)]
         effort: Option<String>,
+        /// Lease a worktree (own branch) up front instead of starting in the repo's shared
+        /// main checkout; the agent can also enter one itself with EnterWorktree.
+        #[arg(long)]
+        worktree: bool,
         /// Initial prompt.
         prompt: String,
     },
@@ -338,6 +356,7 @@ fn main() -> ExitCode {
         Command::Snapshot { .. }
             | Command::McpApprove { .. }
             | Command::HookPermission { .. }
+            | Command::HookWorktree { .. }
             | Command::Tui { .. }
     );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -389,6 +408,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             daemon,
             token_file,
         } => orch_daemon::hook_permission(session, daemon, &token_file).await,
+        Command::HookWorktree {
+            action,
+            session,
+            daemon,
+            token_file,
+        } => match orch_daemon::hook_worktree(&action, session, daemon, &token_file).await {
+            Ok(out) => {
+                if !out.is_empty() {
+                    println!("{out}");
+                }
+                Ok(())
+            }
+            Err(e) => bail!("{e}"),
+        },
         Command::Attach { task } => attach(Ctx::load(cli.config)?, &task).await,
         Command::Daemon {
             bind,
@@ -838,6 +871,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             mode,
             model,
             effort,
+            worktree,
             prompt,
         } => {
             let repo_id = resolve_repo(&client, &repo).await?;
@@ -857,6 +891,9 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             if let Some(k) = kind {
                 body["kind"] = json!(k);
             }
+            if worktree {
+                body["worktree"] = json!(true);
+            }
             if let Some(h) = harness {
                 body["harness"] = json!(h);
             }
@@ -865,10 +902,10 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 "{}  {}  [{}]",
                 v["id"].as_str().unwrap_or("?"),
                 v["title"].as_str().unwrap_or(""),
-                if v["slot_id"].is_null() {
-                    "queued"
+                if let Some(s) = v["slot_name"].as_str() {
+                    format!("worktree {s}")
                 } else {
-                    "started"
+                    "at clone root; takes a worktree when it edits".to_string()
                 }
             );
         }

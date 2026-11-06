@@ -1,0 +1,160 @@
+//! Pool growth and the shared "main" checkout.
+//!
+//! * [`add_slot`] / [`remove_slot`] grow and shrink the numbered `wt/NN` pool.
+//! * [`ensure_main`] / [`refresh_main`] manage `wt/main`, a worktree on the default branch that
+//!   tasks share until they ask for a worktree of their own.
+
+use crate::cmd::{run, succeeds};
+use crate::error::{GitError, Result};
+use crate::slot::{fetch, slot_status};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Directory name (under `wt/`) of the shared checkout of the default branch. Never a pool slot.
+pub const MAIN_NAME: &str = "main";
+
+/// Smallest slot name (`00`, `01`, ...) not in `taken` and without a directory under `wt_dir`.
+pub fn next_slot_name(wt_dir: &Path, taken: &[String]) -> String {
+    (0u32..)
+        .map(|i| format!("{i:02}"))
+        .find(|n| !taken.contains(n) && !wt_dir.join(n).exists())
+        .unwrap_or_else(|| "99".into())
+}
+
+/// Create the detached worktree `wt_dir/<name>` at `origin/<default_branch>`.
+pub async fn add_slot(
+    bare: &Path,
+    wt_dir: &Path,
+    name: &str,
+    default_branch: &str,
+) -> Result<PathBuf> {
+    // A directory deleted behind git's back would block re-adding the path.
+    run(bare, &["worktree", "prune"]).await?;
+    std::fs::create_dir_all(wt_dir)?;
+    let path = wt_dir.join(name);
+    if path.exists() && std::fs::read_dir(&path)?.next().is_some() {
+        return Err(GitError::Layout(format!(
+            "{} exists and is not an empty worktree",
+            path.display()
+        )));
+    }
+    let start = format!("refs/remotes/origin/{default_branch}");
+    let p = path.to_string_lossy().into_owned();
+    run(bare, &["worktree", "add", "--detach", &p, &start]).await?;
+    Ok(path)
+}
+
+/// Remove a worktree directory and its git metadata. The caller has checked it is clean.
+pub async fn remove_slot(bare: &Path, path: &Path) -> Result<()> {
+    let p = path.to_string_lossy().into_owned();
+    if let Err(e) = run(bare, &["worktree", "remove", "--force", &p]).await {
+        tracing::warn!(error = %e, path = %path.display(), "git worktree remove failed; deleting the directory");
+        if path.exists() {
+            std::fs::remove_dir_all(path)?;
+        }
+    }
+    run(bare, &["worktree", "prune"]).await?;
+    Ok(())
+}
+
+/// Path of the shared main checkout.
+pub fn main_path(wt_dir: &Path) -> PathBuf {
+    wt_dir.join(MAIN_NAME)
+}
+
+/// Create `wt/main` on the default branch if it does not exist yet; returns its path.
+///
+/// The worktree is on the local branch `<default>` when that can be checked out (git allows a
+/// branch in one worktree only), else detached at `origin/<default>`.
+pub async fn ensure_main(bare: &Path, wt_dir: &Path, default_branch: &str) -> Result<PathBuf> {
+    let path = main_path(wt_dir);
+    if path.join(".git").exists() {
+        return Ok(path);
+    }
+    run(bare, &["worktree", "prune"]).await?;
+    std::fs::create_dir_all(wt_dir)?;
+    if path.exists() && std::fs::read_dir(&path)?.next().is_some() {
+        return Err(GitError::Layout(format!(
+            "{} exists and is not a worktree",
+            path.display()
+        )));
+    }
+    let origin = format!("refs/remotes/origin/{default_branch}");
+    let p = path.to_string_lossy().into_owned();
+    // `-B` points the local branch at origin; it fails when another worktree has it checked out.
+    let on_branch = run(
+        bare,
+        &["worktree", "add", "-B", default_branch, &p, &origin],
+    )
+    .await;
+    if let Err(e) = on_branch {
+        tracing::info!(error = %e, "default branch is busy; main checkout is detached");
+        run(bare, &["worktree", "add", "--detach", &p, &origin]).await?;
+    }
+    Ok(path)
+}
+
+/// What [`refresh_main`] did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum MainRefresh {
+    /// Already at `origin/<default>`.
+    UpToDate,
+    /// Fast-forwarded to `origin/<default>`.
+    Updated,
+    /// Uncommitted changes or local commits: left alone.
+    Dirty { reason: String },
+    /// Not on the default branch any more, or history diverged: left alone.
+    Skipped { reason: String },
+}
+
+/// Fetch, then fast-forward the main checkout to `origin/<default>` when that is safe. A dirty
+/// checkout is never touched. Fetch failures (offline) are survivable.
+pub async fn refresh_main(path: &Path, default_branch: &str) -> Result<MainRefresh> {
+    if let Err(e) = fetch(path).await {
+        tracing::warn!(error = %e, "fetch failed; main checkout not updated from origin");
+    }
+    let origin = format!("refs/remotes/origin/{default_branch}");
+    if !succeeds(path, &["rev-parse", "--verify", "--quiet", &origin]).await? {
+        return Ok(MainRefresh::Skipped {
+            reason: format!("origin/{default_branch} is unknown"),
+        });
+    }
+    let status = slot_status(path).await?;
+    if !status.uncommitted.is_empty() {
+        return Ok(MainRefresh::Dirty {
+            reason: format!(
+                "{} uncommitted file(s) in the main checkout",
+                status.uncommitted.len()
+            ),
+        });
+    }
+    if !status.unpushed.is_empty() {
+        return Ok(MainRefresh::Dirty {
+            reason: format!(
+                "{} unpushed commit(s) in the main checkout",
+                status.unpushed.len()
+            ),
+        });
+    }
+    let head = status.head.clone().unwrap_or_default();
+    let target = run(path, &["rev-parse", &origin]).await?;
+    if head == target {
+        return Ok(MainRefresh::UpToDate);
+    }
+    match status.branch.as_deref() {
+        Some(b) if b == default_branch => match run(path, &["merge", "--ff-only", &origin]).await {
+            Ok(_) => Ok(MainRefresh::Updated),
+            Err(e) => Ok(MainRefresh::Skipped {
+                reason: format!("cannot fast-forward: {e}"),
+            }),
+        },
+        Some(b) => Ok(MainRefresh::Skipped {
+            reason: format!("the main checkout is on branch {b}, not {default_branch}"),
+        }),
+        None => {
+            run(path, &["switch", "--detach", &origin]).await?;
+            Ok(MainRefresh::Updated)
+        }
+    }
+}

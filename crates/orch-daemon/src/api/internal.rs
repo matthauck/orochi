@@ -50,3 +50,20 @@ pub async fn snapshot(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<
     let turn = s.hook_snapshot(&TaskId(req.task_id), &reason).await?;
     Ok(Json(json!({"created": turn.is_some(), "turn": turn})))
 }
+
+/// `POST /internal/enter-worktree` (`WorktreeCreate` hook): lease or create a slot for the
+/// orch session's task, or for a plain `claude` run in a clone, and return its path.
+/// Idempotent per session.
+pub async fn enter_worktree(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: crate::worktrees::EnterWorktreeReq = parse_body(&body)?;
+    let out = s.enter_worktree(&req).await?;
+    Ok(Json(json!(out)))
+}
+
+/// `POST /internal/exit-worktree` (`WorktreeRemove` hook): release the session's slot unless it
+/// holds unsaved work.
+pub async fn exit_worktree(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: crate::worktrees::ExitWorktreeReq = parse_body(&body)?;
+    let out = s.exit_worktree(&req).await?;
+    Ok(Json(json!(out)))
+}

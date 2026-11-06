@@ -69,7 +69,7 @@ impl Store {
         task_id: &TaskId,
     ) -> Result<Option<Slot>> {
         let row = sqlx::query(
-            "UPDATE slots SET state='leased', leased_task=?1
+            "UPDATE slots SET state='leased', leased_task=?1, leased_external=NULL
              WHERE id = (SELECT id FROM slots WHERE repo_id=?2 AND state='free' ORDER BY name LIMIT 1)
                AND state='free'
              RETURNING *",
@@ -137,7 +137,7 @@ impl Store {
             (SlotState::Dirty, None)
         };
         let row = sqlx::query(
-            "UPDATE slots SET state=?, leased_task=NULL, last_reset=COALESCE(?, last_reset)
+            "UPDATE slots SET state=?, leased_task=NULL, leased_external=NULL, last_reset=COALESCE(?, last_reset)
              WHERE id=? RETURNING *",
         )
         .bind(enum_str(&state))
@@ -149,6 +149,20 @@ impl Store {
             .map(slot_from_row)
             .transpose()?
             .ok_or_else(|| StoreError::NotFound(format!("slot {id}")))
+    }
+
+    /// Delete a slot row, but only while it is `free` and unleased (atomic, so a concurrent
+    /// lease wins). Returns whether a row was deleted.
+    pub async fn delete_slot_if_free(&self, id: &SlotId) -> Result<bool> {
+        let n = sqlx::query(
+            "DELETE FROM slots WHERE id=? AND state='free' AND leased_task IS NULL AND leased_external IS NULL
+             AND NOT EXISTS (SELECT 1 FROM tasks WHERE slot_id = slots.id)",
+        )
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
     }
 
     /// Mark a slot dirty (e.g. unexpected contents) keeping any lease.
@@ -168,6 +182,49 @@ impl Store {
     pub async fn slot_for_task(&self, task_id: &TaskId) -> Result<Option<Slot>> {
         let row = sqlx::query("SELECT * FROM slots WHERE leased_task = ?")
             .bind(task_id.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(slot_from_row).transpose()
+    }
+
+    /// Atomically lease the first free slot of `repo_id` to a plain `claude` session (`owner` is
+    /// Claude's session id), not an orch task. `None` if no slot is free.
+    pub async fn lease_free_slot_external(
+        &self,
+        repo_id: &orch_core::RepoId,
+        owner: &str,
+    ) -> Result<Option<Slot>> {
+        let row = sqlx::query(
+            "UPDATE slots SET state='leased', leased_task=NULL, leased_external=?1
+             WHERE id = (SELECT id FROM slots WHERE repo_id=?2 AND state='free' ORDER BY name LIMIT 1)
+               AND state='free'
+             RETURNING *",
+        )
+        .bind(owner)
+        .bind(repo_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(slot_from_row).transpose()
+    }
+
+    /// Record a plain `claude` session as the holder of a (just created, leased) slot.
+    pub async fn set_slot_external(&self, id: &SlotId, owner: &str) -> Result<()> {
+        let n = sqlx::query("UPDATE slots SET leased_external=? WHERE id=?")
+            .bind(owner)
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("slot {id}")));
+        }
+        Ok(())
+    }
+
+    /// Slot leased to a plain `claude` session, if any.
+    pub async fn slot_for_external(&self, owner: &str) -> Result<Option<Slot>> {
+        let row = sqlx::query("SELECT * FROM slots WHERE leased_external = ?")
+            .bind(owner)
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref().map(slot_from_row).transpose()

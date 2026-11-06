@@ -144,11 +144,12 @@ Query params optional. Default hides done tasks and archived tasks (an archived 
 Request:
 ```json
 { "repo_id": "01J...", "title": "optional; derived from prompt if absent", "prompt": "Fix the flaky test in ...", "kind": "work", "harness": "claude-tmux",
-  "permission_mode": "auto", "model": "sonnet", "effort": "high" }
+  "permission_mode": "auto", "model": "sonnet", "effort": "high", "worktree": false }
 ```
 `permission_mode`, `model` and `effort` are optional per-task Claude settings (see "Task settings" below); absent = use the config defaults. `400` for an unknown mode/effort, a blank model, or `bypassPermissions` while the config lacks `allow_bypass_permissions = true`.
 `harness` is optional: `claude` (headless stream-json, the default) or `claude-tmux` (interactive claude in a tmux session you can `orch attach` to). When absent the harness is resolved at session start: `.orch/repo.toml` `default_harness`, then the config's `harnesses.<kind>`, then `default_harness`, then `claude`. The task echoes the explicit choice as `harness`. `400` for an unknown name, or for `claude-tmux` when `tmux` is not installed (a `claude-tmux` default chosen by config instead fails the task start with a `could not start task: tmux not found ...` system note).
-Daemon creates the task, leases a slot (or queues it with `turn = others` / `slot_id = null` if none free), prepares the branch, starts a session and sends `prompt` as the first user message. Returns immediately after the task row exists; progress arrives via WS.
+Daemon creates the task, starts a session and sends `prompt` as the first user message. Returns immediately after the task row exists; progress arrives via WS.
+Where it starts: a plain task starts at the **clone root** (`<repos_root>/<host>/<owner>/<repo>`, which holds `.bare/` and `wt/`; it is not a worktree) with no slot, branch or base commit; `wt/main` is a shared checkout of the default branch, fast-forwarded from origin at each start when clean, for reading. The agent takes a worktree itself with Claude Code's `EnterWorktree` tool (see `POST /internal/enter-worktree`). Review and PR tasks (`kind: "review"` or `pr_number` set), and tasks created with `worktree: true`, lease a slot up front and prepare their branch. A slot is never waited for: when every slot is taken the pool grows by one (`wt/NN`), and free slots beyond `pool_size` are removed again later.
 `201` -> `TaskView`
 
 ### `GET /api/tasks/:id`
@@ -311,7 +312,7 @@ Examples: whole change `from=base&to=live`; per turn N `from=turn:N-1&to=turn:N`
 ```
 - `status`: `added | modified | deleted | renamed`. `old_path` set only for renames. `language` is a lowercase hint from the file extension (`rust`, `typescript`, `svelte`, `markdown`, `toml`, `json`, `python`, `go`, `shell`, ... or `null`) for client-side highlighting. `text` has no trailing newline. Binary files have `hunks: []`.
 - Context lines: 3 per hunk. Diff uses `--patience`; renames detected.
-- `400` for bad refs; `404` if the snapshot does not exist; `409` if the task is queued (no slot yet). A done task has no slot but its snapshots still diff (until pruned); `to=live` then resolves to the latest snapshot.
+- `400` for bad refs; `404` if the snapshot does not exist; `200` with `"no_worktree": true`, `from_commit: ""`, `files: []` while the task works at the clone root (no worktree entered yet). A done task has no slot but its snapshots still diff (until pruned); `to=live` then resolves to the latest snapshot.
 
 ## Usage
 
@@ -369,6 +370,14 @@ Auto-allow: if the per-task allowlist already covers the call (tool name, plus e
 Request: `{ "task_id": "01J...", "reason": "stop|post_tool_use|manual" }`
 Daemon snapshots the slot working tree (see design.md "Snapshots"). To avoid duplicating the snapshot the daemon takes itself when the harness reports `TurnEnd`: while the task's agent is mid-turn the call is a no-op (the `TurnEnd` snapshot will cover it) unless `reason == "manual"`; otherwise a turn is created only if the tree differs from the latest snapshot (any `reason`, including `stop`). `404` for an unknown task.
 `200` -> `{ "created": true|false, "turn": TurnRecord|null }`
+
+### `POST /internal/enter-worktree` / `POST /internal/exit-worktree`  -- from the `WorktreeCreate` / `WorktreeRemove` hooks (`orch hook-worktree create|remove`)
+The daemon writes these two hooks into `.claude/settings.local.json` of every clone root, `wt/main` and slot (keeping other keys; the file is kept out of `git status` via the bare repo's `info/exclude`), so they apply to orch sessions and to a plain `claude` you start there. `orch hook-worktree` reads Claude's hook JSON on stdin; `ORCH_SESSION_ID` (set by the daemon for its sessions) tells orch sessions apart from plain ones.
+Enter request: `{ "session_id": "orch session id|null", "claude_session_id": "...", "cwd": "/abs", "name": "Claude's proposed name" }`.
+- orch session: the task gets a slot on its branch (`<branch_prefix><task slug>`, the PR head for PR tasks), or the one it already has (idempotent). A failed slot is handed back and another tried.
+- plain session (`session_id` null): the repo is found by `cwd`; the session gets a slot on `<branch_prefix><name>`, idempotent per `claude_session_id`. `404` if `cwd` is in no orch clone.
+`200` -> `{ "path": "/abs/wt/03", "slot_name": "03", "branch": "...", "created": true }`. The hook prints `path`. It retries the daemon three times, and if the daemon still cannot help it creates a worktree locally (`git worktree add -b`, under `wt/adhoc-*` in an orch clone, else `.claude/worktrees/`), so `EnterWorktree` is never refused.
+Exit request: `{ "session_id": "...|null", "claude_session_id": "...", "path": "/abs" }` -> `200 { "released": bool, "kept_reason": "...?" }`. A clean slot with nothing unpushed goes back to the pool. Otherwise an orch task keeps it, and a plain session's slot is marked `dirty` (offered for reset later; nothing is discarded). The hook always exits 0.
 
 The hook command installed by the Claude adapter is `orch snapshot --task <id>` (reason defaults to `stop`); it finds the daemon via `ORCH_SOCKET` / `ORCH_DAEMON_URL` / `ORCH_TOKEN_FILE`, which the daemon sets in the session's environment, and always exits 0.
 
