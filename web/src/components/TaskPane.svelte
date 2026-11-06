@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, openPr, pendingComments, prForTask, prLabel, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
@@ -137,9 +137,18 @@
           <div class="sub">
             <span>{task.repo_name}</span>
             {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}
-            {#if task.slot_name}<span>slot {task.slot_name}</span>{/if}
-            {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
+            {#if task.slot_name}<span>slot {task.slot_name}</span>{:else if !task.done_at}<span title="Working at the clone root; the agent takes a worktree (EnterWorktree) when it starts changing files">no worktree yet</span>{/if}
+            {#if !linkedPr && task.pr_number}<span>PR #{task.pr_number}</span>{/if}
           </div>
+          {#if linkedPr}
+            <button class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" onclick={() => openPr(linkedPr)}
+              title="{task.kind === 'review' ? 'Reviewing' : 'Working on'} {prLabel(linkedPr)}: {linkedPr.title}. Open the pull request.">
+              <i></i><span class="verb">{task.kind === 'review' ? 'Reviewing' : 'PR'}</span>
+              <span class="ref">{linkedPr.repo}#{linkedPr.number}</span>
+              <span class="ptitle">{linkedPr.title}</span>
+              <span class="go" aria-hidden="true">↗</span>
+            </button>
+          {/if}
           <UsageMeter usage={task.usage} />
           {#if eff}
             <div class="settings" role="group" aria-label="Task settings (apply from the next turn)">
@@ -204,6 +213,20 @@
   /* the branch is the one piece that gives way: it truncates instead of wrapping the row into a column */
   .sub span.mono { flex: 0 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; }
   .sub span + span::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
+  .prchip {
+    display: inline-flex; align-items: center; gap: 6px; max-width: min(46ch, 100%); min-width: 0;
+    font: inherit; font-size: var(--fs-sm); color: var(--fg); background: var(--bg-sunk);
+    border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 10px; line-height: 22px; cursor: pointer;
+  }
+  .prchip:hover { border-color: var(--accent); }
+  .prchip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+  .prchip.st-draft i { background: var(--fg-faint); }
+  .prchip.st-merged i { background: var(--merged); }
+  .prchip.st-closed i { background: var(--err); }
+  .prchip .verb { color: var(--fg-dim); flex: none; }
+  .prchip .ref { font-weight: 600; flex: none; }
+  .prchip .ptitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--fg-dim); }
+  .prchip .go { color: var(--fg-dim); flex: none; }
   .donechip { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-dim); background: var(--bg-sunk); border-radius: var(--r-pill); padding: 0 9px; line-height: 20px; }
   /* settings: one joined control, quieter than actions */
   .settings { flex: none; display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; background: var(--bg); }

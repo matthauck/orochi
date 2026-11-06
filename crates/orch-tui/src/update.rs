@@ -1724,20 +1724,40 @@ fn open_cursor(m: &mut Model, fx: &mut Vec<Effect>) {
     }
 }
 
+/// The PR's unfinished, unarchived task of `kind` (newest first), to reopen instead of starting
+/// another (mirrors the web client's `activePrTask`).
+pub fn active_pr_task(m: &Model, k: &PrKey, kind: orch_core::TaskKind) -> Option<String> {
+    let p = m.pr(k)?;
+    p.task_ids
+        .iter()
+        .filter_map(|id| m.tasks.get(id.as_str()))
+        .filter(|t| t.task.kind == kind && t.task.done_at.is_none() && t.task.archived_at.is_none())
+        .max_by_key(|t| t.task.created_at)
+        .map(|t| t.task.id.as_str().to_string())
+}
+
 fn pr_action(m: &mut Model, k: &PrKey, id: &str, fx: &mut Vec<Effect>) {
-    match id {
-        "pr.review" => fx.push(Effect::PrTask {
-            key: k.clone(),
-            kind: "review",
-        }),
-        "pr.work" => fx.push(Effect::PrTask {
-            key: k.clone(),
-            kind: "work",
-        }),
-        _ => match m.pr(k) {
-            Some(p) => fx.push(Effect::OpenUrl(p.pr.html_url.clone())),
-            None => m.set_toast("unknown PR", true),
-        },
+    let kind = match id {
+        "pr.review" => Some(("review", orch_core::TaskKind::Review)),
+        "pr.work" => Some(("work", orch_core::TaskKind::Work)),
+        _ => None,
+    };
+    if let Some((name, kind)) = kind {
+        match active_pr_task(m, k, kind) {
+            Some(t) => {
+                open_task(m, &t, fx);
+                m.set_toast(format!("opened the running {name} session"), false);
+            }
+            None => fx.push(Effect::PrTask {
+                key: k.clone(),
+                kind: name,
+            }),
+        }
+        return;
+    }
+    match m.pr(k) {
+        Some(p) => fx.push(Effect::OpenUrl(p.pr.html_url.clone())),
+        None => m.set_toast("unknown PR", true),
     }
 }
 
@@ -2364,6 +2384,34 @@ pub(crate) mod tests {
                 Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
             );
         }
+    }
+
+    #[test]
+    fn pr_review_reopens_the_running_review_session() {
+        let mut m = sample_model();
+        let k = PrKey::new("github", "acme", "widgets", 42);
+        let mut fx = vec![];
+        pr_action(&mut m, &k, "pr.review", &mut fx);
+        assert!(
+            fx.iter()
+                .any(|e| matches!(e, Effect::PrTask { kind: "review", .. })),
+            "no session yet: start one"
+        );
+        // T2 becomes the PR's running review: `pr.review` opens it instead of a duplicate.
+        m.tasks.get_mut("T2").unwrap().task.kind = TaskKind::Review;
+        let i = m.prs.iter().position(|p| pr_key(p) == k).unwrap();
+        m.prs[i].task_ids = vec!["T2".into()];
+        assert_eq!(
+            active_pr_task(&m, &k, TaskKind::Review).as_deref(),
+            Some("T2")
+        );
+        assert_eq!(active_pr_task(&m, &k, TaskKind::Work), None);
+        let mut fx = vec![];
+        pr_action(&mut m, &k, "pr.review", &mut fx);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::PrTask { .. })));
+        // A finished review no longer counts.
+        m.tasks.get_mut("T2").unwrap().task.done_at = Some(m.now);
+        assert_eq!(active_pr_task(&m, &k, TaskKind::Review), None);
     }
 
     #[test]

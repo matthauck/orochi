@@ -1,5 +1,6 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
+import { activePrTask } from './prtasks';
 import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
@@ -676,6 +677,17 @@ export async function refreshPr(ref: PrRef) {
     toast('PR refreshed from the forge');
     void refetchInbox();
   }
+}
+
+/** Reopen the PR's unfinished session of `kind` if there is one, else start a new one. */
+export async function openOrStartPrTask(ref: PrRef, kind: 'review' | 'work') {
+  const t = activePrTask(prFor(ref), store.tasks, kind);
+  if (t) {
+    openTask(t.id);
+    ui.tab = 'transcript';
+    return t;
+  }
+  return startPrTask(ref, kind);
 }
 
 export async function startPrTask(ref: PrRef, kind: 'review' | 'work', prompt?: string) {

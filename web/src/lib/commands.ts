@@ -4,7 +4,7 @@ import {
   api, cancelEditor, currentTask, discardDraft, draftOpenPr, draftPush, focusedDraftId, openRules, reloadRules, requestApprove, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
-  sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
+  sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, toggleShowDone,
   openSettingsPicker, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
@@ -217,8 +217,9 @@ export const COMMANDS: Command[] = [
   { id: 'rules.open', title: ':rules — rules and recent firings', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },
-  { id: 'pr.review', title: 'PR: start review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },
-  { id: 'pr.address', title: 'PR: address feedback (work task on the PR branch)', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },
+  { id: 'pr.review', title: 'PR: open its review session (starts one if none is running)', category: 'PR', when: () => !!currentPr(), run: () => void openOrStartPrTask(currentPr()!, 'review') },
+  { id: 'pr.review.new', title: 'PR: start another review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },
+  { id: 'pr.address', title: 'PR: address feedback (opens the running work task, else starts one on the PR branch)', category: 'PR', when: () => !!currentPr(), run: () => void openOrStartPrTask(currentPr()!, 'work') },
   { id: 'pr.work', title: 'PR: start work task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },
   { id: 'pr.seen', title: 'PR: mark seen', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, true) },
   { id: 'pr.unseen', title: 'PR: mark unread', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, false) },

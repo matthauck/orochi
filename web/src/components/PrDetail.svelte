@@ -1,7 +1,9 @@
 <script lang="ts">
   import {
-    loadPr, openDraft, openSnoozePicker, openTask, refreshPr, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
+    loadPr, openDraft, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
   } from '../lib/app.svelte';
+  import { activePrTask, sessionKindLabel, tasksForPr } from '../lib/prtasks';
+  import StateBadge from './StateBadge.svelte';
   import { relTime, renderMarkdown } from '../lib/format';
   import { prKey } from '../lib/reduce';
   import { isSnoozed } from '../lib/snooze';
@@ -20,6 +22,10 @@
   const snoozed = $derived(!!view && (view.snoozed || isSnoozed(view, ui.now)));
   const mine = $derived(view?.my_role === 'author');
   let busy = $state(false);
+  /** Review / work sessions started from this PR (unfinished first). */
+  const sessions = $derived(tasksForPr(view, store.tasks));
+  const openReview = $derived(activePrTask(view, store.tasks, 'review'));
+  const openWork = $derived(activePrTask(view, store.tasks, 'work'));
   /** Height of the sticky tab bar, so diff file headers stick just below it. */
   let tabsH = $state(0);
   let showPassed = $state(false);
@@ -55,9 +61,10 @@
     approved: 'approved', changes_requested: 'changes requested', commented: 'commented', dismissed: 'dismissed', pending: 'pending',
   };
 
-  async function start(kind: 'review' | 'work') {
+  /** Open the running session of `kind`, else start one; `fresh` always starts another. */
+  async function start(kind: 'review' | 'work', fresh = false) {
     busy = true;
-    await startPrTask(ref, kind);
+    await (fresh ? startPrTask(ref, kind) : openOrStartPrTask(ref, kind));
     busy = false;
   }
   async function refresh() {
@@ -156,11 +163,20 @@
       <div class="actions">
         {#if view?.html_url}<a class="btn" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge (g o)">Open on {ref.forge === 'github' ? 'GitHub' : ref.forge} ↗</a>{/if}
         {#if mine}
-          <button class="primary" disabled={busy || noRepo} title={tip || 'Work task on the PR branch with the open feedback in the prompt'} onclick={() => start('work')}>Address feedback <kbd>␣a</kbd></button>
-          <button disabled={busy || noRepo} title={tip} onclick={() => start('review')}>Self-review</button>
+          {#if openWork}
+            <button class="primary" onclick={() => start('work')} title="Open the running work session on this PR">Open work session <kbd>␣a</kbd></button>
+          {:else}
+            <button class="primary" disabled={busy || noRepo} title={tip || 'Work task on the PR branch with the open feedback in the prompt'} onclick={() => start('work')}>Address feedback <kbd>␣a</kbd></button>
+          {/if}
+          <button disabled={busy || noRepo} title={openReview ? 'Open the running self-review' : tip} onclick={() => start('review')}>{openReview ? 'Open self-review' : 'Self-review'}</button>
         {:else}
-          <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; its findings come back as a draft'} onclick={() => start('review')}>Start review <kbd>␣v</kbd></button>
-          <button disabled={busy || noRepo} title={tip} onclick={() => start('work')}>Work on it</button>
+          {#if openReview}
+            <button class="primary" onclick={() => start('review')} title="Open the running review session on this PR">Open review <kbd>␣v</kbd></button>
+            <button class="ghost" disabled={busy || noRepo} title={tip || 'Start a second review task'} onclick={() => start('review', true)}>New review</button>
+          {:else}
+            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; its findings come back as a draft'} onclick={() => start('review')}>Start review <kbd>␣v</kbd></button>
+          {/if}
+          <button disabled={busy || noRepo} title={openWork ? 'Open the running work session' : tip} onclick={() => start('work')}>{openWork ? 'Open work session' : 'Work on it'}</button>
         {/if}
         <button class="ghost" onclick={openSnoozePicker} title="Snooze (s)">Snooze… <kbd>s</kbd></button>
         <button class="ghost" onclick={() => view && setPrSeen(ref, !!view.unseen)} title="Toggle seen (u)">{view?.unseen ? 'Mark seen' : 'Mark unread'} <kbd>u</kbd></button>
@@ -170,13 +186,23 @@
           <button class="ghost" onclick={() => toggleTag(author, 'mute')} title="Mute this author (m)">{authorTags.includes('mute') ? 'Unmute' : 'Mute'}</button>
         {/if}
       </div>
-      {#if view && (view.task_ids.length || linkedDrafts.length)}
+      {#if sessions.length}
+        <ul class="sessions" aria-label="Sessions on this PR">
+          {#each sessions as t (t.id)}
+            <li>
+              <button class="sess" class:done={!!t.done_at} onclick={() => openTask(t.id)} title="Open this session">
+                <span class="kind k-{t.kind}">{sessionKindLabel(t)}</span>
+                <span class="stitle">{t.title}</span>
+                {#if t.done_at}<span class="dim">done</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} />{/if}
+                <span class="dim age">{relTime(t.created_at, ui.now)}</span>
+                <span class="go" aria-hidden="true">→</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if linkedDrafts.length}
         <div class="tasks">
-          {#if view.task_ids.length}Tasks:
-            {#each view.task_ids as id}
-              <button class="link" onclick={() => openTask(id)}>{store.tasks[id]?.title ?? id}</button>
-            {/each}
-          {/if}
           {#if linkedDrafts.length}Drafts to approve:
             {#each linkedDrafts as dr}
               <button class="link" onclick={() => openDraft(dr.id)}>{dr.title}</button>
@@ -318,6 +344,19 @@
   .actions kbd { margin-left: 4px; opacity: 0.7; }
   .btn { display: inline-block; padding: 4px 11px; border: 1px solid var(--border-strong); border-radius: var(--r); color: inherit; text-decoration: none; background: var(--bg-elev); }
   .btn:hover { background: var(--bg-hover); }
+  .sessions { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .sess {
+    display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+    padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elev, var(--bg));
+    font: inherit; font-size: var(--fs-sm); color: var(--fg); cursor: pointer;
+  }
+  .sess:hover { border-color: var(--accent); }
+  .sess.done { opacity: 0.7; }
+  .sess .kind { font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-dim); min-width: 4.5em; }
+  .sess .k-review { color: var(--accent); }
+  .sess .stitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess .age { flex: none; }
+  .sess .go { color: var(--fg-dim); flex: none; }
   .tasks { margin-top: 8px; font-size: var(--fs-sm); color: var(--fg-dim); }
   .link { background: none; border: 0; color: var(--accent); padding: 0 4px; text-decoration: underline; cursor: pointer; font: inherit; }
   .tabs { display: flex; gap: 2px; margin-top: var(--sp-4); border-bottom: 1px solid var(--border); position: sticky; top: calc(var(--sp-4) * -1); background: var(--bg); z-index: 5; padding-top: 4px; }

@@ -9,6 +9,7 @@
   import { activeHost, draftMode, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
   import { isOpenRow, openTarget } from '../lib/nav';
   import { draftSignal, prSignal, taskSignal, type Signal } from '../lib/rowsignal';
+  import { prSessionBadge } from '../lib/prtasks';
   import RefreshButton from './RefreshButton.svelte';
   import { isSnoozed } from '../lib/snooze';
 
@@ -150,6 +151,7 @@
     if (dr) return `${dr.kind.replace('_', ' ')} from ${dr.source}${dr.pr ? ` · ${dr.pr.owner}/${dr.pr.repo}#${dr.pr.number}` : ''}`;
     if (ib?.draft_id) return `draft${ib.pr ? ` · ${ib.pr.owner}/${ib.pr.repo}#${ib.pr.number}` : ''}`;
     if (it.pr) return `${it.pr.repo}#${it.pr.number}${ib?.author ?? p?.author ? ` · @${ib?.author ?? p?.author}` : ''}`;
+    if (t && t.pr_number) return [`${t.kind === 'review' ? 'review of' : 'PR'} ${t.repo_name}#${t.pr_number}`, t.branch].filter(Boolean).join(' · ');
     if (t) return [t.repo_name, t.branch].filter(Boolean).join(' · ');
     return '';
   }
@@ -296,6 +298,7 @@
         {@const idx = flat.indexOf(it)}
         {@const p = it.draftId ? null : it.prView}
         {@const sig = signalOf(it)}
+        {@const sess = it.pr && !it.draftId ? prSessionBadge(it.prView, store.tasks) : null}
         {@const isOpen = isOpenRow(it, route)}
         <button class="row" class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
@@ -315,6 +318,7 @@
               <span class="sig {sig.tone}" title={sig.title ?? ''}><i class:live={sig.live}></i>{sig.text}{#if sig.more}<span class="more">+{sig.more}</span>{/if}</span>
               {#if sig.sub}<span class="subw" title="Running now: {sig.subFull}" aria-label="Running now: {sig.subFull}"><i></i>{sig.sub}</span>{/if}
             {/if}
+            {#if sess}<span class="sess {sess.tone}" title="Session on this PR: {sess.title}"><i class:live={sess.live}></i>{sess.text}</span>{/if}
           </span>
         </button>
       {/each}
@@ -408,6 +412,12 @@
   .sig .more { font-weight: 500; color: var(--fg-faint); margin-left: 1px; }
   .sig.err { color: var(--err); } .sig.warn { color: var(--warn); } .sig.ok { color: var(--ok); }
   .sig.info { color: var(--accent); } .sig.dim { color: var(--fg-faint); font-weight: 500; }
+  /* a session open on a PR row: a quiet pill next to the PR's own signal */
+  .sess { flex: none; max-width: 40%; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    padding: 0 6px; border-radius: var(--r-pill); background: var(--bg-sunk); color: var(--fg-dim); line-height: 16px; }
+  .sess i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .sess i.live { animation: pulse 1.2s ease-in-out infinite; }
+  .sess.info { color: var(--accent); } .sess.warn { color: var(--warn); } .sess.err { color: var(--err); }
   @keyframes pulse { 50% { opacity: 0.3; } }
 
   .empty { padding: var(--sp-5) var(--sp-4); color: var(--fg-dim); }

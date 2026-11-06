@@ -117,7 +117,11 @@ pub static COMMANDS: &[Command] = &[
         "Rules",
     ),
     c("forge.poll", "Poll forges now", "Forge"),
-    c("pr.review", "PR: start review task", "PR"),
+    c(
+        "pr.review",
+        "PR: open its review session (starts one if none is running)",
+        "PR",
+    ),
     c("pr.work", "PR: start work task", "PR"),
     c("pr.forge", "PR: open on forge", "PR"),
     c("repo.discover", "Discover repos", "Repos"),
