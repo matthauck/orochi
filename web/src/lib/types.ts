@@ -449,6 +449,8 @@ export interface CommentAnchor {
   side: CommentSide;
 }
 
+export type CommentAuthor = 'user' | 'agent';
+
 export interface Comment {
   id: string;
   task_id: string;
@@ -457,6 +459,8 @@ export interface Comment {
   body: string;
   status: CommentStatus;
   reply_to: string | null;
+  /** Who wrote it: the user, or the agent via the `comment_reply` MCP tool. */
+  author: CommentAuthor;
   created_at: string;
   sent_at: string | null;
   sent_in_turn: number | null;

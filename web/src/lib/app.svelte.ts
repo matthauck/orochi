@@ -1341,7 +1341,7 @@ export async function sendComments(taskId: string, ids?: string[], note?: string
 export const sendPending = () => (ui.taskId ? sendComments(ui.taskId, undefined, ui.tray.note) : Promise.resolve(false));
 
 /** Local preview of the message that Send would produce (same composer as the mock backend). */
-export const previewMessage = (taskId: string, note: string) => composeMessage(pendingComments(taskId), note);
+export const previewMessage = (taskId: string, note: string) => composeMessage(pendingComments(taskId), note, store.tasks[taskId]?.base_commit);
 
 /** Scroll to a comment in the diff, switching the diff view to its snapshot when needed. */
 export function jumpToComment(c: Comment) {

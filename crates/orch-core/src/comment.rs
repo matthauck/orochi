@@ -23,6 +23,15 @@ pub enum CommentSide {
     Old,
 }
 
+/// Who wrote a comment: the user (diff review) or the agent (`comment_reply` MCP tool).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentAuthor {
+    #[default]
+    User,
+    Agent,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentAnchor {
     /// Snapshot commit sha, or `"live"`.
@@ -45,6 +54,8 @@ pub struct Comment {
     pub body: String,
     pub status: CommentStatus,
     pub reply_to: Option<CommentId>,
+    #[serde(default)]
+    pub author: CommentAuthor,
     pub created_at: Timestamp,
     pub sent_at: Option<Timestamp>,
     pub sent_in_turn: Option<u32>,
@@ -113,42 +124,44 @@ pub fn range_label(a: &CommentAnchor) -> String {
     }
 }
 
-/// Backtick run longer than any inside `lines` (min 3).
-pub fn fence_for(lines: &[String]) -> String {
-    let mut longest = 0usize;
-    for l in lines {
-        let mut run = 0usize;
-        for ch in l.chars() {
-            if ch == '`' {
-                run += 1;
-                longest = longest.max(run);
-            } else {
-                run = 0;
-            }
-        }
+/// Length of the commit sha shown in steering messages.
+pub const SHA_LEN: usize = 12;
+
+fn short_sha(s: &str) -> &str {
+    match s.char_indices().nth(SHA_LEN) {
+        Some((i, _)) => &s[..i],
+        None => s,
     }
-    "`".repeat(3.max(longest + 1))
 }
 
 /// Compose the single steering message (docs/api-m2.md "Message format").
-/// Sorts `comments` into message order in place.
-pub fn compose_message(comments: &mut [Comment], note: Option<&str>) -> String {
+/// Sorts `comments` into message order in place. `base_commit` is the task's base commit,
+/// named for old-side comments.
+pub fn compose_message(
+    comments: &mut [Comment],
+    note: Option<&str>,
+    base_commit: Option<&str>,
+) -> String {
     sort_for_send(comments);
     let mut parts = vec![format!(
-        "Review comments on your changes ({}):",
+        "Review comments on your changes ({}). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.",
         comments.len()
     )];
-    for (i, c) in comments.iter().enumerate() {
+    for c in comments.iter() {
         let a = &c.anchor;
-        let old = if a.side == CommentSide::Old {
-            " (old)"
+        let place = if a.side == CommentSide::Old {
+            match base_commit.filter(|b| !b.is_empty()) {
+                Some(b) => format!("(old side, base {})", short_sha(b)),
+                None => "(old side)".to_string(),
+            }
+        } else if a.snapshot == "live" {
+            "@ working tree".to_string()
         } else {
-            ""
+            format!("@ {}", short_sha(&a.snapshot))
         };
-        let mut s = format!("## {}. {}:{}{}", i + 1, a.path, range_label(a), old);
-        if !c.quote.is_empty() {
-            let f = fence_for(&c.quote);
-            s.push_str(&format!("\n{f}\n{}\n{f}", c.quote.join("\n")));
+        let mut s = format!("[c:{}] {}:{} {}", c.id, a.path, range_label(a), place);
+        if let Some(r) = &c.reply_to {
+            s.push_str(&format!(" (reply to [c:{r}])"));
         }
         s.push('\n');
         s.push_str(c.body.trim());
@@ -156,7 +169,7 @@ pub fn compose_message(comments: &mut [Comment], note: Option<&str>) -> String {
     }
     let n = note.unwrap_or("").trim();
     if !n.is_empty() {
-        parts.push(format!("## Overall\n{n}"));
+        parts.push(format!("Overall:\n{n}"));
     }
     parts.join("\n\n")
 }
@@ -243,6 +256,7 @@ mod tests {
             body: "b".into(),
             status: CommentStatus::Pending,
             reply_to: None,
+            author: CommentAuthor::User,
             created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
             sent_at: None,
             sent_in_turn: None,
@@ -259,35 +273,33 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    const HEADER: &str = "Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.";
+
+    /// Mirrors the documented example in docs/api-m2.md and `composeMessage` tests in
+    /// web/src/lib/comments.test.ts.
     #[test]
     fn documented_example_byte_for_byte() {
-        let mut b = mk("B", "src/main.rs", 30, 30, CommentSide::Old);
-        b.quote = strs(&["let c = load();"]);
+        let mut b = mk("01JDEF", "src/main.rs", 30, 30, CommentSide::Old);
         b.body = "Why was this removed?\n".into();
-        let mut a = mk("A", "src/config/loader.rs", 14, 15, CommentSide::New);
-        a.quote = strs(&["let s = read()?;", "let c = parse(&s).unwrap();"]);
+        let mut a = mk("01JABC", "src/config/loader.rs", 14, 15, CommentSide::New);
+        a.anchor.snapshot = "3f9a2c1d7e0b4455667788990011223344556677".into();
+        a.anchor.turn = Some(2);
         a.body = "  Return a typed error here instead of unwrap.".into();
         let msg = compose_message(
             &mut [b, a],
             Some("  Please also add a test for the malformed-TOML case.  "),
+            Some("9e1d5a7c3b2f00112233445566778899aabbccdd"),
         );
         let expected = [
-            "Review comments on your changes (2):",
+            HEADER,
             "",
-            "## 1. src/config/loader.rs:14-15",
-            "```",
-            "let s = read()?;",
-            "let c = parse(&s).unwrap();",
-            "```",
+            "[c:01JABC] src/config/loader.rs:14-15 @ 3f9a2c1d7e0b",
             "Return a typed error here instead of unwrap.",
             "",
-            "## 2. src/main.rs:30 (old)",
-            "```",
-            "let c = load();",
-            "```",
+            "[c:01JDEF] src/main.rs:30 (old side, base 9e1d5a7c3b2f)",
             "Why was this removed?",
             "",
-            "## Overall",
+            "Overall:",
             "Please also add a test for the malformed-TOML case.",
         ]
         .join("\n");
@@ -295,35 +307,30 @@ mod tests {
     }
 
     #[test]
-    fn blank_note_omitted_no_trailing_newline() {
-        let m = compose_message(&mut [mkn("C1", "a.rs", 10)], Some("   "));
+    fn live_reply_multiline_and_no_base() {
+        let mut c = mkn("C1", "a.rs", 10);
+        c.reply_to = Some(CommentId("P1".into()));
+        c.body = "line one\n\n  line three\n".into();
+        let mut o = mk("C2", "b.rs", 3, 3, CommentSide::Old);
+        o.body = "x".into();
+        let m = compose_message(&mut [c, o], Some("   "), None);
+        let header = HEADER;
         assert_eq!(
             m,
-            "Review comments on your changes (1):\n\n## 1. a.rs:10\n```\nl10\n```\nb"
-        );
-        assert_eq!(
-            compose_message(&mut [mkn("C1", "a.rs", 10)], None),
-            "Review comments on your changes (1):\n\n## 1. a.rs:10\n```\nl10\n```\nb"
+            format!(
+                "{header}\n\n[c:C1] a.rs:10 @ working tree (reply to [c:P1])\nline one\n\n  line three\n\n[c:C2] b.rs:3 (old side)\nx"
+            )
         );
     }
 
     #[test]
-    fn longer_fence_for_backticks() {
-        assert_eq!(fence_for(&strs(&["x", "a ``` b"])), "````");
-        assert_eq!(fence_for(&strs(&["plain"])), "```");
-        let mut c = mkn("C1", "a.rs", 10);
-        c.quote = strs(&["```rust"]);
-        assert!(compose_message(&mut [c], None).contains("````\n```rust\n````"));
-    }
-
-    #[test]
-    fn empty_quote_omits_fence() {
-        let mut c = mkn("C1", "a.rs", 10);
-        c.quote = vec![];
-        assert_eq!(
-            compose_message(&mut [c], None),
-            "Review comments on your changes (1):\n\n## 1. a.rs:10\nb"
-        );
+    fn author_defaults_to_user_on_the_wire() {
+        let mut v = serde_json::to_value(mkn("C1", "a.rs", 1)).unwrap();
+        assert_eq!(v["author"], "user");
+        v.as_object_mut().unwrap().remove("author");
+        let c: Comment = serde_json::from_value(v).unwrap();
+        assert_eq!(c.author, CommentAuthor::User);
+        assert_eq!(serde_json::to_value(CommentAuthor::Agent).unwrap(), "agent");
     }
 
     #[test]

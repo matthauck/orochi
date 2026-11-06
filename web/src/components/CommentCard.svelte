@@ -20,6 +20,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div
   class="card {c.status}"
+  class:agent={c.author === 'agent'}
   class:warn={c.lines_changed_since_sent}
   class:gone={c.outdated && !c.lines_changed_since_sent}
   tabindex="0"
@@ -29,9 +30,10 @@
   onfocus={() => (ui.focus = 'pane')}
 >
   <div class="meta">
+    {#if c.author === 'agent'}<span class="who" title="Written by the agent with the comment_reply tool">Claude</span>{/if}
     <span class="pill {c.status}">{c.status}</span>
     <span class="mono rng">{label}</span>
-    {#if c.reply_to}<span class="tag">reply</span>{/if}
+    {#if c.reply_to && c.author !== 'agent'}<span class="tag">reply</span>{/if}
     {#if moved && here}<span class="tag" title="Re-anchored by quote search">moved to L{here}</span>{/if}
     {#if c.lines_changed_since_sent}<span class="tag warn" title="The quoted lines differ in the latest snapshot">lines changed</span>{/if}
     {#if c.outdated && !c.lines_changed_since_sent}<span class="tag err" title="The quoted lines no longer exist">lines gone</span>{/if}
@@ -55,6 +57,8 @@
 
 <style>
   .card { margin: 4px 8px 6px 56px; padding: 6px 10px; border: 1px solid var(--border-strong); border-left: 3px solid var(--fg-faint); border-radius: 8px; background: var(--bg-elev); font: var(--fs-sm)/1.45 var(--sans); white-space: normal; text-align: left; }
+  .card.agent { margin-left: 76px; background: color-mix(in srgb, var(--accent) 7%, var(--bg-elev)); }
+  .who { font-weight: 650; color: var(--accent); }
   .card.pending { border-left-color: var(--warn); }
   .card.sent { border-left-color: var(--accent); }
   .card.resolved { border-left-color: var(--ok); opacity: 0.75; }

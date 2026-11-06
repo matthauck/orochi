@@ -494,7 +494,13 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
             if *preview && !pending.is_empty() {
                 lines.push(Line::raw(""));
                 lines.push(Line::styled("message that will be sent:", t.dim));
-                for l in review::preview_message(m.comments_of(&tp.id), &note).lines() {
+                for l in review::preview_message(
+                    m.comments_of(&tp.id),
+                    &note,
+                    m.task(&tp.id).and_then(|v| v.task.base_commit.as_deref()),
+                )
+                .lines()
+                {
                     lines.push(Line::raw(format!(
                         "  {}",
                         truncate(l, inner.saturating_sub(2))

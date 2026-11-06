@@ -4,7 +4,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use orch_core::comment::{compose_message, evaluate_comment, Comment};
 use orch_core::{
-    now, CommentAnchor, CommentId, CommentSide, CommentStatus, Event, TaskId, TranscriptEntry,
+    now, CommentAnchor, CommentAuthor, CommentId, CommentSide, CommentStatus, Event, SessionId,
+    TaskId, TranscriptEntry,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -64,6 +65,7 @@ impl AppState {
             body: req.body,
             status: CommentStatus::Pending,
             reply_to: req.reply_to,
+            author: orch_core::CommentAuthor::User,
             created_at: now(),
             sent_at: None,
             sent_in_turn: None,
@@ -161,7 +163,7 @@ impl AppState {
         note: Option<String>,
     ) -> ApiResult<SendOutcome> {
         let _g = self.comment_send_lock.lock().await;
-        self.store.get_task(task_id).await?;
+        let task = self.store.get_task(task_id).await?;
         let pending = self
             .store
             .list_comments(task_id, Some(CommentStatus::Pending))
@@ -189,7 +191,8 @@ impl AppState {
         if selected.is_empty() {
             return Err(ApiError::BadRequest("no pending comments".into()));
         }
-        let message_text = compose_message(&mut selected, note.as_deref());
+        let message_text =
+            compose_message(&mut selected, note.as_deref(), task.base_commit.as_deref());
         let turn_count = self.store.get_task_view(task_id).await?.turn_count;
         let (queued, entry) = self.send_message(task_id, message_text.clone()).await?;
         let at = now();
@@ -213,6 +216,58 @@ impl AppState {
             queued,
             entry,
         })
+    }
+
+    /// `comment_reply` MCP tool: the agent of `session_id` answers comment `parent_id` of its own
+    /// task. The reply is a `sent` comment by the agent with the parent's anchor and quote;
+    /// `resolve` also resolves the thread (the root comment). `NotFound` for a comment that is
+    /// not of the session's task.
+    pub async fn agent_comment_reply(
+        &self,
+        session_id: &SessionId,
+        parent_id: &CommentId,
+        body: String,
+        resolve: bool,
+    ) -> ApiResult<(Comment, bool)> {
+        let session = self.store.get_session(session_id).await?;
+        let task_id = session.task_id;
+        let parent = self.store.get_comment(&task_id, parent_id).await?;
+        if body.trim().is_empty() {
+            return Err(ApiError::BadRequest("body must not be blank".into()));
+        }
+        let turn_count = self.store.get_task_view(&task_id).await?.turn_count;
+        let mut reply = parent.clone();
+        reply.id = CommentId::new();
+        reply.body = body;
+        reply.status = CommentStatus::Sent;
+        reply.reply_to = Some(parent.id.clone());
+        reply.author = CommentAuthor::Agent;
+        reply.created_at = now();
+        reply.sent_at = Some(reply.created_at);
+        reply.sent_in_turn = Some(turn_count + 1);
+        reply.lines_changed_since_sent = false;
+        self.store.insert_comment(&reply).await?;
+        self.publish(Event::CommentCreated {
+            comment: reply.clone(),
+        });
+        let mut resolved = false;
+        if resolve {
+            // The thread's root carries the resolved state.
+            let mut root = parent;
+            while let Some(p) = root.reply_to.clone() {
+                match self.store.get_comment(&task_id, &p).await {
+                    Ok(c) => root = c,
+                    Err(_) => break,
+                }
+            }
+            if root.status != CommentStatus::Resolved {
+                root.status = CommentStatus::Resolved;
+                self.store.save_comment(&root).await?;
+                self.publish(Event::CommentUpdated { comment: root });
+            }
+            resolved = true;
+        }
+        Ok((reply, resolved))
     }
 
     /// Re-anchor all comments of a task against the snapshot `commit` (turn `n`), emitting

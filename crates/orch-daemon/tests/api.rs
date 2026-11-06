@@ -1401,15 +1401,18 @@ async fn comments_flow() {
         .post(&format!("{base}/send"), json!({"note": "  Overall note  "}))
         .await;
     assert_eq!(st, 200, "{r}");
-    let expected = "Review comments on your changes (2):\n\n## 1. code.txt:2-3\n```\ntwo\nthree\n```\nFirst\n\n## 2. code.txt:4-5\n```\nfour\nfive\n```\nSecond thought\n\n## Overall\nOverall note";
+    let short = &sha[..12];
+    let expected = format!(
+        "Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.\n\n[c:{id2}] code.txt:2-3 @ {short}\nFirst\n\n[c:{id1}] code.txt:4-5 @ {short}\nSecond thought\n\nOverall:\nOverall note"
+    );
 
-    assert_eq!(r["message_text"], expected);
+    assert_eq!(r["message_text"], expected.as_str());
     assert_eq!(r["comment_ids"], json!([id2, id1]));
     assert_eq!(r["queued"], false);
     assert_eq!(r["entry"]["type"], "user_message");
-    assert_eq!(r["entry"]["text"], expected);
+    assert_eq!(r["entry"]["text"], expected.as_str());
     e.wait_turns(&tid, 3).await;
-    assert!(e.fake.sent().contains(&expected.to_string()));
+    assert!(e.fake.sent().contains(&expected));
 
     let (_, sent) = e.get(&format!("{base}?status=sent")).await;
     let sent = sent.as_array().unwrap();
@@ -1510,6 +1513,105 @@ async fn comments_flow() {
         )
         .await;
     assert_eq!((st, r["status"].clone()), (200, json!("sent")));
+
+    // agent reply via /internal/comment-reply (agent token): sent, author agent, same anchor
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = e.state.agent_token.clone();
+    let reply = |sid: &str, cid: &str, resolve: bool| {
+        let (http, url, agent) = (
+            e.http.clone(),
+            format!("{}/internal/comment-reply", e.base),
+            agent.clone(),
+        );
+        let b = json!({"session_id": sid, "comment_id": cid, "body": "Done, see turn 5", "resolve": resolve});
+        async move {
+            let r = http
+                .post(url)
+                .bearer_auth(agent)
+                .json(&b)
+                .send()
+                .await
+                .unwrap();
+            let st = r.status().as_u16();
+            (st, r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (st, r) = reply(session.id.as_str(), &id2, false).await;
+    assert_eq!(st, 201, "{r}");
+    assert_eq!(r["resolved"], false);
+    let rid_ = r["comment_id"].as_str().unwrap().to_string();
+    let (_, cs) = e.get(&base).await;
+    let rep = cs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == rid_.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(rep["author"], "agent");
+    assert_eq!(rep["status"], "sent");
+    assert_eq!(rep["reply_to"], id2.as_str());
+    assert_eq!(rep["body"], "Done, see turn 5");
+    assert_eq!(rep["anchor"]["path"], "code.txt");
+    assert_eq!(rep["quote"], json!(["two", "three"]));
+    let parent = cs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id2.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(parent["author"], "user");
+    assert_eq!(parent["status"], "sent");
+    // resolve: true resolves the thread root, even when replying to the agent's own reply
+    let (st, r) = reply(session.id.as_str(), &rid_, true).await;
+    assert_eq!(st, 201, "{r}");
+    assert_eq!(r["resolved"], true);
+    let (_, parent) = e.get(&format!("{base}?status=resolved")).await;
+    assert!(parent
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == id2.as_str()));
+    // unknown comment / comment of another task -> 404; blank body -> 400
+    let (st, _) = reply(session.id.as_str(), "nope", false).await;
+    assert_eq!(st, 404);
+    let other = e.new_task(&rid, "Other task").await;
+    let other_tid = other["id"].as_str().unwrap().to_string();
+    e.wait_turns(&other_tid, 1).await;
+    let other_session = e
+        .store
+        .latest_session_for_task(&TaskId(other_tid))
+        .await
+        .unwrap()
+        .unwrap();
+    let (st, _) = reply(other_session.id.as_str(), &id1, false).await;
+    assert_eq!(st, 404);
+    let (st, _) = e
+        .http
+        .post(format!("{}/internal/comment-reply", e.base))
+        .bearer_auth(&agent)
+        .json(&json!({"session_id": session.id, "comment_id": id1, "body": "  "}))
+        .send()
+        .await
+        .map(|r| (r.status().as_u16(), ()))
+        .unwrap();
+    assert_eq!(st, 400);
+    // the agent token still cannot use the public API
+    let (st, _) = e
+        .http
+        .get(format!("{}{base}", e.base))
+        .bearer_auth(&agent)
+        .send()
+        .await
+        .map(|r| (r.status().as_u16(), ()))
+        .unwrap();
+    assert_eq!(st, 401);
 }
 
 #[tokio::test]

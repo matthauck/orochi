@@ -165,6 +165,20 @@ pub fn transcript_lines(
     sub: &SubWorkActivity,
     now: orch_core::Timestamp,
 ) -> Vec<Line<'static>> {
+    transcript_lines_with(entries, width, expand, sub, now, &[])
+}
+
+/// [`transcript_lines`] that also knows the task's diff comments: `[c:<id>]` tokens in your
+/// messages render as `💬 path:lines`, and the agent's `comment_reply` calls as
+/// `Replied to 💬 path:lines: <body>`.
+pub fn transcript_lines_with(
+    entries: &[TranscriptEntry],
+    width: usize,
+    expand: bool,
+    sub: &SubWorkActivity,
+    now: orch_core::Timestamp,
+    comments: &[orch_core::Comment],
+) -> Vec<Line<'static>> {
     let th = theme::theme();
     let dim = th.dim;
     let faint = th.faint;
@@ -230,7 +244,7 @@ pub fn transcript_lines(
                 } else {
                     (th.accent, th.text)
                 };
-                for l in wrap(text, body_w) {
+                for l in wrap(&crate::review::expand_comment_refs(text, comments), body_w) {
                     out.push(Line::from(vec![
                         Span::styled("▎ ", bar),
                         Span::styled(l, body),
@@ -380,6 +394,40 @@ pub fn transcript_lines(
                         }
                     }
                 }
+                last_blank = false;
+            }
+            TranscriptKind::ToolUse {
+                tool_use_id,
+                name,
+                input,
+                ..
+            } if name == "comment_reply" || name == "mcp__orch__comment_reply" => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let (mark, mstyle) = match results.get(tool_use_id.as_str()) {
+                    Some((true, ..)) => ("✓", th.ok),
+                    Some((false, ..)) => ("✗", th.err),
+                    None => ("·", th.warn),
+                };
+                let cid = input
+                    .get("comment_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let chip = crate::review::expand_comment_refs(&format!("[c:{cid}]"), comments);
+                let body = input.get("body").and_then(Value::as_str).unwrap_or("");
+                let resolved = input.get("resolve").and_then(Value::as_bool) == Some(true);
+                let head = format!(
+                    "Replied to {chip}{}: ",
+                    if resolved { " (resolved)" } else { "" }
+                );
+                let room = width.saturating_sub(head.chars().count() + 3);
+                out.push(Line::from(vec![
+                    Span::styled(format!("{mark} "), mstyle),
+                    Span::styled(head, dim.add_modifier(Modifier::BOLD)),
+                    Span::styled(truncate(&body.replace('\n', " "), room.max(10)), th.text),
+                ]));
                 last_blank = false;
             }
             TranscriptKind::ToolUse {
@@ -623,6 +671,80 @@ mod tests {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn comment_refs_and_agent_replies_render_as_chips() {
+        use crate::review::tests::comment;
+        use orch_core::{CommentSide, CommentStatus};
+        let c = comment(
+            "01JABC",
+            "src/config/loader.rs",
+            CommentSide::New,
+            14,
+            15,
+            CommentStatus::Sent,
+        );
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::UserMessage {
+                    text:
+                        "Review comments (1).\n\n[c:01JABC] src/config/loader.rs:14-15 @ abc\nfix"
+                            .into(),
+                    queued: false,
+                    withdrawn: false,
+                    steered: false,
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "t1".into(),
+                    name: "mcp__orch__comment_reply".into(),
+                    input: json!({"comment_id": "01JABC", "body": "Done.", "resolve": true}),
+                    parent_tool_use_id: None,
+                },
+            ),
+            e(
+                3,
+                TranscriptKind::ToolResult {
+                    tool_use_id: "t1".into(),
+                    ok: true,
+                    summary: "{}".into(),
+                    parent_tool_use_id: None,
+                },
+            ),
+        ];
+        let out = text(&transcript_lines_with(
+            &entries,
+            100,
+            false,
+            &none(),
+            orch_core::now(),
+            &[c],
+        ));
+        assert!(
+            out.contains("💬 loader.rs:14-15 src/config/loader.rs:14-15 @ abc"),
+            "{out}"
+        );
+        assert!(!out.contains("[c:01JABC]"), "{out}");
+        assert!(
+            out.contains("✓ Replied to 💬 loader.rs:14-15 (resolved): Done."),
+            "{out}"
+        );
+        // Without the comment list the chip degrades to a plain "comment".
+        let out = text(&transcript_lines(
+            &entries,
+            100,
+            false,
+            &none(),
+            orch_core::now(),
+        ));
+        assert!(
+            out.contains("Replied to 💬 comment (resolved): Done."),
+            "{out}"
+        );
     }
 
     #[test]

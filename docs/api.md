@@ -375,7 +375,7 @@ Example: `{"type":"diff_changed","task_id":"01J..."}`
 
 ## Internal endpoints (not for the web client)
 
-Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md` "The gate"). Used by processes the daemon spawns/installs. `POST /internal/drafts` (M4) creates drafts from the agent's MCP tools.
+Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md` "The gate"). Used by processes the daemon spawns/installs. `POST /internal/drafts` (M4) creates drafts from the agent's MCP tools; `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task.
 
 ### `POST /internal/permissions`  -- long-poll from `orch mcp-approve`
 Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orch__approve`):

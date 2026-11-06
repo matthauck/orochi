@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  commentsByLine, composeMessage, displayEnd, evaluateComment, fenceFor, reanchor, sortForSend,
+  COMMENT_HEADER, commentChipLabel, commentsByLine, composeMessage, displayEnd, evaluateComment, isCommentReplyTool,
+  reanchor, sortForSend, splitCommentRefs,
 } from './comments';
 import type { Comment } from './types';
 
@@ -8,7 +9,7 @@ const mk = (over: Partial<Comment> & { path?: string; s?: number; e?: number; si
   const s = over.s ?? 10;
   const e = over.e ?? s;
   return {
-    id: over.id ?? 'C1', task_id: 'T', status: 'pending', reply_to: null, created_at: '2026-01-01T00:00:00Z',
+    id: over.id ?? 'C1', task_id: 'T', status: 'pending', reply_to: null, author: 'user', created_at: '2026-01-01T00:00:00Z',
     sent_at: null, sent_in_turn: null, outdated: false, lines_changed_since_sent: false,
     current_start_line: s, current_end_line: e, quote: Array.from({ length: e - s + 1 }, (_, i) => `l${s + i}`),
     body: 'b', ...over,
@@ -18,46 +19,39 @@ const mk = (over: Partial<Comment> & { path?: string; s?: number; e?: number; si
 
 describe('composeMessage (docs/api-m2.md "Message format")', () => {
   it('matches the documented example byte for byte', () => {
+    const a = mk({ id: '01JABC', path: 'src/config/loader.rs', s: 14, e: 15, body: '  Return a typed error here instead of unwrap.' });
+    a.anchor.snapshot = '3f9a2c1d7e0b4455667788990011223344556677';
+    a.anchor.turn = 2;
     const msg = composeMessage(
-      [
-        { ...mk({ id: 'B', path: 'src/main.rs', s: 30, side: 'old' }), quote: ['let c = load();'], body: 'Why was this removed?\n' },
-        { ...mk({ id: 'A', path: 'src/config/loader.rs', s: 14, e: 15 }), quote: ['let s = read()?;', 'let c = parse(&s).unwrap();'], body: '  Return a typed error here instead of unwrap.' },
-      ],
+      [mk({ id: '01JDEF', path: 'src/main.rs', s: 30, side: 'old', body: 'Why was this removed?\n' }), a],
       '  Please also add a test for the malformed-TOML case.  ',
+      '9e1d5a7c3b2f00112233445566778899aabbccdd',
     );
     expect(msg).toBe(
       [
-        'Review comments on your changes (2):',
+        COMMENT_HEADER(2),
         '',
-        '## 1. src/config/loader.rs:14-15',
-        '```',
-        'let s = read()?;',
-        'let c = parse(&s).unwrap();',
-        '```',
+        '[c:01JABC] src/config/loader.rs:14-15 @ 3f9a2c1d7e0b',
         'Return a typed error here instead of unwrap.',
         '',
-        '## 2. src/main.rs:30 (old)',
-        '```',
-        'let c = load();',
-        '```',
+        '[c:01JDEF] src/main.rs:30 (old side, base 9e1d5a7c3b2f)',
         'Why was this removed?',
         '',
-        '## Overall',
+        'Overall:',
         'Please also add a test for the malformed-TOML case.',
       ].join('\n'),
     );
+    expect(COMMENT_HEADER(2)).toBe(
+      'Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.',
+    );
   });
 
-  it('omits Overall for a blank note and has no trailing newline', () => {
-    const m = composeMessage([mk()], '   ');
-    expect(m).toBe('Review comments on your changes (1):\n\n## 1. a.rs:10\n```\nl10\n```\nb');
-  });
-
-  it('uses a longer fence when the quote contains backticks', () => {
-    expect(fenceFor(['x', 'a ``` b'])).toBe('````');
-    expect(fenceFor(['plain'])).toBe('```');
-    const c = { ...mk(), quote: ['```rust'] };
-    expect(composeMessage([c])).toContain('````\n```rust\n````');
+  it('live comments, replies, multi-line bodies, missing base; no trailing newline', () => {
+    const c = mk({ id: 'C1', s: 10, reply_to: 'P1', body: 'line one\n\n  line three\n' });
+    const o = mk({ id: 'C2', path: 'b.rs', s: 3, side: 'old', body: 'x' });
+    expect(composeMessage([c, o], '   ')).toBe(
+      `${COMMENT_HEADER(2)}\n\n[c:C1] a.rs:10 @ working tree (reply to [c:P1])\nline one\n\n  line three\n\n[c:C2] b.rs:3 (old side)\nx`,
+    );
   });
 
   it('orders by path, start line, created_at, id', () => {
@@ -65,6 +59,29 @@ describe('composeMessage (docs/api-m2.md "Message format")', () => {
     expect(sortForSend(cs).map((c) => c.id)).toEqual(['1', '2', '3']);
   });
 });
+
+describe('[c:<id>] references', () => {
+  it('splits text into plain runs and refs', () => {
+    expect(splitCommentRefs('see [c:01J] and [c:02K]!\n[c:03L]')).toEqual([
+      { text: 'see ' }, { ref: '01J' }, { text: ' and ' }, { ref: '02K' }, { text: '!\n' }, { ref: '03L' },
+    ]);
+    expect(splitCommentRefs('the [c:<id>] placeholder and [c: x]')).toEqual([{ text: 'the [c:<id>] placeholder and [c: x]' }]);
+    expect(splitCommentRefs('')).toEqual([]);
+  });
+
+  it('labels chips with basename and range; unknown is plain "comment"', () => {
+    expect(commentChipLabel(mk({ path: 'src/config/loader.rs', s: 14, e: 15 }))).toBe('loader.rs:14-15');
+    expect(commentChipLabel(mk({ path: 'main.rs', s: 3 }))).toBe('main.rs:3');
+    expect(commentChipLabel(undefined)).toBe('comment');
+  });
+
+  it('recognises the tool name with or without the MCP prefix', () => {
+    expect(isCommentReplyTool('mcp__orch__comment_reply')).toBe(true);
+    expect(isCommentReplyTool('comment_reply')).toBe(true);
+    expect(isCommentReplyTool('Bash')).toBe(false);
+  });
+});
+
 
 describe('reanchor', () => {
   const file = ['a', 'b', 'c', 'b', 'c', 'd'];

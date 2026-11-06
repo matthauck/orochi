@@ -8,6 +8,13 @@
   import Composer from './Composer.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import { isQuestionTool } from '../lib/questions';
+  import CommentChip from './CommentChip.svelte';
+  import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
+
+  const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
+    const i = (input ?? {}) as Record<string, unknown>;
+    return { comment_id: String(i.comment_id ?? ''), body: String(i.body ?? ''), resolve: i.resolve === true };
+  };
 
   let { task }: { task: TaskView } = $props();
 
@@ -128,6 +135,16 @@
               </div>
             {/if}
           </div>
+        {:else if b.kind === 'tool' && isCommentReplyTool(b.use.name)}
+          {@const r = replyInput(b.use.input)}
+          <div class="creply" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'} data-comment-reply={r.comment_id}>
+            <div class="chead">
+              <span>Replied to</span> <CommentChip taskId={task.id} id={r.comment_id} />
+              {#if r.resolve}<span class="rtag">resolved</span>{/if}
+              {#if b.result && !b.result.ok}<span class="rtag bad" title={b.result.summary}>failed</span>{/if}
+            </div>
+            <div class="cbody">{r.body}</div>
+          </div>
         {:else if b.kind === 'tool'}
           {@const u = b.use}
           <div class="tool" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
@@ -150,7 +167,7 @@
           {@const e = b.e}
           {#if e.type === 'user_message'}
             <div class="user" class:withdrawn={e.withdrawn}>
-              <div class="bubble" class:waiting={e.queued}>{e.text}</div>
+              <div class="bubble" class:waiting={e.queued}>{#each splitCommentRefs(e.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}</div>
               <div class="umeta">
                 {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
                 {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
@@ -227,6 +244,13 @@
 
   /* you: a quiet tinted block with an accent rail */
   .user { display: flex; flex-direction: column; gap: 2px; }
+  .creply { margin: 2px 0; padding: 4px 10px; border-left: 3px solid var(--accent); background: var(--bg-elev); border-radius: 0 var(--r) var(--r) 0; font-size: var(--fs-sm); }
+  .creply.chain { margin-top: 0; }
+  .creply.err { border-left-color: var(--err); }
+  .creply .chead { color: var(--fg-dim); font-size: var(--fs-xs); }
+  .creply .cbody { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
+  .creply .rtag { margin-left: 6px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--ok); color: var(--ok); }
+  .creply .rtag.bad { border-color: var(--err); color: var(--err); }
   .bubble { background: var(--bg-sunk); border-left: 3px solid var(--accent); border-radius: 0 var(--r) var(--r) 0; padding: var(--sp-2) var(--sp-3); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-base); }
   .umeta { display: flex; justify-content: flex-end; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--fg-faint); }
   .queued { color: var(--warn); font-weight: 600; }

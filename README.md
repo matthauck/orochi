@@ -71,6 +71,10 @@ The web UI is installable, so it gets its own window, Dock icon and Cmd-Tab entr
 
 Keep the daemon running (`orch service install` makes it start at login) so the app always has something to talk to.
 
+### Line comments on a diff
+
+Select lines in the Diff tab and comment on them; Send delivers them to the agent as one message with a compact `[c:<id>] path:lines @ commit` line per comment (no quoted code; [docs/api-m2.md](docs/api-m2.md)). In the transcript each token is a `💬 loader.rs:14-15` chip that jumps to the comment in the diff. The agent can answer with the `comment_reply` tool (optionally resolving the thread); its replies appear under your comment, marked "Claude", and you can reply back.
+
 ## Turning on the PR inbox
 
 Off by default. Run `orch init`, then in `~/.config/orch/config.toml` uncomment the `[[forge]]` block and restart the daemon:

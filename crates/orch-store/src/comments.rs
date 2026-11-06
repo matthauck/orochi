@@ -22,6 +22,7 @@ fn comment_from_row(r: &SqliteRow) -> Result<Comment> {
         body: r.try_get("body")?,
         status: parse_enum(&r.try_get::<String, _>("status")?)?,
         reply_to: r.try_get::<Option<String>, _>("reply_to")?.map(CommentId),
+        author: parse_enum(&r.try_get::<String, _>("author")?)?,
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
         sent_at: parse_ts_opt(r.try_get("sent_at")?)?,
         sent_in_turn: opt_u32("sent_in_turn")?,
@@ -36,10 +37,10 @@ impl Store {
     pub async fn insert_comment(&self, c: &Comment) -> Result<()> {
         sqlx::query(
             "INSERT INTO comments
-             (id,task_id,snapshot,turn,path,start_line,end_line,side,quote,body,status,reply_to,
+             (id,task_id,snapshot,turn,path,start_line,end_line,side,quote,body,status,reply_to,author,
               created_at,sent_at,sent_in_turn,outdated,lines_changed_since_sent,
               current_start_line,current_end_line)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(c.id.as_str())
         .bind(c.task_id.as_str())
@@ -53,6 +54,7 @@ impl Store {
         .bind(&c.body)
         .bind(enum_str(&c.status))
         .bind(c.reply_to.as_ref().map(|r| r.as_str().to_string()))
+        .bind(enum_str(&c.author))
         .bind(ts(&c.created_at))
         .bind(ts_opt(&c.sent_at))
         .bind(c.sent_in_turn.map(i64::from))

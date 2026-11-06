@@ -3,6 +3,8 @@
 //! returns the daemon's JSON verbatim as a text content block, plus the draft tools
 //! (`draft_review`, `draft_reply`, `propose_push`, `propose_pr`) which POST to
 //! `/internal/drafts`. The draft tools only create drafts; nothing they do leaves the machine.
+//! `comment_reply` answers a diff line comment of the session's own task
+//! (`POST /internal/comment-reply`); it writes only to orch's own state.
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -19,7 +21,12 @@ pub trait Approver: Send + Sync {
     async fn approve(&self, args: Value) -> Result<Value, String>;
     /// Create a draft: `kind` is `review` | `reply` | `push` | `open_pr`, `args` the tool input.
     async fn draft(&self, kind: &str, args: Value) -> Result<Value, String>;
+    /// Reply to a diff line comment: `args` = `{comment_id, body, resolve?}`.
+    async fn comment_reply(&self, args: Value) -> Result<Value, String>;
 }
+
+/// MCP tool name for answering a diff line comment (pre-allowed like the draft tools).
+pub const COMMENT_REPLY_TOOL: &str = "comment_reply";
 
 /// MCP tool name -> draft kind.
 pub const DRAFT_TOOL_KINDS: [(&str, &str); 4] = [
@@ -99,6 +106,18 @@ fn draft_tool_schemas() -> Vec<Value> {
     ]
 }
 
+fn comment_reply_schema() -> Value {
+    json!({
+        "name": COMMENT_REPLY_TOOL,
+        "description": "Reply to a diff line comment the user sent you (the `[c:<id>]` tokens in a \"Review comments\" message). The reply shows up under that comment in the user's diff view. Set `resolve` to true when the comment is fully addressed.",
+        "inputSchema": {"type": "object", "properties": {
+            "comment_id": {"type": "string", "description": "The id inside `[c:<id>]`"},
+            "body": {"type": "string", "description": "Your reply (markdown)"},
+            "resolve": {"type": "boolean", "description": "Also mark the comment thread resolved (default false)"}
+        }, "required": ["comment_id", "body"]}
+    })
+}
+
 /// Handle one JSON-RPC message. `None` for notifications (and anything without an id).
 pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Value> {
     let id = msg.get("id").cloned();
@@ -124,6 +143,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
         "tools/list" => {
             let mut tools = vec![tool_schema()];
             tools.extend(draft_tool_schemas());
+            tools.push(comment_reply_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -137,6 +157,18 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("draft not created: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == COMMENT_REPLY_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = match approver.comment_reply(args).await {
+                    Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("reply not created: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -227,15 +259,30 @@ impl Approver for HttpApprover {
         };
         body.insert("session_id".into(), json!(self.session_id));
         body.insert("kind".into(), json!(kind));
+        self.post_internal("/internal/drafts", Value::Object(body))
+            .await
+    }
+
+    async fn comment_reply(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/comment-reply", Value::Object(body))
+            .await
+    }
+}
+
+impl HttpApprover {
+    /// Short POST to another `/internal/*` endpoint of the same daemon.
+    async fn post_internal(&self, path: &str, body: Value) -> Result<Value, String> {
         let resp = self
             .client
-            .post(
-                self.url
-                    .replace("/internal/permissions", "/internal/drafts"),
-            )
+            .post(self.url.replace("/internal/permissions", path))
             .bearer_auth(&self.token)
             .timeout(std::time::Duration::from_secs(30))
-            .json(&Value::Object(body))
+            .json(&body)
             .send()
             .await
             .map_err(|e| format!("daemon unreachable: {e}"))?;
@@ -582,6 +629,10 @@ mod tests {
                 .push(json!({"draft_kind": kind, "args": args}));
             self.1.clone()
         }
+        async fn comment_reply(&self, args: Value) -> Result<Value, String> {
+            self.0.lock().unwrap().push(json!({"comment_reply": args}));
+            self.1.clone()
+        }
     }
 
     fn mock(r: Result<Value, String>) -> Mock {
@@ -657,7 +708,8 @@ mod tests {
                 "draft_review",
                 "draft_reply",
                 "propose_push",
-                "propose_pr"
+                "propose_pr",
+                "comment_reply"
             ]
         );
         assert_eq!(tools[0]["name"], "approve");
@@ -747,12 +799,46 @@ mod tests {
             .contains("nothing to push"));
     }
 
+    #[tokio::test]
+    async fn comment_reply_forwards_args_and_surfaces_errors() {
+        let m = mock(Ok(json!({"comment_id": "R1"})));
+        let r = handle_message(
+            &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
+                "name": "comment_reply",
+                "arguments": {"comment_id": "C1", "body": "done", "resolve": true}}}),
+            &m,
+        )
+        .await
+        .unwrap();
+        assert!(r["result"]["isError"].is_null());
+        {
+            let seen = m.0.lock().unwrap();
+            assert_eq!(seen[0]["comment_reply"]["comment_id"], "C1");
+            assert_eq!(seen[0]["comment_reply"]["resolve"], true);
+        }
+        let m = mock(Err("404: not found".into()));
+        let r = handle_message(
+            &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
+                "name": "comment_reply", "arguments": {"comment_id": "x", "body": "y"}}}),
+            &m,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r["result"]["isError"], true);
+    }
+
+    #[test]
+    fn comment_reply_is_on_the_daemon_allowlist() {
+        assert!(crate::drafts::is_draft_tool("mcp__orch__comment_reply"));
+    }
+
     #[test]
     fn draft_tool_names_match_daemon_allowlist() {
         for (tool, _) in DRAFT_TOOL_KINDS {
             assert!(crate::drafts::is_draft_tool(&format!("mcp__orch__{tool}")));
         }
-        assert_eq!(crate::drafts::DRAFT_TOOLS.len(), DRAFT_TOOL_KINDS.len());
+        // The draft tools plus `comment_reply`.
+        assert_eq!(crate::drafts::DRAFT_TOOLS.len(), DRAFT_TOOL_KINDS.len() + 1);
         // `approve` itself must never be on the allowlist.
         assert!(!crate::drafts::is_draft_tool("mcp__orch__approve"));
     }

@@ -159,8 +159,9 @@ export function createMockApi(): Api {
   function simulateEdits(tid: string, n: number) {
     const live = versions[tid]?.live;
     if (!live) return;
-    const sent = (comments[tid] ?? []).filter((c) => c.status === 'sent' && c.sent_in_turn === n && c.anchor.side === 'new');
+    const sent = (comments[tid] ?? []).filter((c) => c.status === 'sent' && c.sent_in_turn === n && c.anchor.side === 'new' && c.author === 'user');
     sent.forEach((c, i) => {
+      agentReply(tid, c, i % 4);
       const f = live[c.anchor.path];
       if (f === undefined) return;
       const lines = f.split('\n');
@@ -172,6 +173,30 @@ export function createMockApi(): Api {
       else if (mode === 2) lines.splice(at, c.quote.length);
       live[c.anchor.path] = lines.join('\n');
     });
+  }
+
+  /** Demo behaviour: the agent answers a sent comment through the `comment_reply` MCP tool (and resolves it when addressed). */
+  function agentReply(tid: string, c: Comment, mode: number) {
+    if (mode === 3) return; // left unanswered
+    const resolve = mode === 0;
+    const body = [
+      'Done: addressed in this turn.',
+      'I kept the existing behaviour here and added a note above the block instead.',
+      'I removed these lines, since nothing else used them.',
+    ][mode];
+    const reply: Comment = {
+      ...c, quote: [...c.quote], id: id('C'), body, status: 'sent', reply_to: c.id, author: 'agent',
+      created_at: now(), sent_at: now(), lines_changed_since_sent: false,
+    };
+    const tu = id('toolu_');
+    push(tid, { type: 'tool_use', tool_use_id: tu, name: 'mcp__orch__comment_reply', input: { comment_id: c.id, body, resolve } });
+    push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: JSON.stringify({ comment_id: reply.id, resolved: resolve }) });
+    (comments[tid] ??= []).push(reply);
+    emit({ type: 'comment_created', comment: { ...reply } });
+    if (resolve) {
+      c.status = 'resolved';
+      emit({ type: 'comment_updated', comment: { ...c } });
+    }
   }
 
   function reevaluate(tid: string, n: number) {
@@ -304,6 +329,25 @@ export function createMockApi(): Api {
     files_touched: Object.keys(versions['T3'][String(n)]),
     usage: { input_tokens: 4000, output_tokens: 900, cache_read_tokens: 30000, cache_creation_tokens: 0, cost_usd: 0.04 },
   }));
+  // A sent review comment on T3 and the agent's `comment_reply` answer (shows chips + agent replies in the mock).
+  {
+    const loader = D.LOADER_V3.split('\n');
+    const [s0, e0] = [14, 15];
+    const seed: Comment = {
+      id: 'CSEED1', task_id: 'T3', anchor: { snapshot: '3333333', turn: 3, path: 'src/config/loader.rs', start_line: s0, end_line: e0, side: 'new' },
+      quote: loader.slice(s0 - 1, e0), body: 'Return a typed error here instead of unwrap.', status: 'sent', reply_to: null, author: 'user',
+      created_at: ago(1400), sent_at: ago(1400), sent_in_turn: 3, outdated: false, lines_changed_since_sent: false,
+      current_start_line: s0, current_end_line: e0,
+    };
+    const agentSeed: Comment = {
+      ...seed, quote: [...seed.quote], id: 'CSEED2', body: 'Changed `load` to return `Result<Config, LoadError>`; `main.rs` now propagates it with `?`.',
+      reply_to: 'CSEED1', author: 'agent', created_at: ago(1380), sent_at: ago(1380),
+    };
+    comments['T3'] = [seed, agentSeed];
+    put('T3', { type: 'user_message', text: composeMessage([seed], undefined, null), queued: false }, ago(1400));
+    put('T3', { type: 'tool_use', tool_use_id: 'tcr1', name: 'mcp__orch__comment_reply', input: { comment_id: 'CSEED1', body: agentSeed.body, resolve: false } }, ago(1380));
+    put('T3', { type: 'tool_result', tool_use_id: 'tcr1', ok: true, summary: '{"comment_id":"CSEED2","resolved":false}' }, ago(1379));
+  }
 
   // D: errored
   mkTask('T8', 'Fix proration rounding', 'R4', 'mhauck/proration', 'agent', 'running', 600);
@@ -745,7 +789,7 @@ export function createMockApi(): Api {
         throw new ApiError(404, 'not_found', `comment ${req.reply_to} not found`);
       const c: Comment = {
         id: id('C'), task_id: tid, anchor: { ...a }, quote: [...req.quote], body: req.body.trim(), status: 'pending',
-        reply_to: req.reply_to ?? null, created_at: now(), sent_at: null, sent_in_turn: null, outdated: false,
+        reply_to: req.reply_to ?? null, author: 'user', created_at: now(), sent_at: null, sent_in_turn: null, outdated: false,
         lines_changed_since_sent: false, current_start_line: a.start_line, current_end_line: a.end_line,
       };
       (comments[tid] ??= []).push(c);
@@ -784,7 +828,7 @@ export function createMockApi(): Api {
       if (picked.some((c) => !c || c.status !== 'pending')) throw new ApiError(409, 'conflict', 'every comment must be a pending comment of this task');
       if (picked.length === 0) throw new ApiError(400, 'bad_request', 'no pending comments');
       const sorted = sortForSend(picked as Comment[]);
-      const message_text = composeMessage(sorted, r.note);
+      const message_text = composeMessage(sorted, r.note, t.base_commit);
       const queued = t.agent_state === 'running';
       const entry = push(tid, { type: 'user_message', text: message_text, queued });
       const sentAt = now();

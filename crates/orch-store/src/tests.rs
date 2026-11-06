@@ -583,6 +583,7 @@ fn mk_comment(task: &Task, line: u32, created: Timestamp) -> Comment {
         body: "fix".into(),
         status: CommentStatus::Pending,
         reply_to: None,
+        author: orch_core::CommentAuthor::User,
         created_at: created,
         sent_at: None,
         sent_in_turn: None,
@@ -1124,4 +1125,31 @@ async fn task_claude_settings_roundtrip_and_effective() {
     assert_eq!(t.effort.as_deref(), Some("low"));
     assert_eq!(t.model, None);
     assert_eq!(t.permission_mode.as_deref(), Some("auto"));
+}
+
+#[tokio::test]
+async fn comment_author_defaults_to_user_and_roundtrips_agent() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "one").await;
+    // A row written without `author` (as before migration 0013) reads back as the user.
+    sqlx::query(
+        "INSERT INTO comments (id,task_id,snapshot,turn,path,start_line,end_line,side,quote,body,created_at)
+         VALUES ('legacy',?,'live',NULL,'a.rs',1,1,'new','[\"x\"]','b','2026-01-01T00:00:00Z')",
+    )
+    .bind(t.id.as_str())
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let legacy = s
+        .get_comment(&t.id, &CommentId("legacy".into()))
+        .await
+        .unwrap();
+    assert_eq!(legacy.author, CommentAuthor::User);
+    let mut c = mk_comment(&t, 5, now());
+    c.author = CommentAuthor::Agent;
+    s.insert_comment(&c).await.unwrap();
+    assert_eq!(
+        s.get_comment(&t.id, &c.id).await.unwrap().author,
+        CommentAuthor::Agent
+    );
 }

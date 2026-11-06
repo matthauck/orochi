@@ -21,34 +21,69 @@ export function rangeLabel(a: Pick<CommentAnchor, 'start_line' | 'end_line'>): s
   return a.start_line === a.end_line ? `${a.start_line}` : `${a.start_line}-${a.end_line}`;
 }
 
-/** Backtick run longer than any inside `lines` (min 3). */
-export function fenceFor(lines: string[]): string {
-  let longest = 0;
-  for (const l of lines) for (const m of l.matchAll(/`+/g)) longest = Math.max(longest, m[0].length);
-  return '`'.repeat(Math.max(3, longest + 1));
-}
+/** Commit shas are shown with this many characters in steering messages. */
+export const SHA_LEN = 12;
+const shortSha = (s: string) => s.slice(0, SHA_LEN);
 
-/** Compose the single steering message. Format is specified in docs/api-m2.md ("Message format"). */
+export const COMMENT_HEADER = (n: number) =>
+  `Review comments on your changes (${n}). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.`;
+
+/**
+ * Compose the single steering message. Format is specified in docs/api-m2.md ("Message format").
+ * `baseCommit` is the task's base commit, named for old-side comments.
+ */
 export function composeMessage(
-  comments: Array<Pick<Comment, 'anchor' | 'quote' | 'body' | 'created_at' | 'id'>>,
+  comments: Array<Pick<Comment, 'anchor' | 'body' | 'created_at' | 'id' | 'reply_to'>>,
   note?: string,
+  baseCommit?: string | null,
 ): string {
   const sorted = sortForSend(comments);
-  const parts = [`Review comments on your changes (${sorted.length}):`];
-  sorted.forEach((c, i) => {
+  const parts = [COMMENT_HEADER(sorted.length)];
+  for (const c of sorted) {
     const a = c.anchor;
-    let s = `## ${i + 1}. ${a.path}:${rangeLabel(a)}${a.side === 'old' ? ' (old)' : ''}`;
-    if (c.quote.length > 0) {
-      const f = fenceFor(c.quote);
-      s += `\n${f}\n${c.quote.join('\n')}\n${f}`;
-    }
-    s += `\n${c.body.trim()}`;
-    parts.push(s);
-  });
+    const place =
+      a.side === 'old'
+        ? baseCommit
+          ? `(old side, base ${shortSha(baseCommit)})`
+          : '(old side)'
+        : a.snapshot === 'live'
+          ? '@ working tree'
+          : `@ ${shortSha(a.snapshot)}`;
+    const reply = c.reply_to ? ` (reply to [c:${c.reply_to}])` : '';
+    parts.push(`[c:${c.id}] ${a.path}:${rangeLabel(a)} ${place}${reply}\n${c.body.trim()}`);
+  }
   const n = (note ?? '').trim();
-  if (n) parts.push(`## Overall\n${n}`);
+  if (n) parts.push(`Overall:\n${n}`);
   return parts.join('\n\n');
 }
+
+// ---------- [c:<id>] references in transcript text ----------
+
+export type RefPart = { text: string } | { ref: string };
+
+/** Split text into plain runs and `[c:<id>]` comment references. */
+export function splitCommentRefs(text: string): RefPart[] {
+  const out: RefPart[] = [];
+  let last = 0;
+  for (const m of text.matchAll(/\[c:([A-Za-z0-9_-]+)\]/g)) {
+    const i = m.index ?? 0;
+    if (i > last) out.push({ text: text.slice(last, i) });
+    out.push({ ref: m[1] });
+    last = i + m[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}
+
+/** `loader.rs:14-15` for a comment (basename + range, as sent); `comment` when it is unknown. */
+export function commentChipLabel(c: Pick<Comment, 'anchor'> | undefined): string {
+  if (!c) return 'comment';
+  const base = c.anchor.path.split('/').pop() || c.anchor.path;
+  return `${base}:${rangeLabel(c.anchor)}`;
+}
+
+/** Tool names (with or without the MCP prefix) of the agent's comment reply tool. */
+export const isCommentReplyTool = (name: string) => name === 'comment_reply' || name === 'mcp__orch__comment_reply';
 
 // ---------- re-anchoring ----------
 

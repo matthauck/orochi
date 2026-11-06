@@ -22,6 +22,7 @@ Model: a **comment** is anchored to `(snapshot, path, line range, side)` plus th
   "body": "Return a typed error here instead of unwrap.",
   "status": "pending",               // "pending" | "sent" | "resolved"
   "reply_to": null,                  // id of the comment this one replies to, or null
+  "author": "user",                  // "user" | "agent" (agent replies come from the comment_reply MCP tool; always "user" via /api)
   "created_at": "...",
   "sent_at": null,                   // set when status becomes "sent"
   "sent_in_turn": null,              // number of the turn the message belongs to (turn_count + 1 at send time, also for a queued steer)
@@ -67,7 +68,7 @@ Behaviour:
 
 `200` ->
 ```json
-{ "message_text": "Review comments on your changes (2):\n\n## 1. ...",
+{ "message_text": "Review comments on your changes (2). Each [c:<id>] ...\n\n[c:01J...] src/a.rs:14-15 @ 3f9a2c1d7e0b\n...",
   "comment_ids": ["01J...", "01J..."],       // in message order
   "queued": false,
   "entry": { /* the user_message TranscriptEntry, as in POST /messages */ } }
@@ -76,53 +77,62 @@ Emits `comments_sent`, `transcript_appended` (the user message), and the usual t
 
 ### Message format (exact)
 
-`message_text` is built as follows. `\n` is a single newline.
+`message_text` is built as follows. `\n` is a single newline. The quoted code is NOT sent (the comment keeps its `quote` for re-anchoring); each comment is a compact reference the agent can act on.
 
 ```
-Review comments on your changes (N):          <- N = number of comments
+<header>
 
-## 1. <path>:<range>[ (old)]
-<fence>
-<quote line 1>
-<quote line 2>
-<fence>
+[c:<id>] <path>:<range> <place>[ (reply to [c:<parent id>])]
 <body>
 
-## 2. ...
+[c:<id>] ...
 
-## Overall                                    <- only if note is non-blank
+Overall:                                      <- only if note is non-blank
 <note>
 ```
 
-- Sections are joined with one blank line (`"\n\n"`): header line, then each comment section, then the optional `## Overall` section. There is no trailing newline.
-- `<range>` is `<start_line>` when `start_line == end_line`, else `<start_line>-<end_line>`. Suffix ` (old)` is appended only when `side == "old"` (lines that were deleted).
-- `<fence>` is a run of backticks, length = max(3, longest backtick run inside the quote + 1). No language tag.
-- Quote lines are emitted verbatim, joined by `\n` (an empty quote omits the fence lines and the following newline).
-- `<body>` and `<note>` are trimmed of leading/trailing whitespace; their internal text is verbatim.
+- `<header>` is exactly (N = number of comments):
+  `Review comments on your changes (N). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.`
+- Blocks are joined with one blank line (`"\n\n"`): header, then each comment block, then the optional `Overall:` block. There is no trailing newline.
+- `<id>` is the full comment id (ULID); the token `[c:<id>]` is what clients link and what `comment_reply` takes.
+- `<range>` is `<start_line>` when `start_line == end_line`, else `<start_line>-<end_line>`.
+- `<place>`:
+  - `side == "new"`, `anchor.snapshot == "live"`: `@ working tree`.
+  - `side == "new"`, otherwise: `@ <first 12 characters of anchor.snapshot>` (the snapshot commit the lines were seen in).
+  - `side == "old"`: `(old side, base <first 12 characters of the task's base_commit>)`; just `(old side)` when the task has no `base_commit`. Old-side lines belong to the base version of the file.
+- A comment with `reply_to` set (a reply the user writes to an earlier thread) gets ` (reply to [c:<reply_to>])` appended to its first line.
+- `<body>` and `<note>` are trimmed of leading/trailing whitespace; their internal text (including newlines) is verbatim.
+- Order: `anchor.path` (byte order), `anchor.start_line`, `created_at`, id.
 
-Example (two comments plus a note):
+Example (two comments plus a note; task base commit `9e1d5a7c3b2f0011...`):
 
-````
-Review comments on your changes (2):
-
-## 1. src/config/loader.rs:14-15
 ```
-let s = read()?;
-let c = parse(&s).unwrap();
-```
+Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.
+
+[c:01JABC...] src/config/loader.rs:14-15 @ 3f9a2c1d7e0b
 Return a typed error here instead of unwrap.
 
-## 2. src/main.rs:30 (old)
-```
-let c = load();
-```
+[c:01JDEF...] src/main.rs:30 (old side, base 9e1d5a7c3b2f)
 Why was this removed?
 
-## Overall
+Overall:
 Please also add a test for the malformed-TOML case.
-````
+```
 
-The reference implementation is `composeMessage` in `web/src/lib/comments.ts` (used by the web mock); the daemon must produce byte-identical output for the same inputs.
+The reference implementation is `composeMessage` in `web/src/lib/comments.ts` (used by the web mock); the daemon (`orch_core::comment::compose_message`) must produce byte-identical output for the same inputs. Clients render each `[c:<id>]` in a user message as a link to that comment (the web shows `💬 loader.rs:14-15`; the TUI `💬 loader.rs:14-15` as plain text; an unknown id shows `💬 comment`).
+
+## Agent replies (`comment_reply`)
+
+The `orch` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it as `mcp__orch__comment_reply`; pre-allowed like the draft tools: it is in `--allowedTools` and the daemon's permission auto-allow, since it only writes orch's own state) lets the agent answer a comment. It calls `POST /internal/comment-reply`.
+
+### `POST /internal/comment-reply`  (agent token or user token)
+Request: `{ "session_id": "...", "comment_id": "01J...", "body": "text", "resolve": false }`. `resolve` is optional (default `false`).
+- `404` when `comment_id` does not exist in the task of `session_id` (a comment of another task counts as unknown); `400` for a blank `body`.
+- Creates a comment with `reply_to = comment_id`, the same `anchor` and `quote` as the comment it answers, `status = "sent"` (`sent_at = now`, `sent_in_turn = turn_count + 1`) and `author = "agent"`. Emits `comment_created`.
+- `resolve: true` also sets the thread's root comment (follow `reply_to` up from `comment_id`) to `resolved` and emits `comment_updated` for it (a no-op if it already is).
+- `201` -> `{ "comment_id": "<new id>", "reply_to": "<comment_id>", "resolved": false, "message": "..." }`.
+
+Users reply back with the ordinary `POST /api/tasks/:id/comments` (`reply_to` = the agent's comment); that reply is sent with the next Send and is announced with ` (reply to [c:<id>])`.
 
 ## Re-anchoring and change detection
 

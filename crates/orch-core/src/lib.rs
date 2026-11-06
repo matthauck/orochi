@@ -17,7 +17,7 @@ pub mod subwork;
 pub mod transcript;
 pub mod turn;
 
-pub use comment::{Comment, CommentAnchor, CommentSide, CommentStatus};
+pub use comment::{Comment, CommentAnchor, CommentAuthor, CommentSide, CommentStatus};
 pub use completions::{CompletionItem, CompletionSource, Completions, InitCommands};
 pub use config::Config;
 pub use draft::*;

@@ -3,8 +3,9 @@ use crate::error::ApiResult;
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::Json;
-use orch_core::{Decision, SessionId, TaskId};
+use orch_core::{CommentId, Decision, SessionId, TaskId};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -39,6 +40,41 @@ pub async fn permissions(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResu
             "message": res.message.unwrap_or_else(|| "User denied".into()),
         }),
     }))
+}
+
+#[derive(Deserialize)]
+struct CommentReplyReq {
+    session_id: String,
+    comment_id: String,
+    body: String,
+    #[serde(default)]
+    resolve: bool,
+}
+
+/// `POST /internal/comment-reply` (`comment_reply` MCP tool, agent or user token): the agent
+/// answers a diff line comment of its own task. `404` for a comment of another task.
+pub async fn comment_reply(
+    State(s): State<Arc<AppState>>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let req: CommentReplyReq = parse_body(&body)?;
+    let (c, resolved) = s
+        .agent_comment_reply(
+            &SessionId(req.session_id),
+            &CommentId(req.comment_id),
+            req.body,
+            req.resolve,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "comment_id": c.id,
+            "reply_to": c.reply_to,
+            "resolved": resolved,
+            "message": "Reply added to the comment thread.",
+        })),
+    ))
 }
 
 #[derive(Deserialize)]

@@ -207,7 +207,9 @@ fn card_lines(c: &Comment, v: &ViewSnapshot, width: usize) -> Vec<Line<'static>>
     {
         head.push_str(&format!(" · sent in turn {n}"));
     }
-    if c.reply_to.is_some() {
+    if c.author == orch_core::CommentAuthor::Agent {
+        head.push_str(" · Claude replied");
+    } else if c.reply_to.is_some() {
         head.push_str(" · reply");
     }
     let mut out = vec![Line::from(vec![

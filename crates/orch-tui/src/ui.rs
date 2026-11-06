@@ -11,7 +11,7 @@ use crate::layout;
 use crate::model::*;
 use crate::review::Stop;
 use crate::theme::{self, theme as th};
-use crate::transcript::{activity_line, transcript_lines, truncate};
+use crate::transcript::{activity_line, transcript_lines_with, truncate};
 use orch_core::*;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -897,7 +897,14 @@ pub fn transcript_content(m: &Model, id: &str, expand: bool, pane_w: u16) -> Vec
     let (margin, width) = layout::column(pane_w);
     let sub = m.task(id).map(|t| t.activity.clone()).unwrap_or_default();
     let running = m.task(id).and_then(|t| t.agent_state) == Some(AgentState::Running);
-    let mut lines = transcript_lines(entries, width as usize, expand, &sub, m.now);
+    let mut lines = transcript_lines_with(
+        entries,
+        width as usize,
+        expand,
+        &sub,
+        m.now,
+        m.comments_of(id),
+    );
     if let Some(l) = activity_line(entries, running, m.now, &sub) {
         if !lines.last().is_some_and(|l| l.width() == 0) {
             lines.push(Line::raw(""));
@@ -1653,10 +1660,11 @@ mod tests {
         assert!(a < b, "{s}");
         assert!(s.contains("overall note: ship it"), "{s}");
         assert!(
-            s.contains("Review comments on your changes (2):") && s.contains("## 1. a.rs:3-4"),
+            s.contains("Review comments on your changes (2).")
+                && s.contains("[c:c2] a.rs:3-4 @ working tree"),
             "{s}"
         );
-        assert!(s.contains("## Overall") && s.contains("S send all"), "{s}");
+        assert!(s.contains("Overall:") && s.contains("S send all"), "{s}");
     }
 
     #[test]

@@ -143,7 +143,7 @@ If the task is linked to a PR, `pr` defaults to it and any other PR is `400`; ot
 `201 -> { "draft_id", "status": "pending", "message": "Draft created and waiting for the user's approval. Nothing has been sent or pushed." }`.
 
 ### MCP tools (server `orch`, started by `orch mcp-approve`)
-`approve` (permission prompt tool) plus: `draft_review {pr?, event, body, comments[]}`, `draft_reply {pr?, body, in_reply_to?}`, `propose_push {}`, `propose_pr {title, body?, base?, draft?}`. Claude sees them as `mcp__orch__<name>`.
+`approve` (permission prompt tool) plus: `draft_review {pr?, event, body, comments[]}`, `draft_reply {pr?, body, in_reply_to?}`, `propose_push {}`, `propose_pr {title, body?, base?, draft?}`, and `comment_reply {comment_id, body, resolve?}` (answers a diff line comment, `docs/api-m2.md`; not a draft, creates no outward effect). Claude sees them as `mcp__orch__<name>`.
 
 ## Rules
 

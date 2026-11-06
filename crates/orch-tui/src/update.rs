@@ -2714,7 +2714,10 @@ pub(crate) mod tests {
         press(&mut m, "enter i");
         type_text(&mut m, "draft");
         let fx = press(&mut m, "ctrl-c");
-        assert!(matches!(&fx[..], [Effect::Interrupt(t)] if t == "T1"), "{fx:?}");
+        assert!(
+            matches!(&fx[..], [Effect::Interrupt(t)] if t == "T1"),
+            "{fx:?}"
+        );
         assert!(
             matches!(&m.overlay, Some(Overlay::Input(_))),
             "input stays open"

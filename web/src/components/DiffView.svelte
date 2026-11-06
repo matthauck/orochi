@@ -6,7 +6,7 @@
     anchorKey, fileSig, fileTree, isLive, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor,
     sameLine, stepCursor, stepHead, type LineAnchor,
   } from '../lib/diffmodel';
-  import type { DiffResponse, TaskView } from '../lib/types';
+  import type { Comment, DiffResponse, TaskView } from '../lib/types';
   import CommentCard from './CommentCard.svelte';
   import CommentEditor from './CommentEditor.svelte';
   import DiffFileView from './DiffFileView.svelte';
@@ -150,7 +150,10 @@
         })
       : [],
   );
-  const resolvedCount = $derived(comments.filter((c) => c.status === 'resolved').length);
+  /** Resolved itself, or a reply in a thread whose parent was resolved (agent replies stay `sent`). */
+  const threadResolved = (c: Comment) =>
+    c.status === 'resolved' || (c.reply_to !== null && comments.find((p) => p.id === c.reply_to)?.status === 'resolved');
+  const resolvedCount = $derived(comments.filter(threadResolved).length);
   /** Anchors whose resolved comments the user opened from their one-line stub. */
   let expanded = $state<Record<string, boolean>>({});
   const range = $derived(diffSel.select ? rangeOf(items, diffSel.select.anchor, diffSel.select.head) : null);
@@ -354,12 +357,12 @@
 {#snippet extras(a: LineAnchor)}
   {@const k = anchorKey(a)}
   {@const here = byLine.get(k) ?? []}
-  {@const nres = here.filter((c) => c.status === 'resolved').length}
+  {@const nres = here.filter(threadResolved).length}
   {@const open = ui.showResolved || !!expanded[k]}
   {#if nres > 0 && !ui.showResolved}
     <button class="rstub" onclick={() => (expanded[k] = !expanded[k])} aria-expanded={open} title="Resolved comments on this line">{open ? '▾' : '✓'} resolved · {nres}</button>
   {/if}
-  {#each here as c (c.id)}{#if c.status !== 'resolved' || open}<CommentCard {c} {view} />{/if}{/each}
+  {#each here as c (c.id)}{#if !threadResolved(c) || open}<CommentCard {c} {view} />{/if}{/each}
   {#if diffSel.editor && diffSel.editor.mode !== 'edit' && diffSel.editor.endKey === k && diffSel.editor.anchor}
     {#key diffSel.editor}<CommentEditor label={lineLabel({ path: diffSel.editor.anchor.path, side: diffSel.editor.anchor.side, start: diffSel.editor.anchor.start_line, end: diffSel.editor.anchor.end_line })} />{/key}
   {/if}

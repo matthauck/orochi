@@ -280,10 +280,49 @@ pub fn pending_sorted(cs: &[Comment]) -> Vec<Comment> {
     v
 }
 
+/// `loader.rs:14-15` (basename + range) for a comment reference chip.
+pub fn comment_ref_label(c: &Comment) -> String {
+    let a = &c.anchor;
+    let base = a
+        .path
+        .rsplit('/')
+        .next()
+        .filter(|b| !b.is_empty())
+        .unwrap_or(&a.path);
+    format!("{base}:{}", range_label(a.start_line, a.end_line))
+}
+
+/// Replace each `[c:<id>]` token in transcript text with `💬 path:lines` (`💬 comment` when the
+/// id is unknown). Mirrors `splitCommentRefs` in web/src/lib/comments.ts.
+pub fn expand_comment_refs(text: &str, comments: &[Comment]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("[c:") {
+        let after = &rest[i + 3..];
+        let id_len = after
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+            .unwrap_or(after.len());
+        if id_len > 0 && after[id_len..].starts_with(']') {
+            let id = &after[..id_len];
+            out.push_str(&rest[..i]);
+            match comments.iter().find(|c| c.id.as_str() == id) {
+                Some(c) => out.push_str(&format!("💬 {}", comment_ref_label(c))),
+                None => out.push_str("💬 comment"),
+            }
+            rest = &after[id_len + 1..];
+        } else {
+            out.push_str(&rest[..i + 3]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Local preview of the steering message Send would produce (the daemon's composer, same bytes).
-pub fn preview_message(cs: &[Comment], note: &str) -> String {
+pub fn preview_message(cs: &[Comment], note: &str, base_commit: Option<&str>) -> String {
     let mut v = pending_sorted(cs);
-    compose_message(&mut v, Some(note))
+    compose_message(&mut v, Some(note), base_commit)
 }
 
 /// Insert or replace by id, keeping creation order.
@@ -325,6 +364,7 @@ pub(crate) mod tests {
             body: format!("body {id}"),
             status,
             reply_to: None,
+            author: orch_core::CommentAuthor::User,
             created_at: format!("2026-11-05T10:00:{:02}Z", id.len() % 60)
                 .parse()
                 .unwrap(),
@@ -520,14 +560,37 @@ pub(crate) mod tests {
         ];
         b.body = "Return a typed error here instead of unwrap.".into();
         let sent = comment("s", "z.rs", CommentSide::New, 1, 1, CommentStatus::Sent);
-        let msg = preview_message(&[a, sent, b], "Please also add a test.");
+        let msg = preview_message(
+            &[a, sent, b],
+            "Please also add a test.",
+            Some("9e1d5a7c3b2f0011"),
+        );
         assert_eq!(
             msg,
-            "Review comments on your changes (2):\n\n\
-## 1. src/config/loader.rs:14-15\n```\nlet s = read()?;\nlet c = parse(&s).unwrap();\n```\nReturn a typed error here instead of unwrap.\n\n\
-## 2. src/main.rs:30 (old)\n```\nlet c = load();\n```\nWhy was this removed?\n\n\
-## Overall\nPlease also add a test."
+            "Review comments on your changes (2). Each [c:<id>] is a comment; answer one with the orch comment_reply tool if useful. Line numbers are as of the commit shown; read the file there (git show <commit>:<path>) if it has moved since.\n\n\
+[c:bb] src/config/loader.rs:14-15 @ working tree\nReturn a typed error here instead of unwrap.\n\n\
+[c:a] src/main.rs:30 (old side, base 9e1d5a7c3b2f)\nWhy was this removed?\n\n\
+Overall:\nPlease also add a test."
         );
+    }
+
+    #[test]
+    fn comment_refs_become_chips() {
+        let mut a = comment(
+            "01JABC",
+            "src/config/loader.rs",
+            CommentSide::New,
+            14,
+            15,
+            CommentStatus::Sent,
+        );
+        a.body = "x".into();
+        let cs = [a];
+        assert_eq!(
+            expand_comment_refs("see [c:01JABC] and [c:ZZZ]!\n[c:<id>] [c:] [c:01JABC", &cs),
+            "see 💬 loader.rs:14-15 and 💬 comment!\n[c:<id>] [c:] [c:01JABC"
+        );
+        assert_eq!(expand_comment_refs("plain", &cs), "plain");
     }
 
     #[test]
