@@ -7,7 +7,7 @@
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
   import { activeHost, draftMode, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
-  import { isOpenRow, openTarget } from '../lib/nav';
+  import { indexForKey, isOpenRow, openTarget } from '../lib/nav';
   import { isQuestionTool } from '../lib/questions';
   import { draftSignal, prSignal, taskSignal, type Signal } from '../lib/rowsignal';
   import { prSessionBadge } from '../lib/prtasks';
@@ -140,10 +140,10 @@
   }
 
   const ageOf = (ts: string | null) => (ui.now ? relTime(ts, ui.now) : '');
-  function open(idx: number, it: (typeof flat)[number]) {
+  function open(it: (typeof flat)[number]) {
     const r = openTarget(it);
     if (!r) return;
-    setCursor(idx);
+    setCursor(indexForKey(flat, it.key));
     navigate(r);
   }
 
@@ -300,7 +300,6 @@
       {@const unseenN = s.items.filter((i) => i.prView?.unseen && !i.draftId).length}
       <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{s.items.length}</span></div>
       {#each s.items as it (it.key)}
-        {@const idx = flat.indexOf(it)}
         {@const p = it.draftId ? null : it.prView}
         {@const sig = signalOf(it)}
         {@const sess = it.pr && !it.draftId ? prSessionBadge(it.prView, store.tasks) : null}
@@ -310,7 +309,7 @@
           disabled={!openTarget(it)}
           onmouseenter={() => { hoverKey = it.key; prefetchFor(it); }}
           onmouseleave={() => prefetchFor(null)}
-          onclick={() => open(idx, it)}>
+          onclick={() => open(it)}>
           <span class="l1">
             {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
             <span class="title" class:unseen={p?.unseen}>{it.draft?.title ?? it.task?.title ?? it.inbox?.title ?? ''}</span>

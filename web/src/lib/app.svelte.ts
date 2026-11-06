@@ -2,6 +2,7 @@
 
 import { isQuestionTool } from './questions';
 import { activePrTask } from './prtasks';
+import { createInflight } from './inflight';
 import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
@@ -623,15 +624,12 @@ export function openPr(ref: PrRef, opts: { focusPane?: boolean } = {}) {
 
 /** Fetch PR detail into the store. `markSeen` also calls POST .../seen (opening a PR counts as looking at it). */
 const markedAt: Record<string, number> = {};
-const prInflight = new Map<string, Promise<void>>();
+const prInflight = createInflight(8000);
 export function loadPr(ref: PrRef, markSeen: boolean): Promise<void> {
   const k = prKey(ref);
-  // The route change and the detail view both ask on open: share one request (and one failure).
-  const running = prInflight.get(k);
-  if (running) return running;
-  const p = fetchPr(ref, k, markSeen).finally(() => prInflight.delete(k));
-  prInflight.set(k, p);
-  return p;
+  // The route change and the detail view both ask on open: share one request (and one failure). A request
+  // that hangs (the daemon busy starting a session) must not pin the PR's page to "loading" for good.
+  return prInflight.run(k, () => fetchPr(ref, k, markSeen));
 }
 async function fetchPr(ref: PrRef, k: string, markSeen: boolean) {
   if (markSeen && Date.now() - (markedAt[k] ?? 0) < 3000) markSeen = false;

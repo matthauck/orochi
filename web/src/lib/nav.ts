@@ -36,6 +36,14 @@ export function indexForRoute(items: Array<Pick<ListItem, 'draftId' | 'pr' | 'ta
 }
 
 /**
+ * Index of the row with `key`, or -1. Rows are rebuilt on every read of the list, so object identity
+ * (`indexOf(row)`) never matches a row taken from another build: always look rows up by key.
+ */
+export function indexForKey(items: ReadonlyArray<{ key: string }>, key: string): number {
+  return items.findIndex((i) => i.key === key);
+}
+
+/**
  * Where the cursor is now: the row with `key`; if it vanished, the row that took its place
  * (`fallback`, its last known index) clamped into range. -1 only for an empty list.
  */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hashFor, indexForRoute, isOpenRow, openTarget, resolveCursor, routeEquals, stepCursor } from './nav';
+import { hashFor, indexForKey, indexForRoute, isOpenRow, openTarget, resolveCursor, routeEquals, stepCursor } from './nav';
 
 const task = (id: string) => ({ draftId: null, pr: null, taskId: id });
 const draft = (id: string, taskId: string | null = null) => ({ draftId: id, pr: null, taskId });
@@ -54,5 +54,25 @@ describe('resolveCursor', () => {
     expect(stepCursor(['a', 'b', 'c'], 'c', 2, 1)).toBe(2);
     expect(stepCursor(['a', 'b', 'c'], 'a', 0, -1)).toBe(0);
     expect(stepCursor(['a', 'b', 'c'], 'a', 0, 1)).toBe(1);
+  });
+});
+
+describe('opening a PR row once a session exists on it', () => {
+  const ref = { forge: 'github', owner: 'o', repo: 'r', number: 7 };
+  it('a PR row opens the PR even when it also carries a task, and a rebuilt row is still the open row', () => {
+    const row = { draftId: null, pr: ref, taskId: 'T1' };
+    expect(openTarget(row)).toEqual({ kind: 'pr', ref });
+    expect(isOpenRow({ ...row }, { kind: 'pr', ref: { ...ref } })).toBe(true);
+    expect(isOpenRow({ ...row }, { kind: 'task', id: 'T1' })).toBe(false);
+  });
+});
+
+describe('indexForKey', () => {
+  it('finds a row by key, not identity, so rows from another build resolve', () => {
+    const a = [{ key: 'i:a' }, { key: 'i:b' }];
+    const rebuilt = a.map((r) => ({ ...r }));
+    expect(a.indexOf(rebuilt[1])).toBe(-1);
+    expect(indexForKey(a, rebuilt[1].key)).toBe(1);
+    expect(indexForKey(a, 'i:zzz')).toBe(-1);
   });
 });
