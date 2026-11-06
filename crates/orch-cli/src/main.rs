@@ -116,7 +116,7 @@ enum Command {
         /// Task id, or a unique part of its id or title.
         task: String,
     },
-    /// Terminal UI (ratatui): inbox, board, tree, task transcripts, approvals, drafts, diffs.
+    /// Terminal UI (ratatui): inbox, board, tree, task transcripts, approvals, diffs.
     Tui {
         /// Render one frame as plain text to stdout and exit (connects to the live daemon; for
         /// debugging and scripting).
@@ -128,7 +128,7 @@ enum Command {
         /// With --dump: frame height.
         #[arg(long, default_value_t = 40)]
         height: u16,
-        /// With --dump: list view to show (inbox, board, tree, tasks, drafts).
+        /// With --dump: list view to show (inbox, board, tree, tasks).
         #[arg(long)]
         view: Option<String>,
         /// With --dump: open this task (id or title substring).
@@ -259,30 +259,6 @@ enum TaskCommand {
         /// The new title (several words are joined with spaces).
         #[arg(required = true, num_args = 1..)]
         title: Vec<String>,
-    },
-    /// Propose pushing the task's branch: creates a `push` DRAFT only. Nothing is pushed until
-    /// you approve it (web: Drafts, `space d`; TUI: drafts view).
-    Push {
-        /// Task id, or a unique part of its id or title.
-        task: String,
-    },
-    /// Propose opening a pull request for the task's branch: creates an `open_pr` DRAFT only.
-    /// Nothing is opened until you approve it in the web client or TUI.
-    Pr {
-        /// Task id, or a unique part of its id or title.
-        task: String,
-        /// PR title (default: the task title).
-        #[arg(long)]
-        title: Option<String>,
-        /// PR body (default: empty).
-        #[arg(long)]
-        body: Option<String>,
-        /// Base branch (default: the repo's default branch).
-        #[arg(long)]
-        base: Option<String>,
-        /// Propose a ready-for-review PR instead of a draft PR.
-        #[arg(long)]
-        ready: bool,
     },
 }
 
@@ -956,43 +932,6 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 v["title"].as_str().unwrap_or(title.as_str())
             );
         }
-        TaskCommand::Push { task } => {
-            let id = resolve_task(&client, &task).await?;
-            let d = client
-                .call("POST", &format!("/api/tasks/{id}/drafts/push"), None)
-                .await?;
-            print_draft_created(&d);
-        }
-        TaskCommand::Pr {
-            task,
-            title,
-            body,
-            base,
-            ready,
-        } => {
-            let id = resolve_task(&client, &task).await?;
-            let mut req = json!({});
-            if let Some(t) = title {
-                req["title"] = json!(t);
-            }
-            if let Some(b) = body {
-                req["body"] = json!(b);
-            }
-            if let Some(b) = base {
-                req["base"] = json!(b);
-            }
-            if ready {
-                req["draft"] = json!(false);
-            }
-            let d = client
-                .call(
-                    "POST",
-                    &format!("/api/tasks/{id}/drafts/open_pr"),
-                    Some(req),
-                )
-                .await?;
-            print_draft_created(&d);
-        }
         TaskCommand::Archive {
             task,
             force,
@@ -1107,7 +1046,7 @@ fn format_delete_summary(v: &Value) -> String {
         "Deleted"
     };
     format!(
-        "{verb} task {} ({})\n  sessions {}, turns {}, transcript entries {}, comments {}, permissions {}\n  drafts removed {} (approved drafts kept: {}), snapshot refs {}\n  {}\n  audit log entries are kept (history)\n",
+        "{verb} task {} ({})\n  sessions {}, turns {}, transcript entries {}, comments {}, permissions {}\n  snapshot refs {}\n  {}\n  audit log entries are kept (history)\n",
         v["task_id"].as_str().unwrap_or("?"),
         v["title"].as_str().unwrap_or(""),
         n("sessions"),
@@ -1115,8 +1054,6 @@ fn format_delete_summary(v: &Value) -> String {
         n("transcript_entries"),
         n("comments"),
         n("permissions"),
-        n("drafts_removed"),
-        n("drafts_kept"),
         n("snapshot_refs"),
         match v["branch"]["action"].as_str() {
             Some("deleted") if v["dry_run"] == true => format!(
@@ -1130,17 +1067,6 @@ fn format_delete_summary(v: &Value) -> String {
             _ => branch_line(&v["branch"]),
         },
     )
-}
-
-/// Tell the user a draft exists and how to approve it. There is deliberately no CLI approve.
-fn print_draft_created(d: &Value) {
-    let id = d["id"].as_str().unwrap_or("?");
-    println!(
-        "draft {id}  [{}] {}",
-        d["kind"].as_str().unwrap_or("?"),
-        d["title"].as_str().unwrap_or("")
-    );
-    println!("Nothing has been sent. Review and approve it yourself: web Drafts (`space d`), or the TUI drafts view.");
 }
 
 fn pid_path(ctx: &Ctx) -> PathBuf {
@@ -1262,7 +1188,7 @@ mod tests {
     #[test]
     fn delete_summary_mentions_kept_branch() {
         let v = json!({"task_id": "T1", "title": "fix it", "dry_run": true, "sessions": 2,
-            "turns": 3, "snapshot_refs": 3, "drafts_kept": 1,
+            "turns": 3, "snapshot_refs": 3,
             "branch": {"name": "me/fix-it", "action": "kept", "reason": "has unpushed commits"}});
         let s = format_delete_summary(&v);
         assert!(s.starts_with("Will delete task T1 (fix it)"));

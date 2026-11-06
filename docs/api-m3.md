@@ -70,10 +70,10 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 
 // InboxItem (extended; old fields unchanged)
 {
-  "id": "...", "kind": "permission|turn_finished|error|draft|pr_activity|review_request|watching",
+  "id": "...", "kind": "permission|turn_finished|error|pr_activity|review_request|watching",
   "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null,
   // new in M3:
-  "group": "agent_needs_me",            // agent_needs_me | drafts_to_approve | my_prs | review_requests | watching
+  "group": "agent_needs_me",            // agent_needs_me | my_prs | review_requests | watching
   "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 42 } ,   // null for task items
   "author": "alice",                    // PR author, null for task items
   "author_tags": ["priority"],          // [] for task items
@@ -105,7 +105,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 ### `GET /api/inbox`
 `200 -> InboxItem[]`. Same endpoint as M1; now also contains PR items. Snoozed items are excluded. Order:
 
-1. By group: `agent_needs_me`, `drafts_to_approve` (pending drafts, M4), `my_prs`, `review_requests`, `watching`.
+1. By group: `agent_needs_me`, `my_prs`, `review_requests`, `watching`.
 2. Within a group:
    - `agent_needs_me`, `my_prs`: `since` ascending (waited longest first).
    - `review_requests`, `watching`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first).
@@ -257,11 +257,10 @@ Pushes fire on transitions into "my move": a permission is requested; an agent t
 - Deep links (`Click`): `{web_base_url}/#/task/<task_id>`, `{web_base_url}/#/pr/<forge>/<owner>/<repo>/<number>`, and `{web_base_url}/#/inbox` for summaries. **The web client must route these hash URLs.** Without `web_base_url` no `Click` header is sent.
 - Kinds -> priority/tags: permission 4 `raised_hand`; turn_finished 3 `white_check_mark`; changes_requested 4 `warning`; ci_failed 4 `x`; review_requested 3 `eyes`. A summary uses the highest priority of its members.
 - Backend `macos` (a daemon running on the Mac itself): uses `terminal-notifier` when it is on PATH (`-title orch -subtitle <title> -message <body> -group <kind+route>`, plus `-open <web_base_url>/<route>` when `web_base_url` is set), else `osascript` with the title and body passed as script arguments (`on run argv` ... `display notification (item 2 of argv) with title "orch" subtitle (item 1 of argv)`), so nothing needs escaping. On other platforms, or with neither binary, it warns once and behaves like `none`.
-- `notification` event: whatever the backend (including `none`), each delivered push (after coalescing, per-kind toggles and quiet hours, including the quiet-hours digest) is also published on the event bus and so sent over `WS /api/events`. `kind` is the notify kind (`permission`, `turn_finished`, `changes_requested`, `ci_failed`, `review_requested`, `draft`, `rule`) or `"summary"` for a multi-item push; `title`/`body` are the push text; `priority` is 1-5; `route` is the in-app hash route (`#/task/<id>`, `#/pr/<forge>/<owner>/<repo>/<n>`, `#/drafts/<id>`, or `#/inbox` for a summary), independent of `web_base_url`. A failing backend does not stop the event. The web client turns it into a browser Notification while the app is in the background (per-device toggle, command `notify.desktop`; needs https or localhost), and `orch tui` can write an OSC 9 terminal notification (`notify.desktop`).
+- `notification` event: whatever the backend (including `none`), each delivered push (after coalescing, per-kind toggles and quiet hours, including the quiet-hours digest) is also published on the event bus and so sent over `WS /api/events`. `kind` is the notify kind (`permission`, `turn_finished`, `changes_requested`, `ci_failed`, `review_requested`, `rule`) or `"summary"` for a multi-item push; `title`/`body` are the push text; `priority` is 1-5; `route` is the in-app hash route (`#/task/<id>`, `#/pr/<forge>/<owner>/<repo>/<n>`, or `#/inbox` for a summary), independent of `web_base_url`. A failing backend does not stop the event. The web client turns it into a browser Notification while the app is in the background (per-device toggle, command `notify.desktop`; needs https or localhost), and `orch tui` can write an OSC 9 terminal notification (`notify.desktop`).
 - Permission pushes contain the task title and tool name only (never tool input). Delivery failures are logged and never block the daemon.
 
 ## Implementation notes (no wire deviations)
 
 - Poll state: the PR mirror's last fetched `detail` is the poller's diff baseline (restarts do not replay history). `forge_state` keeps the notifications cursor; HTTP ETag caches are in-memory only.
 - Merged/closed PRs stay in the mirror (`state` set) but leave the inbox.
-- `drafts_to_approve` is produced by M4 drafts (`docs/api-m4.md`).

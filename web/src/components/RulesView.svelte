@@ -22,7 +22,7 @@
   </header>
   <p class="dim">
     {#if status}<span class="mono">{status.path}</span> · {status.rule_count} rule{status.rule_count === 1 ? '' : 's'}{#if status.loaded_at} · loaded {relTime(status.loaded_at, ui.now)} ago{/if}{/if}
-    Rules start and wake agents, notify and tag. They can never approve anything: output aimed outward becomes a draft you approve.
+    Rules start and wake agents, notify and tag. They can never approve anything.
   </p>
   {#if status?.error}<div class="err" role="alert">Last reload failed (previous rules kept): {status.error}</div>{/if}
 

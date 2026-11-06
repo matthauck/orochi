@@ -169,28 +169,14 @@ describe('M3 events', () => {
   });
 });
 
-// ---------- M4: drafts and rules ----------
-import type { Draft, RuleFiring } from './types';
+// ---------- M4: rules ----------
+import type { RuleFiring } from './types';
 
-const draft = (over: Partial<Draft> = {}): Draft =>
-  ({
-    id: 'D1', kind: 'reply', status: 'pending', rev: 1, task_id: null, pr: null, title: 't', source: 'agent', rule: null,
-    created_at: '', updated_at: '', decided_at: null, error: null, result: null, payload: { body: 'x', in_reply_to: null },
-    ...over,
-  }) as Draft;
 const firing = (id: number): RuleFiring => ({
   id, rule: 'r', event: 'ReviewRequested', pr: null, head_sha: null, outcome: 'fired', action: 'notify', task_id: null, detail: '', at: '',
 });
 
-describe('applyEvent drafts and rules', () => {
-  it('draft_created / draft_updated upsert by id and ask for an inbox refetch', () => {
-    const s = emptyState();
-    expect(applyEvent(s, { type: 'draft_created', draft: draft() })).toEqual({ refetchInbox: true });
-    applyEvent(s, { type: 'draft_updated', draft: draft({ status: 'approved', rev: 2 }) });
-    expect(Object.keys(s.drafts)).toEqual(['D1']);
-    expect(s.drafts.D1.status).toBe('approved');
-    expect(s.drafts.D1.rev).toBe(2);
-  });
+describe('applyEvent rules', () => {
   it('rule_fired prepends, dedupes by id, caps the list and asks for a rules refetch', () => {
     const s = emptyState();
     expect(applyEvent(s, { type: 'rule_fired', firing: firing(1) })).toEqual({ refetchRules: true });
@@ -200,11 +186,5 @@ describe('applyEvent drafts and rules', () => {
     expect(s.firings[0].outcome).toBe('failed');
     for (let i = 10; i < 200; i++) applyEvent(s, { type: 'rule_fired', firing: firing(i) });
     expect(s.firings).toHaveLength(100);
-  });
-  it('stores reset_slot drafts', () => {
-    const s = emptyState();
-    const draft = { id: 'D9', kind: 'reset_slot', status: 'pending', payload: { slot_name: '00', summary: '1 uncommitted file(s)' } } as never;
-    applyEvent(s, { type: 'draft_created', draft });
-    expect(s.drafts.D9.kind).toBe('reset_slot');
   });
 });

@@ -5,9 +5,8 @@ import type { ListItem } from './lists';
 import { prKey } from './reduce';
 import { formatRoute, type Route } from './router';
 
-/** The route a list row opens: draft > PR > task (same precedence as clicking the row). */
-export function openTarget(it: Pick<ListItem, 'draftId' | 'pr' | 'taskId'>): Route | null {
-  if (it.draftId) return { kind: 'draft', id: it.draftId };
+/** The route a list row opens: PR > task (same precedence as clicking the row). */
+export function openTarget(it: Pick<ListItem, 'pr' | 'taskId'>): Route | null {
   if (it.pr) return { kind: 'pr', ref: it.pr };
   if (it.taskId) return { kind: 'task', id: it.taskId };
   return null;
@@ -18,20 +17,19 @@ export function routeEquals(a: Route | null, b: Route | null): boolean {
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
     case 'task': return b.kind === 'task' && a.id === b.id; // the tab is not part of identity
-    case 'draft': return b.kind === 'draft' && a.id === b.id;
     case 'pr': return b.kind === 'pr' && prKey(a.ref) === prKey(b.ref);
     default: return true;
   }
 }
 
 /** Is this row the one the pane currently shows? Only the row that *opens* the route counts. */
-export function isOpenRow(it: Pick<ListItem, 'draftId' | 'pr' | 'taskId'>, route: Route): boolean {
+export function isOpenRow(it: Pick<ListItem, 'pr' | 'taskId'>, route: Route): boolean {
   if (route.kind === 'none' || route.kind === 'inbox' || route.kind === 'rules') return false;
   return routeEquals(openTarget(it), route);
 }
 
 /** Index of the first row that is open for `route`, or -1. */
-export function indexForRoute(items: Array<Pick<ListItem, 'draftId' | 'pr' | 'taskId'>>, route: Route): number {
+export function indexForRoute(items: Array<Pick<ListItem, 'pr' | 'taskId'>>, route: Route): number {
   return items.findIndex((i) => isOpenRow(i, route));
 }
 

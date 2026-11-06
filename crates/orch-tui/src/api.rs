@@ -63,12 +63,11 @@ pub async fn fetch_snapshot(
     } else {
         "/api/tasks"
     };
-    let (tasks, repos, inbox, prs, drafts, permissions) = tokio::try_join!(
+    let (tasks, repos, inbox, prs, permissions) = tokio::try_join!(
         env.get::<Vec<TaskView>>(tasks_path),
         env.get::<Vec<Repo>>("/api/repos"),
         env.get::<Vec<InboxItem>>("/api/inbox"),
         env.get::<Vec<PrView>>("/api/prs"),
-        env.get::<Vec<Draft>>("/api/drafts"),
         env.get::<Vec<PendingPermission>>("/api/permissions"),
     )?;
     // Older daemons or a forge-less setup: the top bar just shows no sync state.
@@ -91,7 +90,6 @@ pub async fn fetch_snapshot(
         slots,
         inbox,
         prs,
-        drafts,
         permissions,
         forges,
     })
@@ -363,7 +361,6 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             let base = match &target {
                 Target::Task(id) => format!("/api/tasks/{id}/snooze"),
                 Target::Pr(k) => format!("{}/snooze", pr_path(k)),
-                Target::Draft(_) => return note("drafts can't be snoozed"),
                 Target::Rule(_) | Target::Firing(_) => return note("rules can't be snoozed"),
             };
             match snooze_body(choice) {
@@ -385,30 +382,6 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             )
             .await?;
             note(&format!("updated tags for @{login}"))
-        }
-        Effect::DraftApprove { id, rev } => {
-            env.send(
-                "POST",
-                &format!("/api/drafts/{id}/approve"),
-                Some(json!({"rev": rev})),
-            )
-            .await?;
-            note("approved and sent")
-        }
-        Effect::DraftDiscard(id) => {
-            env.send("POST", &format!("/api/drafts/{id}/discard"), None)
-                .await?;
-            note("draft discarded")
-        }
-        Effect::DraftPush(task) => {
-            env.send("POST", &format!("/api/tasks/{task}/drafts/push"), None)
-                .await?;
-            note("push draft created (see Drafts)")
-        }
-        Effect::DraftOpenPr(task) => {
-            env.send("POST", &format!("/api/tasks/{task}/drafts/open_pr"), None)
-                .await?;
-            note("PR draft created (see Drafts)")
         }
         Effect::PrTask { key, kind } => {
             let v = env

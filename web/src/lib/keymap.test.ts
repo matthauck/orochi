@@ -114,7 +114,7 @@ describe('scoped bindings', () => {
     for (const b of DEFAULT_BINDINGS) seen.set(b.keys, [...(seen.get(b.keys) ?? []), b.scope ?? '*']);
     for (const [keys, scopes] of seen) {
       expect(new Set(scopes).size, `${keys}: ${scopes}`).toBe(scopes.length);
-      // an unscoped binding must not be shadowed by a scoped one unless intended (esc; y / x on a focused draft;
+      // an unscoped binding must not be shadowed by a scoped one unless intended (esc;
       // 1 / 2 and [f / ]f inside an open PR, where no task is open so the task meaning is moot)
       if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', '[ f', '] f'], keys).toContain(keys);
     }
@@ -140,20 +140,12 @@ describe('task settings commands', () => {
   });
 });
 
-describe('M4 draft scope', () => {
-  it('y / x approve / discard a focused draft, and stay permission keys otherwise', () => {
-    expect(m().feed('y', ['draft', 'list'])).toMatchObject({ kind: 'match', command: 'draft.approve' });
-    expect(m().feed('x', ['draft', 'pane'])).toMatchObject({ kind: 'match', command: 'draft.discard' });
-    expect(m().feed('e', ['draft'])).toMatchObject({ kind: 'match', command: 'draft.edit' });
+describe('M4 rules binding', () => {
+  it('y / x stay permission keys; space u opens rules', () => {
     expect(m().feed('y', ['list'])).toMatchObject({ kind: 'match', command: 'permission.allow' });
     expect(m().feed('x', ['pane'])).toMatchObject({ kind: 'match', command: 'permission.deny' });
-    // e is not bound outside the draft/comment scopes
     expect(m().feed('e', ['list']).kind).toBe('none');
-  });
-  it('space d / space u open the drafts and rules views', () => {
     const k = m();
-    k.feed('space');
-    expect(k.feed('d')).toMatchObject({ kind: 'match', command: 'view.drafts' });
     k.feed('space');
     expect(k.feed('u')).toMatchObject({ kind: 'match', command: 'rules.open' });
   });

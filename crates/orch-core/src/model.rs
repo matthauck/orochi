@@ -169,8 +169,6 @@ pub enum InboxKind {
     TurnFinished,
     /// Session errored.
     Error,
-    /// Draft (review/reply/push) to approve (M4).
-    Draft,
     /// Activity on my PR (M3).
     PrActivity,
     /// Review requested of me (M3).
@@ -203,9 +201,6 @@ pub struct InboxItem {
     /// Why a PR item is here (PR items), e.g. `changes_requested`.
     #[serde(default)]
     pub reason: Option<String>,
-    /// Draft id when `kind == draft` (M4).
-    #[serde(default)]
-    pub draft_id: Option<DraftId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -252,10 +247,6 @@ pub struct TaskDeleteSummary {
     pub transcript_entries: u32,
     pub comments: u32,
     pub permissions: u32,
-    /// Pending / discarded drafts removed with the task.
-    pub drafts_removed: u32,
-    /// Approved drafts kept as history (their `task_id` then points at nothing).
-    pub drafts_kept: u32,
     /// `refs/orch/<task>/*` snapshot refs deleted from the bare repo.
     pub snapshot_refs: u32,
     pub branch: BranchOutcome,

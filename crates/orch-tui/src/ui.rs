@@ -17,10 +17,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-pub use crate::overlay::{draft_lines, help_lines};
+pub use crate::overlay::help_lines;
 
 /// Lines the task header takes: title, meta, tabs, rule.
 pub const TASK_HEADER_H: u16 = 4;
@@ -148,7 +148,6 @@ pub fn top_tabs(m: &Model, avail: usize) -> Vec<(ListView, u16, u16, String)> {
     let label = |v: ListView| -> String {
         let count = match v {
             ListView::Inbox => m.inbox_count(),
-            ListView::Drafts => m.drafts.len(),
             _ => 0,
         };
         if count > 0 {
@@ -239,7 +238,7 @@ fn draw_top(f: &mut Frame, area: Rect, m: &Model) {
         } else {
             t.dim
         };
-        let is_count = matches!(v, ListView::Inbox | ListView::Drafts);
+        let is_count = matches!(v, ListView::Inbox);
         match (is_count, label.split_once(' ')) {
             (true, Some((name, n))) => {
                 left.push(Span::styled(name.to_string(), st));
@@ -271,7 +270,7 @@ pub fn hints(m: &Model) -> Vec<(&'static str, &'static str)> {
             h.push(("n", "new task"));
             if m.focused_permission().is_some_and(is_question) {
                 h.extend([("y", "answer"), ("x", "skip")]);
-            } else if m.focused_permission().is_some() || m.focused_draft().is_some() {
+            } else if m.focused_permission().is_some() {
                 h.push(("y/x", "approve/deny"));
             }
             h.extend([("s", "snooze"), ("/", "filter")]);
@@ -600,7 +599,6 @@ pub fn draw_list(f: &mut Frame, area: Rect, m: &Model, focused: bool, rules_deta
         let (msg, hint) = match (m.list.view, m.list.filter.is_empty()) {
             (_, false) => ("Nothing matches the filter.", "esc clears it"),
             (ListView::Inbox, _) => ("Inbox zero.", "Nothing needs you right now."),
-            (ListView::Drafts, _) => ("No drafts waiting.", "Agents propose; you approve."),
             (ListView::Rules, _) if !m.rules_loaded => ("Loading rules…", ""),
             (ListView::Rules, _) => (
                 "No rules.",
@@ -1098,26 +1096,6 @@ fn draw_preview(f: &mut Frame, area: Rect, m: &Model) {
             }
             f.render_widget(Paragraph::new(lines), area);
         }
-        Some(Target::Draft(id)) => {
-            if let Some(d) = m.draft(&id) {
-                let mut lines = vec![Line::raw("")];
-                lines.extend(draft_lines(d).into_iter().map(|mut l| {
-                    l.spans.insert(0, Span::raw("  "));
-                    l
-                }));
-                lines.push(Line::raw(""));
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled("y", th.ok.add_modifier(Modifier::BOLD)),
-                    Span::styled(" approve   ", th.dim),
-                    Span::styled("x", th.err.add_modifier(Modifier::BOLD)),
-                    Span::styled(" discard   ", th.dim),
-                    Span::styled("enter", th.text.add_modifier(Modifier::BOLD)),
-                    Span::styled(" open", th.dim),
-                ]));
-                f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-            }
-        }
         Some(Target::Rule(_)) => {
             let mut lines = vec![Line::raw("")];
             lines.extend(rule_detail_lines(m));
@@ -1172,7 +1150,7 @@ fn draw_preview(f: &mut Frame, area: Rect, m: &Model) {
 
 // ---- rules ----
 
-/// `author_tag=watch repo=*` / `start_task(kind=review draft_only=true)`; long strings are cut.
+/// `author_tag=watch repo=*` / `start_task(kind=review)`; long strings are cut.
 fn fmt_rule_value(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::Object(o) if !o.is_empty() => o
@@ -1284,11 +1262,10 @@ mod tests {
         let m = sample_model();
         let s = screen(&m);
         assert!(
-            s.contains("orch") && s.contains("Inbox 4") && s.contains("● live"),
+            s.contains("orch") && s.contains("Inbox 3") && s.contains("● live"),
             "{s}"
         );
         assert!(s.contains("Agent needs me  2"), "{s}");
-        assert!(s.contains("Drafts to approve  1"));
         assert!(s.contains("Review requests  1"));
         assert!(
             s.contains("▎ Fix flaky test") && s.contains("● approve"),
@@ -1298,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn board_tree_and_drafts_render() {
+    fn board_and_tree_render() {
         let mut m = sample_model();
         press(&mut m, "space b");
         let s = screen(&m);
@@ -1309,12 +1286,6 @@ mod tests {
         press(&mut m, "space t");
         let s = screen(&m);
         assert!(s.contains("orch  3") && s.contains("me/T2"), "{s}");
-        press(&mut m, "space d");
-        let s = screen(&m);
-        assert!(
-            s.contains("Push mhauck/fix-flaky") && s.contains("push"),
-            "{s}"
-        );
     }
 
     #[test]
@@ -1449,14 +1420,6 @@ mod tests {
             s.contains("Keys") && s.contains("nav.top") && s.contains("gg"),
             "{s}"
         );
-        press(&mut m, "esc space d y");
-        let s = screen(&m);
-        assert!(
-            s.contains("Approve draft? This sends it.")
-                && s.contains("git push origin abc1234:refs/heads/mhauck/fix-flaky"),
-            "{s}"
-        );
-        assert!(s.contains("fix flaky test") && s.contains("src/a.rs"));
     }
 
     #[test]
@@ -1485,57 +1448,6 @@ mod tests {
         assert!(
             s.contains("offline: refused") && s.contains("Inbox zero."),
             "{s}"
-        );
-    }
-
-    #[test]
-    fn draft_lines_describe_each_kind() {
-        let m = sample_model();
-        let d = m.draft("D1").unwrap();
-        let t: String = draft_lines(d)
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            t.contains("Will run: git push origin abc1234:refs/heads/mhauck/fix-flaky"),
-            "{t}"
-        );
-        let review: Draft = serde_json::from_value(json!({
-            "id": "D2", "kind": "review", "payload": {"event": "request_changes", "body": "needs work", "comments": [{"path": "a.rs", "line": 4, "side": "right", "body": "nit"}], "commit_id": "abcdef0123"},
-            "status": "pending", "rev": 1, "task_id": null, "pr": {"forge": "github", "owner": "acme", "repo": "widgets", "number": 42}, "title": "Review", "source": "agent", "rule": null,
-            "created_at": "2026-11-05T11:00:00Z", "updated_at": "2026-11-05T11:00:00Z", "decided_at": null, "error": "boom", "result": null
-        }))
-        .unwrap();
-        let t: String = draft_lines(&review)
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            t.contains("POST a review to acme/widgets#42")
-                && t.contains("needs work")
-                && t.contains("a.rs:4")
-                && t.contains("last attempt failed: boom"),
-            "{t}"
-        );
-
-        let reset: Draft = serde_json::from_value(json!({
-            "id": "D3", "kind": "reset_slot", "payload": {"repo_id": "R1", "slot_id": "S1", "slot_name": "01", "branch": "me/x", "head": "abc", "uncommitted": [" M a.rs"], "unpushed": ["abc fix"], "summary": "1 unpushed commit(s), 1 uncommitted file(s)"},
-            "status": "pending", "rev": 1, "task_id": "T1", "pr": null, "title": "Reset slot 01", "source": "user", "rule": null,
-            "created_at": "2026-11-05T11:00:00Z", "updated_at": "2026-11-05T11:00:00Z", "decided_at": null, "error": null, "result": null
-        }))
-        .unwrap();
-        let t: String = draft_lines(&reset)
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            t.contains("RESET slot 01")
-                && t.contains("unpushed  abc fix")
-                && t.contains("changed    M a.rs"),
-            "{t}"
         );
     }
 

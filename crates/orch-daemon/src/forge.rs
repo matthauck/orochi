@@ -43,7 +43,7 @@ pub struct ForgeRuntime {
     connector: Connector,
     conn: tokio::sync::Mutex<Option<Conn>>,
     status: Mutex<ForgeStatus>,
-    /// Connected client, shared with the draft executor (M4).
+    /// Connected client, shared by the poller and the PR endpoints.
     client: Mutex<Option<Arc<dyn Forge>>>,
     /// Last fetched `GET .../diff` per PR, valid while the head sha is unchanged.
     pub(crate) files_cache: Mutex<HashMap<orch_forge::PrRef, (String, Arc<serde_json::Value>)>>,

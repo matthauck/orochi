@@ -24,8 +24,6 @@ pub enum NotifyKind {
     ChangesRequested,
     CiFailed,
     ReviewRequested,
-    /// A draft is waiting for approval (M4).
-    Draft,
     /// A `notify` rule action (M4).
     Rule,
 }
@@ -35,10 +33,7 @@ impl NotifyKind {
     pub fn priority(self) -> u8 {
         match self {
             NotifyKind::Permission | NotifyKind::ChangesRequested | NotifyKind::CiFailed => 4,
-            NotifyKind::TurnFinished
-            | NotifyKind::ReviewRequested
-            | NotifyKind::Draft
-            | NotifyKind::Rule => 3,
+            NotifyKind::TurnFinished | NotifyKind::ReviewRequested | NotifyKind::Rule => 3,
         }
     }
 
@@ -50,7 +45,6 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => "warning",
             NotifyKind::CiFailed => "x",
             NotifyKind::ReviewRequested => "eyes",
-            NotifyKind::Draft => "memo",
             NotifyKind::Rule => "gear",
         }
     }
@@ -62,7 +56,6 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => "changes_requested",
             NotifyKind::CiFailed => "ci_failed",
             NotifyKind::ReviewRequested => "review_requested",
-            NotifyKind::Draft => "draft",
             NotifyKind::Rule => "rule",
         }
     }
@@ -74,7 +67,6 @@ impl NotifyKind {
             "changes_requested" => NotifyKind::ChangesRequested,
             "ci_failed" => NotifyKind::CiFailed,
             "review_requested" => NotifyKind::ReviewRequested,
-            "draft" => NotifyKind::Draft,
             "rule" => NotifyKind::Rule,
             _ => return None,
         })
@@ -87,7 +79,6 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => k.changes_requested,
             NotifyKind::CiFailed => k.ci_failed,
             NotifyKind::ReviewRequested => k.review_requested,
-            NotifyKind::Draft => k.draft,
             NotifyKind::Rule => k.rule,
         }
     }
@@ -98,7 +89,6 @@ impl NotifyKind {
 pub enum Link {
     Task(TaskId),
     Pr(PrKey),
-    Draft(orch_core::DraftId),
 }
 
 impl Link {
@@ -106,7 +96,6 @@ impl Link {
     pub fn route(&self) -> String {
         match self {
             Link::Task(id) => format!("#/task/{id}"),
-            Link::Draft(id) => format!("#/drafts/{id}"),
             Link::Pr(k) => format!("#/pr/{}/{}/{}/{}", k.forge, k.owner, k.repo, k.number),
         }
     }
@@ -131,7 +120,6 @@ impl Candidate {
     fn to_json(&self) -> serde_json::Value {
         let link = self.link.as_ref().map(|l| match l {
             Link::Task(id) => serde_json::json!({"type": "task", "id": id}),
-            Link::Draft(id) => serde_json::json!({"type": "draft", "id": id}),
             Link::Pr(k) => serde_json::json!({"type": "pr", "forge": k.forge,
                 "owner": k.owner, "repo": k.repo, "number": k.number}),
         });
@@ -145,7 +133,6 @@ impl Candidate {
             l if l.is_null() => None,
             l => Some(match l["type"].as_str()? {
                 "task" => Link::Task(TaskId::from(s(l, "id")?)),
-                "draft" => Link::Draft(orch_core::DraftId::from(s(l, "id")?)),
                 "pr" => Link::Pr(PrKey::new(
                     s(l, "forge")?,
                     s(l, "owner")?,
@@ -809,18 +796,6 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                         link: Some(Link::Task(permission.task_id)),
                     });
                 }
-                Event::DraftCreated { draft } => {
-                    hub.submit(Candidate {
-                        kind: NotifyKind::Draft,
-                        key: draft.id.to_string(),
-                        title: format!("Draft ready: {}", draft.title),
-                        body: format!(
-                            "A {} draft is waiting for your approval.",
-                            draft.kind().as_str()
-                        ),
-                        link: Some(Link::Draft(draft.id)),
-                    });
-                }
                 _ => {}
             }
         }
@@ -999,7 +974,7 @@ mod tests {
         assert!(settle(&rec, 1).await.is_empty(), "held during quiet hours");
         // A toggled-off kind is never held; a later burst in quiet hours is held too.
         h.submit(cand(NotifyKind::TurnFinished, "t", "toggled off"));
-        h.submit(cand(NotifyKind::Draft, "d", "Draft ready: d"));
+        h.submit(cand(NotifyKind::Rule, "d", "Rule fired: d"));
         assert!(settle(&rec, 1).await.is_empty());
         // Quiet hours end: exactly one coalesced digest, then back to normal delivery.
         *now.lock().unwrap() = t(7, 0);

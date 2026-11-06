@@ -15,7 +15,6 @@
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
-  import DraftConfirm from './components/DraftConfirm.svelte';
   import WhichKey from './components/WhichKey.svelte';
   import { formatCost, totalCost } from './lib/usage';
 
@@ -34,7 +33,7 @@
   const spendTasks = $derived(Object.values(store.tasks));
   const spendTotal = $derived(totalCost(spendTasks));
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open || !!ui.draftConfirm;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open;
 
   function isTyping(t: EventTarget | null): boolean {
     const el = t as HTMLElement | null;
@@ -206,7 +205,6 @@
 {#if ui.confirm}<ConfirmDone />{/if}
 {#if ui.confirmDelete}<ConfirmDelete />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
-{#if ui.draftConfirm}<DraftConfirm />{/if}
 
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">

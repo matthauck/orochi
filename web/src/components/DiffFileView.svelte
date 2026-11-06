@@ -20,7 +20,7 @@
     viewed: boolean;
     onToggleViewed: () => void;
     /**
-     * M2 HOOK: render per-line extras (comment threads, draft editor) under a line.
+     * M2 HOOK: render per-line extras (comment threads) under a line.
      * Receives the line's anchor. Line selection (`v`) will mark rows via `data-anchor`.
      */
     lineExtras?: Snippet<[LineAnchor]>;

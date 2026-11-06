@@ -15,17 +15,15 @@ pub enum ListView {
     Board,
     Tree,
     Tasks,
-    Drafts,
     Rules,
 }
 
 impl ListView {
-    pub const ALL: [ListView; 6] = [
+    pub const ALL: [ListView; 5] = [
         ListView::Inbox,
         ListView::Board,
         ListView::Tree,
         ListView::Tasks,
-        ListView::Drafts,
         ListView::Rules,
     ];
     pub fn title(self) -> &'static str {
@@ -34,7 +32,6 @@ impl ListView {
             ListView::Board => "Board",
             ListView::Tree => "Tree",
             ListView::Tasks => "Tasks",
-            ListView::Drafts => "Drafts",
             ListView::Rules => "Rules",
         }
     }
@@ -49,7 +46,6 @@ impl ListView {
 pub enum Target {
     Task(String),
     Pr(PrKey),
-    Draft(String),
     /// A rule by name (Rules view).
     Rule(String),
     /// A rule firing by id (Rules view).
@@ -291,13 +287,6 @@ pub struct InputState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DraftMode {
-    View,
-    Approve,
-    Discard,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnoozeChoice {
     Hour,
     FourHours,
@@ -331,10 +320,6 @@ pub enum Overlay {
         scroll: usize,
     },
     Input(InputState),
-    Draft {
-        id: String,
-        mode: DraftMode,
-    },
     Pr(PrKey),
     Snooze(Target),
     /// Pending-comments tray of the open task.
@@ -412,7 +397,6 @@ pub struct Model {
     pub slots: HashMap<String, Slot>,
     pub inbox: Vec<InboxItem>,
     pub prs: Vec<PrView>,
-    pub drafts: Vec<Draft>,
     pub permissions: Vec<PendingPermission>,
     /// Forge sync state (top bar), from the snapshot and `forge_status` events.
     pub forges: Vec<ForgeStatus>,
@@ -457,7 +441,6 @@ impl Model {
             slots: HashMap::new(),
             inbox: vec![],
             prs: vec![],
-            drafts: vec![],
             permissions: vec![],
             forges: vec![],
             comments: HashMap::new(),
@@ -523,10 +506,6 @@ impl Model {
             Target::Task(t) => self.pr_for_task(&t).map(pr_key),
             _ => None,
         }
-    }
-
-    pub fn draft(&self, id: &str) -> Option<&Draft> {
-        self.drafts.iter().find(|d| d.id.as_str() == id)
     }
 
     pub fn permissions_for(&self, task: &str) -> Vec<&PendingPermission> {
@@ -600,13 +579,6 @@ impl Model {
             .find(|i| inbox_target(i).as_ref() == Some(&t) && i.title == row.title)
     }
 
-    pub fn focused_draft(&self) -> Option<&Draft> {
-        match self.cursor_target() {
-            Some(Target::Draft(id)) if matches!(self.screen, Screen::List) => self.draft(&id),
-            _ => None,
-        }
-    }
-
     /// Author of the PR under the cursor (for watch / mute / priority).
     pub fn focused_author(&self) -> Option<(String, Vec<PersonTag>)> {
         let Target::Pr(k) = self.focus_target()? else {
@@ -652,9 +624,6 @@ impl Model {
         let mut s = vec![];
         match &self.screen {
             Screen::List => {
-                if self.focused_draft().is_some() {
-                    s.push(Scope::Draft);
-                }
                 if self.list.view == ListView::Rules {
                     s.push(Scope::Rules);
                 }
@@ -691,7 +660,6 @@ impl Model {
                 "{base}/#/pr/{}/{}/{}/{}",
                 k.forge, k.owner, k.repo, k.number
             ),
-            Target::Draft(_) => format!("{base}/#/inbox"),
             Target::Rule(_) | Target::Firing(_) => format!("{base}/#/rules"),
         }
     }
@@ -748,7 +716,6 @@ impl Model {
             ListView::Board => self.board_groups(),
             ListView::Tree => self.tree_groups(),
             ListView::Tasks => self.task_groups(),
-            ListView::Drafts => self.draft_groups(),
             ListView::Rules => self.rule_groups(),
         };
         if !self.list.filter.is_empty() {
@@ -911,24 +878,6 @@ impl Model {
             .visible_tasks()
             .into_iter()
             .map(|t| self.task_row(t, 0))
-            .collect();
-        vec![(None, rows)]
-    }
-
-    fn draft_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
-        let rows = self
-            .drafts
-            .iter()
-            .map(|d| Row {
-                header: false,
-                target: Some(Target::Draft(d.id.0.clone())),
-                title: d.title.clone(),
-                meta: d.pr.as_ref().map(|p| p.to_string()).unwrap_or_default(),
-                age: self.age(d.created_at),
-                badge: d.kind().as_str().replace('_', " "),
-                tone: Tone::Warn,
-                indent: 0,
-            })
             .collect();
         vec![(None, rows)]
     }
@@ -1200,9 +1149,6 @@ pub fn pr_key(p: &PrView) -> PrKey {
 }
 
 pub fn inbox_target(it: &InboxItem) -> Option<Target> {
-    if let Some(d) = &it.draft_id {
-        return Some(Target::Draft(d.0.clone()));
-    }
     if let Some(p) = &it.pr {
         return Some(Target::Pr(p.clone()));
     }
@@ -1212,7 +1158,6 @@ pub fn inbox_target(it: &InboxItem) -> Option<Target> {
 pub fn group_title(g: InboxGroup) -> &'static str {
     match g {
         InboxGroup::AgentNeedsMe => "Agent needs me",
-        InboxGroup::DraftsToApprove => "Drafts to approve",
         InboxGroup::MyPrs => "My PRs",
         InboxGroup::ReviewRequests => "Review requests",
         InboxGroup::Watching => "Watching",
@@ -1224,13 +1169,6 @@ pub fn inbox_badge(it: &InboxItem) -> (String, Tone) {
         InboxKind::Permission => ("approve".into(), Tone::Warn),
         InboxKind::TurnFinished => ("your turn".into(), Tone::Me),
         InboxKind::Error => ("error".into(), Tone::Err),
-        InboxKind::Draft => (
-            it.reason
-                .clone()
-                .unwrap_or_else(|| "draft".into())
-                .replace('_', " "),
-            Tone::Warn,
-        ),
         InboxKind::PrActivity => (
             it.reason
                 .clone()

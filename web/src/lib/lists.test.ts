@@ -65,7 +65,6 @@ describe('inbox grouping', () => {
   it('falls back to kind when group is missing (old payloads)', () => {
     expect(groupOf(item('x', { kind: 'turn_finished' }))).toBe('agent_needs_me');
     expect(groupOf(item('x', { kind: 'pr_activity' }))).toBe('my_prs');
-    expect(groupOf(item('x', { kind: 'draft' }))).toBe('drafts_to_approve');
   });
 
   it('my_prs and agent_needs_me: oldest first', () => {
@@ -118,45 +117,6 @@ describe('inbox grouping', () => {
     ];
     expect(ids(buildSections('inbox', {}, inbox, [], 'alice'), 'review_requests')).toEqual(['a']);
     expect(ids(buildSections('inbox', {}, inbox, [], 'r#6'), 'review_requests')).toEqual(['b']);
-  });
-});
-
-// ---------- M4: drafts ----------
-import type { Draft } from './types';
-
-const dr = (id: string, status: Draft['status'], created: string): Draft =>
-  ({ id, kind: 'reply', status, created_at: created, updated_at: created, decided_at: status === 'pending' ? null : created, title: id, source: 'agent', pr: null, task_id: null }) as unknown as Draft;
-
-describe('drafts in the inbox and the Drafts view', () => {
-  it('inbox draft items land in drafts_to_approve and carry the draft', () => {
-    const drafts = { D1: dr('D1', 'pending', '1') };
-    const inbox = [
-      item('draft:D1', { kind: 'draft', group: 'drafts_to_approve', draft_id: 'D1' }),
-      item('p1', { kind: 'permission', group: 'agent_needs_me' }),
-    ];
-    const s = buildSections('inbox', {}, inbox, [], '', false, { drafts });
-    expect(s.map((x) => x.id)).toEqual(['agent_needs_me', 'drafts_to_approve']);
-    const row = s[1].items[0];
-    expect(row.draftId).toBe('D1');
-    expect(row.draft?.id).toBe('D1');
-  });
-  it('a draft item without the group field still maps via its kind', () => {
-    expect(groupOf(item('d', { kind: 'draft' }))).toBe('drafts_to_approve');
-  });
-  it('drafts mode splits pending (oldest first) from decided (newest first)', () => {
-    const drafts = {
-      A: dr('A', 'pending', '2'), B: dr('B', 'pending', '1'),
-      C: dr('C', 'approved', '5'), D: dr('D', 'discarded', '9'),
-    };
-    const s = buildSections('drafts', {}, [], [], '', false, { drafts });
-    expect(s.map((x) => x.id)).toEqual(['pending', 'decided']);
-    expect(s[0].items.map((i) => i.draftId)).toEqual(['B', 'A']);
-    expect(s[1].items.map((i) => i.draftId)).toEqual(['D', 'C']);
-  });
-  it('the filter matches draft titles', () => {
-    const drafts = { A: dr('alpha', 'pending', '1'), B: dr('beta', 'pending', '2') };
-    const s = buildSections('drafts', {}, [], [], 'alp', false, { drafts });
-    expect(s[0].items.map((i) => i.draft?.title)).toEqual(['alpha']);
   });
 });
 

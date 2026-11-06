@@ -1,5 +1,5 @@
 // Hash routes for deep links (also used by ntfy notifications, docs/api-m3.md "Notifications").
-//   #/inbox   #/task/<id>[/diff]   #/pr/<forge>/<owner>/<repo>/<number>   #/drafts/<id>   #/rules
+//   #/inbox   #/task/<id>[/diff]   #/pr/<forge>/<owner>/<repo>/<number>   #/rules
 
 import type { PrRef } from './types';
 
@@ -8,7 +8,6 @@ export type Route =
   /** `tab` is only set by the URL (`/diff`); absent means "unspecified", `transcript` is the default. */
   | { kind: 'task'; id: string; tab?: 'transcript' | 'diff' }
   | { kind: 'pr'; ref: PrRef }
-  | { kind: 'draft'; id: string }
   | { kind: 'rules' }
   | { kind: 'none' };
 
@@ -27,7 +26,6 @@ export function parseHash(hash: string): Route {
   if (seg[0] === 'task' && seg.length === 3 && seg[1] && (seg[2] === 'diff' || seg[2] === 'transcript')) {
     return { kind: 'task', id: seg[1], tab: seg[2] };
   }
-  if (seg[0] === 'drafts' && seg.length === 2 && seg[1]) return { kind: 'draft', id: seg[1] };
   if (seg[0] === 'rules' && seg.length === 1) return { kind: 'rules' };
   if (seg[0] === 'pr' && seg.length === 5) {
     const number = Number(seg[4]);
@@ -42,7 +40,6 @@ export function formatRoute(r: Route): string {
   const e = encodeURIComponent;
   switch (r.kind) {
     case 'inbox': return '#/inbox';
-    case 'draft': return `#/drafts/${e(r.id)}`;
     case 'rules': return '#/rules';
     case 'task': return r.tab === 'diff' ? `#/task/${e(r.id)}/diff` : `#/task/${e(r.id)}`;
     case 'pr': return `#/pr/${e(r.ref.forge)}/${e(r.ref.owner)}/${e(r.ref.repo)}/${r.ref.number}`;

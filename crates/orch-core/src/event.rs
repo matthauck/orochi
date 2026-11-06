@@ -83,14 +83,6 @@ pub enum Event {
     ForgeStatus {
         status: crate::pr::ForgeStatus,
     },
-    /// M4 (docs/api-m4.md): a draft was created. Clients upsert by `id`.
-    DraftCreated {
-        draft: crate::Draft,
-    },
-    /// M4: a draft changed (edited, approved, discarded, approval failed).
-    DraftUpdated {
-        draft: crate::Draft,
-    },
     /// A push the notification hub delivered (after coalescing and quiet hours), published for
     /// any backend including `none`. `route` is an in-app hash route; `kind` is a notify kind
     /// or `"summary"`.

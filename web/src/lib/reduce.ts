@@ -2,7 +2,6 @@
 
 import type {
   Comment,
-  Draft,
   ForgeStatus,
   InboxItem,
   OrchEvent,
@@ -37,8 +36,6 @@ export interface State {
   prDetail: Record<string, PrDetailView>;
   forge: ForgeStatus[];
   people: Person[];
-  /** M4: drafts by id (all statuses loaded by the Drafts view; pending ones always). */
-  drafts: Record<string, Draft>;
   rules: RuleView[];
   /** M4: recent rule firings, newest first. */
   firings: RuleFiring[];
@@ -64,7 +61,6 @@ export function emptyState(): State {
     prDetail: {},
     forge: [],
     people: [],
-    drafts: {},
     rules: [],
     firings: [],
   };
@@ -189,10 +185,6 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
     case 'forge_status':
       upsertBy(s.forge, ev.status, (f) => f.id === ev.status.id);
       return {};
-    case 'draft_created':
-    case 'draft_updated':
-      s.drafts[ev.draft.id] = ev.draft;
-      return { refetchInbox: true };
     case 'rule_fired':
       s.firings = [ev.firing, ...s.firings.filter((f) => f.id !== ev.firing.id)].slice(0, 100);
       return { refetchRules: true };

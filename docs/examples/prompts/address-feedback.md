@@ -9,6 +9,5 @@ Inline comments in this review:
 All unresolved threads:
 {{feedback.open_threads}}
 
-Address the feedback in the working tree and commit locally. Then call `propose_push` so I can
-review the commits, and use `draft_reply` for any thread that deserves an answer. Do not push
-or post anything yourself.
+Address the feedback in the working tree, commit, and push the branch. Summarize what you
+changed and which threads still need an answer from me.

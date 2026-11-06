@@ -20,12 +20,10 @@ export function deleteSummaryLines(s: TaskDeleteSummary): { remove: string[]; ke
     plural(s.permissions, 'permission record'),
     plural(s.snapshot_refs, 'snapshot ref'),
   ];
-  if (s.drafts_removed) remove.push(plural(s.drafts_removed, 'pending or discarded draft'));
   const keep: string[] = [];
   const b = s.branch;
   if (b.action === 'deleted') remove.push(`local branch ${b.name}${b.reason ? ` (${b.reason})` : ''}`);
   else if (b.action === 'kept') keep.push(`Kept branch ${b.name}${b.reason ? ` (${b.reason})` : ''}`);
-  if (s.drafts_kept) keep.push(`${plural(s.drafts_kept, 'approved draft')} (history)`);
   if (s.audit_kept) keep.push('audit log entries (history)');
   return { remove, keep };
 }

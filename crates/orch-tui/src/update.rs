@@ -19,7 +19,6 @@ pub struct Snapshot {
     pub slots: Vec<Slot>,
     pub inbox: Vec<InboxItem>,
     pub prs: Vec<PrView>,
-    pub drafts: Vec<Draft>,
     pub permissions: Vec<PendingPermission>,
     /// `GET /api/forge/status` (best effort: empty when it fails).
     pub forges: Vec<ForgeStatus>,
@@ -167,13 +166,6 @@ pub enum Effect {
         login: String,
         tags: Vec<PersonTag>,
     },
-    DraftApprove {
-        id: String,
-        rev: u32,
-    },
-    DraftDiscard(String),
-    DraftPush(String),
-    DraftOpenPr(String),
     PrTask {
         key: PrKey,
         kind: &'static str,
@@ -391,11 +383,6 @@ fn apply_snapshot(m: &mut Model, s: Snapshot) {
     m.slots = s.slots.into_iter().map(|s| (s.id.0.clone(), s)).collect();
     m.inbox = s.inbox;
     m.prs = s.prs;
-    m.drafts = s
-        .drafts
-        .into_iter()
-        .filter(|d| d.status == DraftStatus::Pending)
-        .collect();
     m.permissions = s.permissions;
     m.loaded = true;
     m.clamp_cursor();
@@ -504,12 +491,6 @@ pub fn delete_lines(s: &orch_core::TaskDeleteSummary) -> Vec<String> {
             s.comments, s.permissions, s.snapshot_refs
         ),
     ];
-    if s.drafts_removed > 0 {
-        out.push(format!(
-            "  {} pending or discarded drafts",
-            s.drafts_removed
-        ));
-    }
     let b = &s.branch;
     let name = b.name.as_deref().unwrap_or("-");
     let why = b
@@ -524,9 +505,6 @@ pub fn delete_lines(s: &orch_core::TaskDeleteSummary) -> Vec<String> {
     out.push("Stays:".to_string());
     if b.action == orch_core::BranchAction::Kept {
         out.push(format!("  kept branch {name}{why}"));
-    }
-    if s.drafts_kept > 0 {
-        out.push(format!("  {} approved drafts (history)", s.drafts_kept));
     }
     out.push("  audit log entries (history)".to_string());
     out
@@ -618,18 +596,6 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
                 Some(p) => *p = pr,
                 None => m.prs.push(pr),
             }
-        }
-        Event::DraftCreated { draft } | Event::DraftUpdated { draft } => {
-            m.drafts.retain(|d| d.id != draft.id);
-            if draft.status == DraftStatus::Pending {
-                m.drafts.insert(0, draft);
-            }
-            if let Some(Overlay::Draft { id, .. }) = &m.overlay {
-                if m.draft(id).is_none() {
-                    m.overlay = None;
-                }
-            }
-            m.clamp_cursor();
         }
         Event::CommentCreated { comment } | Event::CommentUpdated { comment } => {
             let task = comment.task_id.0.clone();
@@ -1311,7 +1277,6 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "view.tasks" => set_view(m, ListView::Tasks),
         "view.board" => set_view(m, ListView::Board),
         "view.tree" => set_view(m, ListView::Tree),
-        "view.drafts" => set_view(m, ListView::Drafts),
         "rules.open" => {
             set_view(m, ListView::Rules);
             fx.push(Effect::LoadRules);
@@ -1530,29 +1495,6 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 fx.push(Effect::SetTags { login, tags });
             }
         }
-        "draft.approve" | "draft.discard" => {
-            if let Some(d) = m.focused_draft() {
-                let mode = if id == "draft.approve" {
-                    DraftMode::Approve
-                } else {
-                    DraftMode::Discard
-                };
-                m.overlay = Some(Overlay::Draft {
-                    id: d.id.0.clone(),
-                    mode,
-                });
-            }
-        }
-        "cmd.push" => {
-            if let Some(t) = task_id {
-                fx.push(Effect::DraftPush(t));
-            }
-        }
-        "cmd.pr.open" => {
-            if let Some(t) = task_id {
-                fx.push(Effect::DraftOpenPr(t));
-            }
-        }
         "forge.poll" => fx.push(Effect::PollForge),
         "repo.discover" => fx.push(Effect::Discover),
         "pr.review" | "pr.work" => {
@@ -1723,12 +1665,6 @@ fn open_cursor(m: &mut Model, fx: &mut Vec<Effect>) {
         Some(Target::Pr(k)) => {
             fx.push(Effect::PrSeen(k.clone()));
             m.overlay = Some(Overlay::Pr(k));
-        }
-        Some(Target::Draft(d)) => {
-            m.overlay = Some(Overlay::Draft {
-                id: d,
-                mode: DraftMode::View,
-            })
         }
         Some(Target::Rule(_)) => run_command(m, "rules.toggle", fx),
         Some(Target::Firing(i)) => {
@@ -2078,41 +2014,6 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
             }
             m.overlay = Some(Overlay::Tray { sel, preview });
         }
-        Overlay::Draft { id, mode } => {
-            let Some(d) = m.draft(&id) else { return };
-            let rev = d.rev;
-            let c = is_char(&k);
-            match (mode, c, k.code) {
-                (_, _, KeyCode::Esc) | (DraftMode::View, Some('q'), _) => {}
-                (DraftMode::View, Some('y'), _) => {
-                    m.overlay = Some(Overlay::Draft {
-                        id,
-                        mode: DraftMode::Approve,
-                    })
-                }
-                (DraftMode::View, Some('x'), _) => {
-                    m.overlay = Some(Overlay::Draft {
-                        id,
-                        mode: DraftMode::Discard,
-                    })
-                }
-                (DraftMode::Approve, Some('y'), _) | (DraftMode::Approve, _, KeyCode::Enter) => {
-                    fx.push(Effect::DraftApprove { id, rev });
-                    m.set_toast("approving…", false);
-                }
-                (DraftMode::Discard, Some('x' | 'y'), _)
-                | (DraftMode::Discard, _, KeyCode::Enter) => {
-                    fx.push(Effect::DraftDiscard(id));
-                }
-                (_, Some('n'), _) => {
-                    m.overlay = Some(Overlay::Draft {
-                        id,
-                        mode: DraftMode::View,
-                    })
-                }
-                _ => m.overlay = Some(Overlay::Draft { id, mode }),
-            }
-        }
         Overlay::Pr(key) => match is_char(&k) {
             _ if k.code == KeyCode::Esc => {}
             Some('q') => {}
@@ -2387,19 +2288,11 @@ pub(crate) mod tests {
         let inbox: Vec<InboxItem> = serde_json::from_value(json!([
             {"id": "i1", "kind": "permission", "task_id": "T1", "permission_id": "P1", "title": "Fix flaky test", "since": "2026-11-05T11:50:00Z", "snoozed_until": null, "group": "agent_needs_me"},
             {"id": "i2", "kind": "turn_finished", "task_id": "T3", "permission_id": null, "title": "Refactor config loading", "since": "2026-11-05T10:00:00Z", "snoozed_until": null, "group": "agent_needs_me"},
-            {"id": "draft:D1", "kind": "draft", "task_id": "T1", "permission_id": null, "title": "Push mhauck/fix-flaky", "since": "2026-11-05T11:00:00Z", "snoozed_until": null, "group": "drafts_to_approve", "draft_id": "D1", "reason": "push"},
             {"id": "pr1", "kind": "review_request", "task_id": null, "permission_id": null, "title": "Add widgets", "since": "2026-11-05T08:00:00Z", "snoozed_until": null, "group": "review_requests",
              "pr": {"forge": "github", "owner": "acme", "repo": "widgets", "number": 42}, "author": "alice", "author_tags": ["watch"], "reason": "review_requested"}
         ]))
         .unwrap();
         let perm: PendingPermission = serde_json::from_value(json!({"id": "P1", "task_id": "T1", "session_id": "SE", "tool": "Bash", "input": {"command": "cargo test"}, "requested_at": "2026-11-05T11:50:00Z"})).unwrap();
-        let draft: Draft = serde_json::from_value(json!({
-            "id": "D1", "kind": "push", "payload": {"branch": "mhauck/fix-flaky", "remote": "origin", "base": "origin/main", "head_sha": "abc1234", "ahead": 1,
-              "commits": [{"sha": "abc1234", "subject": "fix flaky test"}], "files": [{"path": "src/a.rs", "additions": 3, "deletions": 1}], "additions": 3, "deletions": 1},
-            "status": "pending", "rev": 2, "task_id": "T1", "pr": null, "title": "Push mhauck/fix-flaky", "source": "user", "rule": null,
-            "created_at": "2026-11-05T11:00:00Z", "updated_at": "2026-11-05T11:00:00Z", "decided_at": null, "error": null, "result": null
-        }))
-        .unwrap();
         let pr: PrView = serde_json::from_value(json!({
             "forge": "github", "owner": "acme", "repo": "widgets", "number": 42, "title": "Add widgets", "author": "alice", "my_role": "reviewer",
             "state": "open", "draft": false, "review_state": "none", "ci_state": "success", "review_requested": true, "html_url": "https://github.com/acme/widgets/pull/42",
@@ -2416,7 +2309,6 @@ pub(crate) mod tests {
                 slots: vec![slot],
                 inbox,
                 prs: vec![pr],
-                drafts: vec![draft],
                 permissions: vec![perm],
                 forges: vec![],
             })),
@@ -2546,8 +2438,6 @@ pub(crate) mod tests {
         press(&mut m, "space t");
         assert_eq!(m.rows()[0].title, "orch (3)");
         assert!(m.rows()[1].indent == 1);
-        press(&mut m, "space d");
-        assert_eq!(m.rows().len(), 1);
         press(&mut m, "space i");
         assert_eq!(m.list.view, ListView::Inbox);
     }
@@ -2638,37 +2528,6 @@ pub(crate) mod tests {
             }]
         ));
         assert!(m.permissions.is_empty());
-    }
-
-    #[test]
-    fn y_on_draft_opens_confirm_then_sends_rev() {
-        let mut m = sample_model();
-        press(&mut m, "space d");
-        let fx = press(&mut m, "y");
-        assert!(fx.is_empty());
-        assert!(matches!(
-            &m.overlay,
-            Some(Overlay::Draft {
-                mode: DraftMode::Approve,
-                ..
-            })
-        ));
-        let fx = press(&mut m, "y");
-        assert!(matches!(&fx[..], [Effect::DraftApprove { id, rev: 2 }] if id == "D1"));
-        assert!(m.overlay.is_none());
-        // n backs out; x discards after a confirm.
-        let mut m = sample_model();
-        press(&mut m, "space d y n");
-        assert!(matches!(
-            &m.overlay,
-            Some(Overlay::Draft {
-                mode: DraftMode::View,
-                ..
-            })
-        ));
-        press(&mut m, "esc x");
-        let fx = press(&mut m, "x");
-        assert!(matches!(&fx[..], [Effect::DraftDiscard(id)] if id == "D1"));
     }
 
     #[test]
@@ -3092,7 +2951,7 @@ pub(crate) mod tests {
     fn summary(branch: serde_json::Value) -> orch_core::TaskDeleteSummary {
         serde_json::from_value(json!({
             "task_id": "T1", "title": "Fix flaky test", "dry_run": true, "sessions": 1, "turns": 2,
-            "transcript_entries": 40, "comments": 3, "permissions": 1, "drafts_removed": 1, "drafts_kept": 2,
+            "transcript_entries": 40, "comments": 3, "permissions": 1,
             "snapshot_refs": 2, "branch": branch, "audit_kept": true
         }))
         .unwrap()
@@ -3114,7 +2973,6 @@ pub(crate) mod tests {
             text.contains("kept branch me/T1 (has unpushed commits)"),
             "{text}"
         );
-        assert!(text.contains("2 approved drafts"), "{text}");
         // Enter does not delete
         let fx = press(&mut m, "enter");
         assert!(fx.is_empty());

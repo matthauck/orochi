@@ -13,8 +13,6 @@ pub enum Scope {
     Pane,
     /// The diff tab of an open task.
     Diff,
-    /// A pending draft is focused (list cursor on a draft row).
-    Draft,
     /// The Rules list view.
     Rules,
     /// Diff line mode: the line cursor is active (selecting / commenting).
@@ -61,7 +59,6 @@ pub fn default_bindings() -> Vec<Binding> {
         b("space r", "task.rename"),
         b("ctrl-r", "task.rename"),
         b("space p", "palette.prs"),
-        b("space d", "view.drafts"),
         b("space u", "rules.open"),
         bs("e", "rules.toggle", Rules),
         bs("R", "rules.reload", Rules),
@@ -87,8 +84,6 @@ pub fn default_bindings() -> Vec<Binding> {
         b("y", "permission.allow"),
         b("x", "permission.deny"),
         b("Y", "permission.allowAlways"),
-        bs("y", "draft.approve", Draft),
-        bs("x", "draft.discard", Draft),
         b("ctrl-c", "task.interrupt"),
         b("[ t", "diff.prevTurn"),
         b("] t", "diff.nextTurn"),
@@ -586,9 +581,6 @@ mod tests {
         let mut m = m();
         assert!(
             matches!(m.feed("y", &[Scope::List]), MatchResult::Match { command, .. } if command == "permission.allow")
-        );
-        assert!(
-            matches!(m.feed("y", &[Scope::Draft, Scope::List]), MatchResult::Match { command, .. } if command == "draft.approve")
         );
         // `e` in pane scope only.
         assert_eq!(m.feed("e", &[Scope::List]), MatchResult::None);

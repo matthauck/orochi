@@ -1039,39 +1039,8 @@ async fn delete_task_rows_removes_owned_data_and_keeps_history() {
     s.append_audit("task_created", Some(t.id.as_str()), &json!({}))
         .await
         .unwrap();
-    let mk_draft = |status: DraftStatus| Draft {
-        id: DraftId::new(),
-        body: DraftBody::Reply {
-            body: "x".into(),
-            in_reply_to: None,
-        },
-        status,
-        rev: 1,
-        task_id: Some(t.id.clone()),
-        pr: None,
-        title: "d".into(),
-        source: DraftSource::Agent,
-        rule: None,
-        created_at: now(),
-        updated_at: now(),
-        decided_at: None,
-        error: None,
-        result: None,
-    };
-    let pending = mk_draft(DraftStatus::Pending);
-    let approved = mk_draft(DraftStatus::Approved);
-    s.insert_draft(&pending).await.unwrap();
-    s.insert_draft(&approved).await.unwrap();
     let c = s.count_task_rows(&t.id).await.unwrap();
-    assert_eq!(
-        (
-            c.sessions,
-            c.transcript_entries,
-            c.drafts_removed,
-            c.drafts_kept
-        ),
-        (1, 1, 1, 1)
-    );
+    assert_eq!((c.sessions, c.transcript_entries), (1, 1));
     // counting does not delete
     assert!(s.find_task(&t.id).await.unwrap().is_some());
     let d = s.delete_task_rows(&t.id).await.unwrap();
@@ -1079,8 +1048,6 @@ async fn delete_task_rows_removes_owned_data_and_keeps_history() {
     assert!(s.find_task(&t.id).await.unwrap().is_none());
     assert!(s.list_sessions_for_task(&t.id).await.unwrap().is_empty());
     assert!(s.list_transcript(&t.id, 0, None).await.unwrap().is_empty());
-    assert!(s.find_draft(&pending.id).await.unwrap().is_none());
-    assert!(s.find_draft(&approved.id).await.unwrap().is_some());
     // the other task is untouched, the audit log kept
     assert_eq!(s.list_sessions_for_task(&other.id).await.unwrap().len(), 1);
     assert!(!s.list_audit(None, 10).await.unwrap().is_empty());

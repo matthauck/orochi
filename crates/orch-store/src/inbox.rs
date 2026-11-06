@@ -2,8 +2,8 @@ use crate::pr::PrFilter;
 use crate::tasks::TaskFilter;
 use crate::{Result, Store};
 use orch_core::{
-    author_rank, now, snooze_active, AgentState, DraftKind, DraftStatus, InboxGroup, InboxId,
-    InboxItem, InboxKind, PermissionId, PrState, Timestamp, Turn,
+    author_rank, now, snooze_active, AgentState, InboxGroup, InboxId, InboxItem, InboxKind,
+    PermissionId, PrState, Timestamp, Turn,
 };
 
 impl Store {
@@ -15,7 +15,6 @@ impl Store {
     pub async fn inbox(&self) -> Result<Vec<InboxItem>> {
         let at = now();
         let mut items = self.task_inbox_items(at).await?;
-        items.extend(self.draft_inbox_items().await?);
         items.extend(self.pr_inbox_items(at).await?);
         let rank = |i: &InboxItem| match i.group {
             InboxGroup::ReviewRequests | InboxGroup::Watching => author_rank(&i.author_tags),
@@ -56,7 +55,6 @@ impl Store {
                 author: None,
                 author_tags: vec![],
                 reason: None,
-                draft_id: None,
             };
             if v.pending_permissions > 0 {
                 for p in self.list_pending_permissions_for_task(&v.task.id).await? {
@@ -85,34 +83,6 @@ impl Store {
             ));
         }
         Ok(items)
-    }
-
-    /// One item per pending draft (`drafts_to_approve`, oldest first).
-    async fn draft_inbox_items(&self) -> Result<Vec<InboxItem>> {
-        let drafts = self
-            .list_drafts(&crate::DraftFilter {
-                status: Some(DraftStatus::Pending),
-                ..Default::default()
-            })
-            .await?;
-        Ok(drafts
-            .into_iter()
-            .map(|d| InboxItem {
-                id: InboxId(format!("draft:{}", d.id)),
-                kind: InboxKind::Draft,
-                task_id: d.task_id.clone(),
-                permission_id: None,
-                title: format!("{}: {}", draft_label(d.kind()), d.title),
-                since: d.created_at,
-                snoozed_until: None,
-                group: InboxGroup::DraftsToApprove,
-                author: None,
-                author_tags: vec![],
-                reason: Some(d.kind().as_str().to_string()),
-                pr: d.pr.clone(),
-                draft_id: Some(d.id.clone()),
-            })
-            .collect())
     }
 
     async fn pr_inbox_items(&self, at: Timestamp) -> Result<Vec<InboxItem>> {
@@ -160,19 +130,8 @@ impl Store {
                 author: Some(p.author.clone()),
                 author_tags: tags,
                 pr: Some(key),
-                draft_id: None,
             });
         }
         Ok(items)
-    }
-}
-
-fn draft_label(k: DraftKind) -> &'static str {
-    match k {
-        DraftKind::Review => "Draft review",
-        DraftKind::Reply => "Draft reply",
-        DraftKind::Push => "Push",
-        DraftKind::OpenPr => "Open PR",
-        DraftKind::ResetSlot => "Reset slot",
     }
 }

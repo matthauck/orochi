@@ -90,13 +90,13 @@ impl AppState {
         let session = self.store.get_session(session_id).await?;
         let task_id = session.task_id.clone();
         let pattern = pattern_for(tool, &input);
-        // Tools that only create drafts never need a prompt: nothing leaves the machine until
-        // the user approves the draft.
-        if crate::drafts::is_draft_tool(tool) {
+        // Pre-allowed orch tools (`comment_reply`) never need a prompt: they write only to
+        // orch's own state.
+        if orch_harness::claude::PREALLOWED_TOOLS.contains(&tool) {
             self.audit(
                 "permission_decision",
                 Some(task_id.as_str()),
-                json!({"tool": tool, "decision": "allow", "source": "draft_tool"}),
+                json!({"tool": tool, "decision": "allow", "source": "preallowed_tool"}),
             )
             .await;
             return Ok(Resolution {

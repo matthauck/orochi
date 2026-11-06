@@ -1713,15 +1713,6 @@ async fn comments_events_and_never_sent_reopen() {
     assert!(types.contains(&"comment_updated".to_string()));
 }
 
-async fn pending_resets(e: &Env) -> usize {
-    e.get("/api/drafts?kind=reset_slot&status=pending")
-        .await
-        .1
-        .as_array()
-        .unwrap()
-        .len()
-}
-
 async fn slots_of(e: &Env, rid: &str) -> Vec<Value> {
     e.get(&format!("/api/repos/{rid}/slots"))
         .await
@@ -1814,7 +1805,7 @@ async fn extra_slot_with_unsaved_work_is_kept_and_swept_later() {
 }
 
 #[tokio::test]
-async fn dirty_slot_is_offered_for_reset_but_never_blocks_a_new_task() {
+async fn dirty_slot_is_left_alone_and_never_blocks_a_new_task() {
     let e = setup_with(FakeHarness::new(), 1).await;
     let repo = e.add_repo().await;
     let rid = repo["repo"]["id"].as_str().unwrap().to_string();
@@ -1824,52 +1815,19 @@ async fn dirty_slot_is_offered_for_reset_but_never_blocks_a_new_task() {
     std::fs::write(spath.join("precious.txt"), "wip").unwrap();
     e.store.mark_slot_dirty(&sid).await.unwrap();
 
-    // The task does not wait: it gets a new slot 01, and a reset_slot draft appears.
+    // The task does not wait: the pool grows and the dirty slot is untouched.
     let t = e.new_task(&rid, "needs a slot").await;
     let tid = t["id"].as_str().unwrap().to_string();
     assert_eq!(t["slot_name"], "01");
     e.wait_turns(&tid, 1).await;
-    let (_, drafts) = e.get("/api/drafts?kind=reset_slot").await;
-    let drafts = drafts.as_array().unwrap();
-    assert_eq!(drafts.len(), 1, "{drafts:?}");
-    let d = &drafts[0];
-    assert_eq!(d["payload"]["slot_name"], "00");
-    assert!(d["title"]
-        .as_str()
-        .unwrap()
-        .starts_with("Reset slot 00 (dirty:"));
-    assert!(spath.join("precious.txt").exists());
-    // no duplicate while one is pending
     e.new_task(&rid, "second").await;
-    assert_eq!(pending_resets(&e).await, 1);
-
-    // Discard: nothing reset; not proposed again while unchanged...
-    let did = d["id"].as_str().unwrap().to_string();
-    let (st, _) = e
-        .post(&format!("/api/drafts/{did}/discard"), json!({}))
-        .await;
-    assert_eq!(st, 200);
     assert!(spath.join("precious.txt").exists());
-    assert_eq!(pending_resets(&e).await, 0);
-    // ...but a new task that needs a slot asks again, and approving resets and frees it.
-    e.new_task(&rid, "third").await;
-    let (_, drafts) = e.get("/api/drafts?kind=reset_slot&status=pending").await;
-    let did = drafts[0]["id"].as_str().unwrap().to_string();
-    let (st, ap) = e
-        .post(&format!("/api/drafts/{did}/approve"), json!({}))
-        .await;
-    assert_eq!(st, 200, "{ap}");
-    assert!(!spath.join("precious.txt").exists(), "slot was reset");
     let s0 = slots_of(&e, &rid)
         .await
         .into_iter()
         .find(|s| s["name"] == "00")
         .unwrap();
-    assert_eq!(s0["state"], "free");
-    let (st, _) = e
-        .post(&format!("/api/drafts/{did}/approve"), json!({}))
-        .await;
-    assert_eq!(st, 409);
+    assert_eq!(s0["state"], "dirty");
 }
 
 #[tokio::test]
@@ -2686,33 +2644,6 @@ async fn delete_task_dry_run_removes_rows_refs_and_merged_branch() {
     let tid = TaskId(id.clone());
     let branch = done["branch"].as_str().unwrap().to_string();
     assert!(!git_out(&bare, &["branch", "--list", &branch]).is_empty());
-    // a pending draft goes with the task, an approved one stays
-    let mk = |status| orch_core::Draft {
-        id: orch_core::DraftId::new(),
-        body: orch_core::DraftBody::Reply {
-            body: "x".into(),
-            in_reply_to: None,
-        },
-        status,
-        rev: 1,
-        task_id: Some(tid.clone()),
-        pr: None,
-        title: "d".into(),
-        source: orch_core::DraftSource::Agent,
-        rule: None,
-        created_at: orch_core::now(),
-        updated_at: orch_core::now(),
-        decided_at: None,
-        error: None,
-        result: None,
-    };
-    let (pending, approved) = (
-        mk(orch_core::DraftStatus::Pending),
-        mk(orch_core::DraftStatus::Approved),
-    );
-    e.store.insert_draft(&pending).await.unwrap();
-    e.store.insert_draft(&approved).await.unwrap();
-
     let (st, dry) = e
         .req("DELETE", &format!("/api/tasks/{id}?dry_run=true"), None)
         .await;
@@ -2721,8 +2652,6 @@ async fn delete_task_dry_run_removes_rows_refs_and_merged_branch() {
     assert_eq!(dry["sessions"], 1);
     assert_eq!(dry["turns"], 1);
     assert_eq!(dry["snapshot_refs"], 1);
-    assert_eq!(dry["drafts_removed"], 1);
-    assert_eq!(dry["drafts_kept"], 1);
     assert_eq!(dry["audit_kept"], true);
     assert!(dry["transcript_entries"].as_u64().unwrap() >= 1);
     assert_eq!(dry["branch"]["action"], "deleted");
@@ -2751,8 +2680,6 @@ async fn delete_task_dry_run_removes_rows_refs_and_merged_branch() {
         .unwrap()
         .is_empty());
     assert!(e.store.list_turns(&tid).await.unwrap().is_empty());
-    assert!(e.store.find_draft(&pending.id).await.unwrap().is_none());
-    assert!(e.store.find_draft(&approved.id).await.unwrap().is_some());
     let audit = e.store.list_audit(None, 1000).await.unwrap();
     assert!(
         audit.iter().any(|a| a.kind == "task_created"),

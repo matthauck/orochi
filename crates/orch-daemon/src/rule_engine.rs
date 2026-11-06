@@ -1,9 +1,7 @@
 //! M4 rule engine: loads `rules.toml`, consumes normalized forge events and executes actions
 //! under limits (global session cap, per-rule hourly rate, per-(rule, PR, event, sha) dedupe).
 //!
-//! The engine can start tasks, wake tasks, notify and tag authors. It can never approve a draft
-//! or perform an outward action: `AppState::approve_draft` is only reachable from the
-//! authenticated `POST /api/drafts/:id/approve` handler.
+//! The engine can start tasks, wake tasks, notify and tag authors.
 
 use crate::error::{ApiError, ApiResult};
 use crate::rules::{self, Action, CompiledRule, MatchCtx};
@@ -642,17 +640,6 @@ impl AppState {
                 Some("worktree not moved".into())
             }
         }
-    }
-
-    /// Rule that started the task, if any (so agent drafts can be attributed).
-    pub(crate) async fn rule_for_task(&self, task_id: &TaskId) -> Option<String> {
-        self.store
-            .list_firings(None, 500)
-            .await
-            .ok()?
-            .into_iter()
-            .find(|f| f.task_id.as_ref() == Some(task_id) && f.outcome.is_fired())
-            .map(|f| f.rule)
     }
 }
 

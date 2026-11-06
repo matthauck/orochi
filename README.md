@@ -2,7 +2,7 @@
 
 A personal, keyboard-first control plane for agent-driven development. A long-running Rust daemon owns your repos, a pool of git worktrees per repo, and Claude Code sessions (one task = one worktree = one session). A web client, a terminal UI and a CLI sit on top, plus an optional GitHub PR inbox. Design: [docs/design.md](docs/design.md).
 
-**Nothing leaves your machine without your approval.** Agents can only *propose* reviews, replies, pushes and PRs; each becomes a draft you read, edit and approve (or discard) yourself. Rules can create drafts but never approve them.
+Agents run in the permission mode you choose (auto by default) and push and open PRs themselves with `git` / `gh`. Tool calls they are not allowed to make wait for your `y` / `x` in the inbox. Rules start and wake sessions; they never touch the forge themselves.
 
 ## Requirements
 
@@ -42,8 +42,6 @@ orch task unarchive <task>
 orch task rm <task> [--yes]          # delete a done/archived task for good: shows what goes, asks first
 orch stop                # gracefully stop the daemon (also `make stop`, `orch daemon --stop`)
 orch task rename <task> <new title...>   # rename a task (branch and slot are unchanged)
-orch task push <task>    # propose a push: creates a DRAFT only; approve it in the web (space d) or TUI
-orch task pr <task> [--title T --body B --base B --ready]   # propose a PR (draft only, same approval)
 orch attach <task>       # tmux attach, for tasks using the claude-tmux harness
 orch tui                 # terminal UI: split list/detail, two-line rows, light/dark/NO_COLOR themes, mouse (see docs/tui.md)
 orch init                # write a commented starter config
@@ -87,15 +85,15 @@ host = "github.com"                 # or a GHE host
 exclude_owners = ["example-org"]         # owners/orgs that are never queried
 ```
 
-It uses `GH_TOKEN` / `GITHUB_TOKEN` or your `gh auth login`. Add the repos you review with `orch repo add` so review tasks can be opened from a PR. Notifications (ntfy, native macOS, or browser/terminal desktop notifications, no push service needed), rules, drafts and the webhook accelerator are in [docs/configuration.md](docs/configuration.md).
+It uses `GH_TOKEN` / `GITHUB_TOKEN` or your `gh auth login`. Add the repos you review with `orch repo add` so review tasks can be opened from a PR. Notifications (ntfy, native macOS, or browser/terminal desktop notifications, no push service needed), rules and the webhook accelerator are in [docs/configuration.md](docs/configuration.md).
 
 ### Using the inbox
 
-Each row says why it's there: changes requested, CI failed (with the check name), review requested, new comments since you last looked, conflicts, ready to merge. `space i` is the inbox, `space o` lists every open PR by your role, `g t` toggles a wide sortable PR table in the main pane (PRs view), the Refresh button or `g R` syncs from the forge (forges with `interval_secs = 0` only sync on demand), drag the list divider (or focus it and use arrow keys; double-click resets) to resize the list, `S` changes the sort and `/` filters (`is:failing`, `is:unseen`, `author:bob`, `label:bug`, `repo:api`, `is:draft` / `-is:draft`, `host:ghe.corp.example`; the View menu has quick Drafts show/hide/only and Host pickers that just edit the filter text). Open a PR for the rendered description, checks with links, reviewers, open threads and a Files changed tab (`2`) with threads inline. `u` toggles seen/unread, `g r` refreshes one PR, `g o` opens it on GitHub, `space v` starts a review task (it sends `/review-pr <url>`; see `[pr_commands]`) and `space a` an address-feedback task (both reopen the PR's running session instead of starting a second one; "New review" or the palette's `pr.review.new` starts another). Sessions started from a PR are listed on the PR page with their state, PR rows show a small `review` / `work` badge while one is open, and the task header carries a "Reviewing repo#42 ..." (or "PR repo#42") link that opens the PR on GitHub (`g o` does the same in the TUI); snooze presets (1h, tonight, tomorrow, until activity) are in the palette. When someone reviews your PR, orch waits for the burst to settle and runs `/respond-pr` in the PR's work session; when a PR you are reviewing gets new commits, it moves your review session's worktree to the new head and runs `/re-review-pr` in that same session ([configuration](docs/configuration.md#pr-slash-commands-built-in-rules)). The inbox only reads from GitHub: replies and reviews are drafts you approve. To see every state without a daemon or GitHub: `make mock`.
+Each row says why it's there: changes requested, CI failed (with the check name), review requested, new comments since you last looked, conflicts, ready to merge. `space i` is the inbox, `space o` lists every open PR by your role, `g t` toggles a wide sortable PR table in the main pane (PRs view), the Refresh button or `g R` syncs from the forge (forges with `interval_secs = 0` only sync on demand), drag the list divider (or focus it and use arrow keys; double-click resets) to resize the list, `S` changes the sort and `/` filters (`is:failing`, `is:unseen`, `author:bob`, `label:bug`, `repo:api`, `is:draft` / `-is:draft`, `host:ghe.corp.example`; the View menu has quick Drafts show/hide/only and Host pickers that just edit the filter text). Open a PR for the rendered description, checks with links, reviewers, open threads and a Files changed tab (`2`) with threads inline. `u` toggles seen/unread, `g r` refreshes one PR, `g o` opens it on GitHub, `space v` starts a review task (it sends `/review-pr <url>`; see `[pr_commands]`) and `space a` an address-feedback task (both reopen the PR's running session instead of starting a second one; "New review" or the palette's `pr.review.new` starts another). Sessions started from a PR are listed on the PR page with their state, PR rows show a small `review` / `work` badge while one is open, and the task header carries a "Reviewing repo#42 ..." (or "PR repo#42") link that opens the PR on GitHub (`g o` does the same in the TUI); snooze presets (1h, tonight, tomorrow, until activity) are in the palette. When someone reviews your PR, orch waits for the burst to settle and runs `/respond-pr` in the PR's work session; when a PR you are reviewing gets new commits, it moves your review session's worktree to the new head and runs `/re-review-pr` in that same session ([configuration](docs/configuration.md#pr-slash-commands-built-in-rules)). The inbox only reads from GitHub: To see every state without a daemon or GitHub: `make mock`.
 
 ## Configuration
 
-`orch init` writes a commented `~/.config/orch/config.toml` (`ORCH_CONFIG` overrides the path; `ORCH_DATA_DIR` the data dir). Everything is optional. Full reference (keys, web asset lookup, interactive `claude-tmux` harness, notifications, rules and drafts, webhook): [docs/configuration.md](docs/configuration.md). HTTP/WS contract: [docs/api.md](docs/api.md).
+`orch init` writes a commented `~/.config/orch/config.toml` (`ORCH_CONFIG` overrides the path; `ORCH_DATA_DIR` the data dir). Everything is optional. Full reference (keys, web asset lookup, interactive `claude-tmux` harness, notifications, rules, webhook): [docs/configuration.md](docs/configuration.md). HTTP/WS contract: [docs/api.md](docs/api.md).
 
 ## Development
 

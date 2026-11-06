@@ -19,7 +19,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // Turn = "me" | "agent" | "others" | "nobody"
 // AgentState = "running" | "waiting_permission" | "waiting_input" | "idle" | "errored" | "stopped"
 // TaskKind = "work" | "review" | "triage" | "scratch"
-// SlotState = "free" | "leased" | "dirty"   (dirty slots are reset only via an approved `reset_slot` draft, see api-m4.md)
+// SlotState = "free" | "leased" | "dirty"   (dirty slots are left alone: never leased again, the pool grows instead; see api-m4.md)
 
 // Repo
 { "id": "01J...", "name": "orch", "full_name": "mhauck/orch", "root_path": "/Users/me/src/github.com/mhauck/orch",
@@ -114,7 +114,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 { "id": "01J...", "task_id": "...", "session_id": "...", "tool": "Bash", "input": {...}, "requested_at": "..." }
 
 // InboxItem (see /api/inbox)
-{ "id": "...", "kind": "permission|turn_finished|error|draft|pr_activity|review_request|watching",
+{ "id": "...", "kind": "permission|turn_finished|error|pr_activity|review_request|watching",
   "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null }
 
 // TurnRecord
@@ -237,10 +237,10 @@ Brings the task back so it can be worked on again: clears `archived_at` and `don
 `200` -> `{ "archived": 3, "task_ids": ["01J...", ...] }`
 
 #### `DELETE /api/tasks/:id[?dry_run=true]`
-Irreversible, for done (or archived) tasks only (`409` otherwise, or while one of its drafts is being approved). With `dry_run=true` nothing changes and the same summary is returned with `"dry_run": true` (clients show it in the confirm step). What happens:
+Irreversible, for done (or archived) tasks only (`409` otherwise). With `dry_run=true` nothing changes and the same summary is returned with `"dry_run": true` (clients show it in the confirm step). What happens:
 
-- Removed from the store: the task, its sessions, turns, transcript, comments, permission records and allow rules, and its drafts that are `pending` or `discarded`.
-- Kept as history: the audit log (a `task_deleted` entry with the summary is appended), rule firings, usage rollups, and `approved` drafts (their `task_id` then points at a task that no longer exists).
+- Removed from the store: the task, its sessions, turns, transcript, comments, permission records and allow rules.
+- Kept as history: the audit log (a `task_deleted` entry with the summary is appended), rule firings, usage rollups.
 - Snapshot refs `refs/orch/<task>/*` are deleted from the bare repo.
 - The local branch (`refs/heads/<branch>` of the bare repo) is deleted only if nothing on it would be lost, judged from the remote-tracking refs the last fetch left (no fetch, push or other remote access happens): fully contained in `origin/<branch>` ("fully pushed") or in `origin/<default branch>` ("merged"). Otherwise it is kept and `branch.reason` says why: `has unpushed commits`, `it is the default branch`, `checked out in worktree <path>`, `also used by task "<title>"` (a shared PR branch).
 - Git work runs first; if it fails the task still exists and the delete can be retried.
@@ -249,7 +249,7 @@ Irreversible, for done (or archived) tasks only (`409` otherwise, or while one o
 ```json
 { "task_id": "01J...", "title": "...", "dry_run": false,
   "sessions": 1, "turns": 3, "transcript_entries": 120, "comments": 2, "permissions": 4,
-  "drafts_removed": 1, "drafts_kept": 0, "snapshot_refs": 3,
+  "snapshot_refs": 3,
   "branch": { "name": "me/fix-it", "action": "deleted|kept|none", "reason": "fully pushed to origin/me/fix-it" },
   "audit_kept": true }
 ```
@@ -374,13 +374,13 @@ Event types (`type`) and payloads:
 | `inbox_changed` | `{}` |
 | `repo_updated` | `{ "repo": Repo }` |
 | `pr_updated`, `forge_status`, `notification` | M3, see `docs/api-m3.md` |
-| `draft_created`, `draft_updated`, `rule_fired` | M4, see `docs/api-m4.md` |
+| `rule_fired` | M4, see `docs/api-m4.md` |
 
 Example: `{"type":"diff_changed","task_id":"01J..."}`
 
 ## Internal endpoints (not for the web client)
 
-Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md` "The gate"). Used by processes the daemon spawns/installs. `POST /internal/drafts` (M4) creates drafts from the agent's MCP tools; `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task.
+Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task.
 
 ### `POST /internal/permissions`  -- long-poll from `orch mcp-approve`
 Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orch__approve`):
@@ -419,9 +419,9 @@ See `docs/api-m2.md` for the comments endpoints (`/api/tasks/:id/comments*`), th
 See `docs/api-m3.md` for `/api/prs*`, `/api/people*`, `/api/reports/ignoring`, `/api/forge/*`, task snooze, the extended `GET /api/inbox` (`group` etc.), the `pr_updated` / `forge_status` WebSocket events, the `[[forge]]` / `[notifications]` config and push notifications.
 
 
-## M4: rules and drafts
+## M4: rules
 
-See `docs/api-m4.md` for `/api/drafts*`, `/api/rules*`, `/api/tasks/:id/drafts/{push,open_pr}`, `POST /internal/drafts`, the `draft_created` / `draft_updated` / `rule_fired` WebSocket events, `rules.toml`, prompt templates and the approval gate. The inbox group `drafts_to_approve` now lists pending drafts.
+See `docs/api-m4.md` for `/api/rules*`, the `rule_fired` WebSocket event, `rules.toml` and prompt templates. (Drafts, once part of M4, were removed.)
 
 ## PR inbox additions
 

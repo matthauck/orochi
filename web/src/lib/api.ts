@@ -7,10 +7,6 @@ import type {
   Completions,
   Decision,
   DiffResponse,
-  Draft,
-  DraftKind,
-  DraftPatch,
-  DraftStatus,
   ForgeStatus,
   IgnoringEntry,
   InboxItem,
@@ -205,14 +201,7 @@ export interface Api {
   ignoring(): Promise<IgnoringEntry[]>;
   forgeStatus(): Promise<ForgeStatus[]>;
   forgePoll(forge?: string): Promise<ForgeStatus[]>;
-  // M4: drafts and rules (docs/api-m4.md)
-  listDrafts(q?: { status?: DraftStatus | 'all'; kind?: DraftKind; task_id?: string }): Promise<Draft[]>;
-  getDraft(id: string): Promise<Draft>;
-  patchDraft(id: string, patch: DraftPatch): Promise<Draft>;
-  approveDraft(id: string, rev?: number): Promise<Draft>;
-  discardDraft(id: string): Promise<Draft>;
-  taskPushDraft(taskId: string): Promise<Draft>;
-  taskOpenPrDraft(taskId: string, req?: { title?: string; body?: string; base?: string; draft?: boolean }): Promise<Draft>;
+  // M4: rules (docs/api-m4.md)
   listRules(): Promise<RuleView[]>;
   rulesStatus(): Promise<RulesStatus>;
   reloadRules(): Promise<RulesStatus & { rules: RuleView[] }>;
@@ -373,13 +362,6 @@ export function createHttpApi(): Api {
     ignoring: () => req('GET', '/api/reports/ignoring'),
     forgeStatus: () => req('GET', '/api/forge/status'),
     forgePoll: (forge) => req('POST', '/api/forge/poll', forge ? { forge } : {}),
-    listDrafts: (q = {}) => req('GET', `/api/drafts${qs({ status: q.status, kind: q.kind, task_id: q.task_id })}`),
-    getDraft: (id) => req('GET', `/api/drafts/${id}`),
-    patchDraft: (id, p) => req('PATCH', `/api/drafts/${id}`, p),
-    approveDraft: (id, rev) => req('POST', `/api/drafts/${id}/approve`, rev === undefined ? {} : { rev }),
-    discardDraft: (id) => req('POST', `/api/drafts/${id}/discard`),
-    taskPushDraft: (id) => req('POST', `/api/tasks/${id}/drafts/push`),
-    taskOpenPrDraft: (id, r = {}) => req('POST', `/api/tasks/${id}/drafts/open_pr`, r),
     listRules: () => req('GET', '/api/rules'),
     rulesStatus: () => req('GET', '/api/rules/status'),
     reloadRules: () => req('POST', '/api/rules/reload'),

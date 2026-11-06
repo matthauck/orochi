@@ -2,9 +2,9 @@
 
 import { prKey } from './reduce';
 import { isSnoozed } from './snooze';
-import type { Draft, IgnoringEntry, InboxGroup, InboxItem, PersonTag, PrRef, PrView, Repo, TaskView, Turn } from './types';
+import type { IgnoringEntry, InboxGroup, InboxItem, PersonTag, PrRef, PrView, Repo, TaskView, Turn } from './types';
 
-export type ListMode = 'inbox' | 'prs' | 'tasks' | 'board' | 'tree' | 'ignoring' | 'drafts';
+export type ListMode = 'inbox' | 'prs' | 'tasks' | 'board' | 'tree' | 'ignoring';
 
 /** Order of PR rows: the daemon's inbox order, newest forge activity first, or oldest first. */
 export type PrSort = 'default' | 'newest' | 'oldest';
@@ -19,9 +19,6 @@ export interface ListItem {
   /** M3: PR this row opens (inbox PR items, snoozed PRs, ignoring report). */
   pr: PrRef | null;
   prView: PrView | null;
-  /** M4: draft this row opens (inbox draft items, Drafts view). */
-  draftId: string | null;
-  draft: Draft | null;
   /** Timestamp the item has been waiting since (for the "waiting time" column). */
   since: string | null;
 }
@@ -32,11 +29,10 @@ export interface Section {
 }
 
 export const GROUP_ORDER: InboxGroup[] = [
-  'agent_needs_me', 'drafts_to_approve', 'my_prs', 'review_requests', 'watching',
+  'agent_needs_me', 'my_prs', 'review_requests', 'watching',
 ];
 export const GROUP_LABEL: Record<InboxGroup, string> = {
   agent_needs_me: 'Agent needs me',
-  drafts_to_approve: 'Drafts to approve',
   my_prs: 'My PRs',
   review_requests: 'Review requests',
   watching: 'Watching',
@@ -46,7 +42,6 @@ export const GROUP_LABEL: Record<InboxGroup, string> = {
 export function groupOf(i: InboxItem): InboxGroup {
   if (i.group) return i.group;
   switch (i.kind) {
-    case 'draft': return 'drafts_to_approve';
     case 'pr_activity': return 'my_prs';
     case 'review_request': return 'review_requests';
     case 'watching': return 'watching';
@@ -81,7 +76,7 @@ const TURN_ORDER: Turn[] = ['me', 'agent', 'others', 'nobody'];
 const byUpdated = (a: TaskView, b: TaskView) => (a.updated_at < b.updated_at ? 1 : -1);
 
 function taskItem(t: TaskView): ListItem {
-  return { key: `t:${t.id}`, taskId: t.id, task: t, inbox: null, pr: null, prView: null, draftId: null, draft: null, since: t.waiting_since };
+  return { key: `t:${t.id}`, taskId: t.id, task: t, inbox: null, pr: null, prView: null, since: t.waiting_since };
 }
 
 export interface ListExtras {
@@ -91,8 +86,6 @@ export interface ListExtras {
   showSnoozed?: boolean;
   /** Ignoring report entries (list mode `ignoring`). */
   ignoring?: IgnoringEntry[];
-  /** M4: drafts by id (inbox rows and the Drafts view). */
-  drafts?: Record<string, Draft>;
   now?: number;
   /** List archived tasks too (they are hidden otherwise, whatever `showDone` says). */
   showArchived?: boolean;
@@ -295,13 +288,7 @@ export function buildSections(
     inbox: i,
     pr: i.pr ?? null,
     prView: i.pr ? (prs[prKey(i.pr)] ?? null) : null,
-    draftId: i.draft_id ?? null,
-    draft: i.draft_id ? (extra.drafts?.[i.draft_id] ?? null) : null,
     since: i.since,
-  });
-  const draftRow = (d: Draft): ListItem => ({
-    key: `d:${d.id}`, taskId: d.task_id, task: d.task_id ? (tasks[d.task_id] ?? null) : null, inbox: null,
-    pr: d.pr, prView: d.pr ? (prs[prKey(d.pr)] ?? null) : null, draftId: d.id, draft: d, since: d.created_at,
   });
   const all = Object.values(tasks).filter((t) => (t.archived_at ? !!extra.showArchived : showDone || !t.done_at));
   const pf = parseFilter(filter);
@@ -352,14 +339,6 @@ export function buildSections(
       const cs = extra.colSort;
       sections = [{ id: 'all', label: 'Pull requests', items: sortByCol(sections.flatMap((x) => x.items), cs) }];
     }
-  } else if (mode === 'drafts') {
-    const all = Object.values(extra.drafts ?? {});
-    const pending = all.filter((d) => d.status === 'pending' || d.status === 'approving');
-    const decided = all.filter((d) => d.status === 'approved' || d.status === 'discarded');
-    sections = [
-      { id: 'pending', label: 'Pending approval', items: pending.sort((a, b) => (a.created_at < b.created_at ? -1 : 1)).map(draftRow) },
-      { id: 'decided', label: 'Decided', items: decided.sort((a, b) => ((a.decided_at ?? a.updated_at) < (b.decided_at ?? b.updated_at) ? 1 : -1)).slice(0, 30).map(draftRow) },
-    ];
   } else if (mode === 'ignoring') {
     sections = [
       {
@@ -402,7 +381,6 @@ export function buildSections(
     sections = sections.map((s) => ({
       ...s,
       items: s.items.filter((i) => {
-        if (i.draft) return !pf.terms.length && `${i.draft.title} ${i.draft.kind} ${i.draft.source}`.toLowerCase().includes(pf.text);
         if (i.task) return taskMatches(i.task);
         const text = i.prView
           ? prText(i.prView)

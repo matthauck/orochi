@@ -1,9 +1,9 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
 import {
-  api, cancelEditor, currentTask, discardDraft, draftOpenPr, draftPush, focusedDraftId, openRules, reloadRules, requestApprove, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
+  api, cancelEditor, currentTask, openRules, reloadRules, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, openPalette, openPr,
-  openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
+  openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
@@ -42,11 +42,10 @@ const inDiff = () => !!ui.taskId && ui.tab === 'diff';
  */
 export function activeScopes(): Scope[] {
   const s: Scope[] = [];
-  if (focusedDraftId()) s.push('draft');
   if (focusedCommentId()) s.push('comment');
   if (diffSel.select) s.push('select');
   if (ui.prRef && !ui.taskId) s.push('pr');
-  if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.draftId || ui.rulesOpen)) {
+  if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen)) {
     if (ui.taskId && ui.tab === 'diff') s.push('diff');
     s.push('pane');
   }
@@ -125,13 +124,12 @@ export const COMMANDS: Command[] = [
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', run: () => (ui.help = !ui.help) },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 
-  ...(['inbox', 'prs', 'tasks', 'board', 'tree', 'ignoring', 'drafts'] as ListMode[]).map(
+  ...(['inbox', 'prs', 'tasks', 'board', 'tree', 'ignoring'] as ListMode[]).map(
     (m): Command => ({
       id: m === 'tasks' ? 'view.tasks' : `view.${m}`,
       title: {
         inbox: 'Inbox', prs: 'Pull requests (all open, by role)', tasks: 'All tasks', board: 'Board (by turn)', tree: 'Tree (by repo)',
         ignoring: 'Ignoring report (review requests not opened)',
-        drafts: 'Drafts to approve',
       }[m],
       category: 'View',
       run: () => {
@@ -155,8 +153,8 @@ export const COMMANDS: Command[] = [
   { id: 'nav.top', title: 'Go to top', category: 'Navigate', run: () => jump(false) },
   { id: 'nav.bottom', title: 'Go to bottom', category: 'Navigate', run: () => jump(true) },
   {
-    id: 'task.open', title: 'Open task / PR / draft', category: 'Navigate', hidden: true,
-    when: () => ui.focus === 'list' && !!(cursorItem()?.draftId || cursorItem()?.taskId || cursorItem()?.pr),
+    id: 'task.open', title: 'Open task / PR', category: 'Navigate', hidden: true,
+    when: () => ui.focus === 'list' && !!(cursorItem()?.taskId || cursorItem()?.pr),
     run: () => { const it = cursorItem(); const r = it && openTarget(it); if (r) navigate(r); },
   },
   { id: 'task.new', title: 'New task…', category: 'Task', run: () => startNewTask() },
@@ -204,12 +202,7 @@ export const COMMANDS: Command[] = [
   { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },
   { id: 'author.priority', title: 'Toggle priority for PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'priority') },
-  // ---- M4: drafts and rules ----
-  { id: 'draft.approve', title: 'Draft: approve (shows what will be sent first)', category: 'Drafts', when: () => !!focusedDraftId(), run: () => requestApprove() },
-  { id: 'draft.discard', title: 'Draft: discard', category: 'Drafts', when: () => !!focusedDraftId(), run: () => void discardDraft() },
-  { id: 'draft.edit', title: 'Draft: edit', category: 'Drafts', when: () => !!focusedDraftId() && !!ui.draftId, run: () => { ui.focus = 'pane'; queueMicrotask(() => document.querySelector<HTMLElement>('[data-draft-body]')?.focus()); } },
-  { id: 'cmd.push', title: ':push — draft pushing this task\'s branch', category: 'Drafts', when: hasTask, run: () => void draftPush(ui.taskId!) },
-  { id: 'cmd.pr.open', title: ':pr open — draft a pull request for this task', category: 'Drafts', when: hasTask, run: () => void draftOpenPr(ui.taskId!) },
+  // ---- M4: rules ----
   { id: 'rules.open', title: ':rules — rules and recent firings', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },

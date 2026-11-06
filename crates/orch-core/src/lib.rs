@@ -6,11 +6,11 @@
 pub mod comment;
 pub mod completions;
 pub mod config;
-pub mod draft;
 pub mod event;
 pub mod ids;
 pub mod model;
 pub mod pr;
+pub mod rule;
 pub mod settings;
 pub mod status;
 pub mod subwork;
@@ -20,11 +20,11 @@ pub mod turn;
 pub use comment::{Comment, CommentAnchor, CommentAuthor, CommentSide, CommentStatus};
 pub use completions::{CompletionItem, CompletionSource, Completions, InitCommands};
 pub use config::Config;
-pub use draft::*;
 pub use event::Event;
 pub use ids::*;
 pub use model::*;
 pub use pr::*;
+pub use rule::*;
 pub use settings::{EffectiveSettings, Resolved, SettingSource};
 pub use status::{classify_final_text, parse_status_line, AgentStatus};
 pub use subwork::{

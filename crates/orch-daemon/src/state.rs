@@ -86,18 +86,12 @@ pub struct AppState {
         Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::rule_engine::ForgeNote>>>,
     /// Webhook-triggered PR refreshes waiting to run, keyed (forge id, PR).
     pub(crate) webhook_pending: Mutex<std::collections::HashSet<(String, orch_forge::PrRef)>>,
-    /// Serializes draft approvals/discards.
-    pub(crate) draft_lock: tokio::sync::Mutex<()>,
-    /// Dirty slots whose `reset_slot` proposal the user discarded: slot id -> fingerprint of what
-    /// they declined (head/uncommitted/unpushed). Not re-proposed until the slot's state changes
-    /// or a new task is queued for its repo. In memory: a restart may re-ask once.
-    pub(crate) declined_resets: Mutex<HashMap<String, String>>,
     /// Skill / slash-command names from the latest `init`, per task and per repo (for tasks that
     /// have no session yet). In memory; a restart falls back to a scan of `.claude` dirs.
     pub(crate) task_commands: Mutex<HashMap<TaskId, orch_core::InitCommands>>,
     pub(crate) repo_commands: Mutex<HashMap<orch_core::RepoId, orch_core::InitCommands>>,
     /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
-    /// so an agent can create drafts but cannot call `/api/*` (approve, discard, ...).
+    /// so an agent cannot call `/api/*` (approve its own permissions, ...).
     pub agent_token: String,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
@@ -139,8 +133,6 @@ impl AppState {
             rule_tx: Mutex::new(None),
             rule_pending: Mutex::new(Default::default()),
             webhook_pending: Mutex::new(Default::default()),
-            draft_lock: tokio::sync::Mutex::new(()),
-            declined_resets: Mutex::new(HashMap::new()),
             task_commands: Mutex::new(HashMap::new()),
             repo_commands: Mutex::new(HashMap::new()),
             agent_token: crate::auth::random_token(),

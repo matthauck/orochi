@@ -48,7 +48,6 @@ pub enum CiState {
 #[serde(rename_all = "snake_case")]
 pub enum InboxGroup {
     AgentNeedsMe,
-    DraftsToApprove,
     MyPrs,
     ReviewRequests,
     Watching,

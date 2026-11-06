@@ -2,11 +2,11 @@
 
 mod comments;
 mod diff;
-mod drafts;
 mod internal;
 mod misc;
 mod prs;
 mod repos;
+mod rules;
 mod tasks;
 mod ws;
 
@@ -168,18 +168,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/reports/ignoring", get(prs::ignoring))
         .route("/api/forge/status", get(prs::forge_status))
         .route("/api/forge/poll", post(prs::forge_poll))
-        // M4: drafts, rules
-        .route("/api/drafts", get(drafts::list))
-        .route("/api/drafts/{id}", get(drafts::get).patch(drafts::patch))
-        .route("/api/drafts/{id}/approve", post(drafts::approve))
-        .route("/api/drafts/{id}/discard", post(drafts::discard))
-        .route("/api/tasks/{id}/drafts/push", post(drafts::task_push))
-        .route("/api/tasks/{id}/drafts/open_pr", post(drafts::task_open_pr))
-        .route("/api/rules", get(drafts::rules_list))
-        .route("/api/rules/status", get(drafts::rules_status))
-        .route("/api/rules/reload", post(drafts::rules_reload))
-        .route("/api/rules/firings", get(drafts::rules_firings))
-        .route("/api/rules/{name}", patch(drafts::rules_patch))
+        // M4: rules
+        .route("/api/rules", get(rules::rules_list))
+        .route("/api/rules/status", get(rules::rules_status))
+        .route("/api/rules/reload", post(rules::rules_reload))
+        .route("/api/rules/firings", get(rules::rules_firings))
+        .route("/api/rules/{name}", patch(rules::rules_patch))
         .route("/api/shutdown", post(shutdown))
         .route("/api/usage", get(misc::usage))
         .route("/api/events", get(ws::events))
@@ -188,7 +182,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/snapshot", post(internal::snapshot))
         .route("/internal/enter-worktree", post(internal::enter_worktree))
         .route("/internal/exit-worktree", post(internal::exit_worktree))
-        .route("/internal/drafts", post(drafts::internal_create))
         .route("/internal/comment-reply", post(internal::comment_reply))
         .route("/api/{*rest}", any(api_not_found))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));

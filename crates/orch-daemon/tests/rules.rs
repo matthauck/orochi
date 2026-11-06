@@ -1,4 +1,4 @@
-//! M4 integration tests: rules -> tasks -> agent drafts -> approval gate (docs/api-m4.md).
+//! M4 integration tests: rules -> tasks (docs/api-m4.md).
 //! FakeForge + FakeHarness; pushes go to a local bare remote. Nothing touches a real forge.
 
 use chrono::Utc;
@@ -203,7 +203,7 @@ impl Env {
         v.as_array().unwrap().clone()
     }
 
-    /// Session id of a task (what the MCP server passes to /internal/drafts).
+    /// Session id of a task (what the MCP server passes to /internal/*).
     async fn session_of(&self, task: &str) -> String {
         let s = self
             .state
@@ -213,23 +213,6 @@ impl Env {
             .unwrap()
             .unwrap();
         s.id.to_string()
-    }
-
-    /// What `orch mcp-approve` does when the agent calls a draft tool: agent token, /internal.
-    async fn agent_draft(&self, body: Value) -> (u16, Value) {
-        self.req_as(
-            &self.state.agent_token,
-            "POST",
-            "/internal/drafts",
-            Some(body),
-        )
-        .await
-    }
-
-    async fn drafts(&self, q: &str) -> Vec<Value> {
-        let (st, v) = self.get(&format!("/api/drafts{q}")).await;
-        assert_eq!(st, 200, "{v}");
-        v.as_array().unwrap().clone()
     }
 }
 
@@ -305,7 +288,7 @@ async fn review_task_from_rule(e: &Env) -> (String, String) {
 }
 
 #[tokio::test]
-async fn rule_starts_review_agent_drafts_user_approves_posts_once() {
+async fn rule_starts_review_agent_with_rendered_prompt() {
     let e = setup(PRE_REVIEW).await;
     let (tid, sid) = review_task_from_rule(&e).await;
 
@@ -320,199 +303,7 @@ async fn rule_starts_review_agent_drafts_user_approves_posts_once() {
     // Review tasks stay read-only.
     let (_, rules) = e.get("/api/rules").await;
     assert_eq!(rules[0]["fired_last_hour"], 1);
-
-    // The agent proposes a review through the MCP tool endpoint.
-    let (st, d) = e
-        .agent_draft(json!({
-            "session_id": sid, "kind": "review", "event": "request_changes",
-            "body": "Two issues.",
-            "comments": [{"path": "pr_file.rs", "line": 1, "body": "nit"}]
-        }))
-        .await;
-    assert_eq!(st, 201, "{d}");
-    let did = d["draft_id"].as_str().unwrap().to_string();
-    assert_eq!(d["status"], "pending");
-    // Creating a draft sent nothing.
-    assert!(e.forge.posted().is_empty());
-
-    let drafts = e.drafts("").await;
-    assert_eq!(drafts.len(), 1);
-    assert_eq!(drafts[0]["kind"], "review");
-    assert_eq!(drafts[0]["source"], "rule");
-    assert_eq!(drafts[0]["rule"], "pre-review watched authors");
-    assert_eq!(drafts[0]["pr"]["number"], 1);
-    assert_eq!(drafts[0]["payload"]["comments"][0]["side"], "right");
-    assert_eq!(drafts[0]["payload"]["commit_id"], "sha1");
-
-    // It shows in the inbox group.
-    let (_, inbox) = e.get("/api/inbox").await;
-    let item = inbox
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["kind"] == "draft")
-        .expect("draft inbox item");
-    assert_eq!(item["group"], "drafts_to_approve");
-    assert_eq!(item["draft_id"], did);
-
-    // Edit, then approve a stale revision (refused), then the current one.
-    let (st, ed) = e
-        .req(
-            "PATCH",
-            &format!("/api/drafts/{did}"),
-            Some(json!({"body": "Edited", "rev": 1})),
-        )
-        .await;
-    assert_eq!(st, 200, "{ed}");
-    assert_eq!(ed["rev"], 2);
-    let (st, _) = e
-        .post(&format!("/api/drafts/{did}/approve"), json!({"rev": 1}))
-        .await;
-    assert_eq!(st, 409);
-    assert!(e.forge.posted().is_empty());
-
-    // Two concurrent approvals: exactly one executes.
-    let path = format!("/api/drafts/{did}/approve");
-    let (a, b) = tokio::join!(
-        e.post(&path, json!({"rev": 2})),
-        e.post(&path, json!({"rev": 2}))
-    );
-    let mut codes = [a.0, b.0];
-    codes.sort();
-    assert_eq!(codes, [200, 409], "{a:?} {b:?}");
-    let posted = e.forge.posted();
-    assert_eq!(posted.len(), 1, "posted exactly once");
-    assert_eq!(posted[0].0, PrRef::new("origin", "proj", 1));
-    assert_eq!(posted[0].1.body, "Edited");
-    assert_eq!(posted[0].1.comments.len(), 1);
-    assert_eq!(posted[0].1.commit_id.as_deref(), Some("sha1"));
-    let done = e.get(&format!("/api/drafts/{did}")).await.1;
-    assert_eq!(done["status"], "approved");
-    assert_eq!(done["result"]["posted"], "review");
-    assert!(e.drafts("").await.is_empty(), "no longer pending");
-
-    // Approving again never re-posts.
-    assert_eq!(e.post(&path, json!({})).await.0, 409);
-    assert_eq!(e.forge.posted().len(), 1);
-
-    // Audit trail: creation, approval and the outward action.
-    let kinds: Vec<String> = e
-        .state
-        .store
-        .list_audit(None, 100)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|a| a.kind)
-        .collect();
-    for k in [
-        "rule_firing",
-        "draft_created",
-        "draft_edited",
-        "draft_approved",
-        "draft_outward",
-    ] {
-        assert!(kinds.iter().any(|x| x == k), "audit missing {k}: {kinds:?}");
-    }
-}
-
-#[tokio::test]
-async fn discard_posts_nothing_and_replies_work() {
-    let e = setup(PRE_REVIEW).await;
-    let (_tid, sid) = review_task_from_rule(&e).await;
-    let (_, d1) = e
-        .agent_draft(
-            json!({"session_id": sid, "kind": "review", "event": "comment", "body": "meh"}),
-        )
-        .await;
-    let (_, d2) = e
-        .agent_draft(
-            json!({"session_id": sid, "kind": "reply", "body": "thanks", "in_reply_to": 9}),
-        )
-        .await;
-    let (id1, id2) = (
-        d1["draft_id"].as_str().unwrap(),
-        d2["draft_id"].as_str().unwrap(),
-    );
-    let (st, v) = e
-        .post(&format!("/api/drafts/{id1}/discard"), json!({}))
-        .await;
-    assert_eq!(st, 200);
-    assert_eq!(v["status"], "discarded");
-    assert!(e.forge.posted().is_empty() && e.forge.replies().is_empty());
-    // Discarded drafts can't be approved or edited.
-    assert_eq!(
-        e.post(&format!("/api/drafts/{id1}/approve"), json!({}))
-            .await
-            .0,
-        409
-    );
-    assert_eq!(
-        e.req(
-            "PATCH",
-            &format!("/api/drafts/{id1}"),
-            Some(json!({"body": "x"}))
-        )
-        .await
-        .0,
-        409
-    );
-    assert!(e.forge.posted().is_empty());
-    // Approve the reply.
-    let (st, _) = e
-        .post(&format!("/api/drafts/{id2}/approve"), json!({}))
-        .await;
-    assert_eq!(st, 200);
-    let r = e.forge.replies();
-    assert_eq!(r.len(), 1);
-    assert_eq!((r[0].1, r[0].2.as_str()), (Some(9), "thanks"));
-    assert!(e.forge.posted().is_empty());
-    // all statuses listing
-    assert_eq!(e.drafts("?status=all").await.len(), 2);
-    assert_eq!(e.drafts("?status=discarded").await.len(), 1);
-    // Bad input
-    let (st, _) = e
-        .agent_draft(json!({"session_id": sid, "kind": "review", "event": "comment", "body": ""}))
-        .await;
-    assert_eq!(st, 400);
-    // A draft for another PR than the task's is refused.
-    let (st, _) = e
-        .agent_draft(
-            json!({"session_id": sid, "kind": "reply", "body": "x", "pr": "origin/proj#2"}),
-        )
-        .await;
-    assert_eq!(st, 400);
-}
-
-#[tokio::test]
-async fn agent_token_can_create_drafts_but_never_decide_them() {
-    let e = setup(PRE_REVIEW).await;
-    let (_tid, sid) = review_task_from_rule(&e).await;
-    let (st, d) = e
-        .agent_draft(json!({"session_id": sid, "kind": "reply", "body": "hi"}))
-        .await;
-    assert_eq!(st, 201);
-    let id = d["draft_id"].as_str().unwrap();
-    let agent = e.state.agent_token.clone();
-    for (m, p) in [
-        ("POST", format!("/api/drafts/{id}/approve")),
-        ("POST", format!("/api/drafts/{id}/discard")),
-        ("PATCH", format!("/api/drafts/{id}")),
-        ("GET", "/api/drafts".to_string()),
-        ("GET", "/api/inbox".to_string()),
-        ("POST", "/api/rules/reload".to_string()),
-    ] {
-        let (st, _) = e.req_as(&agent, m, &p, Some(json!({}))).await;
-        assert_eq!(st, 401, "{m} {p}");
-    }
-    assert_eq!(
-        e.req_as("wrong", "POST", "/internal/drafts", Some(json!({})))
-            .await
-            .0,
-        401
-    );
-    assert!(e.forge.replies().is_empty());
-    assert_eq!(e.drafts("").await.len(), 1, "still pending");
+    let _ = sid;
 }
 
 #[tokio::test]
@@ -558,16 +349,6 @@ do = { tag = { tag = "priority" } }
     assert!(e.forge.posted().is_empty());
     assert!(e.forge.replies().is_empty());
     assert!(e.forge.opened().is_empty());
-    assert!(e.drafts("?status=all").await.is_empty());
-    // The code path that executes drafts is not reachable from the rule engine's actions: no
-    // draft was approved and the audit log has no approval.
-    let audit = e
-        .state
-        .store
-        .list_audit(Some("draft_approved"), 10)
-        .await
-        .unwrap();
-    assert!(audit.is_empty());
 }
 
 #[tokio::test]
@@ -691,201 +472,6 @@ async fn toggle_reload_and_invalid_rules() {
     assert_eq!(e.get("/api/rules/status").await.1["rule_count"], 1);
     let _ = &e.tmp;
 }
-
-#[tokio::test]
-async fn push_draft_approval_pushes_branch_to_bare_remote() {
-    let e = setup("").await;
-    let rid = e.add_repo().await;
-    let (_, t) = e
-        .post(
-            "/api/tasks",
-            json!({"repo_id": rid, "prompt": "Make a change", "worktree": true}),
-        )
-        .await;
-    let tid = t["id"].as_str().unwrap().to_string();
-    let mut slot_path = None;
-    let mut branch = String::new();
-    for _ in 0..200 {
-        let (_, v) = e.get(&format!("/api/tasks/{tid}")).await;
-        if let Some(b) = v["branch"].as_str() {
-            branch = b.to_string();
-            let s = e
-                .state
-                .store
-                .slot_for_task(&tid.as_str().into())
-                .await
-                .unwrap()
-                .unwrap();
-            slot_path = Some(s.path);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let slot = slot_path.expect("task got a slot");
-
-    // Nothing to push yet.
-    assert_eq!(
-        e.post(&format!("/api/tasks/{tid}/drafts/push"), json!({}))
-            .await
-            .0,
-        409
-    );
-
-    // "The agent" commits locally.
-    std::fs::write(slot.join("feature.rs"), "fn feature() {}\n").unwrap();
-    git(&slot, &["add", "-A"]);
-    git(&slot, &["commit", "-q", "-m", "add feature"]);
-    let sha = git(&slot, &["rev-parse", "HEAD"]);
-
-    let (st, d) = e
-        .post(&format!("/api/tasks/{tid}/drafts/push"), json!({}))
-        .await;
-    assert_eq!(st, 201, "{d}");
-    let did = d["id"].as_str().unwrap().to_string();
-    assert_eq!(d["kind"], "push");
-    assert_eq!(d["source"], "user");
-    assert_eq!(d["payload"]["branch"], branch);
-    assert_eq!(d["payload"]["head_sha"], sha);
-    assert_eq!(d["payload"]["ahead"], 1);
-    assert_eq!(d["payload"]["base"], "origin/main");
-    assert_eq!(d["payload"]["commits"][0]["subject"], "add feature");
-    assert_eq!(d["payload"]["files"][0]["path"], "feature.rs");
-    assert_eq!(d["payload"]["additions"], 1);
-    // Re-proposing refreshes the same draft instead of piling up.
-    let (_, d2) = e
-        .post(&format!("/api/tasks/{tid}/drafts/push"), json!({}))
-        .await;
-    assert_eq!(d2["id"], did.as_str());
-    assert_eq!(d2["rev"], 2);
-    assert_eq!(e.drafts("?kind=push").await.len(), 1);
-    // Push drafts are not editable.
-    assert_eq!(
-        e.req(
-            "PATCH",
-            &format!("/api/drafts/{did}"),
-            Some(json!({"body": "x"}))
-        )
-        .await
-        .0,
-        400
-    );
-
-    // Not pushed until approved.
-    let remote_ref = format!("refs/heads/{branch}");
-    let has_ref = |sha_expected: Option<&str>| {
-        let out = Command::new("git")
-            .current_dir(&e.remote)
-            .args(["rev-parse", "--verify", "--quiet", &remote_ref])
-            .output()
-            .unwrap();
-        match sha_expected {
-            None => !out.status.success(),
-            Some(s) => String::from_utf8_lossy(&out.stdout).trim() == s,
-        }
-    };
-    assert!(has_ref(None));
-
-    // The branch moves after the draft was made: refused, nothing pushed.
-    std::fs::write(slot.join("more.rs"), "fn more() {}\n").unwrap();
-    git(&slot, &["add", "-A"]);
-    git(&slot, &["commit", "-q", "-m", "more"]);
-    let (st, v) = e
-        .post(&format!("/api/drafts/{did}/approve"), json!({}))
-        .await;
-    assert_eq!(st, 409, "{v}");
-    assert!(v["error"]["message"].as_str().unwrap().contains("moved"));
-    assert!(has_ref(None));
-    let still = e.get(&format!("/api/drafts/{did}")).await.1;
-    assert_eq!(still["status"], "pending");
-    assert!(still["error"].is_string());
-
-    // Refresh and approve: exactly that commit lands on the remote.
-    let new_sha = git(&slot, &["rev-parse", "HEAD"]);
-    let (_, d3) = e
-        .post(&format!("/api/tasks/{tid}/drafts/push"), json!({}))
-        .await;
-    assert_eq!(d3["payload"]["ahead"], 2);
-    assert!(d3["error"].is_null());
-    let (st, v) = e
-        .post(
-            &format!("/api/drafts/{did}/approve"),
-            json!({"rev": d3["rev"]}),
-        )
-        .await;
-    assert_eq!(st, 200, "{v}");
-    assert_eq!(v["status"], "approved");
-    assert_eq!(v["result"]["pushed"]["sha"], new_sha.as_str());
-    assert!(has_ref(Some(&new_sha)));
-    // Default branch untouched.
-    let main = git(&e.remote, &["rev-parse", "refs/heads/main"]);
-    assert_ne!(main, new_sha);
-    // Slot now has nothing unpushed.
-    assert!(orch_git::slot_status(&slot)
-        .await
-        .unwrap()
-        .unpushed
-        .is_empty());
-    // Audit
-    let a = e
-        .state
-        .store
-        .list_audit(Some("draft_outward"), 5)
-        .await
-        .unwrap();
-    assert_eq!(a[0].detail["ok"], true);
-}
-
-#[tokio::test]
-async fn open_pr_draft_calls_forge_only_on_approval() {
-    let e = setup("").await;
-    let rid = e.add_repo().await;
-    let (_, t) = e
-        .post(
-            "/api/tasks",
-            json!({"repo_id": rid, "prompt": "Make a change", "worktree": true}),
-        )
-        .await;
-    let tid = t["id"].as_str().unwrap().to_string();
-    wait_for("branch", || async {
-        e.get(&format!("/api/tasks/{tid}")).await.1["branch"].is_string()
-    })
-    .await;
-    let (st, d) = e
-        .post(
-            &format!("/api/tasks/{tid}/drafts/open_pr"),
-            json!({"title": "My change", "body": "Because", "draft": false}),
-        )
-        .await;
-    assert_eq!(st, 201, "{d}");
-    assert_eq!(d["kind"], "open_pr");
-    assert_eq!(d["payload"]["owner"], "origin");
-    assert_eq!(d["payload"]["repo"], "proj");
-    assert_eq!(d["payload"]["base"], "main");
-    assert_eq!(d["payload"]["draft"], false);
-    assert!(e.forge.opened().is_empty());
-    let did = d["id"].as_str().unwrap();
-    let (st, v) = e
-        .req(
-            "PATCH",
-            &format!("/api/drafts/{did}"),
-            Some(json!({"title": "Better title", "draft": true})),
-        )
-        .await;
-    assert_eq!(st, 200, "{v}");
-    assert_eq!(v["payload"]["title"], "Better title");
-    let (st, v) = e
-        .post(&format!("/api/drafts/{did}/approve"), json!({}))
-        .await;
-    assert_eq!(st, 200, "{v}");
-    let opened = e.forge.opened();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].title, "Better title");
-    assert!(opened[0].draft);
-    assert_eq!(opened[0].head, d["payload"]["head"].as_str().unwrap());
-    assert_eq!(v["result"]["pr"]["number"], 1);
-}
-
-// ---- built-in [pr_commands] rules ---------------------------------------------------------
 
 async fn wait_idle(e: &Env, id: &str) -> Value {
     let mut last = Value::Null;

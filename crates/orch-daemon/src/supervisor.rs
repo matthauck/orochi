@@ -608,13 +608,6 @@ impl AppState {
 
     /// On startup: resolve stale permissions and bring active sessions back with `--resume`.
     pub async fn recover(self: &Arc<Self>) -> ApiResult<()> {
-        match self.store.recover_approving_drafts().await {
-            Ok(v) if !v.is_empty() => {
-                tracing::warn!(n = v.len(), "interrupted draft approvals reset to pending")
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "draft recovery failed"),
-        }
         self.deny_stale_permissions().await;
         let mut latest: std::collections::HashMap<TaskId, Session> = Default::default();
         for s in self.store.list_active_sessions().await? {

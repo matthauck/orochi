@@ -9,7 +9,6 @@
 
 mod audit;
 mod comments;
-mod drafts;
 mod inbox;
 mod permissions;
 mod pr;
@@ -32,7 +31,6 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::SqlitePool;
 
 pub use audit::AuditEntry;
-pub use drafts::DraftFilter;
 pub use permissions::{AllowRule, PermissionRecord};
 pub use pr::{EtagRow, ForgeEventRow, ForgeState, PrFilter, PrRow};
 pub use rules::NewFiring;

@@ -275,8 +275,6 @@ pub struct NotifyKinds {
     pub changes_requested: bool,
     pub ci_failed: bool,
     pub review_requested: bool,
-    /// A draft is ready to approve.
-    pub draft: bool,
     /// Pushes from `notify` rule actions.
     pub rule: bool,
 }
@@ -289,7 +287,6 @@ impl Default for NotifyKinds {
             changes_requested: true,
             ci_failed: true,
             review_requested: true,
-            draft: true,
             rule: true,
         }
     }
@@ -309,7 +306,7 @@ impl Default for Config {
             harnesses: BTreeMap::new(),
             tmux_bin: "tmux".into(),
             tmux_socket: None,
-            // Every task kind starts in auto mode; outward actions are drafts either way.
+            // Every task kind starts in auto mode; the agent pushes and opens PRs itself.
             permission_mode: "auto".into(),
             permission_modes: BTreeMap::new(),
             model: None,
@@ -490,6 +487,13 @@ mod tests {
         let c = Config::from_toml("pool_size = 5\nbind = \"0.0.0.0:1\"").unwrap();
         assert_eq!(c.pool_size, 5);
         assert_eq!(c.max_sessions, 6);
+    }
+
+    #[test]
+    fn legacy_draft_notification_kind_is_ignored() {
+        let c = Config::from_toml("[notifications.kinds]\ndraft = false\nrule = false\n").unwrap();
+        assert!(!c.notifications.kinds.rule);
+        assert!(c.notifications.kinds.permission);
     }
 
     #[test]

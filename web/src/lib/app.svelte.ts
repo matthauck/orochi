@@ -20,7 +20,7 @@ import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  Comment, CommentAnchor, Completions, Decision, DiffResponse, Draft, DraftPatch, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
+  Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -55,7 +55,7 @@ export const ui = $state({
   /** First full refetch finished (distinguishes "loading" from "not found" in the pane). */
   loaded: false,
   /** Why the pane has nothing to show for the current route (replaces endless spinners and repeat toasts). */
-  missing: null as null | { what: 'task' | 'pull request' | 'draft'; label: string; message: string },
+  missing: null as null | { what: 'task' | 'pull request'; label: string; message: string },
   /** Last list mode used inside the Tasks group (list / board / tree). */
   tasksMode: ((): ListMode => { const v = lsGet('orch.tasksMode'); return v === 'board' || v === 'tree' ? v : 'tasks'; })(),
   /** List archived tasks too (fetches `archived=all`). */
@@ -67,12 +67,8 @@ export const ui = $state({
   taskId: null as string | null,
   /** M3: PR detail open in the pane (mutually exclusive with `taskId`). */
   prRef: null as PrRef | null,
-  /** M4: draft open in the pane (mutually exclusive with `taskId` / `prRef`). */
-  draftId: null as string | null,
   /** M4: the Rules view is open in the pane. */
   rulesOpen: false,
-  /** M4: approve confirm step: shows exactly what will be sent; `rev` pins the revision shown. */
-  draftConfirm: null as null | { id: string; rev: number; busy: boolean },
   /** M3: show the "Snoozed" section in the inbox. */
   showSnoozed: lsGet('orch.showSnoozed') === '1',
   /** M3: snooze picker modal. */
@@ -288,10 +284,9 @@ export async function refetchInbox() {
 
 export async function refetchAll() {
   try {
-    const [tasks, repos, inbox, perms, prs, people, forge, drafts] = await Promise.all([
+    const [tasks, repos, inbox, perms, prs, people, forge] = await Promise.all([
       api.listTasks({ archived: ui.showArchived ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
-      api.listDrafts({ status: 'all' }).catch(() => [] as Draft[]),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -303,7 +298,6 @@ export async function refetchAll() {
     store.prs = Object.fromEntries(prs.map((p) => [prKey(p), p]));
     store.people = people;
     store.forge = forge;
-    store.drafts = Object.fromEntries(drafts.map((d) => [d.id, d]));
     if (ui.rulesOpen) void refetchRules(true);
     if (ui.listMode === 'ignoring') void refetchIgnoring();
     if (ui.prRef) void loadPr(ui.prRef, false);
@@ -407,7 +401,7 @@ export function saveToken(t: string) {
 // ---------- derived helpers ----------
 export function sections(mode: ListMode = ui.listMode): Section[] {
   return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, false, {
-    prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
+    prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
   });
 }
 export const items = (): ListItem[] => flatItems(sections());
@@ -538,13 +532,12 @@ export async function refetchIgnoring() {
 }
 
 // ---------- navigation: the route is the single source of truth ----------
-// `taskId` / `prRef` / `draftId` / `rulesOpen` are only ever written by `navigate` (and delete). The URL hash,
+// `taskId` / `prRef` / `rulesOpen` are only ever written by `navigate` (and delete). The URL hash,
 // the pane and the highlighted list row are all derived from them, so they cannot disagree.
 
 /** What the pane shows right now, as a route. */
 export function currentRoute(): Route {
   if (ui.rulesOpen) return { kind: 'rules' };
-  if (ui.draftId) return { kind: 'draft', id: ui.draftId };
   if (ui.prRef) return { kind: 'pr', ref: ui.prRef };
   if (ui.taskId) return { kind: 'task', id: ui.taskId, tab: ui.tab };
   return { kind: 'none' };
@@ -578,7 +571,7 @@ export function applyRoute(r: Route) {
 function revealRoute(r: Route) {
   if (r.kind === 'none' || r.kind === 'inbox' || r.kind === 'rules') return;
   if (indexForRoute(items(), r) >= 0) return;
-  const candidates: ListMode[] = r.kind === 'task' ? ['inbox', 'tasks'] : r.kind === 'pr' ? ['inbox', 'prs'] : ['inbox', 'drafts'];
+  const candidates: ListMode[] = r.kind === 'task' ? ['inbox', 'tasks'] : ['inbox', 'prs'];
   for (const m of candidates) {
     if (indexForRoute(flatItems(sections(m)), r) >= 0) {
       setListMode(m, { auto: true });
@@ -603,7 +596,6 @@ export function navigate(r: Route, opts: NavOpts = {}) {
   ui.renaming = null;
   ui.taskId = null;
   ui.prRef = null;
-  ui.draftId = null;
   ui.rulesOpen = false;
   switch (r.kind) {
     case 'task':
@@ -624,10 +616,6 @@ export function navigate(r: Route, opts: NavOpts = {}) {
       ui.prRef = refOf(r.ref);
       void loadPr(r.ref, true);
       break;
-    case 'draft':
-      ui.draftId = r.id;
-      void ensureDraft(r.id);
-      break;
     case 'rules':
       ui.rulesOpen = true;
       void refetchRules(true);
@@ -638,7 +626,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
     default:
       break;
   }
-  const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'draft' || r.kind === 'rules';
+  const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'rules';
   ui.mobilePane = pane;
   ui.focus = pane && (opts.focusPane ?? true) ? 'pane' : 'list';
   if (opts.reveal) revealRoute(r);
@@ -655,16 +643,6 @@ async function ensureTask(id: string) {
     store.tasks[id] = await api.getTask(id);
   } catch (e) {
     if (ui.taskId === id && !store.tasks[id]) ui.missing = { what: 'task', label: id, message: errMsg(e) };
-  }
-}
-
-async function ensureDraft(id: string) {
-  if (store.drafts[id]) return;
-  try {
-    const d = await api.getDraft(id);
-    store.drafts[d.id] = d;
-  } catch (e) {
-    if (ui.draftId === id && !store.drafts[id]) ui.missing = { what: 'draft', label: id, message: errMsg(e) };
   }
 }
 
@@ -849,24 +827,8 @@ export function openTask(id: string, opts: { focusPane?: boolean } = {}) {
   navigate({ kind: 'task', id }, opts);
 }
 
-// ---------- M4: drafts and rules ----------
-export const draftFor = (id: string | null): Draft | null => (id ? (store.drafts[id] ?? null) : null);
-export const pendingDrafts = (): Draft[] =>
-  Object.values(store.drafts).filter((d) => d.status === 'pending' || d.status === 'approving');
-
-export function openDraft(id: string, opts: { focusPane?: boolean } = {}) {
-  navigate({ kind: 'draft', id }, opts);
-}
-
+// ---------- M4: rules ----------
 export const openRules = () => navigate({ kind: 'rules' });
-
-/** The draft `y` / `x` / `e` act on: list cursor on a draft row, else the open draft. */
-export function focusedDraftId(): string | null {
-  const id =
-    ui.focus === 'list' ? (cursorItem()?.draftId ?? null) : ui.draftId;
-  const d = draftFor(id);
-  return d && d.status === 'pending' ? d.id : null;
-}
 
 let rulesTimer: ReturnType<typeof setTimeout> | undefined;
 export async function refetchRules(now = false) {
@@ -898,78 +860,6 @@ export async function toggleRule(name: string) {
   if (r) {
     store.rules = store.rules.map((x) => (x.name === name ? r : x));
     toast(`${r.enabled ? 'Enabled' : 'Disabled'} "${name}"`);
-  }
-}
-
-/** Start the approval flow: show exactly what will be sent and wait for confirmation. */
-export function requestApprove(id: string | null = focusedDraftId()) {
-  const d = draftFor(id);
-  if (!d) return toast('No draft selected');
-  if (d.status !== 'pending') return toast(`Draft is ${d.status}`);
-  ui.draftConfirm = { id: d.id, rev: d.rev, busy: false };
-}
-export const cancelApprove = () => (ui.draftConfirm = null);
-
-export async function confirmApprove() {
-  const c = ui.draftConfirm;
-  if (!c || c.busy) return;
-  c.busy = true;
-  try {
-    const d = await api.approveDraft(c.id, c.rev);
-    store.drafts[d.id] = d;
-    toast(approvedMessage(d));
-    ui.draftConfirm = null;
-  } catch (e) {
-    ui.draftConfirm = null;
-    toast(errMsg(e), 'error');
-    // Pick up the error / new revision the daemon recorded.
-    void api.getDraft(c.id).then((d) => (store.drafts[d.id] = d)).catch(() => {});
-  }
-}
-
-function approvedMessage(d: Draft): string {
-  switch (d.kind) {
-    case 'review': return 'Review posted';
-    case 'reply': return 'Reply posted';
-    case 'push': return `Pushed ${d.payload.branch}`;
-    case 'open_pr': return 'Pull request opened';
-    case 'reset_slot': return `Slot ${d.payload.slot_name} reset`;
-  }
-}
-
-export async function discardDraft(id: string | null = focusedDraftId()) {
-  const d = draftFor(id);
-  if (!d || d.status !== 'pending') return toast('No pending draft selected');
-  const r = await guard(api.discardDraft(d.id));
-  if (r) {
-    store.drafts[r.id] = r;
-    toast('Draft discarded, nothing was sent');
-  }
-}
-
-export async function editDraft(id: string, patch: DraftPatch): Promise<boolean> {
-  const d = draftFor(id);
-  if (!d) return false;
-  const r = await guard(api.patchDraft(id, { ...patch, rev: d.rev }));
-  if (r) store.drafts[r.id] = r;
-  return !!r;
-}
-
-/** `:push` / `:pr open`: even your own pushes go through the drafts view. */
-export async function draftPush(taskId: string) {
-  const d = await guard(api.taskPushDraft(taskId));
-  if (d) {
-    store.drafts[d.id] = d;
-    toast('Push draft ready for approval');
-    openDraft(d.id);
-  }
-}
-export async function draftOpenPr(taskId: string) {
-  const d = await guard(api.taskOpenPrDraft(taskId));
-  if (d) {
-    store.drafts[d.id] = d;
-    toast('PR draft ready for approval');
-    openDraft(d.id);
   }
 }
 

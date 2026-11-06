@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isQuestionTool } from '../lib/questions';
-  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
@@ -8,7 +8,6 @@
   import DiffView from './DiffView.svelte';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
-  import DraftDetail from './DraftDetail.svelte';
   import NotFound from './NotFound.svelte';
   import RulesView from './RulesView.svelte';
   import PrTable from './PrTable.svelte';
@@ -82,11 +81,6 @@
     {@render head('Rules', 'rules.toml')}
     <div class="body"><RulesView /></div>
   </div>
-{:else if ui.draftId}
-  <div class="wrap" class:focus={ui.focus === 'pane'}>
-    {@render head('Draft', 'needs your approval')}
-    <div class="body">{#key ui.draftId}<DraftDetail id={ui.draftId} />{/key}</div>
-  </div>
 {:else if ui.prRef}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
     {@render head('Pull request', `${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`, true)}
@@ -125,8 +119,6 @@
               {#if task.agent_state === 'running'}
                 <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
               {/if}
-              <button onclick={() => draftPush(task.id)} title="Draft a push of this branch for approval (:push)">Push…</button>
-              {#if !linkedPr && !task.pr_number}<button onclick={() => draftOpenPr(task.id)} title="Draft a pull request for approval (:pr open)">Open PR…</button>{/if}
               <button class="done" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => archiveTask(task.id)} title="Stop the agent, free the worktree and archive this task (A)">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Archiving…{:else}Archive{/if}</button>
             {:else}
               {#if task.archived_at}

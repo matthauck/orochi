@@ -9,15 +9,15 @@
   import { activeHost, draftMode, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
   import { indexForKey, isOpenRow, openTarget } from '../lib/nav';
   import { isQuestionTool } from '../lib/questions';
-  import { draftSignal, prSignal, taskSignal, type Signal } from '../lib/rowsignal';
+  import { prSignal, taskSignal, type Signal } from '../lib/rowsignal';
   import { prSessionBadge } from '../lib/prtasks';
   import RefreshButton from './RefreshButton.svelte';
   import { isSnoozed } from '../lib/snooze';
 
   // Primary navigation: four places. Board/Tree are views of Tasks; Ignoring and the snooze/done/archive
   // filters live in the View menu (and the palette), not in the nav.
-  type Primary = 'inbox' | 'prs' | 'tasks' | 'drafts';
-  const primary: Array<[Primary, string]> = [['inbox', 'Inbox'], ['prs', 'PRs'], ['tasks', 'Tasks'], ['drafts', 'Drafts']];
+  type Primary = 'inbox' | 'prs' | 'tasks';
+  const primary: Array<[Primary, string]> = [['inbox', 'Inbox'], ['prs', 'PRs'], ['tasks', 'Tasks']];
   const groupOf = (m: ListMode): Primary => (m === 'ignoring' ? 'inbox' : m === 'board' || m === 'tree' ? 'tasks' : (m as Primary));
   const taskViews: Array<[ListMode, string]> = [['tasks', 'List'], ['board', 'Board'], ['tree', 'By repo']];
 
@@ -26,10 +26,9 @@
     inbox: store.inbox.filter((i) => !i.snoozed_until).length,
     prs: Object.values(store.prs).filter((p) => p.state === 'open' && !(p.snoozed || isSnoozed(p, ui.now))).length,
     tasks: Object.values(store.tasks).filter((t) => !t.done_at && !t.archived_at).length,
-    drafts: Object.values(store.drafts).filter((d) => d.status === 'pending' || d.status === 'approving').length,
   }));
   /** Counts that mean "waiting on you" are emphasised; the others are just totals. */
-  const urgent: Record<Primary, boolean> = { inbox: true, prs: false, tasks: false, drafts: true };
+  const urgent: Record<Primary, boolean> = { inbox: true, prs: false, tasks: false };
 
   const emptyInbox = $derived(inboxEmptyState({ loaded: ui.loaded, conn: ui.conn, forges: store.forge }));
   const filtering = $derived(!!ui.filter.trim());
@@ -148,17 +147,13 @@
   }
 
   function metaOf(it: (typeof flat)[number]): string {
-    const dr = it.draft, t = it.task, ib = it.inbox, p = it.prView;
-    if (dr) return `${dr.kind.replace('_', ' ')} from ${dr.source}${dr.pr ? ` · ${dr.pr.owner}/${dr.pr.repo}#${dr.pr.number}` : ''}`;
-    if (ib?.draft_id) return `draft${ib.pr ? ` · ${ib.pr.owner}/${ib.pr.repo}#${ib.pr.number}` : ''}`;
+    const t = it.task, ib = it.inbox, p = it.prView;
     if (it.pr) return `${it.pr.repo}#${it.pr.number}${ib?.author ?? p?.author ? ` · @${ib?.author ?? p?.author}` : ''}`;
     if (t && t.pr_number) return [`${t.kind === 'review' ? 'review of' : 'PR'} ${t.repo_name}#${t.pr_number}`, t.branch].filter(Boolean).join(' · ');
     if (t) return [t.repo_name, t.branch].filter(Boolean).join(' · ');
     return '';
   }
   function signalOf(it: (typeof flat)[number]): Signal | null {
-    if (it.draft) return draftSignal(it.draft);
-    if (it.inbox?.draft_id) return { text: 'needs approval', tone: 'warn' };
     if (it.pr) {
       const s = prSignal(it.prView, it.inbox);
       const p = it.prView;
@@ -288,20 +283,18 @@
           <p class="hint">{store.forge.length ? 'Press Refresh (g R) to sync from the forge.' : 'No forge is configured; see the README.'}</p>
         {:else if ui.listMode === 'ignoring'}
           <p class="lead">Nothing ignored.</p><p class="hint">Every review request has been opened.</p>
-        {:else if ui.listMode === 'drafts'}
-          <p class="lead">No drafts.</p><p class="hint">Agents and rules propose replies, reviews and pushes here for your approval.</p>
         {:else}
           <p class="lead">No tasks.</p><p class="hint">Press <kbd>n</kbd> to start one.</p>
         {/if}
       </div>
     {/if}
     {#each secs as s (s.id)}
-      {@const unseenN = s.items.filter((i) => i.prView?.unseen && !i.draftId).length}
+      {@const unseenN = s.items.filter((i) => i.prView?.unseen).length}
       <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{s.items.length}</span></div>
       {#each s.items as it (it.key)}
-        {@const p = it.draftId ? null : it.prView}
+        {@const p = it.prView}
         {@const sig = signalOf(it)}
-        {@const sess = it.pr && !it.draftId ? prSessionBadge(it.prView, store.tasks) : null}
+        {@const sess = it.pr ? prSessionBadge(it.prView, store.tasks) : null}
         {@const isOpen = isOpenRow(it, route)}
         <button class="row" class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
@@ -311,7 +304,7 @@
           onclick={() => open(it)}>
           <span class="l1">
             {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
-            <span class="title" class:unseen={p?.unseen}>{it.draft?.title ?? it.task?.title ?? it.inbox?.title ?? ''}</span>
+            <span class="title" class:unseen={p?.unseen}>{it.task?.title ?? it.inbox?.title ?? ''}</span>
             {#if p?.draft}<span class="draftb" title="Draft pull request">Draft</span>{/if}
             <span class="age" title={it.since ?? ''}>{ageOf(it.since)}</span>
           </span>

@@ -41,7 +41,6 @@ pub static COMMANDS: &[Command] = &[
     c("view.tasks", "All tasks", "View"),
     c("view.board", "Board (by turn)", "View"),
     c("view.tree", "Tree (by repo)", "View"),
-    c("view.drafts", "Drafts to approve", "View"),
     c("view.toggleList", "Hide / show the list", "View"),
     c("view.listNarrower", "Narrower list pane", "View"),
     c("view.listWider", "Wider list pane", "View"),
@@ -53,7 +52,7 @@ pub static COMMANDS: &[Command] = &[
     h("nav.pageUp", "Page up", "Navigate"),
     c("nav.top", "Go to top", "Navigate"),
     c("nav.bottom", "Go to bottom", "Navigate"),
-    h("task.open", "Open task / PR / draft", "Navigate"),
+    h("task.open", "Open task / PR", "Navigate"),
     c("task.new", "New task…", "Task"),
     h("pane.back", "Back", "Navigate"),
     c("tab.transcript", "Tab: Transcript", "Task"),
@@ -86,22 +85,6 @@ pub static COMMANDS: &[Command] = &[
     c("author.watch", "Watch / unwatch PR author", "Inbox"),
     c("author.mute", "Mute / unmute PR author", "Inbox"),
     c("author.priority", "Toggle priority for PR author", "Inbox"),
-    c(
-        "draft.approve",
-        "Draft: approve (shows what will be sent first)",
-        "Drafts",
-    ),
-    c("draft.discard", "Draft: discard", "Drafts"),
-    c(
-        "cmd.push",
-        ":push — draft pushing this task's branch",
-        "Drafts",
-    ),
-    c(
-        "cmd.pr.open",
-        ":pr open — draft a pull request for this task",
-        "Drafts",
-    ),
     c("rules.open", ":rules — rules and recent firings", "Rules"),
     c("rules.reload", "Rules: reload rules.toml", "Rules"),
     c(
@@ -215,9 +198,7 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "permission.allow" | "permission.allowAlways" | "permission.deny" => {
             m.focused_permission().is_some()
         }
-        "task.interrupt" | "cmd.push" | "cmd.pr.open" => {
-            target_task(m).is_some_and(|t| t.task.done_at.is_none())
-        }
+        "task.interrupt" => target_task(m).is_some_and(|t| t.task.done_at.is_none()),
         "task.rename" => target_task(m).is_some(),
         "task.archive" => target_task(m).is_some_and(|t| t.task.archived_at.is_none()),
         "task.unarchive" => target_task(m).is_some_and(|t| t.task.archived_at.is_some()),
@@ -229,7 +210,6 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         }
         "task.snooze" => matches!(m.focus_target(), Some(Target::Task(_) | Target::Pr(_))),
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
-        "draft.approve" | "draft.discard" => m.focused_draft().is_some(),
         "pr.review" | "pr.work" => matches!(m.focus_target(), Some(Target::Pr(_))),
         "pr.forge" => m.pr_target().is_some(),
         "list.filter" | "task.open" => !in_task(m),
@@ -289,14 +269,11 @@ mod tests {
             "task.snooze",
             "author.watch",
             "author.mute",
-            "draft.approve",
-            "draft.discard",
             "help.toggle",
             "tab.transcript",
             "tab.diff",
             "diff.nextFile",
             "pr.review",
-            "cmd.push",
             "rules.open",
             "rules.reload",
             "diff.select",

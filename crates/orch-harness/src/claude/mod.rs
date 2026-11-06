@@ -26,17 +26,10 @@ pub const MIN_CLAUDE_VERSION: (u32, u32, u32) = (2, 1, 0);
 /// Name of the MCP server / tool used for permission routing (`mcp__orch__approve`).
 pub const APPROVE_TOOL: &str = "mcp__orch__approve";
 
-/// `orch` MCP tools that only create drafts (nothing leaves the machine until the user approves
-/// the draft in the daemon), plus `comment_reply` (answers a diff line comment; writes only to
-/// orch's own state). Pre-allowed so they never raise a permission prompt, even in the
+/// `orch` MCP tools that are pre-allowed: `comment_reply` answers a diff line comment and
+/// writes only to orch's own state, so it never raises a permission prompt, even in the
 /// read-only review/triage permission modes.
-pub const DRAFT_TOOLS: [&str; 5] = [
-    "mcp__orch__draft_review",
-    "mcp__orch__draft_reply",
-    "mcp__orch__propose_push",
-    "mcp__orch__propose_pr",
-    "mcp__orch__comment_reply",
-];
+pub const PREALLOWED_TOOLS: [&str; 1] = ["mcp__orch__comment_reply"];
 
 #[derive(Debug, Clone)]
 pub struct ClaudeConfig {
@@ -465,7 +458,7 @@ pub const WORKTREE_TOOLS: [&str; 2] = ["EnterWorktree", "ExitWorktree"];
 
 /// `--allowedTools` value shared by both harnesses.
 pub(crate) fn allowed_tools() -> String {
-    DRAFT_TOOLS
+    PREALLOWED_TOOLS
         .iter()
         .chain(WORKTREE_TOOLS.iter())
         .copied()

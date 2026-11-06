@@ -7,7 +7,7 @@
 //! extra slots beyond `pool_size` are removed again once they are free and clean.
 
 use crate::error::{ApiError, ApiResult};
-use crate::state::{lock, AppState};
+use crate::state::AppState;
 use orch_core::transcript::SystemLevel;
 use orch_core::TaskKind;
 use orch_core::{AgentState, Event, Repo, Session, SessionId, Slot, SlotId, SlotState, Task};
@@ -125,7 +125,7 @@ impl AppState {
     }
 
     /// Lease a free slot of `repo` to `owner`, creating a new `wt/NN` when every one is taken.
-    /// A dirty slot is only ever offered for reset (a `reset_slot` draft), never waited for.
+    /// A dirty slot is left alone (never reset, never waited for): the pool just grows.
     pub(crate) async fn acquire_slot(&self, repo: &Repo, owner: SlotOwner<'_>) -> ApiResult<Slot> {
         let _g = self.queue_lock.lock().await;
         let leased = match owner {
@@ -137,16 +137,6 @@ impl AppState {
             return Ok(slot);
         }
         let existing = self.store.list_slots(&repo.id).await?;
-        if let SlotOwner::Task(task) = owner {
-            // A new task re-opens the question for dirty slots the user declined to reset.
-            {
-                let mut declined = lock(&self.declined_resets);
-                for s in &existing {
-                    declined.remove(s.id.as_str());
-                }
-            }
-            self.propose_slot_reset(&repo.id, task).await;
-        }
         let mut taken: Vec<String> = existing.iter().map(|s| s.name.clone()).collect();
         let wt = repo.root_path.join("wt");
         // A name can be blocked by a stray directory or stale git metadata: try the next one.

@@ -2,7 +2,7 @@
 
 Addendum to `docs/api-m3.md` (same conventions). Everything here is **backward compatible**: existing fields keep their meaning, new fields are additive, new endpoints are new. Code: `crates/orch-core/src/pr.rs` (wire types), `crates/orch-daemon/src/pr_signals.rs`, `src/api/prs.rs`, `crates/orch-forge` (`pr_files`, checks list), `crates/orch-git` (`file_diff_from_patch`).
 
-All of this is read-only toward the forge. Nothing here writes to GitHub; replies, reviews and PRs still go through drafts (`docs/api-m4.md`). Excluded owners (`exclude_owners`) never reach any of it: `pr_files` fails with `ForgeError::Excluded` before a request, the endpoints return `404` for them, and their PRs are not mirrored.
+All of this is read-only toward the forge. Nothing here writes to GitHub; replies, reviews and PRs are made by the agent itself. Excluded owners (`exclude_owners`) never reach any of it: `pr_files` fails with `ForgeError::Excluded` before a request, the endpoints return `404` for them, and their PRs are not mirrored.
 
 ## `PrView.signals` (new field on every PR in lists, detail, `pr_updated`)
 

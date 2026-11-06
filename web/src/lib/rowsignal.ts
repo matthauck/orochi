@@ -1,7 +1,7 @@
 // One primary status signal per list row (calm rows: title, quiet meta, a single coloured word).
 
 import { subworkShort, subworkSummary } from './subwork';
-import type { AgentState, AgentStatus, Draft, InboxItem, PrReason, PrView, TaskView } from './types';
+import type { AgentState, AgentStatus, InboxItem, PrReason, PrView, TaskView } from './types';
 
 export type Tone = 'err' | 'warn' | 'ok' | 'info' | 'dim';
 export interface Signal {
@@ -82,14 +82,4 @@ export function taskSignal(t: TaskView, questions = 0): Signal | null {
   const [text, tone] = STATE_TEXT[t.agent_state];
   const sub = subworkShort(t.activity);
   return { text, tone, live: t.agent_state === 'running', ...(sub ? { sub, subFull: subworkSummary(t.activity) ?? sub } : {}) };
-}
-
-export function draftSignal(d: Draft): Signal {
-  if (d.error && d.status === 'pending') return { text: 'last attempt failed', tone: 'err', title: d.error };
-  switch (d.status) {
-    case 'pending': return { text: 'needs approval', tone: 'warn' };
-    case 'approving': return { text: 'sending', tone: 'info', live: true };
-    case 'approved': return { text: 'approved', tone: 'ok' };
-    default: return { text: d.status, tone: 'dim' };
-  }
 }

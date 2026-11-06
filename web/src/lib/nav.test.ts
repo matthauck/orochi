@@ -1,16 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { hashFor, indexForKey, indexForRoute, isOpenRow, openTarget, resolveCursor, routeEquals, stepCursor } from './nav';
 
-const task = (id: string) => ({ draftId: null, pr: null, taskId: id });
-const draft = (id: string, taskId: string | null = null) => ({ draftId: id, pr: null, taskId });
-const pr = (n: number) => ({ draftId: null, pr: { forge: 'github', owner: 'o', repo: 'r', number: n }, taskId: null });
+const task = (id: string) => ({ pr: null, taskId: id });
+const pr = (n: number) => ({ pr: { forge: 'github', owner: 'o', repo: 'r', number: n }, taskId: null });
 
 describe('openTarget / isOpenRow', () => {
-  it('draft wins over pr and task', () => {
-    expect(openTarget({ draftId: 'D1', pr: pr(1).pr, taskId: 'T1' })).toEqual({ kind: 'draft', id: 'D1' });
+  it('pr wins over task', () => {
+    expect(openTarget({ pr: pr(1).pr, taskId: 'T1' })).toEqual({ kind: 'pr', ref: pr(1).pr });
   });
-  it('a draft row for task T1 is not the open row when task T1 is open', () => {
-    expect(isOpenRow(draft('D1', 'T1'), { kind: 'task', id: 'T1' })).toBe(false);
+  it('a task row is the open row when its task is open', () => {
     expect(isOpenRow(task('T1'), { kind: 'task', id: 'T1' })).toBe(true);
   });
   it('matches prs by ref and never matches inbox/none/rules', () => {
@@ -19,8 +17,8 @@ describe('openTarget / isOpenRow', () => {
     expect(isOpenRow(task('T1'), { kind: 'none' })).toBe(false);
     expect(isOpenRow(task('T1'), { kind: 'inbox' })).toBe(false);
   });
-  it('indexForRoute skips draft rows that merely belong to the task', () => {
-    const rows = [draft('D1', 'T1'), task('T1')];
+  it('indexForRoute finds the row for the route', () => {
+    const rows = [pr(1), task('T1')];
     expect(indexForRoute(rows, { kind: 'task', id: 'T1' })).toBe(1);
     expect(indexForRoute(rows, { kind: 'task', id: 'T9' })).toBe(-1);
   });
@@ -29,7 +27,7 @@ describe('openTarget / isOpenRow', () => {
 describe('routeEquals / hashFor', () => {
   it('compares by value', () => {
     expect(routeEquals({ kind: 'task', id: 'a' }, { kind: 'task', id: 'a' })).toBe(true);
-    expect(routeEquals({ kind: 'task', id: 'a' }, { kind: 'draft', id: 'a' })).toBe(false);
+    expect(routeEquals({ kind: 'task', id: 'a' }, { kind: 'rules' })).toBe(false);
     expect(routeEquals({ kind: 'none' }, { kind: 'none' })).toBe(true);
   });
   it('none maps to #/', () => {
@@ -60,7 +58,7 @@ describe('resolveCursor', () => {
 describe('opening a PR row once a session exists on it', () => {
   const ref = { forge: 'github', owner: 'o', repo: 'r', number: 7 };
   it('a PR row opens the PR even when it also carries a task, and a rebuilt row is still the open row', () => {
-    const row = { draftId: null, pr: ref, taskId: 'T1' };
+    const row = { pr: ref, taskId: 'T1' };
     expect(openTarget(row)).toEqual({ kind: 'pr', ref });
     expect(isOpenRow({ ...row }, { kind: 'pr', ref: { ...ref } })).toBe(true);
     expect(isOpenRow({ ...row }, { kind: 'task', id: 'T1' })).toBe(false);

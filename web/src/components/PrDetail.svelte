@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    loadPr, openDraft, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
+    loadPr, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
   } from '../lib/app.svelte';
   import { activePrTask, sessionKindLabel, tasksForPr } from '../lib/prtasks';
   import StateBadge from './StateBadge.svelte';
@@ -117,9 +117,6 @@
   const visibleComments = $derived(showAllComments || comments.length <= 6 ? comments : comments.slice(-5));
   const threadHasNew = (t: PrThread) => t.comments.some((c) => isNew(c.created_at, c.author));
 
-  const linkedDrafts = $derived(
-    Object.values(store.drafts).filter((x) => x.pr && prKey(x.pr) === key && (x.status === 'pending' || x.status === 'approving')),
-  );
 
   function viewInDiff(path: string) {
     ui.prTab = 'files';
@@ -174,7 +171,7 @@
             <button class="primary" onclick={() => start('review')} title="Open the running review session on this PR">Open review <kbd>␣v</kbd></button>
             <button class="ghost" disabled={busy || noRepo} title={tip || 'Start a second review task'} onclick={() => start('review', true)}>New review</button>
           {:else}
-            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; its findings come back as a draft'} onclick={() => start('review')}>Start review <kbd>␣v</kbd></button>
+            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>Start review <kbd>␣v</kbd></button>
           {/if}
           <button disabled={busy || noRepo} title={openWork ? 'Open the running work session' : tip} onclick={() => start('work')}>{openWork ? 'Open work session' : 'Work on it'}</button>
         {/if}
@@ -200,15 +197,6 @@
             </li>
           {/each}
         </ul>
-      {/if}
-      {#if linkedDrafts.length}
-        <div class="tasks">
-          {#if linkedDrafts.length}Drafts to approve:
-            {#each linkedDrafts as dr}
-              <button class="link" onclick={() => openDraft(dr.id)}>{dr.title}</button>
-            {/each}
-          {/if}
-        </div>
       {/if}
     </header>
 

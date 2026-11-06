@@ -5,7 +5,7 @@ import type { Api, EventHandlers, TaskQuery } from './api';
 import { ApiError } from './api';
 import { diffFile } from './mockdiff';
 import * as D from './mockdata';
-import { createMockDrafts } from './mockdrafts';
+import { createMockRules } from './mockrules';
 import { createMockPrs } from './mockprs';
 import { isSnoozed } from './snooze';
 import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
@@ -395,7 +395,7 @@ export function createMockApi(): Api {
   put('T9', { type: 'tool_use', tool_use_id: 'n3', name: 'Grep', input: { pattern: 'derive_turn', path: 'crates' }, parent_tool_use_id: 'toolu_sub2' }, ago(38));
   put('T9', { type: 'tool_result', tool_use_id: 'n3', ok: true, summary: 'crates/orch-store/src/tasks.rs:150\ncrates/orch-core/src/turn.rs:25', parent_tool_use_id: 'toolu_sub2' }, ago(37));
   put('T9', { type: 'tool_use', tool_use_id: 'n4', name: 'Read', input: { file_path: 'crates/orch-store/src/tasks.rs' }, parent_tool_use_id: 'toolu_sub2' }, ago(20));
-  put('T9', { type: 'tool_result', tool_use_id: 'toolu_sub1', ok: true, summary: 'orch-store exposes Store with tasks, sessions, transcript, permissions, comments, rules and drafts modules.' }, ago(47));
+  put('T9', { type: 'tool_result', tool_use_id: 'toolu_sub1', ok: true, summary: 'orch-store exposes Store with tasks, sessions, transcript, permissions, comments and rules modules.' }, ago(47));
   put('T9', { type: 'tool_use', tool_use_id: 'toolu_bg1', name: 'Bash', input: { command: 'cargo build --workspace', description: 'Build the workspace in the background', run_in_background: true } }, ago(35));
   put('T9', { type: 'tool_result', tool_use_id: 'toolu_bg1', ok: true, summary: 'Command running in background with ID: bg1. You will be notified when it completes.' }, ago(35));
   versions['T9'] = { '0': {}, live: {} };
@@ -494,8 +494,8 @@ export function createMockApi(): Api {
     },
   });
 
-  // ---------------- M4: drafts and rules ----------------
-  const draftApi = createMockDrafts({ emit, tasks });
+  // ---------------- M4: rules ----------------
+  const ruleApi = createMockRules();
 
   // ---------------- Api ----------------
 
@@ -518,7 +518,7 @@ export function createMockApi(): Api {
       }
     }
     out.sort((a, b) => (a.since < b.since ? -1 : 1));
-    return [...out, ...draftApi.inboxItems(), ...prApi.inboxItems()];
+    return [...out, ...prApi.inboxItems()];
   }
 
   function resolveVersion(tid: string, ref: string): Files {
@@ -540,7 +540,7 @@ export function createMockApi(): Api {
 
   return {
     ...(prApi as Required<typeof prApi>),
-    ...(draftApi as Required<typeof draftApi>),
+    ...(ruleApi as Required<typeof ruleApi>),
     async snoozeTask(tid, b) {
       const t = get(tid);
       if (t.done_at) throw new ApiError(409, 'conflict', 'task is done');
@@ -696,8 +696,7 @@ export function createMockApi(): Api {
       const pushed = tid === 'T7';
       const summary: TaskDeleteSummary = {
         task_id: tid, title: t.title, dry_run: dryRun, sessions: 1, turns: t.turn_count,
-        transcript_entries: transcripts[tid].length, comments: (comments[tid] ?? []).length, permissions: 0,
-        drafts_removed: 0, drafts_kept: 0, snapshot_refs: t.turn_count,
+        transcript_entries: transcripts[tid].length, comments: (comments[tid] ?? []).length, permissions: 0, snapshot_refs: t.turn_count,
         branch: t.branch
           ? pushed
             ? { name: t.branch, action: 'deleted', reason: `fully pushed to origin/${t.branch}` }

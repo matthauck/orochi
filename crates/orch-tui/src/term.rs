@@ -340,7 +340,7 @@ async fn open_helix(
 pub struct DumpOpts {
     pub width: u16,
     pub height: u16,
-    /// Start in this list view (`inbox`, `board`, `tree`, `tasks`, `drafts`, `rules`).
+    /// Start in this list view (`inbox`, `board`, `tree`, `tasks`, `rules`).
     pub view: Option<String>,
     /// Open this task (id, or a case-insensitive title substring).
     pub task: Option<String>,
@@ -395,9 +395,8 @@ pub async fn dump(conn: Connection, o: DumpOpts) -> anyhow::Result<String> {
         );
     }
     if let Some(v) = &o.view {
-        let v = ListView::parse(v).with_context(|| {
-            format!("unknown view {v:?} (inbox, board, tree, tasks, drafts, rules)")
-        })?;
+        let v = ListView::parse(v)
+            .with_context(|| format!("unknown view {v:?} (inbox, board, tree, tasks, rules)"))?;
         model.list.view = v;
         model.clamp_cursor();
         if v == ListView::Rules {

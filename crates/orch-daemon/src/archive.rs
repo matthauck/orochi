@@ -196,11 +196,6 @@ impl AppState {
             )));
         }
         let counts = self.store.count_task_rows(id).await?;
-        if counts.drafts_approving > 0 {
-            return Err(ApiError::Conflict(
-                "a draft of this task is being approved right now; try again in a moment".into(),
-            ));
-        }
         let repo = self.store.get_repo(&task.repo_id).await?;
         let snaps = orch_git::list_snapshots(&repo.bare_path, id.as_str()).await?;
         let (mut branch, deletable) = self.branch_outcome(&task).await?;
@@ -213,8 +208,6 @@ impl AppState {
             transcript_entries: counts.transcript_entries,
             comments: counts.comments,
             permissions: counts.permissions,
-            drafts_removed: counts.drafts_removed,
-            drafts_kept: counts.drafts_kept,
             snapshot_refs: snaps.len() as u32,
             branch: branch.clone(),
             audit_kept: true,

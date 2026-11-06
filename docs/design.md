@@ -36,7 +36,7 @@ The task, not the folder, is the unit you manage; folders are leased to tasks au
 | Session | One harness process run for a task | id, task, harness, harness session id, state, started, usage |
 | Turn | One agent turn inside a session | n, session, snapshot ref, summary, files touched, tokens |
 | PullRequest | Forge PR mirrored locally | forge, number, repo, author, my role, state, review state, CI state, last activity, last seen |
-| InboxItem | Something that wants attention | kind, subject (task / PR / permission / draft), since, snoozed until |
+| InboxItem | Something that wants attention | kind, subject (task / PR / permission), since, snoozed until |
 | Rule | Event to action mapping | match, action, enabled |
 | Person | A forge author | login, tags (watch / mute / priority) |
 
@@ -243,7 +243,6 @@ The inbox is every item where `turn == Me`, grouped and aged:
 | Group | Examples |
 |---|---|
 | Agent needs me | permission request, turn finished, error |
-| Drafts to approve | draft review, draft reply, branch ready to push |
 | My PRs | changes requested, new comments, CI failed |
 | Review requests | requested of me, sorted by author priority then age |
 | Watching | PRs by watched authors with new activity |
@@ -261,7 +260,7 @@ Rules map events to actions and live in `rules.toml`:
 name = "pre-review watched authors"
 on = "ReviewRequested"
 when = { author_tag = "watch", repo = "*" }
-do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_only = true } }
+do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 
 [[rule]]
 name = "address requested changes"
@@ -277,7 +276,7 @@ do = { wake_task = { prompt = "prompts/ci-triage.md" } }
 ```
 
 - Actions: `start_task`, `wake_task` (send a message to the PR's existing task, starting it if needed), `notify`, `tag`.
-- **Gates.** Agent output aimed outward is always a draft: reviews, replies and pushes wait in "Drafts to approve".
+- **No gates.** Rules never touch the forge; the sessions they start run in the configured permission mode.
 - **Limits.** A max-concurrent-sessions cap and per-rule rate limit prevent a busy repo from starting dozens of sessions.
 
 ## Clients, command palette and keymap
@@ -325,7 +324,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `enter` | open task |
 | `1` `2` | transcript · diff tab |
 | `i` … `esc` | write a message to the agent |
-| `y` · `x` | approve · deny the focused permission or draft |
+| `y` · `x` | approve · deny the focused permission |
 | `ctrl-c` | interrupt the agent |
 | `[t` `]t` · `[f` `]f` · `[h` `]h` | previous/next turn · file · hunk |
 | `v` then `c` | select lines, comment |
@@ -343,7 +342,7 @@ The daemon is reachable only from my own devices, never publicly, and every outw
 
 ### Notifications
 
-- Push on transitions into `turn == Me`: permission needed, turn finished after a long run, draft ready, changes requested, CI failed on my PR.
+- Push on transitions into `turn == Me`: permission needed, turn finished after a long run, changes requested, CI failed on my PR.
 - Backends behind a trait: ntfy first (self-hostable, phone app), Pushover or Slack DM as alternatives.
 - Each notification deep-links to the task in the web client.
 - Quiet hours and per-kind toggles in config; coalesce bursts into one push.
@@ -358,9 +357,9 @@ The daemon is reachable only from my own devices, never publicly, and every outw
 ### Security and safety
 
 - **Credentials.** The daemon never handles model credentials; the harness binary uses its own login. Forge tokens live in the OS keychain or a 0600 file.
-- **Approval gates.** Pushing, opening PRs, posting reviews or comments, and deleting branches all go through "Drafts to approve". Rules can create drafts but never approve them.
+- **Approvals.** Agents push and open PRs themselves; anything their permission mode does not allow waits for my `y` / `x`. Drafts (an earlier approval gate) were removed, see decisions.md.
 - **Permission modes.** Default permission mode per task kind is configured; review and triage tasks start read-only plus `gh` read commands.
-- **Prompt injection.** PR bodies, comments and diffs from others are untrusted input. Review tasks run with no write or network tools beyond reading the forge, and their output is a draft for me.
+- **Prompt injection.** PR bodies, comments and diffs from others are untrusted input. Review tasks run with no write or network tools beyond reading the forge, and report findings to me in the conversation.
 - **Blast radius.** Sessions run as my user in their slot directory. Running each session in a container or sandbox is a later option, not v1.
 - **Audit log.** Every approval, outward action and rule firing is appended to a log I can review.
 
@@ -373,7 +372,7 @@ M1 alone should replace the current agent view for daily use; each later milesto
 1. **M1 — Sessions and diffs.** Repo registry with bare clones and the slot pool; task and session model in SQLite; Claude stream-json adapter with resume; permission routing through the `orch` MCP tool; turn snapshots; web client with inbox, transcript and diff views; palette and core keymap.
 2. **M2 — Line-comment steering.** Comment on lines in any diff view, the pending tray, send-as-steer, comment status after the next turn.
 3. **M3 — PR inbox.** Forge trait and GitHub/GHE implementation, polling, inbox groups, author tags, ignoring report, snooze, notifications.
-4. **M4 — Rules.** `rules.toml`, start/wake actions, prompt templates, drafts to approve, posting reviews and pushing through gates.
+4. **M4 — Rules.** `rules.toml`, start/wake actions, prompt templates.
 5. **M5 — TUI and polish.** ratatui client, Helix handoff, webhook ingest, interactive-tmux fallback adapter, retention and pruning.
 
 ### Suggested crate layout

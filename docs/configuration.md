@@ -81,7 +81,7 @@ secret = "a long random string"   # or ORCH_WEBHOOK_SECRET; same value as in the
 
 `POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orch repo add` for the PRs' `owner/repo` to open review tasks from a PR.
 
-## Rules and drafts
+## Rules
 
 Rules map forge events to actions in `~/.config/orch/rules.toml` (path: `[rules] path`; nothing is created for you). Examples that ship **disabled** are in `docs/examples/` (`rules.toml` plus `prompts/pre-review.md`, `address-feedback.md`, `ci-triage.md`); copy what you want and enable it per rule.
 
@@ -90,7 +90,7 @@ Rules map forge events to actions in `~/.config/orch/rules.toml` (path: `[rules]
 name = "pre-review watched authors"
 on = "ReviewRequested"
 when = { author_tag = "watch", repo = "*" }
-do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_only = true } }
+do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 ```
 
 ### PR slash commands (built-in rules)
@@ -114,8 +114,7 @@ An empty string turns one off. A rule with the same name in `rules.toml` replace
 
 Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{pr.title}}`, `{{checks.failed}}`, ...; full list in [docs/api-m4.md](docs/api-m4.md)). Edit the file and it reloads within a few seconds (or `POST /api/rules/reload`); the web Rules view (`space u`) toggles rules and shows recent firings. Limits: `max_per_hour` per rule (default 5), `max_sessions` globally, and one firing per rule + PR + event + head sha.
 
-**Nothing leaves your machine without your approval.** Agents propose reviews, replies, pushes and PRs through the `orch` MCP tools; each becomes a draft in the inbox group "Drafts to approve" (web: `space d`). Review and edit it, then `y` approves (a confirm step shows exactly what will be sent; `y` again confirms) or `x` discards. Rules can create drafts but never approve them, and agent sessions use a token that cannot call the approval endpoint. `POST /api/tasks/:id/drafts/push` and `.../drafts/open_pr` (`:push`, `:pr open` in the web command line) make your own pushes go through the same view. Every approval and outward action is in the audit log.
-
+Rules never touch the forge themselves: they start or wake agent sessions (which run in your permission mode), notify and tag. Agent sessions use a token that is accepted on `/internal/*` only.
 
 ## Environment of agent sessions
 

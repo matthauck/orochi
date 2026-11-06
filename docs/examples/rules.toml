@@ -1,14 +1,13 @@
 # Example rules.toml. Copy to ~/.config/orch/rules.toml (and prompts/ next to it) to use.
 # Everything here ships DISABLED: flip `enabled` per rule (or toggle in the web Rules view).
-# Rules can start and wake agent sessions, notify and tag authors. They can never approve
-# anything: agent output aimed outward always becomes a draft you approve in the web client.
+# Rules can start and wake agent sessions, notify and tag authors.
 
 [[rule]]
 name = "pre-review watched authors"
 enabled = false
 on = "ReviewRequested"
 when = { author_tag = "watch", repo = "*" }
-do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_only = true } }
+do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 
 [[rule]]
 name = "address requested changes"
