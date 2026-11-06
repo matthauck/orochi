@@ -102,9 +102,14 @@
       else if (r.state === 'commented' && !latest.has(k)) latest.set(k, { who: r.author, state: 'commented' });
     }
     type RState = 'approved' | 'changes_requested' | 'requested' | 'commented';
-    const out: Array<{ who: string; state: RState }> = [...latest.values()].map((x) => ({ who: x.who, state: x.state as RState }));
-    for (const who of d.requested_reviewers) if (!latest.has(who.toLowerCase()) || latest.get(who.toLowerCase())!.state === 'commented') out.push({ who, state: 'requested' as const });
-    return out;
+    const out = new Map<string, { who: string; state: RState }>();
+    for (const [k, x] of latest) out.set(k, { who: x.who, state: x.state as RState });
+    // A re-requested review replaces an earlier comment-only one (one row per person).
+    for (const who of d.requested_reviewers) {
+      const k = who.toLowerCase();
+      if (!out.has(k) || out.get(k)!.state === 'commented') out.set(k, { who, state: 'requested' });
+    }
+    return [...out.values()];
   });
 
   const checkItems = $derived<PrCheckItem[]>(d?.checks.items ?? []);
@@ -225,7 +230,7 @@
         </h3>
         {#if checkItems.length}
           <ul class="checks">
-            {#each shownChecks as c (c.name)}
+            {#each shownChecks as c, i (`${i}:${c.name}`)}
               <li class="ck-{c.status}"><span class="ic">{checkIcon[c.status]}</span>
                 {#if c.url}<a class="mono" href={c.url} target="_blank" rel="noopener noreferrer">{c.name}</a>{:else}<span class="mono">{c.name}</span>{/if}
                 <span class="dim">{c.detail.replace('_', ' ')}</span></li>
