@@ -7,6 +7,7 @@ pub mod auth;
 pub mod bus;
 pub mod client;
 mod comments;
+mod completions;
 mod drafts;
 pub mod error;
 pub mod forge;

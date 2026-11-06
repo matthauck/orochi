@@ -151,6 +151,7 @@
               <div class="bubble" class:waiting={e.queued}>{e.text}</div>
               <div class="umeta">
                 {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
+                {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
                 {:else if e.queued}<span class="queued">queued: sent when the agent finishes</span><button class="takeback" onclick={() => void withdrawMessage(task.id, e.seq)} title="Take this message back into the message box " aria-label="Withdraw queued message">x</button>{/if}
                 <time>{clockTime(e.ts)}</time>
               </div>
@@ -223,6 +224,7 @@
   .bubble { background: var(--bg-sunk); border-left: 3px solid var(--accent); border-radius: 0 var(--r) var(--r) 0; padding: var(--sp-2) var(--sp-3); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-base); }
   .umeta { display: flex; justify-content: flex-end; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--fg-faint); }
   .queued { color: var(--warn); font-weight: 600; }
+  .steered { color: var(--accent); font-weight: 600; }
   .bubble.waiting { border-left-style: dashed; opacity: 0.85; }
   .user.withdrawn .bubble { text-decoration: line-through; color: var(--fg-faint); border-left-color: var(--border-strong); background: transparent; }
   .wd { color: var(--fg-faint); font-style: italic; }

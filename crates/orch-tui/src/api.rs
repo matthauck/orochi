@@ -217,15 +217,18 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             .await?;
             note(if allow { "approved" } else { "denied" })
         }
-        Effect::SendMessage { task, text } => {
+        Effect::SendMessage { task, text, steer } => {
+            let body = if steer {
+                json!({"text": text, "steer": true})
+            } else {
+                json!({"text": text})
+            };
             let v = env
-                .send(
-                    "POST",
-                    &format!("/api/tasks/{task}/messages"),
-                    Some(json!({"text": text})),
-                )
+                .send("POST", &format!("/api/tasks/{task}/messages"), Some(body))
                 .await?;
-            note(if v["queued"].as_bool().unwrap_or(false) {
+            note(if v["entry"]["steered"].as_bool().unwrap_or(false) {
+                "sent mid-turn; the agent reads it at its next tool call"
+            } else if v["queued"].as_bool().unwrap_or(false) {
                 "queued; sent when the agent finishes"
             } else {
                 "sent"

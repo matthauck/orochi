@@ -540,13 +540,42 @@ export function createMockApi(): Api {
       setTask(tid, {});
       return { ...t };
     },
-    async sendMessage(tid, text) {
+    async sendMessage(tid, text, steer) {
       const t = get(tid);
-      const queued = t.agent_state === 'running';
+      const running = t.agent_state === 'running';
+      if (running && steer) {
+        // Written straight to the agent: joins the running turn, cannot be withdrawn.
+        const entry = push(tid, { type: 'user_message', text, queued: false, steered: true });
+        return { queued: false, entry };
+      }
+      const queued = running;
       const entry = push(tid, { type: 'user_message', text, queued });
       if (queued) (held[tid] ??= []).push(entry.seq);
       else void reply(tid, text);
       return { queued, entry };
+    },
+    async completions(tid) {
+      get(tid);
+      return {
+        source: 'session',
+        skills: [
+          { name: 'code-review', description: 'Review the current diff or a PR for correctness bugs' },
+          { name: 'simplify', description: 'Review changed code for reuse, simplification and efficiency, then apply fixes' },
+          { name: 'security-review', description: 'Complete a security review of the pending changes on the current branch' },
+          { name: 'frontend-design:frontend-design', description: 'Guidance for distinctive, intentional visual design' },
+          { name: 'design:ux-copy', description: 'Write or review UX copy: microcopy, error messages, empty states' },
+          { name: 'claude-api', description: 'Reference for the Claude API / Anthropic SDK' },
+          { name: 'run', description: "Launch and drive this project's app to see a change working" },
+          { name: 'no-mistakes' },
+        ],
+        commands: [
+          { name: 'compact', description: 'Summarize the conversation to free up context' },
+          { name: 'context' },
+          { name: 'init' },
+          { name: 'model' },
+          { name: 'review-pr', description: 'Review a pull request (project command)' },
+        ],
+      };
     },
     async interrupt(tid) {
       const t = get(tid);

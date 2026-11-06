@@ -2564,3 +2564,86 @@ async fn withdraw_one_queued_message_then_rest_is_delivered_at_turn_end() {
     let (st, _) = e.req("DELETE", &del(seqs[0].to_string()), None).await;
     assert_eq!(st, 409);
 }
+
+#[tokio::test]
+async fn steer_now_writes_mid_turn_and_cannot_be_withdrawn() {
+    let fake = FakeHarness::scripted(vec![working_turn(), working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let path = format!("/api/tasks/{tid}/messages");
+
+    // A plain message is held; a steered one goes straight to the agent, ahead of it.
+    let (_, held) = e.post(&path, json!({"text": "later"})).await;
+    assert_eq!(held["queued"], true);
+    let (st, m) = e
+        .post(&path, json!({"text": "now please", "steer": true}))
+        .await;
+    assert_eq!(st, 202, "{m}");
+    assert_eq!(m["queued"], false);
+    assert_eq!(m["entry"]["steered"], true);
+    assert_eq!(m["entry"]["queued"], false);
+    assert_eq!(
+        fake.sent(),
+        vec!["long job".to_string(), "now please".to_string()]
+    );
+
+    // Not withdrawable.
+    let seq = m["entry"]["seq"].as_u64().unwrap();
+    let (st, _) = e
+        .req("DELETE", &format!("/api/tasks/{tid}/messages/{seq}"), None)
+        .await;
+    assert_eq!(st, 409);
+
+    // It joined the running turn: one turn end, then only the held message is delivered.
+    fake.end_turns();
+    wait_for("held delivered", || async { fake.sent().len() == 3 }).await;
+    assert_eq!(fake.sent()[2], "later");
+    fake.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+
+    // Idle: steer is just a normal send (a new turn, not marked steered).
+    let (_, m) = e.post(&path, json!({"text": "again", "steer": true})).await;
+    assert_eq!(m["queued"], false);
+    assert!(m["entry"].get("steered").is_none());
+}
+
+#[tokio::test]
+async fn interrupt_does_not_restore_steered_messages() {
+    let fake = FakeHarness::scripted(vec![working_turn(), working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let path = format!("/api/tasks/{tid}/messages");
+    e.post(&path, json!({"text": "steer me", "steer": true}))
+        .await;
+    e.post(&path, json!({"text": "held one"})).await;
+    let (_, i) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert_eq!(i["restored"].as_array().unwrap().len(), 1);
+    assert_eq!(i["restored"][0]["text"], "held one");
+}
+
+#[tokio::test]
+async fn completions_come_from_init() {
+    let fake = FakeHarness::new();
+    let (e, tid) = running_task(fake.clone()).await;
+    wait_for("init recorded", || async {
+        e.get(&format!("/api/tasks/{tid}/completions")).await.1["source"] == "session"
+    })
+    .await;
+    let (st, c) = e.get(&format!("/api/tasks/{tid}/completions")).await;
+    assert_eq!(st, 200, "{c}");
+    let names = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(names(&c["skills"]).contains(&"fake-skill".to_string()));
+    assert!(names(&c["commands"]).contains(&"fake-cmd".to_string()));
+    assert!(!names(&c["commands"]).contains(&"fake-skill".to_string()));
+    let (st, _) = e.get("/api/tasks/nope/completions").await;
+    assert_eq!(st, 404);
+}

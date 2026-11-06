@@ -138,6 +138,9 @@ pub async fn options(State(s): State<Arc<AppState>>) -> Json<Value> {
 #[derive(Deserialize)]
 struct MessageReq {
     text: String,
+    /// Write to the agent right away even if a turn is running ("steer now").
+    #[serde(default)]
+    steer: bool,
 }
 
 /// `GET /api/tasks/:id/attach`: tmux target of an interactive (`claude-tmux`) session.
@@ -154,11 +157,21 @@ pub async fn message(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: MessageReq = parse_body(&body)?;
-    let (queued, entry) = s.send_message(&TaskId(id), req.text).await?;
+    let (queued, entry) = s
+        .send_message_opts(&TaskId(id), req.text, req.steer)
+        .await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"queued": queued, "entry": entry})),
     ))
+}
+
+/// `GET /api/tasks/:id/completions`: skill / slash-command names for the message box.
+pub async fn completions(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<orch_core::Completions>> {
+    Ok(Json(s.completions(&TaskId(id)).await?))
 }
 
 pub async fn interrupt(

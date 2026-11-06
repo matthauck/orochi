@@ -46,11 +46,11 @@ export function activityOf(
   if (last.type === 'assistant_text' && last.partial) return NONE;
   if (last.type === 'permission_prompt' && last.decision === null) return NONE;
 
-  // Window = entries since the last non-queued user message (a queued steer does not start a new turn).
+  // Window = entries since the last non-queued user message (a queued or steered message does not start a new turn).
   let start = 0;
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (e.type === 'user_message' && !e.queued) {
+    if (e.type === 'user_message' && !e.queued && !e.steered) {
       start = i;
       break;
     }

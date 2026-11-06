@@ -29,6 +29,8 @@ pub enum ExitMode {
 pub(crate) enum Cmd {
     Send {
         text: String,
+        /// Written into a running turn ("steer now"): not a new turn.
+        steer: bool,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Interrupt,
@@ -231,13 +233,28 @@ impl AppState {
         task_id: &TaskId,
         text: String,
     ) -> ApiResult<(bool, TranscriptEntry)> {
+        self.send_message_opts(task_id, text, false).await
+    }
+
+    /// Like [`send_message`](Self::send_message). With `steer`, a message sent while a turn
+    /// runs is written to the agent's stdin right away instead of being held: claude takes it
+    /// at its next tool boundary and answers it within the same turn (PROTOCOL.md, "Queued
+    /// messages"). The transcript entry is `steered` and cannot be withdrawn. Without a
+    /// running turn `steer` makes no difference.
+    pub async fn send_message_opts(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
         if text.trim().is_empty() {
             return Err(ApiError::BadRequest("text must not be empty".into()));
         }
         let handle = self.ensure_session(task_id).await?;
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
         // keep the order); delivered when the turn ends.
-        let queued = handle.running() || handle.has_held();
+        let steered = steer && handle.running();
+        let queued = !steered && (handle.running() || handle.has_held());
         let entry = self
             .store
             .append_transcript(
@@ -247,6 +264,7 @@ impl AppState {
                     text: text.clone(),
                     queued,
                     withdrawn: false,
+                    steered,
                 },
             )
             .await?;
@@ -262,18 +280,32 @@ impl AppState {
             self.emit_task_updated_quiet(task_id).await;
             return Ok((true, entry));
         }
-        handle.begin_turn();
-        self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
-            .await;
+        if !steered {
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                .await;
+        }
         let (reply, rx) = oneshot::channel();
-        if handle.tx.send(Cmd::Send { text, reply }).is_err() {
-            handle.end_turn();
+        if handle
+            .tx
+            .send(Cmd::Send {
+                text,
+                steer: steered,
+                reply,
+            })
+            .is_err()
+        {
+            if !steered {
+                handle.end_turn();
+            }
             return Err(ApiError::Conflict("session is shutting down".into()));
         }
         match rx.await {
             Ok(Ok(())) => {}
             Ok(Err(msg)) => {
-                handle.end_turn();
+                if !steered {
+                    handle.end_turn();
+                }
                 self.system_note(
                     task_id,
                     Some(&handle.session_id),
@@ -286,6 +318,12 @@ impl AppState {
                 return Err(ApiError::Internal(msg));
             }
             Err(_) => return Err(ApiError::Conflict("session ended".into())),
+        }
+        if steered && !handle.running() {
+            // The turn ended just before the write: claude runs the message as a new turn.
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                .await;
         }
         Ok((false, entry))
     }
@@ -371,8 +409,15 @@ impl AppState {
             self.set_agent_state(&handle.session_id, &task_id, AgentState::Running)
                 .await;
             let (reply, rx) = oneshot::channel();
-            let ok =
-                handle.tx.send(Cmd::Send { text, reply }).is_ok() && matches!(rx.await, Ok(Ok(())));
+            let ok = handle
+                .tx
+                .send(Cmd::Send {
+                    text,
+                    steer: false,
+                    reply,
+                })
+                .is_ok()
+                && matches!(rx.await, Ok(Ok(())));
             if ok {
                 for (seq, _) in &items {
                     self.mark_delivered(&task_id, *seq).await;
@@ -558,6 +603,7 @@ impl AppState {
                             text,
                             queued: true,
                             withdrawn: false,
+                            ..
                         } => Some((e.seq, text)),
                         _ => None,
                     })
@@ -630,8 +676,10 @@ impl Runner {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { break };
                     match cmd {
-                        Cmd::Send { text, reply } => {
-                            self.turn_errored = false;
+                        Cmd::Send { text, steer, reply } => {
+                            if !steer {
+                                self.turn_errored = false;
+                            }
                             let r = session.send(UserMessage::text(text)).await.map_err(|e| e.to_string());
                             let _ = reply.send(r);
                         }
@@ -745,8 +793,21 @@ impl Runner {
         self.handle.touch();
         match ev {
             HarnessEvent::Init {
-                harness_id, model, ..
+                harness_id,
+                model,
+                slash_commands,
+                skills,
+                ..
             } => {
+                self.state
+                    .record_init_commands(
+                        self.tid(),
+                        orch_core::InitCommands {
+                            slash_commands,
+                            skills,
+                        },
+                    )
+                    .await;
                 if let Err(e) = self
                     .state
                     .store

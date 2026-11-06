@@ -364,6 +364,9 @@ impl TmuxClaudeAdapter {
             harness_id: claude_id.clone(),
             model: spec.model.clone(),
             tools: Vec::new(),
+            // The interactive transcript has no init line: the daemon falls back to a scan.
+            slash_commands: Vec::new(),
+            skills: Vec::new(),
         });
         let shutting_down = Arc::new(AtomicBool::new(false));
         let tail = tokio::spawn(tail_transcript(

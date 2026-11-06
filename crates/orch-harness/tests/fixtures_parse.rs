@@ -31,10 +31,28 @@ fn text(evs: &[HarnessEvent]) -> String {
 }
 
 #[test]
+fn init_lists_runnable_slash_commands_and_skills() {
+    // Shape captured from claude 2.1.312 (lists shortened): terminal-only commands are dropped.
+    let line = r#"{"type":"system","subtype":"init","session_id":"s1","model":"m","tools":[],"slash_commands":["hello","echo","compact","doctor"],"terminal_slash_commands":["doctor"],"skills":["hello"]}"#;
+    let evs = StreamParser::new(false).parse_line(line);
+    match &evs[0] {
+        HarnessEvent::Init {
+            slash_commands,
+            skills,
+            ..
+        } => {
+            assert_eq!(slash_commands, &["hello", "echo", "compact"]);
+            assert_eq!(skills, &["hello"]);
+        }
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
 fn simple_without_partials() {
     let evs = parse("simple.jsonl", false);
     assert!(
-        matches!(&evs[0], HarnessEvent::Init { harness_id, model: Some(m), tools }
+        matches!(&evs[0], HarnessEvent::Init { harness_id, model: Some(m), tools, .. }
         if harness_id == "19984c24-598f-429d-ab24-90cf089fcd37" && m.contains("haiku") && tools.is_empty())
     );
     assert_eq!(text(&evs), "Hello there, friend!");

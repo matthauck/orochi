@@ -114,6 +114,7 @@ impl AppState {
                     text: req.prompt,
                     queued: false,
                     withdrawn: false,
+                    steered: false,
                 },
             )
             .await?;

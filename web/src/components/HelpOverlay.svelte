@@ -45,7 +45,9 @@
       </section>
       <section>
         <h4>Text fields</h4>
-        <div class="r"><span>Send message</span><span class="ks"><kbd>enter</kbd><kbd>⌃enter</kbd></span></div>
+        <div class="r"><span>Send message (while the agent runs: queued for its next turn)</span><span class="ks"><kbd>enter</kbd></span></div>
+        <div class="r"><span>Steer now: send immediately while the agent runs</span><span class="ks"><kbd>⌘enter</kbd><kbd>⌃enter</kbd></span></div>
+        <div class="r"><span>Skills and commands: type <code>/</code>, then move, insert, close</span><span class="ks"><kbd>↑</kbd><kbd>↓</kbd><kbd>tab</kbd><kbd>esc</kbd></span></div>
         <div class="r"><span>Newline</span><span class="ks"><kbd>shift enter</kbd></span></div>
         <div class="r"><span>Leave field (while the agent runs: interrupt first)</span><span class="ks"><kbd>esc</kbd></span></div>
         <div class="r"><span>Interrupt (message box, agent running)</span><span class="ks"><kbd>esc</kbd><kbd>⌃c</kbd></span></div>

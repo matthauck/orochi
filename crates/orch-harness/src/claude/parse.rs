@@ -101,10 +101,25 @@ impl StreamParser {
                             .collect()
                     })
                     .unwrap_or_default();
+                let names = |key: &str| -> Vec<String> {
+                    v.get(key)
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|t| t.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let terminal_only = names("terminal_slash_commands");
+                let mut slash_commands = names("slash_commands");
+                slash_commands.retain(|c| !terminal_only.contains(c));
                 vec![HarnessEvent::Init {
                     harness_id: id.to_string(),
                     model: v.get("model").and_then(Value::as_str).map(str::to_string),
                     tools,
+                    slash_commands,
+                    skills: names("skills"),
                 }]
             }
             // Compaction (manual or automatic): `post_tokens` is the new context size.

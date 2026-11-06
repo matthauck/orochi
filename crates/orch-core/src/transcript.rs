@@ -49,6 +49,10 @@ pub enum TranscriptKind {
         queued: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         withdrawn: bool,
+        /// Sent mid-turn straight to the agent ("steer now"): consumed at its next tool
+        /// boundary, never held, so it cannot be withdrawn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        steered: bool,
     },
     /// Assistant prose. Streaming deltas are coalesced by the daemon into one
     /// entry per assistant message; `partial` is true while it is still growing

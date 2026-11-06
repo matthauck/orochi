@@ -194,10 +194,13 @@ pub fn transcript_lines(
                 text,
                 queued,
                 withdrawn,
+                steered,
             } => {
                 gap(&mut out, &mut last_blank);
                 let note = if *withdrawn {
                     "  (withdrawn, back in your message box)"
+                } else if *steered {
+                    "  (sent mid-turn)"
                 } else if *queued {
                     "  (queued, sent when the agent finishes)"
                 } else {
@@ -558,6 +561,7 @@ mod tests {
                     text: "go".into(),
                     queued: false,
                     withdrawn: false,
+                    steered: false,
                 },
             ),
             e(
@@ -636,6 +640,7 @@ mod tests {
                     text: "fix it".into(),
                     queued: false,
                     withdrawn: false,
+                    steered: false,
                 },
             ),
             e(

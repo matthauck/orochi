@@ -112,6 +112,8 @@ pub enum Effect {
     SendMessage {
         task: String,
         text: String,
+        /// Alt-enter while the agent runs: write to it right away instead of holding the message.
+        steer: bool,
     },
     Interrupt(String),
     Done {
@@ -1749,7 +1751,14 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 p.tab = Tab::Transcript;
                                 p.follow = true;
                             }
-                            fx.push(Effect::SendMessage { task: t, text });
+                            let steer = k.modifiers.contains(KeyModifiers::ALT)
+                                && m.task(&t).and_then(|x| x.agent_state)
+                                    == Some(orch_core::AgentState::Running);
+                            fx.push(Effect::SendMessage {
+                                task: t,
+                                text,
+                                steer,
+                            });
                         }
                     }
                     InputKind::Rename { task } => {
@@ -2383,7 +2392,7 @@ pub(crate) mod tests {
         assert_eq!(st.buf, "also handle q", "draft restored");
         let fx = press(&mut m, "enter");
         assert!(
-            matches!(&fx[..], [Effect::SendMessage { task, text }] if task == "T1" && text == "also handle q")
+            matches!(&fx[..], [Effect::SendMessage { task, text, .. }] if task == "T1" && text == "also handle q")
         );
         assert!(m.composers.is_empty());
     }

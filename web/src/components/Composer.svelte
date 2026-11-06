@@ -1,8 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { interrupt, sendMessage, store, ui, withdrawMessage } from '../lib/app.svelte';
+  import { completionsFor, interrupt, sendMessage, store, ui, withdrawMessage } from '../lib/app.svelte';
   import { appendRestored, queuedOf } from '../lib/interrupt';
-  import type { TaskView } from '../lib/types';
+  import { acceptSlash, filterSlash, moveSelection, slashTrigger } from '../lib/slash';
+  import type { Completions, TaskView } from '../lib/types';
 
   let { task }: { task: TaskView } = $props();
   let el: HTMLTextAreaElement | undefined = $state();
@@ -72,15 +73,59 @@
     void interrupt(task.id);
   }
 
+  // `/skill` autocomplete. The popup only takes keys while it is open (esc closes it first).
+  const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  let caret = $state(0);
+  let completions: Completions | null = $state(null);
+  let sel = $state(0);
+  let dismissed: number | null = $state(null);
+  const trigger = $derived(focused ? slashTrigger(text, caret) : null);
+  const items = $derived(trigger && dismissed !== trigger.start ? filterSlash(completions, trigger.query) : []);
+  const popupOpen = $derived(items.length > 0);
+  $effect(() => {
+    if (!trigger) {
+      dismissed = null;
+      return;
+    }
+    const id = untrack(() => task.id);
+    void completionsFor(id).then((c) => {
+      if (c) completions = c;
+    });
+  });
+  $effect(() => {
+    void trigger?.query;
+    sel = 0;
+  });
+  $effect(() => {
+    void sel;
+    void popupOpen;
+    queueMicrotask(() => document.getElementById(`slash-opt-${sel}`)?.scrollIntoView({ block: 'nearest' }));
+  });
+  function syncCaret() {
+    caret = el?.selectionStart ?? 0;
+  }
+  function accept(i: number) {
+    const it = items[i];
+    if (!trigger || !it) return;
+    const r = acceptSlash(text, trigger, it.name);
+    text = r.text;
+    caret = r.caret;
+    queueMicrotask(() => {
+      autosize();
+      el?.focus();
+      el?.setSelectionRange(r.caret, r.caret);
+    });
+  }
+
   const queuedCount = $derived(queuedOf(store.transcripts[task.id]).length);
   const multiline = $derived(text.includes('\n'));
   const canSend = $derived(!!text.trim() && !sending);
 
-  async function send() {
+  async function send(steer = false) {
     if (!canSend) return;
     sending = true;
     const msg = text;
-    const ok = await sendMessage(task.id, msg);
+    const ok = await sendMessage(task.id, msg, steer && running);
     sending = false;
     if (ok) {
       lastSent[task.id] = msg;
@@ -99,6 +144,26 @@
     autosize();
   });
   function onKey(e: KeyboardEvent) {
+    if (popupOpen && !e.isComposing) {
+      const plain = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        sel = moveSelection(sel, e.key === 'ArrowDown' ? 1 : -1, items.length);
+        return;
+      }
+      if ((e.key === 'Tab' || e.key === 'Enter') && plain) {
+        e.preventDefault();
+        accept(sel);
+        return;
+      }
+      if (e.key === 'Escape') {
+        // Closes the popup only: no interrupt, the box keeps focus.
+        e.preventDefault();
+        e.stopPropagation();
+        dismissed = trigger?.start ?? null;
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       e.stopPropagation();
       if (e.isComposing) return;
@@ -112,7 +177,8 @@
       interruptOnce();
     } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
-      void send();
+      // While the agent works, ⌘/ctrl-enter writes to it right away; plain enter holds the message.
+      void send(e.metaKey || e.ctrlKey);
     } else if (e.key === 'ArrowUp' && !text && queuedOf(store.transcripts[task.id]).length) {
       // pull the latest still-queued message back for editing (it has not been delivered yet)
       e.preventDefault();
@@ -130,16 +196,38 @@
   <div class="dock"><div class="doneState" role="status">This task is done. Messages, approvals and interrupts are disabled; the diff shows its final snapshots.</div></div>
 {:else}
 <div class="dock">
+  <div class="anchor">
+  {#if popupOpen}
+    <ul class="slash" id="slash-list" role="listbox" aria-label="Skills and commands">
+      {#each items as it, i (it.kind + it.name)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <li id={`slash-opt-${i}`} role="option" aria-selected={i === sel} class:sel={i === sel}
+          onmousedown={(e) => e.preventDefault()} onclick={() => accept(i)} onmousemove={() => (sel = i)}>
+          <span class="nm">/{#each [...it.name] as ch, ci}{#if it.indices.includes(ci)}<b>{ch}</b>{:else}{ch}{/if}{/each}</span>
+          <span class="kind">{it.kind}</span>
+          {#if it.description}<span class="desc">{it.description}</span>{/if}
+        </li>
+      {/each}
+      <li class="foot" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>tab</kbd> insert <kbd>esc</kbd> close</li>
+    </ul>
+  {/if}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="card" class:focused class:running onclick={(e) => { if (e.target === e.currentTarget) el?.focus(); }}>
     <textarea
       bind:this={el}
       bind:value={text}
       rows="1"
-      oninput={autosize}
+      oninput={() => { autosize(); syncCaret(); }}
       onkeydown={onKey}
-      onfocus={() => (focused = true)}
+      onkeyup={(e) => { if (!popupOpen || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) syncCaret(); }}
+      onclick={syncCaret}
+      onfocus={() => { focused = true; syncCaret(); }}
       onblur={() => (focused = false)}
+      role="combobox"
+      aria-expanded={popupOpen}
+      aria-controls="slash-list"
+      aria-autocomplete="list"
+      aria-activedescendant={popupOpen ? `slash-opt-${sel}` : undefined}
       aria-label={running ? 'Queue a message for the agent' : 'Message the agent'}
       placeholder={running ? 'Queue a message (sent when the agent finishes)…' : 'Message the agent…'}
       spellcheck="true"
@@ -147,7 +235,7 @@
     <div class="bar">
       <span class="hint">
         {#if running}
-          <span class="live" aria-hidden="true"></span> Working<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span>messages wait until it finishes{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
+          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue for next turn<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now<span class="sep">·</span><kbd>esc</kbd> interrupt{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
           <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd> leave
         {:else}
@@ -161,7 +249,10 @@
             Interrupt
           </button>
         {/if}
-        <button class="send" class:ready={canSend} disabled={!canSend} onclick={send} title={running ? 'Queue (enter): sent when the agent finishes' : 'Send (enter)'} aria-label={running ? 'Queue message' : 'Send'}>
+        {#if running}
+          <button class="steer" disabled={!canSend} onclick={() => send(true)} title={`Steer now (${mod}+enter): sent to the agent immediately, it reads it at its next tool call`}>Steer now</button>
+        {/if}
+        <button class="send" class:ready={canSend} disabled={!canSend} onclick={() => send(false)} title={running ? 'Queue (enter): sent when the agent finishes' : 'Send (enter)'} aria-label={running ? 'Queue message' : 'Send'}>
           {#if sending}
             <span class="spin" aria-hidden="true"></span>
           {:else}
@@ -170,6 +261,7 @@
         </button>
       </span>
     </div>
+  </div>
   </div>
   {#if multiline}<span class="sr-only" aria-live="polite">multi-line message</span>{/if}
 </div>
@@ -181,6 +273,28 @@
     background: linear-gradient(to bottom, transparent, var(--bg) 40%);
   }
   .doneState { color: var(--fg-dim); font-size: var(--fs-sm); text-align: center; padding: var(--sp-3); border: 1px dashed var(--border); border-radius: var(--r-lg); }
+
+  .anchor { position: relative; }
+  .slash {
+    position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20;
+    margin: 0; padding: 4px; list-style: none; max-height: 320px; overflow-y: auto;
+    background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: var(--r-lg);
+    box-shadow: 0 10px 30px -12px var(--shadow), 0 2px 6px color-mix(in srgb, black 10%, transparent);
+  }
+  .slash li { display: flex; align-items: baseline; gap: var(--sp-2); padding: 5px 10px; border-radius: var(--r); cursor: pointer; min-width: 0; }
+  .slash li.sel { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .slash .nm { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); flex: none; }
+  .slash .nm b { color: var(--accent); font-weight: 700; }
+  .slash .kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-faint); flex: none; }
+  .slash .desc { color: var(--fg-dim); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .slash .foot { cursor: default; color: var(--fg-faint); font-size: var(--fs-xs); gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); margin-top: 2px; }
+  .slash .foot kbd { font-size: 10px; padding: 0 4px; }
+  .steer {
+    height: 30px; padding: 0 10px; border-radius: var(--r-pill); font-size: var(--fs-sm);
+    border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim);
+  }
+  .steer:not(:disabled):hover { color: var(--fg); border-color: var(--accent); }
+  .steer:disabled { opacity: 0.5; cursor: default; }
 
   .card {
     display: flex; flex-direction: column;

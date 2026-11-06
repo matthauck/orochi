@@ -1194,7 +1194,7 @@ pub fn help_lines(m: &Model) -> Vec<Line<'static>> {
         ]));
     }
     out.push(Line::raw(""));
-    out.push(Line::styled("In inputs: enter submit · esc cancel · ^u clear · ^w delete word. esc while the agent runs interrupts and restores queued text. q quits (ctrl-c never does; it interrupts the agent).", DIM));
+    out.push(Line::styled("In inputs: enter submit (while the agent runs: queue for its next turn; alt-enter steers it now) · esc cancel · ^u clear · ^w delete word. esc while the agent runs interrupts and restores queued text. q quits (ctrl-c never does; it interrupts the agent).", DIM));
     out
 }
 
@@ -1281,6 +1281,7 @@ mod tests {
                             text: "fix the flaky test".into(),
                             queued: false,
                             withdrawn: false,
+                            steered: false,
                         },
                     ),
                     mk(

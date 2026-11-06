@@ -127,6 +127,8 @@ impl FakeHarness {
             harness_id: harness_id.clone(),
             model: Some("fake".into()),
             tools: vec![],
+            slash_commands: vec!["fake-skill".into(), "fake-cmd".into()],
+            skills: vec!["fake-skill".into()],
         });
         self.shared
             .live

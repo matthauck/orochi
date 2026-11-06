@@ -108,6 +108,11 @@ pub enum HarnessEvent {
         harness_id: String,
         model: Option<String>,
         tools: Vec<String>,
+        /// Names `claude` accepts as `/<name>` in a user message, skills included (init's
+        /// `slash_commands` minus `terminal_slash_commands`, which only work in the TUI).
+        slash_commands: Vec<String>,
+        /// The subset of `slash_commands` that are skills (init's `skills`; names only).
+        skills: Vec<String>,
     },
     /// Incremental assistant text (a full block when partial messages are off).
     AssistantText {

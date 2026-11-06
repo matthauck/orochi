@@ -4,6 +4,7 @@ import type { Options } from './taskSettings';
 import type {
   Comment,
   CommentStatus,
+  Completions,
   Decision,
   DiffResponse,
   Draft,
@@ -137,7 +138,9 @@ export interface Api {
   /** `null` clears a field back to the configured default. */
   updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>> & { title?: string }): Promise<TaskView>;
   options(): Promise<Options>;
-  sendMessage(id: string, text: string): Promise<{ queued: boolean; entry: TranscriptEntry }>;
+  /** `steer`: write to the agent right away even if a turn is running (not withdrawable). */
+  sendMessage(id: string, text: string, steer?: boolean): Promise<{ queued: boolean; entry: TranscriptEntry }>;
+  completions(id: string): Promise<Completions>;
   /** Interrupts the turn; queued (undelivered) messages are withdrawn and returned. */
   interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string }> }>;
   /** Take back one queued message (409 if it was already delivered). */
@@ -325,7 +328,8 @@ export function createHttpApi(): Api {
     getTask: (id) => req('GET', `/api/tasks/${id}`),
     updateTaskSettings: (id, body) => req('PATCH', `/api/tasks/${id}`, body),
     options: () => req('GET', '/api/options'),
-    sendMessage: (id, text) => req('POST', `/api/tasks/${id}/messages`, { text }),
+    sendMessage: (id, text, steer) => req('POST', `/api/tasks/${id}/messages`, steer ? { text, steer: true } : { text }),
+    completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
     markDone: (id, force = false) => req('POST', `/api/tasks/${id}/done`, { force }),

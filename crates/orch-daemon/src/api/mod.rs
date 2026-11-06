@@ -115,6 +115,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             axum::routing::delete(tasks::withdraw_message),
         )
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
+        .route("/api/tasks/{id}/completions", get(tasks::completions))
         .route("/api/tasks/{id}/attach", get(tasks::attach))
         .route("/api/tasks/{id}/done", post(tasks::done))
         .route("/api/tasks/{id}/seen", post(tasks::seen))

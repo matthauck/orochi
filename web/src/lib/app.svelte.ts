@@ -16,7 +16,7 @@ import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  Comment, CommentAnchor, Decision, DiffResponse, Draft, DraftPatch, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
+  Comment, CommentAnchor, Completions, Decision, DiffResponse, Draft, DraftPatch, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -919,16 +919,35 @@ export async function decide(permissionId: string, decision: Decision, remember 
   if (r && p) toast(`${decision === 'allow' ? 'Approved' : 'Denied'} ${p.tool}`);
 }
 
-export async function sendMessage(taskId: string, text: string): Promise<boolean> {
+export async function sendMessage(taskId: string, text: string, steer = false): Promise<boolean> {
   const t = text.trim();
   if (!t) return false;
-  const r = await guard(api.sendMessage(taskId, t));
+  const r = await guard(api.sendMessage(taskId, t, steer));
   if (r) {
     store.transcripts[taskId] ??= [];
     const list = store.transcripts[taskId];
     upsertEntry(list, r.entry);
   }
   return !!r;
+}
+
+const completionCache: Record<string, { at: number; value: Completions }> = {};
+
+/**
+ * Skill / slash-command names for the message box. Cached per task; a list that came from a scan
+ * (no session yet) is refreshed sooner because the real one appears once the session starts.
+ */
+export async function completionsFor(taskId: string): Promise<Completions | null> {
+  const c = completionCache[taskId];
+  const ttl = c?.value.source === 'session' ? 5 * 60_000 : 10_000;
+  if (c && Date.now() - c.at < ttl) return c.value;
+  try {
+    const value = await api.completions(taskId);
+    completionCache[taskId] = { at: Date.now(), value };
+    return value;
+  } catch {
+    return c?.value ?? null;
+  }
 }
 
 /** Interrupt the agent. Queued messages it had not read come back into the message box. */

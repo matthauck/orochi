@@ -116,7 +116,7 @@ interface EntryBase {
 }
 export type TranscriptEntry = EntryBase &
   (
-    | { type: 'user_message'; text: string; queued: boolean; withdrawn?: boolean }
+    | { type: 'user_message'; text: string; queued: boolean; withdrawn?: boolean; steered?: boolean }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }
     | { type: 'tool_use'; tool_use_id: string; name: string; input: unknown; parent_tool_use_id?: string | null }
@@ -651,4 +651,16 @@ export interface TaskDeleteSummary {
   snapshot_refs: number;
   branch: { name: string | null; action: 'none' | 'deleted' | 'kept'; reason: string | null };
   audit_kept: boolean;
+}
+
+/** `GET /api/tasks/:id/completions`: what can follow a `/` at the start of a message. */
+export interface CompletionItem {
+  name: string;
+  description?: string;
+}
+export interface Completions {
+  skills: CompletionItem[];
+  commands: CompletionItem[];
+  /** `session`: this task's init; `repo`: another session in the repo; `scan`: names read from .claude dirs. */
+  source: 'session' | 'repo' | 'scan';
 }

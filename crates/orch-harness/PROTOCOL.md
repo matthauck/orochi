@@ -63,6 +63,13 @@ Setup: turn 1 = "run `sleep 8`, run `sleep 8` again, say DONE-ONE"; a second use
 
 Unknown `type`/`subtype` values must be tolerated (log + skip).
 
+### Slash commands and skills in headless mode (claude 2.1.312, haiku)
+
+- `system/init` has `slash_commands` (all runnable names: skills, custom `.claude/commands`, plugin commands, built-ins such as `compact`, `context`, `init`), `terminal_slash_commands` (`doctor`, `color`, `focus`, `reload-plugins`: interactive-terminal only), `skills` (the skill subset; **names only**, no descriptions), `agents` (subagent types), `plugins` (`name`, `path`, `source`, `version`) and `capabilities`. Plugin skills are named `plugin:skill`. Descriptions are not in init; orch reads them from `SKILL.md` / command front matter.
+- A user message whose text starts with `/<name>` **is executed** in `-p --input-format stream-json`: `/hello` (project skill) ran the skill, `/echo hi there` (project command with `$ARGUMENTS`) ran it with the arguments, `/context` and `/cost` ran their built-ins and answered. Only these were tried; other built-ins were not individually verified. orch lists `slash_commands` minus `terminal_slash_commands` and `__*` names.
+- `capabilities` in init also advertises `interrupt_cancel_queued_v1`, `interrupt_send_now_v1`, `interrupt_requeue_taken_v1`, `msg_lifecycle_v1`: newer claude may offer a native way to cancel queued stdin messages. Not investigated or used (orch still holds messages itself).
+- Steer now: orch writes the message to stdin while a turn runs; claude consumes it at the next tool boundary within the same turn (one `result`), so orch does not count it as an extra pending turn. If the turn ended just before the write, claude runs it as a new turn and orch marks the session running again.
+
 ## Permission prompt tool (`--permission-prompt-tool mcp__orch__approve`)
 
 Claude connects to the MCP server (`initialize`, `tools/list`) at startup, and calls the tool for any tool use that the permission mode would otherwise prompt for (e.g. `Write` in `default` mode; read-only `Bash` like `echo` is auto-allowed and never reaches it). `tools/call` params:

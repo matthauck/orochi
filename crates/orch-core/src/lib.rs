@@ -4,6 +4,7 @@
 //! crate and the web client contract (docs/api.md) can depend on it.
 
 pub mod comment;
+pub mod completions;
 pub mod config;
 pub mod draft;
 pub mod event;
@@ -16,6 +17,7 @@ pub mod transcript;
 pub mod turn;
 
 pub use comment::{Comment, CommentAnchor, CommentSide, CommentStatus};
+pub use completions::{CompletionItem, CompletionSource, Completions, InitCommands};
 pub use config::Config;
 pub use draft::*;
 pub use event::Event;
