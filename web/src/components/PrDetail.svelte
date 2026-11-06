@@ -20,6 +20,8 @@
   const snoozed = $derived(!!view && (view.snoozed || isSnoozed(view, ui.now)));
   const mine = $derived(view?.my_role === 'author');
   let busy = $state(false);
+  /** Height of the sticky tab bar, so diff file headers stick just below it. */
+  let tabsH = $state(0);
   let showPassed = $state(false);
   let showAllComments = $state(false);
   let showDesc = $state(false);
@@ -129,7 +131,7 @@
 {#if !view && !d}
   <div class="state">Loading pull request…</div>
 {:else}
-  <div class="pr" data-scroll>
+  <div class="pr" data-scroll style:--diff-sticky-top={tabsH ? `calc(${tabsH}px - var(--sp-4))` : undefined}>
     <header>
       <div class="t1">
         <span class="badge st-{view?.state ?? d?.state}">{view?.state ?? d?.state}</span>
@@ -184,7 +186,7 @@
       {/if}
     </header>
 
-    <div class="tabs" role="tablist">
+    <div class="tabs" role="tablist" bind:offsetHeight={tabsH}>
       <button class="ghost" role="tab" aria-selected={ui.prTab === 'overview'} class:on={ui.prTab === 'overview'} onclick={() => (ui.prTab = 'overview')}>Overview <kbd>1</kbd></button>
       <button class="ghost" role="tab" aria-selected={ui.prTab === 'files'} class:on={ui.prTab === 'files'} onclick={() => (ui.prTab = 'files')}>Files changed{#if d?.changed_files} ({d.changed_files}){/if} <kbd>2</kbd></button>
     </div>

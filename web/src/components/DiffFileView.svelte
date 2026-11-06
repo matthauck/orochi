@@ -110,9 +110,10 @@
 </section>
 
 <style>
-  .file { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 14px; background: var(--bg-elev); overflow: hidden; }
-  header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--bg-sunk); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 2; }
-  .file.viewed header { opacity: 0.75; }
+  /* overflow: clip (not hidden) keeps the rounded corners without breaking the sticky header */
+  .file { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 14px; background: var(--bg-elev); overflow: clip; }
+  header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--bg-sunk); border-bottom: 1px solid var(--border); position: sticky; top: var(--diff-sticky-top, 0px); z-index: 3; border-radius: 7px 7px 0 0; }
+  .file.viewed header { color: var(--fg-dim); }
   .fold { padding: 0 6px; }
   .st { font: 700 var(--fs-xs) var(--mono); width: 16px; height: 16px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); }
   .st-added { background: var(--ok); } .st-deleted { background: var(--err); } .st-modified { background: var(--accent); }
