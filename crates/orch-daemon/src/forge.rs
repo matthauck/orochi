@@ -693,10 +693,26 @@ impl AppState {
         res: PollResult,
         suppress_notify: bool,
     ) -> ApiResult<()> {
+        let forge_id = rt.cfg.id.clone();
+        let mut removed = false;
+        for pr in &res.dropped {
+            let key = PrKey::new(&forge_id, &pr.owner, &pr.repo, pr.number);
+            let Some(row) = self.store.find_pr(&key).await? else {
+                continue;
+            };
+            // Keep it when a task is attached to it.
+            if self.pr_has_task(&row).await {
+                continue;
+            }
+            self.store.delete_pr(&key).await?;
+            removed = true;
+        }
         if res.updated.is_empty() {
+            if removed {
+                self.publish(Event::InboxChanged);
+            }
             return Ok(());
         }
-        let forge_id = rt.cfg.id.clone();
         let at = now();
         let mut by_pr: HashMap<orch_forge::PrRef, Vec<ForgeEvent>> = HashMap::new();
         for ev in res.events {
@@ -884,6 +900,23 @@ impl AppState {
 
     /// My PR's head branch equals a task's branch (the agent opened the PR itself): record the
     /// PR number on that task so the UI and rules agree.
+    /// Whether any task is linked to this PR (by number or by head branch).
+    async fn pr_has_task(&self, pr: &PullRequest) -> bool {
+        let Ok(view) = self.pr_view(pr.clone()).await else {
+            return false;
+        };
+        if !view.task_ids.is_empty() {
+            return true;
+        }
+        let Some(repo_id) = view.repo_id else {
+            return false;
+        };
+        match self.branch_tasks(pr, &repo_id).await {
+            Ok(t) => !t.is_empty(),
+            Err(_) => true,
+        }
+    }
+
     async fn link_branch_tasks(&self, pr: &PullRequest) {
         let Ok(view) = self.pr_view(pr.clone()).await else {
             return;

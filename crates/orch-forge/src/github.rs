@@ -793,6 +793,8 @@ struct RawPull {
     #[serde(default)]
     requested_teams: Vec<RawTeam>,
     #[serde(default)]
+    assignees: Vec<RawUser>,
+    #[serde(default)]
     labels: Vec<RawLabel>,
     #[serde(default)]
     additions: u32,
@@ -830,6 +832,7 @@ impl RawPull {
                 .map(|u| u.login)
                 .collect(),
             requested_teams: self.requested_teams.into_iter().map(|t| t.slug).collect(),
+            assignees: self.assignees.into_iter().map(|u| u.login).collect(),
             labels: self.labels.into_iter().map(|l| l.name).collect(),
             additions: self.additions,
             deletions: self.deletions,

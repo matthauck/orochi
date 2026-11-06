@@ -8,7 +8,7 @@ use orch_core::Timestamp;
 
 use crate::error::{ForgeError, Result};
 use crate::types::*;
-use crate::{my_role, Forge};
+use crate::Forge;
 
 #[derive(Default)]
 struct Inner {
@@ -126,11 +126,15 @@ impl Forge for FakeForge {
             .filter(|d| d.state == PrState::Open)
             .filter(|d| match q {
                 PrQuery::Author => d.author.eq_ignore_ascii_case(&me),
-                PrQuery::ReviewRequested => d
-                    .requested_reviewers
-                    .iter()
-                    .any(|r| r.eq_ignore_ascii_case(&me)),
-                PrQuery::Involves => my_role(d, &me) != MyRole::Watching,
+                // Team requests aren't modelled per-user in the fake: any requested team counts.
+                PrQuery::ReviewRequested => {
+                    d.requested_reviewers
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(&me))
+                        || !d.requested_teams.is_empty()
+                }
+                PrQuery::Assignee => d.assignees.iter().any(|r| r.eq_ignore_ascii_case(&me)),
+                PrQuery::ReviewedBy => d.reviews.iter().any(|r| r.author.eq_ignore_ascii_case(&me)),
             })
             .map(Self::summary)
             .collect();

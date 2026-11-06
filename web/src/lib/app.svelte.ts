@@ -833,6 +833,9 @@ export async function pollNow() {
   const r = await guard(api.forgePoll());
   if (r) {
     store.forge = r;
+    // PRs that dropped out of the searches are deleted server-side; resync the list.
+    const prs = await api.listPrs().catch(() => null);
+    if (prs) store.prs = Object.fromEntries(prs.map((p) => [prKey(p), p]));
     toast(r.length ? 'Synced with the forge' : 'No forges configured');
   }
 }

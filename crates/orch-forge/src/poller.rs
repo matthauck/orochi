@@ -1,7 +1,7 @@
 //! One poll cycle: searches + notifications, detail only for PRs that moved, normalized events.
 //! No timers here; the daemon decides cadence.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
@@ -44,6 +44,10 @@ pub struct PollResult {
     pub rate_limit: Option<RateLimit>,
     /// Per-PR failures that did not abort the cycle (state for those PRs is unchanged).
     pub errors: Vec<(PrRef, String)>,
+    /// Open PRs that no longer match any search (not mine / not assigned / not directly
+    /// requested / not watched). They were removed from the poller state; the consumer should
+    /// stop showing them (unless something else, e.g. a task, still references them).
+    pub dropped: Vec<PrRef>,
 }
 
 pub struct Poller {
@@ -102,9 +106,12 @@ impl Poller {
             }
         };
 
+        // PRs matched by a search this cycle (everything else open is "dropped").
+        let mut matched: HashSet<PrRef> = HashSet::new();
         for q in PrQuery::ALL {
             for s in self.forge.search_prs(q).await? {
                 if !self.exclude.contains(&s.pr.owner) {
+                    matched.insert(s.pr.clone());
                     bump(&mut cands, s.pr, Some(s.updated_at));
                 }
             }
@@ -117,6 +124,7 @@ impl Poller {
                         .into_iter()
                         .filter(|s| !self.exclude.contains(&s.pr.owner))
                     {
+                        matched.insert(s.pr.clone());
                         bump(&mut cands, s.pr, Some(s.updated_at));
                     }
                 }
@@ -132,14 +140,17 @@ impl Poller {
         let mut notifications = self.forge.notifications(since).await?;
         notifications.retain(|n| !self.exclude.contains_repo(&n.repo));
         for n in &notifications {
-            if let Some(pr) = n.pr.as_ref().filter(|p| !self.exclude.contains(&p.owner)) {
+            // Notifications only refresh PRs that matched; they never pull a PR in by themselves.
+            if let Some(pr) = n.pr.as_ref().filter(|p| matched.contains(p)) {
                 bump(&mut cands, pr.clone(), Some(n.updated_at));
             }
         }
 
-        // Open PRs we track that fell out of the searches (merged/closed/uninvolved): refresh.
+        // Open PRs we track that fell out of the searches (merged/closed/uninvolved): refresh
+        // so closures are detected; still-open ones are dropped below.
         for (pr, d) in &self.state.seen {
             if d.state == PrState::Open
+                && !matched.contains(pr)
                 && !cands.contains_key(pr)
                 && !self.exclude.contains(&pr.owner)
             {
@@ -177,6 +188,11 @@ impl Poller {
         for (pr, r) in fetched {
             match r {
                 Ok(detail) => {
+                    if detail.state == PrState::Open && !matched.contains(&pr) {
+                        self.state.seen.remove(&pr);
+                        result.dropped.push(pr);
+                        continue;
+                    }
                     result.events.extend(diff_to_events(
                         self.state.seen.get(&pr),
                         &detail,

@@ -171,7 +171,7 @@ pub fn diff_to_events(prev: Option<&PrDetail>, next: &PrDetail, me: &str) -> Vec
     out
 }
 
-/// Derive my relationship to a PR: author, requested/actual reviewer, @-mentioned, or just watching.
+/// Derive my relationship to a PR: author, requested/actual reviewer, assignee/@-mentioned, or just watching.
 pub fn my_role(d: &PrDetail, me: &str) -> MyRole {
     if same_user(&d.author, me) {
         return MyRole::Author;
@@ -180,6 +180,9 @@ pub fn my_role(d: &PrDetail, me: &str) -> MyRole {
         || d.reviews.iter().any(|r| same_user(&r.author, me))
     {
         return MyRole::Reviewer;
+    }
+    if d.assignees.iter().any(|a| same_user(a, me)) {
+        return MyRole::Mentioned;
     }
     let needle = format!("@{}", me.to_ascii_lowercase());
     let mentions = |body: &str| {

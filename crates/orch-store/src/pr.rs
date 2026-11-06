@@ -134,6 +134,24 @@ impl Store {
         Ok(())
     }
 
+    /// Delete a mirrored PR and its forge events (it dropped out of every search).
+    pub async fn delete_pr(&self, key: &PrKey) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for table in ["prs", "forge_events"] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE forge = ? AND owner = ? AND repo = ? AND number = ?"
+            ))
+            .bind(&key.forge)
+            .bind(&key.owner)
+            .bind(&key.repo)
+            .bind(key.number as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn find_pr(&self, key: &PrKey) -> Result<Option<PullRequest>> {
         let sql = format!(
             "SELECT {LIST_COLS} FROM prs WHERE forge = ? AND owner = ? AND repo = ? AND number = ?"

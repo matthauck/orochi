@@ -67,7 +67,7 @@ async fn search_paginates_and_maps_state() {
     let m = Mock::start().await;
     register_search(&m);
     let f = forge(&m);
-    let prs = f.search_prs(PrQuery::Involves).await.unwrap();
+    let prs = f.search_prs(PrQuery::Author).await.unwrap();
     assert_eq!(prs.len(), 3);
     assert_eq!(prs[0].pr, PrRef::new("acme", "widgets", 42));
     assert_eq!(prs[0].author, "octocat");
@@ -79,11 +79,8 @@ async fn search_paginates_and_maps_state() {
     let hits = m.hits();
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].auth.as_deref(), Some("Bearer tok123"));
-    assert!(
-        hits[0].query.contains("involves%3A%40me")
-            || hits[0].query.contains("involves:%40me")
-            || hits[0].query.contains("involves")
-    );
+    assert!(!hits[0].query.contains("involves"), "{}", hits[0].query);
+    assert!(hits[0].query.contains("author"), "{}", hits[0].query);
 
     let rl = f.rate_limit().unwrap();
     assert_eq!((rl.limit, rl.remaining), (5000, 4990));
@@ -510,7 +507,7 @@ async fn search_adds_negative_qualifiers_and_drops_excluded_results() {
     }
     f.search_by_author("octocat").await.unwrap();
     let qs = decoded_queries(&m);
-    assert_eq!(qs.len(), 4);
+    assert_eq!(qs.len(), PrQuery::ALL.len() + 1);
     for q in &qs {
         for o in ["example-org", "other-org"] {
             assert!(q.contains(&format!("-org:{o}")), "{q}");
@@ -569,7 +566,7 @@ async fn excluded_owner_never_produces_a_request() {
 
     // A full search + detail cycle for a non-excluded owner never touches an excluded path.
     let f = excluding(&m, &["example-org"]);
-    let prs = f.search_prs(PrQuery::Involves).await.unwrap();
+    let prs = f.search_prs(PrQuery::Author).await.unwrap();
     f.pr_detail(&prs[0].pr).await.unwrap();
     assert!(m
         .hits()

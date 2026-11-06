@@ -40,3 +40,36 @@ async fn poll_pr_refetches_one_pr_and_skips_unchanged() {
     assert_eq!(r.updated.len(), 1);
     assert!(!r.events.is_empty(), "{:?}", r.events);
 }
+
+#[tokio::test]
+async fn only_direct_involvement_is_listed_and_dropouts_are_dropped() {
+    let forge = FakeForge::new("me");
+    let now = Utc::now();
+    let team = PrRef::new("o", "r", 4);
+    forge.set_pr(sample_pr(PrRef::new("o", "r", 1), "me", now));
+    let mut d = sample_pr(PrRef::new("o", "r", 2), "bob", now);
+    d.assignees = vec!["me".into()];
+    forge.set_pr(d);
+    let mut d = sample_pr(PrRef::new("o", "r", 3), "bob", now);
+    d.requested_reviewers = vec!["me".into()];
+    forge.set_pr(d);
+    let mut d = sample_pr(team.clone(), "bob", now);
+    d.requested_teams = vec!["owners".into()];
+    forge.set_pr(d);
+    let mut d = sample_pr(PrRef::new("o", "r", 5), "bob", now);
+    d.body = "cc @me".into();
+    forge.set_pr(d);
+
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    let r = poller.poll().await.unwrap();
+    let mut got: Vec<u64> = r.updated.iter().map(|d| d.pr.number).collect();
+    got.sort();
+    // Mentioned-only (5) is not listed; team requests (4) are.
+    assert_eq!(got, vec![1, 2, 3, 4]);
+
+    // Once the team request is gone, the still-open PR is dropped from state.
+    forge.update_pr(&team, |d| d.requested_teams.clear());
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.dropped, vec![team.clone()]);
+    assert!(!poller.state.seen.contains_key(&team));
+}

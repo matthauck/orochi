@@ -89,28 +89,50 @@ impl ExcludeSet {
     }
 }
 
-/// The three searches the inbox needs. All are relative to the authenticated user.
+/// The searches the inbox needs. All are relative to the authenticated user. Deliberately no
+/// `involves:@me`: it also matches PRs I was merely mentioned in or commented on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrQuery {
-    /// `involves:@me` (author, assignee, mentioned, commenter, reviewer).
-    Involves,
-    /// `review-requested:@me`
-    ReviewRequested,
     /// `author:@me`
     Author,
+    /// `assignee:@me`
+    Assignee,
+    /// `review-requested:@me` (me directly or via one of my teams, e.g. CODEOWNERS).
+    ReviewRequested,
+    /// `reviewed-by:@me` (still-open PRs I already reviewed, so later pushes re-trigger).
+    ReviewedBy,
 }
 
 impl PrQuery {
-    pub const ALL: [PrQuery; 3] = [PrQuery::Involves, PrQuery::ReviewRequested, PrQuery::Author];
+    pub const ALL: [PrQuery; 4] = [
+        PrQuery::Author,
+        PrQuery::Assignee,
+        PrQuery::ReviewRequested,
+        PrQuery::ReviewedBy,
+    ];
 
     /// GitHub search qualifier string (open PRs only).
     pub fn search_string(self) -> &'static str {
         match self {
-            PrQuery::Involves => "is:pr is:open involves:@me archived:false",
-            PrQuery::ReviewRequested => "is:pr is:open review-requested:@me archived:false",
             PrQuery::Author => "is:pr is:open author:@me archived:false",
+            PrQuery::Assignee => "is:pr is:open assignee:@me archived:false",
+            PrQuery::ReviewRequested => "is:pr is:open review-requested:@me archived:false",
+            PrQuery::ReviewedBy => "is:pr is:open reviewed-by:@me archived:false",
         }
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::PrQuery;
+
+    #[test]
+    fn queries_are_narrow() {
+        let s: Vec<_> = PrQuery::ALL.iter().map(|q| q.search_string()).collect();
+        assert!(s.iter().all(|s| !s.contains("involves")));
+        assert!(s.iter().any(|s| s.contains(" review-requested:@me")));
+        assert!(s.iter().any(|s| s.contains("reviewed-by:@me")));
     }
 }
 
@@ -285,6 +307,8 @@ pub struct PrDetail {
     pub html_url: String,
     pub requested_reviewers: Vec<String>,
     pub requested_teams: Vec<String>,
+    #[serde(default)]
+    pub assignees: Vec<String>,
     #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default)]

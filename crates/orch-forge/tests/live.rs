@@ -16,8 +16,8 @@ async fn lists_my_involved_prs_read_only() {
     cfg.exclude_owners = vec!["example-org".into()];
     let f = GitHubForge::from_config(&cfg).await.expect("gh auth token");
     let me = f.current_user().await.unwrap();
-    let prs = f.search_prs(PrQuery::Involves).await.unwrap();
-    println!("user={me} involves:@me open PRs={}", prs.len());
+    let prs = f.search_prs(PrQuery::Author).await.unwrap();
+    println!("user={me} author:@me open PRs={}", prs.len());
     for p in prs.iter().take(10) {
         println!("  {} [{:?}] {} by {}", p.pr, p.state, p.title, p.author);
     }
