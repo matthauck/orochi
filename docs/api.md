@@ -292,6 +292,11 @@ Items for tasks with `turn == me`, plus PR items (M3, see `docs/api-m3.md`: each
 
 ## Snapshots and diffs
 
+### `GET /api/tasks/:id/file?path=<p>&rev=<ref>&start=<n>&end=<n>`
+Lines of one file on a diff side, used by the web diff's "expand context" rows. `path` is repo-relative (absolute paths and `..` are `400`); `rev` is `live` (default; working tree, or the latest snapshot for a task without a slot) | `base` | `seen` | `turn:N`; `start`/`end` are 1-based inclusive and optional (default whole file, clamped). A file missing on that side reads as empty. `404` when the task has no worktree yet.
+
+`200`: `{ "lines": ["..."], "total": 120 }` (`total` = number of lines in the file).
+
 ### `GET /api/tasks/:id/turns`
 `200` -> `TurnRecord[]` ascending by `n` (turn 0 = base is implicit and not listed).
 

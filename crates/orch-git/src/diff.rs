@@ -136,6 +136,58 @@ pub async fn diff(slot: &Path, from: &DiffSide, to: &DiffSide) -> Result<Diff> {
 }
 
 /// Returns (tree-ish to hand to `git diff`, display id).
+/// Lines `start..=end` (1-based, clamped) of `path` on one diff side, plus the file's total line
+/// count. `path` must be relative and stay inside the tree. A missing file is an empty file.
+pub async fn file_lines(
+    dir: &Path,
+    side: &DiffSide,
+    path: &str,
+    start: u32,
+    end: u32,
+) -> Result<(Vec<String>, u32)> {
+    use std::path::Component;
+    let rel = Path::new(path);
+    if path.is_empty()
+        || path.contains('\0')
+        || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(GitError::Parse(format!("bad path {path:?}")));
+    }
+    let bytes = match side {
+        DiffSide::Live => {
+            let full = dir.join(rel);
+            // Refuse symlinks that leave the worktree.
+            match (
+                tokio::fs::canonicalize(&full).await,
+                tokio::fs::canonicalize(dir).await,
+            ) {
+                (Ok(f), Ok(d)) if f.starts_with(&d) => tokio::fs::read(&f).await?,
+                (Ok(_), _) => return Err(GitError::Parse(format!("bad path {path:?}"))),
+                _ => Vec::new(),
+            }
+        }
+        DiffSide::Commit(c) => {
+            let spec = format!("{c}:{path}");
+            run_bytes(dir, &["show", &spec], &[])
+                .await
+                .unwrap_or_default()
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    let total = all.len() as u32;
+    let start = start.max(1);
+    let lines = if start > total || end < start {
+        Vec::new()
+    } else {
+        all[(start - 1) as usize..end.min(total) as usize]
+            .iter()
+            .map(|l| (*l).to_string())
+            .collect()
+    };
+    Ok((lines, total))
+}
+
 async fn resolve(slot: &Path, side: &DiffSide) -> Result<(String, String)> {
     match side {
         DiffSide::Live => {

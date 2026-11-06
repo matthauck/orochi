@@ -205,3 +205,102 @@ export function rangeOf(items: NavItem[], anchor: LineAnchor, head: LineAnchor):
 
 export const rangeKeys = (r: Pick<LineRange, 'path' | 'side' | 'start' | 'end'>): string[] =>
   Array.from({ length: r.end - r.start + 1 }, (_, i) => `${r.path}:${r.side}:${r.start + i}`);
+
+// ---- expand context (hidden unchanged lines around hunks) ----
+
+/** A run of unchanged lines hidden before hunk `i` (`i === hunks.length`: after the last hunk). */
+export interface Gap {
+  index: number;
+  kind: 'head' | 'mid' | 'tail';
+  /** First hidden line on the new side / old side. */
+  newFrom: number;
+  oldFrom: number;
+  /** Hidden line count; `null` for a tail gap until the file length is known. */
+  size: number | null;
+}
+
+export interface GapState {
+  /** Lines revealed from the start of the gap (below the previous hunk). */
+  top: number;
+  /** Lines revealed from the end of the gap (above the next hunk). */
+  bottom: number;
+}
+
+export const EXPAND_STEP = 20;
+
+/** Geometry of gap `i`; `total` is the new-side line count when known (needed for the tail gap). */
+export function gapAt(f: DiffFile, i: number, total: number | null = null): Gap | null {
+  const n = f.hunks.length;
+  if (i < 0 || i > n || n === 0) return null;
+  const prev = i > 0 ? f.hunks[i - 1] : null;
+  // A zero-length side reports the line *before* the change as its start.
+  const newFrom = prev ? (prev.new_lines === 0 ? prev.new_start + 1 : prev.new_start + prev.new_lines) : 1;
+  const oldFrom = prev ? (prev.old_lines === 0 ? prev.old_start + 1 : prev.old_start + prev.old_lines) : 1;
+  const kind = i === 0 ? 'head' : i === n ? 'tail' : 'mid';
+  let size: number | null;
+  if (i < n) {
+    const h = f.hunks[i];
+    const newTo = h.new_lines === 0 ? h.new_start : h.new_start - 1;
+    size = Math.max(0, newTo - newFrom + 1);
+  } else {
+    size = total == null ? null : Math.max(0, total - newFrom + 1);
+  }
+  if (size === 0) return null;
+  return { index: i, kind, newFrom, oldFrom, size };
+}
+
+const ctxLine = (g: Gap, k: number, text: (newNo: number) => string | undefined): DiffLine | null => {
+  const t = text(g.newFrom + k);
+  return t === undefined ? null : { kind: 'ctx', old: g.oldFrom + k, new: g.newFrom + k, text: t };
+};
+
+/** Context lines revealed at the top and bottom of a gap, and how many stay hidden (`null`: unknown). */
+export function gapLines(
+  g: Gap,
+  st: GapState,
+  text: (newNo: number) => string | undefined,
+): { top: DiffLine[]; bottom: DiffLine[]; remaining: number | null } {
+  const top: DiffLine[] = [];
+  const bottom: DiffLine[] = [];
+  for (let k = 0; k < st.top; k++) {
+    if (g.size != null && k >= g.size) break;
+    const l = ctxLine(g, k, text);
+    if (l) top.push(l);
+  }
+  if (g.size != null) {
+    for (let k = Math.max(st.top, g.size - st.bottom); k < g.size; k++) {
+      const l = ctxLine(g, k, text);
+      if (l) bottom.push(l);
+    }
+  }
+  const remaining = g.size == null ? null : Math.max(0, g.size - st.top - st.bottom);
+  return { top, bottom, remaining };
+}
+
+/**
+ * Next state and new-side line range to fetch for an expander click. `up` reveals lines next to the
+ * following hunk, `down` next to the previous hunk, `all` the rest. Returns null when nothing is hidden.
+ */
+export function expandGap(
+  g: Gap,
+  st: GapState,
+  dir: 'up' | 'down' | 'all',
+  step = EXPAND_STEP,
+): { state: GapState; start: number; end: number } | null {
+  const remaining = g.size == null ? Infinity : g.size - st.top - st.bottom;
+  if (remaining <= 0) return null;
+  const all = dir === 'all';
+  // The head gap only grows upward, the tail gap only downward.
+  const d = g.kind === 'head' ? 'up' : g.kind === 'tail' ? 'down' : dir;
+  if (all && g.size == null) {
+    // Tail gap of unknown length: fetch to the end of the file (the caller clamps to its total).
+    return { state: { top: st.top + 1e9, bottom: st.bottom }, start: g.newFrom + st.top, end: 2 ** 31 - 1 };
+  }
+  const n = all ? remaining : Math.min(step, remaining);
+  if (d === 'up') {
+    const end = g.newFrom + (g.size as number) - st.bottom - 1;
+    return { state: { top: st.top, bottom: st.bottom + n }, start: end - n + 1, end };
+  }
+  const start = g.newFrom + st.top;
+  return { state: { top: st.top + n, bottom: st.bottom }, start, end: start + n - 1 };
+}

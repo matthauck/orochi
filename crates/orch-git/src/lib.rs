@@ -19,8 +19,8 @@ pub use cleanup::{
     assess_branch, branch_exists, create_branch_at, delete_branch, BranchDisposition,
 };
 pub use diff::{
-    diff, file_diff_from_patch, language_for, Diff, DiffLine, DiffSide, DiffStats, FileDiff,
-    FileStatus, Hunk, LineKind,
+    diff, file_diff_from_patch, file_lines, language_for, Diff, DiffLine, DiffSide, DiffStats,
+    FileDiff, FileStatus, Hunk, LineKind,
 };
 pub use error::{GitError, Result};
 pub use pool::{

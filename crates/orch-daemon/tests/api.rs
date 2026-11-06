@@ -376,6 +376,30 @@ async fn task_flow_snapshots_and_diff() {
     assert_eq!(d["files"][0]["hunks"][0]["lines"][0]["kind"], "add");
     let (st, _) = e.get(&format!("/api/tasks/{tid}/diff?from=bogus")).await;
     assert_eq!(st, 400);
+    // file lines for expand-context: live and snapshot sides, ranges, traversal rejected
+    let (st, f) = e
+        .get(&format!("/api/tasks/{tid}/file?path=hello.txt"))
+        .await;
+    assert_eq!(st, 200, "{f}");
+    let total = f["total"].as_u64().unwrap();
+    assert!(total >= 1);
+    assert_eq!(f["lines"].as_array().unwrap().len() as u64, total);
+    let (_, f2) = e
+        .get(&format!(
+            "/api/tasks/{tid}/file?path=hello.txt&rev=turn:2&start=1&end=1"
+        ))
+        .await;
+    assert_eq!(f2["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(f2["lines"][0], f["lines"][0]);
+    assert_eq!(f2["total"], f["total"]);
+    let (st, _) = e.get(&format!("/api/tasks/{tid}/file?path=../x")).await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .get(&format!("/api/tasks/{tid}/file?path=/etc/passwd"))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e.get(&format!("/api/tasks/{tid}/file")).await;
+    assert_eq!(st, 400);
     let (st, _) = e.get(&format!("/api/tasks/{tid}/diff?to=turn:9")).await;
     assert_eq!(st, 404);
 

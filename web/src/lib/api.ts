@@ -113,6 +113,12 @@ export interface PrQuery {
   author?: string;
   snoozed?: 'exclude' | 'only';
 }
+export interface FileLinesQuery {
+  path: string;
+  rev?: string;
+  start?: number;
+  end?: number;
+}
 export interface DiffQuery {
   from?: string;
   to?: string;
@@ -163,6 +169,8 @@ export interface Api {
   inbox(): Promise<InboxItem[]>;
   turns(id: string): Promise<TurnRecord[]>;
   diff(id: string, q?: DiffQuery): Promise<DiffResponse>;
+  /** Lines of one file on a diff side (expand context). */
+  fileLines(id: string, q: FileLinesQuery): Promise<{ lines: string[]; total: number }>;
   usage(): Promise<UsageResponse>;
   // M2: line comments (docs/api-m2.md)
   listComments(taskId: string, status?: CommentStatus): Promise<Comment[]>;
@@ -341,6 +349,7 @@ export function createHttpApi(): Api {
     decidePermission: (id, body) => req('POST', `/api/permissions/${id}`, body),
     inbox: () => req('GET', '/api/inbox'),
     turns: (id) => req('GET', `/api/tasks/${id}/turns`),
+    fileLines: (id, q) => req('GET', `/api/tasks/${id}/file${qs({ path: q.path, rev: q.rev, start: q.start, end: q.end })}`),
     diff: (id, q = {}) => req('GET', `/api/tasks/${id}/diff${qs({ from: q.from, to: q.to })}`),
     usage: () => req('GET', '/api/usage'),
     listComments: (id, status) => req('GET', `/api/tasks/${id}/comments${qs({ status })}`),

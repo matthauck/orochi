@@ -12,6 +12,9 @@
   import DiffFileView from './DiffFileView.svelte';
 
   let { task }: { task: TaskView } = $props();
+  // Hidden unchanged lines come from the new side of the current view.
+  const expand = (path: string, start: number, end: number) =>
+    api.fileLines(task.id, { path, rev: refsFor(ui.diff).to, start, end });
 
   // Seed from the cache so a revisit renders on the first frame (the effect below revalidates).
   const seed = ((): DiffResponse | null => {
@@ -449,7 +452,7 @@
           </div>
         {/if}
         {#each ordered as f (f.path)}
-          <DiffFileView file={f} {layout} viewed={isViewed(f.path, fileSig(f))} onToggleViewed={() => toggleViewed(f.path, fileSig(f))} lineExtras={extras} {hasExtras} {lineClass} />
+          <DiffFileView file={f} {layout} viewed={isViewed(f.path, fileSig(f))} onToggleViewed={() => toggleViewed(f.path, fileSig(f))} lineExtras={extras} {hasExtras} {lineClass} {expand} />
         {/each}
       {/if}
     </div>

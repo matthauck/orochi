@@ -146,3 +146,71 @@ pub async fn diff(
     }
     Ok(Json(v))
 }
+
+/// `GET /api/tasks/:id/file?path=&rev=&start=&end=`: lines of one file on a diff side, for the
+/// "expand context" rows. `rev` is `live` (default), `base`, `seen` or `turn:N`.
+pub async fn file(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let id = TaskId(id);
+    let task = s.store.get_task(&id).await?;
+    let path = q
+        .get("path")
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| ApiError::BadRequest("path is required".into()))?;
+    let num = |k: &str, d: u32| -> ApiResult<u32> {
+        match q.get(k).filter(|v| !v.is_empty()) {
+            None => Ok(d),
+            Some(v) => v
+                .parse::<u32>()
+                .map_err(|_| ApiError::BadRequest(format!("bad {k} {v:?}"))),
+        }
+    };
+    let start = num("start", 1)?;
+    let end = num("end", u32::MAX)?;
+    let rev = q
+        .get("rev")
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("live");
+    let Some(base) = task.base_commit.clone() else {
+        return Err(ApiError::NotFound("task has no worktree yet".into()));
+    };
+    let slot = s.store.slot_for_task(&id).await?;
+    let (dir, side) = match (&slot, rev) {
+        (_, "base") => {
+            let dir = match &slot {
+                Some(sl) => sl.path.clone(),
+                None => s.store.get_repo(&task.repo_id).await?.root_path.clone(),
+            };
+            (dir, DiffSide::commit(base))
+        }
+        (Some(sl), _) => (
+            sl.path.clone(),
+            resolve(&s, &task, &base, rev, false).await?,
+        ),
+        (None, _) => {
+            let repo = s.store.get_repo(&task.repo_id).await?;
+            let side = if rev == "live" {
+                match s.store.latest_turn(&id).await? {
+                    Some(t) if t.snapshot_ref.is_some() => {
+                        DiffSide::commit(t.snapshot_ref.unwrap_or_default())
+                    }
+                    _ => DiffSide::commit(base),
+                }
+            } else {
+                resolve(&s, &task, &base, rev, false).await?
+            };
+            (repo.root_path.clone(), side)
+        }
+    };
+    let (lines, total) = orch_git::file_lines(&dir, &side, path, start, end)
+        .await
+        .map_err(|e| match e {
+            orch_git::GitError::Parse(m) => ApiError::BadRequest(m),
+            e => e.into(),
+        })?;
+    Ok(Json(json!({ "lines": lines, "total": total })))
+}

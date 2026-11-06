@@ -775,6 +775,14 @@ export function createMockApi(): Api {
       await sleep(80);
       return res;
     },
+    async fileLines(tid, q) {
+      get(tid);
+      const text = resolveVersion(tid, q.rev ?? 'live')[q.path] ?? '';
+      const all = text === '' ? [] : text.replace(/\n$/, '').split('\n');
+      const start = Math.max(1, q.start ?? 1);
+      await sleep(40);
+      return { lines: all.slice(start - 1, q.end ?? all.length), total: all.length };
+    },
     async listComments(tid, status) {
       get(tid);
       return (comments[tid] ?? []).filter((c) => !status || c.status === status).map((c) => ({ ...c, quote: [...c.quote] }));

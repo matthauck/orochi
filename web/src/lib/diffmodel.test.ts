@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  anchorKey, fileTree, hiddenBefore, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
+  anchorKey, expandGap, fileTree, gapAt, gapLines, hiddenBefore, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
   stepCursor, stepHead,
 } from './diffmodel';
 import type { DiffFile } from './types';
@@ -67,5 +67,38 @@ describe('line cursor + selection', () => {
     expect(reachHead(items, { path: 'a.rs', side: 'new', line: 1 }, { path: 'a.rs', side: 'old', line: 2 }).line).toBe(1);
     expect(rangeKeys({ path: 'a.rs', side: 'new', start: 2, end: 3 })).toEqual(['a.rs:new:2', 'a.rs:new:3']);
     expect(parseAnchorKey('src/a:b.rs:old:12')).toEqual({ path: 'src/a:b.rs', side: 'old', line: 12 });
+  });
+
+  it('gap math: head, mid and tail gaps with revealed lines', () => {
+    const old = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n');
+    const f = diffFile('a.ts', old, old.replace('line 5', 'LINE 5').replace('line 25', 'LINE 25'), 'typescript')!;
+    const g0 = gapAt(f, 0)!;
+    expect(g0).toMatchObject({ kind: 'head', newFrom: 1, size: hiddenBefore(f, 0) });
+    const g1 = gapAt(f, 1)!;
+    expect(g1.kind).toBe('mid');
+    expect(g1.size).toBe(hiddenBefore(f, 1));
+    expect(g1.newFrom).toBe(g1.oldFrom);
+    const tail = gapAt(f, 2, 30)!;
+    expect(tail.kind).toBe('tail');
+    expect(tail.newFrom + tail.size! - 1).toBe(30);
+    expect(gapAt(f, 2, f.hunks[1].new_start + f.hunks[1].new_lines - 1)).toBeNull();
+    expect(gapAt(f, 2)!.size).toBeNull();
+
+    const text = (n: number) => `line ${n}`;
+    const up = expandGap(g1, { top: 0, bottom: 0 }, 'up', 3)!;
+    expect(up.end).toBe(g1.newFrom + g1.size! - 1);
+    expect(up.end - up.start + 1).toBe(3);
+    const down = expandGap(g1, up.state, 'down', 2)!;
+    expect(down.start).toBe(g1.newFrom);
+    const v = gapLines(g1, down.state, text);
+    expect(v.top.map((l) => l.new)).toEqual([g1.newFrom, g1.newFrom + 1]);
+    expect(v.bottom).toHaveLength(3);
+    expect(v.bottom[2].new).toBe(g1.newFrom + g1.size! - 1);
+    expect(v.remaining).toBe(g1.size! - 5);
+    const all = expandGap(g1, down.state, 'all')!;
+    expect(gapLines(g1, all.state, text).remaining).toBe(0);
+    expect(expandGap(g1, all.state, 'up')).toBeNull();
+    // the head gap only grows upward
+    expect(expandGap(g0, { top: 0, bottom: 0 }, 'down')!.state).toEqual({ top: 0, bottom: g0.size });
   });
 });
