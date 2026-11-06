@@ -267,12 +267,12 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 Ok(vec![Msg::Restored { task, texts }])
             }
         }
-        Effect::Done { task, force } => {
+        Effect::Archive { task, force } => {
             let (status, v) = env
                 .client
                 .request(
                     "POST",
-                    &format!("/api/tasks/{task}/done"),
+                    &format!("/api/tasks/{task}/archive"),
                     Some(json!({"force": force})),
                     None,
                 )
@@ -283,36 +283,18 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 .unwrap_or("")
                 .to_string();
             match status {
-                200..=299 => note("marked done"),
-                409 => Ok(vec![Msg::DoneConflict { task, message: msg }]),
+                200..=299 => note("archived (unarchive from the archived list: g a, then U)"),
+                409 => Ok(vec![Msg::ArchiveConflict { task, message: msg }]),
                 s => Err(anyhow!(
                     "{} (HTTP {s})",
                     if msg.is_empty() { "failed".into() } else { msg }
                 )),
             }
         }
-        Effect::Archive(task) => {
-            env.send("POST", &format!("/api/tasks/{task}/archive"), None)
-                .await?;
-            note("archived (unarchive from the archived list: g a, then U)")
-        }
         Effect::Unarchive(task) => {
             env.send("POST", &format!("/api/tasks/{task}/unarchive"), None)
                 .await?;
             note("unarchived")
-        }
-        Effect::ArchiveDone { repo_id } => {
-            let body = match repo_id {
-                Some(r) => json!({"repo_id": r}),
-                None => json!({}),
-            };
-            let v = env
-                .send("POST", "/api/tasks/archive_done", Some(body))
-                .await?;
-            note(&format!(
-                "archived {} done task(s)",
-                v["archived"].as_u64().unwrap_or(0)
-            ))
         }
         Effect::DeletePreview(task) => {
             let v = env

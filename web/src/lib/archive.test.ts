@@ -1,25 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { archiveCandidates, deleteSummaryLines, notDoneReason } from './archive';
+import { deleteSummaryLines, notDoneReason } from './archive';
 import type { TaskDeleteSummary, TaskView } from './types';
 
 const t = (id: string, over: Partial<TaskView> = {}) => ({ id, repo_id: 'R1', done_at: null, archived_at: null, ...over }) as TaskView;
 
 describe('archive helpers', () => {
-  it('explains that active tasks must be marked done first', () => {
-    expect(notDoneReason(t('a'), 'archive')).toMatch(/mark it done first/);
+  it('explains that active tasks must be archived before they can be deleted', () => {
+    expect(notDoneReason(t('a'), 'delete')).toMatch(/archive it first/);
     expect(notDoneReason(t('a', { done_at: 'x' }), 'delete')).toBeNull();
-    expect(notDoneReason(null, 'archive')).toBeTruthy();
-  });
-
-  it('archiveCandidates: done and not archived, optionally per repo', () => {
-    const tasks = {
-      a: t('a'),
-      b: t('b', { done_at: 'x' }),
-      c: t('c', { done_at: 'x', archived_at: 'y' }),
-      d: t('d', { done_at: 'x', repo_id: 'R2' }),
-    };
-    expect(archiveCandidates(tasks).map((x) => x.id).sort()).toEqual(['b', 'd']);
-    expect(archiveCandidates(tasks, 'R2').map((x) => x.id)).toEqual(['d']);
+    expect(notDoneReason(null, 'delete')).toBeTruthy();
   });
 
   it('deleteSummaryLines separates removed and kept, naming why a branch is kept', () => {

@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleShowArchived, toggleShowDone, ui,
+    toggleShowArchived, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
@@ -127,7 +127,7 @@
     const rest = ui.filter.trim().split(/\s+/).filter((w) => w && !/^-?host:/i.test(w)).join(' ');
     ui.filter = h ? `${rest} host:${h}`.trim() : rest;
   }
-  const menuDirty = $derived(prMode ? ui.showSnoozed || ui.prSort !== 'default' : ui.showDone || ui.showArchived);
+  const menuDirty = $derived(prMode ? ui.showSnoozed || ui.prSort !== 'default' : ui.showArchived);
   function closeMenu(refocus = false) {
     menuOpen = false;
     if (refocus) menuBtn?.focus();
@@ -231,7 +231,6 @@
               </div>
               <div class="sep"></div>
             {/if}
-            <label class="mi"><input type="checkbox" checked={ui.showDone} onchange={toggleShowDone} /> Show done tasks</label>
             <label class="mi"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> Show archived tasks</label>
           {/if}
           <div class="sep"></div>

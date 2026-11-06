@@ -1,4 +1,4 @@
-//! Archive (reversible, hides done tasks) and delete (irreversible cleanup of done tasks).
+//! Archive (reversible; finishes the task if needed and hides it) and delete (irreversible cleanup of done tasks).
 //!
 //! Deleting never reaches outward: the local branch is only removed when everything on it is
 //! already contained in the remote-tracking refs from the last fetch (pushed) or in
@@ -14,13 +14,12 @@ use serde_json::json;
 use std::sync::Arc;
 
 impl AppState {
-    /// Archive a done task. Refused (409) while it is still running or idle.
-    pub async fn archive_task(self: &Arc<Self>, id: &TaskId) -> ApiResult<TaskView> {
+    /// Archive a task: finish it first if it is not done yet (stop the agent, release the slot;
+    /// 409 on unsaved work unless `force`), then hide it.
+    pub async fn archive_task(self: &Arc<Self>, id: &TaskId, force: bool) -> ApiResult<TaskView> {
         let task = self.store.get_task(id).await?;
         if task.done_at.is_none() {
-            return Err(ApiError::Conflict(format!(
-                "task {id} is not done; mark it done first, then archive it"
-            )));
+            self.finish_task(id, force).await?;
         }
         if task.archived_at.is_none() {
             self.store
@@ -94,7 +93,7 @@ impl AppState {
             if done_before.is_some_and(|c| done > c) {
                 continue;
             }
-            self.archive_task(&t.id).await?;
+            self.archive_task(&t.id, false).await?;
             out.push(t.id);
         }
         Ok(out)
@@ -174,7 +173,7 @@ impl AppState {
         let task = self.store.get_task(id).await?;
         if task.done_at.is_none() {
             return Err(ApiError::Conflict(format!(
-                "task {id} is not done; mark it done first, then delete it"
+                "task {id} is not done; archive it first, then delete it"
             )));
         }
         let counts = self.store.count_task_rows(id).await?;

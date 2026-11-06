@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isQuestionTool } from '../lib/questions';
-  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
@@ -127,7 +127,7 @@
               {/if}
               <button onclick={() => draftPush(task.id)} title="Draft a push of this branch for approval (:push)">Push…</button>
               {#if !linkedPr && !task.pr_number}<button onclick={() => draftOpenPr(task.id)} title="Draft a pull request for approval (:pr open)">Open PR…</button>{/if}
-              <button class="done" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => markDone(task.id)} title="Mark done and release the slot (D)">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Finishing…{:else}Mark done{/if}</button>
+              <button class="done" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => archiveTask(task.id)} title="Stop the agent, free the worktree and archive this task (A)">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Archiving…{:else}Archive{/if}</button>
             {:else}
               {#if task.archived_at}
                 <button onclick={() => unarchiveTask(task.id)} title="Unarchive (U)">Unarchive</button>

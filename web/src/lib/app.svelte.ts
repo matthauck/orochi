@@ -12,7 +12,7 @@ import { createMockApi } from './mock';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
-import { archiveCandidates, notDoneReason } from './archive';
+import { notDoneReason } from './archive';
 import { notifyTag, readEnabled, safeRoute, shouldShow, support, writeEnabled, type Permission, type Support } from './desktopNotify';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
@@ -58,8 +58,6 @@ export const ui = $state({
   missing: null as null | { what: 'task' | 'pull request' | 'draft'; label: string; message: string },
   /** Last list mode used inside the Tasks group (list / board / tree). */
   tasksMode: ((): ListMode => { const v = lsGet('orch.tasksMode'); return v === 'board' || v === 'tree' ? v : 'tasks'; })(),
-  /** List done tasks too (passes include_done=true). */
-  showDone: lsGet('orch.showDone') === '1',
   /** List archived tasks too (fetches `archived=all`). */
   showArchived: lsGet('orch.showArchived') === '1',
   /** Delete confirm: the dry-run summary of what will be removed / kept. */
@@ -291,13 +289,13 @@ export async function refetchInbox() {
 export async function refetchAll() {
   try {
     const [tasks, repos, inbox, perms, prs, people, forge, drafts] = await Promise.all([
-      api.listTasks({ include_done: ui.showDone, archived: ui.showArchived ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
+      api.listTasks({ archived: ui.showArchived ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
       api.listDrafts({ status: 'all' }).catch(() => [] as Draft[]),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
-    // Keep the open task (e.g. a done one while "show done" is off) instead of letting it vanish.
+    // Keep the open task (e.g. an archived one while "show archived" is off) instead of letting it vanish.
     if (open) store.tasks[open.id] = open;
     store.repos = repos;
     store.inbox = inbox;
@@ -408,7 +406,7 @@ export function saveToken(t: string) {
 
 // ---------- derived helpers ----------
 export function sections(mode: ListMode = ui.listMode): Section[] {
-  return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, ui.showDone, {
+  return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, false, {
     prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, drafts: store.drafts, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
   });
 }
@@ -462,14 +460,6 @@ export function focusedPermissionId(): string | null {
 }
 
 // ---------- actions ----------
-export function setShowDone(v: boolean) {
-  ui.showDone = v;
-  resetCursor();
-  lsSet('orch.showDone', v ? '1' : '0');
-  void refetchAll();
-}
-export const toggleShowDone = () => setShowDone(!ui.showDone);
-
 export function setShowArchived(v: boolean) {
   ui.showArchived = v;
   resetCursor();
@@ -1071,15 +1061,17 @@ export function restoreToComposer(taskId: string, texts: string[]) {
   ui.restore = { taskId, texts, tick: ui.restore.tick + 1 };
 }
 
-/** Tasks whose "done" request is in flight (stopping the agent and resetting the worktree takes a moment). */
+/** Tasks whose archive request is in flight (stopping the agent and resetting the worktree takes a moment). */
 export const finishing = $state<Record<string, boolean>>({});
 
-export async function markDone(taskId: string) {
-  if (store.tasks[taskId]?.done_at || finishing[taskId]) return;
+/** Archive = finish (stop the agent, free the worktree) + hide, in one step. */
+export async function archiveTask(taskId: string) {
+  if (store.tasks[taskId]?.archived_at || finishing[taskId]) return;
   finishing[taskId] = true;
   try {
-    await api.markDone(taskId, false);
-    toast('Task marked done');
+    const r = await api.archiveTask(taskId, false);
+    store.tasks[r.id] = r;
+    toast('Task archived (unarchive from the Archived list)');
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
       ui.confirm = { taskId, title: store.tasks[taskId]?.title ?? taskId, message: e.message };
@@ -1089,14 +1081,17 @@ export async function markDone(taskId: string) {
   }
 }
 
-export async function confirmForceDone() {
+export async function confirmForceArchive() {
   const c = ui.confirm;
   ui.confirm = null;
   if (!c || finishing[c.taskId]) return;
   finishing[c.taskId] = true;
-  const r = await guard(api.markDone(c.taskId, true));
+  const r = await guard(api.archiveTask(c.taskId, true));
   delete finishing[c.taskId];
-  if (r) toast('Task marked done (forced)');
+  if (r) {
+    store.tasks[r.id] = r;
+    toast('Task archived (forced)');
+  }
 }
 export const cancelConfirm = () => (ui.confirm = null);
 
@@ -1168,32 +1163,11 @@ export async function renameTask(id: string, raw: string): Promise<boolean> {
   }
 }
 
-export async function archiveTask(id: string) {
-  const why = notDoneReason(store.tasks[id], 'archive');
-  if (why) return toast(why, 'error');
-  const r = await guard(api.archiveTask(id));
-  if (r) {
-    store.tasks[r.id] = r;
-    toast('Task archived (unarchive from the Archived list)');
-  }
-}
-
 export async function unarchiveTask(id: string) {
   const r = await guard(api.unarchiveTask(id));
   if (r) {
     store.tasks[r.id] = r;
     toast('Task restored');
-  }
-}
-
-export async function archiveAllDone(repoId?: string | null) {
-  const n = archiveCandidates(store.tasks, repoId).length;
-  if (!n) return toast('No done tasks to archive');
-  const r = await guard(api.archiveDone(repoId ?? undefined));
-  if (r) {
-    resetCursor();
-    toast(`Archived ${r.archived} done task${r.archived === 1 ? '' : 's'}`);
-    void refetchAll();
   }
 }
 

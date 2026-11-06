@@ -3,14 +3,9 @@
 import type { TaskDeleteSummary, TaskView } from './types';
 
 /** Why a task cannot be archived or deleted yet (null = it can). Mirrors the server's 409. */
-export function notDoneReason(t: Pick<TaskView, 'done_at'> | null | undefined, verb: 'archive' | 'delete'): string | null {
+export function notDoneReason(t: Pick<TaskView, 'done_at'> | null | undefined, verb: 'delete'): string | null {
   if (!t) return 'No task selected';
-  return t.done_at ? null : `This task is still active: mark it done first (D), then ${verb} it`;
-}
-
-/** Done, not yet archived tasks, optionally of one repo (what "archive all done" would touch). */
-export function archiveCandidates(tasks: Record<string, TaskView>, repoId?: string | null): TaskView[] {
-  return Object.values(tasks).filter((t) => t.done_at && !t.archived_at && (!repoId || t.repo_id === repoId));
+  return t.done_at ? null : `This task is still active: archive it first (A), then ${verb} it`;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

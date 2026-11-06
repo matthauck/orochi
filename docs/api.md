@@ -153,7 +153,7 @@ Request: `{ "path": "/optional/override/root" }` (body may be `{}`).
 ## Tasks
 
 ### `GET /api/tasks?include_done=false&archived=&repo_id=&turn=`
-Query params optional. Default hides done tasks and archived tasks (an archived task is always done). `include_done=true` adds done, not archived tasks. `archived=true` (or `only`) lists only archived tasks; `archived=all` lists archived and not archived (and implies `include_done`); anything else is `400`. Sorted by `updated_at` desc.
+Query params optional. Default hides done tasks and archived tasks (an archived task is always done; since migration 0012 every done task is archived). `include_done=true` adds done, not archived tasks (none in practice). `archived=true` (or `only`) lists only archived tasks; `archived=all` lists archived and not archived (and implies `include_done`); anything else is `400`. Sorted by `updated_at` desc.
 `200` -> `TaskView[]`
 
 ### `POST /api/tasks`
@@ -216,24 +216,24 @@ Where a human can attach to the task's interactive session. Only `claude-tmux` s
 `200` -> `{ "kind": "tmux", "target": "orch-<session id>", "socket": null | "<tmux -L name>", "tmux_bin": "tmux", "command": "tmux attach-session -t orch-01J...", "session_id": "01J..." }`.
 `409` if the latest session uses the headless `claude` harness, or its tmux session is not running (idle-reaped, exited, task done; send a message to start it again). `404` if the task has no session yet. `orch attach <task>` runs `tmux attach-session`, or `switch-client` when already inside tmux (same server). Typing in the pane works, but turns started there are not tracked as "running" by orch (see `crates/orch-harness/PROTOCOL.md`).
 
-### `POST /api/tasks/:id/done`
-Mark done: stop the session, confirm nothing unpushed/unsaved (unless `force`), run teardown, reset and free the slot, prune snapshot refs per retention.
+### `POST /api/tasks/:id/done` (deprecated)
+Alias of `POST /api/tasks/:id/archive` (same `force` handling and response): a task is finished in one step now, so this also archives it.
 Request: `{ "force": false }` (optional body; `?force=true` also works). `done` on an already-done task is a no-op returning the view. The returned task has `slot_id: null`, `turn: "nobody"`.
 `200` -> `TaskView`. `409` with `{"error":{"code":"conflict","message":"unpushed commits (2): ..., uncommitted changes in 1 file(s): notes.txt (pass force=true to discard)"}}` (up to three file names) if unsafe and not forced (nothing is changed and the session keeps running). Snapshot refs are pruned after `snapshot_retention_days` (config, default 7; 0 = immediately). A slot whose directory was deleted (or is no longer a worktree of its own) has nothing to lose: it is forgotten and pruned, and `done` succeeds without `force`.
 
 ### Archive and delete
 
-Done tasks pile up; two ways to clean up. Archive is reversible and only hides; delete removes everything. Both need a finished task: a running, idle or queued task answers `409` (`task X is not done; mark it done first, then archive it`), so clients call `done` first. `TaskView.archived_at` is `null` or a timestamp.
+Archive is the single way to finish a task: it is reversible and hides the task; delete removes everything. Delete needs a finished task (`409` for a running, idle or queued one); archive finishes it first. `TaskView.archived_at` is `null` or a timestamp. Migration 0012 archives tasks that were marked done before this change.
 
 #### `POST /api/tasks/:id/archive`
-Sets `archived_at` (idempotent). Archived tasks are hidden from `GET /api/tasks` unless asked for (see above) and, being done, are never in the inbox; `GET /api/tasks/:id` still returns them. Emits `task_updated` (with `archived_at`) and `inbox_changed`; clients drop archived tasks from default lists/board/tree/palette on seeing `archived_at`.
+Finishes the task if it is not done yet (stop the session, confirm nothing unpushed/unsaved unless `force`, run teardown, reset and free the slot, set `done_at`, prune snapshot refs per retention), then sets `archived_at` (idempotent). `force` is `?force=true` or body `{ "force": true }`; without it a worktree with unsaved work or unpushed commits answers `409` with a description and nothing changes. Unarchiving gives back a finished (done, no worktree) task. Archived tasks are hidden from `GET /api/tasks` unless asked for (see above) and, being done, are never in the inbox; `GET /api/tasks/:id` still returns them. Emits `task_updated` (with `archived_at`) and `inbox_changed`; clients drop archived tasks from default lists/board/tree/palette on seeing `archived_at`.
 `200` -> `TaskView`. `409` if the task is not done.
 
 #### `POST /api/tasks/:id/unarchive`
 Clears `archived_at` (idempotent). `200` -> `TaskView`. Emits `task_updated`.
 
 #### `POST /api/tasks/archive_done`
-Archive every done, not yet archived task. Optional body `{ "repo_id": "01J..." }` limits it to one repo (`404` for an unknown repo). Each task emits `task_updated`.
+(Rarely needed now; the retention sweep uses it.) Archive every done, not yet archived task. Optional body `{ "repo_id": "01J..." }` limits it to one repo (`404` for an unknown repo). Each task emits `task_updated`.
 `200` -> `{ "archived": 3, "task_ids": ["01J...", ...] }`
 
 #### `DELETE /api/tasks/:id[?dry_run=true]`

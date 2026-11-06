@@ -319,7 +319,7 @@ export function createMockApi(): Api {
   versions['T5'] = { '0': {}, '1': {}, live: {} };
 
   // F, G: done tasks (one archived) so archive / unarchive / delete can be tried in mock mode
-  mkTask('T6', 'Bump tokio and fix deprecations', 'R1', 'mhauck/bump-tokio', 'nobody', 'stopped', 86400, { done_at: ago(80000), slot_id: null, slot_name: null, turn_count: 2, seen_turn: 2, usage: mkUsage(120_000, 200_000, 0.9) });
+  mkTask('T6', 'Bump tokio and fix deprecations', 'R1', 'mhauck/bump-tokio', 'nobody', 'stopped', 86400, { done_at: ago(80000), archived_at: ago(80000), slot_id: null, slot_name: null, turn_count: 2, seen_turn: 2, usage: mkUsage(120_000, 200_000, 0.9) });
   put('T6', { type: 'user_message', text: 'Bump tokio to the latest 1.x and fix any deprecation warnings.', queued: false }, ago(90000));
   put('T6', { type: 'assistant_text', message_id: 'm6', text: 'Bumped tokio and replaced the deprecated calls. Committed locally, not pushed yet.', partial: false }, ago(86500));
   versions['T6'] = { '0': {}, '1': {}, '2': {}, live: {} };
@@ -632,15 +632,12 @@ export function createMockApi(): Api {
       held[tid] = list.filter((x) => x !== seq);
       return { restored: withdrawHeld(tid, [seq], 'withdraw') };
     },
-    async markDone(tid) {
-      get(tid);
-      await new Promise((r) => setTimeout(r, 1200)); // a real daemon stops the agent and resets the worktree
-      setTask(tid, { done_at: now(), turn: 'nobody', agent_state: 'stopped', slot_id: null });
-      return { ...tasks[tid] };
-    },
     async archiveTask(tid) {
       const t = get(tid);
-      if (!t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is not done; mark it done first, then archive it`);
+      if (!t.done_at) {
+        await new Promise((r) => setTimeout(r, 1200)); // a real daemon stops the agent and resets the worktree
+        setTask(tid, { done_at: now(), turn: 'nobody', agent_state: 'stopped', slot_id: null });
+      }
       setTask(tid, { archived_at: t.archived_at ?? now() });
       return { ...tasks[tid] };
     },
@@ -649,14 +646,9 @@ export function createMockApi(): Api {
       setTask(tid, { archived_at: null });
       return { ...tasks[tid] };
     },
-    async archiveDone(repo_id) {
-      const ids = Object.values(tasks).filter((t) => t.done_at && !t.archived_at && (!repo_id || t.repo_id === repo_id)).map((t) => t.id);
-      for (const tid of ids) setTask(tid, { archived_at: now() });
-      return { archived: ids.length, task_ids: ids };
-    },
     async deleteTask(tid, dryRun) {
       const t = get(tid);
-      if (!t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is not done; mark it done first, then delete it`);
+      if (!t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is not done; archive it first, then delete it`);
       const pushed = tid === 'T7';
       const summary: TaskDeleteSummary = {
         task_id: tid, title: t.title, dry_run: dryRun, sessions: 1, turns: t.turn_count,

@@ -36,8 +36,8 @@ orch repo add <git-url>  # register a repo; orch repo list
 orch task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] [--worktree] "<prompt>"
 orch task set <task> [--mode <m>] [--model <m>] [--effort <e>] [--clear mode|model|effort]   # applies from the next turn
 orch task list [--all | --archived]
-orch task done <task> [--force]      # stop the session, free the worktree slot
-orch task archive <task>             # hide a done task (reversible); --done [--repo X] archives all done tasks
+orch task archive <task> [--force]   # finish and hide: stop the session, free the worktree slot (reversible); alias: done
+                                     # --done [--repo X] archives any leftover finished tasks
 orch task unarchive <task>
 orch task rm <task> [--yes]          # delete a done/archived task for good: shows what goes, asks first
 orch stop                # gracefully stop the daemon (also `make stop`, `orch daemon --stop`)
@@ -55,7 +55,7 @@ Worktrees: a new task starts at the repo's clone root (`~/src/<host>/<owner>/<re
 
 End-of-turn status: orch asks the agent to finish each reply with an `orch-status: needs_input|done|blocked — reason` line, hides it from the transcript and shows it as "waiting for you" / "ready for review" / "blocked" (with the reason) in the web and TUI and in notifications, instead of a bare "idle" (docs/api.md, "Agent status").
 
-Archive and delete: web/TUI keys `D` done, `A` archive, `U` unarchive, `X` delete (confirm shows what goes and which branch is kept), `space A` archive all done, `g a` show archived. Only done tasks can be archived or deleted; the local branch is deleted only when it is fully pushed or merged, and nothing touches the remote. `archive_done_after_days` in the config auto-archives old done tasks.
+Archive and delete: web/TUI keys `A` archive (one step: stops the agent, frees the worktree slot, hides the task; asks to force when the worktree has unsaved work), `U` unarchive, `X` delete (confirm shows what goes and which branch is kept), `g a` show archived. Only archived (finished) tasks can be deleted; the local branch is deleted only when it is fully pushed or merged, and nothing touches the remote. `archive_done_after_days` in the config auto-archives old done tasks.
 
 Each task shows its context fill ("Context 42%", warn above 80%, red above 95%; the window size comes from Claude) and what it has cost so far in the web task header and the TUI header line; the web status bar sums the loaded tasks (`TaskView.usage`, docs/api.md).
 

@@ -67,7 +67,7 @@ pub enum Msg {
     },
     /// Dry-run summary of deleting a task: opens the confirm overlay.
     DeletePreview(Box<orch_core::TaskDeleteSummary>),
-    DoneConflict {
+    ArchiveConflict {
         task: String,
         message: String,
     },
@@ -125,16 +125,12 @@ pub enum Effect {
         steer: bool,
     },
     Interrupt(String),
-    Done {
+    /// Finish (stop the agent, free the worktree) and archive; `force` discards unsaved work.
+    Archive {
         task: String,
         force: bool,
     },
-    Archive(String),
     Unarchive(String),
-    /// Archive every done task (optionally of one repo).
-    ArchiveDone {
-        repo_id: Option<String>,
-    },
     /// Dry-run delete: fetch the summary for the confirm overlay.
     DeletePreview(String),
     Delete(String),
@@ -321,15 +317,15 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                 action: ConfirmAction::DeleteTask(s.task_id.0.clone()),
             });
         }
-        Msg::DoneConflict { task, message } => {
+        Msg::ArchiveConflict { task, message } => {
             m.overlay = Some(Overlay::Confirm {
-                title: "Force mark done?".into(),
+                title: "Force archive?".into(),
                 lines: vec![
                     message,
                     String::new(),
                     "Forcing discards uncommitted changes and unpushed commits.".into(),
                 ],
-                action: ConfirmAction::ForceDone(task),
+                action: ConfirmAction::ForceArchive(task),
             });
         }
         Msg::Comments { task, list } => {
@@ -545,7 +541,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             m.server_version = Some(version);
             m.conn = Conn::Live;
             fx.push(Effect::Refresh {
-                include_done: m.list.show_done,
+                include_done: false,
                 archived: m.list.show_archived,
             });
             if let Screen::Task(p) = &m.screen {
@@ -1357,22 +1353,6 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             );
             fx.push(Effect::SaveDesktopNotify(m.opts.desktop_notify));
         }
-        "view.showDone" => {
-            m.list.show_done = !m.list.show_done;
-            m.set_toast(
-                if m.list.show_done {
-                    "showing done tasks"
-                } else {
-                    "hiding done tasks"
-                },
-                false,
-            );
-            fx.push(Effect::Refresh {
-                include_done: m.list.show_done,
-                archived: m.list.show_archived,
-            });
-            m.clamp_cursor();
-        }
         "view.showArchived" => {
             m.list.show_archived = !m.list.show_archived;
             m.set_toast(
@@ -1384,21 +1364,17 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 false,
             );
             fx.push(Effect::Refresh {
-                include_done: m.list.show_done,
+                include_done: false,
                 archived: m.list.show_archived,
             });
             m.clamp_cursor();
         }
         "task.archive" => {
             if let Some(t) = task_id {
-                if m.task(&t).is_some_and(|v| v.task.done_at.is_none()) {
-                    m.set_toast(
-                        "task is still active: mark it done first (D), then archive",
-                        true,
-                    );
-                } else {
-                    fx.push(Effect::Archive(t));
-                }
+                fx.push(Effect::Archive {
+                    task: t,
+                    force: false,
+                });
             }
         }
         "task.unarchive" => {
@@ -1406,27 +1382,11 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Unarchive(t));
             }
         }
-        "tasks.archive_done" => {
-            if m.archivable_count(None) == 0 {
-                m.set_toast("no done tasks to archive", false);
-            } else {
-                fx.push(Effect::ArchiveDone { repo_id: None });
-            }
-        }
-        "tasks.archive_done_repo" => {
-            let repo = task_id.and_then(|t| m.task(&t).map(|v| v.task.repo_id.0.clone()));
-            match repo {
-                Some(r) if m.archivable_count(Some(&r)) > 0 => {
-                    fx.push(Effect::ArchiveDone { repo_id: Some(r) })
-                }
-                _ => m.set_toast("no done tasks to archive in this repo", false),
-            }
-        }
         "task.delete" => {
             if let Some(t) = task_id {
                 if m.task(&t).is_some_and(|v| v.task.done_at.is_none()) {
                     m.set_toast(
-                        "task is still active: mark it done first (D), then delete",
+                        "task is still active: archive it first (A), then delete",
                         true,
                     );
                 } else {
@@ -1520,14 +1480,6 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                     kind: InputKind::Rename { task: t },
                     buf,
                 }));
-            }
-        }
-        "task.done" => {
-            if let Some(t) = task_id {
-                fx.push(Effect::Done {
-                    task: t,
-                    force: false,
-                });
             }
         }
         "task.set_mode" | "task.set_model" | "task.set_effort" => {
@@ -2294,7 +2246,7 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 })
             }
             (Some('y'), _) | (_, KeyCode::Enter) => match action {
-                ConfirmAction::ForceDone(t) => fx.push(Effect::Done {
+                ConfirmAction::ForceArchive(t) => fx.push(Effect::Archive {
                     task: t,
                     force: true,
                 }),
@@ -2732,20 +2684,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn done_conflict_asks_to_force() {
+    fn archive_conflict_asks_to_force() {
         let mut m = sample_model();
-        let fx = press(&mut m, "D");
-        assert!(matches!(&fx[..], [Effect::Done { force: false, .. }]));
+        let fx = press(&mut m, "A");
+        assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
         update(
             &mut m,
-            Msg::DoneConflict {
+            Msg::ArchiveConflict {
                 task: "T1".into(),
                 message: "unpushed commits (2)".into(),
             },
         );
         assert!(matches!(m.overlay, Some(Overlay::Confirm { .. })));
         let fx = press(&mut m, "y");
-        assert!(matches!(&fx[..], [Effect::Done { force: true, task }] if task == "T1"));
+        assert!(matches!(&fx[..], [Effect::Archive { force: true, task }] if task == "T1"));
     }
 
     #[test]
@@ -3120,17 +3072,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn archive_and_delete_refuse_active_tasks() {
+    fn delete_refuses_active_tasks_but_archive_finishes_them() {
         let mut m = sample_model();
         press(&mut m, "enter");
-        for k in ["A", "X"] {
-            let fx = press(&mut m, k);
-            assert!(fx.is_empty(), "{k}: {fx:?}");
-            assert!(m
-                .toast
-                .as_ref()
-                .is_some_and(|t| t.error && t.text.contains("mark it done first")));
-        }
+        let fx = press(&mut m, "X");
+        assert!(fx.is_empty(), "delete is not offered while active: {fx:?}");
+        let fx = press(&mut m, "A");
+        assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
     }
 
     #[test]
@@ -3139,7 +3087,7 @@ pub(crate) mod tests {
         finish(&mut m, "T1", false);
         press(&mut m, "enter");
         let fx = press(&mut m, "A");
-        assert!(matches!(&fx[..], [Effect::Archive(t)] if t == "T1"));
+        assert!(matches!(&fx[..], [Effect::Archive { task: t, force: false }] if t == "T1"));
         let fx = press(&mut m, "X");
         assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));
         finish(&mut m, "T1", true);
@@ -3229,23 +3177,6 @@ pub(crate) mod tests {
             }]
         ));
         assert!(!titles(&m).iter().any(|t| t.contains("Refactor config")));
-        // showing done tasks does not reveal archived ones
-        press(&mut m, "space l");
-        m.list.show_done = true;
-        assert!(!titles(&m).iter().any(|t| t.contains("Refactor config")));
-        assert!(titles(&m).iter().any(|t| t.contains("Add retry")));
-    }
-
-    #[test]
-    fn archive_all_done_command() {
-        let mut m = sample_model();
-        let fx = press(&mut m, "space A");
-        assert!(fx.is_empty(), "nothing is done yet");
-        finish(&mut m, "T2", false);
-        let fx = press(&mut m, "space A");
-        assert!(matches!(&fx[..], [Effect::ArchiveDone { repo_id: None }]));
-        assert_eq!(m.archivable_count(Some("R1")), 1);
-        assert_eq!(m.archivable_count(Some("nope")), 0);
     }
 
     #[test]

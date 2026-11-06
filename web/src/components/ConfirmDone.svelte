@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { cancelConfirm, confirmForceDone, ui } from '../lib/app.svelte';
+  import { cancelConfirm, confirmForceArchive, ui } from '../lib/app.svelte';
 
   let btn: HTMLButtonElement | undefined = $state();
   onMount(() => btn?.focus());
@@ -10,7 +10,7 @@
     if (e.key === 'y' || e.key === 'Y' || e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
-      void confirmForceDone();
+      void confirmForceArchive();
     } else if (e.key === 'Escape' || e.key === 'n' || e.key === 'N') {
       e.preventDefault();
       e.stopPropagation();
@@ -24,12 +24,12 @@
 {#if ui.confirm}
   <div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) cancelConfirm(); }}>
     <div class="modal narrow" role="alertdialog" aria-modal="true" aria-labelledby="cd-title" aria-describedby="cd-msg">
-      <h3 id="cd-title">Mark "{ui.confirm.title}" done anyway?</h3>
+      <h3 id="cd-title">Archive "{ui.confirm.title}" anyway?</h3>
       <p id="cd-msg" class="reason">{ui.confirm.message}</p>
-      <p class="dim">Forcing discards uncommitted changes and frees the slot.</p>
+      <p class="dim">Forcing discards uncommitted changes, frees the slot and archives the task.</p>
       <div class="row">
         <button class="ghost" onclick={cancelConfirm}>Cancel <kbd>esc</kbd></button>
-        <button class="danger" bind:this={btn} onclick={() => void confirmForceDone()}>Force done <kbd>y</kbd></button>
+        <button class="danger" bind:this={btn} onclick={() => void confirmForceArchive()}>Force archive <kbd>y</kbd></button>
       </div>
     </div>
   </div>

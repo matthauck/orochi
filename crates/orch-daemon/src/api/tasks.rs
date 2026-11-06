@@ -200,6 +200,7 @@ struct DoneReq {
     force: bool,
 }
 
+/// Deprecated alias of `archive` (a task is finished in one step now).
 pub async fn done(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -208,7 +209,7 @@ pub async fn done(
 ) -> ApiResult<Json<TaskView>> {
     let req: DoneReq = parse_body_or_empty(&body)?;
     let force = req.force || flag(&q, "force");
-    Ok(Json(s.finish_task(&TaskId(id), force).await?))
+    Ok(Json(s.archive_task(&TaskId(id), force).await?))
 }
 
 pub async fn seen(
@@ -311,8 +312,12 @@ pub async fn unsnooze(
 pub async fn archive(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> ApiResult<Json<TaskView>> {
-    Ok(Json(s.archive_task(&TaskId(id)).await?))
+    let req: DoneReq = parse_body_or_empty(&body)?;
+    let force = req.force || flag(&q, "force");
+    Ok(Json(s.archive_task(&TaskId(id), force).await?))
 }
 
 pub async fn unarchive(

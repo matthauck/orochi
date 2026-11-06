@@ -937,10 +937,11 @@ async fn done_releases_slot_and_trims_the_extra_one() {
     wait_for("extra slot removed", || async { !slot.exists() }).await;
     let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
     assert_eq!(slots.as_array().unwrap().len(), 1, "{slots}");
-    // A is gone from the default list, present with include_done
+    // `done` archives: A is gone from the default list, present under archived
+    assert!(done["archived_at"].is_string());
     let (_, list) = e.get("/api/tasks").await;
     assert_eq!(list.as_array().unwrap().len(), 1);
-    let (_, list) = e.get("/api/tasks?include_done=true").await;
+    let (_, list) = e.get("/api/tasks?archived=all").await;
     assert_eq!(list.as_array().unwrap().len(), 2);
     // A's snapshot refs are kept (retention 7d) and idempotent done works
     let (st, _) = e.post(&format!("/api/tasks/{aid}/done"), json!({})).await;
@@ -2229,11 +2230,13 @@ async fn finished_task(e: &Env, rid: &str, prompt: &str, commit: bool, push: boo
             git(&slot, &["push", "-q", "origin", &branch]);
         }
     }
-    let (st, d) = e
-        .post(&format!("/api/tasks/{id}/done?force=true"), Value::Null)
-        .await;
-    assert_eq!(st, 200, "{d}");
-    d
+    // Finish without archiving (the HTTP `done`/`archive` routes both archive now).
+    let view = e
+        .state
+        .finish_task(&orch_core::TaskId(id.clone()), true)
+        .await
+        .unwrap();
+    serde_json::to_value(view).unwrap()
 }
 
 #[tokio::test]
@@ -2244,11 +2247,6 @@ async fn archive_refused_while_running_hidden_and_reversible() {
     let live = e.new_task(&rid, "still going").await;
     let lid = live["id"].as_str().unwrap().to_string();
     e.wait_turns(&lid, 1).await;
-    let (st, err) = e
-        .post(&format!("/api/tasks/{lid}/archive"), json!({}))
-        .await;
-    assert_eq!(st, 409, "{err}");
-    assert!(err["error"]["message"].as_str().unwrap().contains("done"));
     let (st, _) = e.req("DELETE", &format!("/api/tasks/{lid}"), None).await;
     assert_eq!(st, 409, "running tasks cannot be deleted");
 
@@ -2296,6 +2294,34 @@ async fn archive_refused_while_running_hidden_and_reversible() {
     assert!(u["archived_at"].is_null());
     let (_, l) = e.get("/api/tasks?include_done=true").await;
     assert_eq!(ids(&l).len(), 2);
+}
+
+#[tokio::test]
+async fn archive_finishes_a_running_task_with_a_dirty_worktree_only_when_forced() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "archive me").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&id, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    std::fs::write(slot.join("scratch.txt"), "unsaved").unwrap();
+    let (st, err) = e.post(&format!("/api/tasks/{id}/archive"), json!({})).await;
+    assert_eq!(st, 409, "{err}");
+    let cur = e.task(&id).await;
+    assert!(cur["done_at"].is_null() && cur["archived_at"].is_null());
+    assert!(cur["slot_id"].is_string());
+    let (st, a) = e
+        .post(&format!("/api/tasks/{id}/archive?force=true"), Value::Null)
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert!(a["done_at"].is_string() && a["archived_at"].is_string());
+    assert!(a["slot_id"].is_null());
+    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
+    assert_eq!(slots[0]["state"], "free");
+    // the old `done` route is an alias and stays idempotent
+    let (st, _) = e.post(&format!("/api/tasks/{id}/done"), json!({})).await;
+    assert_eq!(st, 200);
 }
 
 #[tokio::test]

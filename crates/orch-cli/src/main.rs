@@ -220,21 +220,17 @@ enum TaskCommand {
         #[arg(long, conflicts_with = "all")]
         archived: bool,
     },
-    /// Mark a task done: stop its session and release its worktree slot.
-    Done {
-        /// Task id, or a unique part of its id or title.
-        task: String,
-        /// Discard unsaved work in the worktree.
-        #[arg(long)]
-        force: bool,
-    },
-    /// Archive a done task (reversible; hides it from lists, board and inbox). Running or idle
-    /// tasks are refused: mark them done first (`orch task done`).
+    /// Archive a task: stop its session, release its worktree slot and hide it from lists, board
+    /// and inbox (reversible with `unarchive`). `done` is an alias.
+    #[command(alias = "done")]
     Archive {
         /// Task id, or a unique part of its id or title.
         #[arg(required_unless_present = "done", conflicts_with = "done")]
         task: Option<String>,
-        /// Archive every done task instead.
+        /// Discard unsaved work in the worktree.
+        #[arg(long)]
+        force: bool,
+        /// Archive every already-finished task instead.
         #[arg(long)]
         done: bool,
         /// With --done: only tasks of this repo (name or id).
@@ -997,16 +993,12 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 .await?;
             print_draft_created(&d);
         }
-        TaskCommand::Done { task, force } => {
-            let id = resolve_task(&client, &task).await?;
-            let path = format!(
-                "/api/tasks/{id}/done{}",
-                if force { "?force=true" } else { "" }
-            );
-            let v = client.call("POST", &path, None).await?;
-            println!("done  {}  {}", id, v["title"].as_str().unwrap_or(""));
-        }
-        TaskCommand::Archive { task, done, repo } => {
+        TaskCommand::Archive {
+            task,
+            force,
+            done,
+            repo,
+        } => {
             if done {
                 let mut body = json!({});
                 if let Some(r) = repo {
@@ -1028,9 +1020,11 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                     "unarchived",
                 )
                 .await?;
-                let v = client
-                    .call("POST", &format!("/api/tasks/{id}/archive"), None)
-                    .await?;
+                let path = format!(
+                    "/api/tasks/{id}/archive{}",
+                    if force { "?force=true" } else { "" }
+                );
+                let v = client.call("POST", &path, None).await?;
                 println!("archived  {}  {}", id, v["title"].as_str().unwrap_or(""));
             }
         }

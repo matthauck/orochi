@@ -167,10 +167,9 @@ describe('archive / delete bindings', () => {
       for (const x of ks.slice(1)) r = k.feed(x);
       return r;
     };
-    expect(feed('A')).toMatchObject({ kind: 'match', command: 'task.archive' });
     expect(feed('U')).toMatchObject({ kind: 'match', command: 'task.unarchive' });
     expect(feed('X')).toMatchObject({ kind: 'match', command: 'task.delete' });
-    expect(feed('space', 'A')).toMatchObject({ kind: 'match', command: 'tasks.archive_done' });
+    expect(feed('A')).toMatchObject({ kind: 'match', command: 'task.archive' });
     expect(feed('g', 'a')).toMatchObject({ kind: 'match', command: 'view.showArchived' });
     // lowercase keys keep their old meaning
     expect(feed('space', 'a')).toMatchObject({ command: 'pr.address' });

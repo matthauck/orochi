@@ -145,10 +145,9 @@ export interface Api {
   interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string }> }>;
   /** Take back one queued message (409 if it was already delivered). */
   withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string }> }>;
-  markDone(id: string, force?: boolean): Promise<TaskView>;
-  archiveTask(id: string): Promise<TaskView>;
+  /** Finish (if not done) and hide; 409 on unsaved work unless `force`. */
+  archiveTask(id: string, force?: boolean): Promise<TaskView>;
   unarchiveTask(id: string): Promise<TaskView>;
-  archiveDone(repo_id?: string): Promise<{ archived: number; task_ids: string[] }>;
   deleteTask(id: string, dryRun: boolean): Promise<TaskDeleteSummary>;
   markSeen(id: string): Promise<{ seen_turn: number }>;
   transcript(
@@ -332,10 +331,8 @@ export function createHttpApi(): Api {
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
-    markDone: (id, force = false) => req('POST', `/api/tasks/${id}/done`, { force }),
-    archiveTask: (id) => req('POST', `/api/tasks/${id}/archive`),
+    archiveTask: (id, force = false) => req('POST', `/api/tasks/${id}/archive`, { force }),
     unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),
-    archiveDone: (repo_id) => req('POST', '/api/tasks/archive_done', repo_id ? { repo_id } : {}),
     deleteTask: (id, dryRun) => req('DELETE', `/api/tasks/${id}${qs({ dry_run: dryRun || undefined })}`),
     markSeen: (id) => req('POST', `/api/tasks/${id}/seen`),
     transcript: (id, after = 0, limit = 500) =>

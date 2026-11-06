@@ -332,7 +332,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `ctrl-enter` | send pending comments as steering |
 | `o` · `w` | open in Helix · open in web |
 | `s` · `*` · `m` | snooze · watch author · mute author |
-| `D` | mark done and release slot |
+| `A` | archive: stop the agent, release the slot, hide the task (`U` unarchives) |
 | `:` | command line (`:push`, `:pr open`, `:rules`, `:slot reset`) |
 
 Keybindings are configurable in `keys.toml`, mapping keys to command ids.
