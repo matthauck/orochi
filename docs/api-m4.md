@@ -35,7 +35,7 @@ A slot is `dirty` when releasing it failed (teardown hook error, git error). Dir
 { "id": 12, "rule": "pre-review watched authors", "event": "ReviewRequested",
   "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 42 } | null,
   "head_sha": "abc123|null",
-  "outcome": "fired",   // fired | skipped_rate_limit | skipped_dedupe | skipped_capacity | skipped_no_repo | skipped_existing_task | skipped_no_task | failed
+  "outcome": "fired",   // fired | skipped_rate_limit | skipped_dedupe | skipped_capacity | skipped_no_repo | skipped_existing_task | skipped_no_task | skipped_branch_in_use | failed
   "action": "start_task",           // start_task | wake_task | notify | tag
   "task_id": "01J...|null", "detail": "started review task", "at": "..." }
 
@@ -94,7 +94,7 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 
 `do` (exactly one):
 - `start_task = { kind = "review"|"triage"|"work" (default review), prompt }`: open a task for the PR like `POST /api/prs/.../task` (requires a registered repo and no open task of that kind for the PR) and send the rendered prompt. (A legacy `draft_only` key is accepted and ignored.)
-- `wake_task = { prompt, kind?, start_if_missing? }`: send the rendered prompt to the PR's newest open task (`kind = "review"`: review/triage tasks only; `"work"`: any other kind); if there is none, start a task of that kind (default `work`), unless `start_if_missing = false` (then `skipped_no_task`). Waking a review task on `PushedToPr` first moves its worktree to the new head when the agent is idle and the worktree is clean (the firing's `detail` says so; a note is added to the transcript).
+- `wake_task = { prompt, kind?, start_if_missing? }`: send the rendered prompt to the PR's newest open task (`kind = "review"`: review/triage tasks only; `"work"`: any other kind); if there is none, start a task of that kind (default `work`), unless `start_if_missing = false` (then `skipped_no_task`). If the PR's head branch is checked out in a worktree that no orch task owns (a plain `claude` session, an ad-hoc worktree), nothing is started: `skipped_branch_in_use`, with the worktree path in `detail`. A task's `branch` is kept in step with what its worktree has checked out (updated after each turn), and tasks are matched to a PR through the branch their worktree currently has. Waking a review task on `PushedToPr` first moves its worktree to the new head when the agent is idle and the worktree is clean (the firing's `detail` says so; a note is added to the transcript).
 - `notify = { title?, body? }`: push notification (templated), toggle `[notifications.kinds] rule`.
 - `tag = { tag = "watch"|"mute"|"priority" }`: add the tag to the PR author.
 

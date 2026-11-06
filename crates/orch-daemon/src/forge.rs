@@ -871,23 +871,34 @@ impl AppState {
         if pr.head_ref.is_empty() {
             return Ok(vec![]);
         }
-        let mut tasks: Vec<_> = self
+        let all = self
             .store
             .list_tasks(&orch_store::TaskFilter {
                 archived: orch_store::ArchivedFilter::All,
                 repo_id: Some(repo_id.clone()),
                 ..Default::default()
             })
-            .await?
-            .into_iter()
-            .filter(|t| {
-                !matches!(
-                    t.kind,
-                    orch_core::TaskKind::Review | orch_core::TaskKind::Triage
-                ) && t.branch.as_deref() == Some(pr.head_ref.as_str())
-                    && t.pr_number.map_or(true, |n| n == pr.number)
-            })
+            .await?;
+        let is_work = |t: &orch_core::Task| {
+            !matches!(
+                t.kind,
+                orch_core::TaskKind::Review | orch_core::TaskKind::Triage
+            ) && t.pr_number.map_or(true, |n| n == pr.number)
+        };
+        let mut tasks: Vec<_> = all
+            .iter()
+            .filter(|t| is_work(t) && t.branch.as_deref() == Some(pr.head_ref.as_str()))
+            .cloned()
             .collect();
+        // The agent may have switched branches since the task was created: the worktree's
+        // current branch is what counts.
+        if tasks.is_empty() {
+            if let BranchHolder::Task(id) = self.branch_holder(repo_id, &pr.head_ref).await {
+                if let Some(t) = all.iter().find(|t| t.id == id && is_work(t)) {
+                    tasks.push(t.clone());
+                }
+            }
+        }
         tasks.sort_by_key(|t| {
             (
                 t.archived_at.is_some(),
@@ -896,6 +907,40 @@ impl AppState {
             )
         });
         Ok(tasks)
+    }
+
+    /// Who has `branch` checked out in one of the repo's worktrees (one `worktree list`).
+    pub(crate) async fn branch_holder(
+        &self,
+        repo_id: &orch_core::RepoId,
+        branch: &str,
+    ) -> BranchHolder {
+        let Ok(repo) = self.store.get_repo(repo_id).await else {
+            return BranchHolder::Nobody;
+        };
+        let Ok(worktrees) = orch_git::checked_out_branches(&repo.bare_path).await else {
+            return BranchHolder::Nobody;
+        };
+        let canon =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let slots = self.store.list_slots(repo_id).await.unwrap_or_default();
+        let mut other = None;
+        for (path, b) in worktrees.into_iter().filter(|(_, b)| b == branch) {
+            let _ = b;
+            let c = canon(&path);
+            match slots.iter().find(|s| canon(&s.path) == c) {
+                Some(s) if s.leased_task.is_some() => {
+                    if let Some(id) = s.leased_task.clone() {
+                        return BranchHolder::Task(id);
+                    }
+                }
+                _ => other = other.or(Some(path)),
+            }
+        }
+        match other {
+            Some(p) => BranchHolder::Other(p),
+            None => BranchHolder::Nobody,
+        }
     }
 
     /// My PR's head branch equals a task's branch (the agent opened the PR itself): record the
@@ -1027,6 +1072,15 @@ fn open_feedback(detail: &serde_json::Value) -> String {
             lines.join("\n")
         )
     }
+}
+
+/// Who has a branch checked out in a repo's worktrees.
+pub(crate) enum BranchHolder {
+    Nobody,
+    /// A slot leased to this orch task.
+    Task(orch_core::TaskId),
+    /// A worktree no orch task owns (plain `claude` session, ad-hoc worktree).
+    Other(std::path::PathBuf),
 }
 
 impl AppState {

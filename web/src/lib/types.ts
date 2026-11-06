@@ -485,7 +485,7 @@ export interface SendCommentsResult {
 
 export type FiringOutcome =
   | 'fired' | 'skipped_rate_limit' | 'skipped_dedupe' | 'skipped_capacity' | 'skipped_no_repo'
-  | 'skipped_existing_task' | 'skipped_no_task' | 'failed';
+  | 'skipped_existing_task' | 'skipped_no_task' | 'skipped_branch_in_use' | 'failed';
 export interface RuleFiring {
   id: number;
   rule: string;

@@ -49,6 +49,7 @@ impl AppState {
             self.publish(Event::InboxChanged);
             return Ok(Some(rec));
         };
+        self.sync_task_branch(&task, &slot.path).await;
         let base = self.refresh_base(&task, &slot.path).await;
         let parent = match self.store.latest_turn(task_id).await? {
             Some(t) => t.snapshot_ref.unwrap_or_else(|| base.clone()),
@@ -102,6 +103,25 @@ impl AppState {
         self.emit_task_updated_quiet(task_id).await;
         self.publish(Event::InboxChanged);
         Ok(Some(rec))
+    }
+
+    /// The agent may have switched branches in the slot: make `task.branch` follow what is
+    /// checked out (detached HEAD keeps the stored value).
+    pub(crate) async fn sync_task_branch(&self, task: &Task, slot_path: &std::path::Path) {
+        let Ok(Some(cur)) = orch_git::current_branch(slot_path).await else {
+            return;
+        };
+        if task.branch.as_deref() == Some(cur.as_str()) {
+            return;
+        }
+        let patch = orch_store::TaskPatch {
+            branch: Some(Some(cur)),
+            ..Default::default()
+        };
+        match self.store.update_task(&task.id, &patch).await {
+            Ok(_) => self.emit_task_updated_quiet(&task.id).await,
+            Err(e) => tracing::warn!(task = %task.id, error = %e, "updating task branch failed"),
+        }
     }
 
     /// After a harness `TurnEnd`: always record a turn.

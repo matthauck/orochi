@@ -90,6 +90,12 @@ pub async fn prepare_slot_for_pr(
         tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
     }
     fetch_pr_head(slot_path, number).await?;
+    if let Some(other) = crate::repo::branch_in_other_worktree(slot_path, branch).await? {
+        return Err(GitError::Layout(format!(
+            "branch {branch} is already checked out in the worktree at {}",
+            other.display()
+        )));
+    }
     let local = format!("refs/heads/{branch}");
     let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
     run(

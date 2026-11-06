@@ -1136,6 +1136,7 @@ pub fn firing_badge(o: FiringOutcome) -> (String, Tone) {
         FiringOutcome::SkippedNoRepo => ("no repo".into(), Tone::Warn),
         FiringOutcome::SkippedExistingTask => ("has task".into(), Tone::Dim),
         FiringOutcome::SkippedNoTask => ("no task".into(), Tone::Dim),
+        FiringOutcome::SkippedBranchInUse => ("branch in use".into(), Tone::Dim),
     }
 }
 

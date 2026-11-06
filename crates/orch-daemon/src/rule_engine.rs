@@ -527,6 +527,25 @@ impl AppState {
                     return fired(Some(t.id), detail);
                 }
                 let k = kind.unwrap_or(TaskKind::Work);
+                if *start_if_missing && !matches!(k, TaskKind::Review | TaskKind::Triage) {
+                    if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(&n.key).await) {
+                        if !row.head_ref.is_empty() {
+                            if let crate::forge::BranchHolder::Other(p) =
+                                self.branch_holder(rid, &row.head_ref).await
+                            {
+                                return Ok((
+                                    FiringOutcome::SkippedBranchInUse,
+                                    None,
+                                    format!(
+                                        "skipped_branch_in_use ({}): {} is checked out in a worktree no orch task owns",
+                                        p.display(),
+                                        row.head_ref
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
                 if !start_if_missing {
                     return Ok((
                         FiringOutcome::SkippedNoTask,

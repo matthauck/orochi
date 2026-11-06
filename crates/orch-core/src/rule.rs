@@ -15,6 +15,7 @@ pub enum FiringOutcome {
     SkippedNoRepo,
     SkippedExistingTask,
     SkippedNoTask,
+    SkippedBranchInUse,
     Failed,
 }
 

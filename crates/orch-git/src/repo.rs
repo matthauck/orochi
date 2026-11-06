@@ -317,6 +317,38 @@ fn parse_worktree_porcelain(s: &str) -> Vec<WorktreeEntry> {
     out
 }
 
+/// Every worktree of the repo (from the bare repo or any worktree) that has a branch checked
+/// out, as `(path, branch)`. One `worktree list` call.
+pub async fn checked_out_branches(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
+    let out = run(dir, &["worktree", "list", "--porcelain"]).await?;
+    Ok(parse_worktree_porcelain(&out)
+        .into_iter()
+        .filter(|e| !e.bare)
+        .filter_map(|e| e.branch.map(|b| (e.path, b)))
+        .collect())
+}
+
+/// The branch checked out in `dir` (short name); `None` when HEAD is detached.
+pub async fn current_branch(dir: &Path) -> Result<Option<String>> {
+    match run(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await {
+        Ok(b) if !b.is_empty() => Ok(Some(b)),
+        Ok(_) => Ok(None),
+        // `-q` exits 1 with no output when HEAD is detached.
+        Err(GitError::Command { code: Some(1), .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Another worktree (not `dir` itself) that has `branch` checked out, if any.
+pub async fn branch_in_other_worktree(dir: &Path, branch: &str) -> Result<Option<PathBuf>> {
+    let me = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    Ok(checked_out_branches(dir)
+        .await?
+        .into_iter()
+        .find(|(p, b)| b == branch && std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) != me)
+        .map(|(p, _)| p))
+}
+
 /// Slots (worktrees directly under `<repo>/wt/`) known to git, sorted by name.
 pub async fn list_slots(repo: &RepoInfo) -> Result<Vec<SlotInfo>> {
     let out = run(&repo.bare_path, &["worktree", "list", "--porcelain"]).await?;

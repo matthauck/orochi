@@ -803,3 +803,128 @@ do = { wake_task = { prompt = "/re-review-pr {{pr.url}}", kind = "review", start
     );
     assert!(orch_daemon::rules::agent_message("review it").starts_with("You were started"));
 }
+
+#[tokio::test]
+async fn respond_follows_the_branch_the_agent_switched_to() {
+    let cmds = PrCommandsConfig {
+        debounce_secs: 1,
+        ..PrCommandsConfig::default()
+    };
+    let e = setup_with("", cmds).await;
+    let repo = e.add_repo().await;
+    e.poll().await;
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": repo, "prompt": "do it", "worktree": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    let slot = e
+        .state
+        .store
+        .slot_for_task(&tid.as_str().into())
+        .await
+        .unwrap()
+        .unwrap();
+    let original = e.get(&format!("/api/tasks/{tid}")).await.1["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The agent moves to a ticket branch; the next finished turn records it.
+    git(&slot.path, &["switch", "-c", "mh/TICKET-1-feature"]);
+    e.state
+        .send_message(&tid.as_str().into(), "continue".into())
+        .await
+        .unwrap();
+    wait_for("task.branch follows the slot", || async {
+        e.get(&format!("/api/tasks/{tid}")).await.1["branch"] == "mh/TICKET-1-feature"
+    })
+    .await;
+    assert_ne!(original, "mh/TICKET-1-feature");
+    wait_idle(&e, &tid).await;
+
+    let key = PrRef::new("origin", "proj", 1);
+    let mut pr = sample_pr(key.clone(), "me", Utc::now());
+    pr.head_ref = "mh/TICKET-1-feature".into();
+    e.forge.set_pr(pr);
+    e.poll().await;
+    e.forge.update_pr(&key, |d| {
+        d.reviews.push(review_by(
+            21,
+            "bob",
+            orch_forge::ReviewState::ChangesRequested,
+        ));
+        d.updated_at = Utc::now();
+    });
+    e.poll().await;
+    wait_for("firing", || async {
+        e.firings()
+            .await
+            .first()
+            .is_some_and(|f| !f["detail"].as_str().unwrap_or("").is_empty())
+    })
+    .await;
+    let f = e.firings().await;
+    assert_eq!(f[0]["outcome"], "fired", "{f:?}");
+    assert_eq!(f[0]["detail"], "sent message to existing task");
+    assert_eq!(f[0]["task_id"], tid.as_str());
+    let (_, all) = e.get("/api/tasks").await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+}
+
+#[tokio::test]
+async fn respond_skips_when_the_branch_is_checked_out_outside_orch() {
+    let cmds = PrCommandsConfig {
+        debounce_secs: 1,
+        ..PrCommandsConfig::default()
+    };
+    let e = setup_with("", cmds).await;
+    let repo = e.add_repo().await;
+    e.poll().await;
+    // An ad-hoc worktree (a plain claude session, say) has the PR's head branch.
+    let repo_row = e.state.store.get_repo(&repo.as_str().into()).await.unwrap();
+    let ext = e.tmp.path().join("adhoc-wt");
+    git(
+        &repo_row.bare_path,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "mh/TICKET-2-other",
+            ext.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    let key = PrRef::new("origin", "proj", 1);
+    let mut pr = sample_pr(key.clone(), "me", Utc::now());
+    pr.head_ref = "mh/TICKET-2-other".into();
+    e.forge.set_pr(pr);
+    e.poll().await;
+    e.forge.update_pr(&key, |d| {
+        d.reviews.push(review_by(
+            31,
+            "bob",
+            orch_forge::ReviewState::ChangesRequested,
+        ));
+        d.updated_at = Utc::now();
+    });
+    e.poll().await;
+    wait_for("firing", || async {
+        e.firings()
+            .await
+            .first()
+            .is_some_and(|f| !f["detail"].as_str().unwrap_or("").is_empty())
+    })
+    .await;
+    let f = e.firings().await;
+    assert_eq!(f[0]["outcome"], "skipped_branch_in_use", "{f:?}");
+    assert!(
+        f[0]["detail"].as_str().unwrap().contains("adhoc-wt"),
+        "{f:?}"
+    );
+    let (_, all) = e.get("/api/tasks").await;
+    assert_eq!(all.as_array().unwrap().len(), 0, "{all}");
+}

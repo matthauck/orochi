@@ -29,8 +29,9 @@ pub use pool::{
 };
 pub use push::{branch_head, push_commit, push_summary, CommitInfo, FileStat, PushSummary};
 pub use repo::{
-    add_repo, detect_default_branch, discover, ensure_pool, list_slots, Hooks, RepoConfig,
-    RepoInfo, SlotInfo, REFSPEC,
+    add_repo, branch_in_other_worktree, checked_out_branches, current_branch,
+    detect_default_branch, discover, ensure_pool, list_slots, Hooks, RepoConfig, RepoInfo,
+    SlotInfo, REFSPEC,
 };
 pub use slot::{
     fetch, fetch_pr_head, live_base, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr,
