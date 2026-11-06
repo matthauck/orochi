@@ -113,6 +113,11 @@ pub enum Effect {
         allow: bool,
         remember: bool,
     },
+    /// Answer an `AskUserQuestion` prompt (answers keyed by question text).
+    Answer {
+        id: String,
+        answers: serde_json::Map<String, serde_json::Value>,
+    },
     SendMessage {
         task: String,
         text: String,
@@ -1436,6 +1441,27 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             }
         }
         "permission.allow" | "permission.allowAlways" | "permission.deny" => {
+            // A question is answered in a form, not approved; `x` skips it.
+            if let Some(p) = m
+                .focused_permission()
+                .filter(|p| crate::question::is_question_tool(&p.tool))
+            {
+                if id == "permission.deny" {
+                    let pid = p.id.0.clone();
+                    fx.push(Effect::Decide {
+                        id: pid.clone(),
+                        allow: false,
+                        remember: false,
+                    });
+                    m.permissions.retain(|p| p.id.0 != pid);
+                } else {
+                    m.overlay = Some(Overlay::Question(crate::question::QuestionState::new(
+                        p.id.0.clone(),
+                        &p.input,
+                    )));
+                }
+                return;
+            }
             if let Some(p) = m.focused_permission() {
                 let pid = p.id.0.clone();
                 fx.push(Effect::Decide {
@@ -2180,6 +2206,25 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
             }
             m.overlay = Some(Overlay::Setting(st));
         }
+        Overlay::Question(mut st) => match st.key(&k) {
+            crate::question::Outcome::Stay => m.overlay = Some(Overlay::Question(st)),
+            crate::question::Outcome::Close => {}
+            crate::question::Outcome::Skip => {
+                fx.push(Effect::Decide {
+                    id: st.id.clone(),
+                    allow: false,
+                    remember: false,
+                });
+                m.permissions.retain(|p| p.id.0 != st.id);
+            }
+            crate::question::Outcome::Submit(answers) => {
+                fx.push(Effect::Answer {
+                    id: st.id.clone(),
+                    answers,
+                });
+                m.permissions.retain(|p| p.id.0 != st.id);
+            }
+        },
         Overlay::Snooze(target) => {
             let choice = match is_char(&k) {
                 Some('1') => Some(SnoozeChoice::Hour),
@@ -2362,6 +2407,7 @@ pub(crate) mod tests {
                 "enter" => KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
                 "esc" => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
                 "backspace" => KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+                "tab" => KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
                 t if t.starts_with("ctrl-") => KeyEvent::new(
                     KeyCode::Char(t.chars().last().unwrap()),
                     KeyModifiers::CONTROL,
@@ -2500,6 +2546,56 @@ pub(crate) mod tests {
                 ..
             }]
         ));
+    }
+
+    fn question_model() -> Model {
+        let mut m = sample_model();
+        m.permissions[0].tool = "AskUserQuestion".into();
+        m.permissions[0].input = json!({"questions": [
+            {"question": "Which target?", "header": "Target", "multiSelect": false,
+             "options": [{"label": "PR", "description": ""}, {"label": "Branch", "description": ""}]},
+            {"question": "Which checks?", "header": "Checks", "multiSelect": true,
+             "options": [{"label": "Tests", "description": ""}, {"label": "Lint", "description": ""}]}
+        ]});
+        m
+    }
+
+    #[test]
+    fn y_on_question_opens_form_and_answers() {
+        let mut m = question_model();
+        let fx = press(&mut m, "y");
+        assert!(fx.is_empty());
+        assert!(matches!(&m.overlay, Some(Overlay::Question(_))));
+        assert_eq!(m.permissions.len(), 1, "still pending until answered");
+        // Q1: option 2 (row 0 -> "2" picks on the current question), then move to Q2 and pick 1, 2.
+        press(&mut m, "2 j j j");
+        let fx = press(&mut m, "1 2 tab");
+        assert!(fx.is_empty());
+        let fx = press(&mut m, "enter");
+        assert!(
+            matches!(&fx[..], [Effect::Answer { id, answers }]
+                if id == "P1"
+                    && answers.get("Which target?") == Some(&json!("Branch"))
+                    && answers.get("Which checks?") == Some(&json!("Tests, Lint"))),
+            "{fx:?}"
+        );
+        assert!(m.permissions.is_empty());
+        assert!(m.overlay.is_none());
+    }
+
+    #[test]
+    fn x_on_question_skips() {
+        let mut m = question_model();
+        let fx = press(&mut m, "x");
+        assert!(matches!(
+            &fx[..],
+            [Effect::Decide {
+                allow: false,
+                remember: false,
+                ..
+            }]
+        ));
+        assert!(m.permissions.is_empty());
     }
 
     #[test]

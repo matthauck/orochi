@@ -159,7 +159,7 @@ export interface Api {
   listPermissions(): Promise<PendingPermission[]>;
   decidePermission(
     id: string,
-    body: { decision: Decision; message?: string; remember?: boolean },
+    body: { decision: Decision; message?: string; remember?: boolean; answers?: Record<string, string> },
   ): Promise<{ ok: boolean }>;
   inbox(): Promise<InboxItem[]>;
   turns(id: string): Promise<TurnRecord[]>;

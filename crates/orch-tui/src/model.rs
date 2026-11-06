@@ -347,6 +347,8 @@ pub enum Overlay {
         lines: Vec<String>,
         action: ConfirmAction,
     },
+    /// Answer form for an `AskUserQuestion` prompt.
+    Question(crate::question::QuestionState),
 }
 
 #[derive(Debug, Clone)]
@@ -528,6 +530,22 @@ impl Model {
             .iter()
             .filter(|p| p.task_id.as_str() == task)
             .collect()
+    }
+
+    /// `task_badge`, except a task waiting only on agent questions "has a question".
+    pub fn badge_for(&self, t: &TaskView) -> (String, Tone) {
+        let b = task_badge(t);
+        if b.0 == "approve" {
+            let perms = self.permissions_for(t.task.id.as_str());
+            if !perms.is_empty()
+                && perms
+                    .iter()
+                    .all(|p| crate::question::is_question_tool(&p.tool))
+            {
+                return ("has a question".into(), Tone::Warn);
+            }
+        }
+        b
     }
 
     pub fn inbox_count(&self) -> usize {
@@ -757,7 +775,7 @@ impl Model {
     }
 
     fn task_row(&self, t: &TaskView, indent: u8) -> Row {
-        let (badge, tone) = task_badge(t);
+        let (badge, tone) = self.badge_for(t);
         let mut meta = vec![];
         if indent == 0 {
             if let Some(r) = &t.repo_name {
@@ -1093,7 +1111,7 @@ impl Model {
                     detail: format!(
                         "{} · {}",
                         t.repo_name.clone().unwrap_or_default(),
-                        task_badge(t).0
+                        self.badge_for(t).0
                     ),
                     source: "task",
                     action: PaletteAction::Task(t.task.id.0.clone()),

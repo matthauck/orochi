@@ -468,6 +468,35 @@ pub fn transcript_lines(
             } => {
                 in_run = false;
                 gap(&mut out, &mut last_blank);
+                if crate::question::is_question_tool(tool) {
+                    let (state, style) = match decision {
+                        None => ("waiting for you", th.warn),
+                        Some(Decision::Allow) => ("answered", th.ok),
+                        Some(Decision::Deny) => ("skipped", th.err),
+                    };
+                    let qs = crate::question::parse(input);
+                    let first = qs.first().map(|q| q.question.as_str()).unwrap_or("");
+                    out.push(Line::from(vec![
+                        Span::styled("▎ ", th.warn),
+                        Span::styled("question  ", th.warn.add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            truncate(
+                                first,
+                                width.saturating_sub(state.chars().count() + 14).max(10),
+                            ),
+                            th.text,
+                        ),
+                        Span::styled(format!("  {state}"), style),
+                    ]));
+                    for (q, a) in crate::question::given(input) {
+                        out.push(Line::styled(
+                            truncate(&format!("  {q} → {a}"), width.saturating_sub(2).max(10)),
+                            faint,
+                        ));
+                    }
+                    last_blank = false;
+                    continue;
+                }
                 let (state, style) = match decision {
                     None => ("waiting for you", th.warn),
                     Some(Decision::Allow) => ("allowed", th.ok),
@@ -863,5 +892,41 @@ mod tests {
             "{c}"
         );
         assert!(c.contains("▎ boom"), "errors are callouts: {c}");
+    }
+
+    #[test]
+    fn question_prompts_render_as_questions() {
+        let input = json!({"questions": [
+            {"question": "Which db?", "header": "DB", "multiSelect": false,
+             "options": [{"label": "pg", "description": ""}]}],
+            "answers": {"Which db?": "pg"}});
+        let mk = |decision| {
+            vec![e(
+                1,
+                TranscriptKind::PermissionPrompt {
+                    permission_id: "p".into(),
+                    tool: "AskUserQuestion".into(),
+                    input: input.clone(),
+                    decision,
+                },
+            )]
+        };
+        let render = |d| {
+            text(&transcript_lines(
+                &mk(d),
+                80,
+                false,
+                &none(),
+                orch_core::now(),
+            ))
+        };
+        let w = render(None);
+        assert!(w.contains("▎ question  Which db?  waiting for you"), "{w}");
+        let a = render(Some(Decision::Allow));
+        assert!(
+            a.contains("answered") && a.contains("  Which db? → pg"),
+            "{a}"
+        );
+        assert!(render(Some(Decision::Deny)).contains("skipped"));
     }
 }

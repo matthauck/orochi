@@ -9,6 +9,7 @@ pub mod keymap;
 pub mod layout;
 pub mod model;
 pub mod overlay;
+pub mod question;
 pub mod review;
 pub mod settings;
 pub mod term;

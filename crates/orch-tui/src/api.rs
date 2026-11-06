@@ -210,6 +210,15 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 tokio::task::spawn_blocking(move || diff::render_with_delta(&data, width)).await?;
             Ok(vec![Msg::DiffRendered { task, mode, render }])
         }
+        Effect::Answer { id, answers } => {
+            env.send(
+                "POST",
+                &format!("/api/permissions/{id}"),
+                Some(json!({"decision": "allow", "answers": answers})),
+            )
+            .await?;
+            note("answered")
+        }
         Effect::Decide {
             id,
             allow,

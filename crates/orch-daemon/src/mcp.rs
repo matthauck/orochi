@@ -312,7 +312,11 @@ pub async fn mcp_approve(
 /// Fails closed: any error becomes a deny.
 pub fn hook_permission_output(answer: Result<Value, String>) -> Value {
     let decision = match answer {
-        // The daemon echoes the input back unchanged; a bare allow keeps the hook contract minimal.
+        // The daemon echoes the input back unchanged; a bare allow keeps the hook contract
+        // minimal. Answered questions carry their answers.
+        Ok(v) if v["behavior"] == "allow" && v["updatedInput"].get("answers").is_some() => {
+            json!({"behavior": "allow", "updatedInput": v["updatedInput"]})
+        }
         Ok(v) if v["behavior"] == "allow" => json!({"behavior": "allow"}),
         Ok(v) => json!({
             "behavior": "deny",

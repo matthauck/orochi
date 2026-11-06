@@ -1,5 +1,6 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
+import { isQuestionTool } from './questions';
 import { activePrTask } from './prtasks';
 import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
@@ -927,8 +928,28 @@ export function toggleLayout() {
 
 export async function decide(permissionId: string, decision: Decision, remember = false) {
   const p = store.permissions[permissionId];
+  if (p && isQuestionTool(p.tool)) {
+    if (decision === 'allow') {
+      // A question is answered, not approved: bring its card into view instead.
+      const el = document.querySelector<HTMLElement>(`[data-question="${permissionId}"]`);
+      el?.scrollIntoView({ block: 'center' });
+      el?.focus();
+      toast('Pick an answer, then Answer');
+      return;
+    }
+    const r = await guard(api.decidePermission(permissionId, { decision: 'deny', message: 'The user skipped the question.' }));
+    if (r) toast('Skipped the question');
+    return;
+  }
   const r = await guard(api.decidePermission(permissionId, { decision, remember }));
   if (r && p) toast(`${decision === 'allow' ? 'Approved' : 'Denied'} ${p.tool}`);
+}
+
+/** Answer an AskUserQuestion prompt (answers keyed by question text). */
+export async function answerQuestion(permissionId: string, answers: Record<string, string>) {
+  const r = await guard(api.decidePermission(permissionId, { decision: 'allow', answers }));
+  if (r) toast('Answered');
+  return !!r;
 }
 
 export async function sendMessage(taskId: string, text: string, steer = false): Promise<boolean> {

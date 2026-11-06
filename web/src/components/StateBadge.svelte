@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AgentState, Turn } from '../lib/types';
-  let { state = null, turn = null }: { state?: AgentState | null; turn?: Turn | null } = $props();
+  let { state = null, turn = null, question = false }: { state?: AgentState | null; turn?: Turn | null; question?: boolean } = $props();
   const label: Record<AgentState, string> = {
     running: 'Running',
     waiting_permission: 'Needs approval',
@@ -11,7 +11,7 @@
   };
 </script>
 
-{#if state}<span class="b s-{state}"><i></i>{label[state]}</span>{/if}
+{#if state}<span class="b s-{state}"><i></i>{state === 'waiting_permission' && question ? 'Has a question' : label[state]}</span>{/if}
 {#if turn === 'me'}<span class="b t-me">Your turn</span>{/if}
 
 <style>

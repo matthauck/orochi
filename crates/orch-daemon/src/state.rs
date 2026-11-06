@@ -24,6 +24,8 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Resolution {
     pub decision: Decision,
     pub message: Option<String>,
+    /// Tool input to run with instead of the requested one (`AskUserQuestion` answers).
+    pub updated_input: Option<serde_json::Value>,
 }
 
 /// Paths and URLs the daemon advertises (to child processes and clients).
@@ -55,6 +57,8 @@ pub struct AppState {
     pub info: DaemonInfo,
     pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
     pub(crate) waiters: Mutex<HashMap<PermissionId, oneshot::Sender<Resolution>>>,
+    /// `AskUserQuestion` input with the user's answers, staged until the permission resolves.
+    pub(crate) perm_answers: Mutex<HashMap<PermissionId, serde_json::Value>>,
     pub(crate) watchers: Mutex<HashMap<TaskId, JoinHandle<()>>>,
     pub(crate) snapshot_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
     /// Serializes slot leasing / queue dispatch.
@@ -121,6 +125,7 @@ impl AppState {
             info,
             sessions: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
+            perm_answers: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             snapshot_locks: Mutex::new(HashMap::new()),
             queue_lock: tokio::sync::Mutex::new(()),

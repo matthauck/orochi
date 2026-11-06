@@ -8,6 +8,7 @@
   import { inboxEmptyState } from '../lib/inboxempty';
   import { activeHost, draftMode, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
   import { isOpenRow, openTarget } from '../lib/nav';
+  import { isQuestionTool } from '../lib/questions';
   import { draftSignal, prSignal, taskSignal, type Signal } from '../lib/rowsignal';
   import { prSessionBadge } from '../lib/prtasks';
   import RefreshButton from './RefreshButton.svelte';
@@ -164,7 +165,11 @@
       if (p && (p.snoozed || isSnoozed(p, ui.now)) && !s) return { text: 'snoozed', tone: 'dim' };
       return s;
     }
-    if (it.task) return taskSignal(it.task);
+    if (it.task) {
+      const tid = it.task.id;
+      const questions = Object.values(store.permissions).filter((p) => p.task_id === tid && isQuestionTool(p.tool)).length;
+      return taskSignal(it.task, questions);
+    }
     return null;
   }
 </script>

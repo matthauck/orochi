@@ -602,6 +602,19 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                 lines,
             );
         }
+        Overlay::Question(st) => {
+            let w = area.width.saturating_sub(6).clamp(36, 92);
+            let ls = question_lines(st, w.saturating_sub(4) as usize);
+            let h = (ls.len() as u16 + 2).min(area.height);
+            popup(
+                f,
+                centered(area, w, h),
+                "Question from the agent",
+                Some("esc close"),
+                t.accent,
+                ls,
+            );
+        }
         Overlay::Confirm {
             title,
             lines,
@@ -631,6 +644,100 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
             );
         }
     }
+}
+
+/// The answer form: each question with its options, an "Other" field and the Answer button.
+pub fn question_lines(st: &crate::question::QuestionState, width: usize) -> Vec<Line<'static>> {
+    use crate::question::Row;
+    let t = th();
+    let cur = st.current();
+    let mut out: Vec<Line<'static>> = vec![];
+    let marker = |on: bool| if on { "› " } else { "  " };
+    for (qi, q) in st.qs.iter().enumerate() {
+        if qi > 0 {
+            out.push(Line::raw(""));
+        }
+        let mut head = vec![];
+        if !q.header.is_empty() {
+            head.push(Span::styled(format!("{} ", q.header), t.accent));
+        }
+        head.push(Span::styled(q.question.clone(), t.bold()));
+        if q.multi {
+            head.push(Span::styled("  (choose any)", t.faint));
+        }
+        out.push(Line::from(head));
+        for (oi, o) in q.options.iter().enumerate() {
+            let here = cur == Row::Opt(qi, oi);
+            let on = st.picks[qi].labels.contains(&o.label);
+            let mark = match (q.multi, on) {
+                (true, true) => "[x]",
+                (true, false) => "[ ]",
+                (false, true) => "(•)",
+                (false, false) => "( )",
+            };
+            let style = if here {
+                t.accent.add_modifier(Modifier::BOLD)
+            } else {
+                t.text
+            };
+            out.push(Line::from(vec![
+                Span::styled(marker(here), t.accent),
+                Span::styled(format!("{mark} "), if on { t.accent } else { t.dim }),
+                Span::styled(format!("{} ", oi + 1), t.faint),
+                Span::styled(o.label.clone(), style),
+            ]));
+            if !o.description.is_empty() {
+                for l in crate::transcript::wrap(&o.description, width.saturating_sub(10).max(10)) {
+                    out.push(Line::styled(format!("          {l}"), t.dim));
+                }
+            }
+        }
+        let here = cur == Row::Other(qi);
+        let text = &st.picks[qi].other;
+        let mut other = vec![
+            Span::styled(marker(here), t.accent),
+            Span::styled("Other: ", if here { t.accent } else { t.dim }),
+        ];
+        if text.is_empty() && !(here && st.editing) {
+            other.push(Span::styled("type to add details", t.faint));
+        } else {
+            other.push(Span::raw(text.clone()));
+        }
+        if here && st.editing {
+            other.push(Span::styled("▏", t.accent));
+        }
+        out.push(Line::from(other));
+    }
+    out.push(Line::raw(""));
+    let ready = st.answers().is_some();
+    let here = cur == Row::Submit;
+    out.push(Line::from(vec![
+        Span::styled(marker(here), t.accent),
+        Span::styled(
+            "[ Answer ]",
+            match (ready, here) {
+                (true, true) => t.accent.add_modifier(Modifier::BOLD | Modifier::REVERSED),
+                (true, false) => t.accent.add_modifier(Modifier::BOLD),
+                _ => t.faint,
+            },
+        ),
+        Span::styled(
+            if ready {
+                ""
+            } else {
+                "  answer every question first"
+            },
+            t.faint,
+        ),
+    ]));
+    out.push(key_hint(&[
+        ("j/k", "move", t.dim),
+        ("space", "pick", t.dim),
+        ("1-9", "option", t.dim),
+        ("tab", "to Answer", t.dim),
+        ("x", "skip", t.dim),
+    ]));
+    out
 }
 
 fn snake<T: serde::Serialize>(v: &T) -> String {

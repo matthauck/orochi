@@ -262,6 +262,12 @@ Request:
 `remember: true` adds a per-task allowlist entry for this tool (+ exact input pattern for Bash) so repeats auto-approve.
 `200` -> `{ "ok": true }`. `404` if unknown, `409` if already resolved.
 
+Answering Claude's `AskUserQuestion` tool: the optional `answers` field is a map from question text to the answer string (a multi-select answer is the chosen labels joined with `", "`; free text from the "Other" field is appended). It implies `allow` and is only valid with `"decision": "allow"` on an `AskUserQuestion` permission:
+```json
+{ "decision": "allow", "answers": { "Which target?": "Branch", "Which checks?": "Tests, Lint" } }
+```
+`400` for a question text the input does not contain, an empty answer, any decision other than `allow`, or `answers` on another tool. Questions are never remembered (`remember` is ignored; the allowlist never auto-approves them). Skipping a question is a plain `deny`. After answering, the transcript entry's `permission_prompt.input` gains an `answers` map. The `/internal/permissions` response then carries `updatedInput` with the original input plus `answers`.
+
 ## Inbox
 
 ### `GET /api/inbox`

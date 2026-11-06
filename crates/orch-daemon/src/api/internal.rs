@@ -30,7 +30,10 @@ pub async fn permissions(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResu
         )
         .await?;
     Ok(Json(match res.decision {
-        Decision::Allow => json!({"behavior": "allow", "updatedInput": req.input}),
+        Decision::Allow => json!({
+            "behavior": "allow",
+            "updatedInput": res.updated_input.unwrap_or(req.input),
+        }),
         Decision::Deny => json!({
             "behavior": "deny",
             "message": res.message.unwrap_or_else(|| "User denied".into()),

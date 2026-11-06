@@ -9,6 +9,36 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
+/// Claude's tool for asking the user multiple-choice questions. Its "permission" prompt is the
+/// question itself: allowing it carries the answers back as `updatedInput.answers`.
+pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
+
+/// Answers keyed by question text, checked against the questions asked. Multi-select answers
+/// are one string (labels joined with ", "), as Claude expects.
+fn validate_answers(input: &Value, answers: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let asked: Vec<&str> = input
+        .get("questions")
+        .and_then(Value::as_array)
+        .map(|qs| {
+            qs.iter()
+                .filter_map(|q| q.get("question").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if answers.is_empty() {
+        return Err("answers must not be empty".into());
+    }
+    for (q, a) in answers {
+        if !asked.contains(&q.as_str()) {
+            return Err(format!("no such question: {q:?}"));
+        }
+        if !a.as_str().is_some_and(|a| !a.trim().is_empty()) {
+            return Err(format!("answer to {q:?} must be a non-empty string"));
+        }
+    }
+    Ok(())
+}
+
 /// Allowlist pattern for a tool call: the exact command for `Bash`, none otherwise.
 fn pattern_for(tool: &str, input: &Value) -> Option<String> {
     (tool == "Bash")
@@ -72,12 +102,15 @@ impl AppState {
             return Ok(Resolution {
                 decision: Decision::Allow,
                 message: None,
+                updated_input: None,
             });
         }
-        if self
-            .store
-            .is_allowed(&task_id, tool, pattern.as_deref())
-            .await?
+        // A question always reaches the user: allowing it without answers says nothing.
+        if tool != ASK_USER_QUESTION
+            && self
+                .store
+                .is_allowed(&task_id, tool, pattern.as_deref())
+                .await?
         {
             self.audit(
                 "permission_decision",
@@ -88,6 +121,7 @@ impl AppState {
             return Ok(Resolution {
                 decision: Decision::Allow,
                 message: None,
+                updated_input: None,
             });
         }
         let perm = self
@@ -122,9 +156,44 @@ impl AppState {
         let res = rx.await.unwrap_or(Resolution {
             decision: Decision::Deny,
             message: Some("approval cancelled".into()),
+            updated_input: None,
         });
         guard.armed = false;
         Ok(res)
+    }
+
+    /// Answer a pending `AskUserQuestion`: the agent's tool call runs with these answers.
+    pub async fn answer_question(
+        self: &Arc<Self>,
+        id: &PermissionId,
+        answers: serde_json::Map<String, Value>,
+    ) -> ApiResult<()> {
+        let rec = self.store.get_permission(id).await.map_err(|e| match e {
+            orch_store::StoreError::NotFound(_) => {
+                ApiError::NotFound(format!("permission {id} not found"))
+            }
+            other => other.into(),
+        })?;
+        let p = &rec.permission;
+        if p.tool != ASK_USER_QUESTION {
+            return Err(ApiError::BadRequest(format!(
+                "answers only apply to {ASK_USER_QUESTION}, not {}",
+                p.tool
+            )));
+        }
+        validate_answers(&p.input, &answers).map_err(ApiError::BadRequest)?;
+        let mut updated = p.input.clone();
+        if let Some(obj) = updated.as_object_mut() {
+            obj.insert("answers".into(), Value::Object(answers));
+        }
+        lock(&self.perm_answers).insert(id.clone(), updated);
+        let res = self
+            .resolve_permission(id, Decision::Allow, None, false, "user")
+            .await;
+        if res.is_err() {
+            lock(&self.perm_answers).remove(id);
+        }
+        res
     }
 
     /// Resolve a pending permission (user decision, disconnect, restart).
@@ -146,7 +215,7 @@ impl AppState {
                 }
                 other => other.into(),
             })?;
-        if remember && decision == Decision::Allow {
+        if remember && decision == Decision::Allow && rec.permission.tool != ASK_USER_QUESTION {
             let p = &rec.permission;
             self.store
                 .add_allow_rule(
@@ -188,14 +257,23 @@ impl AppState {
     async fn apply_resolution(&self, rec: &PermissionRecord, source: &str, remember: bool) {
         let p = &rec.permission;
         let decision = rec.decision.unwrap_or(Decision::Deny);
+        let staged = lock(&self.perm_answers).remove(&p.id);
+        let updated_input = staged.filter(|_| decision == Decision::Allow);
         match self
             .store
             .find_permission_prompt_entry(&p.task_id, &p.id)
             .await
         {
             Ok(Some(mut e)) => {
-                if let TranscriptKind::PermissionPrompt { decision: d, .. } = &mut e.kind {
+                if let TranscriptKind::PermissionPrompt {
+                    decision: d, input, ..
+                } = &mut e.kind
+                {
                     *d = Some(decision);
+                    // Show the answers with the question in the transcript.
+                    if let Some(u) = &updated_input {
+                        *input = u.clone();
+                    }
                 }
                 match self.store.upsert_transcript(&e).await {
                     Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
@@ -225,6 +303,7 @@ impl AppState {
             let _ = tx.send(Resolution {
                 decision,
                 message: rec.message.clone(),
+                updated_input,
             });
         }
     }

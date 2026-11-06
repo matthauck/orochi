@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, openPr, pendingComments, prForTask, prLabel, setTab, ui } from '../lib/app.svelte';
+  import { isQuestionTool } from '../lib/questions';
+  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, openPr, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
@@ -57,6 +58,11 @@
     setTimeout(() => el?.classList.remove('flash'), 1400);
   }
   const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
+  // Every pending prompt of this task is an AskUserQuestion: say "Has a question", not "Needs approval".
+  const onlyQuestions = $derived.by(() => {
+    const ps = Object.values(store.permissions).filter((p) => p.task_id === task?.id);
+    return !!task && ps.length > 0 && ps.every((p) => isQuestionTool(p.tool));
+  });
 </script>
 
 {#snippet head(title: string, sub: string, mono = false)}
@@ -133,7 +139,7 @@
           </div>
         </div>
         <div class="r2">
-          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
+          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} question={onlyQuestions} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
           <div class="sub">
             <span>{task.repo_name}</span>
             {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}

@@ -22,6 +22,8 @@ struct DecideReq {
     message: Option<String>,
     #[serde(default)]
     remember: bool,
+    /// `AskUserQuestion` only: answers keyed by question text (implies allow).
+    answers: Option<serde_json::Map<String, Value>>,
 }
 
 pub async fn decide(
@@ -30,6 +32,15 @@ pub async fn decide(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let req: DecideReq = parse_body(&body)?;
+    if let Some(answers) = req.answers {
+        if req.decision != Decision::Allow {
+            return Err(crate::error::ApiError::BadRequest(
+                "answers need decision \"allow\"".into(),
+            ));
+        }
+        s.answer_question(&PermissionId(id), answers).await?;
+        return Ok(Json(json!({"ok": true})));
+    }
     s.resolve_permission(
         &PermissionId(id),
         req.decision,

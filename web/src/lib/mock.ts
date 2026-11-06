@@ -383,6 +383,29 @@ export function createMockApi(): Api {
   put('T10', { type: 'assistant_text', message_id: 'm10', text: 'The build is running in the background in watch mode. Tell me when you want me to look at the output.', partial: false }, ago(275));
   versions['T10'] = { '0': {}, '1': {}, live: {} };
 
+  // K: the agent asks a multiple-choice question (AskUserQuestion)
+  mkTask('T11', 'Review my branch', 'R1', 'mhauck/review-branch', 'me', 'waiting_permission', 60, { pending_permissions: 1, turn_count: 0, seen_turn: 0 });
+  put('T11', { type: 'user_message', text: '/review-pr', queued: false }, ago(90));
+  put('T11', { type: 'assistant_text', message_id: 'm11', text: "There's no PR checked out here and I couldn't tell which change you mean.", partial: false }, ago(70));
+  const q11 = {
+    questions: [
+      { question: 'What should I review?', header: 'Target', multiSelect: false, options: [
+        { label: 'A PR number', description: "Give me the PR number (type it in Other). I'll check out its branch in a worktree and review it." },
+        { label: 'A local branch', description: "Give me the branch name (type it in Other). I'll switch to it and review it against its base." },
+        { label: 'My uncommitted changes', description: 'Review the working tree as it is now.' },
+      ] },
+      { question: 'What should I focus on?', header: 'Focus', multiSelect: true, options: [
+        { label: 'Correctness', description: 'Bugs, edge cases, error handling' },
+        { label: 'Tests', description: 'Missing or weak coverage' },
+        { label: 'Style', description: 'Naming and readability' },
+      ] },
+    ],
+  };
+  perms.P11 = { id: 'P11', task_id: 'T11', session_id: 'SES-T11', tool: 'AskUserQuestion', input: q11, requested_at: ago(60) };
+  put('T11', { type: 'tool_use', tool_use_id: 'toolu_q11', name: 'AskUserQuestion', input: q11 }, ago(61));
+  put('T11', { type: 'permission_prompt', permission_id: 'P11', tool: 'AskUserQuestion', input: q11, decision: null }, ago(60));
+  versions['T11'] = { '0': {}, live: {} };
+
   // ---------------- live script for T1 ----------------
   (async () => {
     // Running turn demo: nothing visible yet (indicator: "Thinking…"), then a thinking block, then text.
@@ -654,13 +677,14 @@ export function createMockApi(): Api {
       return { entries, last_seq: transcripts[tid].length };
     },
     async listPermissions() { return Object.values(perms).map((x) => ({ ...x })); },
-    async decidePermission(pid, body: { decision: Decision; message?: string; remember?: boolean }) {
+    async decidePermission(pid, body: { decision: Decision; message?: string; remember?: boolean; answers?: Record<string, string> }) {
       const x = perms[pid];
       if (!x) throw new ApiError(404, 'not_found', `permission ${pid} not found`);
       delete perms[pid];
       const e = transcripts[x.task_id].find((q) => q.type === 'permission_prompt' && q.permission_id === pid);
       if (e && e.type === 'permission_prompt') {
         e.decision = body.decision;
+        if (body.answers) e.input = { ...(e.input as object), answers: body.answers };
         emit({ type: 'transcript_appended', entry: { ...e } });
       }
       emit({ type: 'permission_resolved', permission_id: pid, task_id: x.task_id, decision: body.decision });
@@ -669,7 +693,11 @@ export function createMockApi(): Api {
       if (!left) {
         void (async () => {
           await sleep(800);
-          if (body.decision === 'allow') {
+          if (body.answers) {
+            const picked = Object.entries(body.answers).map(([q, a]) => `${q} ${a}`).join('; ');
+            push(x.task_id, { type: 'tool_result', tool_use_id: 'toolu_q11', ok: true, summary: `User has answered your questions: ${picked}` });
+            await stream(x.task_id, `Thanks. Going with: ${Object.values(body.answers).join(' / ')}.`);
+          } else if (body.decision === 'allow') {
             const tu = id('toolu_');
             push(x.task_id, { type: 'tool_use', tool_use_id: tu, name: x.tool, input: x.input });
             await sleep(1200);

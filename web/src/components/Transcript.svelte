@@ -6,6 +6,8 @@
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
   import Composer from './Composer.svelte';
+  import QuestionCard from './QuestionCard.svelte';
+  import { isQuestionTool } from '../lib/questions';
 
   let { task }: { task: TaskView } = $props();
 
@@ -174,6 +176,9 @@
             </div>
           {:else if e.type === 'permission_prompt'}
             {@const live = e.decision === null && pendingIds.has(e.permission_id) && !task.done_at}
+            {#if isQuestionTool(e.tool)}
+              <QuestionCard permissionId={e.permission_id} input={e.input} decision={e.decision} {live} focus={live && e.permission_id === firstPending} />
+            {:else}
             <div class="perm" class:live class:focus={live && e.permission_id === firstPending}>
               <div class="phead">
                 <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>
@@ -188,6 +193,7 @@
                 </div>
               {/if}
             </div>
+            {/if}
           {:else if e.type === 'system'}
             {#if e.level === 'error' || e.level === 'warning'}
               <div class="callout {e.level}" role={e.level === 'error' ? 'alert' : undefined}>

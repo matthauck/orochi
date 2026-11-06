@@ -58,6 +58,10 @@ Keys are Helix-flavored and use the same command ids as the web client (`web/src
 
 The task header line ends with the context fill and the cost, e.g. `ctx 42%  $0.42` (`ctx 84.1k` while the window is unknown, `ctx ~42%` when the window is assumed; yellow above 80%, red above 95%). The cost is omitted until something has been spent. Values come from `TaskView.usage` (docs/api.md) and update live.
 
+## Agent questions
+
+When the agent calls `AskUserQuestion` the transcript shows a `▎ question` callout (waiting for you / answered / skipped, with the answers once given), the task row says "has a question", and `y` opens the answer form (`x` skips the question, a deny). Keys in the form: `j`/`k` move, `space`/`enter` pick an option (single-select replaces, multi-select toggles), `1`-`9` pick that option of the current question, on the `Other` row `enter` or just typing adds free text (`enter`/`tab`/`esc` end the text), `tab` jumps to the Answer row, `enter` there sends the answers (every question needs one), `x` skips, `esc` closes the form and leaves the question pending.
+
 ## Line comments (steering from the diff)
 
 Same model and endpoints as the web client (`docs/api-m2.md`): comments are anchored to `(snapshot, path, line range, side)` plus the quoted lines, collect as `pending`, and are sent as ONE steering message with `POST /api/tasks/:id/comments/send`. The TUI never composes the message itself: the daemon does (`orch_core::comment::compose_message`, byte-identical to `composeMessage` in `web/src/lib/comments.ts`); the tray preview (`p`) uses that same Rust function.

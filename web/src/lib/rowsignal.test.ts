@@ -26,6 +26,8 @@ describe('taskSignal', () => {
   it('prioritises done, then pending approvals, then agent state', () => {
     expect(taskSignal(t({ done_at: 'x', pending_permissions: 2 }))!.text).toBe('done');
     expect(taskSignal(t({ pending_permissions: 2 }))!.text).toBe('2 need approval');
+    expect(taskSignal(t({ pending_permissions: 1 }), 1)!.text).toBe('has a question');
+    expect(taskSignal(t({ pending_permissions: 2 }), 1)!.text).toBe('2 need approval');
     expect(taskSignal(t({ agent_state: 'running' }))!.live).toBe(true);
     expect(taskSignal(t({ agent_state: null }))).toBeNull();
   });

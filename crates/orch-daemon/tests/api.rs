@@ -746,6 +746,110 @@ async fn permission_roundtrip() {
 }
 
 #[tokio::test]
+async fn ask_user_question_is_answered_through_its_permission() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "ask me")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let input = json!({"questions": [
+        {"question": "Which target?", "header": "Target", "multiSelect": false,
+         "options": [{"label": "A PR number", "description": "x"}, {"label": "A local branch", "description": "y"}]},
+        {"question": "Which checks?", "header": "Checks", "multiSelect": true,
+         "options": [{"label": "Tests", "description": ""}, {"label": "Lint", "description": ""}]}
+    ]});
+    let ask = |input: Value| {
+        let (http, base, sid) = (e.http.clone(), e.base.clone(), session.id.clone());
+        tokio::spawn(async move {
+            http.post(format!("{base}/internal/permissions"))
+                .bearer_auth(TOKEN)
+                .json(&json!({"session_id": sid, "tool_name": "AskUserQuestion", "input": input}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        })
+    };
+    let pending_id = || async {
+        for _ in 0..100 {
+            let (_, list) = e.get("/api/permissions").await;
+            if let Some(p) = list.as_array().and_then(|a| a.first()) {
+                return p["id"].as_str().unwrap().to_string();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no pending question");
+    };
+    let pending = ask(input.clone());
+    let pid = pending_id().await;
+
+    // Bad answers are rejected and leave the question pending.
+    for bad in [
+        json!({"decision": "allow", "answers": {"Nope?": "x"}}),
+        json!({"decision": "allow", "answers": {"Which target?": ""}}),
+        json!({"decision": "allow", "answers": {}}),
+        json!({"decision": "deny", "answers": {"Which target?": "A PR number"}}),
+    ] {
+        let (st, r) = e.post(&format!("/api/permissions/{pid}"), bad).await;
+        assert_eq!(st, 400, "{r}");
+    }
+    assert!(!pending.is_finished());
+
+    let answers = json!({"Which target?": "PR 42", "Which checks?": "Tests, Lint"});
+    let (st, r) = e
+        .post(
+            &format!("/api/permissions/{pid}"),
+            json!({"decision": "allow", "answers": answers, "remember": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    let res = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res["behavior"], "allow");
+    assert_eq!(res["updatedInput"]["answers"], answers);
+    assert_eq!(res["updatedInput"]["questions"], input["questions"]);
+    // The transcript shows the answers with the question.
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let entry = tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["type"] == "permission_prompt" && x["permission_id"] == pid.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(entry["decision"], "allow");
+    assert_eq!(entry["input"]["answers"], answers);
+
+    // Never remembered: the next question asks again.
+    let pending = ask(input.clone());
+    let pid = pending_id().await;
+    let (st, _) = e
+        .post(
+            &format!("/api/permissions/{pid}"),
+            json!({"decision": "deny", "message": "skip"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let res = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res["behavior"], "deny");
+}
+
+#[tokio::test]
 async fn dropped_longpoll_denies_permission() {
     let e = setup().await;
     let repo = e.add_repo().await;

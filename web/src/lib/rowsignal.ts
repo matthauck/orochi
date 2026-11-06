@@ -64,9 +64,11 @@ const STATE_TEXT: Record<AgentState, [string, Tone]> = {
   running: ['running', 'info'], waiting_permission: ['needs approval', 'warn'], waiting_input: ['waiting for you', 'warn'],
   idle: ['idle', 'dim'], errored: ['errored', 'err'], stopped: ['stopped', 'dim'],
 };
-export function taskSignal(t: TaskView): Signal | null {
+/** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */
+export function taskSignal(t: TaskView, questions = 0): Signal | null {
   if (t.archived_at) return { text: 'archived', tone: 'dim' };
   if (t.done_at) return { text: 'done', tone: 'dim' };
+  if (t.pending_permissions > 0 && questions >= t.pending_permissions) return { text: 'has a question', tone: 'warn' };
   if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
   if (!t.agent_state) return null;
   const [text, tone] = STATE_TEXT[t.agent_state];

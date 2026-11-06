@@ -253,6 +253,10 @@ fn draw_top(f: &mut Frame, area: Rect, m: &Model) {
 
 // ---- status line ----
 
+fn is_question(p: &orch_core::model::PendingPermission) -> bool {
+    crate::question::is_question_tool(&p.tool)
+}
+
 /// Key hints for the focused pane: (key, what it does), most useful first.
 pub fn hints(m: &Model) -> Vec<(&'static str, &'static str)> {
     let mut h: Vec<(&'static str, &'static str)> = vec![];
@@ -263,7 +267,9 @@ pub fn hints(m: &Model) -> Vec<(&'static str, &'static str)> {
         Screen::List => {
             h.push(("enter", "open"));
             h.push(("n", "new task"));
-            if m.focused_permission().is_some() || m.focused_draft().is_some() {
+            if m.focused_permission().is_some_and(is_question) {
+                h.extend([("y", "answer"), ("x", "skip")]);
+            } else if m.focused_permission().is_some() || m.focused_draft().is_some() {
                 h.push(("y/x", "approve/deny"));
             }
             h.extend([("s", "snooze"), ("/", "filter")]);
@@ -289,7 +295,9 @@ pub fn hints(m: &Model) -> Vec<(&'static str, &'static str)> {
             ]);
         }
         Screen::Task(p) => {
-            if m.focused_permission().is_some() {
+            if m.focused_permission().is_some_and(is_question) {
+                h.extend([("y", "answer"), ("x", "skip")]);
+            } else if m.focused_permission().is_some() {
                 h.push(("y/x", "allow/deny"));
             }
             h.push(("i", "message"));
@@ -598,7 +606,7 @@ fn task_header(
     w: usize,
 ) -> Vec<Line<'static>> {
     let th = th();
-    let (badge, tone) = task_badge(t);
+    let (badge, tone) = m.badge_for(t);
     let running = t.agent_state == Some(AgentState::Running)
         && t.task.done_at.is_none()
         && t.pending_permissions == 0;
