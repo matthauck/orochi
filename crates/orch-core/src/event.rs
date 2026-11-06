@@ -91,6 +91,16 @@ pub enum Event {
     DraftUpdated {
         draft: crate::Draft,
     },
+    /// A push the notification hub delivered (after coalescing and quiet hours), published for
+    /// any backend including `none`. `route` is an in-app hash route; `kind` is a notify kind
+    /// or `"summary"`.
+    Notification {
+        kind: String,
+        title: String,
+        body: String,
+        route: String,
+        priority: u8,
+    },
     /// M4: a rule matched an event (or was skipped by a limit); see `RuleFiring.outcome`.
     RuleFired {
         firing: crate::RuleFiring,

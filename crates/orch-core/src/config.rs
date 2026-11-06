@@ -234,7 +234,7 @@ impl Default for ForgeConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationsConfig {
-    /// `ntfy` or `none`.
+    /// `ntfy`, `macos` (daemon on the Mac itself) or `none`.
     pub backend: String,
     pub ntfy_url: String,
     pub topic: String,
@@ -386,6 +386,9 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 # ntfy_url = "https://ntfy.sh"
 # topic = "orch-pick-a-long-random-topic"
 # quiet_hours = "22:00-07:00"
+## backend = "macos" shows native notifications when the daemon runs on your Mac (uses
+## terminal-notifier if installed, else osascript). Whatever the backend, the web client and
+## TUI also receive every notification as an event and can show desktop notifications.
 
 ## ---- PR slash commands (these are the defaults; "" turns one off) ----
 ## review: what "Start review" sends. respond: sent to your PR's work session when someone

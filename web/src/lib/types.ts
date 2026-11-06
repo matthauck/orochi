@@ -634,6 +634,7 @@ export type OrchEvent =
   | { type: 'draft_created'; draft: Draft }
   | { type: 'draft_updated'; draft: Draft }
   | { type: 'rule_fired'; firing: RuleFiring }
+  | { type: 'notification'; kind: string; title: string; body: string; route: string; priority: number }
   | { type: 'comment_created'; comment: Comment }
   | { type: 'comment_updated'; comment: Comment }
   | { type: 'comment_deleted'; task_id: string; comment_id: string }

@@ -154,6 +154,13 @@ pub enum Effect {
     },
     /// Fetch `GET /api/options` once.
     LoadOptions,
+    /// Write an OSC 9 desktop notification to the terminal.
+    DesktopNotify {
+        title: String,
+        body: String,
+    },
+    /// Persist the `notify.desktop` toggle.
+    SaveDesktopNotify(bool),
     /// `PATCH /api/tasks/:id` with one setting (`None` clears it back to the default).
     SetSetting {
         task: String,
@@ -663,6 +670,11 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             Some(f) => *f = status,
             None => m.forges.push(status),
         },
+        Event::Notification { title, body, .. } => {
+            if m.opts.desktop_notify {
+                fx.push(Effect::DesktopNotify { title, body });
+            }
+        }
         Event::SessionStateChanged { .. } | Event::TurnSnapshotted { .. } => {}
     }
 }
@@ -1321,6 +1333,18 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "view.listWider" => {
             m.ui.list_adjust = (m.ui.list_adjust + 4).min(60);
             relayout(m);
+        }
+        "notify.desktop" => {
+            m.opts.desktop_notify = !m.opts.desktop_notify;
+            m.set_toast(
+                if m.opts.desktop_notify {
+                    "desktop notifications on (OSC 9: iTerm2, Ghostty, WezTerm)"
+                } else {
+                    "desktop notifications off"
+                },
+                false,
+            );
+            fx.push(Effect::SaveDesktopNotify(m.opts.desktop_notify));
         }
         "view.showDone" => {
             m.list.show_done = !m.list.show_done;
@@ -2349,10 +2373,32 @@ pub(crate) mod tests {
         assert_eq!(task_badge(&mk("running", Some("done"))).0, "running");
     }
 
+    #[test]
+    fn notification_events_respect_the_desktop_toggle() {
+        let ev = || {
+            Msg::Server(Event::Notification {
+                kind: "permission".into(),
+                title: "t".into(),
+                body: "b".into(),
+                route: "#/inbox".into(),
+                priority: 4,
+            })
+        };
+        let mut m = sample_model();
+        assert!(update(&mut m, ev()).is_empty());
+        let mut fx = vec![];
+        run_command(&mut m, "notify.desktop", &mut fx);
+        assert!(m.opts.desktop_notify);
+        assert!(matches!(&fx[..], [Effect::SaveDesktopNotify(true)]));
+        let fx = update(&mut m, ev());
+        assert!(matches!(&fx[..], [Effect::DesktopNotify { .. }]));
+    }
+
     pub fn sample_model() -> Model {
         let mut m = Model::new(Opts {
             delta: false,
             web_base: "http://127.0.0.1:7896".into(),
+            desktop_notify: false,
         });
         m.now = "2026-11-05T12:00:00Z".parse().unwrap();
         let tasks: Vec<TaskView> = vec![

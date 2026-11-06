@@ -5,7 +5,7 @@ import {
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, toggleShowDone,
-  openSettingsPicker, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
+  openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
@@ -203,6 +203,7 @@ export const COMMANDS: Command[] = [
   { id: 'tasks.archive_done', title: 'Archive all done tasks', category: 'Task', run: () => void archiveAllDone() },
   { id: 'tasks.archive_done_repo', title: 'Archive done tasks in this repo', category: 'Task', when: () => !!targetTask(), run: () => void archiveAllDone(targetTask()!.repo_id) },
   { id: 'view.showArchived', title: 'Toggle: show archived tasks', category: 'View', run: () => { toggleShowArchived(); toast(ui.showArchived ? 'Showing archived tasks' : 'Hiding archived tasks'); } },
+  { id: 'notify.desktop', title: 'Toggle desktop notifications', category: 'View', run: () => void toggleDesktopNotify() },
   { id: 'task.snooze', title: 'Snooze…', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
   { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },

@@ -102,16 +102,17 @@ pub enum Link {
 }
 
 impl Link {
-    pub fn url(&self, base: &str) -> String {
-        let base = base.trim_end_matches('/');
+    /// The in-app hash route, independent of where the web client is hosted.
+    pub fn route(&self) -> String {
         match self {
-            Link::Task(id) => format!("{base}/#/task/{id}"),
-            Link::Draft(id) => format!("{base}/#/drafts/{id}"),
-            Link::Pr(k) => format!(
-                "{base}/#/pr/{}/{}/{}/{}",
-                k.forge, k.owner, k.repo, k.number
-            ),
+            Link::Task(id) => format!("#/task/{id}"),
+            Link::Draft(id) => format!("#/drafts/{id}"),
+            Link::Pr(k) => format!("#/pr/{}/{}/{}/{}", k.forge, k.owner, k.repo, k.number),
         }
+    }
+
+    pub fn url(&self, base: &str) -> String {
+        format!("{}/{}", base.trim_end_matches('/'), self.route())
     }
 }
 
@@ -220,6 +221,10 @@ pub struct Push {
     pub click: Option<String>,
     pub priority: u8,
     pub tags: Vec<String>,
+    /// The `NotifyKind` string, or `"summary"` for a multi-item push.
+    pub kind: String,
+    /// In-app hash route (`#/task/<id>`, ...; `#/inbox` for a summary).
+    pub route: String,
 }
 
 /// Delivery backend.
@@ -235,6 +240,136 @@ pub struct NoneNotifier;
 impl Notifier for NoneNotifier {
     async fn send(&self, _push: &Push) -> Result<(), String> {
         Ok(())
+    }
+}
+
+/// Wraps the configured backend and also publishes every delivered push on the event bus as
+/// `Event::Notification`, so connected clients can raise their own desktop notifications. The
+/// bus event is published first and regardless of the backend's outcome.
+pub struct TeeNotifier {
+    inner: Arc<dyn Notifier>,
+    bus: crate::bus::EventBus,
+}
+
+impl TeeNotifier {
+    pub fn new(inner: Arc<dyn Notifier>, bus: crate::bus::EventBus) -> Self {
+        Self { inner, bus }
+    }
+}
+
+#[async_trait]
+impl Notifier for TeeNotifier {
+    async fn send(&self, push: &Push) -> Result<(), String> {
+        self.bus.publish(Event::Notification {
+            kind: push.kind.clone(),
+            title: push.title.clone(),
+            body: push.body.clone(),
+            route: push.route.clone(),
+            priority: push.priority,
+        });
+        self.inner.send(push).await
+    }
+}
+
+/// Native macOS notifications for a daemon running on the Mac itself: `terminal-notifier` when
+/// it is on PATH, else `osascript`. Elsewhere, or with neither binary, warns once and drops.
+pub struct MacosNotifier {
+    web_base: Option<String>,
+    warned: std::sync::atomic::AtomicBool,
+}
+
+impl MacosNotifier {
+    pub fn new(web_base: Option<String>) -> Self {
+        Self {
+            web_base: web_base.filter(|u| !u.is_empty()),
+            warned: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn warn_once(&self, why: &str) {
+        if !self.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!("notifications.backend = macos: {why}; notifications are dropped");
+        }
+    }
+}
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(bin))
+        .find(|p| p.is_file())
+}
+
+/// Argv (after the program name) for `terminal-notifier`.
+pub fn terminal_notifier_args(push: &Push, web_base: Option<&str>) -> Vec<String> {
+    let mut a = vec![
+        "-title".to_string(),
+        "orch".into(),
+        "-subtitle".into(),
+        push.title.clone(),
+        "-message".into(),
+        if push.body.is_empty() {
+            " ".to_string()
+        } else {
+            push.body.clone()
+        },
+        "-group".into(),
+        format!("orch-{}-{}", push.kind, push.route),
+    ];
+    if let Some(b) = web_base {
+        a.push("-open".into());
+        a.push(format!("{}/{}", b.trim_end_matches('/'), push.route));
+    }
+    a
+}
+
+/// Argv (after the program name) for `osascript`; title and body travel as script arguments so
+/// nothing needs escaping.
+pub fn osascript_args(push: &Push) -> Vec<String> {
+    vec![
+        "-e".to_string(),
+        "on run argv".into(),
+        "-e".into(),
+        "display notification (item 2 of argv) with title \"orch\" subtitle (item 1 of argv)"
+            .into(),
+        "-e".into(),
+        "end run".into(),
+        push.title.clone(),
+        push.body.clone(),
+    ]
+}
+
+#[async_trait]
+impl Notifier for MacosNotifier {
+    async fn send(&self, push: &Push) -> Result<(), String> {
+        if !cfg!(target_os = "macos") {
+            self.warn_once("not running on macOS");
+            return Ok(());
+        }
+        let (bin, args) = if let Some(p) = find_in_path("terminal-notifier") {
+            (p, terminal_notifier_args(push, self.web_base.as_deref()))
+        } else if let Some(p) = find_in_path("osascript") {
+            (p, osascript_args(push))
+        } else {
+            self.warn_once("neither terminal-notifier nor osascript found on PATH");
+            return Ok(());
+        };
+        let out = tokio::process::Command::new(&bin)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| format!("{}: {e}", bin.display()))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} exited with {}: {}",
+                bin.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
     }
 }
 
@@ -397,6 +532,11 @@ pub fn compose(batch: &[Candidate], web_base: Option<&str>) -> Option<Push> {
             click: first.link.as_ref().zip(web_base).map(|(l, b)| l.url(b)),
             priority: first.kind.priority(),
             tags: vec![first.kind.tag().to_string()],
+            kind: first.kind.as_str().to_string(),
+            route: first
+                .link
+                .as_ref()
+                .map_or_else(|| "#/inbox".to_string(), Link::route),
         });
     }
     let body = items
@@ -410,6 +550,8 @@ pub fn compose(batch: &[Candidate], web_base: Option<&str>) -> Option<Push> {
         click: web_base.map(|b| format!("{}/#/inbox", b.trim_end_matches('/'))),
         priority: top.priority(),
         tags: vec![top.tag().to_string()],
+        kind: "summary".to_string(),
+        route: "#/inbox".to_string(),
     })
 }
 
@@ -553,7 +695,11 @@ impl NotifyHub {
 }
 
 /// Build a hub from config (`none` backend still builds one; pushes go nowhere).
-pub fn hub_from_config(cfg: &NotificationsConfig, data_dir: &std::path::Path) -> NotifyHub {
+pub fn hub_from_config(
+    cfg: &NotificationsConfig,
+    data_dir: &std::path::Path,
+    bus: crate::bus::EventBus,
+) -> NotifyHub {
     let notifier: Arc<dyn Notifier> = match cfg.backend.as_str() {
         "ntfy" if !cfg.topic.is_empty() => Arc::new(NtfyNotifier::new(
             &cfg.ntfy_url,
@@ -564,12 +710,14 @@ pub fn hub_from_config(cfg: &NotificationsConfig, data_dir: &std::path::Path) ->
             tracing::warn!("notifications.backend = ntfy but no topic configured; disabled");
             Arc::new(NoneNotifier)
         }
+        "macos" => Arc::new(MacosNotifier::new(cfg.web_base_url.clone())),
         "none" | "" => Arc::new(NoneNotifier),
         other => {
             tracing::warn!(backend = other, "unknown notifications backend; disabled");
             Arc::new(NoneNotifier)
         }
     };
+    let notifier: Arc<dyn Notifier> = Arc::new(TeeNotifier::new(notifier, bus));
     let mut hc = HubConfig::from_config(cfg);
     hc.held_path = Some(data_dir.join("held-notifications.json"));
     NotifyHub::spawn(notifier, hc, local_clock())
@@ -945,6 +1093,8 @@ mod tests {
             click: Some("http://h:7878/#/task/T1".into()),
             priority: 4,
             tags: vec!["raised_hand".into(), "x".into()],
+            kind: "permission".into(),
+            route: "#/task/T1".into(),
         })
         .await
         .unwrap();
@@ -970,8 +1120,59 @@ mod tests {
                 click: None,
                 priority: 3,
                 tags: vec![],
+                kind: "rule".into(),
+                route: "#/inbox".into(),
             })
             .await
             .is_err());
+    }
+
+    fn sample_push() -> Push {
+        Push {
+            title: "Turn finished: \"quoted\" task".into(),
+            body: "line1\nline2 'x'".into(),
+            click: None,
+            priority: 3,
+            tags: vec![],
+            kind: "turn_finished".into(),
+            route: "#/task/T1".into(),
+        }
+    }
+
+    #[test]
+    fn terminal_notifier_argv() {
+        let p = sample_push();
+        let a = terminal_notifier_args(&p, Some("http://h:1/"));
+        assert_eq!(
+            &a[..6],
+            ["-title", "orch", "-subtitle", &p.title, "-message", &p.body]
+        );
+        assert_eq!(a[6], "-group");
+        assert_eq!(a[7], "orch-turn_finished-#/task/T1");
+        assert_eq!(&a[8..], ["-open", "http://h:1/#/task/T1"]);
+        assert_eq!(terminal_notifier_args(&p, None).len(), 8);
+    }
+
+    #[test]
+    fn osascript_argv_needs_no_escaping() {
+        let p = sample_push();
+        let a = osascript_args(&p);
+        assert_eq!(a[a.len() - 2], p.title);
+        assert_eq!(a[a.len() - 1], p.body);
+        assert!(a.iter().any(|x| x.contains("item 2 of argv")));
+        // The script text never embeds the title/body.
+        assert!(!a[..a.len() - 2].iter().any(|x| x.contains("quoted")));
+    }
+
+    #[test]
+    fn routes() {
+        assert_eq!(
+            Link::Task(TaskId::from("T1".to_string())).route(),
+            "#/task/T1"
+        );
+        assert_eq!(
+            Link::Pr(PrKey::new("github", "o", "r", 1)).route(),
+            "#/pr/github/o/r/1"
+        );
     }
 }

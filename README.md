@@ -83,7 +83,7 @@ host = "github.com"                 # or a GHE host
 exclude_owners = ["example-org"]         # owners/orgs that are never queried
 ```
 
-It uses `GH_TOKEN` / `GITHUB_TOKEN` or your `gh auth login`. Add the repos you review with `orch repo add` so review tasks can be opened from a PR. Notifications (ntfy), rules, drafts and the webhook accelerator are in [docs/configuration.md](docs/configuration.md).
+It uses `GH_TOKEN` / `GITHUB_TOKEN` or your `gh auth login`. Add the repos you review with `orch repo add` so review tasks can be opened from a PR. Notifications (ntfy, native macOS, or browser/terminal desktop notifications, no push service needed), rules, drafts and the webhook accelerator are in [docs/configuration.md](docs/configuration.md).
 
 ### Using the inbox
 

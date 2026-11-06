@@ -23,7 +23,44 @@ fn opts_for(conn: &Connection) -> Opts {
     Opts {
         delta: find_in_path("delta").is_some(),
         web_base: conn.web_base.clone(),
+        desktop_notify: notify_pref_path().is_some_and(|p| p.exists()),
     }
+}
+
+/// Marker file persisting the `notify.desktop` toggle (present = on).
+fn notify_pref_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))?;
+    Some(base.join("orch").join("tui-desktop-notify"))
+}
+
+fn save_notify_pref(on: bool) {
+    let Some(p) = notify_pref_path() else { return };
+    if on {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&p, "1\n");
+    } else {
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+/// OSC 9 desktop notification (iTerm2, Ghostty, WezTerm): `ESC ] 9 ; <title>: <body> BEL`, with
+/// control characters (which could end or inject escape sequences) replaced by spaces.
+pub fn osc9(title: &str, body: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    };
+    let text = if body.trim().is_empty() {
+        clean(title)
+    } else {
+        format!("{}: {}", clean(title), clean(body))
+    };
+    format!("\x1b]9;{text}\x07")
 }
 
 /// Interactive-run settings that come from flags / config rather than the daemon.
@@ -149,6 +186,13 @@ async fn event_loop(
                         Ok(()) => model.set_toast(format!("opened {u}"), false),
                         Err(e) => model.set_toast(format!("cannot open browser: {e}"), true),
                     },
+                    Effect::DesktopNotify { title, body } => {
+                        use std::io::Write;
+                        let mut out = std::io::stdout();
+                        let _ = out.write_all(osc9(&title, &body).as_bytes());
+                        let _ = out.flush();
+                    }
+                    Effect::SaveDesktopNotify(on) => save_notify_pref(on),
                     Effect::OpenHelix(p) => {
                         let note = open_helix(terminal, paused, &p, mouse).await;
                         match note {
@@ -409,4 +453,15 @@ pub fn render_text(model: &Model, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(backend).expect("TestBackend is infallible");
     let _ = terminal.draw(|f| ui::draw(f, model));
     ui::buffer_text(terminal.backend().buffer())
+}
+
+#[cfg(test)]
+mod osc9_tests {
+    use super::osc9;
+
+    #[test]
+    fn osc9_strips_control_chars() {
+        assert_eq!(osc9("T\x1b[31m", "a\nb\x07c"), "\x1b]9;T [31m: a b c\x07");
+        assert_eq!(osc9("only", " "), "\x1b]9;only\x07");
+    }
 }

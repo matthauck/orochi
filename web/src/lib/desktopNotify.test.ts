@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { notifyTag, readEnabled, safeRoute, shouldShow, STORAGE_KEY, support, writeEnabled } from './desktopNotify';
+
+function mem() {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+  };
+}
+
+describe('desktop notification helpers', () => {
+  it('toggle is off by default and round-trips', () => {
+    const s = mem();
+    expect(readEnabled(s)).toBe(false);
+    writeEnabled(true, s);
+    expect(s.getItem(STORAGE_KEY)).toBe('1');
+    expect(readEnabled(s)).toBe(true);
+    writeEnabled(false, s);
+    expect(readEnabled(s)).toBe(false);
+  });
+
+  it('survives throwing or missing storage', () => {
+    const bad = {
+      getItem: () => { throw new Error('blocked'); },
+      setItem: () => { throw new Error('blocked'); },
+      removeItem: () => { throw new Error('blocked'); },
+    };
+    expect(readEnabled(bad)).toBe(false);
+    expect(() => writeEnabled(true, bad)).not.toThrow();
+    expect(readEnabled(null)).toBe(false);
+  });
+
+  it('tag combines kind and route', () => {
+    expect(notifyTag('permission', '#/task/T1')).toBe('orch:permission:#/task/T1');
+  });
+
+  it('shows only when enabled, granted and the app is hidden or unfocused', () => {
+    const base = { enabled: true, permission: 'granted' as const, visibility: 'hidden', hasFocus: false };
+    expect(shouldShow(base)).toBe(true);
+    expect(shouldShow({ ...base, visibility: 'visible', hasFocus: false })).toBe(true);
+    expect(shouldShow({ ...base, visibility: 'hidden', hasFocus: true })).toBe(true);
+    expect(shouldShow({ ...base, visibility: 'visible', hasFocus: true })).toBe(false);
+    expect(shouldShow({ ...base, enabled: false })).toBe(false);
+    expect(shouldShow({ ...base, permission: 'default' })).toBe(false);
+    expect(shouldShow({ ...base, permission: 'denied' })).toBe(false);
+    expect(shouldShow({ ...base, permission: undefined })).toBe(false);
+  });
+
+  it('explains unsupported cases', () => {
+    expect(support({ hasApi: false, secure: true, permission: undefined }).state).toBe('unsupported');
+    const ins = support({ hasApi: true, secure: false, permission: 'default' });
+    expect(ins.state).toBe('insecure');
+    expect(ins.note).toContain('needs https or localhost, e.g. an ssh tunnel or Tailscale serve');
+    const den = support({ hasApi: true, secure: true, permission: 'denied' });
+    expect(den.state).toBe('denied');
+    expect(den.note).toContain('System Settings');
+    expect(support({ hasApi: true, secure: true, permission: 'default' }).state).toBe('default');
+    expect(support({ hasApi: true, secure: true, permission: 'granted' }).state).toBe('granted');
+  });
+
+  it('only accepts in-app hash routes', () => {
+    expect(safeRoute('#/task/T1')).toBe('#/task/T1');
+    expect(safeRoute('https://evil.example')).toBeNull();
+  });
+});

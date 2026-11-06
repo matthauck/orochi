@@ -366,7 +366,7 @@ Event types (`type`) and payloads:
 | `diff_changed` | `{ "task_id" }` (live diff changed; debounced ~500ms; refetch) |
 | `inbox_changed` | `{}` |
 | `repo_updated` | `{ "repo": Repo }` |
-| `pr_updated`, `forge_status` | M3, see `docs/api-m3.md` |
+| `pr_updated`, `forge_status`, `notification` | M3, see `docs/api-m3.md` |
 | `draft_created`, `draft_updated`, `rule_fired` | M4, see `docs/api-m4.md` |
 
 Example: `{"type":"diff_changed","task_id":"01J..."}`

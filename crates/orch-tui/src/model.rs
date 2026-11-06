@@ -364,6 +364,8 @@ pub struct Opts {
     pub delta: bool,
     /// Web client base for `w` deep links.
     pub web_base: String,
+    /// `notify.desktop`: write an OSC 9 desktop notification for every daemon notification.
+    pub desktop_notify: bool,
 }
 
 #[derive(Debug, Clone)]

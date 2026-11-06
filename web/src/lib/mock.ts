@@ -204,6 +204,7 @@ export function createMockApi(): Api {
     const ctx = (u.context_tokens ?? 18_000) + 6_500;
     setTask(tid, { agent_state: state, turn: 'me', turn_count: n, usage: mkUsage(ctx, u.context_window ?? 200_000, u.cost_usd + 0.04) });
     emit({ type: 'session_state_changed', task_id: tid, session_id: `SES-${tid}`, state, turn: 'me' });
+    emit({ type: 'notification', kind: 'turn_finished', title: `Turn finished: ${t.title}`, body: 'The agent finished and is waiting for you.', route: `#/task/${tid}`, priority: 3 });
   }
 
   // Messages sent while a turn runs are held here (like the daemon does) and delivered when it ends.

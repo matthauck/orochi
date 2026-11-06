@@ -269,7 +269,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.install_all_clone_hooks().await;
     state.start_unstarted_tasks().await;
     spawn_maintenance(state.clone());
-    let hub = notify::hub_from_config(&state.config.notifications, &data_dir);
+    let hub = notify::hub_from_config(&state.config.notifications, &data_dir, state.bus.clone());
     state.set_notifier(hub.clone());
     notify::spawn_task_watcher(
         state.clone(),

@@ -47,6 +47,7 @@ pub static COMMANDS: &[Command] = &[
     c("view.listWider", "Wider list pane", "View"),
     c("view.showDone", "Toggle: show done tasks", "View"),
     c("view.showArchived", "Toggle: show archived tasks", "View"),
+    c("notify.desktop", "Toggle desktop notifications", "View"),
     h("nav.down", "Move down", "Navigate"),
     h("nav.up", "Move up", "Navigate"),
     h("nav.pageDown", "Page down", "Navigate"),

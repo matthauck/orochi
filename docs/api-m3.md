@@ -204,6 +204,7 @@ Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs
 | `pr_updated` | `{ "pr": PrView }` — PR created/changed by a poll, seen, snoozed, retagged. Clients upsert by `(forge, owner, repo, number)`. |
 | `forge_status` | `{ "status": ForgeStatus }` — poll started/finished, errors, rate limit changes |
 | `inbox_changed` | `{}` (existing) — also emitted whenever PR inbox membership may have changed |
+| `notification` | `{ "kind", "title", "body", "route", "priority" }` — every push the notification hub delivers (see "Notifications"), for any backend |
 
 Events are not replayed: refetch `/api/prs`, `/api/inbox`, `/api/forge/status` on (re)connect.
 
@@ -227,7 +228,7 @@ exclude_owners = ["example-org"]    # case-insensitive owner/org logins; default
 
 ```toml
 [notifications]
-backend = "ntfy"               # "ntfy" | "none" (default "none")
+backend = "ntfy"               # "ntfy" | "macos" | "none" (default "none")
 ntfy_url = "https://ntfy.sh"   # server base URL (self-hosted OK)
 topic = "orch-my-secret-topic"
 # token = "tk_..."             # sent as `Authorization: Bearer`
@@ -255,6 +256,8 @@ Pushes fire on transitions into "my move": a permission is requested; an agent t
 - ntfy request: `POST {ntfy_url}/{topic}`, body = message text, headers `Title`, `Click`, `Priority` (1-5), `Tags` (comma separated), and `Authorization: Bearer <token>` when configured. Non-ASCII header values are RFC 2047 base64-encoded (`=?UTF-8?B?...?=`), which ntfy decodes.
 - Deep links (`Click`): `{web_base_url}/#/task/<task_id>`, `{web_base_url}/#/pr/<forge>/<owner>/<repo>/<number>`, and `{web_base_url}/#/inbox` for summaries. **The web client must route these hash URLs.** Without `web_base_url` no `Click` header is sent.
 - Kinds -> priority/tags: permission 4 `raised_hand`; turn_finished 3 `white_check_mark`; changes_requested 4 `warning`; ci_failed 4 `x`; review_requested 3 `eyes`. A summary uses the highest priority of its members.
+- Backend `macos` (a daemon running on the Mac itself): uses `terminal-notifier` when it is on PATH (`-title orch -subtitle <title> -message <body> -group <kind+route>`, plus `-open <web_base_url>/<route>` when `web_base_url` is set), else `osascript` with the title and body passed as script arguments (`on run argv` ... `display notification (item 2 of argv) with title "orch" subtitle (item 1 of argv)`), so nothing needs escaping. On other platforms, or with neither binary, it warns once and behaves like `none`.
+- `notification` event: whatever the backend (including `none`), each delivered push (after coalescing, per-kind toggles and quiet hours, including the quiet-hours digest) is also published on the event bus and so sent over `WS /api/events`. `kind` is the notify kind (`permission`, `turn_finished`, `changes_requested`, `ci_failed`, `review_requested`, `draft`, `rule`) or `"summary"` for a multi-item push; `title`/`body` are the push text; `priority` is 1-5; `route` is the in-app hash route (`#/task/<id>`, `#/pr/<forge>/<owner>/<repo>/<n>`, `#/drafts/<id>`, or `#/inbox` for a summary), independent of `web_base_url`. A failing backend does not stop the event. The web client turns it into a browser Notification while the app is in the background (per-device toggle, command `notify.desktop`; needs https or localhost), and `orch tui` can write an OSC 9 terminal notification (`notify.desktop`).
 - Permission pushes contain the task title and tool name only (never tool input). Delivery failures are logged and never block the daemon.
 
 ## Implementation notes (no wire deviations)

@@ -615,7 +615,11 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             );
             Ok(vec![Msg::RuleUpdated(rule), Msg::Notice(msg)])
         }
-        Effect::Quit | Effect::OpenHelix(_) | Effect::OpenUrl(_) => Ok(vec![]),
+        Effect::Quit
+        | Effect::OpenHelix(_)
+        | Effect::OpenUrl(_)
+        | Effect::DesktopNotify { .. }
+        | Effect::SaveDesktopNotify(_) => Ok(vec![]),
     }
 }
 

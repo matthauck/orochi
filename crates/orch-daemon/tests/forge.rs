@@ -3,7 +3,7 @@
 
 use chrono::{Duration as CD, Utc};
 use orch_core::config::ForgeConfig;
-use orch_core::Config;
+use orch_core::{Config, Event};
 use orch_daemon::forge::Connector;
 use orch_daemon::notify::{HubConfig, NotifyHub, RecordingNotifier};
 use orch_daemon::{AppState, DaemonInfo};
@@ -686,6 +686,8 @@ async fn notifications_for_review_requests_changes_and_ci() {
         Some("http://web:7878/#/pr/github/acme/widgets/3")
     );
     assert_eq!(p.priority, 3);
+    assert_eq!(p.route, "#/pr/github/acme/widgets/3");
+    assert_eq!(p.kind, "review_requested");
 
     // Changes requested + CI failure on my PR in the same poll -> coalesced into one push.
     e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
@@ -704,6 +706,64 @@ async fn notifications_for_review_requests_changes_and_ci() {
     assert!(p.body.contains("Changes requested: acme/widgets#1"));
     assert!(p.body.contains("CI failed: acme/widgets#1"));
     assert_eq!(p.click.as_deref(), Some("http://web:7878/#/inbox"));
+    assert_eq!((p.kind.as_str(), p.route.as_str()), ("summary", "#/inbox"));
+}
+
+/// Every delivered push is also an `Event::Notification` on the bus, even when the backend fails
+/// and with no `web_base_url`.
+#[tokio::test]
+async fn delivered_notifications_are_broadcast_on_the_bus() {
+    struct Failing;
+    #[async_trait::async_trait]
+    impl orch_daemon::notify::Notifier for Failing {
+        async fn send(&self, _: &orch_daemon::notify::Push) -> Result<(), String> {
+            Err("backend down".into())
+        }
+    }
+    let e = setup().await;
+    let mut rx = e.state.bus.subscribe();
+    e.state.set_notifier(NotifyHub::spawn(
+        Arc::new(orch_daemon::notify::TeeNotifier::new(
+            Arc::new(Failing),
+            e.state.bus.clone(),
+        )),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(100),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    ));
+    let now = Utc::now();
+    e.poll().await;
+    let mut r = sample_pr(PrRef::new("acme", "widgets", 3), "dave", now);
+    r.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(r);
+    e.poll().await;
+    let got = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.recv().await {
+                Ok(Event::Notification {
+                    kind,
+                    title,
+                    route,
+                    priority,
+                    ..
+                }) => return (kind, title, route, priority),
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => panic!("bus closed"),
+            }
+        }
+    })
+    .await
+    .expect("notification event");
+    assert_eq!(got.0, "review_requested");
+    assert_eq!(got.1, "Review requested: acme/widgets#3");
+    assert_eq!(got.2, "#/pr/github/acme/widgets/3");
+    assert_eq!(got.3, 3);
 }
 
 async fn wait_task_idle(e: &Env, id: &str) -> Value {

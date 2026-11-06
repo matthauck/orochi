@@ -196,6 +196,9 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
     case 'rule_fired':
       s.firings = [ev.firing, ...s.firings.filter((f) => f.id !== ev.firing.id)].slice(0, 100);
       return { refetchRules: true };
+    case 'notification':
+      // Side effect only (desktop notification); see app.svelte.ts.
+      return {};
     case 'comment_created':
     case 'comment_updated':
       upsertComment(s, ev.comment);

@@ -14,6 +14,7 @@
   import ConfirmDelete from './components/ConfirmDelete.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
+  import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
   import DraftConfirm from './components/DraftConfirm.svelte';
   import { formatCost, totalCost } from './lib/usage';
 
@@ -150,6 +151,7 @@
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
     <ForgeChip />
+    <DesktopNotifyButton />
     <button class="ghost" onclick={() => openPalette('all')} title="Command palette">
       <span class="hide-sm">Search</span> <kbd>⌘K</kbd>
     </button>

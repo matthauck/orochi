@@ -48,7 +48,7 @@ poll_interval_secs = 0     # default: manual only (refresh button); 300 = every 
 exclude_owners = ["example-org"]
 
 [notifications]
-backend = "ntfy"             # "none" (default) | "ntfy"
+backend = "ntfy"             # "none" (default) | "ntfy" | "macos"
 ntfy_url = "https://ntfy.sh" # or your self-hosted server
 topic = "orch-some-long-random-topic"
 # token = "tk_..."           # for protected topics
@@ -64,6 +64,11 @@ changes_requested = true
 ci_failed = true
 review_requested = true
 ```
+
+No push service? Two native routes:
+
+- `backend = "macos"` on a daemon that runs on your Mac: native notifications via `terminal-notifier` (if installed; clicking opens `web_base_url`) or else `osascript`. On other platforms it warns once and does nothing.
+- Independently of the backend, the web client and TUI receive every delivered notification as a `notification` event. In the web client click the bell in the top bar (or run "Toggle desktop notifications") to allow browser notifications; they show as macOS notifications while orch is in the background, and clicking one opens the task. Browsers only allow this on https or localhost (an ssh tunnel, or Tailscale serve, works for a remote daemon). `orch tui` has the same command (`notify.desktop`, remembered in `~/.config/orch/tui-desktop-notify`) and writes an OSC 9 notification, which iTerm2, Ghostty and WezTerm show as a macOS notification.
 
 Optional webhook accelerator (a separate listener, only `POST /webhook/github`, HMAC-verified; polling remains the baseline):
 

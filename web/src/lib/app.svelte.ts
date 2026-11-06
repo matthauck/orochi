@@ -13,6 +13,7 @@ import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
 import { archiveCandidates, notDoneReason } from './archive';
+import { notifyTag, readEnabled, safeRoute, shouldShow, support, writeEnabled, type Permission, type Support } from './desktopNotify';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
@@ -186,6 +187,68 @@ export const diffSel = $state({
   jumpTo: null as string | null,
 });
 
+// ---------- desktop notifications ----------
+// Daemon `notification` events become browser Notifications (macOS shows them natively) while the
+// app is in the background. The toggle is per device (localStorage), off by default.
+const notifyApi = () => (typeof Notification === 'undefined' ? null : Notification);
+export const desktop = $state({
+  enabled: readEnabled(),
+  permission: notifyApi()?.permission as Permission | undefined,
+});
+
+export function desktopSupport(): Support {
+  return support({
+    hasApi: !!notifyApi(),
+    secure: typeof window !== 'undefined' && window.isSecureContext !== false,
+    permission: desktop.permission,
+  });
+}
+
+/** Turn desktop notifications on (asking for permission from this user gesture) or off. */
+export async function setDesktopNotify(on: boolean) {
+  if (!on) {
+    desktop.enabled = false;
+    writeEnabled(false);
+    toast('Desktop notifications off');
+    return;
+  }
+  let s = desktopSupport();
+  if (s.state === 'default') {
+    try {
+      desktop.permission = (await notifyApi()!.requestPermission()) as Permission;
+    } catch {
+      /* older browsers; fall through to the permission check */
+    }
+    s = desktopSupport();
+  }
+  if (s.state !== 'granted') {
+    toast(s.note, 'error');
+    return;
+  }
+  desktop.enabled = true;
+  writeEnabled(true);
+  toast('Desktop notifications on');
+}
+export const toggleDesktopNotify = () => setDesktopNotify(!desktop.enabled);
+
+function showDesktopNotification(e: { kind: string; title: string; body: string; route: string }) {
+  const N = notifyApi();
+  if (!N) return;
+  desktop.permission = N.permission as Permission;
+  if (!shouldShow({ enabled: desktop.enabled, permission: desktop.permission, visibility: document.visibilityState, hasFocus: document.hasFocus() })) return;
+  try {
+    const n = new N(e.title, { body: e.body, tag: notifyTag(e.kind, e.route) });
+    n.onclick = () => {
+      window.focus();
+      const r = safeRoute(e.route);
+      if (r) location.hash = r;
+      n.close();
+    };
+  } catch {
+    /* some platforms only allow notifications through a service worker */
+  }
+}
+
 // ---------- sync ----------
 const transcriptLoaded = new Set<string>();
 
@@ -205,6 +268,7 @@ export function startSync(): () => void {
       const fx = applyEvent(store, e);
       if (fx.refetchInbox) scheduleInbox();
       if (fx.refetchRules) void refetchRules();
+      if (e.type === 'notification') showDesktopNotification(e);
       if (e.type === 'inbox_changed' && ui.listMode === 'ignoring') void refetchIgnoring();
     },
   });
