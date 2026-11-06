@@ -344,7 +344,7 @@ impl AppState {
     ) -> ApiResult<EnteredWorktree> {
         let _one_at_a_time = self.enter_lock.lock().await;
         match &req.session_id {
-            Some(id) => self.enter_task_worktree(id).await,
+            Some(id) => self.enter_task_worktree(id, req.name.as_deref()).await,
             None => {
                 let owner = req
                     .claude_session_id
@@ -366,6 +366,7 @@ impl AppState {
     async fn enter_task_worktree(
         self: &Arc<Self>,
         session_id: &SessionId,
+        requested: Option<&str>,
     ) -> ApiResult<EnteredWorktree> {
         let session = self.store.get_session(session_id).await?;
         let task = self.store.get_task(&session.task_id).await?;
@@ -402,7 +403,12 @@ impl AppState {
                         .await?
                     }
                     None => {
-                        let mut branch = self.pick_branch(&task).await?;
+                        // The agent's own name for the branch (e.g. a ticket branch) wins over
+                        // the title-derived one, the first time the task gets a worktree.
+                        let mut branch = match requested_branch(&task, requested) {
+                            Some(b) if !self.branch_taken(&task, &b).await? => b,
+                            _ => self.pick_branch(&task).await?,
+                        };
                         if attempt > 0 {
                             branch = format!("{branch}-{}", attempt + 1);
                         }
@@ -917,4 +923,24 @@ mod tests {
         let t = std::fs::read_to_string(dir.path().join("info/exclude")).unwrap();
         assert_eq!(t.matches("settings.local.json").count(), 1);
     }
+}
+
+/// A branch name the agent asked for in `EnterWorktree`, if usable: only for a task that has
+/// never had a branch, and only a plain, valid ref name (no spaces, `..`, `@{`, leading `-`/`/`).
+fn requested_branch(task: &Task, name: Option<&str>) -> Option<String> {
+    if task.branch.is_some() {
+        return None;
+    }
+    let n = name?.trim();
+    let ok = !n.is_empty()
+        && n.len() <= 200
+        && !n.starts_with(['-', '/', '.'])
+        && !n.ends_with(['/', '.'])
+        && !n.ends_with(".lock")
+        && !n.contains("..")
+        && !n.contains("//")
+        && !n.contains("@{")
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    ok.then(|| n.to_string())
 }

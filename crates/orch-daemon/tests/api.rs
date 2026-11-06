@@ -3162,3 +3162,45 @@ async fn completions_come_from_init() {
     let (st, _) = e.get("/api/tasks/nope/completions").await;
     assert_eq!(st, 404);
 }
+
+#[tokio::test]
+async fn enter_worktree_uses_the_branch_name_the_agent_asked_for() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let enter_as = |e: &Env, tid: String, name: &'static str| {
+        let state = e.state.clone();
+        async move {
+            let sid = state
+                .store
+                .latest_session_for_task(&tid.as_str().into())
+                .await
+                .unwrap()
+                .unwrap()
+                .id
+                .to_string();
+            json!({"session_id": sid, "name": name})
+        }
+    };
+    let t = new_task_main(&e, &rid, "me fix generated type").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let body = enter_as(&e, tid.clone(), "mh/ATLS-1-openapi").await;
+    let (st, v) = e.post("/internal/enter-worktree", body).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["branch"], "mh/ATLS-1-openapi", "{v}");
+    assert_eq!(e.task(&tid).await["branch"], "mh/ATLS-1-openapi");
+
+    // An unusable name falls back to the title-derived branch.
+    let t = new_task_main(&e, &rid, "second thing").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let body = enter_as(&e, tid.clone(), "bad name..x").await;
+    let (st, v) = e.post("/internal/enter-worktree", body).await;
+    assert_eq!(st, 200, "{v}");
+    assert_ne!(v["branch"], "bad name..x");
+    assert!(
+        v["branch"].as_str().unwrap().contains("second-thing"),
+        "{v}"
+    );
+}

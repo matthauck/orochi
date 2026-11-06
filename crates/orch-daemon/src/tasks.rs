@@ -259,6 +259,20 @@ impl AppState {
         });
     }
 
+    /// Another task already uses `branch`.
+    pub(crate) async fn branch_taken(&self, task: &Task, branch: &str) -> ApiResult<bool> {
+        let all = self
+            .store
+            .list_tasks(&TaskFilter {
+                archived: ArchivedFilter::All,
+                ..Default::default()
+            })
+            .await?;
+        Ok(all
+            .iter()
+            .any(|t| t.id != task.id && t.branch.as_deref() == Some(branch)))
+    }
+
     pub(crate) async fn pick_branch(&self, task: &Task) -> ApiResult<String> {
         let name = orch_git::branch_name(&self.config.branch_prefix, &task.title);
         let all = self
