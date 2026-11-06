@@ -30,7 +30,7 @@ Watch the transcript, approve permission prompts and review diffs in the browser
 
 ```sh
 orch daemon              # start in the background (logs: <data dir>/daemon.log); --foreground to stay attached
-orch open                # open the web UI with your token
+orch open                # open the web UI with your token (--app: in its own app window)
 orch token --url         # print the UI URL with the token
 orch repo add <git-url>  # register a repo; orch repo list
 orch task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] "<prompt>"
@@ -54,6 +54,16 @@ orch service install     # launchd plist / systemd user unit
 Archive and delete: web/TUI keys `D` done, `A` archive, `U` unarchive, `X` delete (confirm shows what goes and which branch is kept), `space A` archive all done, `g a` show archived. Only done tasks can be archived or deleted; the local branch is deleted only when it is fully pushed or merged, and nothing touches the remote. `archive_done_after_days` in the config auto-archives old done tasks.
 
 Web client: press `?` for the keys. Cheat sheet: `j`/`k` or `↑`/`↓` move, `←` focus the list, `→` focus the open pane, `enter` open, `ctrl-r` or `space r` rename the task (Enter saves, Esc cancels; the title only, the branch and slot stay), `space R` repo finder, `space f` task finder; `space space` or `ctrl-k` opens the command palette. The terminal UI uses the same command ids and Helix-style keys ([docs/tui.md](docs/tui.md)).
+
+### Use it as an app
+
+The web UI is installable, so it gets its own window, Dock icon and Cmd-Tab entry:
+
+- **Chrome / Edge / Brave:** open the UI (`orch open`), then the install icon at the right of the address bar (or menu > Cast, save and share > Install page as app). Launch it from the Dock or Spotlight afterwards; the token is remembered.
+- **Safari (macOS 14+):** File > Add to Dock while the UI is open.
+- **No install:** `orch open --app` opens a chromeless app window of Chrome/Edge/Brave each time (falls back to your normal browser).
+
+Keep the daemon running (`orch service install` makes it start at login) so the app always has something to talk to.
 
 ## Turning on the PR inbox
 

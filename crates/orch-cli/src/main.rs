@@ -44,7 +44,12 @@ enum Command {
     /// Gracefully stop the running daemon (detached or foreground) and wait for it to exit.
     Stop,
     /// Open the web UI (with the token) in your browser. The daemon must already be running.
-    Open,
+    Open {
+        /// Open it in its own app window (Chrome/Edge/Brave `--app` mode: no tabs or address
+        /// bar, its own Dock/Cmd-Tab entry), falling back to the normal browser.
+        #[arg(long)]
+        app: bool,
+    },
     /// Write a commented starter config (never overwrites an existing file).
     Init,
     /// Check git, claude, tmux, GitHub auth, web assets, config and the daemon.
@@ -435,7 +440,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Stop => stop_daemon(Ctx::load(cli.config)?).await,
-        Command::Open => {
+        Command::Open { app } => {
             let ctx = Ctx::load(cli.config)?;
             if !daemon_running(&ctx).await {
                 bail!(
@@ -443,7 +448,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     ctx.url()
                 );
             }
-            open_ui(&ctx)
+            if app {
+                open_ui_app(&ctx)
+            } else {
+                open_ui(&ctx)
+            }
         }
         Command::Init => init(cli.config),
         Command::Doctor => doctor(cli.config).await,
@@ -527,6 +536,20 @@ async fn daemon_running(ctx: &Ctx) -> bool {
             .await,
         Ok((200, _))
     )
+}
+
+/// Like [`open_ui`], but in a chromeless app window when a Chromium browser is installed.
+fn open_ui_app(ctx: &Ctx) -> anyhow::Result<()> {
+    let url = format!("{}/?token={}", ctx.url(), ctx.token()?);
+    match open::open_app(&url) {
+        Some(browser) => println!("opened {} as an app window ({browser})", ctx.url()),
+        None if open::open_url(&url) => println!(
+            "no Chrome, Edge or Brave found; opened {} in your browser instead",
+            ctx.url()
+        ),
+        None => println!("open this URL in a browser: {url}"),
+    }
+    Ok(())
 }
 
 /// Open `<url>/?token=<token>`; when no browser can be launched (or `ORCH_NO_OPEN` is set) print
