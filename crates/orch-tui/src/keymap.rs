@@ -71,6 +71,7 @@ pub fn default_bindings() -> Vec<Binding> {
         b("up", "nav.up"),
         b("g g", "nav.top"),
         b("g e", "nav.bottom"),
+        b("G", "nav.bottom"),
         b("ctrl-d", "nav.pageDown"),
         b("ctrl-u", "nav.pageUp"),
         b("pagedown", "nav.pageDown"),
@@ -126,7 +127,11 @@ pub fn default_bindings() -> Vec<Binding> {
         b(":", "cmdline.open"),
         b("esc", "pane.back"),
         b("?", "help.toggle"),
+        // Split layout: ctrl-b hides the list (same id and key as the web client).
+        b("ctrl-b", "view.toggleList"),
         // TUI-only.
+        b("<", "view.listNarrower"),
+        b(">", "view.listWider"),
         b("q", "app.quit"),
         b("ctrl-q", "app.quit"),
         b("o", "task.openHelix"),

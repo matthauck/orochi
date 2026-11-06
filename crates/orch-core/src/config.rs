@@ -57,6 +57,9 @@ pub struct Config {
     pub forge_event_retention_days: u32,
     /// Directory with the built web client to serve at `/` (optional).
     pub web_dir: Option<PathBuf>,
+    /// Colour theme of `orch tui`: `auto` (default; follows `COLORFGBG`, `NO_COLOR`), `dark`,
+    /// `light` or `mono`. `--theme` and `ORCH_TUI_THEME` override it.
+    pub tui_theme: Option<String>,
     /// Data dir override (normally derived from ORCH_DATA_DIR / default).
     pub data_dir: Option<PathBuf>,
     /// Forges to poll (`[[forge]]` tables). Empty = no forge integration.
@@ -274,6 +277,7 @@ impl Default for Config {
             archive_done_after_days: 0,
             forge_event_retention_days: 30,
             web_dir: None,
+            tui_theme: None,
             data_dir: None,
             forges: Vec::new(),
             notifications: NotificationsConfig::default(),
@@ -301,6 +305,9 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 
 ## Max concurrently running Claude sessions.
 # max_sessions = 6
+
+## Colours of `orch tui`: auto (follows the terminal), dark, light or mono. NO_COLOR is honoured.
+# tui_theme = "auto"
 
 ## Defaults passed to claude; each task can override them (`orch task new --mode/--model/--effort`).
 ## permission_mode: manual | acceptEdits | plan | auto | dontAsk (`default` is an alias of manual).

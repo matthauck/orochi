@@ -123,6 +123,13 @@ enum Command {
         /// With --dump: key tokens to feed before rendering, e.g. "space b" or "j enter 2".
         #[arg(long)]
         keys: Option<String>,
+        /// Colour theme: auto (default; follows COLORFGBG and NO_COLOR), dark, light or mono.
+        /// Overrides `ORCH_TUI_THEME` and the config's `tui_theme`.
+        #[arg(long)]
+        theme: Option<String>,
+        /// Do not capture the mouse (keeps the terminal's native text selection).
+        #[arg(long)]
+        no_mouse: bool,
     },
     /// Install the daemon as a user service (does not load it).
     Service {
@@ -475,8 +482,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             view,
             task,
             keys,
+            theme,
+            no_mouse,
         } => {
             let ctx = Ctx::load(cli.config)?;
+            let theme = {
+                let raw = theme
+                    .or_else(|| std::env::var("ORCH_TUI_THEME").ok())
+                    .or_else(|| ctx.config.tui_theme.clone());
+                match raw {
+                    None => orch_tui::theme::Pref::Auto,
+                    Some(t) => orch_tui::theme::Pref::parse(&t).ok_or_else(|| {
+                        anyhow::anyhow!("unknown theme {t:?} (auto, dark, light, mono)")
+                    })?,
+                }
+            };
             let conn = orch_tui::Connection {
                 base: ctx.url(),
                 token: ctx.token()?,
@@ -495,11 +515,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     view,
                     task,
                     keys,
+                    theme,
                 };
                 print!("{}", orch_tui::dump(conn, opts).await?);
                 Ok(())
             } else {
-                orch_tui::run(conn).await
+                orch_tui::run(
+                    conn,
+                    orch_tui::RunOpts {
+                        theme,
+                        mouse: !no_mouse && std::env::var_os("ORCH_TUI_NO_MOUSE").is_none(),
+                    },
+                )
+                .await
             }
         }
         Command::Service { command } => {

@@ -8,7 +8,10 @@ use crate::ui;
 use crate::update::{self, Effect, Msg};
 use anyhow::Context;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{self, Event as CtEvent, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event as CtEvent, KeyEventKind, MouseEventKind,
+};
+use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::Terminal;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +26,36 @@ fn opts_for(conn: &Connection) -> Opts {
     }
 }
 
+/// Interactive-run settings that come from flags / config rather than the daemon.
+#[derive(Debug, Clone, Copy)]
+pub struct RunOpts {
+    pub theme: crate::theme::Pref,
+    /// Capture the mouse (click to open, wheel to scroll). Costs native text selection, which
+    /// still works with shift held in most terminals.
+    pub mouse: bool,
+}
+
+impl Default for RunOpts {
+    fn default() -> Self {
+        Self {
+            theme: crate::theme::Pref::Auto,
+            mouse: true,
+        }
+    }
+}
+
+fn set_mouse(on: bool) {
+    let mut out = std::io::stdout();
+    let _ = if on {
+        ratatui::crossterm::execute!(out, EnableMouseCapture)
+    } else {
+        ratatui::crossterm::execute!(out, DisableMouseCapture)
+    };
+}
+
 /// Run the interactive TUI until the user quits.
-pub async fn run(conn: Connection) -> anyhow::Result<()> {
+pub async fn run(conn: Connection, opts: RunOpts) -> anyhow::Result<()> {
+    crate::theme::init(crate::theme::mode_from_env(opts.theme));
     let env = Env::new(conn);
     let mut model = Model::new(opts_for(&env.conn));
     let (tx, mut rx) = unbounded_channel::<Msg>();
@@ -61,10 +92,31 @@ pub async fn run(conn: Connection) -> anyhow::Result<()> {
     );
 
     let mut terminal = ratatui::init();
+    if opts.mouse {
+        set_mouse(true);
+        // `ratatui::init` restores the screen on panic; the mouse mode needs the same care.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            set_mouse(false);
+            prev(info);
+        }));
+    }
     let size = terminal.size()?;
     model.size = (size.width, size.height);
-    let result = event_loop(&mut terminal, &mut model, &mut rx, &env, &tx, &paused).await;
+    let result = event_loop(
+        &mut terminal,
+        &mut model,
+        &mut rx,
+        &env,
+        &tx,
+        &paused,
+        opts.mouse,
+    )
+    .await;
     stop.store(true, Ordering::Relaxed);
+    if opts.mouse {
+        set_mouse(false);
+    }
     ratatui::restore();
     result
 }
@@ -76,13 +128,19 @@ async fn event_loop(
     env: &Arc<Env>,
     tx: &UnboundedSender<Msg>,
     paused: &Arc<AtomicBool>,
+    mouse: bool,
 ) -> anyhow::Result<()> {
-    terminal.draw(|f| ui::draw(f, model))?;
+    draw_frame(terminal, model)?;
+    let mut ticks: u64 = 0;
     while let Some(first) = rx.recv().await {
         let mut msgs = vec![first];
         while let Ok(m) = rx.try_recv() {
             msgs.push(m);
         }
+        // A batch of nothing but ticks only needs a redraw when something moves by itself
+        // (spinners, toasts) or once a second for the ages and elapsed counters.
+        let only_ticks = msgs.iter().all(|m| matches!(m, Msg::Tick));
+        ticks += msgs.iter().filter(|m| matches!(m, Msg::Tick)).count() as u64;
         for msg in msgs {
             for fx in update::update(model, msg) {
                 match fx {
@@ -92,7 +150,7 @@ async fn event_loop(
                         Err(e) => model.set_toast(format!("cannot open browser: {e}"), true),
                     },
                     Effect::OpenHelix(p) => {
-                        let note = open_helix(terminal, paused, &p).await;
+                        let note = open_helix(terminal, paused, &p, mouse).await;
                         match note {
                             Ok(n) => model.set_toast(n, false),
                             Err(e) => model.set_toast(format!("helix: {e:#}"), true),
@@ -103,8 +161,20 @@ async fn event_loop(
                 }
             }
         }
-        terminal.draw(|f| ui::draw(f, model))?;
+        if !only_ticks || ui::animating(model) || ticks % 10 == 0 {
+            draw_frame(terminal, model)?;
+        }
     }
+    Ok(())
+}
+
+/// Draw one frame inside a synchronized-update block (no tearing on terminals that support it).
+fn draw_frame(terminal: &mut ratatui::DefaultTerminal, model: &Model) -> anyhow::Result<()> {
+    let mut out = std::io::stdout();
+    let _ = ratatui::crossterm::execute!(out, BeginSynchronizedUpdate);
+    let r = terminal.draw(|f| ui::draw(f, model));
+    let _ = ratatui::crossterm::execute!(out, EndSynchronizedUpdate);
+    r?;
     Ok(())
 }
 
@@ -128,6 +198,18 @@ fn spawn_input(tx: UnboundedSender<Msg>, paused: Arc<AtomicBool>, stop: Arc<Atom
                 Ok(true) => match event::read() {
                     Ok(CtEvent::Key(k)) if k.kind != KeyEventKind::Release => {
                         if tx.send(Msg::Key(k)).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(CtEvent::Mouse(me))
+                        if matches!(
+                            me.kind,
+                            MouseEventKind::Down(_)
+                                | MouseEventKind::ScrollUp
+                                | MouseEventKind::ScrollDown
+                        ) =>
+                    {
+                        if tx.send(Msg::Mouse(me)).is_err() {
                             return;
                         }
                     }
@@ -166,6 +248,7 @@ async fn open_helix(
     terminal: &mut ratatui::DefaultTerminal,
     paused: &Arc<AtomicBool>,
     path: &Path,
+    mouse: bool,
 ) -> anyhow::Result<String> {
     let dir = if path.is_dir() {
         path
@@ -190,12 +273,18 @@ async fn open_helix(
     }
     paused.store(true, Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(100)).await;
+    if mouse {
+        set_mouse(false);
+    }
     ratatui::restore();
     let st = std::process::Command::new("hx")
         .arg(arg)
         .current_dir(dir)
         .status();
     *terminal = ratatui::init();
+    if mouse {
+        set_mouse(true);
+    }
     paused.store(false, Ordering::Relaxed);
     st.context("running hx")?;
     Ok("back from helix".into())
@@ -213,6 +302,8 @@ pub struct DumpOpts {
     pub task: Option<String>,
     /// Space-separated key tokens (`j`, `space`, `enter`, `ctrl-c`, `text:hello`) fed in order.
     pub keys: Option<String>,
+    /// Colour theme for the frame (`--theme`); the dump itself is plain text either way.
+    pub theme: crate::theme::Pref,
 }
 
 impl Default for DumpOpts {
@@ -223,12 +314,14 @@ impl Default for DumpOpts {
             view: None,
             task: None,
             keys: None,
+            theme: crate::theme::Pref::Auto,
         }
     }
 }
 
 /// Connect, load state, optionally drive some keys, render ONE frame and return it as text.
 pub async fn dump(conn: Connection, o: DumpOpts) -> anyhow::Result<String> {
+    crate::theme::init(crate::theme::mode_from_env(o.theme));
     let env = Env::new(conn);
     let mut model = Model::new(opts_for(&env.conn));
     model.size = (o.width, o.height);

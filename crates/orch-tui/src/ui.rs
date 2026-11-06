@@ -1,463 +1,925 @@
 //! Rendering. `draw` is a pure function of the model (tested with ratatui's `TestBackend`).
+//!
+//! Layout (see `layout.rs`): a one-line top bar, the list on the left, a single subtle divider and
+//! the detail on the right (open task, or a preview of the item under the cursor), and a status
+//! line whose hints follow the focus. Below 100 columns only one pane shows at a time. Hierarchy
+//! comes from bold / dim / one accent colour, never from boxes: rounded borders exist only on
+//! overlays (`overlay.rs`).
 
-use crate::commands::COMMANDS;
-use crate::keymap::keys_for;
+use crate::layout;
 use crate::model::*;
-use crate::review::{self, Stop};
-use crate::transcript::{activity_line, transcript_lines, truncate, wrap};
+use crate::review::Stop;
+use crate::theme::{self, theme as th};
+use crate::transcript::{activity_line, transcript_lines, truncate};
 use orch_core::*;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
-const DIM: Style = Style::new().fg(Color::DarkGray);
-const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
+pub use crate::overlay::{draft_lines, help_lines};
+
+/// Lines the task header takes: title, meta, tabs, rule.
+pub const TASK_HEADER_H: u16 = 4;
+
+/// Lines the pending-permission callouts take for `n` permissions (at most two are shown).
+pub fn perm_lines(n: usize) -> usize {
+    n.min(2) * 3
+}
 
 fn tone_style(t: Tone) -> Style {
+    let th = th();
     match t {
-        Tone::Plain => Style::new(),
-        Tone::Me => Style::new().fg(Color::Cyan),
-        Tone::Agent => Style::new().fg(Color::Blue),
-        Tone::Ok => Style::new().fg(Color::Green),
-        Tone::Warn => Style::new().fg(Color::Yellow),
-        Tone::Err => Style::new().fg(Color::Red),
-        Tone::Dim => DIM,
+        Tone::Plain => th.text,
+        Tone::Me => th.accent,
+        Tone::Agent => th.dim,
+        Tone::Ok => th.ok,
+        Tone::Warn => th.warn,
+        Tone::Err => th.err,
+        Tone::Dim => th.faint,
     }
 }
 
-fn pad(s: &str, w: usize) -> String {
-    let n = s.chars().count();
-    if n >= w {
-        s.chars().take(w).collect()
-    } else {
-        format!("{s}{}", " ".repeat(w - n))
+// ---- text helpers (display width, not char count) ----
+
+fn tw(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
+fn spans_w(v: &[Span]) -> usize {
+    v.iter().map(Span::width).sum()
+}
+
+/// `s` cut to at most `w` display columns, with an ellipsis when it was cut.
+pub fn fit(s: &str, w: usize) -> String {
+    if tw(s) <= w {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let cw = Span::raw(c.to_string()).width();
+        if used + cw + 1 > w {
+            break;
+        }
+        out.push(c);
+        used += cw;
+    }
+    if w > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// Cut a span list to `w` columns.
+fn clip(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+    if spans_w(&spans) <= w {
+        return spans;
+    }
+    let mut out = vec![];
+    let mut left = w;
+    for s in spans {
+        let sw = s.width();
+        if sw <= left {
+            left -= sw;
+            out.push(s);
+        } else {
+            out.push(Span::styled(fit(&s.content, left), s.style));
+            break;
+        }
+    }
+    out
+}
+
+/// One line of exactly `w` columns: `left` flush left (clipped to fit), `right` flush right.
+fn lr(left: Vec<Span<'static>>, right: Vec<Span<'static>>, w: usize) -> Line<'static> {
+    let rw = spans_w(&right);
+    let room = w.saturating_sub(rw + if rw > 0 { 2 } else { 0 });
+    let mut spans = clip(left, room);
+    let gap = w.saturating_sub(spans_w(&spans) + rw);
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.extend(right);
+    Line::from(spans)
+}
+
+fn rect_inset(r: Rect, left: u16, right: u16) -> Rect {
+    Rect {
+        x: r.x + left.min(r.width),
+        width: r.width.saturating_sub(left + right),
+        ..r
     }
 }
 
 pub fn draw(f: &mut Frame, m: &Model) {
     let area = f.area();
-    let [head, body, foot] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    draw_header(f, head, m);
-    match &m.screen {
-        Screen::List => draw_list(f, body, m),
-        Screen::Task(p) => draw_task(f, body, m, p),
+    let g = m.geometry_in(area);
+    draw_top(f, g.top, m);
+    let in_task = matches!(m.screen, Screen::Task(_));
+    if let Some(l) = g.list {
+        let narrow_rules = g.detail.is_none();
+        draw_list(f, l, m, !in_task, narrow_rules);
     }
-    draw_footer(f, foot, m);
+    if let Some(d) = g.divider {
+        let lines: Vec<Line> = (0..d.height)
+            .map(|_| Line::styled("│", th().faint))
+            .collect();
+        f.render_widget(Paragraph::new(lines), d);
+    }
+    if let Some(d) = g.detail {
+        match &m.screen {
+            Screen::Task(p) => draw_task(f, d, m, p),
+            Screen::List => draw_preview(f, d, m),
+        }
+    }
+    draw_status(f, g.status, m);
     if let Some(ov) = &m.overlay {
-        draw_overlay(f, area, m, ov);
+        crate::overlay::draw_overlay(f, area, m, ov);
     }
 }
 
-fn draw_header(f: &mut Frame, area: Rect, m: &Model) {
-    let mut spans = vec![
-        Span::styled(
-            " orch ",
-            Style::new()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-    ];
-    for v in ListView::ALL {
+// ---- top bar ----
+
+/// Tabs of the top bar with their x ranges `[x0, x1)`: used for drawing and for mouse clicks.
+pub fn top_tabs(m: &Model, avail: usize) -> Vec<(ListView, u16, u16, String)> {
+    let label = |v: ListView| -> String {
         let count = match v {
             ListView::Inbox => m.inbox_count(),
             ListView::Drafts => m.drafts.len(),
-            ListView::Tasks => m
-                .tasks
-                .values()
-                .filter(|t| t.task.done_at.is_none())
-                .count(),
             _ => 0,
         };
-        let label = if count > 0 && matches!(v, ListView::Inbox | ListView::Drafts) {
+        if count > 0 {
             format!("{} {}", v.title(), count)
         } else {
             v.title().to_string()
-        };
-        let active = v == m.list.view && matches!(m.screen, Screen::List);
-        let st = if active {
-            Style::new()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        } else {
-            DIM
-        };
-        spans.push(Span::styled(label, st));
-        spans.push(Span::raw("  "));
-    }
-    let (conn, color) = match &m.conn {
-        Conn::Live => ("● live".to_string(), Color::Green),
-        Conn::Connecting => ("○ connecting".to_string(), Color::Yellow),
-        Conn::Down(e) => (format!("✗ offline: {}", truncate(e, 30)), Color::Red),
+        }
     };
-    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-    let gap = (area.width as usize).saturating_sub(used + conn.chars().count() + 1);
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.push(Span::styled(conn, Style::new().fg(color)));
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    let start = 8u16; // " orch" + gap
+    let mut out = vec![];
+    let mut x = start;
+    for v in ListView::ALL {
+        let l = label(v);
+        let w = tw(&l) as u16;
+        out.push((v, x, x + w, l));
+        x += w + 2;
+    }
+    if x as usize > avail + 2 {
+        // Not enough room: only the current view's name.
+        let l = label(m.list.view);
+        let w = tw(&l) as u16;
+        return vec![(m.list.view, start, start + w, l)];
+    }
+    out
 }
 
-fn draw_footer(f: &mut Frame, area: Rect, m: &Model) {
-    let left: Line = if let Some(Overlay::Input(st)) = &m.overlay {
-        if st.kind == InputKind::Filter {
-            Line::from(vec![
-                Span::styled("/", Style::new().fg(Color::Yellow)),
-                Span::raw(st.buf.clone()),
-                Span::styled("█", DIM),
-            ])
-        } else {
-            Line::raw("")
-        }
-    } else if !m.matcher.pending().is_empty() {
-        Line::styled(
-            format!(" {} …", m.matcher.pending().join(" ")),
-            Style::new().fg(Color::Yellow),
-        )
-    } else if let Some(t) = &m.toast {
-        Line::styled(
-            format!(" {}", t.text),
-            Style::new().fg(if t.error { Color::Red } else { Color::Green }),
-        )
-    } else if !m.list.filter.is_empty() && matches!(m.screen, Screen::List) {
-        Line::styled(
-            format!(" filter: {}  (esc clears)", m.list.filter),
-            Style::new().fg(Color::Yellow),
-        )
-    } else {
-        Line::raw("")
+/// The top bar's tabs for the current width: what `draw_top` draws and the mouse hits.
+pub fn tabs_in_bar(m: &Model) -> Vec<(ListView, u16, u16, String)> {
+    let w = m.size.0 as usize;
+    top_tabs(m, w.saturating_sub(spans_w(&top_right(m)) + 1))
+}
+
+fn top_right(m: &Model) -> Vec<Span<'static>> {
+    let t = th();
+    let mut right: Vec<Span<'static>> = vec![];
+    let running = running_count(m);
+    if running > 0 {
+        right.push(Span::styled(
+            format!("{} {running} running", theme::spinner(m.ui.frame)),
+            t.accent,
+        ));
+        right.push(Span::raw("   "));
+    }
+    let conn = match &m.conn {
+        Conn::Live => Span::styled("● live", t.ok),
+        Conn::Connecting => Span::styled("○ connecting", t.warn),
+        Conn::Down(e) => Span::styled(format!("✗ offline: {}", truncate(e, 28)), t.err),
     };
-    let hint = match &m.screen {
+    right.push(conn);
+    right.push(Span::raw(" "));
+    right
+}
+
+/// Does anything on screen move by itself (spinners, elapsed counters, fading toasts)?
+pub fn animating(m: &Model) -> bool {
+    running_count(m) > 0 || m.toast.is_some() || !m.matcher.pending().is_empty()
+}
+
+fn running_count(m: &Model) -> usize {
+    m.tasks
+        .values()
+        .filter(|t| t.agent_state == Some(AgentState::Running) && t.task.done_at.is_none())
+        .count()
+}
+
+fn draw_top(f: &mut Frame, area: Rect, m: &Model) {
+    let t = th();
+    let w = area.width as usize;
+    let right = top_right(m);
+    let avail = w.saturating_sub(spans_w(&right) + 1);
+    let mut left = vec![Span::styled(" orch", t.accent.add_modifier(Modifier::BOLD))];
+    let mut x = 5u16;
+    for (v, x0, _x1, label) in top_tabs(m, avail) {
+        left.push(Span::raw(" ".repeat((x0.saturating_sub(x)) as usize)));
+        let active = v == m.list.view;
+        let st = if active {
+            t.accent.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            t.dim
+        };
+        let is_count = matches!(v, ListView::Inbox | ListView::Drafts);
+        match (is_count, label.split_once(' ')) {
+            (true, Some((name, n))) => {
+                left.push(Span::styled(name.to_string(), st));
+                left.push(Span::styled(format!(" {n}"), t.warn));
+            }
+            _ => left.push(Span::styled(label.clone(), st)),
+        }
+        x = x0 + tw(&label) as u16;
+    }
+    let line = lr(left, right, w).style(t.bar);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+// ---- status line ----
+
+/// Key hints for the focused pane: (key, what it does), most useful first.
+pub fn hints(m: &Model) -> Vec<(&'static str, &'static str)> {
+    let mut h: Vec<(&'static str, &'static str)> = vec![];
+    match &m.screen {
         Screen::List if m.list.view == ListView::Rules => {
-            "e/enter enable·disable · R reload · space u refresh · space space palette · ? help · q quit"
+            h.extend([("enter", "toggle"), ("R", "reload"), ("/", "filter")]);
         }
         Screen::List => {
-            "enter open · n new · y/x approve/deny · space space palette · ? help · q quit"
+            h.push(("enter", "open"));
+            h.push(("n", "new task"));
+            if m.focused_permission().is_some() || m.focused_draft().is_some() {
+                h.push(("y/x", "approve/deny"));
+            }
+            h.extend([("s", "snooze"), ("/", "filter")]);
         }
         Screen::Task(p) if p.tab == Tab::Diff && p.diff.cursor.is_some() => {
-            "j/k move · v select · c comment · [c ]c comments · space c tray · space s send · esc leave"
+            h.extend([
+                ("j/k", "move"),
+                ("v", "select"),
+                ("c", "comment"),
+                ("[c ]c", "comments"),
+                ("space c", "tray"),
+                ("esc", "leave"),
+            ]);
         }
         Screen::Task(p) if p.tab == Tab::Diff => {
-            "v/c line comments · [f ]f files · [t ]t turns · space c tray · 1/2 tabs · esc back"
+            h.extend([
+                ("v", "line comments"),
+                ("[f ]f", "files"),
+                ("[t ]t", "turns"),
+                ("space c", "tray"),
+                ("1", "transcript"),
+                ("esc", "back"),
+            ]);
         }
-        Screen::Task(_) => {
-            "i message · y/x approve/deny · 1/2 tabs · ^c interrupt (esc in the message input too) · o helix · w web · esc back"
+        Screen::Task(p) => {
+            if m.focused_permission().is_some() {
+                h.push(("y/x", "allow/deny"));
+            }
+            h.push(("i", "message"));
+            if m.task(&p.id)
+                .and_then(|t| t.agent_state)
+                .is_some_and(|s| s == AgentState::Running)
+            {
+                h.push(("^c", "interrupt"));
+            }
+            h.extend([
+                ("2", "diff"),
+                ("e", "tools"),
+                ("o", "editor"),
+                ("esc", "back"),
+            ]);
         }
-    };
-    let l = left.width();
-    let room = (area.width as usize).saturating_sub(l + 1);
-    let hint = if room > hint.chars().count() {
-        hint.to_string()
+    }
+    h
+}
+
+fn draw_status(f: &mut Frame, area: Rect, m: &Model) {
+    let t = th();
+    let w = area.width as usize;
+    let mut left: Vec<Span<'static>> = vec![];
+    let mut show_hints = false;
+    if let Some(Overlay::Input(st)) = &m.overlay {
+        if st.kind == InputKind::Filter {
+            left = vec![
+                Span::styled(" /", t.accent),
+                Span::raw(st.buf.clone()),
+                Span::styled("▏", t.accent),
+                Span::styled("   enter keep · esc clear", t.faint),
+            ];
+        } else {
+            show_hints = false;
+        }
+    } else if !m.matcher.pending().is_empty() {
+        left = vec![Span::styled(
+            format!(" {} …", m.matcher.pending().join(" ")),
+            t.warn,
+        )];
+    } else if let Some(toast) = &m.toast {
+        // Fade over the last second: bright, then dim, then gone.
+        let base = if toast.error { t.err } else { t.ok };
+        let st = if toast.ttl < 8 { t.dim } else { base };
+        left = vec![Span::styled(format!(" {}", toast.text), st)];
+    } else if !m.list.filter.is_empty() && matches!(m.screen, Screen::List) {
+        left = vec![
+            Span::styled(format!(" filter: {}", m.list.filter), t.warn),
+            Span::styled("   esc clears", t.faint),
+        ];
     } else {
-        String::new()
-    };
-    let gap = room.saturating_sub(hint.chars().count());
-    let mut spans = left.spans;
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.push(Span::styled(hint, DIM));
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+        show_hints = true;
+    }
+    if show_hints {
+        left.push(Span::raw(" "));
+        let tail = [("space space", "palette"), ("?", "help")];
+        let tail_w: usize = tail.iter().map(|(k, l)| tw(k) + tw(l) + 3).sum::<usize>() + 1;
+        let budget = w.saturating_sub(tail_w + 2);
+        let mut used = 1;
+        for (k, label) in hints(m) {
+            let cost = tw(k) + tw(label) + 3;
+            if used + cost > budget {
+                break;
+            }
+            left.push(Span::styled(
+                k.to_string(),
+                t.text.add_modifier(Modifier::BOLD),
+            ));
+            left.push(Span::styled(format!(" {label}   "), t.faint));
+            used += cost;
+        }
+    }
+    let mut right = vec![];
+    if show_hints {
+        for (k, label) in [("space space", "palette"), ("?", "help")] {
+            right.push(Span::styled(
+                k.to_string(),
+                t.text.add_modifier(Modifier::BOLD),
+            ));
+            right.push(Span::styled(format!(" {label}   "), t.faint));
+        }
+    }
+    let line = lr(left, right, w).style(t.bar);
+    f.render_widget(Paragraph::new(line), area);
 }
 
 // ---- list ----
 
-pub fn draw_list(f: &mut Frame, area: Rect, m: &Model) {
-    let mut area = area;
-    if m.list.view == ListView::Rules && m.loaded {
-        let detail = rule_detail_lines(m);
-        if !detail.is_empty() && area.height > 8 {
-            let [top, bottom] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(detail.len() as u16)])
-                    .areas(area);
-            f.render_widget(Paragraph::new(detail), bottom);
-            area = top;
+/// Split `Agent needs me (3)` into the label and its count.
+fn header_parts(title: &str) -> (String, Option<String>) {
+    if let Some(stripped) = title.strip_suffix(')') {
+        if let Some((name, n)) = stripped.rsplit_once(" (") {
+            if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+                return (name.to_string(), Some(n.to_string()));
+            }
         }
     }
-    let rows = m.rows();
-    let h = area.height as usize;
+    (title.to_string(), None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sel {
+    No,
+    /// The cursor in the focused pane.
+    Focus,
+    /// The cursor while the other pane has focus.
+    Dim,
+}
+
+fn header_line(r: &Row, w: usize) -> Line<'static> {
+    let t = th();
+    let (name, n) = header_parts(&r.title);
+    let mut spans = vec![Span::styled(
+        format!(" {name}"),
+        t.dim.add_modifier(Modifier::BOLD),
+    )];
+    if let Some(n) = n {
+        spans.push(Span::styled(format!("  {n}"), t.faint));
+    }
+    lr(spans, vec![], w)
+}
+
+fn item_lines(r: &Row, w: usize, sel: Sel, open: bool, frame: u64) -> [Line<'static>; 2] {
+    let t = th();
+    let marker_style = match (sel, open) {
+        (_, true) | (Sel::Focus, _) => t.accent,
+        _ => t.faint,
+    };
+    let marker = if open || sel == Sel::Focus {
+        "▎"
+    } else {
+        " "
+    };
+    let indent = " ".repeat(r.indent as usize * 2);
+    let title_style = if sel == Sel::Focus || open {
+        t.text.add_modifier(Modifier::BOLD)
+    } else {
+        t.text
+    };
+    let row_style = match sel {
+        Sel::Focus => t.sel,
+        Sel::Dim => t.sel_dim,
+        Sel::No => Style::new(),
+    };
+    let l1 = lr(
+        vec![
+            Span::styled(marker, marker_style),
+            Span::raw(format!(" {indent}")),
+            Span::styled(r.title.clone(), title_style),
+        ],
+        vec![Span::styled(r.age.clone(), t.faint), Span::raw(" ")],
+        w,
+    )
+    .style(row_style);
+    let status = if r.badge.is_empty() {
+        vec![]
+    } else {
+        let st = tone_style(r.tone);
+        let dot = match r.tone {
+            Tone::Agent if r.badge == "running" => theme::spinner(frame).to_string(),
+            Tone::Dim | Tone::Plain => String::new(),
+            _ => "●".to_string(),
+        };
+        let st = if t.is_mono() && r.tone != Tone::Dim {
+            st.add_modifier(Modifier::BOLD)
+        } else {
+            st
+        };
+        let text = if dot.is_empty() {
+            r.badge.clone()
+        } else {
+            format!("{dot} {}", r.badge)
+        };
+        vec![Span::styled(text, st), Span::raw(" ")]
+    };
+    let l2 = lr(
+        vec![
+            Span::raw(format!("  {indent}")),
+            Span::styled(r.meta.clone(), t.dim),
+        ],
+        status,
+        w,
+    )
+    .style(row_style);
+    [l1, l2]
+}
+
+pub fn draw_list(f: &mut Frame, area: Rect, m: &Model, focused: bool, rules_detail_below: bool) {
+    let t = th();
+    let mut area = area;
+    if m.list.view == ListView::Rules && m.loaded && rules_detail_below {
+        let detail = rule_detail_lines(m);
+        if !detail.is_empty() && area.height > 8 {
+            let dh = detail.len() as u16;
+            let bottom = Rect {
+                y: area.y + area.height - dh,
+                height: dh,
+                ..area
+            };
+            f.render_widget(Paragraph::new(detail), bottom);
+            area.height -= dh;
+        }
+    }
     if !m.loaded {
-        f.render_widget(Paragraph::new(Line::styled("  loading…", DIM)), area);
+        f.render_widget(
+            Paragraph::new(Line::styled("  loading…", t.dim)),
+            rect_inset(area, 0, 0),
+        );
         return;
     }
+    let rows = m.rows();
     if rows.is_empty() {
-        let msg = match (m.list.view, m.list.filter.is_empty()) {
-            (_, false) => "  nothing matches the filter",
-            (ListView::Inbox, _) => "  inbox zero. nothing needs you.",
-            (ListView::Drafts, _) => "  no drafts waiting for approval.",
-            (ListView::Rules, _) if !m.rules_loaded => "  loading rules…",
-            (ListView::Rules, _) => {
-                "  no rules. copy docs/examples/rules.toml next to your config, then press R."
-            }
-            _ => "  no tasks. press n to start one.",
+        let (msg, hint) = match (m.list.view, m.list.filter.is_empty()) {
+            (_, false) => ("Nothing matches the filter.", "esc clears it"),
+            (ListView::Inbox, _) => ("Inbox zero.", "Nothing needs you right now."),
+            (ListView::Drafts, _) => ("No drafts waiting.", "Agents propose; you approve."),
+            (ListView::Rules, _) if !m.rules_loaded => ("Loading rules…", ""),
+            (ListView::Rules, _) => (
+                "No rules.",
+                "Copy docs/examples/rules.toml next to your config, then press R.",
+            ),
+            _ => ("No tasks yet.", "Press n to start one."),
         };
-        f.render_widget(Paragraph::new(Line::styled(msg, DIM)), area);
+        let lines = vec![
+            Line::raw(""),
+            Line::styled(format!("  {msg}"), t.text),
+            Line::styled(format!("  {hint}"), t.faint),
+        ];
+        f.render_widget(Paragraph::new(lines), area);
         return;
     }
     let cur = m.list.cursor.min(rows.len() - 1);
-    let mut offset = cur.saturating_sub(h / 2);
-    offset = offset.min(rows.len().saturating_sub(h));
+    let heights = layout::heights(&rows);
+    let headers: Vec<bool> = rows.iter().map(|r| r.header).collect();
+    let top = layout::adjust_top(
+        &heights,
+        &headers,
+        cur,
+        m.ui.list_top.get(),
+        area.height as usize,
+    );
+    m.ui.list_top.set(top);
+    let open = match &m.screen {
+        Screen::Task(p) => Some(Target::Task(p.id.clone())),
+        Screen::List => None,
+    };
     let w = area.width as usize;
-    let lines: Vec<Line> = rows
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(h)
-        .map(|(i, r)| row_line(r, i == cur, w))
-        .collect();
+    let mut lines: Vec<Line<'static>> = vec![];
+    for (i, r) in rows.iter().enumerate().skip(top) {
+        if lines.len() >= area.height as usize {
+            break;
+        }
+        if r.header {
+            lines.push(header_line(r, w));
+            continue;
+        }
+        let sel = match (i == cur, focused) {
+            (true, true) => Sel::Focus,
+            (true, false) => Sel::Dim,
+            _ => Sel::No,
+        };
+        let is_open = open.is_some() && r.target == open;
+        let [a, b] = item_lines(r, w, sel, is_open, m.ui.frame);
+        lines.push(a);
+        lines.push(b);
+    }
+    lines.truncate(area.height as usize);
     f.render_widget(Paragraph::new(lines), area);
 }
 
-fn row_line(r: &Row, selected: bool, w: usize) -> Line<'static> {
-    if r.header {
-        return Line::styled(format!(" ▾ {}", r.title), BOLD.fg(Color::DarkGray));
-    }
-    let bg = if selected {
-        Style::new().bg(Color::Rgb(40, 44, 52))
-    } else {
-        Style::new()
-    };
-    let marker = if selected { "▌" } else { " " };
-    let indent = "  ".repeat(r.indent as usize);
-    let badge = pad(&r.badge, 10);
-    let meta_w = r.meta.chars().count().min(w / 3);
-    let fixed = 1 + indent.len() + 10 + 2 + 2 + meta_w;
-    let title_w = w.saturating_sub(fixed);
-    let title = pad(&truncate(&r.title, title_w), title_w);
-    let meta = format!("{:>meta_w$}", truncate(&r.meta, meta_w));
-    Line::from(vec![
-        Span::styled(marker, Style::new().fg(Color::Cyan)),
-        Span::raw(indent),
-        Span::styled(badge, tone_style(r.tone)),
-        Span::raw("  "),
-        Span::styled(title, if selected { BOLD } else { Style::new() }),
-        Span::raw("  "),
-        Span::styled(meta, DIM),
-    ])
-    .style(bg)
+// ---- task header ----
+
+fn tab_labels(p: &TaskPane, data_totals: Option<(u32, u32)>) -> [(Tab, String); 2] {
+    let _ = data_totals;
+    let diff = format!("Diff · {}", p.diff.mode.label());
+    [
+        (Tab::Transcript, "Transcript".to_string()),
+        (Tab::Diff, diff),
+    ]
 }
 
-// ---- task screen ----
+fn diff_totals(p: &TaskPane) -> Option<(u32, u32)> {
+    match &p.diff.state {
+        DiffState::Ready { data, .. } => Some(data.totals()),
+        _ => None,
+    }
+}
 
-fn draw_task(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
-    let Some(t) = m.task(&p.id) else {
-        f.render_widget(
-            Paragraph::new(Line::styled(
-                "  task not found (it may have been removed). esc to go back.",
-                Style::new().fg(Color::Red),
-            )),
-            area,
-        );
-        return;
-    };
-    let perms = m.permissions_for(&p.id);
-    let perm_h = perms.len().min(2) * 3;
-    let [top, rest] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
-    let [permarea, body] =
-        Layout::vertical([Constraint::Length(perm_h as u16), Constraint::Min(1)]).areas(rest);
+/// x ranges (relative to the detail pane) of the two task tabs, for mouse clicks.
+pub fn task_tab_ranges(p: &TaskPane) -> Vec<(Tab, u16, u16)> {
+    let mut x = 2u16;
+    let mut out = vec![];
+    for (tab, label) in tab_labels(p, diff_totals(p)) {
+        let w = tw(&label) as u16;
+        out.push((tab, x, x + w));
+        x += w + 3;
+    }
+    out
+}
 
+fn task_header(
+    m: &Model,
+    t: &orch_core::event::TaskView,
+    p: Option<&TaskPane>,
+    w: usize,
+) -> Vec<Line<'static>> {
+    let th = th();
     let (badge, tone) = task_badge(t);
-    let mut meta = vec![t.repo_name.clone().unwrap_or_default()];
+    let running = t.agent_state == Some(AgentState::Running)
+        && t.task.done_at.is_none()
+        && t.pending_permissions == 0;
+    let status = if running {
+        Span::styled(format!("{} working", theme::spinner(m.ui.frame)), th.accent)
+    } else {
+        let dot = if matches!(tone, Tone::Dim | Tone::Plain) {
+            ""
+        } else {
+            "● "
+        };
+        Span::styled(format!("{dot}{badge}"), tone_style(tone))
+    };
+    let l0 = lr(
+        vec![
+            Span::raw("  "),
+            Span::styled(t.task.title.clone(), th.text.add_modifier(Modifier::BOLD)),
+        ],
+        vec![status, Span::raw("  ")],
+        w,
+    );
+    let mut meta = vec![];
+    if let Some(r) = &t.repo_name {
+        meta.push(r.clone());
+    }
     if let Some(b) = &t.task.branch {
         meta.push(b.clone());
     }
     if let Some(n) = t.task.pr_number {
         meta.push(format!("PR #{n}"));
     }
-    let l1 = Line::from(vec![
-        Span::styled(" ‹ ", DIM),
-        Span::styled(t.task.title.clone(), BOLD),
-        Span::raw("  "),
-        Span::styled(badge, tone_style(tone)),
-        Span::styled(format!("  turn: {:?}", t.turn).to_lowercase(), DIM),
-    ]);
-    let mut l1 = l1;
+    meta.push(format!(
+        "{} turn{}",
+        t.turn_count,
+        if t.turn_count == 1 { "" } else { "s" }
+    ));
     if let Some(sw) = t.activity.summary() {
-        l1.spans.push(Span::styled(
-            format!("  ⧗ {sw}"),
-            Style::new().fg(Color::Cyan),
-        ));
+        meta.push(sw);
     }
-    if let Some(chips) = crate::settings::header_chips(t) {
+    let mut right1 = vec![];
+    if let Some((ctx, tone)) = crate::usage::context_chip(&t.usage) {
+        right1.push(Span::styled(ctx, tone_style(tone)));
+    }
+    if let Some(cost) = crate::usage::fmt_cost(t.usage.cost_usd) {
+        right1.push(Span::styled(format!("  {cost}"), th.faint));
+    }
+    right1.push(Span::raw("  "));
+    let l1 = lr(
+        vec![Span::raw("  "), Span::styled(meta.join(" · "), th.dim)],
+        right1,
+        w,
+    );
+    let mut left2: Vec<Span<'static>> = vec![Span::raw("  ")];
+    match p {
+        Some(p) => {
+            for (i, (tab, label)) in tab_labels(p, diff_totals(p)).into_iter().enumerate() {
+                if i > 0 {
+                    left2.push(Span::raw("   "));
+                }
+                left2.push(Span::styled(
+                    label,
+                    if p.tab == tab {
+                        th.accent
+                            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                    } else {
+                        th.dim
+                    },
+                ));
+            }
+        }
+        None => left2.push(Span::styled("preview · enter opens it", th.faint)),
+    }
+    let mut right2 = vec![];
+    if let Some(p) = p {
+        let pending = m.pending_comments(&p.id).len();
+        if pending > 0 {
+            right2.push(Span::styled(format!("✎ {pending} pending   "), th.warn));
+        }
+    }
+    if let Some(chips) = chips_for(t, w) {
         let risk = t
             .effective
             .as_ref()
             .and_then(|e| e.permission_mode.value.as_deref())
             .map_or(crate::settings::Risk::Normal, crate::settings::mode_risk);
-        let color = match risk {
-            crate::settings::Risk::Dangerous => Color::Red,
-            crate::settings::Risk::Auto => Color::Magenta,
-            crate::settings::Risk::Normal => Color::DarkGray,
+        let st = match risk {
+            crate::settings::Risk::Dangerous => th.err,
+            crate::settings::Risk::Auto => th.violet,
+            crate::settings::Risk::Normal => th.faint,
         };
-        l1.spans
-            .push(Span::styled(format!("  [{chips}]"), Style::new().fg(color)));
+        right2.push(Span::styled(chips, st));
     }
-    if let Some((ctx, tone)) = crate::usage::context_chip(&t.usage) {
-        l1.spans
-            .push(Span::styled(format!("  {ctx}"), tone_style(tone)));
-    }
-    if let Some(cost) = crate::usage::fmt_cost(t.usage.cost_usd) {
-        l1.spans.push(Span::styled(format!("  {cost}"), DIM));
-    }
-    let tab = |label: &str, on: bool| {
-        Span::styled(
-            format!(" {label} "),
-            if on {
-                Style::new().fg(Color::Black).bg(Color::Cyan)
-            } else {
-                DIM
-            },
-        )
-    };
-    let mut l2 = vec![
-        Span::raw(" "),
-        tab("1 Transcript", p.tab == Tab::Transcript),
-        Span::raw(" "),
-        tab(
-            &format!("2 Diff · {}", p.diff.mode.label()),
-            p.tab == Tab::Diff,
-        ),
-    ];
-    l2.push(Span::styled(
-        format!("   {}  ·  {} turn(s)", meta.join(" · "), t.turn_count),
-        DIM,
-    ));
-    let pending = m.pending_comments(&p.id).len();
-    if pending > 0 {
-        l2.push(Span::styled(
-            format!(
-                "  ✎ {pending} pending comment{}",
-                if pending == 1 { "" } else { "s" }
-            ),
-            Style::new().fg(Color::Yellow),
-        ));
-    }
-    f.render_widget(Paragraph::new(vec![l1, Line::from(l2)]), top);
-
-    if perm_h > 0 {
-        let mut lines = vec![];
-        for pp in perms.iter().take(2) {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    " ? permission  ",
-                    Style::new()
-                        .fg(Color::Black)
-                        .bg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(" {}", pp.tool),
-                    Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-                ),
-            ]));
-            lines.push(Line::raw(format!(
-                "   {}",
-                truncate(
-                    &crate::transcript::tool_summary(&pp.tool, &pp.input),
-                    (area.width as usize).saturating_sub(6)
-                )
-            )));
-            lines.push(Line::from(vec![
-                Span::styled(
-                    "   y",
-                    Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" allow  ", DIM),
-                Span::styled(
-                    "Y",
-                    Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" allow & remember  ", DIM),
-                Span::styled(
-                    "x",
-                    Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" deny", DIM),
-            ]));
-        }
-        f.render_widget(Paragraph::new(lines), permarea);
-    }
-
-    match p.tab {
-        Tab::Transcript => draw_transcript(f, body, m, p),
-        Tab::Diff => draw_diff(f, body, p),
-    }
+    right2.push(Span::raw("  "));
+    let l2 = lr(left2, right2, w);
+    let l3 = Line::styled("─".repeat(w), th.faint);
+    vec![l0, l1, l2, l3]
 }
 
-fn draw_transcript(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
-    let entries = m.transcripts.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
-    if entries.is_empty() {
+/// `[mode · model · effort]` chips: labelled when there is room, else just the values that are
+/// set (`manual · sonnet · high`); nothing at all when every one is the default.
+fn chips_for(t: &orch_core::event::TaskView, w: usize) -> Option<String> {
+    if w >= 110 {
+        return crate::settings::header_chips(t);
+    }
+    let e = t.effective.as_ref()?;
+    let parts: Vec<String> = [&e.permission_mode, &e.model, &e.effort]
+        .into_iter()
+        .filter_map(|r| {
+            let v = r.value.as_deref()?;
+            let star = if r.source == SettingSource::Task {
+                "*"
+            } else {
+                ""
+            };
+            Some(format!("{v}{star}"))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn permission_callouts(m: &Model, task: &str, w: usize) -> Vec<Line<'static>> {
+    let th = th();
+    let mut lines = vec![];
+    for pp in m.permissions_for(task).into_iter().take(2) {
+        let rail = |mut v: Vec<Span<'static>>| {
+            v.insert(0, Span::styled("  ▎ ", th.warn));
+            lr(v, vec![], w).style(th.sel_dim)
+        };
+        lines.push(rail(vec![
+            Span::styled("Permission needed  ", th.warn.add_modifier(Modifier::BOLD)),
+            Span::styled(pp.tool.clone(), th.text.add_modifier(Modifier::BOLD)),
+        ]));
+        lines.push(rail(vec![Span::raw(truncate(
+            &crate::transcript::tool_summary(&pp.tool, &pp.input),
+            w.saturating_sub(8),
+        ))]));
+        lines.push(rail(vec![
+            Span::styled("y", th.ok.add_modifier(Modifier::BOLD)),
+            Span::styled(" allow   ", th.dim),
+            Span::styled("Y", th.ok.add_modifier(Modifier::BOLD)),
+            Span::styled(" allow & remember   ", th.dim),
+            Span::styled("x", th.err.add_modifier(Modifier::BOLD)),
+            Span::styled(" deny", th.dim),
+        ]));
+    }
+    lines
+}
+
+// ---- detail: open task ----
+
+fn draw_task(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
+    let th = th();
+    let Some(t) = m.task(&p.id) else {
         f.render_widget(
-            Paragraph::new(Line::styled("  no transcript yet", DIM)),
+            Paragraph::new(Line::styled(
+                "  task not found (it may have been removed). esc to go back.",
+                th.err,
+            )),
             area,
         );
         return;
+    };
+    let w = area.width as usize;
+    let header = task_header(m, t, Some(p), w);
+    let perms = permission_callouts(m, &p.id, w);
+    let used = (header.len() + perms.len()) as u16;
+    let (top, rest) = (
+        Rect {
+            height: used.min(area.height),
+            ..area
+        },
+        Rect {
+            y: area.y + used.min(area.height),
+            height: area.height.saturating_sub(used),
+            ..area
+        },
+    );
+    let mut all = header;
+    all.extend(perms);
+    f.render_widget(Paragraph::new(all), top);
+    match p.tab {
+        Tab::Transcript => draw_transcript(f, rest, m, p),
+        Tab::Diff => draw_diff(f, rest, p),
     }
-    let sub = m
-        .task(&p.id)
-        .map(|t| t.activity.clone())
-        .unwrap_or_default();
-    let now = orch_core::now();
-    let mut lines = transcript_lines(entries, area.width as usize, p.expand_tools, &sub, now);
-    let running = m.task(&p.id).and_then(|t| t.agent_state) == Some(orch_core::AgentState::Running);
-    if let Some(l) = activity_line(entries, running, now, &sub) {
+}
+
+/// Everything the transcript tab shows, as lines (reading column margin applied, live activity
+/// line last). Shared by the renderer and the scroll maths so they cannot disagree.
+pub fn transcript_content(m: &Model, id: &str, expand: bool, pane_w: u16) -> Vec<Line<'static>> {
+    let entries = m.transcripts.get(id).map(Vec::as_slice).unwrap_or(&[]);
+    let (margin, width) = layout::column(pane_w);
+    let sub = m.task(id).map(|t| t.activity.clone()).unwrap_or_default();
+    let running = m.task(id).and_then(|t| t.agent_state) == Some(AgentState::Running);
+    let mut lines = transcript_lines(entries, width as usize, expand, &sub, m.now);
+    if let Some(l) = activity_line(entries, running, m.now, &sub) {
+        if !lines.last().is_some_and(|l| l.width() == 0) {
+            lines.push(Line::raw(""));
+        }
         lines.push(l);
+    }
+    let pad = " ".repeat(margin as usize);
+    for l in &mut lines {
+        l.spans.insert(0, Span::raw(pad.clone()));
+    }
+    lines
+}
+
+fn draw_transcript(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
+    let th = th();
+    let lines = transcript_content(m, &p.id, p.expand_tools, area.width);
+    if lines.is_empty() {
+        let (margin, _) = layout::column(area.width);
+        let pad = " ".repeat(margin as usize);
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::raw(""),
+                Line::styled(format!("{pad}Nothing here yet."), th.text),
+                Line::styled(format!("{pad}Press i to message the agent."), th.faint),
+            ]),
+            area,
+        );
+        return;
     }
     let h = area.height as usize;
     let max = lines.len().saturating_sub(h);
     let start = if p.follow { max } else { p.scroll.min(max) };
     let shown: Vec<Line> = lines.into_iter().skip(start).take(h).collect();
     f.render_widget(Paragraph::new(shown), area);
-    if !p.follow && max > 0 {
-        let tag = format!(" ↓ {} more ", max - start);
+    if max > start {
+        let tag = format!(" ↓ {} more · G ", max - start);
+        let wtag = tw(&tag) as u16;
         let r = Rect {
-            x: area.x + area.width.saturating_sub(tag.len() as u16 + 1),
+            x: area.x + area.width.saturating_sub(wtag + 2),
             y: area.y + area.height.saturating_sub(1),
-            width: tag.len() as u16,
+            width: wtag.min(area.width),
             height: 1,
         };
         f.render_widget(
-            Paragraph::new(Line::styled(
-                tag,
-                Style::new().fg(Color::Black).bg(Color::DarkGray),
-            )),
+            Paragraph::new(Line::styled(tag, th.sel.patch(th.accent))),
             r,
         );
     }
 }
 
 /// Replace a row's first column with a marker (cursor / selection), keeping the rest.
-fn mark_row(l: &mut Line<'static>, mark: char, color: Color) {
+fn mark_row(l: &mut Line<'static>, mark: char, style: Style) {
     if let Some(sp) = l.spans.first_mut() {
         let rest: String = sp.content.chars().skip(1).collect();
         sp.content = format!("{mark}{rest}").into();
-        sp.style = sp.style.fg(color);
+        sp.style = sp.style.patch(style);
     }
 }
 
 fn draw_diff(f: &mut Frame, area: Rect, p: &TaskPane) {
+    let th = th();
     match &p.diff.state {
-        DiffState::NotLoaded | DiffState::Loading => {
-            f.render_widget(Paragraph::new(Line::styled("  loading diff…", DIM)), area)
-        }
-        DiffState::Error(e) => f.render_widget(
-            Paragraph::new(Line::styled(format!("  {e}"), Style::new().fg(Color::Red))),
+        DiffState::NotLoaded | DiffState::Loading => f.render_widget(
+            Paragraph::new(Line::styled("  loading diff…", th.dim)),
             area,
         ),
+        DiffState::Error(e) => {
+            f.render_widget(Paragraph::new(Line::styled(format!("  {e}"), th.err)), area)
+        }
         DiffState::Ready { data, .. } => {
             let Some(render) = p.diff.shown() else {
                 return;
             };
-            let h = area.height as usize;
+            let [bar_area, body] = [
+                Rect {
+                    height: 1.min(area.height),
+                    ..area
+                },
+                Rect {
+                    y: area.y + 1.min(area.height),
+                    height: area.height.saturating_sub(1),
+                    ..area
+                },
+            ];
+            let h = body.height as usize;
             let start = p.diff.scroll.min(render.lines.len().saturating_sub(h));
+            // Sticky file bar: the file the first visible line belongs to.
+            let file_ix = render.file_offsets.iter().rposition(|o| *o <= start);
+            let (a, d) = data.totals();
+            let pct = if render.lines.len() <= h {
+                100
+            } else {
+                (start + h) * 100 / render.lines.len()
+            };
+            let mode = match (&p.diff.select, &p.diff.cursor) {
+                (Some(_), _) => Some("SELECT"),
+                (None, Some(_)) => Some("LINE"),
+                _ => None,
+            };
+            let mut left = vec![Span::raw("  ")];
+            // The bar names the file only when its own header has scrolled out of view.
+            let file_ix = file_ix.filter(|i| render.file_offsets[*i] < start);
+            match file_ix.and_then(|i| data.files.get(i).map(|f| (i, f))) {
+                Some((i, file)) => {
+                    left.push(Span::styled(
+                        file.path.clone(),
+                        th.text.add_modifier(Modifier::BOLD),
+                    ));
+                    left.push(Span::styled(
+                        format!("  {}/{}", i + 1, data.files.len()),
+                        th.faint,
+                    ));
+                }
+                None => left.push(Span::styled(
+                    format!("{} file(s)", data.files.len()),
+                    th.dim,
+                )),
+            }
+            let mut right = vec![];
+            if let Some(mode) = mode {
+                right.push(Span::styled(
+                    format!(" {mode} "),
+                    th.accent.add_modifier(Modifier::BOLD | Modifier::REVERSED),
+                ));
+                right.push(Span::raw("  "));
+            }
+            right.push(Span::styled(format!("+{a}"), th.ok));
+            right.push(Span::styled(format!(" -{d}"), th.err));
+            right.push(Span::styled(format!("   {pct}%  "), th.faint));
+            f.render_widget(
+                Paragraph::new(lr(left, right, bar_area.width as usize).style(th.bar)),
+                bar_area,
+            );
+
             let cursor_row = p.diff.cursor.as_ref().and_then(|c| render.row_of(c));
             let sel = p.diff.selection();
+            let body = rect_inset(body, 1, 0);
             let shown: Vec<Line> = render
                 .lines
                 .iter()
@@ -472,52 +934,121 @@ fn draw_diff(f: &mut Frame, area: Rect, p: &TaskPane) {
                                 && x.line >= a.line.min(hd.line) && x.line <= a.line.max(hd.line))
                     });
                     if selected {
-                        mark_row(&mut l, '▍', Color::LightBlue);
-                        l = l.style(Style::new().bg(Color::Rgb(28, 44, 80)));
+                        mark_row(&mut l, '▍', th.accent);
+                        l = l.style(th.sel_dim);
                     }
                     if Some(i) == cursor_row {
-                        mark_row(&mut l, '▌', Color::Cyan);
-                        l = l.style(Style::new().bg(Color::Rgb(44, 50, 64)));
+                        mark_row(&mut l, '▌', th.accent);
+                        l = l.style(th.sel);
                     }
                     l
                 })
                 .collect();
-            f.render_widget(Paragraph::new(shown), area);
-            let (a, d) = data.totals();
-            let mode = match (&p.diff.select, &p.diff.cursor) {
-                (Some(_), _) => " SELECT ",
-                (None, Some(_)) => " LINE ",
-                _ => "",
-            };
-            let tag = format!(
-                "{mode} {} file(s) +{a} -{d}  {}% ",
-                data.files.len(),
-                if render.lines.len() <= h {
-                    100
-                } else {
-                    (start + h) * 100 / render.lines.len()
-                }
-            );
-            let r = Rect {
-                x: area.x + area.width.saturating_sub(tag.chars().count() as u16 + 1),
-                y: area.y + area.height.saturating_sub(1),
-                width: tag.chars().count() as u16,
-                height: 1,
-            };
-            f.render_widget(
-                Paragraph::new(Line::styled(
-                    tag,
-                    Style::new().fg(Color::Black).bg(if mode.is_empty() {
-                        Color::DarkGray
-                    } else {
-                        Color::Cyan
-                    }),
-                )),
-                r,
-            );
+            f.render_widget(Paragraph::new(shown), body);
         }
     }
 }
+
+// ---- detail: preview of the item under the list cursor ----
+
+fn draw_preview(f: &mut Frame, area: Rect, m: &Model) {
+    let th = th();
+    let w = area.width as usize;
+    if !m.loaded {
+        return;
+    }
+    let target = m.cursor_target();
+    match target {
+        Some(Target::Task(id)) => {
+            let Some(t) = m.task(&id) else { return };
+            let mut lines = task_header(m, t, None, w);
+            let perms = permission_callouts(m, &id, w);
+            lines.extend(perms);
+            let used = lines.len();
+            let h = (area.height as usize).saturating_sub(used);
+            let body = transcript_content(m, &id, false, area.width);
+            if body.is_empty() {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled("  Nothing to show yet.", th.faint));
+            } else {
+                let skip = body.len().saturating_sub(h);
+                lines.extend(body.into_iter().skip(skip));
+            }
+            f.render_widget(Paragraph::new(lines), area);
+        }
+        Some(Target::Draft(id)) => {
+            if let Some(d) = m.draft(&id) {
+                let mut lines = vec![Line::raw("")];
+                lines.extend(draft_lines(d).into_iter().map(|mut l| {
+                    l.spans.insert(0, Span::raw("  "));
+                    l
+                }));
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled("y", th.ok.add_modifier(Modifier::BOLD)),
+                    Span::styled(" approve   ", th.dim),
+                    Span::styled("x", th.err.add_modifier(Modifier::BOLD)),
+                    Span::styled(" discard   ", th.dim),
+                    Span::styled("enter", th.text.add_modifier(Modifier::BOLD)),
+                    Span::styled(" open", th.dim),
+                ]));
+                f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+            }
+        }
+        Some(Target::Rule(_)) => {
+            let mut lines = vec![Line::raw("")];
+            lines.extend(rule_detail_lines(m));
+            f.render_widget(Paragraph::new(lines), area);
+        }
+        Some(Target::Pr(k)) => {
+            if let Some(p) = m.pr(&k) {
+                let kv = |k: &str, v: String| {
+                    Line::from(vec![
+                        Span::styled(format!("  {k:>8}  "), th.dim),
+                        Span::raw(v),
+                    ])
+                };
+                let lines = vec![
+                    Line::raw(""),
+                    Line::styled(
+                        format!("  {}", p.pr.title),
+                        th.text.add_modifier(Modifier::BOLD),
+                    ),
+                    Line::raw(""),
+                    kv("PR", k.to_string()),
+                    kv("author", format!("@{}", p.pr.author)),
+                    kv("review", format!("{:?}", p.pr.review_state).to_lowercase()),
+                    kv("ci", format!("{:?}", p.pr.ci_state).to_lowercase()),
+                    kv("branch", format!("{} → {}", p.pr.head_ref, p.pr.base_ref)),
+                ];
+                f.render_widget(Paragraph::new(lines), area);
+            }
+        }
+        Some(Target::Firing(_)) | None => {
+            let lines = vec![
+                Line::raw(""),
+                Line::styled("  orch", th.accent.add_modifier(Modifier::BOLD)),
+                Line::raw(""),
+                Line::from(vec![
+                    Span::styled("  n", th.text.add_modifier(Modifier::BOLD)),
+                    Span::styled("  start a task", th.dim),
+                ]),
+                Line::from(vec![
+                    Span::styled("  space space", th.text.add_modifier(Modifier::BOLD)),
+                    Span::styled("  palette", th.dim),
+                ]),
+                Line::from(vec![
+                    Span::styled("  ?", th.text.add_modifier(Modifier::BOLD)),
+                    Span::styled("  all keys", th.dim),
+                ]),
+            ];
+            f.render_widget(Paragraph::new(lines), area);
+        }
+    }
+}
+
+// ---- rules ----
 
 /// `author_tag=watch repo=*` / `start_task(kind=review draft_only=true)`; long strings are cut.
 fn fmt_rule_value(v: &serde_json::Value) -> String {
@@ -537,664 +1068,48 @@ fn fmt_rule_value(v: &serde_json::Value) -> String {
 
 /// Detail of the rule under the cursor (its `when` / `do`, warnings, error).
 fn rule_detail_lines(m: &Model) -> Vec<Line<'static>> {
+    let th = th();
     let Some(r) = m.focused_rule() else {
         return vec![];
     };
     let fmt = fmt_rule_value;
     let mut out = vec![Line::styled(
-        format!(" ── {} ", r.name),
-        BOLD.fg(Color::DarkGray),
+        format!("  {}", r.name),
+        th.text.add_modifier(Modifier::BOLD),
     )];
-    out.push(Line::from(vec![
-        Span::styled("   on ", DIM),
-        Span::raw(r.on.clone()),
-        Span::styled("  when ", DIM),
-        Span::raw(fmt(&r.when)),
-        Span::styled("  do ", DIM),
-        Span::raw(fmt(&r.action)),
-    ]));
+    for (k, v) in [
+        ("on", r.on.clone()),
+        ("when", fmt(&r.when)),
+        ("do", fmt(&r.action)),
+    ] {
+        out.push(Line::from(vec![
+            Span::styled(format!("  {k:<5}"), th.dim),
+            Span::raw(v),
+        ]));
+    }
     if let Some(e) = &r.error {
         out.push(Line::styled(
-            format!("   error: {e} (this rule never fires)"),
-            Style::new().fg(Color::Red),
+            format!("  error: {e} (this rule never fires)"),
+            th.err,
         ));
     }
     for w in r.warnings.iter().take(2) {
-        out.push(Line::styled(
-            format!("   warning: {w}"),
-            Style::new().fg(Color::Yellow),
-        ));
+        out.push(Line::styled(format!("  warning: {w}"), th.warn));
     }
     if r.overridden {
         out.push(Line::styled(
             format!(
-                "   overridden here ({}); rules.toml says {}",
+                "  overridden here ({}); rules.toml says {}",
                 if r.enabled { "on" } else { "off" },
                 if r.file_enabled { "on" } else { "off" }
             ),
-            DIM,
+            th.dim,
         ));
     }
-    out
-}
-
-// ---- overlays ----
-
-fn centered(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width);
-    let h = h.min(area.height);
-    Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
-fn popup(f: &mut Frame, r: Rect, title: &str, lines: Vec<Line<'static>>) {
-    f.render_widget(Clear, r);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::new().fg(Color::Cyan))
-        .title(Span::styled(format!(" {title} "), BOLD));
-    f.render_widget(Paragraph::new(lines).block(block), r);
-}
-
-fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
-    match ov {
-        Overlay::Palette(st) => {
-            let r = centered(
-                area,
-                (area.width * 3 / 4).max(50),
-                (area.height * 3 / 4).max(10),
-            );
-            let items = m.palette_items(st.mode, &st.query);
-            let inner_h = r.height.saturating_sub(4) as usize;
-            let sel = st.sel.min(items.len().saturating_sub(1));
-            let off = sel.saturating_sub(inner_h.saturating_sub(1));
-            let title = match st.mode {
-                PaletteMode::All => "palette  (> commands · # PRs)",
-                PaletteMode::Commands => "commands",
-                PaletteMode::Tasks => "find task",
-                PaletteMode::Repos => "new task: pick a repo",
-                PaletteMode::Prs => "find PR",
-            };
-            let mut lines = vec![
-                Line::from(vec![
-                    Span::styled("› ", Style::new().fg(Color::Cyan)),
-                    Span::raw(st.query.clone()),
-                    Span::styled("█", DIM),
-                ]),
-                Line::raw(""),
-            ];
-            let w = (r.width as usize).saturating_sub(4);
-            for (i, it) in items.iter().enumerate().skip(off).take(inner_h) {
-                let src = pad(it.source, 5);
-                let det_w = it.detail.chars().count().min(w / 2);
-                let label_w = w.saturating_sub(5 + 2 + det_w + 1);
-                let mut spans = vec![Span::styled(src, DIM), Span::raw(" ")];
-                let label = truncate(&it.label, label_w);
-                for (ci, ch) in pad(&label, label_w).chars().enumerate() {
-                    let hl = it.hl.contains(&ci);
-                    spans.push(Span::styled(
-                        ch.to_string(),
-                        if hl {
-                            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::new()
-                        },
-                    ));
-                }
-                spans.push(Span::raw(" "));
-                spans.push(Span::styled(
-                    format!("{:>det_w$}", truncate(&it.detail, det_w)),
-                    DIM,
-                ));
-                let mut line = Line::from(spans);
-                if i == sel {
-                    line = line.style(
-                        Style::new()
-                            .bg(Color::Rgb(40, 44, 52))
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-                lines.push(line);
-            }
-            if items.is_empty() {
-                lines.push(Line::styled("  no matches", DIM));
-            }
-            popup(f, r, title, lines);
-        }
-        Overlay::Help { scroll } => {
-            let r = centered(area, 78, area.height.saturating_sub(2));
-            let all = help_lines(m);
-            let h = r.height.saturating_sub(2) as usize;
-            let s = (*scroll).min(all.len().saturating_sub(h));
-            popup(
-                f,
-                r,
-                "keybindings  (j/k scroll · esc close)",
-                all.into_iter().skip(s).take(h).collect(),
-            );
-        }
-        Overlay::Input(st) => match &st.kind {
-            InputKind::Filter => {}
-            InputKind::Message(t) => {
-                let title = m.task(t).map_or("message".to_string(), |t| {
-                    format!("message → {}", truncate(&t.task.title, 40))
-                });
-                let r = Rect {
-                    x: area.x,
-                    y: area.y + area.height.saturating_sub(4),
-                    width: area.width,
-                    height: 3,
-                };
-                popup(
-                    f,
-                    r,
-                    &format!("{title}  (enter send · esc keep draft)"),
-                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
-                );
-            }
-            InputKind::Comment {
-                anchor,
-                quote,
-                reply_to,
-                ..
-            } => {
-                let shown = quote.len().min(4);
-                let h = shown as u16 + 3;
-                let r = Rect {
-                    x: area.x,
-                    y: area.y + area.height.saturating_sub(h + 1),
-                    width: area.width,
-                    height: h,
-                };
-                let side = if anchor.side == CommentSide::Old {
-                    " (old)"
-                } else {
-                    ""
-                };
-                let title = format!(
-                    "{} {}:{}{side}  (enter save as pending · esc cancel)",
-                    if reply_to.is_some() {
-                        "reply on"
-                    } else {
-                        "comment on"
-                    },
-                    anchor.path,
-                    review::range_label(anchor.start_line, anchor.end_line)
-                );
-                let w = (r.width as usize).saturating_sub(4);
-                let mut lines: Vec<Line> = quote
-                    .iter()
-                    .take(shown)
-                    .map(|q| Line::styled(format!("│ {}", truncate(q, w)), DIM))
-                    .collect();
-                lines.extend(input_lines(&st.buf, (r.width as usize).saturating_sub(2)));
-                popup(f, r, &title, lines);
-            }
-            InputKind::CommentEdit { .. } => {
-                let r = Rect {
-                    x: area.x,
-                    y: area.y + area.height.saturating_sub(4),
-                    width: area.width,
-                    height: 3,
-                };
-                popup(
-                    f,
-                    r,
-                    "edit comment  (enter save · esc cancel)",
-                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
-                );
-            }
-            InputKind::CommentNote(_) => {
-                let r = Rect {
-                    x: area.x,
-                    y: area.y + area.height.saturating_sub(4),
-                    width: area.width,
-                    height: 3,
-                };
-                popup(
-                    f,
-                    r,
-                    "overall note for the pending comments  (enter save · empty clears · esc cancel)",
-                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
-                );
-            }
-            InputKind::Rename { .. } => {
-                let r = centered(area, (area.width * 3 / 4).max(50), 3);
-                popup(
-                    f,
-                    r,
-                    "rename task  (enter save · esc cancel)",
-                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
-                );
-            }
-            InputKind::NewTask { repo_name, .. } => {
-                let r = centered(area, (area.width * 3 / 4).max(50), 5);
-                popup(
-                    f,
-                    r,
-                    &format!("new task in {repo_name}  (enter start · esc cancel)"),
-                    input_lines(&st.buf, (r.width as usize).saturating_sub(2)),
-                );
-            }
-        },
-        Overlay::Draft { id, mode } => {
-            let Some(d) = m.draft(id) else { return };
-            let mut lines = draft_lines(d);
-            let w = (area.width * 4 / 5).max(60);
-            lines.push(Line::raw(""));
-            let (title, footer) = match mode {
-                DraftMode::View => (
-                    "draft",
-                    Line::from(vec![
-                        Span::styled("y", Style::new().fg(Color::Green)),
-                        Span::styled(" approve · ", DIM),
-                        Span::styled("x", Style::new().fg(Color::Red)),
-                        Span::styled(" discard · esc close", DIM),
-                    ]),
-                ),
-                DraftMode::Approve => (
-                    "approve draft? this sends it",
-                    Line::from(vec![
-                        Span::styled(
-                            "y/enter",
-                            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(" send exactly this · n/esc back", DIM),
-                    ]),
-                ),
-                DraftMode::Discard => (
-                    "discard draft? nothing is sent",
-                    Line::from(vec![
-                        Span::styled(
-                            "x/y/enter",
-                            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(" discard · n/esc back", DIM),
-                    ]),
-                ),
-            };
-            lines.push(footer);
-            let h = (lines.len() as u16 + 2).min(area.height);
-            popup(f, centered(area, w, h), title, lines);
-        }
-        Overlay::Pr(k) => {
-            let Some(p) = m.pr(k) else { return };
-            let kv = |k: &str, v: String| {
-                Line::from(vec![Span::styled(format!("{k:>8}  "), DIM), Span::raw(v)])
-            };
-            let lines = vec![
-                Line::styled(p.pr.title.clone(), BOLD),
-                Line::raw(""),
-                kv("PR", k.to_string()),
-                kv("author", format!("@{} {}", p.pr.author, p.author_tags.iter().map(|t| format!("{t:?}").to_lowercase()).collect::<Vec<_>>().join(","))),
-                kv("my role", format!("{:?}", p.pr.my_role).to_lowercase()),
-                kv("state", format!("{:?}{}", p.pr.state, if p.pr.draft { " (draft)" } else { "" }).to_lowercase()),
-                kv("review", format!("{:?}", p.pr.review_state).to_lowercase()),
-                kv("ci", format!("{:?}", p.pr.ci_state).to_lowercase()),
-                kv("branch", format!("{} → {}", p.pr.head_ref, p.pr.base_ref)),
-                kv("url", p.pr.html_url.clone()),
-                Line::raw(""),
-                Line::styled("r review task · p work task · f open on forge · w open in web · s snooze · esc close", DIM),
-            ];
-            let h = lines.len() as u16 + 2;
-            popup(f, centered(area, 84, h), "pull request", lines);
-        }
-        Overlay::Tray { sel, preview } => {
-            let Screen::Task(tp) = &m.screen else { return };
-            let pending = m.pending_comments(&tp.id);
-            let note = m.comment_notes.get(&tp.id).cloned().unwrap_or_default();
-            let w = (area.width * 4 / 5).max(60).min(area.width);
-            let inner = (w as usize).saturating_sub(4);
-            let mut lines = vec![];
-            if pending.is_empty() {
-                lines.push(Line::styled(
-                    "  no pending comments. select lines in the diff (v) and press c.",
-                    DIM,
-                ));
-            }
-            let sel = (*sel).min(pending.len().saturating_sub(1));
-            for (i, c) in pending.iter().enumerate() {
-                let a = &c.anchor;
-                let label = format!(
-                    "{}:{}{}",
-                    a.path,
-                    review::range_label(a.start_line, a.end_line),
-                    if a.side == CommentSide::Old {
-                        " (old)"
-                    } else {
-                        ""
-                    }
-                );
-                let mut line = Line::from(vec![
-                    Span::styled(
-                        if i == sel { "▌" } else { " " },
-                        Style::new().fg(Color::Cyan),
-                    ),
-                    Span::styled(format!("{} ", i + 1), DIM),
-                    Span::styled(label.clone(), Style::new().fg(Color::Yellow)),
-                    Span::raw("  "),
-                    Span::raw(truncate(
-                        c.body.trim(),
-                        inner.saturating_sub(label.chars().count() + 6),
-                    )),
-                ]);
-                if i == sel {
-                    line = line.style(Style::new().bg(Color::Rgb(40, 44, 52)));
-                }
-                lines.push(line);
-            }
-            lines.push(Line::raw(""));
-            lines.push(Line::from(vec![
-                Span::styled("overall note: ", DIM),
-                if note.is_empty() {
-                    Span::styled("(none; n to write one)", DIM)
-                } else {
-                    Span::raw(truncate(&note, inner.saturating_sub(14)))
-                },
-            ]));
-            if *preview && !pending.is_empty() {
-                lines.push(Line::raw(""));
-                lines.push(Line::styled("message that will be sent:", DIM));
-                for l in review::preview_message(m.comments_of(&tp.id), &note).lines() {
-                    lines.push(Line::raw(format!(
-                        "  {}",
-                        truncate(l, inner.saturating_sub(2))
-                    )));
-                }
-            }
-            lines.push(Line::raw(""));
-            lines.push(Line::styled(
-                "S send all · enter jump to it · j/k · e edit · d delete · n note · p preview · esc",
-                DIM,
-            ));
-            let h = (lines.len() as u16 + 2).min(area.height);
-            popup(
-                f,
-                centered(area, w, h),
-                &format!("pending comments ({})", pending.len()),
-                lines,
-            );
-        }
-        Overlay::Setting(st) => {
-            use crate::settings::{choices, Risk};
-            let Some(t) = m.task(&st.task) else { return };
-            let kind = serde_json::to_value(t.task.kind)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default();
-            let rows = choices(st.field, &kind, m.options.as_ref());
-            let mut lines: Vec<Line<'static>> = vec![];
-            for (i, r) in rows.iter().enumerate() {
-                let color = match (r.enabled, r.risk) {
-                    (false, _) => Color::DarkGray,
-                    (_, Risk::Dangerous) => Color::Red,
-                    (_, Risk::Auto) => Color::Magenta,
-                    _ => Color::Reset,
-                };
-                let mark = if i == st.sel { "▸" } else { " " };
-                let mut style = Style::new().fg(color);
-                if i == st.sel {
-                    style = style.add_modifier(Modifier::BOLD);
-                }
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{mark}{i} {}", r.label), style),
-                    Span::styled(format!("  {}", truncate(&r.note, 60)), DIM),
-                ]));
-            }
-            if let Some(buf) = &st.typing {
-                lines.push(Line::raw(""));
-                lines.push(Line::raw(format!("model name: {buf}▏")));
-            } else if st.field == crate::settings::SettingField::Mode {
-                lines.push(Line::raw(""));
-                lines.push(Line::styled(
-                    "auto: Claude's classifier decides; blocked actions are denied, not sent to your inbox",
-                    DIM,
-                ));
-            }
-            let h = (lines.len() as u16 + 2).min(area.height);
-            popup(
-                f,
-                centered(area, 100.min(area.width), h),
-                &format!("task {}  (j/k, enter, 0-9, esc)", st.field.label()),
-                lines,
-            );
-        }
-        Overlay::Snooze(_) => {
-            let lines = vec![
-                Line::raw("1  one hour"),
-                Line::raw("2  four hours"),
-                Line::raw("3  tomorrow 09:00"),
-                Line::raw("4  until there is new activity"),
-                Line::raw("5  clear snooze"),
-            ];
-            popup(f, centered(area, 40, 7), "snooze  (esc cancel)", lines);
-        }
-        Overlay::Confirm {
-            title,
-            lines,
-            action,
-        } => {
-            let mut ls: Vec<Line> = lines
-                .iter()
-                .flat_map(|l| wrap(l, 66))
-                .map(Line::raw)
-                .collect();
-            ls.push(Line::raw(""));
-            ls.push(Line::styled(
-                if matches!(action, crate::model::ConfirmAction::DeleteTask(_)) {
-                    "y delete · n/esc cancel"
-                } else {
-                    "y/enter confirm · n/esc cancel"
-                },
-                DIM,
-            ));
-            let h = ls.len() as u16 + 2;
-            popup(f, centered(area, 70, h), title, ls);
-        }
-    }
-}
-
-fn input_lines(buf: &str, w: usize) -> Vec<Line<'static>> {
-    let shown: String = {
-        let n = buf.chars().count();
-        if n + 2 > w {
-            buf.chars().skip(n + 2 - w).collect()
-        } else {
-            buf.to_string()
-        }
-    };
-    vec![Line::from(vec![Span::raw(shown), Span::styled("█", DIM)])]
-}
-
-fn snake<T: serde::Serialize>(v: &T) -> String {
-    serde_json::to_value(v)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
-/// What an approval will send, as plain lines (shown before the user confirms).
-pub fn draft_lines(d: &Draft) -> Vec<Line<'static>> {
-    let mut out: Vec<Line<'static>> = vec![Line::styled(d.title.clone(), BOLD)];
-    let dim = |s: String| Line::styled(s, DIM);
-    let pr = d.pr.as_ref().map(|p| p.to_string());
-    out.push(dim(format!(
-        "rev {} · from {}{}",
-        d.rev,
-        snake(&d.source),
-        d.rule
-            .as_ref()
-            .map(|r| format!(" (rule: {r})"))
-            .unwrap_or_default()
-    )));
-    out.push(Line::raw(""));
-    let body = |out: &mut Vec<Line<'static>>, text: &str| {
-        for l in wrap(text, 74) {
-            out.push(Line::raw(format!("  {l}")));
-        }
-    };
-    match &d.body {
-        DraftBody::Review {
-            event,
-            body: b,
-            comments,
-            commit_id,
-        } => {
-            out.push(Line::styled(
-                format!(
-                    "Will POST a review to {} as {}",
-                    pr.unwrap_or_default(),
-                    snake(event)
-                ),
-                Style::new().fg(Color::Yellow),
-            ));
-            if let Some(c) = commit_id {
-                out.push(dim(format!("pinned to commit {}", &c[..c.len().min(8)])));
-            }
-            body(&mut out, b);
-            for c in comments {
-                out.push(Line::styled(
-                    format!("  {}:{} ({})", c.path, c.line, snake(&c.side)),
-                    Style::new().fg(Color::Cyan),
-                ));
-                body(&mut out, &format!("  {}", c.body));
-            }
-        }
-        DraftBody::Reply {
-            body: b,
-            in_reply_to,
-        } => {
-            let to = in_reply_to.map_or("a conversation comment".to_string(), |i| {
-                format!("review comment #{i}")
-            });
-            out.push(Line::styled(
-                format!("Will POST a reply on {} ({to})", pr.unwrap_or_default()),
-                Style::new().fg(Color::Yellow),
-            ));
-            body(&mut out, b);
-        }
-        DraftBody::Push {
-            branch,
-            remote,
-            base,
-            head_sha,
-            ahead,
-            commits,
-            files,
-            additions,
-            deletions,
-        } => {
-            out.push(Line::styled(
-                format!(
-                    "Will run: git push {remote} {}:refs/heads/{branch}",
-                    &head_sha[..head_sha.len().min(10)]
-                ),
-                Style::new().fg(Color::Yellow),
-            ));
-            out.push(dim(format!(
-                "{ahead} commit(s) ahead of {base} · +{additions} -{deletions} in {} file(s)",
-                files.len()
-            )));
-            for c in commits.iter().take(8) {
-                out.push(Line::raw(format!(
-                    "  {} {}",
-                    &c.sha[..c.sha.len().min(7)],
-                    c.subject
-                )));
-            }
-            for f in files.iter().take(8) {
-                out.push(Line::raw(format!(
-                    "  {:<40} +{} -{}",
-                    f.path, f.additions, f.deletions
-                )));
-            }
-        }
-        DraftBody::ResetSlot {
-            slot_name,
-            branch,
-            summary,
-            uncommitted,
-            unpushed,
-            ..
-        } => {
-            out.push(Line::styled(
-                format!(
-                    "Will RESET slot {slot_name} (discarding its contents) and lease it to the task: {summary}"
-                ),
-                Style::new().fg(Color::Red),
-            ));
-            if let Some(b) = branch {
-                out.push(dim(format!("branch {b}")));
-            }
-            for c in unpushed.iter().take(8) {
-                out.push(Line::raw(format!("  unpushed  {c}")));
-            }
-            for f in uncommitted.iter().take(8) {
-                out.push(Line::raw(format!("  changed   {f}")));
-            }
-        }
-        DraftBody::OpenPr {
-            owner,
-            repo,
-            title,
-            body: b,
-            head,
-            base,
-            draft,
-        } => {
-            out.push(Line::styled(
-                format!(
-                    "Will OPEN a {}pull request on {owner}/{repo}: {head} → {base}",
-                    if *draft { "draft " } else { "" }
-                ),
-                Style::new().fg(Color::Yellow),
-            ));
-            out.push(Line::styled(format!("  {title}"), BOLD));
-            body(&mut out, b);
-        }
-    }
-    if let Some(e) = &d.error {
-        out.push(Line::raw(""));
-        out.push(Line::styled(
-            format!("last attempt failed: {}", truncate(e, 70)),
-            Style::new().fg(Color::Red),
-        ));
-    }
-    out
-}
-
-pub fn help_lines(m: &Model) -> Vec<Line<'static>> {
-    let mut out = vec![Line::styled("Sequences: type keys one after another (space space, g g, [ t). A pause fires the shorter binding.", DIM), Line::raw("")];
-    let mut cat = "";
-    for c in COMMANDS {
-        let keys = keys_for(&m.bindings, c.id);
-        if keys.is_empty() && c.hidden {
-            continue;
-        }
-        if c.category != cat {
-            cat = c.category;
-            out.push(Line::styled(
-                cat.to_string(),
-                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            ));
-        }
-        let k = if keys.is_empty() {
-            "(palette)".to_string()
-        } else {
-            keys.join(" / ")
-        };
-        out.push(Line::from(vec![
-            Span::styled(format!("  {k:<22}"), Style::new().fg(Color::Yellow)),
-            Span::raw(c.title.to_string()),
-            Span::styled(format!("  {}", c.id), DIM),
-        ]));
-    }
-    out.push(Line::raw(""));
-    out.push(Line::styled("In inputs: enter submit (while the agent runs: queue for its next turn; alt-enter steers it now) · esc cancel · ^u clear · ^w delete word. esc while the agent runs interrupts and restores queued text. q quits (ctrl-c never does; it interrupts the agent).", DIM));
+    out.push(Line::styled(
+        "  * = overridden here; rules.toml is never rewritten",
+        th.faint,
+    ));
     out
 }
 
@@ -1232,10 +1147,13 @@ mod tests {
             s.contains("orch") && s.contains("Inbox 4") && s.contains("● live"),
             "{s}"
         );
-        assert!(s.contains("Agent needs me (2)"), "{s}");
-        assert!(s.contains("Drafts to approve (1)"));
-        assert!(s.contains("Review requests (1)"));
-        assert!(s.contains("▌approve"), "cursor marker on first row: {s}");
+        assert!(s.contains("Agent needs me  2"), "{s}");
+        assert!(s.contains("Drafts to approve  1"));
+        assert!(s.contains("Review requests  1"));
+        assert!(
+            s.contains("▎ Fix flaky test") && s.contains("● approve"),
+            "cursor marker on first row: {s}"
+        );
         assert!(s.contains("Fix flaky test") && s.contains("acme/widgets#42"));
     }
 
@@ -1245,12 +1163,12 @@ mod tests {
         press(&mut m, "space b");
         let s = screen(&m);
         assert!(
-            s.contains("Your turn (2)") && s.contains("Agent working (1)") && s.contains("running"),
+            s.contains("Your turn  2") && s.contains("Agent working  1") && s.contains("running"),
             "{s}"
         );
         press(&mut m, "space t");
         let s = screen(&m);
-        assert!(s.contains("orch (3)") && s.contains("me/T2"), "{s}");
+        assert!(s.contains("orch  3") && s.contains("me/T2"), "{s}");
         press(&mut m, "space d");
         let s = screen(&m);
         assert!(
@@ -1322,20 +1240,20 @@ mod tests {
         );
         let s = screen(&m);
         assert!(
-            s.contains("Fix flaky test") && s.contains("1 Transcript"),
+            s.contains("Fix flaky test") && s.contains("Transcript"),
             "{s}"
         );
         assert!(
-            s.contains("? permission")
+            s.contains("Permission needed")
                 && s.contains("Bash")
                 && s.contains("y allow")
                 && s.contains("x deny"),
             "{s}"
         );
         assert!(s.contains("fix the flaky test") && s.contains("On it."));
-        assert!(s.contains("▸ Bash cargo test ✗"), "{s}");
+        assert!(s.contains("✗ Bash  cargo test"), "{s}");
         press(&mut m, "e");
-        assert!(screen(&m).contains("▾ Bash"));
+        assert!(screen(&m).contains("\"command\""), "expanded tool input");
     }
 
     #[test]
@@ -1353,11 +1271,14 @@ mod tests {
         );
         let s = screen(&m);
         assert!(
-            s.contains("── src/lib.rs (modified)") && s.contains("@@ -10,3 +10,3 @@ fn main() {"),
+            s.contains("src/lib.rs  modified") && s.contains("@@ -10,3 +10,3 @@ fn main() {"),
             "{s}"
         );
         assert!(
-            s.contains("-    old();") && s.contains("+    new();") && s.contains("2 file(s) +2 -1"),
+            s.contains("-     old();")
+                && s.contains("+     new();")
+                && s.contains("2 file(s)")
+                && s.contains("+2 -1"),
             "{s}"
         );
         update(
@@ -1382,15 +1303,16 @@ mod tests {
             "{s}"
         );
         press(&mut m, "esc ?");
+        press(&mut m, &["j"; 24].join(" "));
         let s = screen(&m);
         assert!(
-            s.contains("keybindings") && s.contains("nav.top") && s.contains("gg"),
+            s.contains("Keys") && s.contains("nav.top") && s.contains("gg"),
             "{s}"
         );
         press(&mut m, "esc space d y");
         let s = screen(&m);
         assert!(
-            s.contains("approve draft? this sends it")
+            s.contains("Approve draft? This sends it.")
                 && s.contains("git push origin abc1234:refs/heads/mhauck/fix-flaky"),
             "{s}"
         );
@@ -1421,7 +1343,7 @@ mod tests {
         update(&mut m, Msg::Snapshot(Box::default()));
         let s = render_text(&m, 80, 10);
         assert!(
-            s.contains("offline: refused") && s.contains("inbox zero"),
+            s.contains("offline: refused") && s.contains("Inbox zero."),
             "{s}"
         );
     }
@@ -1530,7 +1452,7 @@ mod tests {
             s.contains("pending · 11 (old)") && s.contains("body c2"),
             "{s}"
         );
-        assert!(s.contains("✎ 1 pending comment"), "{s}");
+        assert!(s.contains("✎ 1 pending"), "{s}");
         assert!(s.contains("●") && s.contains("space c tray"), "{s}");
     }
 
@@ -1542,23 +1464,28 @@ mod tests {
         assert!(s.contains("SELECT"), "{s}");
         let sel: Vec<&str> = s
             .lines()
+            .filter_map(|l| l.split('│').nth(1))
+            .map(str::trim_start)
             .filter(|l| l.starts_with('▍') || l.starts_with('▌'))
             .collect();
         assert_eq!(sel.len(), 2, "anchor row and cursor row: {s}");
         assert!(
-            sel[0].contains("let a = 1;") && sel[1].contains("+    new();"),
+            sel[0].contains("let a = 1;") && sel[1].contains("+     new();"),
             "{sel:?}"
         );
-        assert!(s.contains("j/k move · v select · c comment"), "{s}");
+        assert!(
+            s.contains("j/k move") && s.contains("v select") && s.contains("c comment"),
+            "{s}"
+        );
         press(&mut m, "c");
         type_text(&mut m, "typed error");
         let s = screen(&m);
         assert!(
-            s.contains("comment on src/lib.rs:10-11") && !s.contains("│ +"),
+            s.contains("Comment on src/lib.rs:10-11") && !s.contains("│ +"),
             "{s}"
         );
         assert!(
-            s.contains("│     let a = 1;") && s.contains("typed error█"),
+            s.contains("│     let a = 1;") && s.contains("typed error▏"),
             "{s}"
         );
     }
@@ -1586,7 +1513,7 @@ mod tests {
         type_text(&mut m, "ship it");
         press(&mut m, "enter space c p");
         let s = screen(&m);
-        assert!(s.contains("pending comments (2)"), "{s}");
+        assert!(s.contains("Pending comments (2)"), "{s}");
         // send order: path then line
         let a = s.find("a.rs:3-4").expect(&s);
         let b = s.find("src/lib.rs:10").expect(&s);
@@ -1603,7 +1530,7 @@ mod tests {
     fn rules_view_renders_state_detail_and_firings() {
         let mut m = sample_model();
         press(&mut m, "space u");
-        assert!(screen(&m).contains("loading rules"));
+        assert!(screen(&m).contains("Loading rules"));
         let rule = |name: &str, enabled: bool, err: Option<&str>| -> RuleView {
             serde_json::from_value(json!({
                 "name": name, "enabled": enabled, "file_enabled": true, "overridden": !enabled, "on": "ReviewRequested",
@@ -1627,13 +1554,13 @@ mod tests {
         );
         let s = screen(&m);
         assert!(
-            s.contains("Rules (3)") && s.contains("Recent firings (1)"),
+            s.contains("Rules  3") && s.contains("Recent firings  1"),
             "{s}"
         );
         assert!(
-            s.contains("▌on")
+            s.contains("▎ pre-review")
                 && s.contains("pre-review")
-                && s.contains("ReviewRequested · 2/5/h · last"),
+                && s.contains("ReviewRequested · 2/5/h"),
             "{s}"
         );
         assert!(
@@ -1647,16 +1574,225 @@ mod tests {
         // detail of the focused rule
         assert!(
             s.contains("when author_tag=watch repo=acme/*")
-                && s.contains("do start_task(kind=review)"),
+                && s.contains("do   start_task(kind=review)"),
             "{s}"
         );
         assert!(
             s.contains("warning: unknown template variable pr.nope"),
             "{s}"
         );
-        assert!(s.contains("Rules") && s.contains("e/enter enable"), "{s}");
+        assert!(
+            s.contains("Rules") && s.contains("enter toggle") && s.contains("R reload"),
+            "{s}"
+        );
         press(&mut m, "j j");
         assert!(screen(&m).contains("error: unknown key `foo` (this rule never fires)"));
+    }
+
+    // ---- redesign: layout, rows, hints, mouse ----
+
+    fn render_at(m: &mut Model, w: u16, h: u16) -> String {
+        m.size = (w, h);
+        render_text(m, w, h)
+    }
+
+    #[test]
+    fn wide_screens_split_list_and_detail_with_one_divider() {
+        let mut m = sample_model();
+        let s = render_at(&mut m, 120, 30);
+        let body: Vec<&str> = s.lines().skip(1).take(10).collect();
+        assert!(
+            body.iter()
+                .all(|l| l.chars().nth(36) == Some('│') || l.trim().is_empty()),
+            "divider at the list width: {s}"
+        );
+        // The preview shows the item under the cursor, not an empty pane.
+        assert!(s.contains("preview · enter opens it"), "{s}");
+        // Narrow: one pane, no divider.
+        let s = render_at(&mut m, 80, 24);
+        assert!(!s.contains('│') && !s.contains("preview"), "{s}");
+    }
+
+    #[test]
+    fn rows_take_two_lines_title_and_age_then_meta_and_status() {
+        let mut m = sample_model();
+        let s = render_at(&mut m, 80, 24);
+        let lines: Vec<&str> = s.lines().collect();
+        let i = lines
+            .iter()
+            .position(|l| l.contains("Fix flaky test"))
+            .expect(&s);
+        assert!(lines[i].trim_end().ends_with("10m"), "age on line 1: {s}");
+        assert!(
+            lines[i + 1].contains("orch") && lines[i + 1].trim_end().ends_with("● approve"),
+            "meta left, one status word right: {s}"
+        );
+        assert!(
+            lines[i].starts_with("▎ "),
+            "accent bar on the selected row: {s}"
+        );
+    }
+
+    #[test]
+    fn ctrl_b_hides_the_list_and_angle_brackets_resize_it() {
+        let mut m = sample_model();
+        let w0 = m.geometry().list.map(|r| r.width);
+        press(&mut m, ">");
+        assert!(m.geometry().list.map(|r| r.width) > w0);
+        press(&mut m, "< <");
+        assert!(m.geometry().list.map(|r| r.width) < w0);
+        press(&mut m, "enter");
+        let open = render_at(&mut m, 120, 30);
+        assert!(
+            open.contains('│'),
+            "list stays beside the open task: {open}"
+        );
+        press(&mut m, "ctrl-b");
+        assert!(m.ui.list_hidden);
+        let s = render_at(&mut m, 120, 30);
+        assert!(
+            !s.contains('│'),
+            "hidden list gives the width to the task: {s}"
+        );
+        press(&mut m, "ctrl-b");
+        assert!(!m.ui.list_hidden);
+    }
+
+    #[test]
+    fn status_line_hints_follow_the_focused_pane() {
+        let mut m = sample_model();
+        let keys =
+            |m: &Model| -> Vec<&'static str> { hints(m).into_iter().map(|(k, _)| k).collect() };
+        let list = keys(&m);
+        assert!(list.contains(&"enter") && list.contains(&"n") && !list.contains(&"i"));
+        press(&mut m, "enter");
+        let task = keys(&m);
+        assert!(task.contains(&"i") && task.contains(&"esc") && !task.contains(&"n"));
+        press(&mut m, "2");
+        assert!(keys(&m).contains(&"[f ]f"));
+        let s = render_at(&mut m, 120, 30);
+        let last = s.lines().rfind(|l| !l.trim().is_empty()).unwrap();
+        assert!(
+            last.contains("space space") && last.contains("? help"),
+            "{last}"
+        );
+        // A narrow bar drops hints from the end but keeps the palette / help keys.
+        let s = render_at(&mut m, 60, 20);
+        let last = s.lines().rfind(|l| !l.trim().is_empty()).unwrap();
+        assert!(last.contains("? help"), "{last}");
+    }
+
+    #[test]
+    fn fit_cuts_by_display_width() {
+        assert_eq!(fit("hello", 10), "hello");
+        assert_eq!(fit("hello world", 6), "hello…");
+        assert_eq!(fit("日本語日本語", 7), "日本語…");
+        assert_eq!(fit("abc", 0), "");
+    }
+
+    #[test]
+    fn clicking_a_row_opens_it_and_the_wheel_scrolls() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let ev = |kind, x, y| {
+            Msg::Mouse(MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let mut m = sample_model();
+        m.size = (120, 30);
+        // Draw once so the list scroll offset is known (as the runtime does).
+        let _ = render_text(&m, 120, 30);
+        // Line 1 is the first header; items follow at 2 lines each: header, item, item.
+        let before = m.list.cursor;
+        update(&mut m, ev(MouseEventKind::ScrollDown, 5, 5));
+        assert_ne!(
+            m.list.cursor, before,
+            "wheel over the list moves the cursor"
+        );
+        // Click the second line of the first item (y = 2 header + 1): opens that task.
+        let fx = update(&mut m, ev(MouseEventKind::Down(MouseButton::Left), 5, 3));
+        assert!(
+            matches!(&m.screen, Screen::Task(p) if p.id == "T1"),
+            "{:?}",
+            m.cursor_target()
+        );
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, crate::update::Effect::LoadTranscript { .. })));
+        // The detail tabs are clickable.
+        let g = m.geometry();
+        let d = g.detail.unwrap();
+        update(
+            &mut m,
+            ev(MouseEventKind::Down(MouseButton::Left), d.x + 17, d.y + 2),
+        );
+        assert!(matches!(&m.screen, Screen::Task(p) if p.tab == Tab::Diff));
+        update(
+            &mut m,
+            ev(MouseEventKind::Down(MouseButton::Left), d.x + 4, d.y + 2),
+        );
+        assert!(matches!(&m.screen, Screen::Task(p) if p.tab == Tab::Transcript));
+        // The top bar's view tabs switch views.
+        let tabs = tabs_in_bar(&m);
+        let (v, x0, ..) = tabs
+            .iter()
+            .find(|t| t.0 == ListView::Board)
+            .unwrap()
+            .clone();
+        update(&mut m, ev(MouseEventKind::Down(MouseButton::Left), x0, 0));
+        assert_eq!(m.list.view, v);
+        assert!(matches!(m.screen, Screen::List));
+    }
+
+    #[test]
+    fn the_preview_fetches_a_transcript_once_per_task() {
+        let mut m = sample_model();
+        m.size = (120, 30);
+        assert!(
+            m.ui.preview_requested.contains("T1"),
+            "the snapshot already asked for the task under the cursor"
+        );
+        m.ui.preview_requested.clear();
+        let fx = update(&mut m, Msg::Tick);
+        let loads = |fx: &[crate::update::Effect]| {
+            fx.iter()
+                .filter(|e| matches!(e, crate::update::Effect::LoadTranscript { .. }))
+                .count()
+        };
+        assert_eq!(loads(&fx), 1);
+        let fx = update(&mut m, Msg::Tick);
+        assert_eq!(loads(&fx), 0, "not again for the same task");
+        // Narrow screens have no preview and therefore no fetch.
+        let mut n = sample_model();
+        n.size = (80, 24);
+        n.ui.preview_requested.clear();
+        assert_eq!(loads(&update(&mut n, Msg::Tick)), 0);
+    }
+
+    #[test]
+    fn the_header_spinner_runs_while_the_agent_works() {
+        let mut m = sample_model();
+        m.size = (120, 30);
+        let a = render_text(&m, 120, 30);
+        assert!(a.contains("1 running"), "{a}");
+        m.ui.frame += 1;
+        let b = render_text(&m, 120, 30);
+        assert_ne!(a.lines().next(), b.lines().next(), "spinner frame advances");
+    }
+
+    #[test]
+    fn toasts_fade_then_disappear() {
+        let mut m = sample_model();
+        m.set_toast("saved", false);
+        assert!(render_text(&m, 100, 20).contains("saved"));
+        for _ in 0..30 {
+            update(&mut m, Msg::Tick);
+        }
+        assert!(m.toast.is_none());
+        assert!(!render_text(&m, 100, 20).contains("saved"));
     }
 
     #[test]

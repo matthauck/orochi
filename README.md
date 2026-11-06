@@ -45,7 +45,7 @@ orch task rename <task> <new title...>   # rename a task (branch and slot are un
 orch task push <task>    # propose a push: creates a DRAFT only; approve it in the web (space d) or TUI
 orch task pr <task> [--title T --body B --base B --ready]   # propose a PR (draft only, same approval)
 orch attach <task>       # tmux attach, for tasks using the claude-tmux harness
-orch tui                 # terminal UI (see docs/tui.md)
+orch tui                 # terminal UI: split list/detail, two-line rows, light/dark/NO_COLOR themes, mouse (see docs/tui.md)
 orch init                # write a commented starter config
 orch doctor              # check git, claude, tmux, GitHub auth, web assets, config, daemon
 orch service install     # launchd plist / systemd user unit

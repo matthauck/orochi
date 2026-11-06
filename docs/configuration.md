@@ -2,7 +2,7 @@
 
 The config file is optional. `orch init` writes a commented starter to `~/.config/orch/config.toml` (override the path with `ORCH_CONFIG`, or `--config`); data lives in `~/.local/share/orch` (`ORCH_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself).
 
-Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
+Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orch tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
 
 ## Permission mode, model and effort
 

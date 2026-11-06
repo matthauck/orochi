@@ -165,10 +165,11 @@ pub fn render_builtin(d: &DiffData) -> DiffRender {
 }
 
 fn status_style(s: CommentStatus) -> Style {
+    let th = crate::theme::theme();
     match s {
-        CommentStatus::Pending => Style::new().fg(Color::Yellow),
-        CommentStatus::Sent => Style::new().fg(Color::Cyan),
-        CommentStatus::Resolved => Style::new().fg(Color::DarkGray),
+        CommentStatus::Pending => th.warn,
+        CommentStatus::Sent => th.accent,
+        CommentStatus::Resolved => th.faint,
     }
 }
 
@@ -207,7 +208,7 @@ fn card_lines(c: &Comment, v: &ViewSnapshot, width: usize) -> Vec<Line<'static>>
         head.push_str(" · reply");
     }
     let mut out = vec![Line::from(vec![
-        Span::styled("      ┃ ", st),
+        Span::styled("     ┃ ", st),
         Span::styled(head, st.add_modifier(Modifier::BOLD)),
     ])];
     let body_w = width.saturating_sub(10).max(20);
@@ -218,7 +219,7 @@ fn card_lines(c: &Comment, v: &ViewSnapshot, width: usize) -> Vec<Line<'static>>
             wrap(raw, body_w)
         };
         for l in wrapped {
-            out.push(Line::from(vec![Span::styled("      ┃ ", st), Span::raw(l)]));
+            out.push(Line::from(vec![Span::styled("     ┃ ", st), Span::raw(l)]));
         }
     }
     out
@@ -233,9 +234,10 @@ pub fn render_review(
     width: usize,
 ) -> DiffRender {
     let mut r = DiffRender::default();
-    let file_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
-    let hunk_style = Style::new().fg(Color::Magenta);
-    let dim = Style::new().fg(Color::DarkGray);
+    let th = crate::theme::theme();
+    let file_style = th.text.add_modifier(Modifier::BOLD);
+    let hunk_style = th.hunk;
+    let dim = th.faint;
     let by_line = review::comments_by_line(comments, view);
     let items = review::nav_items(d);
     // Gutter marker per commented line (strongest status wins: pending > sent > resolved).
@@ -273,7 +275,7 @@ pub fn render_review(
                 "── unplaced comments ({}): their lines are not in this diff ──",
                 orphans.len()
             ),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            th.warn.add_modifier(Modifier::BOLD),
         ));
         push_cards(&mut r, &orphans);
         r.lines.push(Line::raw(""));
@@ -284,25 +286,40 @@ pub fn render_review(
             Some(o) if o != &f.path => format!("{o} -> {}", f.path),
             _ => f.path.clone(),
         };
-        r.lines.push(Line::from(vec![
-            Span::styled(format!("── {name} "), file_style),
-            Span::styled(format!("({}) ", f.status), dim),
-            Span::styled(format!("+{}", f.additions), Style::new().fg(Color::Green)),
-            Span::raw(" "),
-            Span::styled(format!("-{}", f.deletions), Style::new().fg(Color::Red)),
-        ]));
+        // File header: a full-width bar so it reads as a heading (and as the sticky header).
+        r.lines.push(
+            Line::from(vec![
+                Span::styled(format!(" {name}"), file_style),
+                Span::styled(format!("  {}", f.status), dim),
+                Span::styled(format!("  +{}", f.additions), th.ok),
+                Span::styled(format!(" -{}", f.deletions), th.err),
+            ])
+            .style(th.bar),
+        );
         if f.binary {
-            r.lines.push(Line::styled("   binary file", dim));
+            r.lines.push(Line::styled("      binary file", dim));
         }
         for h in &f.hunks {
             r.hunk_offsets.push(r.lines.len());
-            r.lines.push(Line::styled(hunk_header(h), hunk_style));
+            r.lines.push(Line::styled(
+                format!("      {}", hunk_header(h)),
+                hunk_style,
+            ));
             for l in &h.lines {
-                let (mark, st) = match l.kind.as_str() {
-                    "add" => ('+', Style::new().fg(Color::Green)),
-                    "del" => ('-', Style::new().fg(Color::Red)),
-                    _ => (' ', Style::new()),
+                // Added / removed lines get a tinted background across the whole row (the row
+                // style) and a coloured sign + text; context lines stay in the plain foreground.
+                let (mark, st, row_bg) = match l.kind.as_str() {
+                    "add" => ('+', Style::new().fg(th.add.fg.unwrap_or_default()), th.add),
+                    "del" => ('-', Style::new().fg(th.del.fg.unwrap_or_default()), th.del),
+                    _ => (' ', th.text, th.text),
                 };
+                let row_style = Style::new().bg(row_bg.bg.unwrap_or_default());
+                let row_style = if row_bg.bg.is_some() {
+                    row_style
+                } else {
+                    Style::new()
+                };
+                let st = if th.is_mono() { Style::new() } else { st };
                 let anchor = review::anchor_of(&f.path, l);
                 let k = anchor
                     .as_ref()
@@ -315,11 +332,14 @@ pub fn render_review(
                 if let Some(a) = anchor {
                     r.stops.push((r.lines.len(), Stop::Line(a)));
                 }
-                r.lines.push(Line::from(vec![
-                    marker,
-                    Span::styled(format!("{} {} ", n(l.old), n(l.new)), dim),
-                    Span::styled(format!("{mark}{}", l.text.replace('\t', "    ")), st),
-                ]));
+                r.lines.push(
+                    Line::from(vec![
+                        marker,
+                        Span::styled(format!("{} {}  ", n(l.old), n(l.new)), dim),
+                        Span::styled(format!("{mark} {}", l.text.replace('\t', "    ")), st),
+                    ])
+                    .style(row_style),
+                );
                 if let Some(idx) = k.and_then(|k| by_line.get(&k)) {
                     push_cards(&mut r, idx);
                 }
@@ -328,7 +348,7 @@ pub fn render_review(
         r.lines.push(Line::raw(""));
     }
     if d.files.is_empty() && r.lines.is_empty() {
-        r.lines.push(Line::styled("No changes.", dim));
+        r.lines.push(Line::styled("  No changes.", dim));
     }
     r
 }
@@ -584,15 +604,22 @@ pub(crate) mod tests {
         let add = r
             .lines
             .iter()
-            .find(|l| l.to_string().contains("+    new();"))
+            .find(|l| l.to_string().contains("+     new();"))
             .unwrap();
-        assert_eq!(add.spans.last().unwrap().style.fg, Some(Color::Green));
+        assert_eq!(
+            add.spans.last().unwrap().style.fg,
+            crate::theme::theme().add.fg
+        );
+        assert!(add.style.bg.is_some(), "tinted row");
         let del = r
             .lines
             .iter()
-            .find(|l| l.to_string().contains("-    old();"))
+            .find(|l| l.to_string().contains("-     old();"))
             .unwrap();
-        assert_eq!(del.spans.last().unwrap().style.fg, Some(Color::Red));
+        assert_eq!(
+            del.spans.last().unwrap().style.fg,
+            crate::theme::theme().del.fg
+        );
     }
 
     #[test]

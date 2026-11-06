@@ -5,10 +5,11 @@ use crate::diff::{self, DiffData, DiffRender};
 use crate::keymap::{normalize_key, MatchResult};
 use crate::model::*;
 use crate::review::{self, LineAnchor, Stop};
-use crate::transcript::transcript_lines;
 use orch_core::event::TaskView;
 use orch_core::*;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default)]
@@ -26,6 +27,7 @@ pub struct Snapshot {
 #[allow(clippy::large_enum_variant)]
 pub enum Msg {
     Key(KeyEvent),
+    Mouse(MouseEvent),
     Tick,
     Resize(u16, u16),
     Server(Event),
@@ -211,6 +213,7 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
     let mut fx = vec![];
     match msg {
         Msg::Key(k) => key(m, k, &mut fx),
+        Msg::Mouse(ev) => mouse(m, ev, &mut fx),
         Msg::Tick => tick(m, &mut fx),
         Msg::Resize(w, h) => {
             m.size = (w, h);
@@ -247,7 +250,7 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Diff { task, mode, result } => {
             let tc = m.tasks.get(&task).map_or(0, |t| t.turn_count);
-            let (width, delta) = (m.size.0, m.opts.delta);
+            let (width, delta) = (m.detail_width(), m.opts.delta);
             let comments = m.comments.get(&task).map(Vec::as_slice).unwrap_or(&[]);
             if let Screen::Task(p) = &mut m.screen {
                 if p.id == task && p.diff.mode == mode {
@@ -348,7 +351,21 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
             open_task(m, &id, &mut fx);
         }
     }
+    preview_fetch(m, &mut fx);
     fx
+}
+
+/// The list's preview pane shows the tail of the transcript of the task under the cursor: fetch
+/// it once per task (live events keep it current afterwards).
+fn preview_fetch(m: &mut Model, fx: &mut Vec<Effect>) {
+    if !m.loaded || !matches!(m.screen, Screen::List) || m.geometry().detail.is_none() {
+        return;
+    }
+    if let Some(Target::Task(id)) = m.cursor_target() {
+        if !m.transcripts.contains_key(&id) && m.ui.preview_requested.insert(id.clone()) {
+            fx.push(Effect::LoadTranscript { task: id, after: 0 });
+        }
+    }
 }
 
 // ---- server mirror ----
@@ -409,7 +426,7 @@ fn validate_cursor(d: &mut DiffPane) {
 
 /// Rebuild the open task's diff layout (comments, width or turn count changed).
 fn relayout(m: &mut Model) {
-    let width = m.size.0;
+    let width = m.detail_width();
     let Screen::Task(p) = &mut m.screen else {
         return;
     };
@@ -642,6 +659,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
 
 fn tick(m: &mut Model, fx: &mut Vec<Effect>) {
     m.now = orch_core::now();
+    m.ui.frame = m.ui.frame.wrapping_add(1);
     if let Some(t) = &mut m.toast {
         t.ttl = t.ttl.saturating_sub(1);
         if t.ttl == 0 {
@@ -661,6 +679,83 @@ fn tick(m: &mut Model, fx: &mut Vec<Effect>) {
     if m.inbox_dirty {
         m.inbox_dirty = false;
         fx.push(Effect::RefreshInbox);
+    }
+}
+
+// ---- mouse ----
+
+fn set_view_and_load(m: &mut Model, v: ListView, fx: &mut Vec<Effect>) {
+    set_view(m, v);
+    if v == ListView::Rules {
+        fx.push(Effect::LoadRules);
+    }
+}
+
+fn mouse(m: &mut Model, ev: MouseEvent, fx: &mut Vec<Effect>) {
+    use crate::layout::{contains, heights, row_at};
+    let (x, y) = (ev.column, ev.row);
+    if let Some(Overlay::Help { scroll }) = &mut m.overlay {
+        match ev.kind {
+            MouseEventKind::ScrollDown => *scroll += 3,
+            MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(3),
+            _ => {}
+        }
+        return;
+    }
+    if m.overlay.is_some() {
+        return;
+    }
+    let g = m.geometry();
+    let in_list = g.list.is_some_and(|r| contains(r, x, y));
+    let in_detail = g.detail.is_some_and(|r| contains(r, x, y));
+    match ev.kind {
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            let dir: isize = if ev.kind == MouseEventKind::ScrollDown {
+                1
+            } else {
+                -1
+            };
+            if in_list {
+                m.move_cursor(dir);
+            } else if in_detail && matches!(m.screen, Screen::Task(_)) {
+                nav(m, dir * 3, None);
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if y == g.top.y {
+                let hit = crate::ui::tabs_in_bar(m)
+                    .into_iter()
+                    .find(|(_, x0, x1, _)| x >= *x0 && x < *x1);
+                if let Some((v, ..)) = hit {
+                    set_view_and_load(m, v, fx);
+                }
+            } else if in_list {
+                let Some(list) = g.list else { return };
+                let rows = m.rows();
+                let h = heights(&rows);
+                if let Some(i) = row_at(&h, m.ui.list_top.get(), (y - list.y) as usize) {
+                    if !rows[i].header {
+                        m.list.cursor = i;
+                        open_cursor(m, fx);
+                    }
+                }
+            } else if in_detail {
+                let Some(d) = g.detail else { return };
+                let hit = match &m.screen {
+                    Screen::Task(p) if y == d.y + 2 => crate::ui::task_tab_ranges(p)
+                        .into_iter()
+                        .find(|(_, x0, x1)| x >= d.x + *x0 && x < d.x + *x1)
+                        .map(|(tab, ..)| tab),
+                    _ => None,
+                };
+                match hit {
+                    Some(Tab::Transcript) => run_command(m, "tab.transcript", fx),
+                    Some(Tab::Diff) => run_command(m, "tab.diff", fx),
+                    None => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -685,6 +780,13 @@ fn key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
 
 pub fn open_task(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
     m.overlay = None;
+    // Keep the list's cursor on the task being read (it stays visible beside it).
+    let target = Some(Target::Task(id.to_string()));
+    if m.cursor_target() != target {
+        if let Some(i) = m.rows().iter().position(|r| r.target == target) {
+            m.list.cursor = i;
+        }
+    }
     m.screen = Screen::Task(Box::new(TaskPane::new(id)));
     let after = m
         .transcripts
@@ -705,8 +807,12 @@ fn set_view(m: &mut Model, v: ListView) {
     m.clamp_cursor();
 }
 
+/// Lines the focused pane scrolls through: the list window, or the task body under its header.
 fn body_height(m: &Model) -> usize {
-    (m.size.1 as usize).saturating_sub(7).max(3)
+    match m.screen {
+        Screen::Task(_) => m.detail_body_height(),
+        Screen::List => m.geometry().list.map_or(3, |r| r.height as usize).max(3),
+    }
 }
 
 fn scroll_to(cur: usize, total: usize, h: usize, delta: isize) -> usize {
@@ -716,7 +822,6 @@ fn scroll_to(cur: usize, total: usize, h: usize, delta: isize) -> usize {
 
 fn nav(m: &mut Model, delta: isize, to: Option<bool>) {
     let h = body_height(m);
-    let width = (m.size.0 as usize).saturating_sub(2);
     if matches!(&m.screen, Screen::Task(p) if p.tab == Tab::Diff && p.diff.cursor.is_some()) {
         cursor_step(m, delta, to);
         return;
@@ -731,15 +836,11 @@ fn nav(m: &mut Model, delta: isize, to: Option<bool>) {
         }
         Screen::Task(p) => p.id.clone(),
     };
-    let total_t = {
-        let p = m.task_pane().expect("task screen");
-        let entries = m.transcripts.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-        let running =
-            m.task(&id).and_then(|t| t.agent_state) == Some(orch_core::AgentState::Running);
-        let sub = m.task(&id).map(|t| t.activity.clone()).unwrap_or_default();
-        let now = orch_core::now();
-        transcript_lines(entries, width, p.expand_tools, &sub, now).len()
-            + usize::from(crate::transcript::activity_line(entries, running, now, &sub).is_some())
+    let total_t = match m.task_pane() {
+        Some(p) if p.tab == Tab::Transcript => {
+            crate::ui::transcript_content(m, &id, p.expand_tools, m.detail_width()).len()
+        }
+        _ => 0,
     };
     let Screen::Task(p) = &mut m.screen else {
         return;
@@ -1199,6 +1300,18 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 }
             }
         }
+        "view.toggleList" => {
+            m.ui.list_hidden = !m.ui.list_hidden;
+            relayout(m);
+        }
+        "view.listNarrower" => {
+            m.ui.list_adjust = (m.ui.list_adjust - 4).max(-40);
+            relayout(m);
+        }
+        "view.listWider" => {
+            m.ui.list_adjust = (m.ui.list_adjust + 4).min(60);
+            relayout(m);
+        }
         "view.showDone" => {
             m.list.show_done = !m.list.show_done;
             m.set_toast(
@@ -1282,33 +1395,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "nav.pageUp" => nav(m, -(body_height(m) as isize / 2), None),
         "nav.top" => nav(m, 0, Some(false)),
         "nav.bottom" => nav(m, 0, Some(true)),
-        "task.open" => match m.cursor_target() {
-            Some(Target::Task(t)) => open_task(m, &t, fx),
-            Some(Target::Pr(k)) => {
-                fx.push(Effect::PrSeen(k.clone()));
-                m.overlay = Some(Overlay::Pr(k));
-            }
-            Some(Target::Draft(d)) => {
-                m.overlay = Some(Overlay::Draft {
-                    id: d,
-                    mode: DraftMode::View,
-                })
-            }
-            Some(Target::Rule(_)) => run_command(m, "rules.toggle", fx),
-            Some(Target::Firing(i)) => {
-                let task = m
-                    .firings
-                    .iter()
-                    .find(|f| f.id == i)
-                    .and_then(|f| f.task_id.clone())
-                    .filter(|t| m.tasks.contains_key(t.as_str()));
-                match task {
-                    Some(t) => open_task(m, t.as_str(), fx),
-                    None => m.set_toast("that firing has no open task", false),
-                }
-            }
-            None => {}
-        },
+        "task.open" => open_cursor(m, fx),
         "pane.back" => match &m.screen {
             Screen::Task(_) => m.screen = Screen::List,
             Screen::List if !m.list.filter.is_empty() => {
@@ -1604,6 +1691,37 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
 
 fn open_pane_task(m: &Model) -> Option<String> {
     m.task_pane().map(|p| p.id.clone())
+}
+
+/// What `enter` (or a click) does on the list row under the cursor.
+fn open_cursor(m: &mut Model, fx: &mut Vec<Effect>) {
+    match m.cursor_target() {
+        Some(Target::Task(t)) => open_task(m, &t, fx),
+        Some(Target::Pr(k)) => {
+            fx.push(Effect::PrSeen(k.clone()));
+            m.overlay = Some(Overlay::Pr(k));
+        }
+        Some(Target::Draft(d)) => {
+            m.overlay = Some(Overlay::Draft {
+                id: d,
+                mode: DraftMode::View,
+            })
+        }
+        Some(Target::Rule(_)) => run_command(m, "rules.toggle", fx),
+        Some(Target::Firing(i)) => {
+            let task = m
+                .firings
+                .iter()
+                .find(|f| f.id == i)
+                .and_then(|f| f.task_id.clone())
+                .filter(|t| m.tasks.contains_key(t.as_str()));
+            match task {
+                Some(t) => open_task(m, t.as_str(), fx),
+                None => m.set_toast("that firing has no open task", false),
+            }
+        }
+        None => {}
+    }
 }
 
 fn pr_action(m: &mut Model, k: &PrKey, id: &str, fx: &mut Vec<Effect>) {

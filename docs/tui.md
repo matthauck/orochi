@@ -2,14 +2,59 @@
 
 ```sh
 orch tui                         # needs a running daemon (`orch daemon`)
+orch tui --theme light           # auto (default) | dark | light | mono
+orch tui --no-mouse              # keep the terminal's own text selection
 orch tui --dump --keys "space b" # render one frame as text and exit (debugging / scripts)
 ```
 
 Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), reads the token from the data dir and keeps state live from the `/api/events` WebSocket (reconnects on its own).
 
+## Screen
+
+```
+ orch  Inbox 4  Board  Tree  Tasks  Drafts 1  Rules              ⠋ 1 running   ● live   top bar
+ Agent needs me  3                │  Fix flaky retry test in the scheduler       ● your turn
+▎ Fix flaky retry test in the…12m │  widgets · fix-flaky-retry-test · 2 turns          $0.02   detail:
+  widgets             ● your turn │  Transcript   Diff · base → live              manual       task header
+  Add structured diff export  3m  │ ─────────────────────────────────────────────────────
+  widgets             ● your turn │  ▎ fix the flaky retry test                              reading column
+                                  │  ✓ Bash  cargo test --workspace  test result: ok
+ enter open   n new task   …                          space space palette   ? help   status line
+```
+
+- **Top bar**: views (counts in the warn colour), a spinner with the number of running agents, the connection.
+- **List** (left) and **detail** (right) are separated by a single divider; no boxes. At 100+ columns both show: the detail is the open task, or a read-only preview of the item under the cursor (task header and transcript tail, draft, rule, PR). Below 100 columns one pane shows at a time (the list, or the open task).
+- **Rows** take two lines: title and age, then quiet meta (repo, branch, author) and one coloured status word at the right. The row under the cursor has a full-width background bar and an accent `▎`; the open task keeps its `▎` while you read it.
+- **Status line** shows the keys that apply to the focused pane (list, transcript, diff, line mode) plus `space space` palette and `?` help; it also shows pending key sequences (`space …`), the filter, and toasts (which fade).
+- **Overlays** (palette, help, pickers, drafts, confirmations, inputs) are the only things with borders (rounded); the screen behind is dimmed and the overlay casts a one-cell shadow. Fuzzy matches are highlighted in the palette.
+- **Mouse** (unless `--no-mouse` / `ORCH_TUI_NO_MOUSE`): click a row to open it, click the view names in the top bar and the Transcript / Diff tabs, wheel scrolls the list or the transcript / diff. Hold shift (alt in some terminals) to select text.
+
+### Layout keys
+
+| Key | Command id | Action |
+|---|---|---|
+| `ctrl-b` | `view.toggleList` | hide / show the list (same id and key as the web client): the open task takes the whole width, on the list screen the list does |
+| `<` / `>` | `view.listNarrower` / `view.listWider` | resize the list pane by 4 columns |
+| `G` / `gg` / `ge` | `nav.bottom` / `nav.top` | jump to the end / start (the transcript follows new output again at the bottom) |
+| `ctrl-d` / `ctrl-u` | `nav.pageDown` / `nav.pageUp` | half a page |
+
+The transcript scrolls smoothly: it sticks to the bottom while the agent streams and stops following as soon as you scroll up (a `↓ N more · G` pill shows what you missed). The list scrolls only when the cursor leaves the window.
+
+### Transcript
+
+Wrapped to a reading column (at most 88 columns, centered). Your messages carry an accent rail `▎`; the agent's prose is plain text; each tool call is one line (`✓ Bash  cargo test`, `✗` on failure, a spinner while it runs; `e` expands them); thinking is a faint `◌ thought for 4s`; subagents and background commands use the accent colour with their state; permission requests, warnings and errors are `▎` callouts. While the agent works, the header shows a spinner and the last line shows what it is doing (`Running Bash… 4s`).
+
+### Diff
+
+A sticky bar at the top of the diff shows the file under the first visible line (`path  2/5`) with the totals, progress and the `LINE` / `SELECT` mode; file headers are bars, hunk headers are faint, added / removed lines have a tinted background across the whole row.
+
+### Colours
+
+One accent (selection, links, the open item), three status colours (`ok` green, `warn` amber, `err` red), dim for meta, a violet for subagents and `auto` mode. The palette follows the terminal: `--theme auto` (default) reads `COLORFGBG` (dark unless it says the background is light), `--theme dark|light` forces it, `--theme mono` or `NO_COLOR=1` drops colour completely (selection becomes reverse video, meta is dim, nothing else changes). Order of precedence: `--theme`, `ORCH_TUI_THEME`, `tui_theme` in `config.toml`, then auto. 24-bit colour is used where the terminal supports it (`COLORTERM`), else the nearest xterm-256 colour.
+
 Views: Inbox (agent needs me / drafts / my PRs / review requests / watching), Board (by turn), Tree (repo, task), Tasks, Drafts, Rules (`space u`). Open a task for the transcript tail (collapsed tool calls, `e` expands), pending permissions (`y` allow, `Y` allow and remember, `x` deny), and a diff pager on tab `2` (built-in colored unified rendering; if `delta` is on PATH each file is piped through it).
 
-Keys are Helix-flavored and use the same command ids as the web client (`web/src/lib/commands.ts`): `j`/`k`, `gg`/`ge`, `/` filter, `space space` or `ctrl-k` palette (`>` commands, `#` PRs, tasks and repos fuzzy), `space i/b/t/l/d` views, `space f/R/p` task/repo/PR finders, `ctrl-r` or `space r` rename the task (one-line input prefilled with the title; `enter` saves, `esc` cancels; inside the message box `ctrl-r` keeps the draft and renames), `n` new task, `enter` open, `i` message the agent (`esc` keeps the draft; while the agent is running `esc` interrupts it once and any queued messages it had not read come back into the input, appended after your draft with a blank line, then a second `esc` leaves), `y`/`x` approve/deny (permission or draft, drafts show what will be sent first), `ctrl-c` interrupt (also inside the message input; queued messages are restored there), `D` done (asks to force on a 409), `A` archive / `U` unarchive a done task, `X` delete it (a confirm overlay shows the dry-run summary: what is removed, which branch is kept and why; only `y` confirms), `space A` archive all done tasks (palette: "Archive done tasks in this repo"), `g a` toggle archived tasks in the lists, `s` snooze, `*`/`m` watch/mute author, `[t ]t [f ]f [h ]h` diff navigation, `o` open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI), `w` open in the web client, `?` help, `q` or `ctrl-q` quit (`ctrl-c` never quits).
+Keys are Helix-flavored and use the same command ids as the web client (`web/src/lib/commands.ts`): `j`/`k`, `gg`/`ge`/`G`, `/` filter, `space space` or `ctrl-k` palette (`>` commands, `#` PRs, tasks and repos fuzzy), `space i/b/t/l/d` views, `space f/R/p` task/repo/PR finders, `ctrl-r` or `space r` rename the task (one-line input prefilled with the title; `enter` saves, `esc` cancels; inside the message box `ctrl-r` keeps the draft and renames), `n` new task, `enter` open, `i` message the agent (`esc` keeps the draft; while the agent is running `esc` interrupts it once and any queued messages it had not read come back into the input, appended after your draft with a blank line, then a second `esc` leaves), `y`/`x` approve/deny (permission or draft, drafts show what will be sent first), `ctrl-c` interrupt (also inside the message input; queued messages are restored there), `D` done (asks to force on a 409), `A` archive / `U` unarchive a done task, `X` delete it (a confirm overlay shows the dry-run summary: what is removed, which branch is kept and why; only `y` confirms), `space A` archive all done tasks (palette: "Archive done tasks in this repo"), `g a` toggle archived tasks in the lists, `s` snooze, `*`/`m` watch/mute author, `[t ]t [f ]f [h ]h` diff navigation, `o` open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI), `w` open in the web client, `?` help, `q` or `ctrl-q` quit (`ctrl-c` never quits).
 
 The task header line ends with the context fill and the cost, e.g. `ctx 42%  $0.42` (`ctx 84.1k` while the window is unknown, `ctx ~42%` when the window is assumed; yellow above 80%, red above 95%). The cost is omitted until something has been spent. Values come from `TaskView.usage` (docs/api.md) and update live.
 
@@ -17,7 +62,7 @@ The task header line ends with the context fill and the cost, e.g. `ctx 42%  $0.
 
 Same model and endpoints as the web client (`docs/api-m2.md`): comments are anchored to `(snapshot, path, line range, side)` plus the quoted lines, collect as `pending`, and are sent as ONE steering message with `POST /api/tasks/:id/comments/send`. The TUI never composes the message itself: the daemon does (`orch_core::comment::compose_message`, byte-identical to `composeMessage` in `web/src/lib/comments.ts`); the tray preview (`p`) uses that same Rust function.
 
-On the diff tab (`2`) `v` or `c` starts **line mode**: a cursor (`▌`) on diff lines and comment cards; `j`/`k`, `ctrl-d/u`, `gg`/`ge` move it, `[f ]f [h ]h` jump. Deleted lines are `old`-side, everything else `new`-side (as in the web client). A selection stays on one file and side and must be contiguous.
+On the diff tab (`2`) `v` or `c` starts **line mode**: a cursor (`▌`) on diff lines and comment cards; `j`/`k`, `ctrl-d/u`, `gg`/`ge`/`G` move it, `[f ]f [h ]h` jump. Deleted lines are `old`-side, everything else `new`-side (as in the web client). A selection stays on one file and side and must be contiguous.
 
 | Key | Command id | Action |
 |---|---|---|

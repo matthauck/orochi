@@ -1,8 +1,9 @@
 //! Transcript -> pre-wrapped styled lines (assistant text, collapsed tool calls). Pure.
 
+use crate::theme;
 use orch_core::transcript::SystemLevel;
 use orch_core::{Decision, SubWorkActivity, SubWorkStatus, TranscriptEntry, TranscriptKind};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -80,13 +81,6 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
     })
 }
 
-fn heading(label: &str, color: Color) -> Span<'static> {
-    Span::styled(
-        label.to_string(),
-        Style::new().fg(color).add_modifier(Modifier::BOLD),
-    )
-}
-
 /// `Task`/`Agent` calls are subagents.
 fn is_subagent_tool(name: &str) -> bool {
     matches!(name, "Task" | "Agent")
@@ -96,7 +90,12 @@ fn is_background_bash(name: &str, input: &Value) -> bool {
     name == "Bash" && input.get("run_in_background") == Some(&Value::Bool(true))
 }
 
-/// Status of a subagent / background call for display: (mark, color, text). The daemon's
+/// The in-flight marker: a braille spinner driven by the wall clock (100 ms per frame).
+fn spin(now: orch_core::Timestamp) -> String {
+    theme::spinner((now.timestamp_millis() / 100).max(0) as u64).to_string()
+}
+
+/// Status of a subagent / background call for display: (mark, style, text). The daemon's
 /// `activity` is authoritative while it knows the id (a background launch's own tool_result
 /// is only an ack); otherwise the tool result decides.
 fn subwork_status(
@@ -105,45 +104,60 @@ fn subwork_status(
     result: Option<(bool, orch_core::Timestamp)>,
     sub: &SubWorkActivity,
     now: orch_core::Timestamp,
-) -> (&'static str, Color, String) {
+) -> (String, Style, String) {
+    let th = theme::theme();
     let secs =
         |a: orch_core::Timestamp, b: orch_core::Timestamp| (b - a).num_seconds().max(0) as u64;
     if let Some(w) = sub.find(id) {
         return match w.status {
             SubWorkStatus::Running => (
-                "…",
-                Color::Yellow,
+                spin(now),
+                th.warn,
                 format!("running {}", fmt_secs(secs(w.started_at, now))),
             ),
             st => {
                 let d = fmt_secs(secs(w.started_at, w.ended_at.unwrap_or(now)));
                 match st {
-                    SubWorkStatus::Done => ("✓", Color::Green, format!("done in {d}")),
-                    SubWorkStatus::Failed => ("✗", Color::Red, format!("failed after {d}")),
-                    _ => ("■", Color::DarkGray, format!("stopped after {d}")),
+                    SubWorkStatus::Done => ("✓".into(), th.ok, format!("done in {d}")),
+                    SubWorkStatus::Failed => ("✗".into(), th.err, format!("failed after {d}")),
+                    _ => ("■".into(), th.faint, format!("stopped after {d}")),
                 }
             }
         };
     }
     match result {
         Some((true, at)) => (
-            "✓",
-            Color::Green,
+            "✓".into(),
+            th.ok,
             format!("done in {}", fmt_secs(secs(started, at))),
         ),
         Some((false, at)) => (
-            "✗",
-            Color::Red,
+            "✗".into(),
+            th.err,
             format!("failed after {}", fmt_secs(secs(started, at))),
         ),
         None => (
-            "…",
-            Color::Yellow,
+            spin(now),
+            th.warn,
             format!("running {}", fmt_secs(secs(started, now))),
         ),
     }
 }
 
+/// Markdown-lite for prose: `#` headings in bold, list bullets and `code` spans left readable.
+fn prose_line(l: &str) -> Line<'static> {
+    let th = theme::theme();
+    if l.trim_start().starts_with('#') {
+        let t = l.trim_start().trim_start_matches('#').trim_start();
+        return Line::styled(t.to_string(), th.bold());
+    }
+    Line::styled(l.to_string(), th.text)
+}
+
+/// Transcript -> styled lines wrapped to `width` (the reading column; the caller adds the
+/// left margin). Layout: your messages carry an accent rail, the agent's prose is plain text,
+/// each tool call is ONE line (`✓ Bash  cargo test`), thinking and session notes are faint,
+/// warnings and errors are rail callouts.
 pub fn transcript_lines(
     entries: &[TranscriptEntry],
     width: usize,
@@ -151,7 +165,9 @@ pub fn transcript_lines(
     sub: &SubWorkActivity,
     now: orch_core::Timestamp,
 ) -> Vec<Line<'static>> {
-    let dim = Style::new().fg(Color::DarkGray);
+    let th = theme::theme();
+    let dim = th.dim;
+    let faint = th.faint;
     let mut results: HashMap<&str, (bool, &str, orch_core::Timestamp)> = HashMap::new();
     // A subagent's own calls, grouped under the Task/Agent call that made them.
     let mut children: HashMap<&str, Vec<&TranscriptEntry>> = HashMap::new();
@@ -182,6 +198,8 @@ pub fn transcript_lines(
     let body_w = width.saturating_sub(2);
     let mut out: Vec<Line<'static>> = vec![];
     let mut last_blank = true;
+    // Consecutive tool calls / thinking lines form a run with one blank line before it.
+    let mut in_run = false;
     let gap = |out: &mut Vec<Line<'static>>, last_blank: &mut bool| {
         if !*last_blank {
             out.push(Line::raw(""));
@@ -196,47 +214,48 @@ pub fn transcript_lines(
                 withdrawn,
                 steered,
             } => {
+                in_run = false;
                 gap(&mut out, &mut last_blank);
                 let note = if *withdrawn {
-                    "  (withdrawn, back in your message box)"
+                    Some("withdrawn, back in your message box")
                 } else if *steered {
-                    "  (sent mid-turn)"
+                    Some("sent mid-turn")
                 } else if *queued {
-                    "  (queued, sent when the agent finishes)"
+                    Some("queued, sent when the agent finishes")
                 } else {
-                    ""
+                    None
                 };
-                out.push(Line::from(vec![
-                    heading("you", Color::Cyan),
-                    Span::styled(note, dim),
-                ]));
                 let (bar, body) = if *withdrawn {
-                    (
-                        Style::new().fg(Color::DarkGray),
-                        Style::new()
-                            .fg(Color::DarkGray)
-                            .add_modifier(Modifier::CROSSED_OUT),
-                    )
+                    (faint, faint.add_modifier(Modifier::CROSSED_OUT))
                 } else {
-                    (Style::new().fg(Color::Cyan), Style::new())
+                    (th.accent, th.text)
                 };
                 for l in wrap(text, body_w) {
                     out.push(Line::from(vec![
-                        Span::styled("▌ ", bar),
+                        Span::styled("▎ ", bar),
                         Span::styled(l, body),
                     ]));
                 }
-                last_blank = false;
+                if let Some(n) = note {
+                    out.push(Line::from(vec![
+                        Span::styled("▎ ", bar),
+                        Span::styled(n.to_string(), faint.add_modifier(Modifier::ITALIC)),
+                    ]));
+                }
+                out.push(Line::raw(""));
+                last_blank = true;
             }
             TranscriptKind::AssistantText { text, partial, .. } => {
+                in_run = false;
                 gap(&mut out, &mut last_blank);
-                out.push(Line::from(vec![
-                    heading("agent", Color::Magenta),
-                    Span::styled(if *partial { "  …" } else { "" }, dim),
-                ]));
-                for l in wrap(text, body_w) {
-                    out.push(Line::raw(format!("  {l}")));
+                let mut lines: Vec<Line<'static>> =
+                    wrap(text, width).iter().map(|l| prose_line(l)).collect();
+                if *partial {
+                    if let Some(last) = lines.last_mut() {
+                        last.spans.push(Span::styled(" ▍", th.accent));
+                    }
                 }
+                out.extend(lines);
                 last_blank = false;
             }
             TranscriptKind::Thinking {
@@ -244,22 +263,26 @@ pub fn transcript_lines(
                 partial,
                 duration_ms,
             } => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
                 let label = match (partial, duration_ms) {
                     (false, Some(ms)) => format!("thought for {}", fmt_secs(*ms / 1000)),
                     (false, None) => "thought".to_string(),
                     (true, _) => "thinking…".to_string(),
                 };
-                let italic = dim.add_modifier(Modifier::ITALIC);
+                let italic = faint.add_modifier(Modifier::ITALIC);
                 let has_text = !text.trim().is_empty();
-                let caret = if has_text && expand { "▾" } else { "▸" };
-                out.push(Line::styled(format!("  {caret} {label}"), italic));
+                let caret = if has_text && expand { "▾" } else { "◌" };
+                out.push(Line::styled(format!("{caret} {label}"), italic));
                 if expand {
                     for l in text
                         .lines()
                         .take(30)
                         .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
                     {
-                        out.push(Line::styled(format!("    │ {l}"), italic));
+                        out.push(Line::styled(format!("  │ {l}"), italic));
                     }
                 }
                 last_blank = false;
@@ -279,8 +302,12 @@ pub fn transcript_lines(
                 input,
                 ..
             } if is_subagent_tool(name) || is_background_bash(name, input) => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
                 let res = results.get(tool_use_id.as_str());
-                let (mark, color, status) = subwork_status(
+                let (mark, mstyle, status) = subwork_status(
                     tool_use_id,
                     e.ts,
                     res.map(|(ok, _, at)| (*ok, *at)),
@@ -290,39 +317,34 @@ pub fn transcript_lines(
                 let kids = children
                     .get(tool_use_id.as_str())
                     .map_or(&[][..], Vec::as_slice);
-                let (title, detail) = if is_subagent_tool(name) {
+                let title = if is_subagent_tool(name) {
                     let ty = input.get("subagent_type").and_then(Value::as_str);
-                    (
-                        format!("Subagent: {}", tool_summary(name, input)),
-                        ty.map(|t| format!(" ({t})")).unwrap_or_default(),
-                    )
-                } else {
-                    (
-                        format!("Background: {}", tool_summary(name, input)),
-                        String::new(),
-                    )
-                };
-                let tools = if kids.is_empty() {
-                    String::new()
-                } else {
                     format!(
-                        " · {} tool{}",
+                        "Subagent: {}{}",
+                        tool_summary(name, input),
+                        ty.map(|t| format!(" ({t})")).unwrap_or_default()
+                    )
+                } else {
+                    format!("Background: {}", tool_summary(name, input))
+                };
+                let mut parts = vec![];
+                if !kids.is_empty() {
+                    parts.push(format!(
+                        "{} tool{}",
                         kids.len(),
                         if kids.len() == 1 { "" } else { "s" }
-                    )
-                };
-                let tail = format!("{detail}{tools} · {status}");
-                let head = format!("{} ", if expand { "▾" } else { "▸" });
-                let room = width.saturating_sub(tail.chars().count() + head.chars().count() + 6);
+                    ));
+                }
+                parts.push(status);
+                let tail = parts.join(" · ");
+                let room = width.saturating_sub(tail.chars().count() + 6);
                 out.push(Line::from(vec![
-                    Span::styled(format!("  {head}"), Style::new().fg(Color::Blue)),
+                    Span::styled(format!("{mark} "), mstyle),
                     Span::styled(
                         truncate(&title, room.max(12)),
-                        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                        th.violet.add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(tail, dim),
-                    Span::raw(" "),
-                    Span::styled(mark, Style::new().fg(color)),
+                    Span::styled(format!("  {tail}"), dim),
                 ]));
                 if expand {
                     for k in kids {
@@ -336,15 +358,15 @@ pub fn transcript_lines(
                             let kmark = match results.get(kid.as_str()) {
                                 Some((true, ..)) => "✓",
                                 Some((false, ..)) => "✗",
-                                None => "…",
+                                None => "·",
                             };
-                            let room = width.saturating_sub(kname.chars().count() + 12);
+                            let room = width.saturating_sub(kname.chars().count() + 8);
                             out.push(Line::styled(
                                 format!(
-                                    "      ↳ {kname} {} {kmark}",
+                                    "  ↳ {kmark} {kname}  {}",
                                     truncate(&tool_summary(kname, kinput), room.max(10))
                                 ),
-                                dim,
+                                faint,
                             ));
                         }
                     }
@@ -354,7 +376,7 @@ pub fn transcript_lines(
                             .take(8)
                             .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
                         {
-                            out.push(Line::styled(format!("    │ {l}"), dim));
+                            out.push(Line::styled(format!("  │ {l}"), faint));
                         }
                     }
                 }
@@ -366,30 +388,35 @@ pub fn transcript_lines(
                 input,
                 ..
             } => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
                 let res = results
                     .get(tool_use_id.as_str())
                     .map(|(ok, r, _)| (*ok, *r));
-                let (mark, mcolor) = match res {
-                    Some((true, _)) => ("✓", Color::Green),
-                    Some((false, _)) => ("✗", Color::Red),
-                    None => ("…", Color::Yellow),
+                let (mark, mstyle) = match res {
+                    Some((true, _)) => ("✓".to_string(), th.ok),
+                    Some((false, _)) => ("✗".to_string(), th.err),
+                    None => (spin(now), th.warn),
                 };
                 let sum = tool_summary(name, input);
-                let head = format!("{} {}", if expand { "▾" } else { "▸" }, name);
-                let room = width.saturating_sub(head.chars().count() + 6);
+                let head_w = name.chars().count() + 4;
+                let room = width.saturating_sub(head_w);
                 let mut spans = vec![
-                    Span::styled(format!("  {head} "), Style::new().fg(Color::Blue)),
-                    Span::raw(truncate(&sum, room.max(10))),
-                    Span::raw(" "),
-                    Span::styled(mark, Style::new().fg(mcolor)),
+                    Span::styled(format!("{mark} "), mstyle),
+                    Span::styled(name.clone(), dim.add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("  {}", truncate(&sum, room.max(10))), dim),
                 ];
                 if !expand {
-                    if let Some((_, r)) = res {
+                    if let Some((ok, r)) = res {
                         let used_w: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-                        let left = width.saturating_sub(used_w + 2);
+                        let left = width.saturating_sub(used_w + 3);
                         if left > 12 && !r.trim().is_empty() {
-                            spans
-                                .push(Span::styled(format!("  {}", truncate(r.trim(), left)), dim));
+                            spans.push(Span::styled(
+                                format!("  {}", truncate(&r.trim().replace('\t', " "), left)),
+                                if ok { faint } else { th.err },
+                            ));
                         }
                     }
                 }
@@ -401,7 +428,7 @@ pub fn transcript_lines(
                         .take(12)
                         .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
                     {
-                        out.push(Line::styled(format!("      {l}"), dim));
+                        out.push(Line::styled(format!("    {l}"), faint));
                     }
                     if let Some((_, r)) = res {
                         for l in r
@@ -409,7 +436,7 @@ pub fn transcript_lines(
                             .take(15)
                             .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
                         {
-                            out.push(Line::styled(format!("    │ {l}"), dim));
+                            out.push(Line::styled(format!("  │ {l}"), faint));
                         }
                     }
                 }
@@ -424,11 +451,11 @@ pub fn transcript_lines(
                 if !used.contains(tool_use_id.as_str()) {
                     out.push(Line::styled(
                         format!(
-                            "  {} {}",
+                            "{} {}",
                             if *ok { "✓" } else { "✗" },
-                            truncate(summary, width.saturating_sub(6))
+                            truncate(summary, width.saturating_sub(4))
                         ),
-                        dim,
+                        faint,
                     ));
                     last_blank = false;
                 }
@@ -439,35 +466,53 @@ pub fn transcript_lines(
                 decision,
                 ..
             } => {
+                in_run = false;
                 gap(&mut out, &mut last_blank);
-                let (state, color) = match decision {
-                    None => ("pending", Color::Yellow),
-                    Some(Decision::Allow) => ("allowed", Color::Green),
-                    Some(Decision::Deny) => ("denied", Color::Red),
+                let (state, style) = match decision {
+                    None => ("waiting for you", th.warn),
+                    Some(Decision::Allow) => ("allowed", th.ok),
+                    Some(Decision::Deny) => ("denied", th.err),
                 };
                 out.push(Line::from(vec![
+                    Span::styled("▎ ", th.warn),
+                    Span::styled("permission  ", th.warn.add_modifier(Modifier::BOLD)),
                     Span::styled(
-                        "? permission ",
-                        Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                        truncate(
+                            &format!("{tool}  {}", tool_summary(tool, input)),
+                            width.saturating_sub(state.chars().count() + 18).max(10),
+                        ),
+                        th.text,
                     ),
-                    Span::raw(format!(
-                        "{tool}: {} ",
-                        truncate(&tool_summary(tool, input), width.saturating_sub(30).max(10))
-                    )),
-                    Span::styled(format!("[{state}]"), Style::new().fg(color)),
+                    Span::styled(format!("  {state}"), style),
                 ]));
                 last_blank = false;
             }
             TranscriptKind::System { level, text } => {
-                let color = match level {
-                    SystemLevel::Info => Color::DarkGray,
-                    SystemLevel::Warning => Color::Yellow,
-                    SystemLevel::Error => Color::Red,
+                let (rail, style) = match level {
+                    SystemLevel::Info => (None, faint),
+                    SystemLevel::Warning => (Some(th.warn), th.warn),
+                    SystemLevel::Error => (Some(th.err), th.err),
                 };
-                for l in wrap(text, body_w) {
-                    out.push(Line::styled(format!("  • {l}"), Style::new().fg(color)));
+                match rail {
+                    // Warnings and errors are callouts: they must not scroll past unnoticed.
+                    Some(rail) => {
+                        gap(&mut out, &mut last_blank);
+                        for l in wrap(text, body_w) {
+                            out.push(Line::from(vec![
+                                Span::styled("▎ ", rail),
+                                Span::styled(l, style),
+                            ]));
+                        }
+                        out.push(Line::raw(""));
+                        last_blank = true;
+                    }
+                    None => {
+                        for l in wrap(text, body_w) {
+                            out.push(Line::styled(format!("· {l}"), style));
+                        }
+                        last_blank = false;
+                    }
                 }
-                last_blank = false;
             }
         }
     }
@@ -492,13 +537,12 @@ pub fn activity_line(
     now: orch_core::Timestamp,
     sub: &SubWorkActivity,
 ) -> Option<Line<'static>> {
-    let style = Style::new()
-        .fg(Color::Yellow)
-        .add_modifier(Modifier::ITALIC);
+    let style = theme::theme().accent;
+    let spin = spin(now);
     let suffix = sub.summary();
     if !running {
         let s = suffix?;
-        return Some(Line::styled(format!("  ✻ {s} running"), style));
+        return Some(Line::styled(format!("{spin} {s} running"), style));
     }
     let last = entries.iter().rev().find(|e| match &e.kind {
         TranscriptKind::System { .. } => false,
@@ -519,7 +563,7 @@ pub fn activity_line(
     let secs = (now - last.ts).num_seconds().max(0) as u64;
     let more = suffix.map(|s| format!(" · {s}")).unwrap_or_default();
     Some(Line::styled(
-        format!("  ✻ {label} {}{more}", fmt_secs(secs)),
+        format!("{spin} {label} {}{more}", fmt_secs(secs)),
         style,
     ))
 }
@@ -580,7 +624,7 @@ mod tests {
             &none(),
             orch_core::now(),
         ));
-        assert!(c.contains("▸ thought for 12s"), "{c}");
+        assert!(c.contains("◌ thought for 12s"), "{c}");
         assert!(!c.contains("hmm"), "{c}");
         let x = text(&transcript_lines(
             &entries,
@@ -677,9 +721,9 @@ mod tests {
             &none(),
             orch_core::now(),
         ));
-        assert!(c.contains("you") && c.contains("fix it"));
+        assert!(c.contains("▎ fix it"), "user rail: {c}");
         assert!(c.contains("Looking."));
-        assert!(c.contains("▸ Bash ls -la ✓"), "{c}");
+        assert!(c.contains("✓ Bash  ls -la"), "{c}");
         assert!(!c.contains("foo\n"), "result body is collapsed: {c}");
         let x = text(&transcript_lines(
             &entries,
@@ -688,7 +732,7 @@ mod tests {
             &none(),
             orch_core::now(),
         ));
-        assert!(x.contains("▾ Bash") && x.contains("│ foo"), "{x}");
+        assert!(x.contains("✓ Bash") && x.contains("│ foo"), "{x}");
     }
 
     #[test]
@@ -761,17 +805,21 @@ mod tests {
         };
         let c = text(&transcript_lines(&entries, 100, false, &sub, t0));
         assert!(
-            c.contains("Subagent: read the file (general-purpose) · 1 tool · done in 1m03s"),
+            c.contains("Subagent: read the file (general-purpose)")
+                && c.contains("1 tool · done in 1m03s"),
             "{c}"
         );
-        assert!(c.contains("Background: sleep 20 · running 42s"), "{c}");
+        assert!(
+            c.contains("Background: sleep 20") && c.contains("running 42s"),
+            "{c}"
+        );
         assert!(
             !c.contains("Read a.txt"),
             "nested call hidden when collapsed: {c}"
         );
         assert!(!c.contains("Command running"), "{c}");
         let x = text(&transcript_lines(&entries, 100, true, &sub, t0));
-        assert!(x.contains("↳ Read a.txt ✓"), "{x}");
+        assert!(x.contains("↳ ✓ Read  a.txt"), "{x}");
 
         // Live line: nested entries never count as the agent's current tool; sub-work is named.
         let l = activity_line(&entries, true, t0, &sub).unwrap().to_string();
@@ -810,7 +858,10 @@ mod tests {
             &none(),
             orch_core::now(),
         ));
-        assert!(c.contains("? permission Bash: rm x [pending]"), "{c}");
-        assert!(c.contains("• boom"));
+        assert!(
+            c.contains("▎ permission  Bash  rm x  waiting for you"),
+            "{c}"
+        );
+        assert!(c.contains("▎ boom"), "errors are callouts: {c}");
     }
 }

@@ -72,7 +72,11 @@ pub struct Row {
     pub header: bool,
     pub target: Option<Target>,
     pub title: String,
+    /// Quiet second line (repo, branch, author...), without the age.
     pub meta: String,
+    /// Time since the thing last needed attention; shown at the right of the title.
+    pub age: String,
+    /// The one status word of the row.
     pub badge: String,
     pub tone: Tone,
     pub indent: u8,
@@ -85,6 +89,7 @@ impl Row {
             target: None,
             title: title.into(),
             meta: String::new(),
+            age: String::new(),
             badge: String::new(),
             tone: Tone::Dim,
             indent: 0,
@@ -369,6 +374,22 @@ pub struct ListState {
     pub show_archived: bool,
 }
 
+/// Presentation state that is not part of the server mirror: pane split, animation clock.
+#[derive(Debug, Clone, Default)]
+pub struct UiState {
+    /// `<` / `>`: columns added to (or taken from) the list pane's default width.
+    pub list_adjust: i16,
+    /// `ctrl-b`: collapse the split (list full width, or the open task full width).
+    pub list_hidden: bool,
+    /// Counts 100 ms ticks: spinner frame, toast fade.
+    pub frame: u64,
+    /// First visible list row. Written by the renderer as the cursor moves (stateful-widget
+    /// style) so scrolling is minimal instead of re-centering on every key.
+    pub list_top: std::cell::Cell<usize>,
+    /// Tasks whose transcript was already requested for the preview pane.
+    pub preview_requested: std::collections::HashSet<String>,
+}
+
 /// `GET /api/rules/status` (docs/api-m4.md).
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 pub struct RulesStatus {
@@ -406,6 +427,7 @@ pub struct Model {
     pub server_version: Option<String>,
     pub loaded: bool,
     pub list: ListState,
+    pub ui: UiState,
     pub screen: Screen,
     pub overlay: Option<Overlay>,
     /// `GET /api/options` (allowed modes / efforts / suggested models / defaults).
@@ -451,6 +473,7 @@ impl Model {
                 show_done: false,
                 show_archived: false,
             },
+            ui: UiState::default(),
             screen: Screen::List,
             overlay: None,
             options: None,
@@ -648,6 +671,42 @@ impl Model {
         }
     }
 
+    /// Screen geometry for the current size and state.
+    pub fn geometry(&self) -> crate::layout::Geometry {
+        self.geometry_in(ratatui::layout::Rect::new(0, 0, self.size.0, self.size.1))
+    }
+
+    /// The same for an explicit screen area (the renderer's own).
+    pub fn geometry_in(&self, area: ratatui::layout::Rect) -> crate::layout::Geometry {
+        crate::layout::geometry(
+            area,
+            self.ui.list_adjust,
+            self.ui.list_hidden,
+            matches!(self.screen, Screen::Task(_)),
+        )
+    }
+
+    /// Width available to the detail pane's content (transcript / diff).
+    pub fn detail_width(&self) -> u16 {
+        self.geometry().detail.map_or(self.size.0, |r| r.width)
+    }
+
+    /// Lines available to the detail pane's scrolling content (below the task header).
+    pub fn detail_body_height(&self) -> usize {
+        let g = self.geometry();
+        let h = g.detail.map_or(g.body.height, |r| r.height) as usize;
+        let perms = match &self.screen {
+            Screen::Task(p) => crate::ui::perm_lines(self.permissions_for(&p.id).len()),
+            Screen::List => 0,
+        };
+        let bar = match &self.screen {
+            Screen::Task(p) if p.tab == Tab::Diff => 1,
+            _ => 0,
+        };
+        h.saturating_sub(crate::ui::TASK_HEADER_H as usize + perms + bar)
+            .max(3)
+    }
+
     pub fn set_toast(&mut self, text: impl Into<String>, error: bool) {
         self.toast = Some(Toast {
             text: text.into(),
@@ -710,16 +769,13 @@ impl Model {
         if let Some(sw) = t.activity.summary() {
             meta.push(format!("⧗ {sw}"));
         }
-        if let Some(w) = t.waiting_since {
-            meta.push(self.age(w));
-        } else {
-            meta.push(self.age(t.task.updated_at));
-        }
+        let age = self.age(t.waiting_since.unwrap_or(t.task.updated_at));
         Row {
             header: false,
             target: Some(Target::Task(t.task.id.0.clone())),
             title: t.task.title.clone(),
             meta: meta.join(" · "),
+            age,
             badge,
             tone,
             indent,
@@ -763,12 +819,12 @@ impl Model {
             if let Some(a) = &it.author {
                 meta.push(format!("@{a}"));
             }
-            meta.push(self.age(it.since));
             let row = Row {
                 header: false,
                 target,
                 title: it.title.clone(),
                 meta: meta.join(" · "),
+                age: self.age(it.since),
                 badge,
                 tone,
                 indent: 0,
@@ -842,11 +898,8 @@ impl Model {
                 header: false,
                 target: Some(Target::Draft(d.id.0.clone())),
                 title: d.title.clone(),
-                meta: format!(
-                    "{}{}",
-                    d.pr.as_ref().map(|p| format!("{p} · ")).unwrap_or_default(),
-                    self.age(d.created_at)
-                ),
+                meta: d.pr.as_ref().map(|p| p.to_string()).unwrap_or_default(),
+                age: self.age(d.created_at),
                 badge: d.kind().as_str().replace('_', " "),
                 tone: Tone::Warn,
                 indent: 0,
@@ -856,10 +909,7 @@ impl Model {
     }
 
     fn rule_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
-        let mut head = format!(
-            "Rules ({}) · * = overridden here, rules.toml is untouched",
-            self.rules.len()
-        );
+        let mut head = format!("Rules ({})", self.rules.len());
         if let Some(e) = self.rules_status.as_ref().and_then(|s| s.error.as_ref()) {
             head.push_str(&format!(" · last reload failed, previous rules kept: {e}"));
         }
@@ -874,13 +924,11 @@ impl Model {
                 } else {
                     ("off", Tone::Dim)
                 };
-                let mut meta = vec![
+                let meta = [
                     r.on.clone(),
                     format!("{}/{}/h", r.fired_last_hour, r.max_per_hour),
                 ];
-                if let Some(t) = r.last_fired_at {
-                    meta.push(format!("last {}", self.age(t)));
-                }
+                let age = r.last_fired_at.map(|t| self.age(t)).unwrap_or_default();
                 let badge = if r.overridden && r.error.is_none() {
                     format!("{badge}*")
                 } else {
@@ -891,6 +939,7 @@ impl Model {
                     target: Some(Target::Rule(r.name.clone())),
                     title: r.name.clone(),
                     meta: meta.join(" · "),
+                    age,
                     badge,
                     tone,
                     indent: 0,
@@ -906,12 +955,12 @@ impl Model {
                 if let Some(p) = &f.pr {
                     meta.push(p.to_string());
                 }
-                meta.push(self.age(f.at));
                 Row {
                     header: false,
                     target: Some(Target::Firing(f.id)),
                     title: format!("{} · {}", f.rule, f.detail),
                     meta: meta.join(" · "),
+                    age: self.age(f.at),
                     badge,
                     tone,
                     indent: 0,
