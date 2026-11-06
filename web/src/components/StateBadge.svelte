@@ -1,6 +1,11 @@
 <script lang="ts">
-  import type { AgentState, Turn } from '../lib/types';
-  let { state = null, turn = null, question = false }: { state?: AgentState | null; turn?: Turn | null; question?: boolean } = $props();
+  import type { AgentState, AgentStatus, Turn } from '../lib/types';
+  let { state = null, turn = null, question = false, status = null, reason = null }: {
+    state?: AgentState | null; turn?: Turn | null; question?: boolean; status?: AgentStatus | null; reason?: string | null;
+  } = $props();
+  const statusLabel: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked' };
+  // The agent's own verdict replaces "Idle"/"Waiting for you" once its turn is over.
+  const verdict = $derived(status && state !== 'running' && state !== 'waiting_permission' ? status : null);
   const label: Record<AgentState, string> = {
     running: 'Running',
     waiting_permission: 'Needs approval',
@@ -11,7 +16,8 @@
   };
 </script>
 
-{#if state}<span class="b s-{state}"><i></i>{state === 'waiting_permission' && question ? 'Has a question' : label[state]}</span>{/if}
+{#if state && verdict}<span class="b v-{verdict}" title={reason ?? ''}><i></i>{statusLabel[verdict]}{#if reason}<span class="why"> · {reason}</span>{/if}</span>
+{:else if state}<span class="b s-{state}"><i></i>{state === 'waiting_permission' && question ? 'Has a question' : label[state]}</span>{/if}
 {#if turn === 'me'}<span class="b t-me">Your turn</span>{/if}
 
 <style>
@@ -28,6 +34,13 @@
   .s-errored { background: var(--err-soft); color: var(--err); }
   .s-errored i { background: var(--err); }
   .s-idle i { background: var(--ok); }
+  .v-needs_input { background: var(--warn-soft); color: var(--warn); }
+  .v-needs_input i { background: var(--warn); }
+  .v-done { background: var(--ok-soft, var(--bg-sunk)); color: var(--ok); }
+  .v-done i { background: var(--ok); }
+  .v-blocked { background: var(--err-soft); color: var(--err); }
+  .v-blocked i { background: var(--err); }
+  .why { font-weight: 400; overflow: hidden; text-overflow: ellipsis; max-width: 38ch; }
   .t-me { background: var(--accent); color: var(--accent-fg); }
   @keyframes pulse { 50% { opacity: 0.3; } }
 </style>

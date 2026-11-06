@@ -2832,6 +2832,66 @@ async fn subwork_is_tracked_and_nested_calls_are_grouped() {
     assert_eq!(v["activity"]["background"][0]["status"], "done");
 }
 
+#[tokio::test]
+async fn status_line_sets_waiting_input_and_new_message_clears_it() {
+    use orch_core::Usage;
+    let end = || HarnessEvent::TurnEnd {
+        stop_reason: "end_turn".into(),
+        usage: Usage::default(),
+    };
+    let fake = FakeHarness::scripted(vec![
+        vec![
+            HarnessEvent::AssistantText {
+                delta: "I found the failing tests.\n\nSay go and I'll start.".into(),
+            },
+            HarnessEvent::AssistantText {
+                delta: "\norch-status: needs_input \u{2014} wants a go-ahead\n".into(),
+            },
+            end(),
+        ],
+        working_turn(),
+    ]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap();
+    wait_for("waiting_input", || async {
+        let v = e.task(tid).await;
+        v["agent_state"] == "waiting_input" && v["turn_count"] == 1
+    })
+    .await;
+    let v2 = e.task(tid).await;
+    assert_eq!(v2["agent_status"], "needs_input");
+    assert_eq!(v2["agent_status_reason"], "wants a go-ahead");
+    assert_eq!(v2["turn"], "me");
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let texts: Vec<&str> = tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] == "assistant_text")
+        .map(|x| x["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["I found the failing tests.\n\nSay go and I'll start."]
+    );
+
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/messages"), json!({"text": "go"}))
+        .await;
+    assert_eq!(st, 202);
+    wait_for("status cleared", || async {
+        let v = e.task(tid).await;
+        v["agent_state"] == "running" && v.get("agent_status").is_none()
+    })
+    .await;
+    let v = e.task(tid).await;
+    assert!(v.get("agent_status_reason").is_none());
+}
+
 fn working_turn() -> Vec<HarnessEvent> {
     // Streams some text and never ends on its own: the turn stays "running" until the test
     // calls `fake.end_turns()` or interrupts.

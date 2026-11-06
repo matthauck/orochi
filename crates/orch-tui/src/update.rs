@@ -2320,6 +2320,30 @@ pub(crate) mod tests {
         })
     }
 
+    #[test]
+    fn badge_shows_agent_status() {
+        use crate::model::{task_badge, Tone};
+        let mk = |state: &str, status: Option<&str>| -> TaskView {
+            let mut v = task_json("T9", "t", "me", Some(state), 0);
+            v["agent_status"] = json!(status);
+            serde_json::from_value(v).unwrap()
+        };
+        assert_eq!(
+            task_badge(&mk("waiting_input", Some("needs_input"))),
+            ("your input".into(), Tone::Warn)
+        );
+        assert_eq!(
+            task_badge(&mk("idle", Some("done"))),
+            ("ready".into(), Tone::Ok)
+        );
+        assert_eq!(
+            task_badge(&mk("idle", Some("blocked"))),
+            ("blocked".into(), Tone::Err)
+        );
+        assert_eq!(task_badge(&mk("idle", None)).0, "your turn");
+        assert_eq!(task_badge(&mk("running", Some("done"))).0, "running");
+    }
+
     pub fn sample_model() -> Model {
         let mut m = Model::new(Opts {
             delta: false,

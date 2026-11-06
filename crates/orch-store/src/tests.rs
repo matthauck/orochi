@@ -520,9 +520,9 @@ async fn permissions_flow_and_inbox() {
     .await
     .unwrap();
     assert_eq!(s.inbox().await.unwrap().len(), 1);
-    // Queued (no slot) task is "others", not in inbox.
+    // A task without a worktree slot is still my move (tasks start at the clone root).
     mk_task(&s, &repo, "queued").await;
-    assert_eq!(s.inbox().await.unwrap().len(), 1);
+    assert_eq!(s.inbox().await.unwrap().len(), 2);
     let me = s
         .list_task_views(&TaskFilter {
             turn: Some(Turn::Me),
@@ -530,7 +530,7 @@ async fn permissions_flow_and_inbox() {
         })
         .await
         .unwrap();
-    assert_eq!(me.len(), 2);
+    assert_eq!(me.len(), 3);
 }
 
 #[tokio::test]

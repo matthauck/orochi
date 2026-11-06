@@ -7,8 +7,6 @@ use crate::model::{AgentState, Turn};
 pub struct TurnInputs {
     /// Task explicitly marked done (merged/closed/archived by me).
     pub done: bool,
-    /// Task holds a slot.
-    pub has_slot: bool,
     /// Task has a permission request awaiting my decision.
     pub pending_permission: bool,
     /// State of the task's live/last session, if any.
@@ -21,10 +19,10 @@ pub struct TurnInputs {
 ///
 /// - done => Nobody
 /// - pending permission => Me
-/// - no slot yet (queued for a worktree) => Others
 /// - agent running => Agent
 /// - agent waiting/idle/errored/stopped (finished turn) => Me
-/// - no session yet but slot held => Me (ready for a prompt)
+/// - no session yet => Me (ready for a prompt); holding no worktree slot does not matter
+///   (tasks start at the clone root and take worktrees on demand)
 /// - otherwise, if waiting on others (CI/review) => Others
 pub fn derive_turn(i: &TurnInputs) -> Turn {
     if i.done {
@@ -32,9 +30,6 @@ pub fn derive_turn(i: &TurnInputs) -> Turn {
     }
     if i.pending_permission {
         return Turn::Me;
-    }
-    if !i.has_slot {
-        return Turn::Others;
     }
     match i.agent_state {
         Some(AgentState::Running) => Turn::Agent,
@@ -61,10 +56,7 @@ mod tests {
     use super::*;
 
     fn base() -> TurnInputs {
-        TurnInputs {
-            has_slot: true,
-            ..Default::default()
-        }
+        TurnInputs::default()
     }
 
     #[test]
@@ -88,12 +80,13 @@ mod tests {
     }
 
     #[test]
-    fn queued_without_slot_is_others() {
+    fn no_slot_does_not_mean_others() {
+        // Tasks start at the clone root with no worktree slot; an idle agent is still my move.
         let i = TurnInputs {
-            has_slot: false,
-            ..Default::default()
+            agent_state: Some(AgentState::WaitingInput),
+            ..base()
         };
-        assert_eq!(derive_turn(&i), Turn::Others);
+        assert_eq!(derive_turn(&i), Turn::Me);
     }
 
     #[test]
@@ -123,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn no_session_with_slot_is_me() {
+    fn no_session_is_me() {
         assert_eq!(derive_turn(&base()), Turn::Me);
     }
 

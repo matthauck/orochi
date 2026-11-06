@@ -35,9 +35,25 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "branch": "mhauck/fix-flaky-test|null", "kind": "work", "base_commit": "abc123|null",
   "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "archived_at": null, "seen_turn": 2,
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
+  "agent_status": "needs_input|done|blocked",   // optional, omitted when unset (see "Agent status" below)
+  "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "usage": TaskUsage }
+
+// Agent status (additive). orch appends an instruction to the agent's system prompt: as the very last line of the
+// final reply of every turn, write `orch-status: <status> — <short reason>` with status `needs_input` (asked a
+// question / wants a go-ahead), `done` (work finished, ready for review) or `blocked` (cannot continue without
+// something outside its control). The daemon parses it at turn end (orch_core::status::parse_status_line): the line
+// must be the last non-empty line of the turn's final assistant text; key is case-insensitive, surrounding
+// backticks/bold are tolerated, the separator may be `-`, `–`, `—` or `:`, the reason is optional (capped at 200
+// chars). Unknown status -> ignored. When the line is missing and the final text's last line ends with `?`, the
+// status is `needs_input` with no reason. The line is stripped from the stored `assistant_text` entry (a final
+// `transcript_appended` replaces the streamed partial with the same seq). `agent_status`/`agent_status_reason` are
+// stored on the task and cleared when the agent starts running again (a message is sent) or the task is marked
+// done. A `needs_input` turn settles the session in `waiting_input` instead of `idle`, and the notification
+// reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>".
+// Turn: a task without a worktree slot no longer implies `others`; only waiting on others (CI/review) does.
 
 // TaskUsage (additive; always present on TaskView). Cost and tokens are summed over all of the task's sessions
 // (persisted, survive daemon restarts). The context_* fields describe the current (latest) session: the size of the

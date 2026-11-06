@@ -6,7 +6,8 @@ use crate::state::{lock, AppState};
 use futures::StreamExt;
 use orch_core::transcript::{RestoredMessage, SystemLevel, WithdrawReason};
 use orch_core::{
-    AgentState, Event, Session, SessionId, Task, TaskId, TranscriptEntry, TranscriptKind, Usage,
+    AgentState, AgentStatus, Event, Session, SessionId, Task, TaskId, TranscriptEntry,
+    TranscriptKind, Usage,
 };
 use orch_harness::{HarnessEvent, HarnessSession, SessionSpec, UserMessage};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -125,6 +126,12 @@ impl AppState {
         if let Err(e) = self.store.wake_task_snooze(task_id).await {
             tracing::warn!(%task_id, error = %e, "wake task snooze failed");
         }
+        if st == AgentState::Running {
+            // A new turn: the previous end-of-turn verdict no longer applies.
+            if let Err(e) = self.store.set_agent_status(task_id, None).await {
+                tracing::warn!(%task_id, error = %e, "clear agent status failed");
+            }
+        }
         match self.store.get_task_view(task_id).await {
             Ok(view) => {
                 self.publish(Event::SessionStateChanged {
@@ -152,7 +159,11 @@ impl AppState {
         self.enforce_capacity().await;
         let mut spec = SessionSpec::new(cwd.to_path_buf(), session.id.clone(), task.id.clone());
         let in_slot = self.store.slot_for_task(&task.id).await?.is_some();
-        spec.append_system_prompt = Some(crate::worktrees::worktree_prompt(in_slot));
+        spec.append_system_prompt = Some(format!(
+            "{}\n\n{}",
+            crate::worktrees::worktree_prompt(in_slot),
+            crate::worktrees::status_prompt()
+        ));
         spec.initial_prompt = initial_prompt.clone();
         let (mode, model, effort) = self.session_settings(task)?;
         spec.permission_mode = mode;
@@ -200,6 +211,7 @@ impl AppState {
             think_started: None,
             turn_errored: false,
             last_text: String::new(),
+            last_final: None,
             deliver_held: false,
         };
         tokio::spawn(runner.run(hs, rx));
@@ -663,6 +675,9 @@ struct Runner {
     turn_errored: bool,
     /// Text of the current turn's assistant output (for the turn summary).
     last_text: String,
+    /// The last assistant text entry closed in the current turn (a later tool call clears it):
+    /// where the end-of-turn status line is looked for.
+    last_final: Option<TranscriptEntry>,
     /// The turn just ended with held messages waiting: the run loop delivers them next.
     deliver_held: bool,
 }
@@ -789,6 +804,8 @@ impl Runner {
         }
         if !final_ {
             self.cur = Some(e);
+        } else if matches!(e.kind, TranscriptKind::AssistantText { .. }) {
+            self.last_final = Some(e);
         }
     }
 
@@ -929,6 +946,7 @@ impl Runner {
                 if parent.is_none() {
                     self.resume_unprompted_turn().await;
                     self.flush(true).await;
+                    self.last_final = None;
                 }
                 self.append(TranscriptKind::ToolUse {
                     tool_use_id: id,
@@ -1079,6 +1097,7 @@ impl Runner {
                 // Messages were queued behind this turn: the run loop sends them next, so the
                 // task stays running.
                 self.deliver_held = true;
+                self.last_final = None;
                 self.state.emit_task_updated_quiet(&tid).await;
             } else {
                 self.settle_idle().await;
@@ -1091,11 +1110,19 @@ impl Runner {
     /// No turn is running and nothing is waiting: mark the session idle (or errored).
     async fn settle_idle(&mut self) {
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
-        let st = if self.turn_errored {
+        let mut st = if self.turn_errored {
             AgentState::Errored
         } else {
             AgentState::Idle
         };
+        let final_text = self.last_final.take();
+        if st == AgentState::Idle {
+            if let Some(status) = self.apply_status_line(&tid, final_text).await {
+                if status == AgentStatus::NeedsInput {
+                    st = AgentState::WaitingInput;
+                }
+            }
+        }
         self.state.set_agent_state(&sid, &tid, st).await;
         if self.handle.restart_pending.swap(false, Ordering::SeqCst) {
             // Settings changed during the turn: recycle the process so the next message
@@ -1108,6 +1135,40 @@ impl Runner {
                 state.redeliver_held(handle.task_id.clone(), held).await;
             });
         }
+    }
+
+    /// Read the turn's final assistant text for the `orch-status:` line (else the trailing-`?`
+    /// heuristic), store the verdict on the task and rewrite the entry without the line.
+    async fn apply_status_line(
+        &self,
+        tid: &TaskId,
+        entry: Option<TranscriptEntry>,
+    ) -> Option<AgentStatus> {
+        let mut entry = entry?;
+        let TranscriptKind::AssistantText { text, .. } = &entry.kind else {
+            return None;
+        };
+        let (status, reason, stripped) = orch_core::classify_final_text(text)?;
+        if stripped != *text {
+            if let TranscriptKind::AssistantText { text, .. } = &mut entry.kind {
+                *text = stripped;
+            }
+            match self.state.store.upsert_transcript(&entry).await {
+                Ok(()) => self.state.publish(Event::TranscriptAppended { entry }),
+                Err(e) => {
+                    tracing::warn!(error = %e, "rewrite transcript without status line failed")
+                }
+            }
+        }
+        if let Err(e) = self
+            .state
+            .store
+            .set_agent_status(tid, Some((status, reason.as_deref())))
+            .await
+        {
+            tracing::warn!(%tid, error = %e, "store agent status failed");
+        }
+        Some(status)
     }
 
     /// Send the held messages to the agent as one user turn (they were typed while it worked).

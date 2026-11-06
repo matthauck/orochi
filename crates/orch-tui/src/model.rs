@@ -1249,6 +1249,17 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
     if t.pending_permissions > 0 {
         return ("approve".into(), Tone::Warn);
     }
+    if !matches!(
+        t.agent_state,
+        Some(AgentState::Running) | Some(AgentState::WaitingPermission)
+    ) {
+        match t.agent_status {
+            Some(AgentStatus::NeedsInput) => return ("your input".into(), Tone::Warn),
+            Some(AgentStatus::Done) => return ("ready".into(), Tone::Ok),
+            Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),
+            None => {}
+        }
+    }
     match t.agent_state {
         Some(AgentState::Running) => ("running".into(), Tone::Agent),
         Some(AgentState::WaitingPermission) => ("approve".into(), Tone::Warn),

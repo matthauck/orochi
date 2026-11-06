@@ -53,6 +53,8 @@ orch service install     # launchd plist / systemd user unit
 
 Worktrees: a new task starts at the repo's clone root (`~/src/<host>/<owner>/<repo>`, not a checkout) and reads the shared `wt/main`; Claude takes its own worktree with `EnterWorktree` when it wants to change something, and `ExitWorktree` hands a clean one back. `--worktree` (and every review/PR task) leases one up front instead. There is no "no worktree available": the pool grows when every slot is busy and shrinks back to `pool_size` later. The hooks behind this live in each clone's `.claude/settings.local.json`, so a plain `claude` you start inside an orch clone uses the same pool.
 
+End-of-turn status: orch asks the agent to finish each reply with an `orch-status: needs_input|done|blocked — reason` line, hides it from the transcript and shows it as "waiting for you" / "ready for review" / "blocked" (with the reason) in the web and TUI and in notifications, instead of a bare "idle" (docs/api.md, "Agent status").
+
 Archive and delete: web/TUI keys `D` done, `A` archive, `U` unarchive, `X` delete (confirm shows what goes and which branch is kept), `space A` archive all done, `g a` show archived. Only done tasks can be archived or deleted; the local branch is deleted only when it is fully pushed or merged, and nothing touches the remote. `archive_done_after_days` in the config auto-archives old done tasks.
 
 Each task shows its context fill ("Context 42%", warn above 80%, red above 95%; the window size comes from Claude) and what it has cost so far in the web task header and the TUI header line; the web status bar sums the loaded tasks (`TaskView.usage`, docs/api.md).

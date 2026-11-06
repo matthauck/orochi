@@ -8,6 +8,7 @@ export type AgentState =
   | 'idle'
   | 'errored'
   | 'stopped';
+export type AgentStatus = 'needs_input' | 'done' | 'blocked';
 export type TaskKind = 'work' | 'review' | 'triage' | 'scratch';
 export type SlotState = 'free' | 'leased' | 'dirty';
 export type Decision = 'allow' | 'deny';
@@ -72,6 +73,9 @@ export interface TaskView {
   seen_turn: number | null;
   turn: Turn;
   agent_state: AgentState | null;
+  /** The agent's own end-of-turn verdict (`orch-status:` line); cleared when a new turn starts. */
+  agent_status?: AgentStatus | null;
+  agent_status_reason?: string | null;
   pending_permissions: number;
   turn_count: number;
   repo_name: string | null;

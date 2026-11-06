@@ -383,6 +383,14 @@ export function createMockApi(): Api {
   put('T10', { type: 'assistant_text', message_id: 'm10', text: 'The build is running in the background in watch mode. Tell me when you want me to look at the output.', partial: false }, ago(275));
   versions['T10'] = { '0': {}, '1': {}, live: {} };
 
+  // J: the agent ended its turn waiting for a go-ahead (orch-status: needs_input)
+  mkTask('T12', 'Fix flaky lease test', 'R1', 'mhauck/flaky-lease', 'me', 'waiting_input', 200, {
+    turn_count: 1, seen_turn: 0, agent_status: 'needs_input', agent_status_reason: 'wants a go-ahead',
+  });
+  put('T12', { type: 'user_message', text: 'The lease test is flaky. Figure out why.', queued: false }, ago(260));
+  put('T12', { type: 'assistant_text', message_id: 'm12', text: "The failure is a race between release and the next lease. I'd add a failing test first, then fix the release path.\n\nSay go and I'll start with the failing tests.", partial: false }, ago(205));
+  versions['T12'] = { '0': {}, '1': {}, live: {} };
+
   // K: the agent asks a multiple-choice question (AskUserQuestion)
   mkTask('T11', 'Review my branch', 'R1', 'mhauck/review-branch', 'me', 'waiting_permission', 60, { pending_permissions: 1, turn_count: 0, seen_turn: 0 });
   put('T11', { type: 'user_message', text: '/review-pr', queued: false }, ago(90));

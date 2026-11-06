@@ -848,6 +848,19 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
     }
 }
 
+/// Add-on asking for the end-of-turn `orch-status:` line (parsed by `orch_core::status`).
+pub(crate) fn status_prompt() -> String {
+    "At the very end of every final reply of a turn (the reply after which you stop and wait), \
+     add one last line, exactly: `orch-status: <status> — <short reason>`. <status> is one of: \
+     `needs_input` (you asked the user a question, offered options, or want a go-ahead before \
+     continuing), `done` (the requested work is finished and ready for the user to review), \
+     `blocked` (you cannot continue without something outside your control: missing access, a \
+     broken environment, a failing external service). Keep the reason under 80 characters. \
+     orch reads this line and hides it from the user, so do not mention it or refer to it \
+     elsewhere in the reply."
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -47,8 +47,8 @@ enum AgentState { Running, WaitingPermission, WaitingInput, Idle, Errored, Stopp
 enum Turn { Me, Agent, Others, Nobody }
 ```
 
-- **Agent state** comes from the harness event stream.
-- **Turn** is derived: a pending permission or finished agent turn means `Me`; CI running or a reviewer not yet responded means `Others`; merged, closed or archived means `Nobody`.
+- **Agent state** comes from the harness event stream. `WaitingInput` is set at the end of a turn when the agent's final `orch-status:` line (or, lacking one, a trailing `?`) says it is waiting on the user; the line is also exposed as the task's `agent_status` (`needs_input`, `done`, `blocked`) and reason (see `docs/api.md`).
+- **Turn** is derived: a pending permission or finished agent turn means `Me` (whether or not the task holds a worktree slot); CI running or a reviewer not yet responded means `Others`; merged, closed or archived means `Nobody`.
 - **Needs me** = `turn == Me`, sorted by how long it has waited. That one query powers the inbox.
 - **Done** is explicit: merged, closed or archived by me. An agent going quiet is `Idle`, not done.
 

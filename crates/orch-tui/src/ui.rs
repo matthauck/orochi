@@ -646,6 +646,15 @@ fn task_header(
     if let Some(sw) = t.activity.summary() {
         meta.push(sw);
     }
+    if !running && t.task.done_at.is_none() {
+        if let Some(reason) = t
+            .agent_status_reason
+            .as_deref()
+            .filter(|_| t.agent_status.is_some())
+        {
+            meta.push(reason.to_string());
+        }
+    }
     let mut right1 = vec![];
     if let Some((ctx, tone)) = crate::usage::context_chip(&t.usage) {
         right1.push(Span::styled(ctx, tone_style(tone)));

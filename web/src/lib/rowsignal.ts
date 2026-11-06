@@ -1,7 +1,7 @@
 // One primary status signal per list row (calm rows: title, quiet meta, a single coloured word).
 
 import { subworkShort, subworkSummary } from './subwork';
-import type { AgentState, Draft, InboxItem, PrReason, PrView, TaskView } from './types';
+import type { AgentState, AgentStatus, Draft, InboxItem, PrReason, PrView, TaskView } from './types';
 
 export type Tone = 'err' | 'warn' | 'ok' | 'info' | 'dim';
 export interface Signal {
@@ -64,12 +64,20 @@ const STATE_TEXT: Record<AgentState, [string, Tone]> = {
   running: ['running', 'info'], waiting_permission: ['needs approval', 'warn'], waiting_input: ['waiting for you', 'warn'],
   idle: ['idle', 'dim'], errored: ['errored', 'err'], stopped: ['stopped', 'dim'],
 };
+const STATUS_SIGNAL: Record<AgentStatus, { text: string; tone: Tone }> = {
+  needs_input: { text: 'waiting for you', tone: 'warn' }, done: { text: 'ready for review', tone: 'ok' }, blocked: { text: 'blocked', tone: 'err' },
+};
 /** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */
 export function taskSignal(t: TaskView, questions = 0): Signal | null {
   if (t.archived_at) return { text: 'archived', tone: 'dim' };
   if (t.done_at) return { text: 'done', tone: 'dim' };
   if (t.pending_permissions > 0 && questions >= t.pending_permissions) return { text: 'has a question', tone: 'warn' };
   if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
+  const st = t.agent_status && t.agent_state !== 'running' ? STATUS_SIGNAL[t.agent_status] : null;
+  if (st) {
+    const sub = subworkShort(t.activity);
+    return { ...st, ...(t.agent_status_reason ? { title: t.agent_status_reason } : {}), ...(sub ? { sub, subFull: subworkSummary(t.activity) ?? sub } : {}) };
+  }
   if (!t.agent_state) return null;
   const [text, tone] = STATE_TEXT[t.agent_state];
   const sub = subworkShort(t.activity);

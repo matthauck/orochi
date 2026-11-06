@@ -614,6 +614,16 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                             continue;
                         }
                         let title = task_title(&state, &task_id).await;
+                        let status = if errored {
+                            None
+                        } else {
+                            state
+                                .store
+                                .get_task_view(&task_id)
+                                .await
+                                .ok()
+                                .and_then(|v| v.agent_status.map(|s| (s, v.agent_status_reason)))
+                        };
                         hub.submit(Candidate {
                             kind: NotifyKind::TurnFinished,
                             key: task_id.to_string(),
@@ -624,6 +634,8 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                             },
                             body: if errored {
                                 "The session hit an error and needs you.".into()
+                            } else if let Some((s, reason)) = status {
+                                status_body(s, reason.as_deref())
                             } else {
                                 "The agent finished and is waiting for you.".into()
                             },
@@ -660,6 +672,20 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
             }
         }
     });
+}
+
+/// Notification body for a turn that ended with an `orch-status` line.
+fn status_body(status: orch_core::AgentStatus, reason: Option<&str>) -> String {
+    use orch_core::AgentStatus::*;
+    let head = match status {
+        NeedsInput => "needs your input",
+        Done => "ready for review",
+        Blocked => "blocked",
+    };
+    match reason {
+        Some(r) => format!("{head}: {r}"),
+        None => head.to_string(),
+    }
 }
 
 async fn task_title(state: &AppState, id: &TaskId) -> String {

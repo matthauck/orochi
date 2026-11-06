@@ -105,6 +105,12 @@ pub struct TaskView {
     pub turn: Turn,
     /// `None` when the task has no session yet.
     pub agent_state: Option<AgentState>,
+    /// The agent's own end-of-turn verdict (see `status::parse_status_line`); cleared when a
+    /// new turn starts or the task is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_status: Option<crate::AgentStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_status_reason: Option<String>,
     pub pending_permissions: u32,
     /// Number of snapshotted turns.
     pub turn_count: u32,

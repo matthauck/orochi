@@ -63,6 +63,29 @@ pub struct TaskPatch {
 
 impl Store {
     /// Clear an "until activity" snooze (the agent did something). Returns true if one was cleared.
+    /// Set (or clear, with `None`) the agent's end-of-turn status. Returns whether it changed.
+    pub async fn set_agent_status(
+        &self,
+        id: &TaskId,
+        status: Option<(orch_core::AgentStatus, Option<&str>)>,
+    ) -> Result<bool> {
+        let (st, reason) = match status {
+            Some((s, r)) => (Some(s.as_str()), r),
+            None => (None, None),
+        };
+        let n = sqlx::query(
+            "UPDATE tasks SET agent_status = ?1, agent_status_reason = ?2
+             WHERE id = ?3 AND (agent_status IS NOT ?1 OR agent_status_reason IS NOT ?2)",
+        )
+        .bind(st)
+        .bind(reason)
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
     pub async fn wake_task_snooze(&self, id: &TaskId) -> Result<bool> {
         let n = sqlx::query(
             "UPDATE tasks SET snooze_until_activity = 0, snoozed_until = NULL
@@ -156,7 +179,6 @@ fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewR
     let pending = r.try_get::<i64, _>("pending")? as u32;
     let turn = derive_turn(&TurnInputs {
         done: task.done_at.is_some(),
-        has_slot: task.slot_id.is_some(),
         pending_permission: pending > 0,
         agent_state,
         waiting_on_others: false,
@@ -178,6 +200,10 @@ fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewR
             snooze_until_activity,
             turn,
             agent_state,
+            agent_status: r
+                .try_get::<Option<String>, _>("agent_status")?
+                .and_then(|s| orch_core::AgentStatus::parse(&s)),
+            agent_status_reason: r.try_get("agent_status_reason")?,
             pending_permissions: pending,
             turn_count: r.try_get::<i64, _>("turn_count")? as u32,
             repo_name: r.try_get("repo_name")?,
@@ -259,6 +285,8 @@ impl Store {
                base_commit   = CASE WHEN ?6  THEN ?7  ELSE base_commit END,
                pr_number     = CASE WHEN ?8  THEN ?9  ELSE pr_number END,
                done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
+               agent_status  = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status END,
+               agent_status_reason = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status_reason END,
                archived_at   = CASE WHEN ?25 THEN ?26 ELSE archived_at END,
                seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
                snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,
