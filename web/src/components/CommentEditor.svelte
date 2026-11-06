@@ -11,11 +11,12 @@
     el?.scrollIntoView({ block: 'nearest' });
   });
 
-  async function save() {
+  /** `batch`: keep the new comment pending (collected in the tray) instead of sending it right away. */
+  async function save(batch = false) {
     if (!text.trim() || saving || !diffSel.editor) return;
     saving = true;
     diffSel.editor.text = text;
-    await saveEditor();
+    await saveEditor({ batch });
     saving = false;
   }
   function onKey(e: KeyboardEvent) {
@@ -23,23 +24,38 @@
       e.preventDefault();
       e.stopPropagation();
       cancelEditor();
-    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
-      e.preventDefault();
-      e.stopPropagation();
-      void save();
+    } else if (e.key === 'Enter' && !e.isComposing) {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        void save(true); // Ctrl/Cmd+Enter: add to the batch
+      } else if (!e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        void save(false); // Enter: send now (Shift+Enter inserts a newline)
+      }
     }
   }
   const editing = $derived(diffSel.editor?.mode === 'edit');
 </script>
 
 <div class="editor" class:flush data-editor>
-  <div class="hd"><span class="mono">{label}</span><span class="dim">{editing ? 'edit pending comment' : diffSel.editor?.mode === 'reply' ? 'reply (new comment)' : 'new comment, saved as pending'}</span></div>
+  <div class="hd"><span class="mono">{label}</span><span class="dim">{editing ? 'edit pending comment' : diffSel.editor?.mode === 'reply' ? 'reply (new comment)' : 'new comment, sent to the agent right away'}</span></div>
   <textarea bind:this={el} bind:value={text} rows="3" onkeydown={onKey} placeholder="Comment for the agent…"></textarea>
   <div class="row">
-    <span class="dim"><kbd>⌃⏎</kbd> {editing ? 'save' : 'save as pending'} · <kbd>esc</kbd> cancel</span>
+    {#if editing}
+      <span class="dim"><kbd>⏎</kbd> save · <kbd>⇧⏎</kbd> newline · <kbd>esc</kbd> cancel</span>
+    {:else}
+      <span class="dim"><kbd>⏎</kbd> send now · <kbd>⌃⏎</kbd> add to batch · <kbd>⇧⏎</kbd> newline · <kbd>esc</kbd> cancel</span>
+    {/if}
     <span class="sp"></span>
     <button class="ghost" onclick={cancelEditor}>Cancel</button>
-    <button class="primary" disabled={!text.trim() || saving} onclick={save}>{editing ? 'Save' : 'Add comment'}</button>
+    {#if editing}
+      <button class="primary" disabled={!text.trim() || saving} onclick={() => save()}>Save</button>
+    {:else}
+      <button class="ghost" disabled={!text.trim() || saving} onclick={() => save(true)} title="Keep as pending; send with the tray (⌃⏎ in the pane)">Add to batch</button>
+      <button class="primary" disabled={!text.trim() || saving} onclick={() => save(false)}>Send</button>
+    {/if}
   </div>
 </div>
 
@@ -49,6 +65,6 @@
   .hd { display: flex; gap: 10px; align-items: baseline; margin-bottom: 4px; font-size: var(--fs-xs); }
   .dim { color: var(--fg-faint); font-size: var(--fs-xs); }
   textarea { width: 100%; resize: vertical; min-height: 56px; }
-  .row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .sp { flex: 1; }
 </style>

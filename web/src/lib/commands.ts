@@ -4,7 +4,7 @@ import {
   api, cancelEditor, currentTask, discardDraft, draftOpenPr, draftPush, focusedDraftId, openRules, reloadRules, requestApprove, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, markDone, openPalette, openPr,
   openDraft, openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
-  sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
+  sendPending, archiveAllDone, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, toggleShowDone,
   openSettingsPicker, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
@@ -244,7 +244,7 @@ export const COMMANDS: Command[] = [
 
   // ---- M2: line comments (scopes in keymap.ts; `when` only checks state so the palette can run them) ----
   { id: 'diff.select', title: 'Diff: select lines (j/k extends)', category: 'Comments', when: () => inDiff() && !!diffCtl.select, run: () => diffCtl.select?.() },
-  { id: 'diff.comment', title: 'Diff: comment on selection / line', category: 'Comments', when: () => inDiff() && !!diffCtl.comment, run: () => diffCtl.comment?.() },
+  { id: 'diff.comment', title: 'Diff: comment on selection / line (enter sends now, ctrl-enter batches)', category: 'Comments', when: () => inDiff() && !!diffCtl.comment, run: () => diffCtl.comment?.() },
   { id: 'diff.cancel', title: 'Diff: cancel line selection', category: 'Comments', hidden: true, when: () => !!diffSel.select, run: () => { diffSel.select = null; cancelEditor(); } },
   { id: 'comment.prev', title: 'Comment: previous', category: 'Comments', when: inDiff, run: () => stepComment(-1) },
   { id: 'comment.next', title: 'Comment: next', category: 'Comments', when: inDiff, run: () => stepComment(1) },
@@ -253,8 +253,9 @@ export const COMMANDS: Command[] = [
   { id: 'comment.delete', title: 'Comment: delete (pending)', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => void deleteComment(focusedComment()!) },
   { id: 'comment.resolve', title: 'Comment: resolve / reopen', category: 'Comments', when: () => !!focusedComment(), run: () => { const c = focusedComment()!; if (c.status === 'resolved') void setCommentStatus(c, 'sent'); else void setCommentStatus(c, 'resolved'); } },
   { id: 'comment.reply', title: 'Comment: reply (new comment)', category: 'Comments', when: () => !!focusedComment(), run: () => replyToComment(focusedComment()!) },
-  { id: 'comments.send', title: 'Comments: send all pending as steering', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => void sendPending() },
-  { id: 'comments.tray', title: 'Comments: toggle pending tray', category: 'Comments', when: hasTask, run: () => (ui.tray.open = !ui.tray.open) },
+  { id: 'comments.send', title: 'Comments: send the batch (all pending) as steering', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => void sendPending() },
+  { id: 'comments.tray', title: 'Comments: toggle batch tray (pending comments)', category: 'Comments', when: hasTask, run: () => (ui.tray.open = !ui.tray.open) },
+  { id: 'comments.resolved', title: 'Comments: show / hide resolved comments and threads', category: 'Comments', run: () => { toggleShowResolved(); toast(ui.showResolved ? 'Showing resolved comments' : 'Hiding resolved comments'); } },
   { id: 'comments.note', title: 'Comments: write overall note', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => { ui.tray.open = true; queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-tray-note]')?.focus()); } },
 ];
 

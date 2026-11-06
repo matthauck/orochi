@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, errMsg, toggleLayout, ui } from '../lib/app.svelte';
+  import { untrack } from 'svelte';
+  import { errMsg, loadPrFiles, prFilesCache, prFilesKey, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
   import { fileSig, type LineAnchor } from '../lib/diffmodel';
   import { relTime, renderMarkdown } from '../lib/format';
   import { prKey } from '../lib/reduce';
@@ -8,9 +9,10 @@
 
   let { ref, threads, headSha }: { ref: PrRef; threads: PrThread[]; headSha: string } = $props();
 
-  let data = $state<PrDiffResponse | null>(null);
+  const cached = untrack(() => prFilesCache.peek(prFilesKey(ref, headSha))) ?? null;
+  let data = $state<PrDiffResponse | null>(cached);
   let error = $state<string | null>(null);
-  let loading = $state(true);
+  let loading = $state(!cached);
   let q = $state('');
   let seq = 0;
 
@@ -18,10 +20,17 @@
 
   // Fetch when the PR or its head commit changes.
   $effect(() => {
-    key; headSha;
+    key;
+    const sha = headSha;
     const my = ++seq;
+    // Keyed by head sha, so a cached list is exact for that commit: show it at once and skip the request.
+    const hit = prFilesCache.peek(prFilesKey(ref, sha));
+    if (hit) {
+      data = hit; error = null; loading = false;
+      return;
+    }
     loading = true;
-    api.prDiff(ref).then(
+    loadPrFiles(ref, sha).then(
       (d) => { if (my === seq) { data = d; error = null; loading = false; } },
       (e) => { if (my === seq) { error = errMsg(e); loading = false; } },
     );
@@ -58,6 +67,9 @@
   });
   const anchorThreads = (a: LineAnchor) => byLine.get(`${a.path}:${a.side}:${a.line}`) ?? [];
   const hasExtras = (a: LineAnchor) => anchorThreads(a).length > 0;
+  /** Resolved threads the user opened from their one-line stub. */
+  let openThreadIds = $state<Record<string, boolean>>({});
+  const resolvedCount = $derived(threads.filter((t) => t.is_resolved && t.line != null).length);
   const sinceTs = $derived(ui.prSeenBefore[key] ?? null);
   const isNew = (at: string) => !!sinceTs && at > sinceTs;
 
@@ -70,6 +82,9 @@
 
 {#snippet extras(a: LineAnchor)}
   {#each anchorThreads(a) as t (t.id)}
+    {#if t.is_resolved && !ui.showResolved && !openThreadIds[t.id]}
+      <button class="rstub" onclick={() => (openThreadIds[t.id] = true)} title="Resolved review thread; click to expand">✓ resolved · @{t.comments[0]?.author ?? '?'}</button>
+    {:else}
     <div class="thr" class:resolved={t.is_resolved}>
       <div class="thh"><span class="dim">review thread{t.is_resolved ? ' · resolved' : ''}{t.is_outdated ? ' · outdated' : ''}</span></div>
       {#each t.comments as c (c.id)}
@@ -77,6 +92,7 @@
           <div class="md">{@html renderMarkdown(c.body)}</div></div>
       {/each}
     </div>
+    {/if}
   {/each}
 {/snippet}
 
@@ -93,6 +109,9 @@
       <input class="q" type="text" placeholder="Filter files" bind:value={q} />
       <button class="ghost" onclick={() => markAll(true)} title="Mark the listed files viewed">Mark viewed</button>
       <button class="ghost" onclick={() => markAll(false)}>Unmark</button>
+      {#if resolvedCount > 0}
+        <button class="ghost" class:on={ui.showResolved} aria-pressed={ui.showResolved} onclick={toggleShowResolved} title="Resolved review threads are one-line stubs by default">{ui.showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})</button>
+      {/if}
       <button class="ghost" onclick={toggleLayout} title="Toggle side-by-side / unified">{ui.layout === 'split' ? 'Unified' : 'Side by side'}</button>
     </div>
     {#if data.truncated}
@@ -139,6 +158,9 @@
   .s { font: 700 var(--fs-xs) var(--mono); width: 15px; height: 15px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); }
   .s-added { background: var(--ok); } .s-deleted { background: var(--err); } .s-modified { background: var(--accent); }
   .thr { margin: 4px 8px 6px 56px; border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg-elev); padding: 6px 10px; font: var(--fs-sm)/1.45 var(--sans, inherit); white-space: normal; }
+  .bar button.on { background: var(--bg-sel); }
+  .rstub { display: block; margin: 1px 8px 2px 56px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-faint); font: var(--fs-xs) var(--sans, inherit); cursor: pointer; text-align: left; }
+  .rstub:hover { color: var(--ok); }
   .thr.resolved { opacity: 0.6; border-left-color: var(--fg-faint); }
   .thh { margin-bottom: 2px; }
   .cm + .cm { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }

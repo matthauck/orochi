@@ -28,9 +28,9 @@
   <section class="tray" aria-label="Pending comments">
     <button class="head ghost" onclick={() => (ui.tray.open = !ui.tray.open)} aria-expanded={ui.tray.open}>
       <span>{ui.tray.open ? '▾' : '▸'}</span>
-      <strong>Pending comments</strong>
+      <strong>Batch (pending comments)</strong>
       <span class="badge">{pending.length}</span>
-      <span class="hint">sent together as one steering message · <kbd>⌃⏎</kbd></span>
+      <span class="hint">comments added to the batch go out together as one steering message · <kbd>⌃⏎</kbd></span>
     </button>
     {#if ui.tray.open}
       <div class="list">

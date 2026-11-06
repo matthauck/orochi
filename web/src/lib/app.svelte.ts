@@ -6,7 +6,9 @@ import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { buildSections, flatItems, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { createMockApi } from './mock';
+import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
+import { createSwr, debounceByKey, Lru } from './swr';
 import { archiveCandidates, notDoneReason } from './archive';
 import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
@@ -14,12 +16,12 @@ import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  Comment, CommentAnchor, Decision, Draft, DraftPatch, IgnoringEntry, PersonTag, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
+  Comment, CommentAnchor, Decision, DiffResponse, Draft, DraftPatch, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
 export const mock = isMock();
-export const api: Api = mock ? createMockApi() : createHttpApi();
+export const api: Api = mock ? withMockLatency(createMockApi()) : createHttpApi();
 
 function lsGet(k: string): string | null {
   try { return localStorage.getItem(k); } catch { return null; }
@@ -104,6 +106,8 @@ export const ui = $state({
   diffFiles: [] as string[],
   pendingKeys: '',
   tray: { open: true, note: '' },
+  /** Resolved comments / review threads render as full cards (otherwise a one-line stub); remembered per browser. */
+  showResolved: lsGet('orch.showResolved') === '1',
   toasts: [] as Array<{ id: number; text: string; kind: 'info' | 'error' }>,
   now: Date.now(),
 });
@@ -248,8 +252,48 @@ export async function refetchAll() {
   }
 }
 
-export async function loadTask(id: string, force = false) {
-  if (transcriptLoaded.has(id) && !force) return;
+// ---------- client cache (stale-while-revalidate) ----------
+// Transcript/turns/comments live in `store` (events keep them current); at most MAX_CACHED_TASKS tasks are kept,
+// least recently opened first out. Diffs and PR file lists live in bounded LRUs keyed by what they depend on.
+const MAX_CACHED_TASKS = 20;
+const taskLru = new Lru<true>(MAX_CACHED_TASKS, (id) => {
+  if (id === ui.taskId) return;
+  delete store.transcripts[id];
+  delete store.turns[id];
+  delete store.comments[id];
+  transcriptLoaded.delete(id);
+  diffCache.invalidate(`${id}|`);
+});
+/** Task diffs by `task|from|to`; the live views are revalidated whenever the diff version bumps. */
+export const diffCache = createSwr<DiffResponse>(24);
+/** PR changed files by `pr|head_sha` (a new head is a new key). */
+export const prFilesCache = createSwr<PrDiffResponse>(12);
+export const diffCacheKey = (id: string, from: string, to: string) => `${id}|${from}|${to}`;
+export const loadDiff = (id: string, from: string, to: string, fresh = false) =>
+  diffCache.load(diffCacheKey(id, from, to), () => api.diff(id, { from, to }), { fresh });
+export const prFilesKey = (ref: PrRef, headSha: string) => `${prKey(ref)}|${headSha}`;
+export const loadPrFiles = (ref: PrRef, headSha: string) =>
+  prFilesCache.load(prFilesKey(ref, headSha), () => api.prDiff(ref));
+
+const taskInflight = new Map<string, Promise<void>>();
+const taskRevalidatedAt: Record<string, number> = {};
+const REVALIDATE_AFTER_MS = 8000;
+
+/**
+ * Load a task's transcript/turns/comments. A task already loaded is shown from the store as is and refreshed
+ * in the background (incrementally, at most every few seconds) instead of being skipped.
+ */
+export function loadTask(id: string, force = false): Promise<void> {
+  taskLru.set(id, true);
+  const loaded = transcriptLoaded.has(id);
+  if (loaded && !force && Date.now() - (taskRevalidatedAt[id] ?? 0) < REVALIDATE_AFTER_MS) return Promise.resolve();
+  const running = taskInflight.get(id);
+  if (running) return running;
+  const p = fetchTask(id).finally(() => taskInflight.delete(id));
+  taskInflight.set(id, p);
+  return p;
+}
+async function fetchTask(id: string) {
   try {
     store.transcripts[id] ??= [];
     const list = store.transcripts[id];
@@ -257,14 +301,35 @@ export async function loadTask(id: string, force = false) {
     const [entries, turns, comments] = await Promise.all([
       fetchAllEntries((a, l) => api.transcript(id, a, l), after), api.turns(id), api.listComments(id),
     ]);
-    for (const e of entries) upsertEntry(list, e);
+    const target = (store.transcripts[id] ??= []);
+    for (const e of entries) upsertEntry(target, e);
     store.turns[id] = turns;
     store.comments[id] = comments;
     transcriptLoaded.add(id);
+    taskRevalidatedAt[id] = Date.now();
   } catch (e) {
     if (ui.taskId === id && e instanceof ApiError && e.status === 404) ui.missing = { what: 'task', label: id, message: errMsg(e) };
-    else toast(errMsg(e), 'error');
+    else if (ui.taskId === id || !transcriptLoaded.has(id)) toast(errMsg(e), 'error');
   }
+}
+
+/** Warm the caches for the task / PR the list cursor rests on (debounced, deduped, errors ignored). */
+const prefetchRest = debounceByKey(180);
+export function prefetchFor(it: { taskId?: string | null; pr?: PrRef | null } | null) {
+  const key = it?.taskId ? `t:${it.taskId}` : it?.pr ? `p:${prKey(it.pr)}` : null;
+  prefetchRest(key, () => {
+    if (!it) return;
+    if (it.taskId) {
+      if (it.taskId === ui.taskId) return;
+      void loadTask(it.taskId);
+      if (ui.tab === 'diff') void loadDiff(it.taskId, 'base', 'live').catch(() => {});
+    } else if (it.pr) {
+      const k = prKey(it.pr);
+      const head = store.prs[k]?.head_sha;
+      if (!store.prDetail[k]) void loadPr(it.pr, false);
+      if (head) void loadPrFiles(it.pr, head).catch(() => {});
+    }
+  });
 }
 
 export function saveToken(t: string) {
@@ -395,6 +460,12 @@ export function setListW(w: number | null) {
 export function cyclePrSort() {
   setPrSort(PR_SORTS[(PR_SORTS.indexOf(ui.prSort) + 1) % PR_SORTS.length]);
 }
+
+export function setShowResolved(v: boolean) {
+  ui.showResolved = v;
+  lsSet('orch.showResolved', v ? '1' : '0');
+}
+export const toggleShowResolved = () => setShowResolved(!ui.showResolved);
 
 export function setShowSnoozed(v: boolean) {
   ui.showSnoozed = v;
@@ -1052,7 +1123,11 @@ export function focusedCommentId(): string | null {
   return el?.closest?.<HTMLElement>('[data-comment]')?.dataset.comment ?? null;
 }
 
-export async function saveEditor(): Promise<boolean> {
+/**
+ * Save the open comment editor. A new comment or reply is sent to the agent right away (composed steer, queued
+ * while the agent is running); `batch: true` keeps it pending for the tray instead. Edits just save.
+ */
+export async function saveEditor(opts: { batch?: boolean } = {}): Promise<boolean> {
   const ed = diffSel.editor;
   const taskId = ui.taskId;
   if (!ed || !taskId) return false;
@@ -1066,13 +1141,16 @@ export async function saveEditor(): Promise<boolean> {
   }
   if (!ed.anchor || !ed.quote) return false;
   const c = await guard(api.createComment(taskId, { anchor: ed.anchor, quote: ed.quote, body, reply_to: ed.replyTo ?? null }));
-  if (c) {
-    putComment(c);
-    diffSel.editor = null;
-    diffSel.select = null;
-    toast('Comment saved as pending');
+  if (!c) return false;
+  putComment(c);
+  diffSel.editor = null;
+  diffSel.select = null;
+  if (opts.batch) {
+    toast(`Added to batch (${pendingComments(taskId).length} pending)`);
+    return true;
   }
-  return !!c;
+  // The comment exists as pending; if sending fails it stays pending (rolled back) and the toast says so.
+  return sendComments(taskId, [c.id]);
 }
 
 export function cancelEditor() {
@@ -1118,8 +1196,20 @@ export async function sendComments(taskId: string, ids?: string[], note?: string
     toast('No pending comments');
     return false;
   }
-  const r = await guard(api.sendComments(taskId, { comment_ids: ids, note: note?.trim() || undefined }));
-  if (!r) return false;
+  // Optimistic: show the comments as sent at once; roll back to pending if the request fails.
+  const sentIds = new Set(ids ?? pendingComments(taskId).map((c) => c.id));
+  const before = commentsFor(taskId).filter((c) => sentIds.has(c.id)).map((c) => ({ ...c }));
+  const stamp = new Date().toISOString();
+  const turns = store.tasks[taskId]?.turn_count ?? 0;
+  for (const c of before) putComment({ ...c, status: 'sent', sent_at: stamp, sent_in_turn: turns + 1 });
+  let r;
+  try {
+    r = await api.sendComments(taskId, { comment_ids: ids, note: note?.trim() || undefined });
+  } catch (e) {
+    for (const c of before) putComment(c);
+    toast(`Not sent, kept as pending: ${errMsg(e)}`, 'error');
+    return false;
+  }
   store.transcripts[taskId] ??= [];
   upsertEntry(store.transcripts[taskId], r.entry);
   store.comments[taskId] = await api.listComments(taskId).catch(() => commentsFor(taskId));

@@ -62,9 +62,13 @@ export function highlightLine(lang: string | null, text: string): string {
 }
 
 let hljsSync: Hljs | null = null;
+const readyLangs = new Set<string>();
+/** True once `lang` can be highlighted synchronously (lets a remounted file render highlighted on frame one). */
+export const highlighterReady = (lang: string | null) => !!lang && readyLangs.has(lang);
 export async function loadHighlighter(lang: string | null): Promise<boolean> {
   const l = await ensureLanguage(lang);
   if (!l) return false;
   hljsSync = await corePromise;
+  readyLangs.add(l);
   return true;
 }

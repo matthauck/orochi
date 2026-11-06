@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { anchorKey, anchorOf, hiddenBefore, splitRows, type LineAnchor } from '../lib/diffmodel';
   import { escapeHtml } from '../lib/format';
-  import { highlightLine, loadHighlighter } from '../lib/highlight';
+  import { highlightLine, highlighterReady, loadHighlighter } from '../lib/highlight';
   import type { DiffFile, DiffLine } from '../lib/types';
 
   let {
@@ -31,10 +31,14 @@
   const lc = (key: string | undefined) => (key && lineClass ? lineClass(key) : '');
   const has = (a: LineAnchor | null) => !!a && !!lineExtras && (!hasExtras || hasExtras(a));
 
-  let hlReady = $state(false);
+  let hlReady = $state(untrack(() => highlighterReady(file.language)));
   let collapsed = $state(false);
   $effect(() => {
     const lang = file.language;
+    if (highlighterReady(lang)) {
+      hlReady = true;
+      return;
+    }
     hlReady = false;
     loadHighlighter(lang).then((ok) => (hlReady = ok));
   });
@@ -123,7 +127,8 @@
   .note { padding: 10px 14px; color: var(--fg-dim); } .note.dim { color: var(--fg-faint); font-size: var(--fs-sm); padding: 6px 14px; }
   .gap { background: var(--hunk-bg); color: var(--fg-faint); font: var(--fs-xs) var(--mono); padding: 2px 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
   .hh { background: var(--hunk-bg); color: var(--fg-faint); padding: 2px 12px; font-size: var(--fs-xs); border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hunk { overflow-x: auto; }
+  /* Off-screen hunks skip layout and paint until scrolled near: opening a very long diff stays cheap. */
+  .hunk { overflow-x: auto; content-visibility: auto; contain-intrinsic-size: auto 240px; }
   table.lines { border-collapse: collapse; width: 100%; font: 12.5px/1.55 var(--mono); table-layout: fixed; }
   table.split td.code { width: calc(50% - 42px); }
   table.unified td.code { width: auto; }

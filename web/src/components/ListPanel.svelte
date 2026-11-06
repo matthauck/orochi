@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
-    currentRoute, cursorIndex, cyclePrSort, items, navigate, sections, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
+    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
     toggleShowArchived, toggleShowDone, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
@@ -43,6 +43,12 @@
     if (p === 'tasks') setListMode(group === 'tasks' ? ui.listMode : ui.tasksMode);
     else setListMode(p);
   }
+
+  // Warm the caches for the row the cursor rests on (debounced), so opening it is instant.
+  $effect(() => {
+    const it = cur >= 0 ? flat[cur] : null;
+    if (it && ui.focus === 'list') prefetchFor(it);
+  });
 
   // ---- the cursor follows its row, and is committed so a vanished row hands over to its neighbour ----
   $effect(() => {
@@ -294,7 +300,8 @@
         <button class="row" class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
           disabled={!openTarget(it)}
-          onmouseenter={() => (hoverKey = it.key)}
+          onmouseenter={() => { hoverKey = it.key; prefetchFor(it); }}
+          onmouseleave={() => prefetchFor(null)}
           onclick={() => open(idx, it)}>
           <span class="l1">
             {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}

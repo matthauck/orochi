@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { api, commentsFor, diffCtl, diffSel, errMsg, store, toast, toggleLayout, ui } from '../lib/app.svelte';
+  import { api, commentsFor, diffCacheKey, diffCache, diffCtl, diffSel, errMsg, loadDiff, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
   import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
   import {
     anchorKey, fileSig, fileTree, isLive, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor,
@@ -13,7 +13,12 @@
 
   let { task }: { task: TaskView } = $props();
 
-  let data = $state<DiffResponse | null>(null);
+  // Seed from the cache so a revisit renders on the first frame (the effect below revalidates).
+  const seed = ((): DiffResponse | null => {
+    const r = refsFor(ui.diff);
+    return diffCache.peek(diffCacheKey(task.id, r.from, r.to)) ?? null;
+  })();
+  let data = $state<DiffResponse | null>(seed);
   let error = $state<string | null>(null);
   let loading = $state(false);
   let activePath = $state<string | null>(null);
@@ -41,6 +46,7 @@
   let reqSeq = 0;
   let wholeLoaded = false;
   let lastKey = '';
+  let prevVersion = -1;
 
   $effect(() => {
     const { from, to } = refs;
@@ -51,21 +57,35 @@
     if (key === lastKey) return;
     lastKey = key;
     const my = ++reqSeq;
-    untrack(() => { loading = true; });
-    api.diff(id, { from, to }).then(
+    // Stale-while-revalidate: show a cached diff at once, then refresh it. Snapshot-to-snapshot views never change.
+    const hit = diffCache.peek(diffCacheKey(id, from, to));
+    const immutable = from !== 'seen' && to !== 'live';
+    const apply = (d: DiffResponse) => {
+      data = d;
+      error = null;
+      loading = false;
+      ui.diffFiles = d.files.map((f) => f.path);
+    };
+    untrack(() => {
+      if (hit) apply(hit);
+      else loading = true;
+    });
+    if (hit && immutable) return;
+    // A version bump means the data changed: don't join a request that started before it.
+    const changed = prevVersion !== -1 && prevVersion !== version;
+    prevVersion = version;
+    loadDiff(id, from, to, changed).then(
       (d) => {
         if (my !== reqSeq) return;
-        data = d;
-        error = null;
-        loading = false;
-        ui.diffFiles = d.files.map((f) => f.path);
+        apply(d);
         if (from === 'base' && to === 'live') wholeLoaded = true;
       },
       (e) => {
         if (my !== reqSeq) return;
-        error = errMsg(e);
         lastKey = ''; // allow retry
         loading = false;
+        if (hit) return; // keep showing the cached diff when only the revalidation failed
+        error = errMsg(e);
         data = null;
         ui.diffFiles = [];
       },
@@ -120,8 +140,17 @@
   // Latest-state comments whose line is not rendered anywhere in this diff (file untouched / line out of context).
   const allKeys = $derived(new Set(navItems(data?.files ?? []).map((i) => anchorKey(i))));
   const orphans = $derived(
-    view.latest && data ? comments.filter((c) => { const e = displayEnd(c, view); return e === null || !allKeys.has(`${c.anchor.path}:${c.anchor.side}:${e}`); }) : [],
+    view.latest && data
+      ? comments.filter((c) => {
+          if (c.status === 'resolved' && !ui.showResolved) return false; // resolved clutter stays out of the strip
+          const e = displayEnd(c, view);
+          return e === null || !allKeys.has(`${c.anchor.path}:${c.anchor.side}:${e}`);
+        })
+      : [],
   );
+  const resolvedCount = $derived(comments.filter((c) => c.status === 'resolved').length);
+  /** Anchors whose resolved comments the user opened from their one-line stub. */
+  let expanded = $state<Record<string, boolean>>({});
   const range = $derived(diffSel.select ? rangeOf(items, diffSel.select.anchor, diffSel.select.head) : null);
   const hot = $derived.by(() => {
     const keys = new Set<string>();
@@ -254,6 +283,11 @@
     const id = diffSel.jumpTo;
     data; loading; byLine;
     if (!id || !data || loading) return;
+    const target = untrack(() => comments.find((c) => c.id === id));
+    if (target?.status === 'resolved' && !ui.showResolved) {
+      const e = displayEnd(target, view);
+      if (e !== null) expanded[`${target.anchor.path}:${target.anchor.side}:${e}`] = true;
+    }
     void tick().then(() => {
       const el = [...(scroller?.querySelectorAll<HTMLElement>('[data-comment]') ?? [])].find((e) => e.dataset.comment === id);
       if (el) {
@@ -316,7 +350,13 @@
 
 {#snippet extras(a: LineAnchor)}
   {@const k = anchorKey(a)}
-  {#each byLine.get(k) ?? [] as c (c.id)}<CommentCard {c} {view} />{/each}
+  {@const here = byLine.get(k) ?? []}
+  {@const nres = here.filter((c) => c.status === 'resolved').length}
+  {@const open = ui.showResolved || !!expanded[k]}
+  {#if nres > 0 && !ui.showResolved}
+    <button class="rstub" onclick={() => (expanded[k] = !expanded[k])} aria-expanded={open} title="Resolved comments on this line">{open ? '▾' : '✓'} resolved · {nres}</button>
+  {/if}
+  {#each here as c (c.id)}{#if c.status !== 'resolved' || open}<CommentCard {c} {view} />{/if}{/each}
   {#if diffSel.editor && diffSel.editor.mode !== 'edit' && diffSel.editor.endKey === k && diffSel.editor.anchor}
     {#key diffSel.editor}<CommentEditor label={lineLabel({ path: diffSel.editor.anchor.path, side: diffSel.editor.anchor.side, start: diffSel.editor.anchor.start_line, end: diffSel.editor.anchor.end_line })} />{/key}
   {/if}
@@ -357,6 +397,9 @@
         <button class:on={!!diffSel.select} onclick={toggleSelect} title="Select lines (v), then j/k to extend">Select <kbd>v</kbd></button>
         <button class="primary" onclick={openEditor} title="Comment on the selection or cursor line (c)">Comment{range ? ` ${range.start === range.end ? 'L' + range.start : `L${range.start}-${range.end}`}` : ''} <kbd>c</kbd></button>
       </span>
+    {/if}
+    {#if resolvedCount > 0}
+      <button class="ghost" class:on={ui.showResolved} aria-pressed={ui.showResolved} onclick={toggleShowResolved} title="Resolved comments are one-line stubs by default">{ui.showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})</button>
     {/if}
     {#if live && !task.done_at}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
     {#if data}<span class="stats dim">{data.stats.files} files <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span> · {viewedCount} viewed</span>{/if}
@@ -430,6 +473,9 @@
   .name.done { color: var(--fg-faint); text-decoration: line-through; }
   .st { font: 700 var(--fs-xs) var(--mono); color: var(--fg-faint); }
   .st-added { color: var(--ok); } .st-deleted { color: var(--err); } .st-modified { color: var(--accent); }
+  .bar > button.on { background: var(--bg-sel); }
+  .rstub { display: block; margin: 1px 8px 2px 56px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-faint); font: var(--fs-xs) var(--sans); cursor: pointer; text-align: left; }
+  .rstub:hover { color: var(--ok); }
   .selbar { display: inline-flex; gap: 6px; }
   .selbar button.on { background: var(--accent); color: var(--accent-fg); }
   .orph { border: 1px solid var(--err); border-radius: 8px; margin-bottom: 12px; padding-bottom: 4px; background: var(--bg-elev); }

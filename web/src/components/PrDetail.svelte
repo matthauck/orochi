@@ -263,16 +263,18 @@
           </div>
         {:else}<p class="dim">{d.threads.length ? 'All threads resolved.' : 'No review threads.'}</p>{/each}
         {#if resolvedThreads.length}
-          <details>
-            <summary>{resolvedThreads.length} resolved</summary>
+          <details class="rquiet" open={ui.showResolved || undefined}>
+            <summary>✓ {resolvedThreads.length} resolved</summary>
             {#each resolvedThreads as t (t.id)}
-              <div class="card thread resolved">
-                <div class="ch"><span class="mono">{t.path}{t.line ? `:${t.line}` : ''}</span><span class="badge">resolved</span></div>
-                {#each t.comments as c (c.id)}
-                  <div class="cm"><strong>@{c.author}</strong> <span class="dim">{relTime(c.created_at, ui.now)} ago</span>
-                    <div class="md">{@html renderMarkdown(c.body)}</div></div>
-                {/each}
-              </div>
+              <details class="rthread">
+                <summary><span class="mono">{t.path}{t.line ? `:${t.line}` : ''}</span> · @{t.comments[0]?.author ?? '?'}: {(t.comments[0]?.body ?? '').split('\n')[0].slice(0, 80)}</summary>
+                <div class="card thread resolved">
+                  {#each t.comments as c (c.id)}
+                    <div class="cm"><strong>@{c.author}</strong> <span class="dim">{relTime(c.created_at, ui.now)} ago</span>
+                      <div class="md">{@html renderMarkdown(c.body)}</div></div>
+                  {/each}
+                </div>
+              </details>
             {/each}
           </details>
         {/if}
@@ -341,6 +343,9 @@
   .card { border: 1px solid var(--border); border-radius: var(--r); padding: var(--sp-3); margin-bottom: 8px; background: var(--bg-elev); }
   .card.newc, .cm.newc { border-left: 3px solid var(--accent); }
   .thread.resolved { opacity: 0.65; }
+  .rquiet > summary, .rthread > summary { color: var(--fg-faint); font-size: var(--fs-xs); cursor: pointer; padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rthread { margin-left: 12px; }
+  .rthread[open] > summary { white-space: normal; }
   .ch { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; flex-wrap: wrap; }
   .cm { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
   .cm:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }

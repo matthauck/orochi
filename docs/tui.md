@@ -20,7 +20,7 @@ On the diff tab (`2`) `v` or `c` starts **line mode**: a cursor (`▌`) on diff 
 | Key | Command id | Action |
 |---|---|---|
 | `v` | `diff.select` | start / drop a line selection at the cursor (`j`/`k` extend it, `▍` marks the rows) |
-| `c` | `diff.comment` | write a comment on the selection, else on the cursor line (`enter` saves it as pending, `esc` cancels) |
+| `c` | `diff.comment` | write a comment on the selection, else on the cursor line (`enter` saves it as pending, `esc` cancels; the TUI has not adopted the web client's send-now behaviour yet: web sends on `enter` and batches on `ctrl-enter`, and hides resolved comments behind a "Show resolved" toggle) |
 | `esc` | `diff.cancel` | drop the selection, then leave line mode, then (as always) go back |
 | `[c` `]c` | `comment.prev` / `comment.next` | jump between comment cards |
 | `s` | `comment.send` | (cursor on a pending card) send just this comment as a steer |
