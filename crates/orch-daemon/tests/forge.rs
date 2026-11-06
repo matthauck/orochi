@@ -872,7 +872,7 @@ async fn open_review_task_checks_out_pr_head() {
     // Read-only permission mode for review tasks; the first message is the `[pr_commands]
     // review` slash command with the PR's URL (not the PR body).
     let specs = e.fake_harness.specs();
-    assert_eq!(specs.last().unwrap().permission_mode, "plan");
+    assert_eq!(specs.last().unwrap().permission_mode, "auto");
     let prompt = specs.last().unwrap().initial_prompt.clone().unwrap();
     assert_eq!(prompt, "/review-pr https://example.test/origin/proj/pull/1");
 

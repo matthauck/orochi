@@ -7,13 +7,12 @@ Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `pe
 ## Permission mode, model and effort
 
 ```toml
-permission_mode = "manual"      # manual | acceptEdits | plan | auto | dontAsk | bypassPermissions
+permission_mode = "auto"        # default; manual | acceptEdits | plan | auto | dontAsk | bypassPermissions
 model = "sonnet"                # alias (fable, opus, sonnet, haiku) or a full model name
 effort = "high"                 # low | medium | high | xhigh | max; unset = claude's default
 allow_bypass_permissions = false
-[permission_modes]              # per task kind (work, review, triage, scratch)
-review = "plan"
-triage = "plan"
+[permission_modes]              # per task kind (work, review, triage, scratch); none by default
+review = "plan"                 # e.g. keep reviews read-only
 [efforts]
 review = "medium"
 ```

@@ -302,7 +302,10 @@ review = "low"
         assert_eq!(e.model.value, None);
         assert_eq!(e.model.source, SettingSource::Default);
         assert_eq!(e.effort.source, SettingSource::Default);
-        assert_eq!(e.permission_mode.value.as_deref(), Some("manual"));
+        assert_eq!(e.permission_mode.value.as_deref(), Some("auto"));
+        // Reviews too: no per-kind override by default.
+        let e = Config::default().effective_settings(TaskKind::Review, None, None, None);
+        assert_eq!(e.permission_mode.value.as_deref(), Some("auto"));
     }
 
     #[test]

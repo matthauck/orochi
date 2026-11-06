@@ -2549,7 +2549,7 @@ async fn task_settings_create_validate_and_effective() {
 
     // Nothing set: global/default sources, claude picks model and effort.
     let t = e.new_task(&rid, "plain").await;
-    assert_eq!(t["effective"]["permission_mode"]["value"], "manual");
+    assert_eq!(t["effective"]["permission_mode"]["value"], "auto");
     assert_eq!(t["effective"]["permission_mode"]["source"], "global");
     assert_eq!(t["effective"]["model"]["source"], "default");
     assert!(t["effective"]["model"]["value"].is_null());
@@ -2626,11 +2626,11 @@ async fn bypass_permissions_needs_config_opt_in() {
         .any(|x| x == "haiku"));
     assert_eq!(
         opts["defaults"]["review"]["permission_mode"]["value"],
-        "plan"
+        "auto"
     );
     assert_eq!(
         opts["defaults"]["review"]["permission_mode"]["source"],
-        "kind"
+        "global"
     );
 
     // With the opt-in the mode is accepted and passed through.

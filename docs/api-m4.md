@@ -23,7 +23,7 @@ Enforcement:
 4. Approval is exactly-once: a single conditional `UPDATE ... WHERE status='pending'` moves the draft to `approving` before anything is sent. Concurrent approvals get `409`. A crash mid-approval resets it to `pending` on restart with a warning in `error` (check the forge before retrying).
 5. Push approval re-checks that the branch still points at the commit shown (`head_sha`); if it moved, `409` and nothing is pushed.
 6. Audit log (`audit_log`) entries: `draft_created`, `draft_edited`, `draft_approved` (written before executing, with the payload), `draft_outward` (`ok` true/false, result or error), `draft_discarded`, `rule_firing`, `rules_reloaded`, `rule_toggled`.
-7. Review/triage tasks keep the read-only permission mode (`plan`). The four draft tools are pre-allowed (`--allowedTools`, and auto-allowed by the daemon's permission endpoint with an audit entry) so they never prompt. `mcp__orch__approve` is never pre-allowed.
+7. Tasks start in `auto` mode by default (any kind; `permission_modes` can make reviews `plan` again). Either way the agent cannot post or push: outward actions are drafts. The four draft tools are pre-allowed (`--allowedTools`, and auto-allowed by the daemon's permission endpoint with an audit entry) so they never prompt. `mcp__orch__approve` is never pre-allowed.
 
 ## Shapes
 

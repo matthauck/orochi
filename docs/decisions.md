@@ -36,7 +36,7 @@ One line each; add new ones at the bottom with a date.
 - **Permissions** are in-memory oneshots keyed by permission id, backed by the store; a dropped long-poll or a dead session denies them. `remember` stores `(tool, exact command)` for Bash and `(tool)` otherwise.
 - **Restart**: shutdown stops processes but leaves sessions marked active; on start stale pending permissions are denied, turns that were mid-flight are marked interrupted (state idle) and sessions with a harness id are resumed (up to `max_sessions`; the rest lazily on the next message). Idle reap = process shutdown with state untouched; the next message resumes it.
 - **Archive and delete**: `tasks.archived_at` (migration 0007). Archive needs a done task (server rule: 409 otherwise; clients call done first). Delete removes the task and its owned rows, snapshot refs, and the local branch only if fully pushed/merged per the last-fetched remote-tracking refs; audit log, rule firings, usage and approved drafts stay as history. Retention may auto-archive (`archive_done_after_days`, off by default), never auto-delete.
-- **Config additions** (orch-core): `permission_modes` (per task kind, default review/triage = `plan`), `snapshot_retention_days` (default 7).
+- **Config additions** (orch-core): `permission_modes` (per task kind; review/triage defaulted to `plan` until every kind moved to the global default `auto`), `snapshot_retention_days` (default 7).
 - **Hook/MCP wiring**: the daemon passes `ORCH_DAEMON_URL`, `ORCH_TOKEN_FILE`, `ORCH_SOCKET` in each session's env; the `orch` binary used for `mcp-approve`/`snapshot` is `$ORCH_BIN` or the daemon's own executable.
 
 ## orch-forge (2026-11-05)

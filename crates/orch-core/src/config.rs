@@ -32,7 +32,7 @@ pub struct Config {
     pub tmux_bin: String,
     /// Optional tmux server socket name (`tmux -L <name>`); default: the default server.
     pub tmux_socket: Option<String>,
-    /// Default permission mode passed to claude: `manual` (alias `default`), `acceptEdits`,
+    /// Default permission mode passed to claude (default `auto`): `manual` (alias `default`), `acceptEdits`,
     /// `plan`, `auto`, `dontAsk` or `bypassPermissions` (needs `allow_bypass_permissions`).
     pub permission_mode: String,
     /// Per task-kind permission mode overrides (`work`, `review`, `triage`, `scratch`);
@@ -309,11 +309,9 @@ impl Default for Config {
             harnesses: BTreeMap::new(),
             tmux_bin: "tmux".into(),
             tmux_socket: None,
-            permission_mode: "manual".into(),
-            permission_modes: BTreeMap::from([
-                ("review".to_string(), "plan".to_string()),
-                ("triage".to_string(), "plan".to_string()),
-            ]),
+            // Every task kind starts in auto mode; outward actions are drafts either way.
+            permission_mode: "auto".into(),
+            permission_modes: BTreeMap::new(),
             model: None,
             effort: None,
             efforts: BTreeMap::new(),
@@ -359,7 +357,7 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 ## permission_mode: manual | acceptEdits | plan | auto | dontAsk (`default` is an alias of manual).
 ## effort: low | medium | high | xhigh | max (unset = claude's default).
 # model = "sonnet"
-# permission_mode = "manual"
+# permission_mode = "auto"
 # effort = "high"
 ## bypassPermissions is refused unless you opt in here.
 # allow_bypass_permissions = false
