@@ -165,12 +165,10 @@
       }
     }
     if (e.key === 'Escape') {
+      // Esc only leaves the box (back to normal mode); ctrl-c or esc esc from there interrupts.
       e.stopPropagation();
       if (e.isComposing) return;
-      if (running && !interruptSent) {
-        e.preventDefault();
-        interruptOnce();
-      } else el?.blur();
+      el?.blur();
     } else if (e.key === 'c' && e.ctrlKey && !e.metaKey && !e.altKey && running && el && el.selectionStart === el.selectionEnd) {
       // ctrl-c with nothing selected interrupts (with a selection it stays a copy; cmd-c always copies)
       e.preventDefault();
@@ -235,7 +233,7 @@
     <div class="bar">
       <span class="hint">
         {#if running}
-          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue for next turn<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now<span class="sep">·</span><kbd>esc</kbd> interrupt{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
+          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue for next turn<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now<span class="sep">·</span><kbd>ctrl-c</kbd> interrupt<span class="sep">·</span><kbd>esc</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
           <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd> leave
         {:else}
@@ -244,7 +242,7 @@
       </span>
       <span class="actions">
         {#if running}
-          <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt: esc in the message box, esc esc elsewhere, ctrl-c. Queued messages come back into the box.">
+          <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt: ctrl-c (also in the message box), or esc esc outside it. Queued messages come back into the box.">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg>
             Interrupt
           </button>

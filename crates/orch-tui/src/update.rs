@@ -1871,20 +1871,8 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
         }
         Overlay::Input(mut st) => match k.code {
             KeyCode::Esc => match &st.kind {
-                InputKind::Message(t)
-                    if m.task(t).and_then(|x| x.agent_state)
-                        == Some(orch_core::AgentState::Running)
-                        && !m.interrupt_sent.contains(t) =>
-                {
-                    // Esc while the agent works interrupts (once); queued messages come back into
-                    // this input. The input stays open; a second Esc leaves it.
-                    m.interrupt_sent.insert(t.clone());
-                    fx.push(Effect::Interrupt(t.clone()));
-                    m.set_toast("interrupt sent", false);
-                    m.overlay = Some(Overlay::Input(st));
-                }
+                // Esc only leaves the input (normal mode), never interrupts: ctrl-c does that.
                 InputKind::Message(t) => {
-                    m.interrupt_sent.remove(t);
                     // Keep the unsent draft, like leaving insert mode.
                     if st.buf.is_empty() {
                         m.composers.remove(t);
@@ -2720,13 +2708,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn esc_in_message_input_interrupts_once_and_restores_text() {
+    fn esc_in_message_input_leaves_without_interrupting_and_ctrl_c_interrupts() {
         let mut m = sample_model();
         m.tasks.get_mut("T1").unwrap().agent_state = Some(orch_core::AgentState::Running);
         press(&mut m, "enter i");
         type_text(&mut m, "draft");
-        let fx = press(&mut m, "esc");
-        assert!(matches!(&fx[..], [Effect::Interrupt(t)] if t == "T1"));
+        let fx = press(&mut m, "ctrl-c");
+        assert!(matches!(&fx[..], [Effect::Interrupt(t)] if t == "T1"), "{fx:?}");
         assert!(
             matches!(&m.overlay, Some(Overlay::Input(_))),
             "input stays open"
@@ -2742,9 +2730,9 @@ pub(crate) mod tests {
             panic!()
         };
         assert_eq!(st.buf, "draft\n\none\n\ntwo");
-        // second esc leaves and keeps the draft
+        // esc leaves (even while running) and keeps the draft; no interrupt
         let fx = press(&mut m, "esc");
-        assert!(fx.is_empty() && m.overlay.is_none());
+        assert!(fx.is_empty() && m.overlay.is_none(), "{fx:?}");
         assert_eq!(m.composers.get("T1").unwrap(), "draft\n\none\n\ntwo");
     }
 
