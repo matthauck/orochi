@@ -22,7 +22,7 @@ impl AppState {
         let _g = lock_arc.lock().await;
         let task = self.store.get_task(task_id).await?;
         let slot = self.store.slot_for_task(task_id).await?;
-        let (Some(slot), Some(base)) = (slot, task.base_commit.clone()) else {
+        let (Some(slot), Some(_)) = (slot, task.base_commit.clone()) else {
             // The task is working in the shared main checkout (no worktree yet): nothing to
             // snapshot, but a finished turn is still recorded (without a snapshot ref) so turn
             // counts, summaries and usage keep working. Hooks never create such turns.
@@ -49,6 +49,7 @@ impl AppState {
             self.publish(Event::InboxChanged);
             return Ok(Some(rec));
         };
+        let base = self.refresh_base(&task, &slot.path).await;
         let parent = match self.store.latest_turn(task_id).await? {
             Some(t) => t.snapshot_ref.unwrap_or_else(|| base.clone()),
             None => base,

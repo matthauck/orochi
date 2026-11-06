@@ -51,6 +51,33 @@ async fn turn_side(s: &AppState, task: &Task, n: u32) -> ApiResult<DiffSide> {
     Ok(DiffSide::commit(rec))
 }
 
+impl AppState {
+    /// Recompute the task's base from the live worktree (merge-base of HEAD with the default
+    /// branch) and persist it when it moved. Falls back to the stored base on any git error
+    /// (detached HEAD, unrelated history, missing refs).
+    pub(crate) async fn refresh_base(&self, task: &Task, slot_path: &std::path::Path) -> String {
+        let stored = task.base_commit.clone().unwrap_or_default();
+        let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
+            return stored;
+        };
+        match orch_git::live_base(slot_path, &repo.default_branch).await {
+            Ok(b) if !b.is_empty() && b != stored => {
+                let patch = orch_store::TaskPatch {
+                    base_commit: Some(Some(b.clone())),
+                    ..Default::default()
+                };
+                if let Err(e) = self.store.update_task(&task.id, &patch).await {
+                    tracing::warn!(error = %e, "persisting refreshed base_commit failed");
+                } else {
+                    self.emit_task_updated_quiet(&task.id).await;
+                }
+                b
+            }
+            _ => stored,
+        }
+    }
+}
+
 pub async fn diff(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -63,7 +90,7 @@ pub async fn diff(
     let slot = s.store.slot_for_task(&id).await?;
     // A task that has not entered a worktree works in the shared main checkout: nothing to diff.
     // Not an error; clients show "No worktree yet".
-    let Some(base) = task.base_commit.clone() else {
+    let Some(mut base) = task.base_commit.clone() else {
         return Ok(Json(json!({
             "task_id": id,
             "from": "base",
@@ -75,6 +102,9 @@ pub async fn diff(
             "files": [],
         })));
     };
+    if let Some(slot) = &slot {
+        base = s.refresh_base(&task, &slot.path).await;
+    }
     let from = q
         .get("from")
         .map(String::as_str)

@@ -300,6 +300,8 @@ Items for tasks with `turn == me`, plus PR items (M3, see `docs/api-m3.md`: each
 - `from`: `base` (default) | `turn N` as `turn:N` (snapshot N; `turn:0` == base) | `seen` (snapshot at last `POST /seen`, or base if never)
 - `to`: `live` (default; working tree including untracked non-ignored files) | `turn:N`
 
+`base` is the merge-base of the worktree's current HEAD with the default branch (the newer of `origin/<default>` and the local `<default>`), recomputed on each request (and when a turn snapshot is taken); the task's `base_commit` is updated when it moves, so merging or rebasing onto newer main, or switching branches, never pulls unrelated commits into the diff. If it cannot be computed (detached HEAD, unrelated history) the stored `base_commit` is used. Review tasks also use the repo default branch, not the PR's base branch.
+
 Examples: whole change `from=base&to=live`; per turn N `from=turn:N-1&to=turn:N`; since I looked `from=seen&to=live`.
 
 `200`:

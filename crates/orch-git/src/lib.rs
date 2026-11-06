@@ -33,7 +33,7 @@ pub use repo::{
     RepoInfo, SlotInfo, REFSPEC,
 };
 pub use slot::{
-    fetch, fetch_pr_head, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr,
+    fetch, fetch_pr_head, live_base, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr,
     refresh_slot_to_pr_head, release_slot, slot_status, PrepareResult, ReleaseOutcome, SlotStatus,
 };
 pub use snapshot::{

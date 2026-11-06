@@ -158,6 +158,34 @@ pub async fn merge_base(dir: &Path, branch: &str, default_branch: &str) -> Resul
     run(dir, &["merge-base", &local, &origin_default]).await
 }
 
+/// The live base of a worktree: the newest of merge-base(HEAD, origin/<default>) and
+/// merge-base(HEAD, <default>) (whichever refs exist; "newest" = the candidate that descends
+/// from the other). Unlike [`merge_base`] this follows whatever is checked out right now (a
+/// merge/rebase onto newer main, a branch switch, a branch cut from a newer local main).
+/// Errors when HEAD is detached with unrelated history or neither ref exists; callers fall back
+/// to the stored base.
+pub async fn live_base(dir: &Path, default_branch: &str) -> Result<String> {
+    let remote = format!("refs/remotes/origin/{default_branch}");
+    let local = format!("refs/heads/{default_branch}");
+    let a = run(dir, &["merge-base", "HEAD", &remote]).await;
+    let b = run(dir, &["merge-base", "HEAD", &local]).await;
+    match (a, b) {
+        (Ok(a), Ok(b)) => {
+            if a == b
+                || succeeds(dir, &["merge-base", "--is-ancestor", &a, &b])
+                    .await
+                    .unwrap_or(false)
+            {
+                Ok(b)
+            } else {
+                Ok(a)
+            }
+        }
+        (Ok(x), Err(_)) | (Err(_), Ok(x)) => Ok(x),
+        (Err(e), Err(_)) => Err(e),
+    }
+}
+
 /// What would be lost by resetting a slot.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SlotStatus {

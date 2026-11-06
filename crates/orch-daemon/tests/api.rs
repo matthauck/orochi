@@ -3351,3 +3351,55 @@ async fn enter_worktree_uses_the_branch_name_the_agent_asked_for() {
         "{v}"
     );
 }
+
+fn diff_paths(d: &Value) -> Vec<String> {
+    d["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn diff_base_follows_the_live_worktree() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "Do a thing").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    let old_base = v["base_commit"].as_str().unwrap().to_string();
+
+    // the task's own work
+    std::fs::write(slot.join("mine.txt"), "mine\n").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "mine"]);
+
+    // origin/main advances with an unrelated file; the agent merges it
+    std::fs::write(e.remote.join("unrelated.txt"), "other\n").unwrap();
+    git(&e.remote, &["add", "-A"]);
+    git(&e.remote, &["commit", "-q", "-m", "unrelated"]);
+    git(&slot, &["fetch", "-q", "origin"]);
+    git(&slot, &["merge", "-q", "--no-edit", "origin/main"]);
+    let new_main = git_out(&slot, &["rev-parse", "origin/main"]);
+
+    let (st, d) = e.get(&format!("/api/tasks/{tid}/diff")).await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(diff_paths(&d), vec!["mine.txt".to_string()], "{d}");
+    assert_eq!(d["from_commit"], new_main.as_str());
+    let v = e.task(&tid).await;
+    assert_eq!(v["base_commit"], new_main.as_str());
+    assert_ne!(old_base, new_main);
+
+    // checking out a branch cut from the older main: main's later change is not shown reversed
+    git(&slot, &["switch", "-q", "-c", "older", &old_base]);
+    std::fs::write(slot.join("older.txt"), "o\n").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "older"]);
+    let (_, d) = e.get(&format!("/api/tasks/{tid}/diff")).await;
+    assert_eq!(diff_paths(&d), vec!["older.txt".to_string()], "{d}");
+    let v = e.task(&tid).await;
+    assert_eq!(v["base_commit"], old_base.as_str());
+}
