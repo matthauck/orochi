@@ -1,6 +1,7 @@
 <script lang="ts">
   import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, setTab, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
+  import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
   import DiffView from './DiffView.svelte';
@@ -139,6 +140,7 @@
             {#if task.slot_name}<span>slot {task.slot_name}</span>{/if}
             {#if task.pr_number}<span>PR #{task.pr_number}</span>{/if}
           </div>
+          <UsageMeter usage={task.usage} />
           {#if eff}
             <div class="settings" role="group" aria-label="Task settings (apply from the next turn)">
               {#each chipFields as f}
@@ -204,7 +206,7 @@
   .sub span + span::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
   .donechip { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-dim); background: var(--bg-sunk); border-radius: var(--r-pill); padding: 0 9px; line-height: 20px; }
   /* settings: one joined control, quieter than actions */
-  .settings { margin-left: auto; flex: none; display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; background: var(--bg); }
+  .settings { flex: none; display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; background: var(--bg); }
   .chip { border: 0; border-radius: 0; background: transparent; font-size: var(--fs-xs); padding: 2px 10px; color: var(--fg-dim); white-space: nowrap; }
   .chip + .chip { border-left: 1px solid var(--border); }
   .chip.own { color: var(--fg); font-weight: 600; }

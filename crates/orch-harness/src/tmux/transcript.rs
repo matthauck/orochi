@@ -96,6 +96,8 @@ pub struct TranscriptParser {
     last_stop: Option<String>,
     pending: Option<PendingEnd>,
     last_cost: f64,
+    /// Last `(message id, tokens)` reported as context.
+    last_ctx: Option<(String, u64)>,
     error_seen: bool,
     /// Sub-work started by a tool_use: id -> (kind, backgrounded). Needed to tell what its
     /// tool_result means (a foreground subagent's result ends it; a background launch's does not).
@@ -215,6 +217,16 @@ impl TranscriptParser {
         if let Some(id) = msg["id"].as_str() {
             let u = &msg["usage"];
             let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            let tokens =
+                n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+            // One line per content block repeats the same usage; report each message once.
+            if tokens > 0 && self.last_ctx.as_ref() != Some(&(id.to_string(), tokens)) {
+                self.last_ctx = Some((id.to_string(), tokens));
+                out.push(HarnessEvent::Context {
+                    tokens: Some(tokens),
+                    window: None,
+                });
+            }
             self.usage.insert(
                 id.to_string(),
                 MsgUsage {

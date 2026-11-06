@@ -145,6 +145,13 @@ pub enum HarnessEvent {
         input: Value,
         reply: PermissionReply,
     },
+    /// Context size changed: `tokens` is the prompt size (input + cache creation + cache read)
+    /// of the latest assistant message, or the post-compaction size; `window` is the model's
+    /// context window when the harness reports it. Either may be absent.
+    Context {
+        tokens: Option<u64>,
+        window: Option<u64>,
+    },
     /// A turn finished. `stop_reason` is the model stop reason (`end_turn`, ...) or, when
     /// absent, the CLI terminal reason (e.g. `aborted_streaming` after an interrupt).
     /// `usage.cost_usd` is the cost of this turn only.

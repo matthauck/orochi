@@ -48,7 +48,7 @@ fn simple_without_partials() {
         e => panic!("expected TurnEnd, got {e:?}"),
     }
     // replayed user message, rate_limit_event and post_turn_summary are skipped
-    assert_eq!(evs.len(), 3);
+    assert_eq!(evs.len(), 4);
 }
 
 #[test]
@@ -368,4 +368,42 @@ fn background_subagent_and_failed_bash() {
             .count(),
         3
     );
+}
+
+fn contexts(evs: &[HarnessEvent]) -> Vec<(Option<u64>, Option<u64>)> {
+    evs.iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Context { tokens, window } => Some((*tokens, *window)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Context = the latest top-level assistant message's input + cache creation + cache read
+/// (25481 here), not the sum over the turn (`result.usage`); the window comes from
+/// `result.modelUsage`. Repeated blocks of one message id are reported once.
+#[test]
+fn context_follows_last_assistant_message_and_result_window() {
+    let evs = parse("usage_tool_turn.jsonl", false);
+    assert_eq!(
+        contexts(&evs),
+        vec![
+            (Some(2 + 14100 + 9013), None),
+            (Some(2 + 2366 + 23113), None),
+            (None, Some(1_000_000)),
+        ]
+    );
+    // The window event precedes TurnEnd, whose usage is still the per-turn sum.
+    assert!(matches!(
+        evs.last(),
+        Some(HarnessEvent::TurnEnd { usage, .. }) if usage.cache_read_tokens == 32126
+    ));
+}
+
+/// `system/compact_boundary` reports the post-compaction size so the percentage drops at once.
+#[test]
+fn compact_boundary_resets_context() {
+    let evs = parse("usage_compact.jsonl", false);
+    let c = contexts(&evs);
+    assert_eq!(c.first(), Some(&(Some(8207), None)));
 }

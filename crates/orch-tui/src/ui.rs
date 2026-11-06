@@ -298,6 +298,13 @@ fn draw_task(f: &mut Frame, area: Rect, m: &Model, p: &TaskPane) {
         l1.spans
             .push(Span::styled(format!("  [{chips}]"), Style::new().fg(color)));
     }
+    if let Some((ctx, tone)) = crate::usage::context_chip(&t.usage) {
+        l1.spans
+            .push(Span::styled(format!("  {ctx}"), tone_style(tone)));
+    }
+    if let Some(cost) = crate::usage::fmt_cost(t.usage.cost_usd) {
+        l1.spans.push(Span::styled(format!("  {cost}"), DIM));
+    }
     let tab = |label: &str, on: bool| {
         Span::styled(
             format!(" {label} "),

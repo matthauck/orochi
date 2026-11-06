@@ -22,6 +22,7 @@ import type {
   Repo,
   SubWork,
   TaskDeleteSummary,
+  TaskUsage,
   TaskView,
   TranscriptEntry,
   Turn,
@@ -69,6 +70,17 @@ export function createMockApi(): Api {
     };
   }
 
+  /** Realistic usage: a context fill (tokens of a window) and what the task cost so far. */
+  function mkUsage(ctx: number | null, window: number | null, cost: number): TaskUsage {
+    const spent = cost > 0;
+    return {
+      context_tokens: ctx, context_window: window, context_window_assumed: false,
+      context_pct: ctx != null && window ? Math.round((ctx / window) * 1000) / 10 : null,
+      cost_usd: cost, input_tokens: spent ? Math.round(cost * 9000) : 0, output_tokens: spent ? Math.round(cost * 24000) : 0,
+      cache_read_tokens: spent ? Math.round(cost * 600000) : 0, cache_write_tokens: spent ? Math.round(cost * 70000) : 0,
+    };
+  }
+
   function mkTask(
     tid: string, title: string, repo: string, branch: string, turn: Turn, state: AgentState | null,
     age: number, extra: Partial<TaskView> = {},
@@ -78,7 +90,8 @@ export function createMockApi(): Api {
       id: tid, title, repo_id: repo, slot_id: `S-${tid}`, branch, kind: 'work', base_commit: 'a1b2c3d',
       pr_number: null, created_at: ago(age + 3600), updated_at: ago(age), done_at: null, seen_turn: 0,
       turn, agent_state: state, pending_permissions: 0, turn_count: 0, repo_name: r.name, slot_name: '00',
-      waiting_since: turn === 'me' ? ago(age) : null, archived_at: null, snoozed_until: null, snooze_until_activity: false, ...extra,
+      waiting_since: turn === 'me' ? ago(age) : null, archived_at: null, snoozed_until: null, snooze_until_activity: false,
+      usage: mkUsage(null, null, 0), ...extra,
     };
     t.effective = mockEffective(t);
     tasks[tid] = t;
@@ -187,7 +200,9 @@ export function createMockApi(): Api {
     if (versions[tid]) versions[tid][String(n)] = { ...versions[tid].live };
     emit({ type: 'turn_snapshotted', task_id: tid, turn: rec });
     if (versions[tid]) reevaluate(tid, n);
-    setTask(tid, { agent_state: state, turn: 'me', turn_count: n });
+    const u = t.usage ?? mkUsage(null, null, 0);
+    const ctx = (u.context_tokens ?? 18_000) + 6_500;
+    setTask(tid, { agent_state: state, turn: 'me', turn_count: n, usage: mkUsage(ctx, u.context_window ?? 200_000, u.cost_usd + 0.04) });
     emit({ type: 'session_state_changed', task_id: tid, session_id: `SES-${tid}`, state, turn: 'me' });
   }
 
@@ -249,7 +264,7 @@ export function createMockApi(): Api {
   // ---------------- seed data ----------------
 
   // A: running + live streaming script
-  mkTask('T1', 'Fix flaky scheduler test', 'R1', 'mhauck/fix-flaky-scheduler', 'agent', 'running', 95);
+  mkTask('T1', 'Fix flaky scheduler test', 'R1', 'mhauck/fix-flaky-scheduler', 'agent', 'running', 95, { usage: mkUsage(61_300, 200_000, 0.18) });
   put('T1', { type: 'user_message', text: 'The scheduler_leases_in_order test is flaky on CI. Find the race and fix it without sleeping.', queued: false }, ago(300));
   put('T1', { type: 'assistant_text', message_id: 'm1', text: "I'll start by reading the test and the pool implementation.", partial: false }, ago(290));
   put('T1', { type: 'tool_use', tool_use_id: 'tu1', name: 'Read', input: { file_path: 'crates/orch-daemon/src/scheduler.rs' } }, ago(285));
@@ -257,7 +272,7 @@ export function createMockApi(): Api {
   versions['T1'] = { '0': { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_BASE }, live: { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_BASE } };
 
   // B: waiting on permission
-  mkTask('T2', 'Add retry with backoff to HTTP client', 'R2', 'mhauck/http-retry', 'me', 'waiting_permission', 240, { pending_permissions: 1 });
+  mkTask('T2', 'Add retry with backoff to HTTP client', 'R2', 'mhauck/http-retry', 'me', 'waiting_permission', 240, { pending_permissions: 1, usage: mkUsage(171_800, 200_000, 1.37) });
   put('T2', { type: 'user_message', text: 'Add exponential backoff with jitter to src/http/client.ts. Retry on 429 and 5xx, max 4 attempts.', queued: false }, ago(900));
   put('T2', { type: 'assistant_text', message_id: 'm2', text: 'I added `retryWithBackoff` and wired it into `request()`. Now I want to run the unit tests to confirm the timing behavior.\n\n- jitter is full-jitter, capped at 8s\n- `Retry-After` is respected when present', partial: false }, ago(300));
   const p: PendingPermission = { id: 'P1', task_id: 'T2', session_id: 'SES-T2', tool: 'Bash', input: { command: 'npm test -- --run src/http/client.test.ts', description: 'Run HTTP client tests' }, requested_at: ago(240) };
@@ -266,7 +281,7 @@ export function createMockApi(): Api {
   versions['T2'] = { '0': {}, live: {} };
 
   // C: idle, finished 3 turns, multi-file diff
-  mkTask('T3', 'Refactor config loader', 'R1', 'mhauck/config-loader', 'me', 'idle', 1500, { turn_count: 3, seen_turn: 1 });
+  mkTask('T3', 'Refactor config loader', 'R1', 'mhauck/config-loader', 'me', 'idle', 1500, { turn_count: 3, seen_turn: 1, usage: mkUsage(84_100, 200_000, 0.42) });
   put('T3', { type: 'user_message', text: "Split config loading out of config.rs into its own module and stop silently swallowing parse errors.", queued: false }, ago(3000));
   put('T3', { type: 'assistant_text', message_id: 'm3a', text: "Plan: (1) extract `loader.rs`, (2) make `load` return `Result`, (3) update `main.rs`, (4) add tests.", partial: false }, ago(2990));
   put('T3', { type: 'tool_use', tool_use_id: 'tc1', name: 'Edit', input: { file_path: 'src/config/loader.rs', old_string: '', new_string: 'pub fn load(...)' } }, ago(2900));
@@ -291,19 +306,19 @@ export function createMockApi(): Api {
 
   // D: errored
   mkTask('T8', 'Fix proration rounding', 'R4', 'mhauck/proration', 'agent', 'running', 600);
-  mkTask('T4', 'Investigate slow CI cache restore', 'R3', 'mhauck/ci-cache', 'me', 'errored', 3700);
+  mkTask('T4', 'Investigate slow CI cache restore', 'R3', 'mhauck/ci-cache', 'me', 'errored', 3700, { usage: mkUsage(196_500, 200_000, 3.05) });
   put('T4', { type: 'user_message', text: 'Why is the cache restore step taking 4 minutes? Look at .github/workflows/ci.yml', queued: false }, ago(4000));
   put('T4', { type: 'system', level: 'error', text: 'claude process exited with status 1: API error (overloaded)' }, ago(3700));
   versions['T4'] = { '0': {}, live: {} };
 
   // E: waiting on others (PR open)
-  mkTask('T5', 'Docs: API examples for tasks endpoint', 'R2', 'mhauck/docs-api', 'others', 'idle', 7200, { pr_number: 482, turn_count: 1, seen_turn: 1 });
+  mkTask('T5', 'Docs: API examples for tasks endpoint', 'R2', 'mhauck/docs-api', 'others', 'idle', 7200, { pr_number: 482, turn_count: 1, seen_turn: 1, usage: mkUsage(23_400, 1_000_000, 0.07) });
   put('T5', { type: 'user_message', text: 'Add curl examples to docs/api.md for POST /api/tasks', queued: false }, ago(9000));
   put('T5', { type: 'assistant_text', message_id: 'm5', text: 'Added examples and opened PR #482. Waiting on review.', partial: false }, ago(7300));
   versions['T5'] = { '0': {}, '1': {}, live: {} };
 
   // F, G: done tasks (one archived) so archive / unarchive / delete can be tried in mock mode
-  mkTask('T6', 'Bump tokio and fix deprecations', 'R1', 'mhauck/bump-tokio', 'nobody', 'stopped', 86400, { done_at: ago(80000), slot_id: null, slot_name: null, turn_count: 2, seen_turn: 2 });
+  mkTask('T6', 'Bump tokio and fix deprecations', 'R1', 'mhauck/bump-tokio', 'nobody', 'stopped', 86400, { done_at: ago(80000), slot_id: null, slot_name: null, turn_count: 2, seen_turn: 2, usage: mkUsage(120_000, 200_000, 0.9) });
   put('T6', { type: 'user_message', text: 'Bump tokio to the latest 1.x and fix any deprecation warnings.', queued: false }, ago(90000));
   put('T6', { type: 'assistant_text', message_id: 'm6', text: 'Bumped tokio and replaced the deprecated calls. Committed locally, not pushed yet.', partial: false }, ago(86500));
   versions['T6'] = { '0': {}, '1': {}, '2': {}, live: {} };

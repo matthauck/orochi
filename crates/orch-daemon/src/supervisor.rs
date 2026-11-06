@@ -913,6 +913,21 @@ impl Runner {
                     }
                 });
             }
+            HarnessEvent::Context { tokens, window } => {
+                match self
+                    .state
+                    .store
+                    .set_session_context(self.sid(), tokens, window)
+                    .await
+                {
+                    Ok(true) => {
+                        let tid = self.tid().clone();
+                        self.state.emit_task_updated_quiet(&tid).await;
+                    }
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(error = %e, "store context failed"),
+                }
+            }
             HarnessEvent::TurnEnd { stop_reason, usage } => self.turn_end(stop_reason, usage).await,
             HarnessEvent::Error { message } => {
                 self.flush(true).await;

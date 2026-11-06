@@ -1,9 +1,9 @@
 use crate::util::*;
 use crate::{Result, Store, StoreError};
-use orch_core::event::TaskView;
+use orch_core::event::{TaskUsage, TaskView};
 use orch_core::{
     derive_turn, now, AgentState, RepoId, SlotId, Task, TaskId, TaskKind, Timestamp, Turn,
-    TurnInputs,
+    TurnInputs, Usage,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -132,7 +132,17 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
   (SELECT x.state_changed_at FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS state_changed_at,
   (SELECT COUNT(*) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS pending,
   (SELECT MIN(p.requested_at) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS oldest_pending,
-  (SELECT COUNT(*) FROM turns u WHERE u.task_id=t.id) AS turn_count
+  (SELECT COUNT(*) FROM turns u WHERE u.task_id=t.id) AS turn_count,
+  (SELECT COALESCE(SUM(x.input_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_input,
+  (SELECT COALESCE(SUM(x.output_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_output,
+  (SELECT COALESCE(SUM(x.cache_read_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_cache_read,
+  (SELECT COALESCE(SUM(x.cache_creation_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_cache_creation,
+  (SELECT CAST(COALESCE(SUM(x.cost_usd),0) AS REAL) FROM sessions x WHERE x.task_id=t.id) AS u_cost,
+  (SELECT x.context_tokens FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_tokens,
+  COALESCE(
+    (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1),
+    (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id AND x.context_window IS NOT NULL ORDER BY x.started_at DESC, x.id DESC LIMIT 1)
+  ) AS ctx_window
 FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
@@ -182,6 +192,17 @@ fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewR
                 )
             }),
             activity: Default::default(),
+            usage: TaskUsage::new(
+                &Usage {
+                    input_tokens: r.try_get::<i64, _>("u_input")? as u64,
+                    output_tokens: r.try_get::<i64, _>("u_output")? as u64,
+                    cache_read_tokens: r.try_get::<i64, _>("u_cache_read")? as u64,
+                    cache_creation_tokens: r.try_get::<i64, _>("u_cache_creation")? as u64,
+                    cost_usd: r.try_get::<f64, _>("u_cost")?,
+                },
+                r.try_get::<Option<i64>, _>("ctx_tokens")?.map(|n| n as u64),
+                r.try_get::<Option<i64>, _>("ctx_window")?.map(|n| n as u64),
+            ),
             task,
         },
     })

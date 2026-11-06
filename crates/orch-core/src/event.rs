@@ -125,11 +125,92 @@ pub struct TaskView {
     /// Running (and recently finished) subagents / background tasks of the live session.
     #[serde(default)]
     pub activity: crate::SubWorkActivity,
+    /// Context fill and spend (see [`TaskUsage`]).
+    #[serde(default)]
+    pub usage: TaskUsage,
+}
+
+/// Context window assumed when the harness has not reported one (tmux transcripts carry none,
+/// and headless only reports it at the end of a turn).
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
+/// Window assumed instead when the context already exceeds [`DEFAULT_CONTEXT_WINDOW`].
+pub const LARGE_CONTEXT_WINDOW: u64 = 1_000_000;
+
+/// Per-task context and cost, served as `TaskView.usage`.
+///
+/// Tokens and cost are summed over all of the task's sessions. The context figures describe the
+/// current (latest) session: the prompt size (input + cache creation + cache read tokens) of its
+/// most recent assistant message, which drops after Claude compacts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskUsage {
+    /// Tokens in the last prompt the model saw; `None` before the first assistant message.
+    pub context_tokens: Option<u64>,
+    /// Context window size; `None` when there is no context yet.
+    pub context_window: Option<u64>,
+    /// True when `context_window` is a guess (the harness never reported it).
+    pub context_window_assumed: bool,
+    /// `context_tokens / context_window` in percent (0-100+, one decimal).
+    pub context_pct: Option<f64>,
+    pub cost_usd: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    /// Cache creation (write) tokens.
+    pub cache_write_tokens: u64,
+}
+
+impl TaskUsage {
+    /// `reported_window`: the window the harness reported (this session, else the last one the
+    /// task knew).
+    pub fn new(
+        totals: &crate::Usage,
+        context_tokens: Option<u64>,
+        reported_window: Option<u64>,
+    ) -> Self {
+        let (context_window, assumed) = match (context_tokens, reported_window) {
+            (None, _) => (None, false),
+            (Some(_), Some(w)) if w > 0 => (Some(w), false),
+            (Some(t), _) if t > DEFAULT_CONTEXT_WINDOW => (Some(LARGE_CONTEXT_WINDOW), true),
+            (Some(_), _) => (Some(DEFAULT_CONTEXT_WINDOW), true),
+        };
+        let context_pct = match (context_tokens, context_window) {
+            (Some(t), Some(w)) => Some((t as f64 / w as f64 * 1000.0).round() / 10.0),
+            _ => None,
+        };
+        Self {
+            context_tokens,
+            context_window,
+            context_window_assumed: assumed,
+            context_pct,
+            cost_usd: totals.cost_usd,
+            input_tokens: totals.input_tokens,
+            output_tokens: totals.output_tokens,
+            cache_read_tokens: totals.cache_read_tokens,
+            cache_write_tokens: totals.cache_creation_tokens,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_usage_context_pct_and_assumed_window() {
+        let t = crate::Usage::default();
+        let u = TaskUsage::new(&t, Some(84_100), Some(200_000));
+        assert_eq!(
+            (u.context_pct, u.context_window_assumed),
+            (Some(42.1), false)
+        );
+        let u = TaskUsage::new(&t, Some(50_000), None);
+        assert_eq!(u.context_window, Some(DEFAULT_CONTEXT_WINDOW));
+        assert!(u.context_window_assumed);
+        let u = TaskUsage::new(&t, Some(300_000), None);
+        assert_eq!(u.context_window, Some(LARGE_CONTEXT_WINDOW));
+        let u = TaskUsage::new(&t, None, Some(200_000));
+        assert_eq!((u.context_pct, u.context_window), (None, None));
+    }
 
     #[test]
     fn event_is_tagged() {

@@ -13,6 +13,7 @@ pub mod term;
 pub mod transcript;
 pub mod ui;
 pub mod update;
+pub mod usage;
 
 pub use api::Connection;
 pub use term::{dump, run, DumpOpts};

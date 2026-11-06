@@ -36,7 +36,24 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "archived_at": null, "seen_turn": 2,
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
-  "activity": { "subagents": [SubWork], "background": [SubWork] } }
+  "activity": { "subagents": [SubWork], "background": [SubWork] },
+  "usage": TaskUsage }
+
+// TaskUsage (additive; always present on TaskView). Cost and tokens are summed over all of the task's sessions
+// (persisted, survive daemon restarts). The context_* fields describe the current (latest) session: the size of the
+// prompt the model saw for its most recent top-level assistant message (input + cache creation + cache read tokens,
+// NOT a running sum), updated live while a turn runs (`task_updated` on each new assistant message) and at turn end.
+// It drops after Claude compacts (headless: `system/compact_boundary` reports the new size at once; tmux: the next
+// assistant message). Subagent messages are excluded.
+{ "context_tokens": 84100|null,        // null until the first assistant message of the session
+  "context_window": 200000|null,       // null when context_tokens is null
+  "context_window_assumed": false,     // true when the harness never reported the window: 200000, or 1000000 if the
+                                       // context already exceeds 200000. Headless reports it (result.modelUsage.<model>.
+                                       // contextWindow) at the end of its first turn, so it is assumed until then;
+                                       // tmux transcripts carry no window, so it is always assumed there.
+  "context_pct": 42.1|null,            // context_tokens / context_window in percent, one decimal (can exceed 100)
+  "cost_usd": 0.42,                    // 0 when unknown. headless: result.total_cost_usd; tmux: transcript `cost-state`
+  "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0 }  // totals (cache_write = cache creation)
 
 // SubWork (additive): subagents (the Task/Agent tool) and background tasks (Bash with run_in_background,
 // background subagents) of the task's live agent session. `activity` is always present (empty arrays when

@@ -87,6 +87,23 @@ export interface TaskView {
   model?: string | null;
   effort?: string | null;
   effective?: import('./taskSettings').EffectiveSettings | null;
+  /** Context fill and spend (docs/api.md). */
+  usage?: TaskUsage;
+}
+
+export interface TaskUsage {
+  /** Prompt size of the latest assistant message; null before the first reply. */
+  context_tokens: number | null;
+  context_window: number | null;
+  /** True when the window is a guess (the harness never reported it). */
+  context_window_assumed: boolean;
+  /** 0-100+, one decimal. */
+  context_pct: number | null;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
 }
 
 export type SystemLevel = 'info' | 'warning' | 'error';

@@ -481,6 +481,73 @@ async fn streaming_transcript_mapping() {
 }
 
 #[tokio::test]
+async fn task_usage_tracks_context_and_sums_cost_across_turns() {
+    use orch_core::Usage;
+    let turn = |ctx: u64, window: Option<u64>, cost: f64| {
+        let mut v = vec![HarnessEvent::Context {
+            tokens: Some(ctx),
+            window: None,
+        }];
+        if let Some(w) = window {
+            v.push(HarnessEvent::Context {
+                tokens: None,
+                window: Some(w),
+            });
+        }
+        v.push(HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_read_tokens: 100,
+                cache_creation_tokens: 7,
+                cost_usd: cost,
+            },
+        });
+        v
+    };
+    let fake = FakeHarness::scripted(vec![
+        turn(40_000, Some(200_000), 0.25),
+        // compaction: the next prompt is much smaller
+        turn(10_000, None, 0.5),
+    ]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap();
+    let v = e.wait_turns(tid, 1).await;
+    let u = &v["usage"];
+    assert_eq!(u["context_tokens"], 40_000);
+    assert_eq!(u["context_window"], 200_000);
+    assert_eq!(u["context_pct"], 20.0);
+    assert_eq!(u["context_window_assumed"], false);
+    assert_eq!(u["cost_usd"], 0.25);
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "more"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    let v = e.wait_turns(tid, 2).await;
+    let u = &v["usage"];
+    assert_eq!(
+        u["context_tokens"], 10_000,
+        "context is the latest, not summed"
+    );
+    // The window reported earlier is remembered for the session.
+    assert_eq!(u["context_window"], 200_000);
+    assert_eq!(u["context_pct"], 5.0);
+    assert_eq!(u["cost_usd"], 0.75);
+    assert_eq!(u["input_tokens"], 20);
+    assert_eq!(u["output_tokens"], 10);
+    assert_eq!(u["cache_read_tokens"], 200);
+    assert_eq!(u["cache_write_tokens"], 14);
+}
+
+#[tokio::test]
 async fn thinking_is_coalesced_and_closed() {
     use orch_core::Usage;
     let fake = FakeHarness::scripted(vec![vec![

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { dismissToast, mock, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { activeScopes, bindings, REGISTRY } from './lib/commands';
   import { normalizeKey, SequenceMatcher } from './lib/keymap';
   import { DoubleKey } from './lib/interrupt';
@@ -15,12 +15,15 @@
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
   import DraftConfirm from './components/DraftConfirm.svelte';
+  import { formatCost, totalCost } from './lib/usage';
 
   const matcher = new SequenceMatcher(bindings);
   let timer: ReturnType<typeof setTimeout> | undefined;
   // esc esc (outside text fields) interrupts. Not a keymap sequence: that would delay a single Esc.
   const doubleEsc = new DoubleKey(500);
   let tokenInput = $state('');
+  const spendTasks = $derived(Object.values(store.tasks));
+  const spendTotal = $derived(totalCost(spendTasks));
 
   const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open || !!ui.draftConfirm;
 
@@ -168,6 +171,7 @@
     {#if ui.pendingKeys}<kbd>{ui.pendingKeys}</kbd> <span class="dim">waiting for next key…</span>
     {:else}<span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>^R</kbd> rename <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>{/if}
     <span class="spacer"></span>
+    {#if spendTotal > 0}<span class="spend" title="Total cost of the {spendTasks.length} tasks loaded in the list">spent {formatCost(spendTotal)}</span>{/if}
     <ForgeChip full />
   </footer>
 </div>
@@ -246,6 +250,7 @@
   .status kbd { margin-right: 2px; }
   .status .dim kbd:not(:first-child) { margin-left: var(--sp-2); }
   .dim { color: var(--fg-faint); }
+  .spend { color: var(--fg-dim); font-variant-numeric: tabular-nums; cursor: default; }
   .chip { font-size: var(--fs-xs); font-weight: 600; padding: 0 8px; line-height: 18px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); color: var(--fg-dim); }
   .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: var(--warn-soft); }
 

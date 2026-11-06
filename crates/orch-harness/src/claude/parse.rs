@@ -15,6 +15,10 @@ pub struct StreamParser {
     init_sent: bool,
     last_cost: f64,
     error_seen: bool,
+    /// Model from `system/init`, to pick its entry in `result.modelUsage`.
+    model: Option<String>,
+    /// Last `(message id, tokens)` reported as context (one message arrives once per block).
+    last_ctx: Option<(String, u64)>,
     /// Commands of `run_in_background` Bash calls by tool_use id (the `task_started` line only
     /// carries the description).
     bg_commands: HashMap<String, String>,
@@ -29,6 +33,8 @@ impl StreamParser {
             init_sent: false,
             last_cost: 0.0,
             error_seen: false,
+            model: None,
+            last_ctx: None,
             bg_commands: HashMap::new(),
         }
     }
@@ -85,6 +91,7 @@ impl StreamParser {
                     return Vec::new();
                 };
                 self.init_sent = true;
+                self.model = v.get("model").and_then(Value::as_str).map(str::to_string);
                 let tools = v
                     .get("tools")
                     .and_then(Value::as_array)
@@ -100,6 +107,17 @@ impl StreamParser {
                     tools,
                 }]
             }
+            // Compaction (manual or automatic): `post_tokens` is the new context size.
+            Some("compact_boundary") => match v["compact_metadata"]["post_tokens"].as_u64() {
+                Some(t) => {
+                    self.last_ctx = None;
+                    vec![HarnessEvent::Context {
+                        tokens: Some(t),
+                        window: None,
+                    }]
+                }
+                None => Vec::new(),
+            },
             Some("task_started") => self.task_started(v),
             Some("task_progress") => {
                 let Some(id) = v["tool_use_id"].as_str() else {
@@ -254,7 +272,43 @@ impl StreamParser {
                 _ => {}
             }
         }
+        if parent.is_none() {
+            if let Some(ev) = self.context_of(&v["message"]) {
+                out.push(ev);
+            }
+        }
         out
+    }
+
+    /// Context event for a top-level assistant message: its prompt size, once per message id.
+    fn context_of(&mut self, msg: &Value) -> Option<HarnessEvent> {
+        let u = &msg["usage"];
+        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        let tokens =
+            n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+        if tokens == 0 {
+            return None;
+        }
+        let id = msg["id"].as_str().unwrap_or_default().to_string();
+        if self.last_ctx.as_ref() == Some(&(id.clone(), tokens)) {
+            return None;
+        }
+        self.last_ctx = Some((id, tokens));
+        Some(HarnessEvent::Context {
+            tokens: Some(tokens),
+            window: None,
+        })
+    }
+
+    /// Context window from `result.modelUsage`: the init model's entry, else the largest.
+    fn window_of(&self, v: &Value) -> Option<u64> {
+        let m = v["modelUsage"].as_object()?;
+        let win = |e: &Value| e["contextWindow"].as_u64().filter(|w| *w > 0);
+        self.model
+            .as_deref()
+            .and_then(|k| m.get(k))
+            .and_then(win)
+            .or_else(|| m.values().filter_map(win).max())
     }
 
     fn result(&mut self, v: &Value) -> Vec<HarnessEvent> {
@@ -282,6 +336,12 @@ impl StreamParser {
                     )
                 });
             out.push(HarnessEvent::Error { message });
+        }
+        if let Some(w) = self.window_of(v) {
+            out.push(HarnessEvent::Context {
+                tokens: None,
+                window: Some(w),
+            });
         }
         let total = v["total_cost_usd"].as_f64().unwrap_or(0.0);
         // `total_cost_usd` is cumulative for the process; report the per-turn delta.

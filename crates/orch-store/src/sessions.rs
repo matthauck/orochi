@@ -148,4 +148,31 @@ impl Store {
         tx.commit().await?;
         Ok(s)
     }
+
+    /// Record the session's current context size and/or window (each only when given). Returns
+    /// whether anything changed, so callers can skip a redundant `task_updated`.
+    pub async fn set_session_context(
+        &self,
+        id: &SessionId,
+        tokens: Option<u64>,
+        window: Option<u64>,
+    ) -> Result<bool> {
+        if tokens.is_none() && window.is_none() {
+            return Ok(false);
+        }
+        let r = sqlx::query(
+            "UPDATE sessions SET
+               context_tokens = COALESCE(?1, context_tokens),
+               context_window = COALESCE(?2, context_window)
+             WHERE id = ?3
+               AND (context_tokens IS NOT COALESCE(?1, context_tokens)
+                    OR context_window IS NOT COALESCE(?2, context_window))",
+        )
+        .bind(tokens.map(|n| n as i64))
+        .bind(window.map(|n| n as i64))
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() > 0)
+    }
 }

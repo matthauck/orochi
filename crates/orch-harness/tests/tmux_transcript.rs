@@ -23,9 +23,33 @@ fn run(name: &str) -> Vec<HarnessEvent> {
     ev
 }
 
+fn run_no_ctx(name: &str) -> Vec<HarnessEvent> {
+    let mut ev = run(name);
+    ev.retain(|e| !matches!(e, HarnessEvent::Context { .. }));
+    ev
+}
+
+#[test]
+fn context_is_the_latest_message_prompt_size_reported_once_per_message() {
+    let ev = run("tmux_tool_turn.jsonl");
+    let ctx: Vec<Option<u64>> = ev
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Context { tokens, window } => {
+                assert_eq!(*window, None, "transcripts carry no window");
+                Some(*tokens)
+            }
+            _ => None,
+        })
+        .collect();
+    // Two API calls (tool_use, then the answer); never the sum, and no repeat per content block.
+    assert_eq!(ctx.len(), 2, "{ev:?}");
+    assert!(ctx[1] >= ctx[0]);
+}
+
 #[test]
 fn plain_turn() {
-    let ev = run("tmux_plain_turn.jsonl");
+    let ev = run_no_ctx("tmux_plain_turn.jsonl");
     assert_eq!(ev.len(), 2, "{ev:?}");
     assert!(
         matches!(&ev[0], HarnessEvent::AssistantText { delta } if delta == "pong\nsecond line")
@@ -45,7 +69,7 @@ fn plain_turn() {
 
 #[test]
 fn tool_turn() {
-    let ev = run("tmux_tool_turn.jsonl");
+    let ev = run_no_ctx("tmux_tool_turn.jsonl");
     let kinds: Vec<&str> = ev
         .iter()
         .map(|e| match e {
