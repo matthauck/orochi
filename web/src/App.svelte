@@ -62,7 +62,9 @@
       else openPalette('all');
       return;
     }
-    // ctrl-r / cmd-r renames the task, also from the composer; never reloads the page while the app has focus.
+    // Cmd-R is the browser's reload on macOS: leave it alone.
+    if (key === 'ctrl-r' && e.metaKey) return;
+    // ctrl-r renames the task, also from the composer (on macOS ctrl-r does not reload).
     if (key === 'ctrl-r') {
       e.preventDefault();
       if (modalOpen() || e.repeat || (e.target as HTMLElement | null)?.classList?.contains('rename')) return;
