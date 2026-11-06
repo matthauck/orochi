@@ -47,6 +47,16 @@ install: web ## Install `orch` and the web assets under $(PREFIX) (default ~/.lo
 	@echo "Installed $(PREFIX)/bin/orch with web assets in $(PREFIX)/share/orch/web (found automatically)."
 	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; *) echo "Add $(PREFIX)/bin to your PATH.";; esac
 
+update: install ## Install, then restart the daemon (launchd/systemd service or detached); open clients reload themselves
+	@if launchctl print "gui/$$(id -u)/dev.orch.daemon" >/dev/null 2>&1; then \
+		launchctl kickstart -k "gui/$$(id -u)/dev.orch.daemon" && echo "Restarted the launchd service."; \
+	elif systemctl --user is-active --quiet orch.service 2>/dev/null; then \
+		systemctl --user restart orch.service && echo "Restarted the systemd service."; \
+	else \
+		"$(PREFIX)/bin/orch" stop >/dev/null 2>&1 || true; \
+		"$(PREFIX)/bin/orch" daemon && echo "Daemon restarted (detached)."; \
+	fi
+
 test: ## Rust workspace tests and web unit tests
 	cargo test --workspace
 	cd web && npm test

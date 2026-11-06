@@ -117,6 +117,7 @@ make test     # cargo test --workspace + web unit tests
 make check    # fmt check, clippy -D warnings, svelte-check, vitest
 make stop     # gracefully stop a running daemon
 make install  # install orch + web assets under ~/.local (PREFIX=... to change)
+make update   # install, restart the daemon; open web/app windows reload themselves
 make help     # list targets
 ```
 
