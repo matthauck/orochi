@@ -590,6 +590,10 @@ export interface RuleView {
   when: Record<string, unknown>;
   do: Record<string, unknown>;
   max_per_hour: number;
+  /** Quiet seconds before a matching event acts (0 = at once). */
+  debounce_secs?: number;
+  /** Built in from `[pr_commands]` in config.toml, not from rules.toml. */
+  builtin?: boolean;
   error: string | null;
   warnings: string[];
   fired_last_hour: number;

@@ -44,6 +44,25 @@ pub async fn add_slot(
     Ok(path)
 }
 
+/// Whether `path` is the top of a live git worktree (not a deleted slot, an empty directory
+/// left behind, or a folder inside some other checkout).
+pub async fn is_worktree_root(path: &Path) -> bool {
+    if !path.join(".git").exists() {
+        return false;
+    }
+    let Ok(top) = run(path, &["rev-parse", "--show-toplevel"]).await else {
+        return false;
+    };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(Path::new(&top)) == canon(path)
+}
+
+/// `git worktree prune` from the bare repo (forget worktrees whose directories are gone).
+pub async fn prune_worktrees(bare: &Path) -> Result<()> {
+    run(bare, &["worktree", "prune"]).await?;
+    Ok(())
+}
+
 /// Remove a worktree directory and its git metadata. The caller has checked it is clean.
 pub async fn remove_slot(bare: &Path, path: &Path) -> Result<()> {
     let p = path.to_string_lossy().into_owned();

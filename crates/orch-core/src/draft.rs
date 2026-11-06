@@ -232,6 +232,12 @@ pub struct RuleView {
     #[serde(rename = "do")]
     pub action: serde_json::Value,
     pub max_per_hour: u32,
+    /// Quiet seconds before a matching event acts (0 = at once).
+    #[serde(default)]
+    pub debounce_secs: u64,
+    /// Built in from `[pr_commands]` rather than read from `rules.toml`.
+    #[serde(default)]
+    pub builtin: bool,
     /// Set for rules that failed validation (they never fire).
     pub error: Option<String>,
     pub warnings: Vec<String>,

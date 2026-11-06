@@ -69,6 +69,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     /// Rule engine (`[rules]`, M4).
     pub rules: RulesConfig,
+    /// Slash commands orch sends for PR reviews (`[pr_commands]`).
+    pub pr_commands: PrCommandsConfig,
     /// Optional GitHub webhook listener (`[webhook]`, off by default).
     pub webhook: WebhookConfig,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
@@ -108,6 +110,49 @@ impl WebhookConfig {
             .clone()
             .or_else(|| std::env::var("ORCH_WEBHOOK_SECRET").ok())
             .filter(|s| !s.is_empty())
+    }
+}
+
+/// `[pr_commands]` section: what orch types into a PR session for you. Each value is a prompt
+/// template (rule template variables, e.g. `{{pr.url}}`); a value starting with `/` is sent as a
+/// slash command, as is. An empty string turns that automation off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrCommandsConfig {
+    /// First message of a review task started from the UI ("Start review", `space v`).
+    /// Empty = orch's built-in review prompt.
+    pub review: String,
+    /// Built-in rule "respond to reviews on my PRs": sent to the PR's work task (started if
+    /// there is none) when someone reviews a PR I authored.
+    pub respond: String,
+    /// Built-in rule "re-review after new pushes": sent to my open review task of a PR when
+    /// new commits are pushed to it. Never starts a review by itself.
+    pub re_review: String,
+    /// Quiet period before a built-in rule acts: a burst of reviews or pushes on one PR becomes
+    /// one message.
+    pub debounce_secs: u64,
+}
+
+impl Default for PrCommandsConfig {
+    fn default() -> Self {
+        Self {
+            review: "/review-pr {{pr.url}}".into(),
+            respond: "/respond-pr {{pr.url}}".into(),
+            re_review: "/re-review-pr {{pr.url}}".into(),
+            debounce_secs: 120,
+        }
+    }
+}
+
+impl PrCommandsConfig {
+    /// Everything off (orch's built-in review prompt, no built-in rules).
+    pub fn off() -> Self {
+        Self {
+            review: String::new(),
+            respond: String::new(),
+            re_review: String::new(),
+            debounce_secs: 0,
+        }
     }
 }
 
@@ -282,6 +327,7 @@ impl Default for Config {
             forges: Vec::new(),
             notifications: NotificationsConfig::default(),
             rules: RulesConfig::default(),
+            pr_commands: PrCommandsConfig::default(),
             webhook: WebhookConfig::default(),
             source_dir: None,
         }
@@ -342,6 +388,15 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 # ntfy_url = "https://ntfy.sh"
 # topic = "orch-pick-a-long-random-topic"
 # quiet_hours = "22:00-07:00"
+
+## ---- PR slash commands (these are the defaults; "" turns one off) ----
+## review: what "Start review" sends. respond: sent to your PR's work session when someone
+## reviews your PR. re_review: sent to your open review session when the PR gets new commits.
+# [pr_commands]
+# review = "/review-pr {{pr.url}}"
+# respond = "/respond-pr {{pr.url}}"
+# re_review = "/re-review-pr {{pr.url}}"
+# debounce_secs = 120
 "##;
 
 fn home() -> PathBuf {
@@ -484,6 +539,17 @@ ci_failed = false
         assert_eq!(c.rules.max_per_hour, 2);
         assert!(c.rules.watch_file);
         assert_eq!(Config::default().rules.max_per_hour, 5);
+    }
+
+    #[test]
+    fn pr_commands_section() {
+        let d = Config::default().pr_commands;
+        assert!(d.respond.starts_with("/respond-pr"));
+        assert_eq!(d.debounce_secs, 120);
+        let c = Config::from_toml("[pr_commands]\nrespond = \"\"\ndebounce_secs = 5").unwrap();
+        assert!(c.pr_commands.respond.is_empty());
+        assert!(c.pr_commands.re_review.starts_with("/re-review-pr"));
+        assert_eq!(c.pr_commands.debounce_secs, 5);
     }
 
     #[test]

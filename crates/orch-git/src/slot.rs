@@ -1,7 +1,7 @@
 //! Lease lifecycle: prepare a slot for a task branch, release it afterwards.
 
 use crate::cmd::{run, run_hook, succeeds};
-use crate::error::Result;
+use crate::error::{GitError, Result};
 use crate::repo::RepoConfig;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -115,6 +115,34 @@ pub async fn prepare_slot_for_pr(
         base_commit,
         created: !exists,
     })
+}
+
+/// Move a PR slot's branch to the PR's current head (after new pushes), without hooks.
+/// Refuses when the worktree has uncommitted changes. Returns the new merge base with
+/// `origin/<default_branch>`.
+pub async fn refresh_slot_to_pr_head(
+    slot_path: &Path,
+    branch: &str,
+    number: u64,
+    default_branch: &str,
+) -> Result<String> {
+    let status = slot_status(slot_path).await?;
+    if !status.uncommitted.is_empty() {
+        return Err(GitError::Layout(format!(
+            "worktree has uncommitted changes in {} file(s)",
+            status.uncommitted.len()
+        )));
+    }
+    if let Err(e) = fetch(slot_path).await {
+        tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
+    }
+    fetch_pr_head(slot_path, number).await?;
+    run(
+        slot_path,
+        &["switch", "--no-track", "-C", branch, &pr_head_ref(number)],
+    )
+    .await?;
+    merge_base(slot_path, branch, default_branch).await
 }
 
 /// `git fetch origin --prune` (works from a slot or the bare repo).

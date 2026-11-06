@@ -89,6 +89,25 @@ when = { author_tag = "watch", repo = "*" }
 do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_only = true } }
 ```
 
+### PR slash commands (built-in rules)
+
+`[pr_commands]` says what orch types into PR sessions for you. These are the defaults:
+
+```toml
+[pr_commands]
+review = "/review-pr {{pr.url}}"        # what "Start review" (space v) sends; "" = orch's own review prompt
+respond = "/respond-pr {{pr.url}}"      # someone reviews a PR you wrote
+re_review = "/re-review-pr {{pr.url}}"  # new commits on a PR you are reviewing
+debounce_secs = 120                     # quiet period: a burst of reviews / pushes on one PR becomes one message
+```
+
+`respond` and `re_review` become two built-in rules, listed (and toggled) in the Rules view with a `built-in` badge:
+
+- **respond to reviews on my PRs**: on `ReviewSubmitted` (changes requested or commented, not plain approvals) on a PR you authored, after `debounce_secs` without another review, it sends `respond` to the PR's newest open work task, or starts one on the PR branch. Come back to a session that has already worked through the review.
+- **re-review after new pushes**: on `PushedToPr` on an open PR you review, it moves your open review task's worktree to the new head (when the agent is idle and the worktree has no uncommitted changes) and sends `re_review` in that same session. It never starts a review by itself; with no open review task the firing is `skipped_no_task`. A review task you marked done is not reopened.
+
+An empty string turns one off. A rule with the same name in `rules.toml` replaces the built-in one. They share the rule limits (built-ins allow at least 20 firings an hour) and skip events while `max_sessions` sessions are busy. A prompt starting with `/` is sent as written, without the rule safety preamble, so it may only use trusted variables (`{{pr.url}}`, `{{repo}}`, `{{pr.number}}`, ...; not titles, bodies or review text). The command decides what it does; the session's permission mode still applies.
+
 Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{pr.title}}`, `{{checks.failed}}`, ...; full list in [docs/api-m4.md](docs/api-m4.md)). Edit the file and it reloads within a few seconds (or `POST /api/rules/reload`); the web Rules view (`space u`) toggles rules and shows recent firings. Limits: `max_per_hour` per rule (default 5), `max_sessions` globally, and one firing per rule + PR + event + head sha.
 
 **Nothing leaves your machine without your approval.** Agents propose reviews, replies, pushes and PRs through the `orch` MCP tools; each becomes a draft in the inbox group "Drafts to approve" (web: `space d`). Review and edit it, then `y` approves (a confirm step shows exactly what will be sent; `y` again confirms) or `x` discards. Rules can create drafts but never approve them, and agent sessions use a token that cannot call the approval endpoint. `POST /api/tasks/:id/drafts/push` and `.../drafts/open_pr` (`:push`, `:pr open` in the web command line) make your own pushes go through the same view. Every approval and outward action is in the audit log.

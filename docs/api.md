@@ -203,7 +203,7 @@ Where a human can attach to the task's interactive session. Only `claude-tmux` s
 ### `POST /api/tasks/:id/done`
 Mark done: stop the session, confirm nothing unpushed/unsaved (unless `force`), run teardown, reset and free the slot, prune snapshot refs per retention.
 Request: `{ "force": false }` (optional body; `?force=true` also works). `done` on an already-done task is a no-op returning the view. The returned task has `slot_id: null`, `turn: "nobody"`.
-`200` -> `TaskView`. `409` with `{"error":{"code":"conflict","message":"unpushed commits (2): ..., uncommitted changes in 1 file(s) (pass force=true to discard)"}}` if unsafe and not forced (nothing is changed and the session keeps running). Snapshot refs are pruned after `snapshot_retention_days` (config, default 7; 0 = immediately).
+`200` -> `TaskView`. `409` with `{"error":{"code":"conflict","message":"unpushed commits (2): ..., uncommitted changes in 1 file(s): notes.txt (pass force=true to discard)"}}` (up to three file names) if unsafe and not forced (nothing is changed and the session keeps running). Snapshot refs are pruned after `snapshot_retention_days` (config, default 7; 0 = immediately). A slot whose directory was deleted (or is no longer a worktree of its own) has nothing to lose: it is forgotten and pruned, and `done` succeeds without `force`.
 
 ### Archive and delete
 

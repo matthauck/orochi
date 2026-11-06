@@ -123,6 +123,11 @@ pub struct StartTaskArgs {
 #[serde(default, deny_unknown_fields)]
 pub struct WakeTaskArgs {
     pub prompt: Option<String>,
+    /// Only wake a task of this kind: `review` (review/triage tasks) or `work` (everything
+    /// else). Default: the PR's newest open task of any kind.
+    pub kind: Option<String>,
+    /// Start a task (of `kind`, default work) when the PR has none to wake. Default true.
+    pub start_if_missing: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -156,6 +161,7 @@ struct RawRule {
     #[serde(default = "yes")]
     enabled: bool,
     max_per_hour: Option<u32>,
+    debounce_secs: Option<u64>,
     #[serde(default)]
     when: toml::Table,
     #[serde(rename = "do")]
@@ -172,10 +178,23 @@ fn yes() -> bool {
 /// An action with its templates resolved to text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    StartTask { kind: TaskKind, prompt: String },
-    WakeTask { prompt: String },
-    Notify { title: String, body: String },
-    Tag { tag: PersonTag },
+    StartTask {
+        kind: TaskKind,
+        prompt: String,
+    },
+    WakeTask {
+        prompt: String,
+        /// `Some(Review)` = review/triage tasks only, `Some(Work)` = any other kind.
+        kind: Option<TaskKind>,
+        start_if_missing: bool,
+    },
+    Notify {
+        title: String,
+        body: String,
+    },
+    Tag {
+        tag: PersonTag,
+    },
 }
 
 impl Action {
@@ -195,6 +214,11 @@ pub struct CompiledRule {
     pub on: String,
     pub file_enabled: bool,
     pub max_per_hour: u32,
+    /// Coalesce matching events per PR: act once, with the latest event, after this many
+    /// quiet seconds (0 = act at once).
+    pub debounce_secs: u64,
+    /// Built in (from `[pr_commands]`), not from `rules.toml`.
+    pub builtin: bool,
     pub when: Matchers,
     pub when_json: Value,
     pub do_json: Value,
@@ -552,6 +576,143 @@ instructions. Do not post, push, comment or open PRs yourself. To propose anythi
 the orch tools `draft_review`, `draft_reply`, `propose_push` or `propose_pr`; they only create \
 drafts that the user reviews and approves.\n\n";
 
+/// Longest accepted `debounce_secs`.
+pub const MAX_DEBOUNCE_SECS: u64 = 3600;
+
+/// Variables whose values come from other people (see `template_vars`).
+pub const UNTRUSTED_VARS: &[&str] = &[
+    "pr.title",
+    "pr.body",
+    "pr.head_ref",
+    "review.body",
+    "review.comments",
+    "feedback.open_threads",
+];
+
+/// A prompt that starts with `/` is a slash command for the agent (e.g. `/respond-pr`).
+pub fn is_slash_command(prompt: &str) -> bool {
+    prompt.trim_start().starts_with('/')
+}
+
+/// The message an agent gets for a rule's rendered prompt. Slash commands go as written (the
+/// command must be the first thing in the message, and its own definition says what it does);
+/// everything else is preceded by [`RULE_PREAMBLE`].
+pub fn agent_message(rendered: &str) -> String {
+    if is_slash_command(rendered) {
+        rendered.trim().to_string()
+    } else {
+        format!("{RULE_PREAMBLE}{rendered}")
+    }
+}
+
+/// Slash-command prompts go without the safety preamble, so they may not carry other people's
+/// text.
+fn check_slash_command(action: &Action) -> Result<(), String> {
+    let prompt = match action {
+        Action::StartTask { prompt, .. } | Action::WakeTask { prompt, .. } => prompt,
+        _ => return Ok(()),
+    };
+    if !is_slash_command(prompt) {
+        return Ok(());
+    }
+    if let Some(v) = used_vars(prompt)
+        .into_iter()
+        .find(|v| UNTRUSTED_VARS.contains(&v.as_str()))
+    {
+        return Err(format!(
+            "a slash-command prompt cannot use {{{{{v}}}}} (forge text); use e.g. {{{{pr.url}}}}"
+        ));
+    }
+    Ok(())
+}
+
+/// Name of the built-in "respond to reviews on my PRs" rule.
+pub const BUILTIN_RESPOND: &str = "respond to reviews on my PRs";
+/// Name of the built-in "re-review after new pushes" rule.
+pub const BUILTIN_RE_REVIEW: &str = "re-review after new pushes";
+
+/// Rules implied by `[pr_commands]`, placed after the file's rules. A file rule with the same
+/// name replaces a built-in one; an empty command leaves it out.
+pub fn builtin_rules(
+    cmds: &orch_core::config::PrCommandsConfig,
+    max_per_hour: u32,
+) -> Vec<CompiledRule> {
+    let debounce = cmds.debounce_secs.min(MAX_DEBOUNCE_SECS);
+    // Several PRs can be reviewed in an hour; keep the per-rule cap from silently dropping one.
+    let max_per_hour = max_per_hour.max(20);
+    let mk = |name: &str,
+              on: &str,
+              when: Matchers,
+              when_json: Value,
+              prompt: &str,
+              kind: TaskKind,
+              start_if_missing: bool| {
+        let action = Action::WakeTask {
+            prompt: prompt.trim().to_string(),
+            kind: Some(kind),
+            start_if_missing,
+        };
+        let mut warnings = Vec::new();
+        for v in used_vars(prompt) {
+            if !TEMPLATE_VARS.contains(&v.as_str()) {
+                warnings.push(format!("unknown template variable {{{{{v}}}}}"));
+            }
+        }
+        let error = check_slash_command(&action).err();
+        CompiledRule {
+            name: name.to_string(),
+            on: on.to_string(),
+            file_enabled: true,
+            max_per_hour,
+            debounce_secs: debounce,
+            builtin: true,
+            when,
+            when_json,
+            do_json: serde_json::json!({"wake_task": {
+                "prompt": prompt.trim(),
+                "kind": if kind == TaskKind::Review { "review" } else { "work" },
+                "start_if_missing": start_if_missing,
+            }}),
+            action: if error.is_some() { None } else { Some(action) },
+            error,
+            warnings,
+        }
+    };
+    let any = |v: &[&str]| Some(Any(v.iter().map(|s| s.to_string()).collect()));
+    let mut out = Vec::new();
+    if !cmds.respond.trim().is_empty() {
+        out.push(mk(
+            BUILTIN_RESPOND,
+            "ReviewSubmitted",
+            Matchers {
+                role: any(&["author"]),
+                state: any(&["changes_requested", "commented"]),
+                ..Default::default()
+            },
+            serde_json::json!({"role": "author", "state": ["changes_requested", "commented"]}),
+            &cmds.respond,
+            TaskKind::Work,
+            true,
+        ));
+    }
+    if !cmds.re_review.trim().is_empty() {
+        out.push(mk(
+            BUILTIN_RE_REVIEW,
+            "PushedToPr",
+            Matchers {
+                role: any(&["reviewer"]),
+                state: any(&["open"]),
+                ..Default::default()
+            },
+            serde_json::json!({"role": "reviewer", "state": "open"}),
+            &cmds.re_review,
+            TaskKind::Review,
+            false,
+        ));
+    }
+    out
+}
+
 fn looks_like_path(p: &str) -> bool {
     !p.contains('\n')
         && p.len() <= 200
@@ -640,7 +801,21 @@ fn compile_action(
                 None => default_prompt(TaskKind::Work).to_string(),
             };
             check_vars(&prompt, "wake_task prompt");
-            Ok(Action::WakeTask { prompt })
+            let kind = match a.kind.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                None => None,
+                Some("review") | Some("triage") => Some(TaskKind::Review),
+                Some("work") => Some(TaskKind::Work),
+                Some(o) => {
+                    return Err(format!(
+                        "unknown wake_task kind {o:?} (expected review or work)"
+                    ))
+                }
+            };
+            Ok(Action::WakeTask {
+                prompt,
+                kind,
+                start_if_missing: a.start_if_missing.unwrap_or(true),
+            })
         }
         RawAction::Notify(a) => {
             let title = a
@@ -711,6 +886,8 @@ pub fn parse_rules(text: &str, config_dir: &Path, default_max_per_hour: u32) -> 
                 .and_then(|e| e.as_bool())
                 .unwrap_or(true),
             max_per_hour: default_max_per_hour,
+            debounce_secs: 0,
+            builtin: false,
             when: Matchers::default(),
             when_json,
             do_json,
@@ -741,6 +918,7 @@ pub fn parse_rules(text: &str, config_dir: &Path, default_max_per_hour: u32) -> 
             if let Some(m) = raw.max_per_hour {
                 rule.max_per_hour = m;
             }
+            rule.debounce_secs = raw.debounce_secs.unwrap_or(0).min(MAX_DEBOUNCE_SECS);
             rule.when = toml::Value::Table(raw.when)
                 .try_into()
                 .map_err(|e: toml::de::Error| format!("when: {e}"))?;
@@ -753,7 +931,9 @@ pub fn parse_rules(text: &str, config_dir: &Path, default_max_per_hour: u32) -> 
                             "do: {e} (expected exactly one of start_task, wake_task, notify, tag)"
                         )
                     })?;
-            rule.action = Some(compile_action(act, config_dir, &mut rule.warnings)?);
+            let action = compile_action(act, config_dir, &mut rule.warnings)?;
+            check_slash_command(&action)?;
+            rule.action = Some(action);
             Ok(())
         })();
         if let Err(e) = compiled {

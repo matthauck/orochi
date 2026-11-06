@@ -83,6 +83,8 @@ Enforcement:
   "when": { "author_tag": "watch", "repo": "*" },               // as written in the file
   "do": { "start_task": { "kind": "review", "prompt": "prompts/pre-review.md", "draft_only": true } },
   "max_per_hour": 5,
+  "debounce_secs": 0,               // quiet seconds before acting (0 = at once)
+  "builtin": false,                 // true for the [pr_commands] rules
   "error": null,                    // validation error: the rule never fires
   "warnings": [],                   // e.g. unknown template variable
   "fired_last_hour": 1, "last_fired_at": "...|null" }
@@ -198,9 +200,15 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md", draft_o
 
 `do` (exactly one):
 - `start_task = { kind = "review"|"triage"|"work" (default review), prompt, draft_only = true }`: open a task for the PR like `POST /api/prs/.../task` (requires a registered repo and no open task of that kind for the PR) and send the rendered prompt. `draft_only = false` is rejected: the gate is not optional.
-- `wake_task = { prompt }`: send the rendered prompt to the PR's newest open task; if there is none, start a `work` task.
+- `wake_task = { prompt, kind?, start_if_missing? }`: send the rendered prompt to the PR's newest open task (`kind = "review"`: review/triage tasks only; `"work"`: any other kind); if there is none, start a task of that kind (default `work`), unless `start_if_missing = false` (then `skipped_no_task`). Waking a review task on `PushedToPr` first moves its worktree to the new head when the agent is idle and the worktree is clean (the firing's `detail` says so; a note is added to the transcript).
 - `notify = { title?, body? }`: push notification (templated), toggle `[notifications.kinds] rule`.
 - `tag = { tag = "watch"|"mute"|"priority" }`: add the tag to the PR author.
+
+Rule-level `debounce_secs = N` (default 0, max 3600): matching events are held per rule + PR until N seconds pass without another, then the rule fires once with the latest event (limits and dedupe apply at that point). Pending debounced events are in memory only and are lost on a daemon restart.
+
+A prompt whose rendered text starts with `/` is a slash command: it is sent as written, without the safety preamble, and may not use the untrusted variables below (`pr.title`, `pr.body`, `pr.head_ref`, `review.*`, `feedback.*`); that is a validation error.
+
+**Built-in rules** come from `[pr_commands]` in `config.toml` (docs/configuration.md): `respond to reviews on my PRs` (`on = "ReviewSubmitted"`, `when = { role = "author", state = ["changes_requested", "commented"] }`, `do = { wake_task = { prompt = <respond>, kind = "work" } }`) and `re-review after new pushes` (`on = "PushedToPr"`, `when = { role = "reviewer", state = "open" }`, `do = { wake_task = { prompt = <re_review>, kind = "review", start_if_missing = false } }`), both with `debounce_secs = [pr_commands] debounce_secs` and `max_per_hour = max([rules] max_per_hour, 20)`. They follow the file's rules in `GET /api/rules`; a file rule with the same name replaces one; an empty command omits it.
 
 `prompt`: inline text, or a file path (single line ending in `.md`/`.txt`/`.tmpl`) relative to the config dir or its `prompts/` (no absolute paths or `..`). Every rule-started prompt is preceded by a fixed safety preamble (forge text is untrusted; use the draft tools; never post/push).
 

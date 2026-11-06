@@ -927,10 +927,12 @@ impl Model {
                 } else {
                     ("off", Tone::Dim)
                 };
-                let meta = [
-                    r.on.clone(),
-                    format!("{}/{}/h", r.fired_last_hour, r.max_per_hour),
-                ];
+                let on = if r.builtin {
+                    format!("{} · built-in", r.on)
+                } else {
+                    r.on.clone()
+                };
+                let meta = [on, format!("{}/{}/h", r.fired_last_hour, r.max_per_hour)];
                 let age = r.last_fired_at.map(|t| self.age(t)).unwrap_or_default();
                 let badge = if r.overridden && r.error.is_none() {
                     format!("{badge}*")

@@ -33,6 +33,7 @@
           <input type="checkbox" checked={r.enabled} disabled={!!r.error} onchange={() => void toggleRule(r.name)} />
           <strong>{r.name}</strong>
         </label>
+        {#if r.builtin}<span class="chip" title="From [pr_commands] in config.toml; redefine a rule with this name in rules.toml to change it">built-in</span>{/if}
         {#if r.overridden}<span class="chip">overridden</span>{/if}
         <span class="grow"></span>
         <span class="dim">{r.fired_last_hour}/{r.max_per_hour} per hour{#if r.last_fired_at} · last {relTime(r.last_fired_at, ui.now)} ago{/if}</span>

@@ -574,6 +574,15 @@ impl AppState {
             return Ok(kept("not this session's worktree".into()));
         }
         let repo = self.store.get_repo(&slot.repo_id).await?;
+        if self.forget_if_gone(&repo, &slot).await {
+            if let Some(t) = &task {
+                self.emit_task_updated_quiet(&t.id).await;
+            }
+            return Ok(ExitedWorktree {
+                released: true,
+                kept_reason: None,
+            });
+        }
         let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         let unsafe_reason =
             match orch_git::release_slot(&slot.path, &repo.default_branch, &cfg, false).await {
@@ -649,12 +658,54 @@ impl AppState {
     /// (keeping anything else in the file) and keep that file out of git status via the shared
     /// `info/exclude`. Best effort: failures are logged, never fatal.
     pub(crate) fn install_clone_hooks(&self, repo: &Repo, clone: &std::path::Path) {
+        // Never create a directory: writing into a deleted slot would leave an empty folder
+        // that git then reads as part of the clone around it.
+        if !clone.join(".git").exists() {
+            return;
+        }
         if let Err(e) = exclude_local_settings(&repo.bare_path) {
             tracing::warn!(repo = %repo.name, error = %e, "could not update info/exclude");
         }
         if let Err(e) = merge_hooks(clone, &self.clone_hooks()) {
             tracing::warn!(path = %clone.display(), error = %e, "could not install worktree hooks");
         }
+    }
+
+    /// A slot whose directory was deleted (or is no longer a worktree of its own) holds nothing
+    /// to lose: forget it, detach it from its task and prune git's record. Returns whether it
+    /// was gone. A leftover folder is removed only when it holds nothing but `.claude/`.
+    pub(crate) async fn forget_if_gone(&self, repo: &Repo, slot: &Slot) -> bool {
+        if orch_git::is_worktree_root(&slot.path).await {
+            return false;
+        }
+        tracing::warn!(repo = %repo.name, slot = %slot.name, path = %slot.path.display(),
+            "slot directory is gone or not a worktree; forgetting it");
+        if let Some(t) = &slot.leased_task {
+            let patch = TaskPatch {
+                slot_id: Some(None),
+                ..Default::default()
+            };
+            if let Err(e) = self.store.update_task(t, &patch).await {
+                tracing::warn!(error = %e, "detaching gone slot failed");
+            }
+            self.stop_watcher(t);
+        }
+        if let Err(e) = self.store.release_slot(&slot.id, true).await {
+            tracing::warn!(error = %e, "releasing gone slot failed");
+        }
+        if let Err(e) = self.store.delete_slot_if_free(&slot.id).await {
+            tracing::warn!(error = %e, "deleting gone slot failed");
+        }
+        let only_settings = std::fs::read_dir(&slot.path)
+            .map(|rd| rd.flatten().all(|e| e.file_name() == ".claude"))
+            .unwrap_or(false);
+        if only_settings {
+            let _ = std::fs::remove_dir_all(&slot.path);
+        }
+        if let Err(e) = orch_git::prune_worktrees(&repo.bare_path).await {
+            tracing::warn!(error = %e, "git worktree prune failed");
+        }
+        true
     }
 
     /// [`Self::install_clone_hooks`] for every repo's main checkout and slots (daemon start).

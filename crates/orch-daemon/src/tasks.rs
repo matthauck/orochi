@@ -64,9 +64,21 @@ pub(crate) fn describe_unsafe(status: &orch_git::SlotStatus) -> String {
         ));
     }
     if !status.uncommitted.is_empty() {
+        let sample: Vec<&str> = status
+            .uncommitted
+            .iter()
+            .take(3)
+            .map(|l| l.get(3..).unwrap_or(l).trim())
+            .collect();
         parts.push(format!(
-            "uncommitted changes in {} file(s)",
-            status.uncommitted.len()
+            "uncommitted changes in {} file(s): {}{}",
+            status.uncommitted.len(),
+            sample.join(", "),
+            if status.uncommitted.len() > 3 {
+                ", …"
+            } else {
+                ""
+            }
         ));
     }
     format!("{} (pass force=true to discard)", parts.join(", "))
@@ -359,7 +371,13 @@ impl AppState {
             return Ok(self.store.get_task_view(task_id).await?);
         }
         let repo = self.store.get_repo(&task.repo_id).await?;
-        let slot = self.store.slot_for_task(task_id).await?;
+        let mut slot = self.store.slot_for_task(task_id).await?;
+        // A slot deleted from disk has nothing to lose; don't read the folder around it.
+        if let Some(s) = &slot {
+            if self.forget_if_gone(&repo, s).await {
+                slot = None;
+            }
+        }
         let cfg = orch_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         if let (Some(slot), false) = (&slot, force) {
             let status = orch_git::slot_status(&slot.path).await?;

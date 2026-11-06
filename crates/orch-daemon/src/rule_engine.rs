@@ -6,11 +6,12 @@
 //! authenticated `POST /api/drafts/:id/approve` handler.
 
 use crate::error::{ApiError, ApiResult};
-use crate::rules::{self, Action, CompiledRule, MatchCtx, RULE_PREAMBLE};
+use crate::rules::{self, Action, CompiledRule, MatchCtx};
 use crate::state::{lock, AppState};
+use orch_core::transcript::SystemLevel;
 use orch_core::{
-    now, Event, FiringOutcome, PersonTag, PrKey, PrRole, RuleFiring, RuleView, TaskId, TaskKind,
-    Timestamp,
+    now, Event, FiringOutcome, PersonTag, PrKey, PrRole, RuleFiring, RuleView, Task, TaskId,
+    TaskKind, Timestamp,
 };
 use orch_forge::{ForgeEvent, PrDetail};
 use orch_store::NewFiring;
@@ -88,7 +89,7 @@ impl AppState {
         let set = match text {
             None => RuleSet {
                 path: path.clone(),
-                rules: vec![],
+                rules: self.with_builtins(vec![]),
                 loaded_at: Some(now()),
                 file_error: None,
             },
@@ -103,7 +104,7 @@ impl AppState {
                     }
                     None => RuleSet {
                         path: path.clone(),
-                        rules: parsed.rules,
+                        rules: self.with_builtins(parsed.rules),
                         loaded_at: Some(now()),
                         file_error: None,
                     },
@@ -123,6 +124,16 @@ impl AppState {
         set
     }
 
+    /// File rules followed by the `[pr_commands]` built-ins the file does not redefine.
+    fn with_builtins(&self, mut file: Vec<CompiledRule>) -> Vec<CompiledRule> {
+        for b in rules::builtin_rules(&self.config.pr_commands, self.config.rules.max_per_hour) {
+            if !file.iter().any(|r| r.name == b.name) {
+                file.push(b);
+            }
+        }
+        file
+    }
+
     pub async fn rule_views(&self) -> ApiResult<Vec<RuleView>> {
         let set = self.rule_set();
         let overrides = self.store.rule_overrides().await?;
@@ -139,6 +150,8 @@ impl AppState {
                 when: r.when_json.clone(),
                 action: r.do_json.clone(),
                 max_per_hour: r.max_per_hour,
+                debounce_secs: r.debounce_secs,
+                builtin: r.builtin,
                 error: r.error.clone(),
                 warnings: r.warnings.clone(),
                 fired_last_hour: self.store.count_fired_since(&r.name, since).await?,
@@ -247,8 +260,64 @@ impl AppState {
             if !r.when.matches(&ctx) {
                 continue;
             }
-            self.fire_rule(r, n).await;
+            if r.debounce_secs > 0 {
+                self.debounce_rule(r, n);
+            } else {
+                self.fire_rule(r, n).await;
+            }
         }
+    }
+
+    /// Hold a matching event until the PR has been quiet for the rule's `debounce_secs`, then
+    /// fire once with the latest event (a burst of reviews or pushes becomes one action).
+    fn debounce_rule(self: &Arc<Self>, r: &CompiledRule, n: &ForgeNote) {
+        let key = format!("{}|{}", r.name, n.key);
+        let due = std::time::Instant::now() + Duration::from_secs(r.debounce_secs);
+        let first = lock(&self.rule_pending)
+            .insert(key.clone(), (n.clone(), due))
+            .is_none();
+        if !first {
+            return; // the waiting task picks up the newer event and deadline
+        }
+        let me = self.clone();
+        let name = r.name.clone();
+        let mut stop = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let Some(due) = lock(&me.rule_pending).get(&key).map(|(_, d)| *d) else {
+                    return;
+                };
+                let now = std::time::Instant::now();
+                if due <= now {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(due - now) => {}
+                    _ = async { let _ = stop.wait_for(|v| *v).await; } => return,
+                }
+            }
+            let Some((note, _)) = lock(&me.rule_pending).remove(&key) else {
+                return;
+            };
+            // The rule may have been edited, disabled or removed while we waited.
+            let set = me.rule_set();
+            let Some(rule) = set
+                .rules
+                .iter()
+                .find(|x| x.name == name && x.error.is_none())
+            else {
+                return;
+            };
+            let overrides = me.store.rule_overrides().await.unwrap_or_default();
+            if !overrides
+                .get(&rule.name)
+                .copied()
+                .unwrap_or(rule.file_enabled)
+            {
+                return;
+            }
+            me.fire_rule(rule, &note).await;
+        });
     }
 
     async fn record(
@@ -398,7 +467,7 @@ impl AppState {
                         format!("no registered repo for {}/{}", n.key.owner, n.key.repo),
                     ));
                 }
-                let text = format!("{RULE_PREAMBLE}{}", rules::render(prompt, &vars));
+                let text = rules::agent_message(&rules::render(prompt, &vars));
                 match self.open_pr_task(&n.key, *kind, Some(text)).await {
                     Ok(t) => fired(
                         Some(t.task.id.clone()),
@@ -410,21 +479,41 @@ impl AppState {
                     Err(e) => Err(e),
                 }
             }
-            Action::WakeTask { prompt } => {
+            Action::WakeTask {
+                prompt,
+                kind,
+                start_if_missing,
+            } => {
                 let view = self.pr_view(self.store.get_pr(&n.key).await?).await?;
-                let text = format!("{RULE_PREAMBLE}{}", rules::render(prompt, &vars));
+                let text = rules::agent_message(&rules::render(prompt, &vars));
                 let mut tasks = Vec::new();
                 for id in &view.task_ids {
                     if let Ok(t) = self.store.get_task(id).await {
-                        if t.done_at.is_none() {
+                        if t.done_at.is_none() && kind_matches(*kind, t.kind) {
                             tasks.push(t);
                         }
                     }
                 }
                 tasks.sort_by_key(|t| t.created_at);
                 if let Some(t) = tasks.pop() {
+                    let mut detail = "sent message to existing task".to_string();
+                    if matches!(n.event, ForgeEvent::PushedToPr { .. })
+                        && kind_matches(Some(TaskKind::Review), t.kind)
+                    {
+                        if let Some(d) = self.refresh_review_worktree(&t).await {
+                            detail = format!("{detail}; {d}");
+                        }
+                    }
                     self.send_message(&t.id, text).await?;
-                    return fired(Some(t.id), "sent message to existing task".into());
+                    return fired(Some(t.id), detail);
+                }
+                let k = kind.unwrap_or(TaskKind::Work);
+                if !start_if_missing {
+                    return Ok((
+                        FiringOutcome::SkippedNoTask,
+                        None,
+                        format!("no open {} task for the PR", kind_str(k)),
+                    ));
                 }
                 if view.repo_id.is_none() {
                     return Ok((
@@ -433,10 +522,16 @@ impl AppState {
                         format!("no registered repo for {}/{}", n.key.owner, n.key.repo),
                     ));
                 }
-                let t = self
-                    .open_pr_task(&n.key, TaskKind::Work, Some(text))
-                    .await?;
-                fired(Some(t.task.id.clone()), "started work task".into())
+                match self.open_pr_task(&n.key, k, Some(text)).await {
+                    Ok(t) => fired(
+                        Some(t.task.id.clone()),
+                        format!("started {} task", kind_str(k)),
+                    ),
+                    Err(ApiError::Conflict(m)) if m.contains("already open") => {
+                        Ok((FiringOutcome::SkippedExistingTask, None, m))
+                    }
+                    Err(e) => Err(e),
+                }
             }
             Action::Notify { title, body } => {
                 let title = rules::render(title, &vars);
@@ -474,6 +569,61 @@ impl AppState {
         }
     }
 
+    /// Before a re-review: move an idle review task's worktree to the PR's new head, so the
+    /// agent reads the pushed commits. Returns a note for the firing's detail.
+    async fn refresh_review_worktree(&self, t: &Task) -> Option<String> {
+        if self.session_handle(&t.id).is_some_and(|h| h.running()) {
+            return Some("worktree not moved (agent busy)".into());
+        }
+        let slot = self.store.slot_for_task(&t.id).await.ok().flatten()?;
+        let (branch, number) = (t.branch.clone()?, t.pr_number?);
+        let repo = self.store.get_repo(&t.repo_id).await.ok()?;
+        let session = self
+            .store
+            .latest_session_for_task(&t.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.id);
+        match orch_git::refresh_slot_to_pr_head(&slot.path, &branch, number, &repo.default_branch)
+            .await
+        {
+            Ok(base) => {
+                let patch = orch_store::TaskPatch {
+                    base_commit: Some(Some(base)),
+                    ..Default::default()
+                };
+                if let Err(e) = self.store.update_task(&t.id, &patch).await {
+                    tracing::warn!(error = %e, "updating base commit failed");
+                }
+                let head = orch_git::branch_head(&slot.path, &branch)
+                    .await
+                    .unwrap_or_default();
+                let short: String = head.chars().take(8).collect();
+                self.system_note(
+                    &t.id,
+                    session.as_ref(),
+                    SystemLevel::Info,
+                    format!("New commits on the PR: worktree moved to {short}."),
+                )
+                .await;
+                self.emit_task_updated_quiet(&t.id).await;
+                Some(format!("worktree moved to {short}"))
+            }
+            Err(e) => {
+                tracing::warn!(task = %t.id, error = %e, "moving review worktree failed");
+                self.system_note(
+                    &t.id,
+                    session.as_ref(),
+                    SystemLevel::Warning,
+                    format!("Could not move the worktree to the PR's new head: {e}"),
+                )
+                .await;
+                Some("worktree not moved".into())
+            }
+        }
+    }
+
     /// Rule that started the task, if any (so agent drafts can be attributed).
     pub(crate) async fn rule_for_task(&self, task_id: &TaskId) -> Option<String> {
         self.store
@@ -483,6 +633,16 @@ impl AppState {
             .into_iter()
             .find(|f| f.task_id.as_ref() == Some(task_id) && f.outcome.is_fired())
             .map(|f| f.rule)
+    }
+}
+
+/// `Some(Review)` matches review and triage tasks, `Some(Work)` every other kind.
+fn kind_matches(want: Option<TaskKind>, have: TaskKind) -> bool {
+    let review = matches!(have, TaskKind::Review | TaskKind::Triage);
+    match want {
+        None => true,
+        Some(TaskKind::Review | TaskKind::Triage) => review,
+        Some(_) => !review,
     }
 }
 

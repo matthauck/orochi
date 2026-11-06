@@ -22,8 +22,8 @@ pub use diff::{
 };
 pub use error::{GitError, Result};
 pub use pool::{
-    add_slot, ensure_main, main_path, next_slot_name, refresh_main, remove_slot, MainRefresh,
-    MAIN_NAME,
+    add_slot, ensure_main, is_worktree_root, main_path, next_slot_name, prune_worktrees,
+    refresh_main, remove_slot, MainRefresh, MAIN_NAME,
 };
 pub use push::{branch_head, push_commit, push_summary, CommitInfo, FileStat, PushSummary};
 pub use repo::{
@@ -31,8 +31,8 @@ pub use repo::{
     RepoInfo, SlotInfo, REFSPEC,
 };
 pub use slot::{
-    fetch, fetch_pr_head, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr, release_slot,
-    slot_status, PrepareResult, ReleaseOutcome, SlotStatus,
+    fetch, fetch_pr_head, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr,
+    refresh_slot_to_pr_head, release_slot, slot_status, PrepareResult, ReleaseOutcome, SlotStatus,
 };
 pub use snapshot::{
     list_snapshots, prune_snapshots, show_file, snapshot, snapshot_if_changed, snapshot_ref,

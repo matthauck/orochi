@@ -871,6 +871,33 @@ impl AppState {
     }
 }
 
+/// Render a `[pr_commands]` template for a PR outside any forge event.
+fn pr_command(template: &str, key: &PrKey, row: &orch_store::PrRow) -> String {
+    let vars = match serde_json::from_value::<orch_forge::PrDetail>(row.detail.clone()) {
+        Ok(d) => {
+            let ev = ForgeEvent::ReviewRequested { pr: d.pr.clone() };
+            crate::rules::template_vars(&key.forge, "", &ev, &d)
+        }
+        Err(_) => {
+            let pr = &row.pr;
+            [
+                ("forge", key.forge.clone()),
+                ("repo", format!("{}/{}", key.owner, key.repo)),
+                ("repo.owner", key.owner.clone()),
+                ("repo.name", key.repo.clone()),
+                ("pr.number", key.number.to_string()),
+                ("pr.url", pr.html_url.clone()),
+                ("pr.author", pr.author.clone()),
+                ("pr.base_ref", pr.base_ref.clone()),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect()
+        }
+    };
+    crate::rules::render(template, &vars).trim().to_string()
+}
+
 fn open_feedback(detail: &serde_json::Value) -> String {
     let mut lines = Vec::new();
     if let Some(threads) = detail["threads"].as_array() {
@@ -951,6 +978,14 @@ impl AppState {
                     open_feedback(&row.detail)
                 ),
             ),
+        };
+        // `[pr_commands] review` (e.g. `/review-pr {{pr.url}}`) replaces the built-in review
+        // prompt when the user starts a review without one.
+        let default_prompt = match kind {
+            orch_core::TaskKind::Review if !self.config.pr_commands.review.trim().is_empty() => {
+                pr_command(&self.config.pr_commands.review, key, &row)
+            }
+            _ => default_prompt,
         };
         let task = self
             .create_task(crate::CreateTask {

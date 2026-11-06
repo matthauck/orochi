@@ -811,6 +811,13 @@ async fn done_releases_slot_and_trims_the_extra_one() {
         .as_str()
         .unwrap()
         .contains("uncommitted"));
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("scratch.txt"),
+        "names the files: {err}"
+    );
     let (st, done) = e
         .post(&format!("/api/tasks/{aid}/done?force=true"), Value::Null)
         .await;
@@ -857,6 +864,40 @@ async fn done_releases_slot_and_trims_the_extra_one() {
     assert_eq!(st, 200, "{d}");
     let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
     assert_eq!(slots[0]["state"], "free");
+}
+
+#[tokio::test]
+async fn done_with_a_deleted_worktree_needs_no_force() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let a = e.new_task(&rid, "task a").await;
+    let aid = a["id"].as_str().unwrap().to_string();
+    let av = e.wait_turns(&aid, 1).await;
+    let slot = e.slot_path(&rid, &av).await;
+    // The worktree is deleted by hand; something leaves an empty folder with settings behind.
+    let root = slot.parent().unwrap().parent().unwrap().to_path_buf();
+    git(
+        &root.join(".bare"),
+        &["worktree", "remove", "--force", slot.to_str().unwrap()],
+    );
+    std::fs::create_dir_all(slot.join(".claude")).unwrap();
+    std::fs::write(slot.join(".claude/settings.local.json"), "{}").unwrap();
+
+    let (st, done) = e.post(&format!("/api/tasks/{aid}/done"), json!({})).await;
+    assert_eq!(st, 200, "{done}");
+    assert!(done["done_at"].is_string());
+    assert!(done["slot_id"].is_null());
+    assert!(!slot.exists(), "the leftover folder was removed");
+    let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
+    assert!(
+        slots
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["path"].as_str() != slot.to_str()),
+        "{slots}"
+    );
 }
 
 #[tokio::test]

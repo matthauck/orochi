@@ -869,12 +869,12 @@ async fn open_review_task_checks_out_pr_head() {
     assert!(path.join("pr_file.rs").is_file());
     assert!(v["base_commit"].is_string());
 
-    // Read-only permission mode for review tasks, default review prompt is not the PR body.
+    // Read-only permission mode for review tasks; the first message is the `[pr_commands]
+    // review` slash command with the PR's URL (not the PR body).
     let specs = e.fake_harness.specs();
     assert_eq!(specs.last().unwrap().permission_mode, "plan");
     let prompt = specs.last().unwrap().initial_prompt.clone().unwrap();
-    assert!(prompt.contains("read-only review"));
-    assert!(prompt.contains("origin/main"));
+    assert_eq!(prompt, "/review-pr https://example.test/origin/proj/pull/1");
 
     // The PR now lists the task; a second review task is a conflict, a work task is fine.
     let (_, pr) = e.get("/api/prs/github/origin/proj/1").await;

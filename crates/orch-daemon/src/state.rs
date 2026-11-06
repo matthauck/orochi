@@ -74,6 +74,10 @@ pub struct AppState {
     /// Loaded `rules.toml` (M4); empty until [`AppState::reload_rules`].
     pub(crate) rules: Mutex<Arc<crate::rule_engine::RuleSet>>,
     /// Feed of forge events to the rule engine, once started.
+    /// Debounced rule firings waiting for a quiet period: key `rule|PR` -> (latest event, due).
+    pub(crate) rule_pending: Mutex<
+        std::collections::HashMap<String, (crate::rule_engine::ForgeNote, std::time::Instant)>,
+    >,
     pub(crate) rule_tx:
         Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::rule_engine::ForgeNote>>>,
     /// Webhook-triggered PR refreshes waiting to run, keyed (forge id, PR).
@@ -128,6 +132,7 @@ impl AppState {
             notify: Mutex::new(None),
             rules: Mutex::new(Arc::new(Default::default())),
             rule_tx: Mutex::new(None),
+            rule_pending: Mutex::new(Default::default()),
             webhook_pending: Mutex::new(Default::default()),
             draft_lock: tokio::sync::Mutex::new(()),
             declined_resets: Mutex::new(HashMap::new()),
