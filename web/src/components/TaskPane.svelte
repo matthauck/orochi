@@ -84,7 +84,18 @@
 {:else if ui.prRef}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
     {@render head('Pull request', `${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`, true)}
-    <div class="body">{#key `${ui.prRef.forge}/${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`}<PrDetail ref={ui.prRef} />{/key}</div>
+    <div class="body">{#key `${ui.prRef.forge}/${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`}
+      <svelte:boundary onerror={(e) => console.error('PR view failed to render', e)}>
+        <PrDetail ref={ui.prRef} />
+        {#snippet failed(error, reset)}
+          <div class="state crash">
+            <p>This pull request could not be displayed.</p>
+            <pre class="mono">{error instanceof Error ? (error.stack ?? error.message) : String(error)}</pre>
+            <button onclick={reset}>Retry</button>
+          </div>
+        {/snippet}
+      </svelte:boundary>
+    {/key}</div>
   </div>
 {:else if ui.taskId && !task}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
@@ -239,6 +250,7 @@
   .head:not(.tall) { border-bottom: 1px solid var(--border); }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .state { padding: var(--sp-5); color: var(--fg-dim); }
+  .crash pre { white-space: pre-wrap; font-size: 12px; color: var(--err, var(--fg)); max-height: 40vh; overflow: auto; }
   .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-dim); gap: var(--sp-1); text-align: center; padding: var(--sp-5); }
   .glyph { font-size: 34px; color: var(--border-strong); line-height: 1; margin-bottom: var(--sp-2); }
   .empty .lead { margin: 0; font-size: var(--fs-lg); color: var(--fg); font-weight: 600; }
