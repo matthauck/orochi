@@ -116,7 +116,9 @@
 <style>
   /* overflow: clip (not hidden) keeps the rounded corners without breaking the sticky header */
   .file { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 14px; background: var(--bg-elev); overflow: clip; }
-  header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: var(--bg-sunk); border-bottom: 1px solid var(--border); position: sticky; top: var(--diff-sticky-top, 0px); z-index: 3; border-radius: 7px 7px 0 0; }
+  header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; min-height: 30px; box-sizing: border-box; background: var(--bg-sunk); border-bottom: 1px solid var(--border-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); position: sticky; top: var(--diff-sticky-top, 0px); z-index: 10; border-radius: 7px 7px 0 0; }
+  /* Keep programmatic scrolls (scrollIntoView, focus) from landing under the sticky header. */
+  .file :global([data-comment]), .file [data-anchor], .hh { scroll-margin-top: 36px; }
   .file.viewed header { color: var(--fg-dim); }
   .fold { padding: 0 6px; }
   .st { font: 700 var(--fs-xs) var(--mono); width: 16px; height: 16px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); }

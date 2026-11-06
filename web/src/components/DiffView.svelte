@@ -111,10 +111,12 @@
   function go(sel: string, dir: 1 | -1) {
     const o = offsets(sel);
     if (!o.length || !scroller) return;
+    // Non-file targets (hunks) must land just below the sticky file header, not under it.
+    const off = sel === '[data-file]' ? 0 : (scroller.querySelector<HTMLElement>('.file header')?.offsetHeight ?? 0);
     let t: { top: number } | undefined;
-    if (dir === 1) t = o.find((x) => x.top > 8);
-    else t = [...o].reverse().find((x) => x.top < -8) ?? o[0];
-    if (t) scroller.scrollBy({ top: t.top - 2, behavior: 'smooth' });
+    if (dir === 1) t = o.find((x) => x.top > off + 8);
+    else t = [...o].reverse().find((x) => x.top < off - 8) ?? o[0];
+    if (t) scroller.scrollBy({ top: t.top - off - 2, behavior: 'smooth' });
   }
   function onScroll() {
     const o = offsets('[data-file]');
@@ -176,7 +178,8 @@
     if (!el || !scroller) return;
     const sr = scroller.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    if (r.top < sr.top + 44) scroller.scrollBy({ top: r.top - sr.top - 60 });
+    const hh = scroller.querySelector<HTMLElement>('.file header')?.offsetHeight ?? 0;
+    if (r.top < sr.top + hh + 44) scroller.scrollBy({ top: r.top - sr.top - hh - 60 });
     else if (r.bottom > sr.bottom - 24) scroller.scrollBy({ top: r.bottom - sr.bottom + 60 });
   }
   function firstVisible(): LineAnchor | null {
@@ -483,13 +486,16 @@
   .orph { border: 1px solid var(--err); border-radius: 8px; margin-bottom: 12px; padding-bottom: 4px; background: var(--bg-elev); }
   .oh { padding: 4px 10px; color: var(--err); font-size: var(--fs-sm); font-weight: 600; }
   .scroll.dragging { user-select: none; }
-  .scroll { flex: 1; min-width: 0; overflow: auto; padding: 12px; }
+  /* No top padding here: sticky file headers must sit flush with the scrollport's top edge. The top gap lives in ::before and scrolls away. */
+  .scroll { flex: 1; min-width: 0; overflow: auto; padding: 0 12px 12px; }
+  .scroll::before { content: ''; display: block; height: 12px; }
   .msg { color: var(--fg-dim); padding: 30px; text-align: center; }
   .msg.err { color: var(--err); }
   @media (max-width: 800px) {
     .tree { position: absolute; z-index: 5; right: 0; width: 70%; height: 60%; box-shadow: var(--shadow); }
     .hide-sm { display: none; }
-    .scroll { padding: 6px; }
+    .scroll { padding: 0 6px 6px; }
+    .scroll::before { height: 6px; }
     .seg button { padding: 3px 6px; font-size: var(--fs-sm); }
   }
 </style>
