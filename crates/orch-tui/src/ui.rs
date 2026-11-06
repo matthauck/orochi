@@ -635,7 +635,9 @@ fn task_header(
     if let Some(b) = &t.task.branch {
         meta.push(b.clone());
     }
-    if let Some(n) = t.task.pr_number {
+    if let Some(p) = m.pr_for_task(t.task.id.as_str()) {
+        meta.push(format!("PR {}#{}", p.pr.repo, p.pr.number));
+    } else if let Some(n) = t.task.pr_number {
         meta.push(format!("PR #{n}"));
     }
     meta.push(format!(

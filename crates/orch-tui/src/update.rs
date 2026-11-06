@@ -1568,8 +1568,13 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         }
         "forge.poll" => fx.push(Effect::PollForge),
         "repo.discover" => fx.push(Effect::Discover),
-        "pr.review" | "pr.work" | "pr.forge" => {
+        "pr.review" | "pr.work" => {
             if let Some(Target::Pr(k)) = focus {
+                pr_action(m, &k, id, fx);
+            }
+        }
+        "pr.forge" => {
+            if let Some(k) = m.pr_target() {
                 pr_action(m, &k, id, fx);
             }
         }
@@ -2488,6 +2493,22 @@ pub(crate) mod tests {
         // A finished review no longer counts.
         m.tasks.get_mut("T2").unwrap().task.done_at = Some(m.now);
         assert_eq!(active_pr_task(&m, &k, TaskKind::Review), None);
+    }
+
+    #[test]
+    fn forge_opens_the_linked_pr_from_a_task() {
+        let mut m = sample_model();
+        let k = pr_key(&m.prs[0]);
+        let tid = m.tasks.keys().next().unwrap().to_string();
+        m.prs[0].task_ids = vec![tid.as_str().into()];
+        assert_eq!(m.pr_for_task(&tid).map(pr_key), Some(k.clone()));
+        let mut fx = vec![];
+        m.screen = Screen::Task(Box::new(TaskPane::new(&tid)));
+        assert_eq!(m.pr_target(), Some(k));
+        run_command(&mut m, "pr.forge", &mut fx);
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::OpenUrl(u) if u.ends_with("/pull/42"))));
     }
 
     #[test]

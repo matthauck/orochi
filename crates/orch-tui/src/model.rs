@@ -521,6 +521,22 @@ impl Model {
         self.prs.iter().find(|p| pr_key(p) == *key)
     }
 
+    /// The PR linked to a task (`PrView.task_ids`), if the forge has reported one.
+    pub fn pr_for_task(&self, task: &str) -> Option<&PrView> {
+        self.prs
+            .iter()
+            .find(|p| p.task_ids.iter().any(|t| t.as_str() == task))
+    }
+
+    /// The PR `pr.forge` opens: the focused PR, or the PR linked to the focused task.
+    pub fn pr_target(&self) -> Option<PrKey> {
+        match self.focus_target()? {
+            Target::Pr(k) => Some(k),
+            Target::Task(t) => self.pr_for_task(&t).map(pr_key),
+            _ => None,
+        }
+    }
+
     pub fn draft(&self, id: &str) -> Option<&Draft> {
         self.drafts.iter().find(|d| d.id.as_str() == id)
     }

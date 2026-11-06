@@ -172,7 +172,6 @@ export const COMMANDS: Command[] = [
 
   { id: 'tab.transcript', title: 'Tab: Transcript', category: 'Task', when: hasTask, run: () => setTab('transcript') },
   { id: 'tab.diff', title: 'Tab: Diff', category: 'Task', when: hasTask, run: () => setTab('diff') },
-  { id: 'tab.pr', title: 'Tab: PR', category: 'Task', when: hasTask, run: () => setTab('pr') },
 
   {
     id: 'composer.focus', title: 'Write a message to the agent', category: 'Task', when: () => hasTask() && !currentTask()?.done_at,

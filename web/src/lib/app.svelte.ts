@@ -32,7 +32,8 @@ function lsSet(k: string, v: string) {
   try { localStorage.setItem(k, v); } catch { /* ignore */ }
 }
 
-export type Tab = 'transcript' | 'diff' | 'pr';
+import { asTab, type Tab } from './tabs';
+export type { Tab };
 /** Tabs inside the PR detail view. */
 export type PrTab = 'overview' | 'files';
 export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people';
@@ -918,7 +919,7 @@ export async function draftOpenPr(taskId: string) {
 
 export function setTab(t: Tab) {
   if (!ui.taskId) return;
-  ui.tab = t;
+  ui.tab = asTab(t);
 }
 
 export function toggleLayout() {

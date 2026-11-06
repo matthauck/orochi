@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isQuestionTool } from '../lib/questions';
-  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, openPr, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, draftOpenPr, draftPush, interrupt, markDone, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
@@ -57,7 +57,7 @@
     el?.classList.add('flash');
     setTimeout(() => el?.classList.remove('flash'), 1400);
   }
-  const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'], ['pr', 'PR', '3']] as const;
+  const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2']] as const;
   // Every pending prompt of this task is an AskUserQuestion: say "Has a question", not "Needs approval".
   const onlyQuestions = $derived.by(() => {
     const ps = Object.values(store.permissions).filter((p) => p.task_id === task?.id);
@@ -126,7 +126,7 @@
                 <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
               {/if}
               <button onclick={() => draftPush(task.id)} title="Draft a push of this branch for approval (:push)">Push…</button>
-              <button onclick={() => draftOpenPr(task.id)} title="Draft a pull request for approval (:pr open)">Open PR…</button>
+              {#if !linkedPr && !task.pr_number}<button onclick={() => draftOpenPr(task.id)} title="Draft a pull request for approval (:pr open)">Open PR…</button>{/if}
               <button class="done" onclick={() => markDone(task.id)} title="Mark done and release the slot (D)">Mark done</button>
             {:else}
               {#if task.archived_at}
@@ -147,13 +147,13 @@
             {#if !linkedPr && task.pr_number}<span>PR #{task.pr_number}</span>{/if}
           </div>
           {#if linkedPr}
-            <button class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" onclick={() => openPr(linkedPr)}
-              title="{task.kind === 'review' ? 'Reviewing' : 'Working on'} {prLabel(linkedPr)}: {linkedPr.title}. Open the pull request.">
+            <a class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" href={linkedPr.html_url} target="_blank" rel="noopener"
+              title="{task.kind === 'review' ? 'Reviewing' : 'Working on'} {prLabel(linkedPr)}: {linkedPr.title}. Open on the forge.">
               <i></i><span class="verb">{task.kind === 'review' ? 'Reviewing' : 'PR'}</span>
               <span class="ref">{linkedPr.repo}#{linkedPr.number}</span>
-              <span class="ptitle">{linkedPr.title}</span>
+              {#if task.kind === 'review'}<span class="ptitle">{linkedPr.title}</span>{/if}
               <span class="go" aria-hidden="true">↗</span>
-            </button>
+            </a>
           {/if}
           <UsageMeter usage={task.usage} />
           {#if eff}
@@ -178,18 +178,8 @@
     <div class="body">
       {#if ui.tab === 'transcript'}
         {#key task.id}<Transcript {task} />{/key}
-      {:else if ui.tab === 'diff'}
-        {#key task.id}<DiffView {task} />{/key}
       {:else}
-        {#if linkedPr}
-          {#key task.id}<PrDetail ref={linkedPr} />{/key}
-        {:else}
-          <div class="placeholder">
-            <h3>Pull request</h3>
-            {#if task.pr_number}<p>PR #{task.pr_number} is linked to this task, but the forge has not reported it yet.</p>
-            {:else}<p>No pull request is linked to this task. Use <strong>Open PR…</strong> to draft one.</p>{/if}
-          </div>
-        {/if}
+        {#key task.id}<DiffView {task} />{/key}
       {/if}
     </div>
     {#key task.id}<CommentTray {task} />{/key}
@@ -224,6 +214,7 @@
     font: inherit; font-size: var(--fs-sm); color: var(--fg); background: var(--bg-sunk);
     border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 10px; line-height: 22px; cursor: pointer;
   }
+  .prchip { text-decoration: none; color: inherit; }
   .prchip:hover { border-color: var(--accent); }
   .prchip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
   .prchip.st-draft i { background: var(--fg-faint); }
@@ -258,7 +249,6 @@
   .empty .lead { margin: 0; font-size: var(--fs-lg); color: var(--fg); font-weight: 600; }
   .empty .hint { margin: 0; color: var(--fg-faint); font-size: var(--fs-sm); }
   .placeholder { padding: var(--sp-5); color: var(--fg-dim); max-width: var(--measure); }
-  .placeholder h3 { margin: 0 0 var(--sp-2); color: var(--fg); font-size: var(--fs-md); }
   @media (max-width: 800px) {
     .back { display: block; }
     .r1 { flex-direction: column; gap: var(--sp-2); }

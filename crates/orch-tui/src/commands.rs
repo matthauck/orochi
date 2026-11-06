@@ -240,7 +240,8 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "task.snooze" => matches!(m.focus_target(), Some(Target::Task(_) | Target::Pr(_))),
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
         "draft.approve" | "draft.discard" => m.focused_draft().is_some(),
-        "pr.review" | "pr.work" | "pr.forge" => matches!(m.focus_target(), Some(Target::Pr(_))),
+        "pr.review" | "pr.work" => matches!(m.focus_target(), Some(Target::Pr(_))),
+        "pr.forge" => m.pr_target().is_some(),
         "list.filter" | "task.open" => !in_task(m),
         _ => true,
     }

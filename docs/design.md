@@ -323,7 +323,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `ctrl-r` · `space r` | rename the task (inline in the web header, a one-line input in the TUI) |
 | `n` | new task: repo picker, then prompt |
 | `enter` | open task |
-| `1` `2` `3` | transcript · diff · PR tab |
+| `1` `2` | transcript · diff tab |
 | `i` … `esc` | write a message to the agent |
 | `y` · `x` | approve · deny the focused permission or draft |
 | `ctrl-c` | interrupt the agent |
