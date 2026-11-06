@@ -26,7 +26,7 @@ pub use settings::{EffectiveSettings, Resolved, SettingSource};
 pub use subwork::{
     SubWork, SubWorkActivity, SubWorkEvent, SubWorkKind, SubWorkStatus, SubWorkTracker,
 };
-pub use transcript::{TranscriptEntry, TranscriptKind};
+pub use transcript::{RestoredMessage, TranscriptEntry, TranscriptKind, WithdrawReason};
 pub use turn::{derive_turn, TurnInputs};
 
 /// All timestamps are UTC, serialized as RFC 3339 strings.

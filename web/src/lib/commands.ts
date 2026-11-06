@@ -186,6 +186,13 @@ export const COMMANDS: Command[] = [
     when: () => hasTask() && !currentTask()?.done_at && !window.getSelection()?.toString(),
     run: () => void interrupt(ui.taskId!),
   },
+  {
+    // Not bound in the keymap: App.svelte fires it when Esc is pressed twice within 500ms outside text
+    // fields (the first Esc still acts at once, e.g. pane.back), and only if the open task is running.
+    id: 'task.interrupt.esc', title: 'Interrupt the agent (esc esc)', category: 'Task', hidden: true,
+    when: () => hasTask() && !currentTask()?.done_at && currentTask()?.agent_state === 'running',
+    run: () => void interrupt(ui.taskId!),
+  },
   { id: 'task.done', title: 'Mark done and release slot', category: 'Task', when: () => { const id = (ui.focus === 'list' ? cursorItem()?.taskId : null) ?? ui.taskId; return !!id && !store.tasks[id]?.done_at; }, run: () => void markDone((ui.focus === 'list' ? cursorItem()?.taskId : null) ?? ui.taskId!) },
   { id: 'task.rename', title: 'Rename task', category: 'Task', when: () => !!targetTask(), run: startRename },
   { id: 'task.set_mode', title: 'Task: set permission mode…', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },

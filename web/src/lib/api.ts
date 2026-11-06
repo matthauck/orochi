@@ -138,7 +138,10 @@ export interface Api {
   updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>> & { title?: string }): Promise<TaskView>;
   options(): Promise<Options>;
   sendMessage(id: string, text: string): Promise<{ queued: boolean; entry: TranscriptEntry }>;
-  interrupt(id: string): Promise<{ ok: boolean }>;
+  /** Interrupts the turn; queued (undelivered) messages are withdrawn and returned. */
+  interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string }> }>;
+  /** Take back one queued message (409 if it was already delivered). */
+  withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string }> }>;
   markDone(id: string, force?: boolean): Promise<TaskView>;
   archiveTask(id: string): Promise<TaskView>;
   unarchiveTask(id: string): Promise<TaskView>;
@@ -324,6 +327,7 @@ export function createHttpApi(): Api {
     options: () => req('GET', '/api/options'),
     sendMessage: (id, text) => req('POST', `/api/tasks/${id}/messages`, { text }),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
+    withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
     markDone: (id, force = false) => req('POST', `/api/tasks/${id}/done`, { force }),
     archiveTask: (id) => req('POST', `/api/tasks/${id}/archive`),
     unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),

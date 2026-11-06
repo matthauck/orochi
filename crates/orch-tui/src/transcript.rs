@@ -190,16 +190,37 @@ pub fn transcript_lines(
     };
     for e in entries {
         match &e.kind {
-            TranscriptKind::UserMessage { text, queued } => {
+            TranscriptKind::UserMessage {
+                text,
+                queued,
+                withdrawn,
+            } => {
                 gap(&mut out, &mut last_blank);
+                let note = if *withdrawn {
+                    "  (withdrawn, back in your message box)"
+                } else if *queued {
+                    "  (queued, sent when the agent finishes)"
+                } else {
+                    ""
+                };
                 out.push(Line::from(vec![
                     heading("you", Color::Cyan),
-                    Span::styled(if *queued { "  (queued steer)" } else { "" }, dim),
+                    Span::styled(note, dim),
                 ]));
+                let (bar, body) = if *withdrawn {
+                    (
+                        Style::new().fg(Color::DarkGray),
+                        Style::new()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::CROSSED_OUT),
+                    )
+                } else {
+                    (Style::new().fg(Color::Cyan), Style::new())
+                };
                 for l in wrap(text, body_w) {
                     out.push(Line::from(vec![
-                        Span::styled("▌ ", Style::new().fg(Color::Cyan)),
-                        Span::raw(l),
+                        Span::styled("▌ ", bar),
+                        Span::styled(l, body),
                     ]));
                 }
                 last_blank = false;
@@ -536,6 +557,7 @@ mod tests {
                 TranscriptKind::UserMessage {
                     text: "go".into(),
                     queued: false,
+                    withdrawn: false,
                 },
             ),
             e(
@@ -613,6 +635,7 @@ mod tests {
                 TranscriptKind::UserMessage {
                     text: "fix it".into(),
                     queued: false,
+                    withdrawn: false,
                 },
             ),
             e(

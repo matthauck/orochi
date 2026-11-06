@@ -113,6 +113,7 @@ impl AppState {
                 TranscriptKind::UserMessage {
                     text: req.prompt,
                     queued: false,
+                    withdrawn: false,
                 },
             )
             .await?;

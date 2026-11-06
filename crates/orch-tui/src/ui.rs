@@ -149,7 +149,7 @@ fn draw_footer(f: &mut Frame, area: Rect, m: &Model) {
             "v/c line comments · [f ]f files · [t ]t turns · space c tray · 1/2 tabs · esc back"
         }
         Screen::Task(_) => {
-            "i message · y/x approve/deny · 1/2 tabs · ^c interrupt · o helix · w web · esc back"
+            "i message · y/x approve/deny · 1/2 tabs · ^c interrupt (esc in the message input too) · o helix · w web · esc back"
         }
     };
     let l = left.width();
@@ -1187,7 +1187,7 @@ pub fn help_lines(m: &Model) -> Vec<Line<'static>> {
         ]));
     }
     out.push(Line::raw(""));
-    out.push(Line::styled("In inputs: enter submit · esc cancel · ^u clear · ^w delete word. q quits (ctrl-c never does; it interrupts the agent).", DIM));
+    out.push(Line::styled("In inputs: enter submit · esc cancel · ^u clear · ^w delete word. esc while the agent runs interrupts and restores queued text. q quits (ctrl-c never does; it interrupts the agent).", DIM));
     out
 }
 
@@ -1273,6 +1273,7 @@ mod tests {
                         TranscriptKind::UserMessage {
                             text: "fix the flaky test".into(),
                             queued: false,
+                            withdrawn: false,
                         },
                     ),
                     mk(

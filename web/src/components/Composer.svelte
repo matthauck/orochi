@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { interrupt, sendMessage, ui } from '../lib/app.svelte';
+  import { interrupt, sendMessage, store, ui, withdrawMessage } from '../lib/app.svelte';
+  import { appendRestored, queuedOf } from '../lib/interrupt';
   import type { TaskView } from '../lib/types';
 
   let { task }: { task: TaskView } = $props();
@@ -41,6 +42,37 @@
     }
   });
 
+  // Texts handed back by an interrupt / withdraw are appended (blank line between), caret at the end;
+  // focus is left alone: if the box had it, it keeps it.
+  let seenRestore = ui.restore.tick;
+  $effect(() => {
+    const r = ui.restore;
+    if (r.tick === seenRestore) return;
+    seenRestore = r.tick;
+    untrack(() => {
+      if (r.taskId !== task.id) {
+        saveDraft(r.taskId, appendRestored(loadDraft(r.taskId), r.texts));
+        return;
+      }
+      text = appendRestored(text, r.texts);
+      queueMicrotask(() => {
+        autosize();
+        el?.setSelectionRange(text.length, text.length);
+      });
+    });
+  });
+
+  // One Esc / ctrl-c interrupts while the agent works; the next Esc (or one after it stopped) leaves the box.
+  let interruptSent = false;
+  $effect(() => {
+    if (!running) interruptSent = false;
+  });
+  function interruptOnce() {
+    interruptSent = true;
+    void interrupt(task.id);
+  }
+
+  const queuedCount = $derived(queuedOf(store.transcripts[task.id]).length);
   const multiline = $derived(text.includes('\n'));
   const canSend = $derived(!!text.trim() && !sending);
 
@@ -68,11 +100,24 @@
   });
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      el?.blur();
       e.stopPropagation();
+      if (e.isComposing) return;
+      if (running && !interruptSent) {
+        e.preventDefault();
+        interruptOnce();
+      } else el?.blur();
+    } else if (e.key === 'c' && e.ctrlKey && !e.metaKey && !e.altKey && running && el && el.selectionStart === el.selectionEnd) {
+      // ctrl-c with nothing selected interrupts (with a selection it stays a copy; cmd-c always copies)
+      e.preventDefault();
+      interruptOnce();
     } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
       void send();
+    } else if (e.key === 'ArrowUp' && !text && queuedOf(store.transcripts[task.id]).length) {
+      // pull the latest still-queued message back for editing (it has not been delivered yet)
+      e.preventDefault();
+      const q = queuedOf(store.transcripts[task.id]);
+      void withdrawMessage(task.id, q[q.length - 1].seq);
     } else if (e.key === 'ArrowUp' && !text && lastSent[task.id]) {
       e.preventDefault();
       text = lastSent[task.id];
@@ -95,14 +140,14 @@
       onkeydown={onKey}
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
-      aria-label={running ? 'Steer the agent' : 'Message the agent'}
-      placeholder={running ? 'Steer the agent…' : 'Message the agent…'}
+      aria-label={running ? 'Queue a message for the agent' : 'Message the agent'}
+      placeholder={running ? 'Queue a message (sent when the agent finishes)…' : 'Message the agent…'}
       spellcheck="true"
     ></textarea>
     <div class="bar">
       <span class="hint">
         {#if running}
-          <span class="live" aria-hidden="true"></span> Working · your message waits until it can read it
+          <span class="live" aria-hidden="true"></span> Working<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span>messages wait until it finishes{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
           <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd> leave
         {:else}
@@ -111,12 +156,12 @@
       </span>
       <span class="actions">
         {#if running}
-          <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">
+          <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt: esc in the message box, esc esc elsewhere, ctrl-c. Queued messages come back into the box.">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg>
             Interrupt
           </button>
         {/if}
-        <button class="send" class:ready={canSend} disabled={!canSend} onclick={send} title={running ? 'Steer (enter)' : 'Send (enter)'} aria-label={running ? 'Steer' : 'Send'}>
+        <button class="send" class:ready={canSend} disabled={!canSend} onclick={send} title={running ? 'Queue (enter): sent when the agent finishes' : 'Send (enter)'} aria-label={running ? 'Queue message' : 'Send'}>
           {#if sending}
             <span class="spin" aria-hidden="true"></span>
           {:else}

@@ -99,6 +99,8 @@ export const ui = $state({
   /** GET /api/options (allowed values + defaults); fallback until loaded. */
   options: FALLBACK_OPTIONS as Options,
   composerTick: 0,
+  /** Texts handed back by an interrupt / withdraw; the open composer for `taskId` appends them (see Composer). */
+  restore: { taskId: '', texts: [] as string[], tick: 0 },
   /** Task whose title is being edited inline in the pane header. */
   renaming: null as string | null,
   layout: (lsGet('orch.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
@@ -929,9 +931,30 @@ export async function sendMessage(taskId: string, text: string): Promise<boolean
   return !!r;
 }
 
+/** Interrupt the agent. Queued messages it had not read come back into the message box. */
 export async function interrupt(taskId: string) {
   const r = await guard(api.interrupt(taskId));
-  if (r) toast('Interrupted');
+  if (!r) return;
+  const n = r.restored?.length ?? 0;
+  if (n) restoreToComposer(taskId, r.restored.map((m) => m.text));
+  toast(n ? `Interrupted; ${n === 1 ? 'your queued message is' : `${n} queued messages are`} back in the message box` : 'Interrupted');
+}
+
+/** Take back one queued message into the message box (it was not delivered yet). */
+export async function withdrawMessage(taskId: string, seq: number): Promise<boolean> {
+  try {
+    const r = await api.withdrawMessage(taskId, seq);
+    restoreToComposer(taskId, r.restored.map((m) => m.text));
+    return true;
+  } catch (e) {
+    toast(e instanceof ApiError && e.status === 409 ? 'Too late: the agent already has that message' : errMsg(e), e instanceof ApiError && e.status === 409 ? 'info' : 'error');
+    return false;
+  }
+}
+
+/** Ask the composer of `taskId` to append these texts (blank-line separated, caret at the end). */
+export function restoreToComposer(taskId: string, texts: string[]) {
+  ui.restore = { taskId, texts, tick: ui.restore.tick + 1 };
 }
 
 export async function markDone(taskId: string) {

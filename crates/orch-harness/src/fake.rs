@@ -31,6 +31,9 @@ struct Shared {
     started: AtomicUsize,
     resumed: Mutex<Vec<String>>,
     specs: Mutex<Vec<SessionSpec>>,
+    /// Event channels of opened sessions, so tests can end a turn that was scripted without
+    /// a `TurnEnd` (see `end_turns`).
+    live: Mutex<Vec<mpsc::WeakUnboundedSender<HarnessEvent>>>,
 }
 
 /// Scripted harness. Cloning shares state, so tests can keep a handle for assertions
@@ -73,6 +76,24 @@ impl FakeHarness {
         self.shared.interrupts.load(Ordering::SeqCst)
     }
 
+    /// Emit a normal `TurnEnd` on every opened session (for turns scripted without one).
+    pub fn end_turns(&self) {
+        for weak in self
+            .shared
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            if let Some(tx) = weak.upgrade() {
+                let _ = tx.send(HarnessEvent::TurnEnd {
+                    stop_reason: "end_turn".into(),
+                    usage: Usage::default(),
+                });
+            }
+        }
+    }
+
     pub fn started(&self) -> usize {
         self.shared.started.load(Ordering::SeqCst)
     }
@@ -107,6 +128,11 @@ impl FakeHarness {
             model: Some("fake".into()),
             tools: vec![],
         });
+        self.shared
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(tx.downgrade());
         let mut s = FakeSession {
             shared: self.shared.clone(),
             harness_id,

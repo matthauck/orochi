@@ -26,6 +26,13 @@ pub enum Event {
         state: AgentState,
         turn: Turn,
     },
+    /// Queued (undelivered) user messages were taken back; the matching transcript entries are
+    /// re-sent with `withdrawn: true`. A client that did not cause it can offer the texts again.
+    MessagesWithdrawn {
+        task_id: TaskId,
+        restored: Vec<crate::transcript::RestoredMessage>,
+        reason: crate::transcript::WithdrawReason,
+    },
     TranscriptAppended {
         entry: TranscriptEntry,
     },

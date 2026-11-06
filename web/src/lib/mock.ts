@@ -109,10 +109,10 @@ export function createMockApi(): Api {
   }
 
   /** Stream an assistant message in growing partial chunks (same seq/message_id). */
-  async function stream(tid: string, text: string) {
+  async function stream(tid: string, text: string, alive: () => boolean = () => true) {
     const mid = id('msg_');
     const entry = put(tid, { type: 'assistant_text', message_id: mid, text: '', partial: true });
-    for (let i = 0; i < text.length; ) {
+    for (let i = 0; i < text.length && alive(); ) {
       i = Math.min(text.length, i + 6 + Math.floor(Math.random() * 10));
       const e = entry as Extract<TranscriptEntry, { type: 'assistant_text' }>;
       e.text = text.slice(0, i);
@@ -123,12 +123,12 @@ export function createMockApi(): Api {
   }
 
   /** Stream an extended-thinking block (same seq, growing text), then close it with a duration. */
-  async function think(tid: string, text: string, ms = 2500) {
+  async function think(tid: string, text: string, ms = 2500, alive: () => boolean = () => true) {
     const t0 = Date.now();
     const entry = put(tid, { type: 'thinking', text: '', partial: true }) as Extract<TranscriptEntry, { type: 'thinking' }>;
     emit({ type: 'transcript_appended', entry: { ...entry } });
     const steps = 8;
-    for (let k = 1; k <= steps; k++) {
+    for (let k = 1; k <= steps && alive(); k++) {
       await sleep(ms / steps);
       entry.text = text.slice(0, Math.ceil((text.length * k) / steps));
       emit({ type: 'transcript_appended', entry: { ...entry } });
@@ -191,17 +191,59 @@ export function createMockApi(): Api {
     emit({ type: 'session_state_changed', task_id: tid, session_id: `SES-${tid}`, state, turn: 'me' });
   }
 
+  // Messages sent while a turn runs are held here (like the daemon does) and delivered when it ends.
+  const held: Record<string, number[]> = {};
+  const gens: Record<string, number> = {};
+
+  /** Hand held messages back (interrupt / withdraw): flag the entries, tell clients, return the texts. */
+  function withdrawHeld(tid: string, seqs: number[], reason: 'interrupt' | 'withdraw') {
+    const restored: Array<{ seq: number; text: string }> = [];
+    for (const seq of seqs) {
+      const e = transcripts[tid].find((x) => x.seq === seq);
+      if (!e || e.type !== 'user_message') continue;
+      e.queued = false;
+      e.withdrawn = true;
+      emit({ type: 'transcript_appended', entry: { ...e } });
+      restored.push({ seq, text: e.text });
+    }
+    if (restored.length) emit({ type: 'messages_withdrawn', task_id: tid, restored, reason });
+    return restored;
+  }
+
+  function deliverHeld(tid: string) {
+    const seqs = held[tid] ?? [];
+    held[tid] = [];
+    if (!seqs.length) return;
+    const texts: string[] = [];
+    for (const seq of seqs) {
+      const e = transcripts[tid].find((x) => x.seq === seq);
+      if (!e || e.type !== 'user_message') continue;
+      e.queued = false;
+      emit({ type: 'transcript_appended', entry: { ...e } });
+      texts.push(e.text);
+    }
+    void reply(tid, texts.join('\n\n'));
+  }
+
   async function reply(tid: string, userText: string) {
+    const gen = (gens[tid] = (gens[tid] ?? 0) + 1);
+    const alive = () => gens[tid] === gen;
     setTask(tid, { agent_state: 'running', turn: 'agent' });
     await sleep(500);
-    await think(tid, 'The user wants a quick look at the code. Start with a grep, then summarise what is there.', 1800);
-    await stream(tid, `Understood: "${userText.slice(0, 60)}". Let me take a look at the relevant code.`);
+    if (!alive()) return;
+    await think(tid, 'The user wants a quick look at the code. Start with a grep, then summarise what is there.', 1800, alive);
+    if (!alive()) return;
+    await stream(tid, `Understood: "${userText.slice(0, 60)}". Let me take a look at the relevant code.`, alive);
+    if (!alive()) return;
     const tu = id('toolu_');
     push(tid, { type: 'tool_use', tool_use_id: tu, name: 'Grep', input: { pattern: userText.split(' ')[0] || 'todo', path: 'src' } });
-    await sleep(700);
+    await sleep(4500); // long enough to try queueing a message and interrupting
+    if (!alive()) return;
     push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'src/config.rs:12\nsrc/main.rs:4' });
-    await stream(tid, 'Found two relevant places. I made the change and the build is green. (This reply is simulated by the mock backend.)');
+    await stream(tid, 'Found two relevant places. I made the change and the build is green. (This reply is simulated by the mock backend.)', alive);
+    if (!alive()) return;
     await finishTurn(tid);
+    deliverHeld(tid);
   }
 
   // ---------------- seed data ----------------
@@ -487,16 +529,32 @@ export function createMockApi(): Api {
       const t = get(tid);
       const queued = t.agent_state === 'running';
       const entry = push(tid, { type: 'user_message', text, queued });
-      if (!queued) void reply(tid, text);
+      if (queued) (held[tid] ??= []).push(entry.seq);
+      else void reply(tid, text);
       return { queued, entry };
     },
     async interrupt(tid) {
       const t = get(tid);
+      const restored = withdrawHeld(tid, held[tid] ?? [], 'interrupt');
+      held[tid] = [];
       if (t.agent_state === 'running') {
-        push(tid, { type: 'system', level: 'warning', text: 'Interrupted by user' });
+        gens[tid] = (gens[tid] ?? 0) + 1; // stops the simulated reply
+        const last = transcripts[tid][transcripts[tid].length - 1];
+        if (last?.type === 'assistant_text' && last.partial) {
+          last.partial = false;
+          emit({ type: 'transcript_appended', entry: { ...last } });
+        }
+        push(tid, { type: 'system', level: 'info', text: 'turn interrupted' });
         setTask(tid, { agent_state: 'idle', turn: 'me' });
       }
-      return { ok: true };
+      return { ok: true, restored };
+    },
+    async withdrawMessage(tid, seq) {
+      get(tid);
+      const list = held[tid] ?? [];
+      if (!list.includes(seq)) throw new ApiError(409, 'conflict', 'message is not queued (already delivered or withdrawn)');
+      held[tid] = list.filter((x) => x !== seq);
+      return { restored: withdrawHeld(tid, [seq], 'withdraw') };
     },
     async markDone(tid) {
       get(tid);
@@ -658,7 +716,8 @@ export function createMockApi(): Api {
       const sentAt = now();
       for (const c of sorted) Object.assign(c, { status: 'sent', sent_at: sentAt, sent_in_turn: t.turn_count + 1 });
       emit({ type: 'comments_sent', task_id: tid, comment_ids: sorted.map((c) => c.id), comments: sorted.map((c) => ({ ...c })), message_text, queued });
-      if (!queued) void reply(tid, 'review comments');
+      if (queued) (held[tid] ??= []).push(entry.seq);
+      else void reply(tid, 'review comments');
       return { message_text, comment_ids: sorted.map((c) => c.id), queued, entry: { ...entry } };
     },
     async usage() {

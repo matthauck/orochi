@@ -4,7 +4,7 @@
 use crate::error::{ApiError, ApiResult};
 use crate::state::{lock, AppState};
 use futures::StreamExt;
-use orch_core::transcript::SystemLevel;
+use orch_core::transcript::{RestoredMessage, SystemLevel, WithdrawReason};
 use orch_core::{
     AgentState, Event, Session, SessionId, Slot, Task, TaskId, TranscriptEntry, TranscriptKind,
     Usage,
@@ -32,6 +32,9 @@ pub(crate) enum Cmd {
         reply: oneshot::Sender<Result<(), String>>,
     },
     Interrupt,
+    /// Deliver held messages now if no turn is running (closes the race where a message was
+    /// held just as the turn ended).
+    DeliverHeld,
     Shutdown {
         mode: ExitMode,
         reply: oneshot::Sender<()>,
@@ -49,11 +52,23 @@ pub struct SessionHandle {
     exit_mode: Mutex<Option<ExitMode>>,
     /// Task settings changed mid-turn: recycle the process when the turn ends.
     restart_pending: AtomicBool,
+    /// Messages the user sent while a turn was running, `(transcript seq, text)`. They are not
+    /// written to claude (its stdin queue cannot be taken back, and survives an interrupt, see
+    /// PROTOCOL.md), so interrupt / withdraw can return them. Delivered when the turn ends.
+    held: Mutex<Vec<(u64, String)>>,
 }
 
 impl SessionHandle {
     pub fn running(&self) -> bool {
         self.pending_turns.load(Ordering::SeqCst) > 0
+    }
+
+    fn has_held(&self) -> bool {
+        !lock(&self.held).is_empty()
+    }
+
+    fn take_held(&self) -> Vec<(u64, String)> {
+        std::mem::take(&mut *lock(&self.held))
     }
 
     /// Ask the runner to recycle the process (new flags) once the running turn ends.
@@ -165,6 +180,7 @@ impl AppState {
             last_activity: Mutex::new(Instant::now()),
             exit_mode: Mutex::new(None),
             restart_pending: AtomicBool::new(false),
+            held: Mutex::new(Vec::new()),
         });
         lock(&self.sessions).insert(task.id.clone(), handle.clone());
         let runner = Runner {
@@ -175,6 +191,7 @@ impl AppState {
             think_started: None,
             turn_errored: false,
             last_text: String::new(),
+            deliver_held: false,
         };
         tokio::spawn(runner.run(hs, rx));
         Ok(handle)
@@ -218,7 +235,9 @@ impl AppState {
             return Err(ApiError::BadRequest("text must not be empty".into()));
         }
         let handle = self.ensure_session(task_id).await?;
-        let queued = handle.running();
+        // Held while a turn runs (or while earlier held messages are about to be delivered, to
+        // keep the order); delivered when the turn ends.
+        let queued = handle.running() || handle.has_held();
         let entry = self
             .store
             .append_transcript(
@@ -227,17 +246,25 @@ impl AppState {
                 TranscriptKind::UserMessage {
                     text: text.clone(),
                     queued,
+                    withdrawn: false,
                 },
             )
             .await?;
         self.publish(Event::TranscriptAppended {
             entry: entry.clone(),
         });
-        handle.begin_turn();
-        if !queued {
-            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
-                .await;
+        if queued {
+            lock(&handle.held).push((entry.seq, text));
+            // The turn may have ended between the check above and the push.
+            if !handle.running() {
+                let _ = handle.tx.send(Cmd::DeliverHeld);
+            }
+            self.emit_task_updated_quiet(task_id).await;
+            return Ok((true, entry));
         }
+        handle.begin_turn();
+        self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+            .await;
         let (reply, rx) = oneshot::channel();
         if handle.tx.send(Cmd::Send { text, reply }).is_err() {
             handle.end_turn();
@@ -260,18 +287,142 @@ impl AppState {
             }
             Err(_) => return Err(ApiError::Conflict("session ended".into())),
         }
-        Ok((queued, entry))
+        Ok((false, entry))
     }
 
-    /// Interrupt the running turn (no-op when idle or no process).
-    pub async fn interrupt(&self, task_id: &TaskId) -> ApiResult<()> {
-        self.store.get_task(task_id).await?;
-        if let Some(h) = self.session_handle(task_id) {
-            if h.running() {
-                let _ = h.tx.send(Cmd::Interrupt);
+    /// Mark held messages as withdrawn (the agent never saw them), broadcast, and return their
+    /// texts so the caller can hand them back to the user.
+    pub(crate) async fn withdraw_entries(
+        &self,
+        task_id: &TaskId,
+        items: Vec<(u64, String)>,
+        reason: WithdrawReason,
+    ) -> Vec<RestoredMessage> {
+        let mut restored = Vec::with_capacity(items.len());
+        for (seq, text) in items {
+            match self.store.get_transcript_entry(task_id, seq).await {
+                Ok(Some(mut e)) => {
+                    if let TranscriptKind::UserMessage {
+                        queued, withdrawn, ..
+                    } = &mut e.kind
+                    {
+                        *queued = false;
+                        *withdrawn = true;
+                    }
+                    match self.store.upsert_transcript(&e).await {
+                        Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
+                        Err(err) => tracing::warn!(error = %err, "withdraw: upsert failed"),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => tracing::warn!(error = %err, "withdraw: lookup failed"),
+            }
+            restored.push(RestoredMessage { seq, text });
+        }
+        if !restored.is_empty() {
+            self.publish(Event::MessagesWithdrawn {
+                task_id: task_id.clone(),
+                restored: restored.clone(),
+                reason,
+            });
+        }
+        restored
+    }
+
+    /// Mark a held message as delivered (no longer `queued`).
+    async fn mark_delivered(&self, task_id: &TaskId, seq: u64) {
+        if let Ok(Some(mut e)) = self.store.get_transcript_entry(task_id, seq).await {
+            if let TranscriptKind::UserMessage { queued, .. } = &mut e.kind {
+                *queued = false;
+            }
+            match self.store.upsert_transcript(&e).await {
+                Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
+                Err(err) => tracing::warn!(error = %err, "mark delivered: upsert failed"),
             }
         }
-        Ok(())
+    }
+
+    /// Re-send messages held by a session that was recycled for new settings. Boxed: it is
+    /// reached from the runner task that `spawn_session` spawns.
+    fn redeliver_held(
+        self: Arc<Self>,
+        task_id: TaskId,
+        items: Vec<(u64, String)>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if items.is_empty() {
+                return;
+            }
+            let handle = match self.ensure_session(&task_id).await {
+                Ok(h) => h,
+                Err(e) => {
+                    tracing::warn!(%task_id, error = %e, "redeliver held messages failed");
+                    self.withdraw_entries(&task_id, items, WithdrawReason::SessionEnded)
+                        .await;
+                    return;
+                }
+            };
+            let text = items
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, &task_id, AgentState::Running)
+                .await;
+            let (reply, rx) = oneshot::channel();
+            let ok =
+                handle.tx.send(Cmd::Send { text, reply }).is_ok() && matches!(rx.await, Ok(Ok(())));
+            if ok {
+                for (seq, _) in &items {
+                    self.mark_delivered(&task_id, *seq).await;
+                }
+            } else {
+                handle.end_turn();
+                self.withdraw_entries(&task_id, items, WithdrawReason::SessionEnded)
+                    .await;
+                self.set_agent_state(&handle.session_id, &task_id, AgentState::Errored)
+                    .await;
+            }
+        })
+    }
+
+    /// Interrupt the running turn (no-op when idle or no process). Messages queued behind the
+    /// turn that the agent has not seen are withdrawn and returned, so they are not delivered.
+    pub async fn interrupt(&self, task_id: &TaskId) -> ApiResult<Vec<RestoredMessage>> {
+        self.store.get_task(task_id).await?;
+        let Some(h) = self.session_handle(task_id) else {
+            return Ok(vec![]);
+        };
+        // Take the held messages first so the turn end that the interrupt causes finds none.
+        let restored = self
+            .withdraw_entries(task_id, h.take_held(), WithdrawReason::Interrupt)
+            .await;
+        if h.running() {
+            let _ = h.tx.send(Cmd::Interrupt);
+        }
+        Ok(restored)
+    }
+
+    /// Take back one queued message that has not been delivered yet.
+    pub async fn withdraw_message(&self, task_id: &TaskId, seq: u64) -> ApiResult<RestoredMessage> {
+        self.store.get_task(task_id).await?;
+        let taken = self.session_handle(task_id).and_then(|h| {
+            let mut held = lock(&h.held);
+            let i = held.iter().position(|(s, _)| *s == seq)?;
+            Some(held.remove(i))
+        });
+        let Some(item) = taken else {
+            return Err(ApiError::Conflict(
+                "message is not queued (already delivered or withdrawn)".into(),
+            ));
+        };
+        let mut r = self
+            .withdraw_entries(task_id, vec![item], WithdrawReason::Withdraw)
+            .await;
+        self.emit_task_updated_quiet(task_id).await;
+        r.pop()
+            .ok_or_else(|| ApiError::Internal("withdraw failed".into()))
     }
 
     /// Shut one session process down and wait for it.
@@ -395,6 +546,24 @@ impl AppState {
                     "daemon restarted while a turn was in progress; the turn was interrupted",
                 )
                 .await;
+                // Messages queued behind that turn only lived in memory: hand them back.
+                let stale: Vec<(u64, String)> = self
+                    .store
+                    .list_transcript(&task.id, 0, None)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|e| match e.kind {
+                        TranscriptKind::UserMessage {
+                            text,
+                            queued: true,
+                            withdrawn: false,
+                        } => Some((e.seq, text)),
+                        _ => None,
+                    })
+                    .collect();
+                self.withdraw_entries(&task.id, stale, WithdrawReason::SessionEnded)
+                    .await;
                 self.set_agent_state(&s.id, &task.id, AgentState::Idle)
                     .await;
             }
@@ -433,6 +602,8 @@ struct Runner {
     turn_errored: bool,
     /// Text of the current turn's assistant output (for the turn summary).
     last_text: String,
+    /// The turn just ended with held messages waiting: the run loop delivers them next.
+    deliver_held: bool,
 }
 
 impl Runner {
@@ -463,6 +634,11 @@ impl Runner {
                             self.turn_errored = false;
                             let r = session.send(UserMessage::text(text)).await.map_err(|e| e.to_string());
                             let _ = reply.send(r);
+                        }
+                        Cmd::DeliverHeld => {
+                            if !self.handle.running() {
+                                self.deliver_held(session.as_mut()).await;
+                            }
                         }
                         Cmd::Interrupt => {
                             if let Err(e) = session.interrupt().await {
@@ -496,7 +672,12 @@ impl Runner {
                 ev = events.next() => {
                     match ev {
                         Some(HarnessEvent::Exited { code: c }) => { code = c; break; }
-                        Some(ev) => self.on_event(ev).await,
+                        Some(ev) => {
+                            self.on_event(ev).await;
+                            if std::mem::take(&mut self.deliver_held) {
+                                self.deliver_held(session.as_mut()).await;
+                            }
+                        }
                         None => break,
                     }
                 }
@@ -803,22 +984,82 @@ impl Runner {
                 .await;
         }
         if remaining == 0 {
-            let st = if self.turn_errored {
-                AgentState::Errored
+            if self.handle.has_held() && !self.handle.restart_pending.load(Ordering::SeqCst) {
+                // Messages were queued behind this turn: the run loop sends them next, so the
+                // task stays running.
+                self.deliver_held = true;
+                self.state.emit_task_updated_quiet(&tid).await;
             } else {
-                AgentState::Idle
-            };
-            self.state.set_agent_state(&sid, &tid, st).await;
-            if self.handle.restart_pending.swap(false, Ordering::SeqCst) {
-                // Settings changed during the turn: recycle the process so the next message
-                // resumes with the new flags. Off the runner task (shutdown waits for it).
-                let (state, handle) = (self.state.clone(), self.handle.clone());
-                tokio::spawn(async move {
-                    state.shutdown_session(&handle, ExitMode::Reap).await;
-                });
+                self.settle_idle().await;
             }
         } else {
             self.state.emit_task_updated_quiet(&tid).await;
+        }
+    }
+
+    /// No turn is running and nothing is waiting: mark the session idle (or errored).
+    async fn settle_idle(&mut self) {
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        let st = if self.turn_errored {
+            AgentState::Errored
+        } else {
+            AgentState::Idle
+        };
+        self.state.set_agent_state(&sid, &tid, st).await;
+        if self.handle.restart_pending.swap(false, Ordering::SeqCst) {
+            // Settings changed during the turn: recycle the process so the next message
+            // resumes with the new flags. Off the runner task (shutdown waits for it). Messages
+            // held meanwhile are re-sent to the fresh process.
+            let held = self.handle.take_held();
+            let (state, handle) = (self.state.clone(), self.handle.clone());
+            tokio::spawn(async move {
+                state.shutdown_session(&handle, ExitMode::Reap).await;
+                state.redeliver_held(handle.task_id.clone(), held).await;
+            });
+        }
+    }
+
+    /// Send the held messages to the agent as one user turn (they were typed while it worked).
+    async fn deliver_held(&mut self, session: &mut dyn HarnessSession) {
+        let items = self.handle.take_held();
+        if items.is_empty() {
+            self.settle_idle().await;
+            return;
+        }
+        let text = items
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        self.handle.begin_turn();
+        self.turn_errored = false;
+        self.state
+            .set_agent_state(&sid, &tid, AgentState::Running)
+            .await;
+        match session.send(UserMessage::text(text)).await {
+            Ok(()) => {
+                for (seq, _) in &items {
+                    self.state.mark_delivered(&tid, *seq).await;
+                }
+            }
+            Err(e) => {
+                self.handle.end_turn();
+                self.state
+                    .system_note(
+                        &tid,
+                        Some(&sid),
+                        SystemLevel::Error,
+                        format!("failed to send queued message: {e}"),
+                    )
+                    .await;
+                self.state
+                    .withdraw_entries(&tid, items, WithdrawReason::SessionEnded)
+                    .await;
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Errored)
+                    .await;
+            }
         }
     }
 
@@ -826,6 +1067,21 @@ impl Runner {
     async fn finish(&mut self, code: Option<i32>) {
         self.flush(true).await;
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        let held = self.handle.take_held();
+        if !held.is_empty() {
+            let n = held.len();
+            self.state
+                .withdraw_entries(&tid, held, WithdrawReason::SessionEnded)
+                .await;
+            self.state
+                .system_note(
+                    &tid,
+                    Some(&sid),
+                    SystemLevel::Warning,
+                    format!("agent process ended; {n} queued message(s) were not delivered"),
+                )
+                .await;
+        }
         // The process is gone, and with it everything it was running.
         if self
             .state

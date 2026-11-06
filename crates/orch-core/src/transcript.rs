@@ -20,14 +20,35 @@ pub struct TranscriptEntry {
     pub kind: TranscriptKind,
 }
 
+/// A queued user message that was taken back before the agent saw it (interrupt, explicit
+/// withdraw, or the session ended). Clients put `text` back into the message box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoredMessage {
+    pub seq: u64,
+    pub text: String,
+}
+
+/// Why queued messages were withdrawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithdrawReason {
+    Interrupt,
+    Withdraw,
+    SessionEnded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TranscriptKind {
-    /// Message from the user. `queued` = sent mid-turn as a steer.
+    /// Message from the user. `queued` = sent while a turn was running and still held by the
+    /// daemon (not yet delivered to the agent); it becomes `false` when delivered at turn end.
+    /// `withdrawn` = taken back before delivery (interrupt or explicit withdraw); the agent never saw it.
     UserMessage {
         text: String,
         #[serde(default)]
         queued: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        withdrawn: bool,
     },
     /// Assistant prose. Streaming deltas are coalesced by the daemon into one
     /// entry per assistant message; `partial` is true while it is still growing

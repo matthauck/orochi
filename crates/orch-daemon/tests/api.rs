@@ -2353,3 +2353,147 @@ async fn subwork_is_tracked_and_nested_calls_are_grouped() {
     let v = e.wait_turns(tid, 2).await;
     assert_eq!(v["activity"]["background"][0]["status"], "done");
 }
+
+fn working_turn() -> Vec<HarnessEvent> {
+    // Streams some text and never ends on its own: the turn stays "running" until the test
+    // calls `fake.end_turns()` or interrupts.
+    vec![HarnessEvent::AssistantText {
+        delta: "working".into(),
+    }]
+}
+
+async fn running_task(fake: FakeHarness) -> (Env, String) {
+    let probe = fake.clone();
+    let e = setup_with(fake, 2).await;
+    let r = e.add_repo().await;
+    let rid = r["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "long job").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("task running", || async {
+        e.task(&tid).await["agent_state"] == "running" && !probe.sent().is_empty()
+    })
+    .await;
+    (e, tid)
+}
+
+async fn transcript_users(e: &Env, tid: &str) -> Vec<Value> {
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] == "user_message")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn interrupt_restores_queued_messages_and_never_delivers_them() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+
+    for text in ["two", "three"] {
+        let (st, m) = e
+            .post(&format!("/api/tasks/{tid}/messages"), json!({"text": text}))
+            .await;
+        assert_eq!(st, 202, "{m}");
+        assert_eq!(m["queued"], true);
+        assert_eq!(m["entry"]["queued"], true);
+    }
+    // Held by the daemon: claude has only seen the prompt.
+    assert_eq!(fake.sent(), vec!["long job".to_string()]);
+
+    let (st, i) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{i}");
+    assert_eq!(i["ok"], true);
+    let restored = i["restored"].as_array().unwrap();
+    assert_eq!(
+        restored
+            .iter()
+            .map(|r| r["text"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("two"), json!("three")]
+    );
+    assert!(restored[0]["seq"].as_u64().unwrap() < restored[1]["seq"].as_u64().unwrap());
+
+    wait_for("idle after interrupt", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(fake.interrupts(), 1);
+    assert_eq!(
+        fake.sent(),
+        vec!["long job".to_string()],
+        "nothing delivered"
+    );
+    let users = transcript_users(&e, &tid).await;
+    assert_eq!(users.len(), 3);
+    for u in &users[1..] {
+        assert_eq!(u["withdrawn"], true);
+        assert_eq!(u["queued"], false);
+    }
+    assert!(users[0].get("withdrawn").is_none());
+
+    // Idle interrupt returns nothing.
+    let (_, i) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert_eq!(i["restored"], json!([]));
+}
+
+#[tokio::test]
+async fn withdraw_one_queued_message_then_rest_is_delivered_at_turn_end() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let mut seqs = vec![];
+    for text in ["a", "b", "c"] {
+        let (_, m) = e
+            .post(&format!("/api/tasks/{tid}/messages"), json!({"text": text}))
+            .await;
+        seqs.push(m["entry"]["seq"].as_u64().unwrap());
+    }
+    let del = |seq: String| format!("/api/tasks/{tid}/messages/{seq}");
+    // Withdraw the middle one.
+    let (st, w) = e.req("DELETE", &del(seqs[1].to_string()), None).await;
+    assert_eq!(st, 200, "{w}");
+    assert_eq!(w["restored"], json!([{"seq": seqs[1], "text": "b"}]));
+    // Twice and an unknown seq are conflicts; an unknown task is not found.
+    let (st, _) = e.req("DELETE", &del(seqs[1].to_string()), None).await;
+    assert_eq!(st, 409);
+    let (st, _) = e.req("DELETE", &del("9999".into()), None).await;
+    assert_eq!(st, 409);
+    let (st, _) = e.req("DELETE", "/api/tasks/nope/messages/1", None).await;
+    assert_eq!(st, 404);
+    assert_eq!(fake.sent().len(), 1);
+
+    // The turn ends: the rest go out together as the next turn, in order.
+    fake.end_turns();
+    wait_for("queued delivered", || async { fake.sent().len() == 2 }).await;
+    assert_eq!(fake.sent()[1], "a\n\nc");
+    wait_for("running the delivered turn", || async {
+        e.task(&tid).await["agent_state"] == "running"
+    })
+    .await;
+    fake.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let users = transcript_users(&e, &tid).await;
+    let flags: Vec<(bool, bool)> = users
+        .iter()
+        .skip(1)
+        .map(|u| {
+            (
+                u["queued"].as_bool().unwrap_or(false),
+                u["withdrawn"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect();
+    assert_eq!(flags, vec![(false, false), (false, true), (false, false)]);
+    // Delivered messages cannot be withdrawn any more.
+    let (st, _) = e.req("DELETE", &del(seqs[0].to_string()), None).await;
+    assert_eq!(st, 409);
+}

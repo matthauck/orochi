@@ -99,7 +99,7 @@ interface EntryBase {
 }
 export type TranscriptEntry = EntryBase &
   (
-    | { type: 'user_message'; text: string; queued: boolean }
+    | { type: 'user_message'; text: string; queued: boolean; withdrawn?: boolean }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }
     | { type: 'tool_use'; tool_use_id: string; name: string; input: unknown; parent_tool_use_id?: string | null }
@@ -595,6 +595,7 @@ export type OrchEvent =
       turn: Turn;
     }
   | { type: 'transcript_appended'; entry: TranscriptEntry }
+  | { type: 'messages_withdrawn'; task_id: string; restored: Array<{ seq: number; text: string }>; reason: 'interrupt' | 'withdraw' | 'session_ended' }
   | { type: 'permission_requested'; permission: PendingPermission }
   | { type: 'permission_resolved'; permission_id: string; task_id: string; decision: Decision }
   | { type: 'turn_snapshotted'; task_id: string; turn: TurnRecord }

@@ -56,6 +56,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 
 // TranscriptEntry (flat; the daemon also writes `system` entries such as "session started (model ...)", "turn interrupted"; `type` discriminates). seq is per-task, starts at 1.
 { "seq": 1, "task_id": "...", "session_id": "...|null", "ts": "...", "type": "user_message", "text": "...", "queued": false }
+// user_message: `queued: true` = sent while a turn was running and still held by the daemon (the agent has not seen it; shown as queued, can be withdrawn). It flips to `false` when delivered. `withdrawn: true` (omitted when false) = taken back before delivery (interrupt, DELETE below, or the session ended): never delivered; the text was handed back to the user.
 { "seq": 2, "task_id": "...", "session_id": "...", "ts": "...", "type": "assistant_text", "message_id": "msg_1", "text": "...", "partial": false }
 { "seq": 2, ..., "type": "thinking", "text": "...", "partial": false, "duration_ms": 12400 }   // extended thinking; additive
 { "seq": 3, ..., "type": "tool_use", "tool_use_id": "toolu_1", "name": "Bash", "input": { "command": "ls" } }
@@ -163,11 +164,15 @@ Resolution order, first set wins: `task`, `kind` (config `permission_modes.<kind
 `risk` is `normal`, `auto` or `dangerous`; `enabled` is false for `bypassPermissions` unless allowed. `defaults.<kind>` is the effective settings of a task of that kind with nothing set (for "Default (sonnet)" labels).
 
 ### `POST /api/tasks/:id/messages`
-Request: `{ "text": "also handle the empty case" }`. If the agent is mid-turn the message is queued as a steer (`queued: true` in the transcript entry); if the session was reaped/stopped it is resumed (`--resume`) first.
+Request: `{ "text": "also handle the empty case" }`. If the agent is mid-turn the message is **held by the daemon** (`queued: true` in the transcript entry) and sent to the agent, together with any other held messages (joined by a blank line), as the next turn as soon as the current one ends. It is deliberately not written to claude while the turn runs: claude's input queue cannot be taken back and an interrupt would still run the message afterwards (`crates/orch-harness/PROTOCOL.md`, "Queued messages"). If the session was reaped/stopped it is resumed (`--resume`) first.
 `202` -> `{ "queued": true|false, "entry": TranscriptEntry }`
 
+### `DELETE /api/tasks/:id/messages/:seq`
+Take back one queued message (`seq` = its transcript entry) before it is delivered. The entry is re-sent via `transcript_appended` with `withdrawn: true, queued: false`.
+`200` -> `{ "restored": [ { "seq": 12, "text": "..." } ] }`. `404` unknown task; `409` if that message is not queued any more (already delivered, already withdrawn, not a user message).
+
 ### `POST /api/tasks/:id/interrupt`
-Interrupt the running turn. `200` -> `{ "ok": true }` (no-op if idle).
+Interrupt the running turn and withdraw every queued message that has not been delivered (they are never sent). `200` -> `{ "ok": true, "restored": [ { "seq": 12, "text": "..." } ] }` in send order; `restored` is empty when nothing was queued; interrupting an idle task is otherwise a no-op. Clients put the restored texts back in the message box.
 
 ### `GET /api/tasks/:id/attach`
 Where a human can attach to the task's interactive session. Only `claude-tmux` sessions have one.
@@ -310,6 +315,7 @@ Event types (`type`) and payloads:
 | `task_updated` | `{ "task": TaskView }` (created or changed, including derived turn/agent state) |
 | `task_removed` | `{ "task_id" }` (task deleted) |
 | `session_state_changed` | `{ "task_id", "session_id", "state": AgentState, "turn": Turn }` |
+| `messages_withdrawn` | `{ "task_id", "restored": [ { "seq", "text" } ], "reason": "interrupt"\|"withdraw"\|"session_ended" }` (queued messages were taken back; the entries arrive again via `transcript_appended` with `withdrawn: true`. The client that caused it already has the texts from the HTTP response; others may offer them again. `session_ended` also covers a daemon restart that dropped held messages.) |
 | `transcript_appended` | `{ "entry": TranscriptEntry }` (also used for in-place updates of partial entries / resolved permission prompts: same `seq` replaces) |
 | `permission_requested` | `{ "permission": PendingPermission }` |
 | `permission_resolved` | `{ "permission_id", "task_id", "decision": "allow"\|"deny" }` |

@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
   import { nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
-  import { decide, store, ui } from '../lib/app.svelte';
+  import { decide, store, ui, withdrawMessage } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
   import Composer from './Composer.svelte';
@@ -147,7 +147,14 @@
         {:else}
           {@const e = b.e}
           {#if e.type === 'user_message'}
-            <div class="user"><div class="bubble">{e.text}</div><div class="umeta">{#if e.queued}<span class="queued">queued steer</span>{/if}<time>{clockTime(e.ts)}</time></div></div>
+            <div class="user" class:withdrawn={e.withdrawn}>
+              <div class="bubble" class:waiting={e.queued}>{e.text}</div>
+              <div class="umeta">
+                {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
+                {:else if e.queued}<span class="queued">queued: sent when the agent finishes</span><button class="takeback" onclick={() => void withdrawMessage(task.id, e.seq)} title="Take this message back into the message box " aria-label="Withdraw queued message">x</button>{/if}
+                <time>{clockTime(e.ts)}</time>
+              </div>
+            </div>
           {:else if e.type === 'assistant_text'}
             <div class="asst">
               <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
@@ -216,6 +223,11 @@
   .bubble { background: var(--bg-sunk); border-left: 3px solid var(--accent); border-radius: 0 var(--r) var(--r) 0; padding: var(--sp-2) var(--sp-3); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-base); }
   .umeta { display: flex; justify-content: flex-end; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--fg-faint); }
   .queued { color: var(--warn); font-weight: 600; }
+  .bubble.waiting { border-left-style: dashed; opacity: 0.85; }
+  .user.withdrawn .bubble { text-decoration: line-through; color: var(--fg-faint); border-left-color: var(--border-strong); background: transparent; }
+  .wd { color: var(--fg-faint); font-style: italic; }
+  .takeback { padding: 0 6px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim); cursor: pointer; }
+  .takeback:hover { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--border-strong)); }
 
   /* the agent: set as a document */
   .asst { max-width: 100%; }

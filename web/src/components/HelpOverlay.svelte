@@ -38,10 +38,18 @@
         </section>
       {/each}
       <section>
+        <h4>Interrupt the agent</h4>
+        <div class="r"><span>Outside text fields, twice within 0.5s</span><span class="ks"><kbd>esc esc</kbd></span></div>
+        <div class="r"><span>Outside text fields (copy still works with a selection; cmd-c never interrupts)</span><span class="ks"><kbd>⌃c</kbd></span></div>
+        <div class="r"><span>Queued messages come back into the message box</span><span class="ks"></span></div>
+      </section>
+      <section>
         <h4>Text fields</h4>
         <div class="r"><span>Send message</span><span class="ks"><kbd>enter</kbd><kbd>⌃enter</kbd></span></div>
         <div class="r"><span>Newline</span><span class="ks"><kbd>shift enter</kbd></span></div>
-        <div class="r"><span>Leave field</span><span class="ks"><kbd>esc</kbd></span></div>
+        <div class="r"><span>Leave field (while the agent runs: interrupt first)</span><span class="ks"><kbd>esc</kbd></span></div>
+        <div class="r"><span>Interrupt (message box, agent running)</span><span class="ks"><kbd>esc</kbd><kbd>⌃c</kbd></span></div>
+        <div class="r"><span>Take back the latest queued message (empty box)</span><span class="ks"><kbd>↑</kbd></span></div>
         <div class="r"><span>Send comment now (comment editor)</span><span class="ks"><kbd>enter</kbd></span></div>
         <div class="r"><span>Add comment to batch instead</span><span class="ks"><kbd>⌃enter</kbd></span></div>
         <div class="r"><span>Cancel comment editor</span><span class="ks"><kbd>esc</kbd></span></div>

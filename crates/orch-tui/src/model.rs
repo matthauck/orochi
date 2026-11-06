@@ -400,6 +400,8 @@ pub struct Model {
     pub rules_loaded: bool,
     pub transcripts: HashMap<String, Vec<TranscriptEntry>>,
     pub composers: HashMap<String, String>,
+    /// Tasks where Esc in the message input already sent an interrupt (the next Esc leaves the input).
+    pub interrupt_sent: std::collections::HashSet<String>,
     pub conn: Conn,
     pub server_version: Option<String>,
     pub loaded: bool,
@@ -438,6 +440,7 @@ impl Model {
             rules_loaded: false,
             transcripts: HashMap::new(),
             composers: HashMap::new(),
+            interrupt_sent: Default::default(),
             conn: Conn::Connecting,
             server_version: None,
             loaded: false,

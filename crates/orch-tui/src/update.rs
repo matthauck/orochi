@@ -47,6 +47,11 @@ pub enum Msg {
         render: DiffRender,
     },
     Notice(String),
+    /// Queued messages the interrupt took back: append them to the task's message input.
+    Restored {
+        task: String,
+        texts: Vec<String>,
+    },
     Options(serde_json::Value),
     Failure(String),
     /// A rename was refused: put the old title back (unless the title has moved on since).
@@ -209,7 +214,19 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
             m.size = (w, h);
             relayout(m);
         }
-        Msg::Server(ev) => server_event(m, ev, &mut fx),
+        Msg::Server(ev) => {
+            server_event(m, ev, &mut fx);
+            let still: Vec<String> = m
+                .interrupt_sent
+                .iter()
+                .filter(|t| {
+                    m.task(t).and_then(|t| t.agent_state) == Some(orch_core::AgentState::Running)
+                })
+                .cloned()
+                .collect();
+            m.interrupt_sent.retain(|t| still.contains(t));
+        }
+        Msg::Restored { task, texts } => restore_texts(m, &task, &texts),
         Msg::Conn(c) => m.conn = c,
         Msg::Snapshot(s) => {
             apply_snapshot(m, *s);
@@ -487,6 +504,9 @@ pub fn delete_lines(s: &orch_core::TaskDeleteSummary) -> Vec<String> {
 
 fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
     match ev {
+        // The withdrawn entries arrive as TranscriptAppended; the interrupting client got the texts
+        // from the HTTP response.
+        Event::MessagesWithdrawn { .. } => {}
         Event::Hello { version } => {
             m.server_version = Some(version);
             m.conn = Conn::Live;
@@ -1098,6 +1118,26 @@ fn turn_step(m: &mut Model, dir: i32, fx: &mut Vec<Effect>) {
     set_diff_mode(m, DiffMode::Turn(next), fx);
 }
 
+/// Put interrupt-restored texts after what is in the task's message input (open input first, else the
+/// saved draft), separated by a blank line.
+fn restore_texts(m: &mut Model, task: &str, texts: &[String]) {
+    let join = |cur: &str| -> String {
+        std::iter::once(cur.trim_end())
+            .chain(texts.iter().map(|t| t.trim_end()))
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    if let Some(Overlay::Input(st)) = &mut m.overlay {
+        if matches!(&st.kind, InputKind::Message(t) if t == task) {
+            st.buf = join(&st.buf);
+            return;
+        }
+    }
+    let cur = m.composers.get(task).cloned().unwrap_or_default();
+    m.composers.insert(task.to_string(), join(&cur));
+}
+
 pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
     if !commands::enabled(m, id) {
         if matches!(
@@ -1668,7 +1708,20 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
         }
         Overlay::Input(mut st) => match k.code {
             KeyCode::Esc => match &st.kind {
+                InputKind::Message(t)
+                    if m.task(t).and_then(|x| x.agent_state)
+                        == Some(orch_core::AgentState::Running)
+                        && !m.interrupt_sent.contains(t) =>
+                {
+                    // Esc while the agent works interrupts (once); queued messages come back into
+                    // this input. The input stays open; a second Esc leaves it.
+                    m.interrupt_sent.insert(t.clone());
+                    fx.push(Effect::Interrupt(t.clone()));
+                    m.set_toast("interrupt sent", false);
+                    m.overlay = Some(Overlay::Input(st));
+                }
                 InputKind::Message(t) => {
+                    m.interrupt_sent.remove(t);
                     // Keep the unsent draft, like leaving insert mode.
                     if st.buf.is_empty() {
                         m.composers.remove(t);
@@ -1787,7 +1840,18 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 }
             }
             _ => {
-                if ctrl(&k, 'c') && !matches!(st.kind, InputKind::Message(_)) {
+                if ctrl(&k, 'c') {
+                    if let InputKind::Message(t) = &st.kind {
+                        // ctrl-c keeps interrupting from inside the message input too.
+                        if m.task(t).and_then(|x| x.agent_state)
+                            == Some(orch_core::AgentState::Running)
+                        {
+                            m.interrupt_sent.insert(t.clone());
+                            fx.push(Effect::Interrupt(t.clone()));
+                            m.set_toast("interrupt sent", false);
+                        }
+                        m.overlay = Some(Overlay::Input(st));
+                    }
                     return;
                 }
                 edit(&mut st.buf, &k);
@@ -2322,6 +2386,44 @@ pub(crate) mod tests {
             matches!(&fx[..], [Effect::SendMessage { task, text }] if task == "T1" && text == "also handle q")
         );
         assert!(m.composers.is_empty());
+    }
+
+    #[test]
+    fn esc_in_message_input_interrupts_once_and_restores_text() {
+        let mut m = sample_model();
+        m.tasks.get_mut("T1").unwrap().agent_state = Some(orch_core::AgentState::Running);
+        press(&mut m, "enter i");
+        type_text(&mut m, "draft");
+        let fx = press(&mut m, "esc");
+        assert!(matches!(&fx[..], [Effect::Interrupt(t)] if t == "T1"));
+        assert!(
+            matches!(&m.overlay, Some(Overlay::Input(_))),
+            "input stays open"
+        );
+        update(
+            &mut m,
+            Msg::Restored {
+                task: "T1".into(),
+                texts: vec!["one".into(), "two".into()],
+            },
+        );
+        let Some(Overlay::Input(st)) = &m.overlay else {
+            panic!()
+        };
+        assert_eq!(st.buf, "draft\n\none\n\ntwo");
+        // second esc leaves and keeps the draft
+        let fx = press(&mut m, "esc");
+        assert!(fx.is_empty() && m.overlay.is_none());
+        assert_eq!(m.composers.get("T1").unwrap(), "draft\n\none\n\ntwo");
+    }
+
+    #[test]
+    fn esc_in_message_input_when_idle_just_leaves() {
+        let mut m = sample_model();
+        m.tasks.get_mut("T1").unwrap().agent_state = Some(orch_core::AgentState::Idle);
+        press(&mut m, "enter i");
+        let fx = press(&mut m, "esc");
+        assert!(fx.is_empty() && m.overlay.is_none());
     }
 
     #[test]

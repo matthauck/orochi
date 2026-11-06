@@ -226,15 +226,28 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 )
                 .await?;
             note(if v["queued"].as_bool().unwrap_or(false) {
-                "sent (queued as a steer)"
+                "queued; sent when the agent finishes"
             } else {
                 "sent"
             })
         }
         Effect::Interrupt(task) => {
-            env.send("POST", &format!("/api/tasks/{task}/interrupt"), None)
+            let v = env
+                .send("POST", &format!("/api/tasks/{task}/interrupt"), None)
                 .await?;
-            Ok(vec![])
+            let texts: Vec<String> = v["restored"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| r["text"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if texts.is_empty() {
+                Ok(vec![])
+            } else {
+                Ok(vec![Msg::Restored { task, texts }])
+            }
         }
         Effect::Done { task, force } => {
             let (status, v) = env

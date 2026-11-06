@@ -144,6 +144,8 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
       upsertEntry(list, ev.entry);
       return {};
     }
+    case 'messages_withdrawn':
+      return {}; // the entries themselves arrive as transcript_appended (withdrawn: true)
     case 'permission_requested':
       s.permissions[ev.permission.id] = ev.permission;
       return { refetchInbox: true };

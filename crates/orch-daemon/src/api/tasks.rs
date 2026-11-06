@@ -165,8 +165,16 @@ pub async fn interrupt(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    s.interrupt(&TaskId(id)).await?;
-    Ok(Json(json!({"ok": true})))
+    let restored = s.interrupt(&TaskId(id)).await?;
+    Ok(Json(json!({"ok": true, "restored": restored})))
+}
+
+pub async fn withdraw_message(
+    State(s): State<Arc<AppState>>,
+    Path((id, seq)): Path<(String, u64)>,
+) -> ApiResult<Json<Value>> {
+    let r = s.withdraw_message(&TaskId(id), seq).await?;
+    Ok(Json(json!({"restored": [r]})))
 }
 
 #[derive(Deserialize, Default)]

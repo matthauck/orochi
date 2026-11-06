@@ -126,6 +126,32 @@ fn interrupt_ends_turn_without_error() {
 }
 
 #[test]
+fn interrupt_during_tool_is_not_an_error() {
+    // The queued message that survives the interrupt runs as a second turn.
+    let evs = parse("queued_interrupt_replay.jsonl", false);
+    assert!(!evs.iter().any(|e| matches!(e, HarnessEvent::Error { .. })));
+    let reasons: Vec<&str> = evs
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TurnEnd { stop_reason, .. } => Some(stop_reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, ["aborted_streaming", "end_turn"]);
+}
+
+#[test]
+fn midturn_queued_message_is_one_turn() {
+    let evs = parse("queued_midturn_replay.jsonl", false);
+    let ends = evs
+        .iter()
+        .filter(|e| matches!(e, HarnessEvent::TurnEnd { .. }))
+        .count();
+    assert_eq!(ends, 1);
+    assert!(text(&evs).contains("BANANA"));
+}
+
+#[test]
 fn permission_flow_tool_results() {
     let evs = parse("permission_flow.jsonl", true);
     assert!(evs

@@ -3,6 +3,7 @@
   import { dismissToast, mock, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { activeScopes, bindings, REGISTRY } from './lib/commands';
   import { normalizeKey, SequenceMatcher } from './lib/keymap';
+  import { DoubleKey } from './lib/interrupt';
   import ListPanel from './components/ListPanel.svelte';
   import TaskPane from './components/TaskPane.svelte';
   import Palette from './components/Palette.svelte';
@@ -17,6 +18,8 @@
 
   const matcher = new SequenceMatcher(bindings);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // esc esc (outside text fields) interrupts. Not a keymap sequence: that would delay a single Esc.
+  const doubleEsc = new DoubleKey(500);
   let tokenInput = $state('');
 
   const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open || !!ui.draftConfirm;
@@ -64,6 +67,17 @@
     const tag = (e.target as HTMLElement | null)?.tagName;
     if ((tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') && (key === 'enter' || key === 'space')) return;
     if (e.isComposing) return;
+
+    // Cmd-C is copy on macOS (ctrl-c is the interrupt); never treat it as an interrupt.
+    if (key === 'ctrl-c' && e.metaKey) return;
+    // A single Esc acts at once (pane.back etc.). A second one within 500ms interrupts the open task if the
+    // first did not navigate away from it (the pane closed => no task => nothing to interrupt) and it is running.
+    if (key === 'esc') {
+      if (doubleEsc.hit(performance.now()) && fire('task.interrupt.esc', e)) {
+        ui.pendingKeys = '';
+        return;
+      }
+    } else doubleEsc.reset();
 
     clearTimeout(timer);
     const r = matcher.feed(key, activeScopes());

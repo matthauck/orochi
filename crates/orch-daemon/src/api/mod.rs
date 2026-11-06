@@ -110,6 +110,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tasks/{id}/archive", post(tasks::archive))
         .route("/api/tasks/{id}/unarchive", post(tasks::unarchive))
         .route("/api/tasks/{id}/messages", post(tasks::message))
+        .route(
+            "/api/tasks/{id}/messages/{seq}",
+            axum::routing::delete(tasks::withdraw_message),
+        )
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
         .route("/api/tasks/{id}/attach", get(tasks::attach))
         .route("/api/tasks/{id}/done", post(tasks::done))

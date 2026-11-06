@@ -261,7 +261,10 @@ impl StreamParser {
         let mut out = Vec::new();
         let terminal = v["terminal_reason"].as_str();
         let is_error = v["is_error"].as_bool().unwrap_or(false);
-        if is_error && terminal != Some("aborted_streaming") {
+        // `aborted_streaming` (interrupted while the model streamed) and `aborted_tools`
+        // (interrupted while a tool ran) are both an interrupt, not a failure.
+        let aborted = terminal.is_some_and(|t| t.starts_with("aborted"));
+        if is_error && !aborted {
             let message = v["errors"]
                 .as_array()
                 .map(|a| {
@@ -290,12 +293,17 @@ impl StreamParser {
         self.last_cost = total;
         let u = &v["usage"];
         let n = |k: &str| u[k].as_u64().unwrap_or(0);
-        let stop_reason = v["stop_reason"]
-            .as_str()
-            .or(terminal)
-            .or_else(|| v["subtype"].as_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let stop_reason = if aborted {
+            // `aborted_tools` results carry a stale `stop_reason` ("tool_use").
+            "aborted_streaming".to_string()
+        } else {
+            v["stop_reason"]
+                .as_str()
+                .or(terminal)
+                .or_else(|| v["subtype"].as_str())
+                .unwrap_or("unknown")
+                .to_string()
+        };
         out.push(HarnessEvent::TurnEnd {
             stop_reason,
             usage: Usage {
