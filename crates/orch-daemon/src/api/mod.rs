@@ -66,6 +66,35 @@ or <code>cd web &amp;&amp; npm install &amp;&amp; npm run build</code>. After <c
 (or <code>ORCH_WEB_DIR</code>) to a built <code>dist</code> directory. <code>orch doctor</code> shows what was searched.</p>\
 <p>The API is available under <code>/api</code> (see docs/api.md).</p></body>";
 
+/// A fingerprint of the served web build: size and mtime of `index.html` (it names the hashed
+/// bundles, so it changes with every build).
+pub(crate) fn web_build(state: &AppState) -> Option<String> {
+    let dir = state.info.web_dir.as_ref()?;
+    let m = std::fs::metadata(dir.join("index.html")).ok()?;
+    let t = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    Some(format!("{}-{t}", m.len()))
+}
+
+/// Hashed bundles never change; everything else must be revalidated so a reload picks up a
+/// new build.
+fn with_cache_headers(mut r: Response, immutable: bool) -> Response {
+    let v = if immutable {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    r.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static(v),
+    );
+    r
+}
+
 /// Serve the SPA build with `index.html` fallback; a hint page when it is missing.
 async fn static_files(State(state): State<Arc<AppState>>, req: Request) -> Response {
     let dir = state
@@ -79,14 +108,18 @@ async fn static_files(State(state): State<Arc<AppState>>, req: Request) -> Respo
     // Missing hashed bundles must 404 (not return index.html as JS/CSS).
     if req.uri().path().starts_with("/assets/") {
         return match ServeDir::new(dir).oneshot(req).await {
-            Ok(r) => r.into_response(),
+            Ok(r) => {
+                let r = r.into_response();
+                let ok = r.status().is_success();
+                with_cache_headers(r, ok)
+            }
             Err(e) => match e {},
         };
     }
     let index = dir.join("index.html");
     let svc = ServeDir::new(dir).fallback(ServeFile::new(index));
     match svc.oneshot(req).await {
-        Ok(r) => r.into_response(),
+        Ok(r) => with_cache_headers(r.into_response(), false),
         Err(e) => match e {},
     }
 }

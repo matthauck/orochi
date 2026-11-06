@@ -516,7 +516,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         // The withdrawn entries arrive as TranscriptAppended; the interrupting client got the texts
         // from the HTTP response.
         Event::MessagesWithdrawn { .. } => {}
-        Event::Hello { version } => {
+        Event::Hello { version, .. } => {
             m.server_version = Some(version);
             m.conn = Conn::Live;
             fx.push(Effect::Refresh {
@@ -2901,6 +2901,7 @@ pub(crate) mod tests {
             &mut m,
             Msg::Server(Event::Hello {
                 version: "x".into(),
+                web_build: None,
             }),
         );
         assert!(matches!(&fx[..], [Effect::Refresh { .. }]));

@@ -524,7 +524,7 @@ export interface RulesStatus {
 }
 
 export type OrchEvent =
-  | { type: 'hello'; version: string }
+  | { type: 'hello'; version: string; web_build?: string }
   | { type: 'task_updated'; task: TaskView }
   | { type: 'task_removed'; task_id: string }
   | {

@@ -12,6 +12,10 @@ pub enum Event {
     /// Sent once on WS connect, before any other event.
     Hello {
         version: String,
+        /// Identifies the served web build (changes when the web assets are reinstalled);
+        /// clients reload themselves when it changes across reconnects.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web_build: Option<String>,
     },
     /// Task created or any field / derived status changed. Carries the full view.
     TaskUpdated {

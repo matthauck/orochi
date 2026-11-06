@@ -3,6 +3,7 @@
 import { isQuestionTool } from './questions';
 import { activePrTask } from './prtasks';
 import { createInflight } from './inflight';
+import { checkWebBuild } from './webbuild';
 import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
@@ -118,6 +119,8 @@ authHooks.onUnauthorized = (v) => (ui.unauthorized = v);
 
 // ---------- toasts ----------
 let toastId = 0;
+/** Web build reported by the daemon at the first connect (see webbuild.ts). */
+let seenWebBuild: string | null = null;
 const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 export function dismissToast(id: number) {
   clearTimeout(toastTimers.get(id));
@@ -258,6 +261,14 @@ export function startSync(): () => void {
       ui.conn = 'closed';
     },
     onEvent(e) {
+      if (e.type === 'hello') {
+        const r = checkWebBuild(seenWebBuild, e.web_build);
+        seenWebBuild = r.seen;
+        if (r.reload) {
+          location.reload();
+          return;
+        }
+      }
       const fx = applyEvent(store, e);
       if (fx.refetchInbox) scheduleInbox();
       if (fx.refetchRules) void refetchRules();

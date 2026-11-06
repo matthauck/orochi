@@ -26,6 +26,7 @@ async fn stream(s: Arc<AppState>, mut sock: WebSocket) {
     let mut stop = s.shutdown.subscribe();
     let hello = Event::Hello {
         version: env!("CARGO_PKG_VERSION").to_string(),
+        web_build: super::web_build(&s),
     };
     if !send(&mut sock, &hello).await {
         return;

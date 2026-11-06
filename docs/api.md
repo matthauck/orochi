@@ -365,7 +365,7 @@ Event types (`type`) and payloads:
 
 | type | payload |
 |---|---|
-| `hello` | `{ "version": "0.1.0" }` |
+| `hello` | `{ "version": "0.1.0", "web_build": "1234-1794000000000" }` — `web_build` (optional) fingerprints the served web assets; the web client reloads itself when it changes across reconnects. Static files: `/assets/*` are served `immutable`, everything else `no-cache`. |
 | `task_updated` | `{ "task": TaskView }` (created or changed, including derived turn/agent state) |
 | `task_removed` | `{ "task_id" }` (task deleted) |
 | `session_state_changed` | `{ "task_id", "session_id", "state": AgentState, "turn": Turn }` |
