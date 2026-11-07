@@ -230,6 +230,7 @@ impl AppState {
         }
         summary.branch = branch;
         self.store.delete_task_rows(id).await?;
+        self.delete_task_attachments(id).await;
         self.audit(
             "task_deleted",
             Some(id.as_str()),

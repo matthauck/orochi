@@ -2644,6 +2644,12 @@ async fn delete_task_dry_run_removes_rows_refs_and_merged_branch() {
     let tid = TaskId(id.clone());
     let branch = done["branch"].as_str().unwrap().to_string();
     assert!(!git_out(&bare, &["branch", "--list", &branch]).is_empty());
+    let (st, _) = e
+        .upload(&id, "image/png", vec![0x89, b'P', b'N', b'G'])
+        .await;
+    assert_eq!(st, 200);
+    let att_dir = e.state.info.data_dir.join("attachments").join(&id);
+    assert!(att_dir.is_dir());
     let (st, dry) = e
         .req("DELETE", &format!("/api/tasks/{id}?dry_run=true"), None)
         .await;
@@ -2653,6 +2659,7 @@ async fn delete_task_dry_run_removes_rows_refs_and_merged_branch() {
     assert_eq!(dry["turns"], 1);
     assert_eq!(dry["snapshot_refs"], 1);
     assert_eq!(dry["audit_kept"], true);
+    assert!(att_dir.is_dir(), "dry run keeps attachments");
     assert!(dry["transcript_entries"].as_u64().unwrap() >= 1);
     assert_eq!(dry["branch"]["action"], "deleted");
     assert!(dry["branch"]["reason"].as_str().unwrap().contains("merged"));
@@ -2668,6 +2675,7 @@ async fn delete_task_dry_run_removes_rows_refs_and_merged_branch() {
     assert_eq!(sum["branch"]["action"], "deleted");
     let (st, _) = e.get(&format!("/api/tasks/{id}")).await;
     assert_eq!(st, 404);
+    assert!(!att_dir.exists(), "attachments removed with the task");
     assert!(orch_git::list_snapshots(&bare, &id)
         .await
         .unwrap()

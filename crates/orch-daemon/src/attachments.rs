@@ -45,6 +45,16 @@ impl AppState {
             .join(task_id.as_str())
     }
 
+    /// Remove every stored attachment of a task (best effort; a missing dir is fine).
+    pub async fn delete_task_attachments(&self, task_id: &TaskId) {
+        let dir = self.attachment_dir(task_id);
+        if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(task = %task_id, error = %e, "could not remove task attachments");
+            }
+        }
+    }
+
     /// Store an uploaded image for a task.
     pub async fn save_attachment(
         &self,
