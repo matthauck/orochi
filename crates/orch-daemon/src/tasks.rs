@@ -121,6 +121,8 @@ impl AppState {
         new.model = settings.model;
         new.effort = settings.effort;
         let task = self.store.create_task(&new).await?;
+        // Held from here (the task becomes visible below) until its session has been spawned.
+        let activation = self.begin_activation(&task.id);
         let entry = self
             .store
             .append_transcript(
@@ -147,7 +149,7 @@ impl AppState {
         // Review and PR tasks check out a PR head, so they need a slot of their own now; others
         // start in the shared main checkout unless a worktree was asked for.
         let want_slot = req.worktree || task.kind == TaskKind::Review || task.pr_number.is_some();
-        self.start_task(task.clone(), want_slot).await;
+        self.start_task(task.clone(), want_slot, activation).await;
         Ok(self.store.get_task_view(&task.id).await?)
     }
 
@@ -225,7 +227,12 @@ impl AppState {
         }))
     }
 
-    pub(crate) async fn launch_leased(self: &Arc<Self>, task: Task, slot: Slot) {
+    pub(crate) async fn launch_leased(
+        self: &Arc<Self>,
+        task: Task,
+        slot: Slot,
+        activation: crate::state::ActivationGuard,
+    ) {
         let patch = TaskPatch {
             slot_id: Some(Some(slot.id.clone())),
             ..Default::default()
@@ -246,6 +253,7 @@ impl AppState {
             .await;
         let this = self.clone();
         tokio::spawn(async move {
+            let _activation = activation;
             if let Err(e) = this.activate(&task, &slot, &session).await {
                 tracing::warn!(task = %task.id, error = %e, "task activation failed");
                 this.system_note(
@@ -341,6 +349,18 @@ impl AppState {
             tracing::warn!(error = %e, "bad .orch/repo.toml; using defaults");
             Default::default()
         });
+        // Fetching a PR head into a big repo can take minutes; say so rather than sit silent.
+        let what = match task.pr_number {
+            Some(n) => format!("fetching PR #{n} into a worktree"),
+            None => "preparing a worktree".to_string(),
+        };
+        self.system_note(
+            &task.id,
+            Some(&session.id),
+            SystemLevel::Info,
+            format!("{what}; the first message is sent once it is ready…"),
+        )
+        .await;
         let prep = match task.pr_number {
             Some(n) => {
                 let branch = self.pick_pr_branch(task, &repo, n).await?;

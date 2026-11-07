@@ -63,9 +63,14 @@ fn canonical(p: &std::path::Path) -> PathBuf {
 impl AppState {
     /// Start a fresh task: lease a slot now (review/PR/`worktree` tasks) or begin in the shared
     /// main checkout. Never waits for a slot: the pool grows instead.
-    pub(crate) async fn start_task(self: &Arc<Self>, task: Task, want_slot: bool) {
+    pub(crate) async fn start_task(
+        self: &Arc<Self>,
+        task: Task,
+        want_slot: bool,
+        activation: crate::state::ActivationGuard,
+    ) {
         if !want_slot {
-            self.launch_in_main(task).await;
+            self.launch_in_main(task, activation).await;
             return;
         }
         let leased = match self.store.get_repo(&task.repo_id).await {
@@ -73,7 +78,7 @@ impl AppState {
             Err(e) => Err(e.into()),
         };
         match leased {
-            Ok(slot) => self.launch_leased(task, slot).await,
+            Ok(slot) => self.launch_leased(task, slot, activation).await,
             Err(e) => {
                 tracing::warn!(task = %task.id, error = %e, "could not get a worktree slot");
                 self.fail_start(&task, format!("could not get a worktree: {e}"))
@@ -116,7 +121,8 @@ impl AppState {
             match self.store.latest_session_for_task(&task.id).await {
                 Ok(None) => {
                     let want = task.kind == TaskKind::Review || task.pr_number.is_some();
-                    self.start_task(task, want).await;
+                    let activation = self.begin_activation(&task.id);
+                    self.start_task(task, want, activation).await;
                 }
                 Ok(Some(_)) => {}
                 Err(e) => tracing::warn!(error = %e, "session lookup failed"),
@@ -260,7 +266,11 @@ impl AppState {
         Ok(repo.root_path.clone())
     }
 
-    async fn launch_in_main(self: &Arc<Self>, task: Task) {
+    async fn launch_in_main(
+        self: &Arc<Self>,
+        task: Task,
+        activation: crate::state::ActivationGuard,
+    ) {
         let harness = self.harness_name_for(&task).await;
         let session = match self.store.create_session(&task.id, &harness).await {
             Ok(s) => s,
@@ -273,6 +283,7 @@ impl AppState {
             .await;
         let this = self.clone();
         tokio::spawn(async move {
+            let _activation = activation;
             if let Err(e) = this.activate_main(&task, &session).await {
                 tracing::warn!(task = %task.id, error = %e, "task activation failed");
                 this.system_note(

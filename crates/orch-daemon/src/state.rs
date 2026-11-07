@@ -70,6 +70,9 @@ pub struct AppState {
     pub(crate) enter_lock: tokio::sync::Mutex<()>,
     /// Serializes session process spawning.
     pub(crate) spawn_lock: tokio::sync::Mutex<()>,
+    /// Tasks whose first session is still being prepared (slot, PR fetch, spawn with the first
+    /// prompt). A message sent meanwhile waits for it instead of starting a rival session.
+    pub(crate) activating: Mutex<HashMap<TaskId, watch::Receiver<()>>>,
     /// Serializes `POST /comments/send` so a comment is never sent twice.
     pub(crate) comment_send_lock: tokio::sync::Mutex<()>,
     /// Enabled forges (M3).
@@ -127,6 +130,7 @@ impl AppState {
             main_lock: tokio::sync::Mutex::new(()),
             enter_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),
+            activating: Mutex::new(HashMap::new()),
             comment_send_lock: tokio::sync::Mutex::new(()),
             forges: Mutex::new(Vec::new()),
             notify: Mutex::new(None),
@@ -250,5 +254,38 @@ impl AppState {
             return Err(ApiError::Conflict(format!("task {task_id} is done")));
         }
         Ok(task)
+    }
+}
+
+/// Marks a task as activating; dropping it (activation done or failed) wakes the waiters.
+pub(crate) struct ActivationGuard {
+    state: Arc<AppState>,
+    task: TaskId,
+    _tx: watch::Sender<()>,
+}
+
+impl Drop for ActivationGuard {
+    fn drop(&mut self) {
+        lock(&self.state.activating).remove(&self.task);
+    }
+}
+
+impl AppState {
+    pub(crate) fn begin_activation(self: &Arc<Self>, task: &TaskId) -> ActivationGuard {
+        let (tx, rx) = watch::channel(());
+        lock(&self.activating).insert(task.clone(), rx);
+        ActivationGuard {
+            state: self.clone(),
+            task: task.clone(),
+            _tx: tx,
+        }
+    }
+
+    /// Returns once `task` is no longer being activated (immediately if it is not).
+    pub(crate) async fn wait_activation(&self, task: &TaskId) {
+        let rx = lock(&self.activating).get(task).cloned();
+        if let Some(mut rx) = rx {
+            while rx.changed().await.is_ok() {}
+        }
     }
 }

@@ -231,6 +231,9 @@ impl AppState {
         self: &Arc<Self>,
         task_id: &TaskId,
     ) -> ApiResult<Arc<SessionHandle>> {
+        // A task still starting up gets its first prompt from that start, not from a second
+        // session spawned here; wait before taking the spawn lock (startup needs it).
+        self.wait_activation(task_id).await;
         let _g = self.spawn_lock.lock().await;
         if let Some(h) = self.session_handle(task_id) {
             return Ok(h);
