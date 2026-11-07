@@ -82,3 +82,11 @@ describe('indexForKey', () => {
     expect(indexForKey(a, 'i:zzz')).toBe(-1);
   });
 });
+
+describe('openTarget for a task row that also carries a review request', () => {
+  it('opens the transcript for an agent_needs_me row, the PR tab for a PR row', () => {
+    const pr = { forge: 'gh', owner: 'o', repo: 'r', number: 1 };
+    expect(openTarget({ pr, taskId: 'T1', inbox: { group: 'agent_needs_me' } })).toEqual({ kind: 'task', id: 'T1' });
+    expect(openTarget({ pr, taskId: 'T1', inbox: { group: 'review_requests' } })).toEqual({ kind: 'task', id: 'T1', tab: 'pr' });
+  });
+});

@@ -9,8 +9,10 @@ import { formatRoute, type Route } from './router';
  * The route a list row opens: a PR row that has a linked task opens that task on its PR tab; otherwise
  * PR > task (same precedence as clicking the row).
  */
-export function openTarget(it: Pick<ListItem, 'pr' | 'taskId'>): Route | null {
-  if (it.pr && it.taskId) return { kind: 'task', id: it.taskId, tab: 'pr' };
+export function openTarget(it: Pick<ListItem, 'pr' | 'taskId'> & { inbox?: { group?: string } | null }): Route | null {
+  // A task row that needs me and also carries `pr` (review requested, folded in by the daemon) opens the
+  // transcript; a PR row linked to a task opens that task on its PR tab.
+  if (it.pr && it.taskId) return { kind: 'task', id: it.taskId, ...(it.inbox?.group === 'agent_needs_me' ? {} : { tab: 'pr' as const }) };
   if (it.pr) return { kind: 'pr', ref: it.pr };
   if (it.taskId) return { kind: 'task', id: it.taskId };
   return null;
@@ -27,13 +29,13 @@ export function routeEquals(a: Route | null, b: Route | null): boolean {
 }
 
 /** Is this row the one the pane currently shows? Only the row that *opens* the route counts. */
-export function isOpenRow(it: Pick<ListItem, 'pr' | 'taskId'>, route: Route): boolean {
+export function isOpenRow(it: Pick<ListItem, 'pr' | 'taskId'> & { inbox?: { group?: string } | null }, route: Route): boolean {
   if (route.kind === 'none' || route.kind === 'inbox' || route.kind === 'rules') return false;
   return routeEquals(openTarget(it), route);
 }
 
 /** Index of the first row that is open for `route`, or -1. */
-export function indexForRoute(items: Array<Pick<ListItem, 'pr' | 'taskId'>>, route: Route): number {
+export function indexForRoute(items: Array<Pick<ListItem, 'pr' | 'taskId'> & { inbox?: { group?: string } | null }>, route: Route): number {
   return items.findIndex((i) => isOpenRow(i, route));
 }
 
