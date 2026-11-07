@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSections } from './lists';
+import { applyCollapsed, buildSections, flatItems, sectionOfKey, toggleCollapsed } from './lists';
 import type { TaskView } from './types';
 
 const task = (id: string, done: boolean) =>
@@ -14,6 +14,33 @@ describe('buildSections legacy showDone flag', () => {
   it('lists done tasks when showDone is set', () => {
     const s = buildSections('tasks', tasks, [], [], '', true);
     expect(s[0].items.map((i) => i.taskId).sort()).toEqual(['a', 'b']);
+  });
+});
+
+describe('collapsed sections', () => {
+  const row = (key: string) => ({ key }) as never;
+  const secs = [
+    { id: 'my_prs', label: 'Mine', items: [row('a'), row('b')] },
+    { id: 'watching', label: 'Watching', items: [row('c')] },
+    { id: 'all', label: 'All', items: [row('d')] },
+  ];
+  it('empties collapsed sections but keeps their headers', () => {
+    const v = applyCollapsed(secs, ['my_prs']);
+    expect(v.map((s) => s.id)).toEqual(['my_prs', 'watching', 'all']);
+    expect(flatItems(v).map((i) => i.key)).toEqual(['c', 'd']);
+  });
+  it('never collapses the synthetic all section and is a no-op when empty', () => {
+    expect(flatItems(applyCollapsed(secs, ['all'])).length).toBe(4);
+    expect(applyCollapsed(secs, [])).toBe(secs);
+  });
+  it('toggles ids immutably', () => {
+    expect(toggleCollapsed(['x'], 'y')).toEqual(['x', 'y']);
+    expect(toggleCollapsed(['x', 'y'], 'x')).toEqual(['y']);
+  });
+  it('finds the section of a row key', () => {
+    expect(sectionOfKey(secs, 'c')).toBe('watching');
+    expect(sectionOfKey(secs, 'zz')).toBeNull();
+    expect(sectionOfKey(secs, null)).toBeNull();
   });
 });
 

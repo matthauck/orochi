@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
-    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
+    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, isCollapsed, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
     toggleShowArchived, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
@@ -291,7 +291,7 @@
     {#each secs as s (s.id)}
       {@const unseenN = s.items.filter((i) => i.prView?.unseen).length}
       <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{s.items.length}</span></div>
-      {#each s.items as it (it.key)}
+      {#each isCollapsed(s.id) ? [] : s.items as it (it.key)}
         {@const p = it.prView}
         {@const sig = signalOf(it)}
         {@const sess = it.pr ? prSessionBadge(it.prView, store.tasks) : null}

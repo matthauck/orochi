@@ -4,7 +4,7 @@ import {
   api, cancelEditor, currentTask, openRules, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
-  sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
+  sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
@@ -142,6 +142,7 @@ export const COMMANDS: Command[] = [
   ),
   { id: 'view.showSnoozed', title: 'Toggle: show snoozed and muted PRs', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
   { id: 'prs.table', title: 'Toggle: PR table in the main pane (PRs view)', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
+  { id: 'prs.toggleSection', title: 'Toggle: collapse/expand the PR section under the cursor (PRs view)', category: 'View', run: () => { if (ui.listMode === 'prs') toggleCursorSection(); } },
   { id: 'view.sort', title: 'Cycle PR order (smart / newest / oldest activity)', category: 'View', run: cyclePrSort },
 
 

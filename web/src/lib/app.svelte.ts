@@ -8,7 +8,7 @@ import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
-import { buildSections, flatItems, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
+import { applyCollapsed, buildSections, flatItems, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { createMockApi } from './mock';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
@@ -79,6 +79,8 @@ export const ui = $state({
   prSort: ((): PrSort => { const v = lsGet('orch.prSort'); return PR_SORTS.includes(v as PrSort) ? (v as PrSort) : 'default'; })(),
   /** PRs view: order by a table column (null = role sections + `prSort`). */
   prColSort: null as PrColSort | null,
+  /** PRs view: ids of collapsed sections (remembered per browser). */
+  collapsedSecs: ((): string[] => { try { const v = JSON.parse(lsGet('orch.prCollapsed') ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } })(),
   /** Show the wide PR table in the main pane when the PRs list is active and no PR is open. */
   prTable: lsGet('orch.prTable') !== '0',
   /** Width in px of the list column on desktop layouts (null = default `--list-w`). */
@@ -422,7 +424,23 @@ export function sections(mode: ListMode = ui.listMode): Section[] {
     prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
   });
 }
-export const items = (): ListItem[] => flatItems(sections());
+/** Collapsing applies in the PRs view with the table on, not while filtering or sorting by column. */
+export const collapseActive = (): boolean => ui.listMode === 'prs' && ui.prTable && !ui.filter.trim() && !ui.prColSort;
+export function visibleSections(): Section[] {
+  const s = sections();
+  return collapseActive() ? applyCollapsed(s, ui.collapsedSecs) : s;
+}
+export const isCollapsed = (id: string): boolean => collapseActive() && !UNCOLLAPSIBLE.has(id) && ui.collapsedSecs.includes(id);
+export function toggleSection(id: string) {
+  ui.collapsedSecs = toggleCollapsed(ui.collapsedSecs, id);
+  lsSet('orch.prCollapsed', JSON.stringify(ui.collapsedSecs));
+}
+/** Collapse or expand the section the cursor row is in. */
+export function toggleCursorSection() {
+  const id = sectionOfKey(sections(), ui.cursorKey);
+  if (id) toggleSection(id);
+}
+export const items = (): ListItem[] => flatItems(visibleSections());
 
 // ---------- list cursor: a stable row key, resolved to an index on demand ----------
 /** Index of the cursor row in the current list (-1 when the list is empty). */

@@ -393,3 +393,24 @@ export function buildSections(
 }
 
 export const flatItems = (sections: Section[]): ListItem[] => sections.flatMap((s) => s.items);
+
+/** Sections that are never collapsible (a single synthetic section has no header to click). */
+export const UNCOLLAPSIBLE = new Set(['all']);
+
+/** Sections with the rows of collapsed ones emptied (headers stay so they can be re-expanded). */
+export function applyCollapsed(sections: Section[], collapsed: readonly string[]): Section[] {
+  if (!collapsed.length) return sections;
+  const set = new Set(collapsed);
+  return sections.map((s) => (set.has(s.id) && !UNCOLLAPSIBLE.has(s.id) ? { ...s, items: [] } : s));
+}
+
+/** Toggle a section id in a collapsed list (returns a new list). */
+export function toggleCollapsed(collapsed: readonly string[], id: string): string[] {
+  return collapsed.includes(id) ? collapsed.filter((x) => x !== id) : [...collapsed, id];
+}
+
+/** Id of the section a row key belongs to, or null. */
+export function sectionOfKey(sections: Section[], key: string | null): string | null {
+  if (!key) return null;
+  return sections.find((s) => s.items.some((i) => i.key === key))?.id ?? null;
+}

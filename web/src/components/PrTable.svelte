@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { cursorIndex, items, navigate, setCursor, sortTableBy, store, ui } from '../lib/app.svelte';
+  import { cursorIndex, isCollapsed, items, navigate, sections, setCursor, sortTableBy, store, toggleSection, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { prHost, type PrCol } from '../lib/lists';
   import { openTarget } from '../lib/nav';
@@ -8,6 +8,9 @@
   import { prSignal } from '../lib/rowsignal';
 
   const flat = $derived(items());
+  const secs = $derived(sections());
+  const idxOf = $derived(new Map(flat.map((f, i) => [f.key, i])));
+  const total = $derived(secs.reduce((n, x) => n + x.items.length, 0));
   const cur = $derived(cursorIndex(flat));
   const cursorKey = $derived(cur >= 0 ? flat[cur].key : null);
   const multiHost = $derived(new Set(Object.values(store.prs).map((p) => prHost(p))).size > 1);
@@ -45,8 +48,8 @@
 </script>
 
 <div class="wrap" bind:this={box}>
-  <div class="bar"><span class="cnt">{flat.length} pull request{flat.length === 1 ? '' : 's'}</span><span class="grow"></span><RefreshButton /></div>
-  {#if flat.length === 0}
+  <div class="bar"><span class="cnt">{total} pull request{total === 1 ? '' : 's'}</span><span class="grow"></span><RefreshButton /></div>
+  {#if total === 0}
     <div class="empty">
       {#if ui.filter.trim()}
         <p class="lead">No PRs match <strong>{ui.filter.trim()}</strong>.</p>
@@ -72,7 +75,23 @@
         </tr>
       </thead>
       <tbody>
-        {#each flat as it, idx (it.key)}
+        {#each secs as sec (sec.id)}
+        {#if sec.id !== 'all'}
+          {@const col = isCollapsed(sec.id)}
+          {@const unseenN = sec.items.filter((i) => i.prView?.unseen).length}
+          <tr class="sec" class:collapsed={col}>
+            <td colspan="7">
+              <button class="sech" aria-expanded={!col} onclick={() => toggleSection(sec.id)} title={col ? 'Expand section' : 'Collapse section'}>
+                <span class="chev" aria-hidden="true">{col ? '▸' : '▾'}</span>
+                <span class="lbl">{sec.label}</span>
+                <span class="n">{sec.items.length}</span>
+                {#if unseenN}<span class="un">{unseenN} new</span>{/if}
+              </button>
+            </td>
+          </tr>
+        {/if}
+        {#each isCollapsed(sec.id) ? [] : sec.items as it (it.key)}
+          {@const idx = idxOf.get(it.key) ?? 0}
           {@const p = it.prView}
           {@const sig = sigOf(it)}
           <tr class:cursor={cursorKey === it.key} data-key={it.key} aria-selected={cursorKey === it.key} onclick={() => open(idx)}>
@@ -90,6 +109,7 @@
             <td class="num">{#if p?.signals}<span class="add">+{p.signals.additions}</span> <span class="del">−{p.signals.deletions}</span>{/if}</td>
             <td class="num dim" title={p?.last_activity ?? ''}>{p ? relTime(p.last_activity, ui.now) : ''}</td>
           </tr>
+        {/each}
         {/each}
       </tbody>
     </table>
@@ -122,8 +142,17 @@
   td.num { font-variant-numeric: tabular-nums; }
   td.dim { color: var(--fg-dim); }
   tbody tr { cursor: pointer; }
-  tbody tr:hover td { background: var(--bg-hover); }
-  tbody tr.cursor td { background: var(--bg-sel); }
+  tr.sec td { padding: 0; height: auto; background: var(--bg-sunk); border-top: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); }
+  tbody tr.sec:not(:first-child) td { box-shadow: 0 -8px 0 var(--bg-elev); border-top: 1px solid var(--border-strong); }
+  tbody tr.sec:hover td { background: var(--bg-sunk); }
+  .sech { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 12px; background: transparent; border: 0; border-radius: 0; font: inherit; font-size: var(--fs-xs); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg); cursor: pointer; text-align: left; }
+  .sech:hover { background: var(--bg-hover); }
+  .sech:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .chev { width: 10px; color: var(--fg-dim); font-size: 10px; }
+  .sech .n { min-width: 20px; padding: 0 7px; text-align: center; line-height: 17px; border-radius: var(--r-pill); background: var(--bg-elev); border: 1px solid var(--border-strong); color: var(--fg-dim); font-size: 11px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  .sech .un { color: var(--accent); font-size: 11px; letter-spacing: 0; text-transform: none; font-weight: 650; }
+  tbody tr:not(.sec):hover td { background: var(--bg-hover); }
+  tbody tr:not(.sec).cursor td { background: var(--bg-sel); }
   tbody tr.cursor td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
   .draft { margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--fg-faint); border: 1px solid var(--border-strong); border-radius: var(--r-pill); padding: 0 7px; line-height: 16px; }
