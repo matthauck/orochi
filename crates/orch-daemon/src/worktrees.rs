@@ -343,8 +343,17 @@ impl AppState {
         self: &Arc<Self>,
         req: &EnterWorktreeReq,
     ) -> ApiResult<EnteredWorktree> {
+        let began = std::time::Instant::now();
+        tracing::info!(session = ?req.session_id, claude_session = ?req.claude_session_id, name = ?req.name, "enter-worktree: request");
         let _one_at_a_time = self.enter_lock.lock().await;
-        match &req.session_id {
+        let waited = began.elapsed();
+        if waited.as_millis() > 500 {
+            tracing::info!(
+                waited_ms = waited.as_millis() as u64,
+                "enter-worktree: waited for another enter to finish"
+            );
+        }
+        let res = match &req.session_id {
             Some(id) => self.enter_task_worktree(id, req.name.as_deref()).await,
             None => {
                 let owner = req
@@ -361,7 +370,15 @@ impl AppState {
                 self.enter_external_worktree(owner, cwd, req.name.as_deref())
                     .await
             }
+        };
+        let ms = began.elapsed().as_millis() as u64;
+        match &res {
+            Ok(w) => {
+                tracing::info!(elapsed_ms = ms, path = %w.path.display(), slot = %w.slot_name, created = w.created, "enter-worktree: done")
+            }
+            Err(e) => tracing::warn!(elapsed_ms = ms, error = %e, "enter-worktree: failed"),
         }
+        res
     }
 
     async fn enter_task_worktree(

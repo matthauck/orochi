@@ -361,9 +361,12 @@ impl AppState {
             format!("{what}; the first message is sent once it is ready…"),
         )
         .await;
+        let began = std::time::Instant::now();
+        tracing::info!(task = %task.id, slot = %slot.name, pr = ?task.pr_number, "activate: preparing worktree");
         let prep = match task.pr_number {
             Some(n) => {
                 let branch = self.pick_pr_branch(task, &repo, n).await?;
+                tracing::info!(task = %task.id, %branch, pr = n, "activate: fetching PR head and switching");
                 orch_git::prepare_slot_for_pr(&slot.path, &branch, n, &repo.default_branch, &cfg)
                     .await?
             }
@@ -372,6 +375,7 @@ impl AppState {
                 orch_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await?
             }
         };
+        tracing::info!(task = %task.id, branch = %prep.branch, elapsed_ms = began.elapsed().as_millis() as u64, "activate: worktree ready");
         let task = self
             .store
             .update_task(

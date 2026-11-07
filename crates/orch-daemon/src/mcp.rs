@@ -381,8 +381,9 @@ pub async fn hook_worktree(
             tokio::time::sleep(std::time::Duration::from_millis(400 * attempt)).await;
         }
         answer = post_json(&url, &token, &body).await;
-        if answer.is_ok() {
-            break;
+        match &answer {
+            Ok(_) => break,
+            Err(e) => eprintln!("orch: {endpoint} attempt {} failed: {e}", attempt + 1),
         }
     }
     if action == "remove" {
