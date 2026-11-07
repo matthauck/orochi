@@ -291,7 +291,7 @@ Answering Claude's `AskUserQuestion` tool: the optional `answers` field is a map
 ## Inbox
 
 ### `GET /api/inbox`
-Items for tasks with `turn == me`, plus PR items (M3, see `docs/api-m3.md`: each item has a `group`; ordered by group, then wait time / author priority). Snoozed items excluded.
+Only things I must act on: one item per pending permission, one per task whose `agent_state` is `waiting_input` or `errored` (without pending permissions), and review-requested PRs (M3, see `docs/api-m3.md`: each item has a `group`; ordered by group, then wait time / author priority). Idle, stopped and not-yet-started tasks, my own PRs and watched PRs are not inbox items. Snoozed items excluded.
 `200` -> `InboxItem[]`
 
 ## Snapshots and diffs

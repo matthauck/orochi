@@ -49,7 +49,7 @@ enum Turn { Me, Agent, Others, Nobody }
 
 - **Agent state** comes from the harness event stream. `WaitingInput` is set at the end of a turn when the agent's final `orch-status:` line (or, lacking one, a trailing `?`) says it is waiting on the user; the line is also exposed as the task's `agent_status` (`needs_input`, `done`, `blocked`) and reason (see `docs/api.md`).
 - **Turn** is derived: a pending permission or finished agent turn means `Me` (whether or not the task holds a worktree slot); CI running or a reviewer not yet responded means `Others`; merged, closed or archived means `Nobody`.
-- **Needs me** = `turn == Me`, sorted by how long it has waited. That one query powers the inbox.
+- **Needs me** = `turn == Me`, sorted by how long it has waited. `Me` also covers idle, stopped and not-yet-started tasks (the task list and board show them under "Your turn"), but the **inbox** is narrower: only things I must act on (a pending permission, an agent waiting for input, an errored session, a review request).
 - **Done** is explicit: merged, closed or archived by me. An agent going quiet is `Idle`, not done.
 
 A task can exist without a session (a review request not yet acted on) and without a slot (a task waiting for a free worktree).
@@ -238,14 +238,14 @@ The first implementation targets the GitHub REST/GraphQL API with a configurable
 
 ### Inbox
 
-The inbox is every item where `turn == Me`, grouped and aged:
+The inbox holds only things I must act on, grouped and aged:
 
 | Group | Examples |
 |---|---|
-| Agent needs me | permission request, turn finished, error |
-| My PRs | changes requested, new comments, CI failed |
+| Agent needs me | pending permission request, agent waiting for input, errored session |
 | Review requests | requested of me, sorted by author priority then age |
-| Watching | PRs by watched authors with new activity |
+
+Not in the inbox: idle, stopped or not-yet-started tasks (they stay on the task list and board), my own PRs (I have a task per PR; if the agent needs me, that shows up through the task, otherwise it is just waiting on review) and watched PRs. Those PRs remain visible, grouped, in the PRs view.
 
 - **Author tags.** `watch` raises priority and shows activity even when I'm not requested; `mute` hides from Watching; `priority` sorts first.
 - **Ignoring report.** A view of review requests I haven't opened, by age, so neglect is visible rather than felt.

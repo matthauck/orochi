@@ -329,13 +329,13 @@ async fn task_flow_snapshots_and_diff() {
         .await;
     assert_eq!(after["entries"].as_array().unwrap().len(), 0);
 
-    // inbox lists it (turn == me)
+    // an idle task is my turn but not an inbox item (nothing to act on)
     let (_, inbox) = e.get("/api/inbox").await;
-    assert!(inbox
+    assert!(!inbox
         .as_array()
         .unwrap()
         .iter()
-        .any(|i| i["task_id"] == tid.as_str() && i["kind"] == "turn_finished"));
+        .any(|i| i["task_id"] == tid.as_str()));
 
     // agent "edits" a file, then a second turn snapshots it
     let slot = e.slot_path(&rid, &v).await;

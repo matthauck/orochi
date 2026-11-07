@@ -7,11 +7,11 @@ use orch_core::{
 };
 
 impl Store {
-    /// Everything that wants my attention, grouped and ordered (docs/api-m3.md "Inbox"):
-    /// `agent_needs_me` (one item per pending permission plus one per `turn == me` task without
-    /// pending permissions), then `my_prs`, `review_requests`, `watching`. Snoozed items are
-    /// excluded. Groups keep display order; `agent_needs_me` and `my_prs` sort by `since`
-    /// ascending, `review_requests` and `watching` by author rank then `since` ascending.
+    /// Only things I must act on (docs/api-m3.md "Inbox"): `agent_needs_me` (one item per
+    /// pending permission, plus one per task whose agent is waiting for input or errored and
+    /// that has no pending permission), then `review_requests`. Idle/stopped tasks, own PRs and
+    /// watched PRs are not inbox items. Snoozed items are excluded. `agent_needs_me` sorts by
+    /// `since` ascending, `review_requests` by author rank then `since` ascending.
     pub async fn inbox(&self) -> Result<Vec<InboxItem>> {
         let at = now();
         let mut items = self.task_inbox_items(at).await?;
@@ -42,6 +42,16 @@ impl Store {
                 continue;
             }
             let v = r.view;
+            // Only things I must act on: a pending permission, a question, or an error.
+            // Idle / stopped / no-session tasks stay on the task list, not the inbox.
+            if v.pending_permissions == 0
+                && !matches!(
+                    v.agent_state,
+                    Some(AgentState::WaitingInput) | Some(AgentState::Errored)
+                )
+            {
+                continue;
+            }
             let base = |id: InboxId, kind, permission_id, title: String, since| InboxItem {
                 id,
                 kind,
@@ -108,11 +118,12 @@ impl Store {
             if p.snoozed(at) {
                 continue;
             }
-            let (kind, since) = match group {
-                InboxGroup::MyPrs => (InboxKind::PrActivity, p.attention_since),
-                InboxGroup::ReviewRequests => (InboxKind::ReviewRequest, p.attention_since),
-                _ => (InboxKind::Watching, Some(p.last_activity)),
-            };
+            // Only review requests are inbox items; own PRs surface through their task and
+            // watched PRs stay on the PRs view.
+            if group != InboxGroup::ReviewRequests {
+                continue;
+            }
+            let (kind, since) = (InboxKind::ReviewRequest, p.attention_since);
             let key = p.key();
             items.push(InboxItem {
                 id: InboxId(format!(

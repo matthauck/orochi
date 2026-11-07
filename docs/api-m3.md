@@ -103,24 +103,24 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 ## Inbox
 
 ### `GET /api/inbox`
-`200 -> InboxItem[]`. Same endpoint as M1; now also contains PR items. Snoozed items are excluded. Order:
+`200 -> InboxItem[]`. Same endpoint as M1; also contains review-request PR items. The inbox holds only things I must act on. Snoozed items are excluded. Order:
 
-1. By group: `agent_needs_me`, `my_prs`, `review_requests`, `watching`.
+1. By group: `agent_needs_me`, `review_requests`.
 2. Within a group:
-   - `agent_needs_me`, `my_prs`: `since` ascending (waited longest first).
-   - `review_requests`, `watching`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first).
+   - `agent_needs_me`: `since` ascending (waited longest first).
+   - `review_requests`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first).
 
-Clients that ignore `group` keep working (task items are unchanged and still `kind` permission/turn_finished/error).
+Task items (`agent_needs_me`) are: one `permission` item per pending permission; otherwise one item for a task whose `agent_state` is `waiting_input` (`kind` `turn_finished`) or `errored` (`kind` `error`). Idle, stopped and not-yet-started tasks (even with `turn == me`) are not inbox items; they stay on the task list. Clients that ignore `group` keep working.
 
 ### Inbox semantics (PR items)
 
-Only `open` PRs. `snoozed` PRs/tasks are excluded.
+Only `open` PRs. `snoozed` PRs/tasks are excluded. Only the `review_requests` group is in the inbox; `PrView.group` still reports `my_prs` and `watching` for the PRs view, but those PRs are not inbox items (my own PRs surface through their task, or are just waiting on review).
 
 | Group | A PR is in it when | `since` | `kind` |
 |---|---|---|---|
-| `my_prs` | `my_role == author` and `attention_since` is set and (`last_seen` is null or `< attention_since`) | `attention_since` | `pr_activity` |
 | `review_requests` | `review_requested == true` (stays until I submit a review or the request is removed, even after I open it) | `attention_since` (when requested) | `review_request` |
-| `watching` | not mine, not review-requested, author has tag `watch` and not `mute`, and (`last_seen` null or `< last_activity`) | `last_activity` | `watching` |
+| `my_prs` (PRs view only) | `my_role == author` and `attention_since` is set and (`last_seen` is null or `< attention_since`) | n/a | n/a |
+| `watching` (PRs view only) | not mine, not review-requested, author has tag `watch` and not `mute`, and (`last_seen` null or `< last_activity`) | n/a | n/a |
 
 `attention_since` is bumped to the poll time when, for a PR I authored: a review is submitted by someone else, a comment is added by someone else, or checks complete with a failure. For other PRs: a review is requested of me, a push, a review, or a comment. On first sight of a PR it is initialised from the PR state (author PR with `changes_requested` or `ci_state == failure`; review requested of me) using the forge `updated_at`. My own activity never counts. Opening the PR in the UI calls `POST .../seen`, which clears `my_prs`/`watching` items until new attention arrives.
 

@@ -81,6 +81,10 @@ fn connector(forge: FakeForge) -> Connector {
 }
 
 async fn setup() -> Env {
+    setup_with(FakeHarness::new()).await
+}
+
+async fn setup_with(fake_harness: FakeHarness) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let (remote, pr_sha) = make_remote_with_pr(tmp.path());
     let config = Config {
@@ -93,7 +97,6 @@ async fn setup() -> Env {
     let store = Store::open_in_memory().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let fake_harness = FakeHarness::new();
     let info = DaemonInfo {
         data_dir: tmp.path().join("data"),
         token_path: tmp.path().join("data/token"),
@@ -324,18 +327,15 @@ async fn poll_populates_prs_inbox_groups_and_detail() {
     assert_eq!(e.get("/api/prs?group=bogus").await.0, 400);
 
     // Inbox groups and order (agent group first would be tasks; none here).
+    // Only review requests reach the inbox; my own PR (with attention) does not.
     assert_eq!(
         e.inbox_prs().await,
-        vec![
-            ("my_prs".to_string(), 1),
-            ("review_requests".to_string(), 2)
-        ]
+        vec![("review_requests".to_string(), 2)]
     );
     let inbox = e.inbox().await;
-    assert_eq!(inbox[0]["kind"], "pr_activity");
-    assert_eq!(inbox[0]["reason"], "changes_requested");
-    assert_eq!(inbox[1]["kind"], "review_request");
-    assert_eq!(inbox[1]["author"], "carol");
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0]["kind"], "review_request");
+    assert_eq!(inbox[0]["author"], "carol");
 
     // Detail: reviews, threads, checks and the event log.
     let (st, d) = e.get("/api/prs/github/acme/widgets/1").await;
@@ -381,8 +381,8 @@ async fn poll_populates_prs_inbox_groups_and_detail() {
         json!([{"login": "erin", "tags": ["watch"]}])
     );
     e.poll().await;
-    let groups = e.inbox_prs().await;
-    assert_eq!(groups.last().unwrap(), &("watching".to_string(), 3));
+    // Watched PRs are on the PRs list but not in the inbox.
+    assert!(!e.inbox_prs().await.iter().any(|(_, n)| *n == 3));
     let (_, w) = e.get("/api/prs?group=watching").await;
     assert_eq!(w[0]["author_tags"], json!(["watch"]));
     assert_eq!(w[0]["my_role"], "watching");
@@ -395,7 +395,14 @@ async fn poll_populates_prs_inbox_groups_and_detail() {
             Some(json!({"tags": ["watch", "mute"]})),
         )
         .await;
-    assert!(!e.inbox_prs().await.iter().any(|(g, _)| g == "watching"));
+    assert!(!e.inbox_prs().await.iter().any(|(_, n)| *n == 3));
+    assert!(e
+        .get("/api/prs?group=watching")
+        .await
+        .1
+        .as_array()
+        .unwrap()
+        .is_empty());
     let (st, _) = e
         .req("PUT", "/api/people/erin", Some(json!({"tags": ["nope"]})))
         .await;
@@ -433,9 +440,9 @@ async fn seen_snooze_and_wake_on_activity() {
     let e = setup().await;
     seed_forge(&e.forge);
     e.poll().await;
-    assert_eq!(e.inbox_prs().await.len(), 2);
+    assert_eq!(e.inbox_prs().await.len(), 1);
 
-    // seen clears my_prs, keeps the review request.
+    // seen clears my_prs (never in the inbox), keeps the review request.
     let (st, v) = e
         .post("/api/prs/github/acme/widgets/1/seen", json!({}))
         .await;
@@ -460,11 +467,10 @@ async fn seen_snooze_and_wake_on_activity() {
     e.poll().await;
     assert_eq!(
         e.inbox_prs().await,
-        vec![
-            ("my_prs".to_string(), 1),
-            ("review_requests".to_string(), 2)
-        ]
+        vec![("review_requests".to_string(), 2)]
     );
+    let (_, mine) = e.get("/api/prs?group=my_prs").await;
+    assert_eq!(mine[0]["number"], 1, "attention again, on the PRs view");
     let (_, d) = e.get("/api/prs/github/acme/widgets/1").await;
     assert_eq!(d["events"][0]["kind"], "comment_added");
 
@@ -778,9 +784,34 @@ async fn wait_task_idle(e: &Env, id: &str) -> Value {
     panic!("task never idle: {last}");
 }
 
+async fn wait_task_waiting_input(e: &Env, id: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = e.get(&format!("/api/tasks/{id}")).await.1;
+        if last["agent_state"] == "waiting_input" && last["turn_count"].as_u64() >= Some(1) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("task never waiting for input: {last}");
+}
+
 #[tokio::test]
 async fn task_notifications_and_task_snooze() {
-    let e = setup().await;
+    use orch_core::Usage;
+    use orch_harness::HarnessEvent;
+    let needs_input = || {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: "\norch-status: needs_input \u{2014} wants a go-ahead\n".into(),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ]
+    };
+    let e = setup_with(FakeHarness::scripted(vec![needs_input(), needs_input()])).await;
     let rec = RecordingNotifier::new();
     let hub = NotifyHub::spawn(
         Arc::new(rec.clone()),
@@ -806,12 +837,12 @@ async fn task_notifications_and_task_snooze() {
         )
         .await;
     let tid = t["id"].as_str().unwrap().to_string();
-    let v = wait_task_idle(&e, &tid).await;
+    let v = wait_task_waiting_input(&e, &tid).await;
     assert_eq!(v["snooze_until_activity"], false);
-    wait_for("turn finished push", || async { !rec.sent().is_empty() }).await;
+    wait_for("needs input push", || async { !rec.sent().is_empty() }).await;
     let p = &rec.sent()[0];
     assert!(
-        p.title.starts_with("Turn finished: Do the thing"),
+        p.title.starts_with("Needs input: Do the thing"),
         "{}",
         p.title
     );

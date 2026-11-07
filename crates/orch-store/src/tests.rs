@@ -496,10 +496,18 @@ async fn permissions_flow_and_inbox() {
     nt2.slot_id = Some(slots[1].id.clone());
     let fin = s.create_task(&nt2).await.unwrap();
     let fs = s.create_session(&fin.id, "claude").await.unwrap();
+    // Idle is not an inbox item (it stays on the task list).
     s.update_session_state(&fs.id, AgentState::Idle)
         .await
         .unwrap();
     s.update_session_state(&sess.id, AgentState::Errored)
+        .await
+        .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].kind, InboxKind::Error);
+    // WaitingInput is.
+    s.update_session_state(&fs.id, AgentState::WaitingInput)
         .await
         .unwrap();
     let inbox = s.inbox().await.unwrap();
@@ -520,9 +528,9 @@ async fn permissions_flow_and_inbox() {
     .await
     .unwrap();
     assert_eq!(s.inbox().await.unwrap().len(), 1);
-    // A task without a worktree slot is still my move (tasks start at the clone root).
+    // A task without a session is my move on the task list but not an inbox item.
     mk_task(&s, &repo, "queued").await;
-    assert_eq!(s.inbox().await.unwrap().len(), 2);
+    assert_eq!(s.inbox().await.unwrap().len(), 1);
     let me = s
         .list_task_views(&TaskFilter {
             turn: Some(Turn::Me),
@@ -868,12 +876,12 @@ async fn inbox_pr_groups_order_and_snooze() {
     .await
     .unwrap();
     // A task item too.
-    let mut nt = NewTask::new(repo.id.clone(), "agent done", TaskKind::Work);
+    let mut nt = NewTask::new(repo.id.clone(), "agent asks", TaskKind::Work);
     let slots = mk_slots(&s, &repo, 1).await;
     nt.slot_id = Some(slots[0].id.clone());
     let task = s.create_task(&nt).await.unwrap();
     let sess = s.create_session(&task.id, "claude").await.unwrap();
-    s.update_session_state(&sess.id, AgentState::Idle)
+    s.update_session_state(&sess.id, AgentState::WaitingInput)
         .await
         .unwrap();
 
@@ -886,30 +894,18 @@ async fn inbox_pr_groups_order_and_snooze() {
         got,
         vec![
             (InboxGroup::AgentNeedsMe, None),
-            (InboxGroup::MyPrs, Some(3)),
             (InboxGroup::ReviewRequests, Some(2)), // priority author first despite being newer
             (InboxGroup::ReviewRequests, Some(1)),
-            (InboxGroup::Watching, Some(4)),
         ]
     );
-    let mine = &inbox[1];
-    assert_eq!(mine.kind, InboxKind::PrActivity);
-    assert_eq!(mine.reason.as_deref(), Some("changes_requested"));
-    assert_eq!(inbox[2].author_tags, vec![PersonTag::Priority]);
-
-    // Seen clears my_prs and watching but not the review request.
+    // My own PR with attention (#3) and watched PRs (#4) are not inbox items, but still
+    // belong to their groups on the PRs list.
+    assert_eq!(inbox[1].author_tags, vec![PersonTag::Priority]);
+    assert!(inbox.iter().all(|i| i.kind != InboxKind::PrActivity));
     let k = |n| PrKey::new("github", "o", "r", n);
-    for n in [1, 3, 4] {
-        s.set_pr_seen(&k(n), Some(now())).await.unwrap();
-    }
-    let groups: Vec<_> = s.inbox().await.unwrap().iter().map(|i| i.group).collect();
     assert_eq!(
-        groups,
-        vec![
-            InboxGroup::AgentNeedsMe,
-            InboxGroup::ReviewRequests,
-            InboxGroup::ReviewRequests
-        ]
+        s.get_pr(&k(3)).await.unwrap().group(&[]),
+        Some(InboxGroup::MyPrs)
     );
     // Snooze removes a review request.
     s.set_pr_snooze(&k(2), Some(now() + chrono::Duration::hours(1)), false)
