@@ -1174,7 +1174,7 @@ async fn inbox_dedupes_review_requests_against_tasks() {
 
     // Task now waits for me: the task's row only, carrying the PR and the reason.
     let sess = s.create_session(&t.id, "claude").await.unwrap();
-    s.update_session_state(&sess.id, AgentState::Idle)
+    s.update_session_state(&sess.id, AgentState::WaitingInput)
         .await
         .unwrap();
     let inbox = s.inbox().await.unwrap();
