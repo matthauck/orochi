@@ -2,6 +2,7 @@
 
 import type { Options } from './taskSettings';
 import type {
+  AttachmentRef,
   Comment,
   CommentStatus,
   Completions,
@@ -141,12 +142,16 @@ export interface Api {
   updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>> & { title?: string }): Promise<TaskView>;
   options(): Promise<Options>;
   /** `steer`: write to the agent right away even if a turn is running (not withdrawable). */
-  sendMessage(id: string, text: string, steer?: boolean): Promise<{ queued: boolean; entry: TranscriptEntry }>;
+  sendMessage(id: string, text: string, steer?: boolean, attachments?: string[]): Promise<{ queued: boolean; entry: TranscriptEntry }>;
+  /** Upload one image (raw bytes, `Content-Type` = the blob's type); the id goes into `sendMessage`. */
+  uploadAttachment(id: string, file: Blob): Promise<AttachmentRef>;
+  /** The stored bytes of an attachment (fetched with the auth header; shown through a blob URL). */
+  fetchAttachment(id: string, attId: string): Promise<Blob>;
   completions(id: string): Promise<Completions>;
   /** Interrupts the turn; queued (undelivered) messages are withdrawn and returned. */
-  interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string }> }>;
+  interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Take back one queued message (409 if it was already delivered). */
-  withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string }> }>;
+  withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Finish (if not done) and hide; 409 on unsaved work unless `force`. */
   archiveTask(id: string, force?: boolean): Promise<TaskView>;
   unarchiveTask(id: string): Promise<TaskView>;
@@ -230,6 +235,35 @@ function qs(params: Record<string, string | number | boolean | undefined>): stri
 
 /** Set by the app store: called with true on 401, false on any successful response. */
 export const authHooks: { onUnauthorized: (v: boolean) => void } = { onUnauthorized: () => {} };
+
+/** Like `req` for non-JSON bodies / responses: the caller reads the returned `Response`. */
+async function reqRaw<T = unknown>(method: string, path: string, body?: Blob): Promise<Response & { json(): Promise<T> }> {
+  const headers: Record<string, string> = {};
+  const tok = getToken();
+  if (tok) headers['Authorization'] = `Bearer ${tok}`;
+  if (body) headers['Content-Type'] = body.type || 'application/octet-stream';
+  let res: Response;
+  try {
+    res = await fetch(path, { method, headers, body });
+  } catch (e) {
+    throw new ApiError(0, 'network', e instanceof Error ? e.message : 'network error');
+  }
+  if (!res.ok) {
+    let code = 'internal';
+    let message = res.statusText;
+    try {
+      const j = await res.json();
+      code = j?.error?.code ?? code;
+      message = j?.error?.message ?? message;
+    } catch {
+      /* non-JSON error body */
+    }
+    if (res.status === 401) authHooks.onUnauthorized(true);
+    throw new ApiError(res.status, code, message);
+  }
+  authHooks.onUnauthorized(false);
+  return res as Response & { json(): Promise<T> };
+}
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
@@ -325,7 +359,14 @@ export function createHttpApi(): Api {
     getTask: (id) => req('GET', `/api/tasks/${id}`),
     updateTaskSettings: (id, body) => req('PATCH', `/api/tasks/${id}`, body),
     options: () => req('GET', '/api/options'),
-    sendMessage: (id, text, steer) => req('POST', `/api/tasks/${id}/messages`, steer ? { text, steer: true } : { text }),
+    sendMessage: (id, text, steer, attachments) =>
+      req('POST', `/api/tasks/${id}/messages`, {
+        text,
+        ...(steer ? { steer: true } : {}),
+        ...(attachments?.length ? { attachments } : {}),
+      }),
+    uploadAttachment: (id, file) => reqRaw<AttachmentRef>('POST', `/api/tasks/${id}/attachments`, file).then((r) => r.json()),
+    fetchAttachment: (id, attId) => reqRaw('GET', `/api/tasks/${id}/attachments/${encodeURIComponent(attId)}`).then((r) => r.blob()),
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),

@@ -382,7 +382,8 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn send(&mut self, msg: UserMessage) -> Result<()> {
-        self.write_line(&json!({"type": "user", "message": {"role": "user", "content": msg.text}}))
+        let content = user_content(&msg).await?;
+        self.write_line(&json!({"type": "user", "message": {"role": "user", "content": content}}))
             .await
     }
 
@@ -494,4 +495,61 @@ pub(crate) async fn write_private(path: &std::path::Path, bytes: &[u8]) -> Resul
     .await
     .map_err(|e| HarnessError::Other(e.to_string()))??;
     Ok(())
+}
+
+/// `message.content` of a stream-json user message: the plain text, or (with attachments) an
+/// array of base64 image blocks followed by the text block.
+pub(crate) async fn user_content(msg: &UserMessage) -> Result<Value> {
+    if msg.attachments.is_empty() {
+        return Ok(Value::String(msg.text.clone()));
+    }
+    let mut blocks = Vec::with_capacity(msg.attachments.len() + 1);
+    for a in &msg.attachments {
+        let bytes = tokio::fs::read(&a.path).await?;
+        blocks.push(image_block(&a.media_type, &bytes));
+    }
+    if !msg.text.trim().is_empty() {
+        blocks.push(json!({"type": "text", "text": msg.text}));
+    }
+    Ok(Value::Array(blocks))
+}
+
+pub(crate) fn image_block(media_type: &str, bytes: &[u8]) -> Value {
+    use base64::Engine;
+    json!({"type": "image", "source": {
+        "type": "base64",
+        "media_type": media_type,
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+    }})
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+    use crate::Attachment;
+
+    #[tokio::test]
+    async fn content_is_a_string_without_attachments() {
+        let c = user_content(&UserMessage::text("hi")).await.unwrap();
+        assert_eq!(c, json!("hi"));
+    }
+
+    #[tokio::test]
+    async fn content_is_images_then_text_with_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a");
+        std::fs::write(&p, [1u8, 2, 3]).unwrap();
+        let msg = UserMessage::text("look").with_attachments(vec![Attachment {
+            media_type: "image/png".into(),
+            path: p,
+        }]);
+        let c = user_content(&msg).await.unwrap();
+        assert_eq!(
+            c,
+            json!([
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}},
+                {"type": "text", "text": "look"}
+            ])
+        );
+    }
 }

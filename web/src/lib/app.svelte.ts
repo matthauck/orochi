@@ -21,7 +21,7 @@ import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
+  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -952,10 +952,16 @@ export async function answerQuestion(permissionId: string, answers: Record<strin
   return !!r;
 }
 
-export async function sendMessage(taskId: string, text: string, steer = false): Promise<boolean> {
+/** Upload one image for a message; null (with an error toast) when it fails. */
+export async function uploadAttachment(taskId: string, file: Blob): Promise<AttachmentRef | null> {
+  return (await guard(api.uploadAttachment(taskId, file))) ?? null;
+}
+
+/** `attachments` are refs from `uploadAttachment`; the text may be empty when there is at least one. */
+export async function sendMessage(taskId: string, text: string, steer = false, attachments: AttachmentRef[] = []): Promise<boolean> {
   const t = text.trim();
-  if (!t) return false;
-  const r = await guard(api.sendMessage(taskId, t, steer));
+  if (!t && !attachments.length) return false;
+  const r = await guard(api.sendMessage(taskId, t, steer, attachments.map((a) => a.id)));
   if (r) {
     store.transcripts[taskId] ??= [];
     const list = store.transcripts[taskId];

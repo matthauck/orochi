@@ -668,7 +668,9 @@ impl HarnessSession for TmuxSession {
 
     async fn send(&mut self, msg: UserMessage) -> Result<()> {
         self.ensure_ready().await?;
-        match plan_send(&msg.text) {
+        // tmux cannot carry image bytes: the agent gets the file paths and reads them.
+        let text = msg.text_with_attachment_paths();
+        match plan_send(&text) {
             SendPlan::Literal(t) => {
                 self.tmux.send_keys(&self.name, &["-l", "--", &t]).await?;
             }

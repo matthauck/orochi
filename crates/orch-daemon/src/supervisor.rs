@@ -29,6 +29,7 @@ pub enum ExitMode {
 pub(crate) enum Cmd {
     Send {
         text: String,
+        attachments: Vec<orch_harness::Attachment>,
         /// Written into a running turn ("steer now"): not a new turn.
         steer: bool,
         reply: oneshot::Sender<Result<(), String>>,
@@ -295,9 +296,24 @@ impl AppState {
         text: String,
         steer: bool,
     ) -> ApiResult<(bool, TranscriptEntry)> {
-        if text.trim().is_empty() {
+        self.send_message_full(task_id, text, steer, &[]).await
+    }
+
+    /// [`send_message_opts`](Self::send_message_opts) with uploaded images
+    /// (`POST /api/tasks/:id/attachments`) attached. The text may be empty when there is at
+    /// least one attachment.
+    pub async fn send_message_full(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+        attachment_ids: &[String],
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        if text.trim().is_empty() && attachment_ids.is_empty() {
             return Err(ApiError::BadRequest("text must not be empty".into()));
         }
+        self.store.get_task(task_id).await?;
+        let (att_refs, att_files) = self.resolve_attachments(task_id, attachment_ids).await?;
         let handle = self.ensure_session(task_id).await?;
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
         // keep the order); delivered when the turn ends.
@@ -313,6 +329,7 @@ impl AppState {
                     queued,
                     withdrawn: false,
                     steered,
+                    attachments: att_refs,
                 },
             )
             .await?;
@@ -338,6 +355,7 @@ impl AppState {
             .tx
             .send(Cmd::Send {
                 text,
+                attachments: att_files,
                 steer: steered,
                 reply,
             })
@@ -386,14 +404,19 @@ impl AppState {
     ) -> Vec<RestoredMessage> {
         let mut restored = Vec::with_capacity(items.len());
         for (seq, text) in items {
+            let mut attachments = Vec::new();
             match self.store.get_transcript_entry(task_id, seq).await {
                 Ok(Some(mut e)) => {
                     if let TranscriptKind::UserMessage {
-                        queued, withdrawn, ..
+                        queued,
+                        withdrawn,
+                        attachments: atts,
+                        ..
                     } = &mut e.kind
                     {
                         *queued = false;
                         *withdrawn = true;
+                        attachments = atts.clone();
                     }
                     match self.store.upsert_transcript(&e).await {
                         Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
@@ -403,7 +426,11 @@ impl AppState {
                 Ok(None) => {}
                 Err(err) => tracing::warn!(error = %err, "withdraw: lookup failed"),
             }
-            restored.push(RestoredMessage { seq, text });
+            restored.push(RestoredMessage {
+                seq,
+                text,
+                attachments,
+            });
         }
         if !restored.is_empty() {
             self.publish(Event::MessagesWithdrawn {
@@ -451,8 +478,11 @@ impl AppState {
             let text = items
                 .iter()
                 .map(|(_, t)| t.as_str())
+                .filter(|t| !t.trim().is_empty())
                 .collect::<Vec<_>>()
                 .join("\n\n");
+            let seqs: Vec<u64> = items.iter().map(|(s, _)| *s).collect();
+            let attachments = self.held_attachments(&task_id, &seqs).await;
             handle.begin_turn();
             self.set_agent_state(&handle.session_id, &task_id, AgentState::Running)
                 .await;
@@ -461,6 +491,7 @@ impl AppState {
                 .tx
                 .send(Cmd::Send {
                     text,
+                    attachments,
                     steer: false,
                     reply,
                 })
@@ -737,11 +768,12 @@ impl Runner {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { break };
                     match cmd {
-                        Cmd::Send { text, steer, reply } => {
+                        Cmd::Send { text, attachments, steer, reply } => {
                             if !steer {
                                 self.turn_errored = false;
                             }
-                            let r = session.send(UserMessage::text(text)).await.map_err(|e| e.to_string());
+                            let msg = UserMessage::text(text).with_attachments(attachments);
+                            let r = session.send(msg).await.map_err(|e| e.to_string());
                             let _ = reply.send(r);
                         }
                         Cmd::DeliverHeld => {
@@ -1215,15 +1247,21 @@ impl Runner {
         let text = items
             .iter()
             .map(|(_, t)| t.as_str())
+            .filter(|t| !t.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        let seqs: Vec<u64> = items.iter().map(|(s, _)| *s).collect();
+        let attachments = self.state.held_attachments(&tid, &seqs).await;
         self.handle.begin_turn();
         self.turn_errored = false;
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
             .await;
-        match session.send(UserMessage::text(text)).await {
+        match session
+            .send(UserMessage::text(text).with_attachments(attachments))
+            .await
+        {
             Ok(()) => {
                 for (seq, _) in &items {
                     self.state.mark_delivered(&tid, *seq).await;

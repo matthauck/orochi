@@ -27,6 +27,7 @@ pub type FakeTurn = Vec<HarnessEvent>;
 struct Shared {
     turns: Mutex<VecDeque<FakeTurn>>,
     sent: Mutex<Vec<String>>,
+    sent_attachments: Mutex<Vec<Vec<Attachment>>>,
     interrupts: AtomicUsize,
     started: AtomicUsize,
     resumed: Mutex<Vec<String>>,
@@ -67,6 +68,15 @@ impl FakeHarness {
     pub fn sent(&self) -> Vec<String> {
         self.shared
             .sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Attachments of each message passed to `send`, parallel to [`sent`](Self::sent).
+    pub fn sent_attachments(&self) -> Vec<Vec<Attachment>> {
+        self.shared
+            .sent_attachments
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -157,7 +167,7 @@ impl FakeHarness {
             rx: Some(rx),
         };
         if let Some(p) = spec.initial_prompt {
-            s.push_turn(&p);
+            s.push_turn_with(&p, Vec::new());
         }
         Box::new(s)
     }
@@ -188,6 +198,15 @@ struct FakeSession {
 }
 
 impl FakeSession {
+    fn push_turn_with(&mut self, text: &str, attachments: Vec<Attachment>) {
+        self.shared
+            .sent_attachments
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(attachments);
+        self.push_turn(text);
+    }
+
     fn push_turn(&mut self, text: &str) {
         self.shared
             .sent
@@ -235,7 +254,7 @@ impl HarnessSession for FakeSession {
         if self.tx.is_none() {
             return Err(HarnessError::NotRunning);
         }
-        self.push_turn(&msg.text);
+        self.push_turn_with(&msg.text, msg.attachments.clone());
         Ok(())
     }
 

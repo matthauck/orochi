@@ -131,6 +131,7 @@ impl AppState {
                     queued: false,
                     withdrawn: false,
                     steered: false,
+                    attachments: vec![],
                 },
             )
             .await?;

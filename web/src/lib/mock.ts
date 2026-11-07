@@ -12,6 +12,7 @@ import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksetting
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
   AgentState,
+  AttachmentRef,
   Comment,
   Decision,
   DiffFile,
@@ -31,6 +32,11 @@ import type {
 
 const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
 const now = () => new Date().toISOString();
+/** A placeholder screenshot for seeded attachments (an SVG; the real daemon serves the uploaded bytes). */
+function mockImage(label: string): Blob {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#1e293b"/><rect x="24" y="24" width="592" height="36" rx="6" fill="#334155"/><text x="40" y="48" fill="#f87171" font-family="monospace" font-size="16">FAILED scheduler_leases_in_order (${label})</text><g fill="#94a3b8" font-family="monospace" font-size="14"><text x="40" y="100">assertion failed: left == right</text><text x="40" y="124">  left: [2, 1]</text><text x="40" y="148">  right: [1, 2]</text></g></svg>`;
+  return new Blob([svg], { type: 'image/svg+xml' });
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let idc = 0;
 const id = (p: string) => `${p}${(++idc).toString().padStart(4, '0')}`;
@@ -234,18 +240,20 @@ export function createMockApi(): Api {
 
   // Messages sent while a turn runs are held here (like the daemon does) and delivered when it ends.
   const held: Record<string, number[]> = {};
+  /** Uploaded images (in memory; a real daemon keeps them on disk). */
+  const attachmentBlobs: Record<string, Blob> = {};
   const gens: Record<string, number> = {};
 
   /** Hand held messages back (interrupt / withdraw): flag the entries, tell clients, return the texts. */
   function withdrawHeld(tid: string, seqs: number[], reason: 'interrupt' | 'withdraw') {
-    const restored: Array<{ seq: number; text: string }> = [];
+    const restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> = [];
     for (const seq of seqs) {
       const e = transcripts[tid].find((x) => x.seq === seq);
       if (!e || e.type !== 'user_message') continue;
       e.queued = false;
       e.withdrawn = true;
       emit({ type: 'transcript_appended', entry: { ...e } });
-      restored.push({ seq, text: e.text });
+      restored.push({ seq, text: e.text, ...(e.attachments?.length ? { attachments: e.attachments } : {}) });
     }
     if (restored.length) emit({ type: 'messages_withdrawn', task_id: tid, restored, reason });
     return restored;
@@ -292,6 +300,7 @@ export function createMockApi(): Api {
   // A: running + live streaming script
   mkTask('T1', 'Fix flaky scheduler test', 'R1', 'mhauck/fix-flaky-scheduler', 'agent', 'running', 95, { usage: mkUsage(61_300, 200_000, 0.18) });
   put('T1', { type: 'user_message', text: 'The scheduler_leases_in_order test is flaky on CI. Find the race and fix it without sleeping.', queued: false }, ago(300));
+  put('T1', { type: 'user_message', text: 'Here is the CI failure for reference.', queued: false, attachments: [{ id: 'MOCKATT1', media_type: 'image/svg+xml', size: 640 }] }, ago(290));
   put('T1', { type: 'assistant_text', message_id: 'm1', text: "I'll start by reading the test and the pool implementation.", partial: false }, ago(290));
   put('T1', { type: 'tool_use', tool_use_id: 'tu1', name: 'Read', input: { file_path: 'crates/orch-daemon/src/scheduler.rs' } }, ago(285));
   put('T1', { type: 'tool_result', tool_use_id: 'tu1', ok: true, summary: '212 lines (pool, lease, release, wait_idle)' }, ago(284));
@@ -621,16 +630,37 @@ export function createMockApi(): Api {
       setTask(tid, {});
       return { ...t };
     },
-    async sendMessage(tid, text, steer) {
+    async uploadAttachment(tid, file) {
+      get(tid);
+      if (!file.type.startsWith('image/')) throw new ApiError(400, 'bad_request', 'Content-Type must be an image type');
+      if (file.size > 10 * 1024 * 1024) throw new ApiError(400, 'bad_request', 'attachment too large (max 10 MB)');
+      const ref: AttachmentRef = { id: id('ATT'), media_type: file.type, size: file.size };
+      attachmentBlobs[ref.id] = file;
+      return ref;
+    },
+    async fetchAttachment(tid, attId) {
+      get(tid);
+      const b = attachmentBlobs[attId] ?? (attId.startsWith('MOCKATT') ? mockImage(attId) : null);
+      if (!b) throw new ApiError(404, 'not_found', 'attachment not found');
+      return b;
+    },
+    async sendMessage(tid, text, steer, attachmentIds) {
       const t = get(tid);
       const running = t.agent_state === 'running';
+      if (!text.trim() && !attachmentIds?.length) throw new ApiError(400, 'bad_request', 'text must not be empty');
+      const attachments: AttachmentRef[] = (attachmentIds ?? []).map((aid) => {
+        const b = attachmentBlobs[aid] ?? (aid.startsWith('MOCKATT') ? mockImage(aid) : null);
+        if (!b) throw new ApiError(400, 'bad_request', `unknown attachment "${aid}" for this task`);
+        return { id: aid, media_type: b.type, size: b.size };
+      });
+      const att = attachments.length ? { attachments } : {};
       if (running && steer) {
         // Written straight to the agent: joins the running turn, cannot be withdrawn.
-        const entry = push(tid, { type: 'user_message', text, queued: false, steered: true });
+        const entry = push(tid, { type: 'user_message', text, queued: false, steered: true, ...att });
         return { queued: false, entry };
       }
       const queued = running;
-      const entry = push(tid, { type: 'user_message', text, queued });
+      const entry = push(tid, { type: 'user_message', text, queued, ...att });
       if (queued) (held[tid] ??= []).push(entry.seq);
       else void reply(tid, text);
       return { queued, entry };

@@ -227,6 +227,7 @@ pub fn transcript_lines_with(
                 queued,
                 withdrawn,
                 steered,
+                attachments,
             } => {
                 in_run = false;
                 gap(&mut out, &mut last_blank);
@@ -248,6 +249,16 @@ pub fn transcript_lines_with(
                     out.push(Line::from(vec![
                         Span::styled("▎ ", bar),
                         Span::styled(l, body),
+                    ]));
+                }
+                if !attachments.is_empty() {
+                    let n = attachments.len();
+                    out.push(Line::from(vec![
+                        Span::styled("▎ ", bar),
+                        Span::styled(
+                            format!("[{n} image{}]", if n == 1 { "" } else { "s" }),
+                            faint.add_modifier(Modifier::ITALIC),
+                        ),
                     ]));
                 }
                 if let Some(n) = note {
@@ -695,6 +706,7 @@ mod tests {
                     queued: false,
                     withdrawn: false,
                     steered: false,
+                    attachments: vec![],
                 },
             ),
             e(
@@ -757,6 +769,7 @@ mod tests {
                     queued: false,
                     withdrawn: false,
                     steered: false,
+                    attachments: vec![],
                 },
             ),
             e(
@@ -836,6 +849,7 @@ mod tests {
                     queued: false,
                     withdrawn: false,
                     steered: false,
+                    attachments: vec![],
                 },
             ),
             e(

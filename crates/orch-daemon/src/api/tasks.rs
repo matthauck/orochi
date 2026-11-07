@@ -141,7 +141,11 @@ pub async fn options(State(s): State<Arc<AppState>>) -> Json<Value> {
 
 #[derive(Deserialize)]
 struct MessageReq {
+    #[serde(default)]
     text: String,
+    /// Ids from `POST /api/tasks/:id/attachments`.
+    #[serde(default)]
+    attachments: Vec<String>,
     /// Write to the agent right away even if a turn is running ("steer now").
     #[serde(default)]
     steer: bool,
@@ -162,12 +166,50 @@ pub async fn message(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: MessageReq = parse_body(&body)?;
     let (queued, entry) = s
-        .send_message_opts(&TaskId(id), req.text, req.steer)
+        .send_message_full(&TaskId(id), req.text, req.steer, &req.attachments)
         .await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"queued": queued, "entry": entry})),
     ))
+}
+
+/// `POST /api/tasks/:id/attachments`: raw image bytes, `Content-Type: image/*`.
+pub async fn upload_attachment(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<orch_core::AttachmentRef>> {
+    let ct = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    Ok(Json(s.save_attachment(&TaskId(id), ct, &body).await?))
+}
+
+/// `GET /api/tasks/:id/attachments/:att_id`: the stored bytes with their content type.
+pub async fn get_attachment(
+    State(s): State<Arc<AppState>>,
+    Path((id, att)): Path<(String, String)>,
+) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let (media_type, bytes) = s.read_attachment(&TaskId(id), &att).await?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, media_type),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable".to_string(),
+            ),
+            (
+                axum::http::header::HeaderName::from_static("x-content-type-options"),
+                "nosniff".to_string(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 /// `GET /api/tasks/:id/completions`: skill / slash-command names for the message box.

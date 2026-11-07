@@ -147,6 +147,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/tasks/{id}/messages/{seq}",
             axum::routing::delete(tasks::withdraw_message),
         )
+        .route(
+            "/api/tasks/{id}/attachments",
+            post(tasks::upload_attachment).layer(axum::extract::DefaultBodyLimit::max(
+                crate::attachments::MAX_ATTACHMENT_BYTES + 1024,
+            )),
+        )
+        .route(
+            "/api/tasks/{id}/attachments/{att}",
+            get(tasks::get_attachment),
+        )
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
         .route("/api/tasks/{id}/completions", get(tasks::completions))
         .route("/api/tasks/{id}/attach", get(tasks::attach))

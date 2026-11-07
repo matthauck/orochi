@@ -30,7 +30,9 @@ pub use status::{classify_final_text, parse_status_line, AgentStatus};
 pub use subwork::{
     SubWork, SubWorkActivity, SubWorkEvent, SubWorkKind, SubWorkStatus, SubWorkTracker,
 };
-pub use transcript::{RestoredMessage, TranscriptEntry, TranscriptKind, WithdrawReason};
+pub use transcript::{
+    AttachmentRef, RestoredMessage, TranscriptEntry, TranscriptKind, WithdrawReason,
+};
 pub use turn::{derive_turn, TurnInputs};
 
 /// All timestamps are UTC, serialized as RFC 3339 strings.

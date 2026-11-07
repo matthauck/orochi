@@ -2,6 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
   import { nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
+  import AttachmentImg from './AttachmentImg.svelte';
   import { decide, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
@@ -168,7 +169,7 @@
           {@const e = b.e}
           {#if e.type === 'user_message'}
             <div class="user" class:withdrawn={e.withdrawn}>
-              <div class="bubble" >{#each splitCommentRefs(e.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}</div>
+              <div class="bubble" >{#each splitCommentRefs(e.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}<AttachmentImg taskId={task.id} att={a} />{/each}</div>{/if}</div>
               <div class="umeta">
                 {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
                 {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
@@ -253,6 +254,7 @@
   .creply .rtag { margin-left: 6px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--ok); color: var(--ok); }
   .creply .rtag.bad { border-color: var(--err); color: var(--err); }
   .bubble { background: var(--bg-sunk); border-left: 3px solid var(--accent); border-radius: 0 var(--r) var(--r) 0; padding: var(--sp-2) var(--sp-3); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-base); }
+  .atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .umeta { display: flex; justify-content: flex-end; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--fg-faint); }
   .queued { color: var(--warn); font-weight: 600; }
   .steered { color: var(--accent); font-weight: 600; }

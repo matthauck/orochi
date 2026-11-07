@@ -3630,3 +3630,120 @@ async fn output_after_a_turn_with_background_work_still_resumes_running() {
     })
     .await;
 }
+
+impl Env {
+    async fn upload(&self, tid: &str, ct: &str, bytes: Vec<u8>) -> (u16, Value) {
+        let r = self
+            .http
+            .post(format!("{}/api/tasks/{tid}/attachments", self.base))
+            .bearer_auth(TOKEN)
+            .header("content-type", ct)
+            .body(bytes)
+            .send()
+            .await
+            .unwrap();
+        let st = r.status().as_u16();
+        (st, r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn attachments_upload_serve_and_deliver_in_order() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
+
+    // Validation.
+    let (st, _) = e.upload(&tid, "text/plain", png.clone()).await;
+    assert_eq!(st, 400);
+    let (st, _) = e.upload(&tid, "image/svg+xml", png.clone()).await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .upload(&tid, "image/png", vec![0u8; 10 * 1024 * 1024 + 1])
+        .await;
+    assert!(st == 400 || st == 413, "{st}");
+    let (st, _) = e.upload("nope", "image/png", png.clone()).await;
+    assert_eq!(st, 404);
+    // The route needs the bearer token.
+    let r = e
+        .http
+        .post(format!("{}/api/tasks/{tid}/attachments", e.base))
+        .header("content-type", "image/png")
+        .body(png.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+
+    // Upload two, serve one back.
+    let (st, a1) = e.upload(&tid, "image/png", png.clone()).await;
+    assert_eq!(st, 200, "{a1}");
+    assert_eq!(a1["media_type"], "image/png");
+    assert_eq!(a1["size"], 7);
+    let (st, a2) = e.upload(&tid, "image/jpeg", vec![0xff, 0xd8, 0xff]).await;
+    assert_eq!(st, 200, "{a2}");
+    let id1 = a1["id"].as_str().unwrap().to_string();
+    let id2 = a2["id"].as_str().unwrap().to_string();
+    let r = e
+        .http
+        .get(format!("{}/api/tasks/{tid}/attachments/{id1}", e.base))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert_eq!(r.bytes().await.unwrap().to_vec(), png);
+    let (st, _) = e.get(&format!("/api/tasks/{tid}/attachments/NOPE")).await;
+    assert_eq!(st, 404);
+
+    // Unknown ids are rejected; empty text without attachments too.
+    let msgs = format!("/api/tasks/{tid}/messages");
+    let (st, _) = e
+        .post(&msgs, json!({"text": "x", "attachments": ["bogus"]}))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e.post(&msgs, json!({"text": ""})).await;
+    assert_eq!(st, 400);
+
+    // Sent mid-turn: held (text may be empty).
+    let (st, m1) = e
+        .post(&msgs, json!({"text": "", "attachments": [id1]}))
+        .await;
+    assert_eq!(st, 202, "{m1}");
+    assert_eq!(m1["queued"], true);
+    assert_eq!(
+        m1["entry"]["attachments"],
+        json!([{"id": id1, "media_type": "image/png", "size": 7}])
+    );
+    let (_, m2) = e
+        .post(&msgs, json!({"text": "see these", "attachments": [id2]}))
+        .await;
+    let seq2 = m2["entry"]["seq"].as_u64().unwrap();
+    // Withdraw returns the attachments.
+    let (st, w) = e.req("DELETE", &format!("{msgs}/{seq2}"), None).await;
+    assert_eq!(st, 200, "{w}");
+    assert_eq!(w["restored"][0]["attachments"][0]["id"], json!(id2));
+    let (_, m3) = e
+        .post(&msgs, json!({"text": "again", "attachments": [id2]}))
+        .await;
+    assert_eq!(m3["queued"], true);
+
+    // The turn ends: both held messages go out as one turn with their images in order.
+    fake.end_turns();
+    wait_for("queued delivered", || async { fake.sent().len() == 2 }).await;
+    assert_eq!(fake.sent()[1], "again");
+    let atts = fake.sent_attachments();
+    assert!(atts[0].is_empty());
+    let types: Vec<&str> = atts[1].iter().map(|a| a.media_type.as_str()).collect();
+    assert_eq!(types, vec!["image/png", "image/jpeg"]);
+    assert_eq!(std::fs::read(&atts[1][0].path).unwrap(), png);
+    assert!(atts[1][0]
+        .path
+        .starts_with(e.state.info.data_dir.join("attachments")));
+    let users = transcript_users(&e, &tid).await;
+    assert_eq!(
+        users.iter().filter(|u| u["attachments"].is_array()).count(),
+        3
+    );
+}

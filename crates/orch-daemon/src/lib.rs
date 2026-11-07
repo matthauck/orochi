@@ -3,6 +3,7 @@
 
 pub mod api;
 mod archive;
+mod attachments;
 pub mod auth;
 pub mod bus;
 pub mod client;

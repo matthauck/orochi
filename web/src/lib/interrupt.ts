@@ -1,16 +1,17 @@
 // Pure helpers for interrupting the agent and taking back queued messages.
-import type { TranscriptEntry } from './types';
+import type { AttachmentRef, TranscriptEntry } from './types';
 
 export interface Restored {
   seq: number;
   text: string;
+  attachments?: AttachmentRef[];
 }
 
 /** Messages sent while a turn runs that the daemon still holds (not delivered, not withdrawn), oldest first. */
 export function queuedOf(entries: readonly TranscriptEntry[] | undefined): Restored[] {
   const out: Restored[] = [];
   for (const e of entries ?? []) {
-    if (e.type === 'user_message' && e.queued && !e.withdrawn) out.push({ seq: e.seq, text: e.text });
+    if (e.type === 'user_message' && e.queued && !e.withdrawn) out.push({ seq: e.seq, text: e.text, ...(e.attachments?.length ? { attachments: e.attachments } : {}) });
   }
   return out;
 }

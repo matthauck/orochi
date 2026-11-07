@@ -1311,6 +1311,7 @@ mod tests {
                             queued: false,
                             withdrawn: false,
                             steered: false,
+                            attachments: vec![],
                         },
                     ),
                     mk(

@@ -26,6 +26,17 @@ pub struct TranscriptEntry {
 pub struct RestoredMessage {
     pub seq: u64,
     pub text: String,
+    /// Images that were attached to the message (omitted when there are none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
+}
+
+/// An uploaded image attached to a user message (`POST /api/tasks/:id/attachments`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentRef {
+    pub id: String,
+    pub media_type: String,
+    pub size: u64,
 }
 
 /// Why queued messages were withdrawn.
@@ -53,6 +64,9 @@ pub enum TranscriptKind {
         /// boundary, never held, so it cannot be withdrawn.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steered: bool,
+        /// Images attached to the message (omitted when empty).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
     },
     /// Assistant prose. Streaming deltas are coalesced by the daemon into one
     /// entry per assistant message; `partial` is true while it is still growing

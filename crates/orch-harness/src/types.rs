@@ -73,11 +73,46 @@ impl SessionSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserMessage {
     pub text: String,
+    /// Images sent with the message, in order.
+    pub attachments: Vec<Attachment>,
+}
+
+/// An image on disk that goes with a [`UserMessage`]. Harnesses that take image bytes
+/// (stream-json) read the file; the ones that cannot (tmux) tell the agent the path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub media_type: String,
+    /// Absolute path of the stored file.
+    pub path: PathBuf,
 }
 
 impl UserMessage {
     pub fn text(s: impl Into<String>) -> Self {
-        Self { text: s.into() }
+        Self {
+            text: s.into(),
+            attachments: Vec::new(),
+        }
+    }
+
+    pub fn with_attachments(mut self, attachments: Vec<Attachment>) -> Self {
+        self.attachments = attachments;
+        self
+    }
+
+    /// The text with `[attached image: <path>]` lines appended, for harnesses that cannot
+    /// carry image bytes (the agent reads the files itself).
+    pub fn text_with_attachment_paths(&self) -> String {
+        if self.attachments.is_empty() {
+            return self.text.clone();
+        }
+        let mut out = self.text.clone();
+        for a in &self.attachments {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!("[attached image: {}]", a.path.display()));
+        }
+        out
     }
 }
 
@@ -191,4 +226,27 @@ pub trait HarnessSession: Send {
     fn events(&mut self) -> BoxStream<'static, HarnessEvent>;
     /// Close stdin, wait briefly, then kill the process group.
     async fn shutdown(&mut self) -> Result<()>;
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_appended_for_harnesses_without_image_support() {
+        let m = UserMessage::text("look").with_attachments(vec![Attachment {
+            media_type: "image/png".into(),
+            path: "/d/a.png".into(),
+        }]);
+        assert_eq!(
+            m.text_with_attachment_paths(),
+            "look\n[attached image: /d/a.png]"
+        );
+        assert_eq!(UserMessage::text("x").text_with_attachment_paths(), "x");
+        let only = UserMessage::text("").with_attachments(m.attachments.clone());
+        assert_eq!(
+            only.text_with_attachment_paths(),
+            "[attached image: /d/a.png]"
+        );
+    }
 }
