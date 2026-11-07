@@ -5,9 +5,10 @@ describe('asTab', () => {
   it('keeps the known tabs', () => {
     expect(asTab('transcript')).toBe('transcript');
     expect(asTab('diff')).toBe('diff');
+    expect(asTab('pr')).toBe('pr');
   });
-  it('falls back to the transcript for the removed pr tab and junk', () => {
-    expect(asTab('pr')).toBe('transcript');
+  it('falls back to the transcript for junk', () => {
+    expect(asTab('nope')).toBe('transcript');
     expect(asTab(undefined)).toBe('transcript');
   });
 });

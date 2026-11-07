@@ -12,7 +12,8 @@
   import PrTags from './PrTags.svelte';
   import ReasonChips from './ReasonChips.svelte';
 
-  let { ref }: { ref: PrRef } = $props();
+  /** `embedded`: shown inside a task's PR tab; hides what starts or opens other tasks. */
+  let { ref, embedded = false }: { ref: PrRef; embedded?: boolean } = $props();
 
   const key = $derived(prKey(ref));
   const view = $derived(store.prs[key] ?? null);
@@ -164,7 +165,9 @@
       {/if}
       <div class="actions">
         {#if view?.html_url}<a class="btn" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge (g o)">Open on {ref.forge === 'github' ? 'GitHub' : ref.forge} ↗</a>{/if}
-        {#if mine}
+        {#if embedded}
+          <!-- the task this PR belongs to is already open: no review / work launchers here -->
+        {:else if mine}
           {#if openWork}
             <button class="primary" onclick={() => start('work')} title="Open the running work session on this PR">Open work session <kbd>␣a</kbd></button>
           {:else}
@@ -188,7 +191,7 @@
           <button class="ghost" onclick={() => toggleTag(author, 'mute')} title="Mute this author (m)">{authorTags.includes('mute') ? 'Unmute' : 'Mute'}</button>
         {/if}
       </div>
-      {#if sessions.length}
+      {#if sessions.length && !embedded}
         <ul class="sessions" aria-label="Sessions on this PR">
           {#each sessions as t (t.id)}
             <li>
@@ -206,8 +209,8 @@
     </header>
 
     <div class="tabs" role="tablist" bind:offsetHeight={tabsH}>
-      <button class="ghost" role="tab" aria-selected={ui.prTab === 'overview'} class:on={ui.prTab === 'overview'} onclick={() => (ui.prTab = 'overview')}>Overview <kbd>1</kbd></button>
-      <button class="ghost" role="tab" aria-selected={ui.prTab === 'files'} class:on={ui.prTab === 'files'} onclick={() => (ui.prTab = 'files')}>Files changed{#if d?.changed_files} ({d.changed_files}){/if} <kbd>2</kbd></button>
+      <button class="ghost" role="tab" aria-selected={ui.prTab === 'overview'} class:on={ui.prTab === 'overview'} onclick={() => (ui.prTab = 'overview')}>Overview{#if !embedded} <kbd>1</kbd>{/if}</button>
+      <button class="ghost" role="tab" aria-selected={ui.prTab === 'files'} class:on={ui.prTab === 'files'} onclick={() => (ui.prTab = 'files')}>Files changed{#if d?.changed_files} ({d.changed_files}){/if}{#if !embedded} <kbd>2</kbd>{/if}</button>
     </div>
 
     {#if !d}

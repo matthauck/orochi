@@ -54,6 +54,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: '] f', command: 'pr.file.next', scope: 'pr' },
   { keys: '1', command: 'tab.transcript' },
   { keys: '2', command: 'tab.diff' },
+  { keys: '3', command: 'task.tab.pr' },
   { keys: 'i', command: 'composer.focus' },
   { keys: 'y', command: 'permission.allow' },
   { keys: 'x', command: 'permission.deny' },

@@ -168,6 +168,16 @@ describe('archive / delete bindings', () => {
   });
 });
 
+describe('task pane tab keys', () => {
+  it('1 / 2 / 3 are the task tabs in a task pane; 1 / 2 are the PR sub-tabs only on a bare PR page', () => {
+    expect(m().feed('1', ['pane'])).toMatchObject({ command: 'tab.transcript' });
+    expect(m().feed('2', ['diff', 'pane'])).toMatchObject({ command: 'tab.diff' });
+    expect(m().feed('3', ['pane'])).toMatchObject({ command: 'task.tab.pr' });
+    expect(m().feed('1', ['pr', 'pane'])).toMatchObject({ command: 'pr.tab.overview' });
+    expect(m().feed('2', ['pr', 'pane'])).toMatchObject({ command: 'pr.tab.files' });
+  });
+});
+
 describe('nextKeys', () => {
   const title = (c: string) => `T:${c}`;
   const b = (keys: string, command: string): Binding => ({ keys, command });

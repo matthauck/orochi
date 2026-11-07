@@ -16,6 +16,9 @@ describe('router', () => {
   });
   it('parses and formats the task tab', () => {
     expect(parseHash('#/task/T1/diff')).toEqual({ kind: 'task', id: 'T1', tab: 'diff' });
+    expect(parseHash('#/task/T1/pr')).toEqual({ kind: 'task', id: 'T1', tab: 'pr' });
+    expect(formatRoute({ kind: 'task', id: 'T1', tab: 'pr' })).toBe('#/task/T1/pr');
+    expect(parseHash('#/task/T1/bogus')).toEqual({ kind: 'none' });
     expect(parseHash('#/task/T1/transcript')).toEqual({ kind: 'task', id: 'T1', tab: 'transcript' });
     expect(parseHash('#/task/T1/nope')).toEqual({ kind: 'none' });
     expect(formatRoute({ kind: 'task', id: 'T1', tab: 'diff' })).toBe('#/task/T1/diff');

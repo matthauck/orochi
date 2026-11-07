@@ -56,7 +56,11 @@
     el?.classList.add('flash');
     setTimeout(() => el?.classList.remove('flash'), 1400);
   }
-  const tabs = [['transcript', 'Transcript', '1'], ['diff', 'Diff', '2']] as const;
+  // The PR tab exists while the task has a linked PR (and while a deep link to it waits for the PR list).
+  const tabs = $derived([
+    ['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'],
+    ...(linkedPr || ui.tab === 'pr' ? [['pr', 'PR', '3'] as const] : []),
+  ] as const);
   // Every pending prompt of this task is an AskUserQuestion: say "Has a question", not "Needs approval".
   const onlyQuestions = $derived.by(() => {
     const ps = Object.values(store.permissions).filter((p) => p.task_id === task?.id);
@@ -181,8 +185,23 @@
     <div class="body">
       {#if ui.tab === 'transcript'}
         {#key task.id}<Transcript {task} />{/key}
-      {:else}
+      {:else if ui.tab === 'diff'}
         {#key task.id}<DiffView {task} />{/key}
+      {:else if linkedPr}
+        {#key `${task.id}|${linkedPr.forge}/${linkedPr.owner}/${linkedPr.repo}#${linkedPr.number}`}
+          <svelte:boundary onerror={(e) => console.error('PR tab failed to render', e)}>
+            <PrDetail ref={{ forge: linkedPr.forge, owner: linkedPr.owner, repo: linkedPr.repo, number: linkedPr.number }} embedded />
+            {#snippet failed(error, reset)}
+              <div class="state crash">
+                <p>This pull request could not be displayed.</p>
+                <pre class="mono">{error instanceof Error ? (error.stack ?? error.message) : String(error)}</pre>
+                <button onclick={reset}>Retry</button>
+              </div>
+            {/snippet}
+          </svelte:boundary>
+        {/key}
+      {:else}
+        <div class="state">{ui.loaded ? 'No pull request is linked to this task.' : 'Loading pull request…'}</div>
       {/if}
     </div>
     {#key task.id}<CommentTray {task} />{/key}

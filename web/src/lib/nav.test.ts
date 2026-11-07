@@ -5,8 +5,16 @@ const task = (id: string) => ({ pr: null, taskId: id });
 const pr = (n: number) => ({ pr: { forge: 'github', owner: 'o', repo: 'r', number: n }, taskId: null });
 
 describe('openTarget / isOpenRow', () => {
-  it('pr wins over task', () => {
-    expect(openTarget({ pr: pr(1).pr, taskId: 'T1' })).toEqual({ kind: 'pr', ref: pr(1).pr });
+  it('a PR without a task opens the PR page; a task without a PR opens the task', () => {
+    expect(openTarget(pr(1))).toEqual({ kind: 'pr', ref: pr(1).pr });
+    expect(openTarget(task('T1'))).toEqual({ kind: 'task', id: 'T1' });
+  });
+  it('a PR row with a linked task opens the task on its PR tab', () => {
+    const row = { pr: pr(1).pr, taskId: 'T1' };
+    expect(openTarget(row)).toEqual({ kind: 'task', id: 'T1', tab: 'pr' });
+    expect(isOpenRow(row, { kind: 'task', id: 'T1', tab: 'diff' })).toBe(true); // the tab is not identity
+    expect(isOpenRow(row, { kind: 'pr', ref: pr(1).pr! })).toBe(false);
+    expect(indexForRoute([task('T2'), row], { kind: 'task', id: 'T1' })).toBe(1);
   });
   it('a task row is the open row when its task is open', () => {
     expect(isOpenRow(task('T1'), { kind: 'task', id: 'T1' })).toBe(true);
@@ -57,11 +65,11 @@ describe('resolveCursor', () => {
 
 describe('opening a PR row once a session exists on it', () => {
   const ref = { forge: 'github', owner: 'o', repo: 'r', number: 7 };
-  it('a PR row opens the PR even when it also carries a task, and a rebuilt row is still the open row', () => {
+  it('a PR row that carries a task opens the task (PR tab), and a rebuilt row is still the open row', () => {
     const row = { pr: ref, taskId: 'T1' };
-    expect(openTarget(row)).toEqual({ kind: 'pr', ref });
-    expect(isOpenRow({ ...row }, { kind: 'pr', ref: { ...ref } })).toBe(true);
-    expect(isOpenRow({ ...row }, { kind: 'task', id: 'T1' })).toBe(false);
+    expect(openTarget(row)).toEqual({ kind: 'task', id: 'T1', tab: 'pr' });
+    expect(isOpenRow({ ...row }, { kind: 'task', id: 'T1' })).toBe(true);
+    expect(isOpenRow({ ...row }, { kind: 'pr', ref: { ...ref } })).toBe(false);
   });
 });
 

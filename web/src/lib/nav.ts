@@ -5,8 +5,12 @@ import type { ListItem } from './lists';
 import { prKey } from './reduce';
 import { formatRoute, type Route } from './router';
 
-/** The route a list row opens: PR > task (same precedence as clicking the row). */
+/**
+ * The route a list row opens: a PR row that has a linked task opens that task on its PR tab; otherwise
+ * PR > task (same precedence as clicking the row).
+ */
 export function openTarget(it: Pick<ListItem, 'pr' | 'taskId'>): Route | null {
+  if (it.pr && it.taskId) return { kind: 'task', id: it.taskId, tab: 'pr' };
   if (it.pr) return { kind: 'pr', ref: it.pr };
   if (it.taskId) return { kind: 'task', id: it.taskId };
   return null;

@@ -1,5 +1,5 @@
-/** Tabs of the task pane. */
-export type Tab = 'transcript' | 'diff';
+/** Tabs of the task pane. `pr` only exists for a task with a linked pull request. */
+export type Tab = 'transcript' | 'diff' | 'pr';
 
-/** Coerce anything else (e.g. the removed 'pr' tab from an old session) to the transcript. */
-export const asTab = (t: unknown): Tab => (t === 'diff' ? 'diff' : 'transcript');
+/** Coerce anything unknown to the transcript. */
+export const asTab = (t: unknown): Tab => (t === 'diff' || t === 'pr' ? t : 'transcript');

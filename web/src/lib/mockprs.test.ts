@@ -15,6 +15,27 @@ function mockApi() {
 }
 const ref = (n: number, owner = 'acme', repo = 'webapp') => ({ forge: 'github', owner, repo, number: n });
 
+describe('review-requested PRs in the inbox', () => {
+  const linked = { T9: { id: 'T9', repo_id: 'R1', pr_number: 501, done_at: null, kind: 'review' } } as unknown as Record<string, TaskView>;
+  const withTask = () => {
+    const events: unknown[] = [];
+    const api = createMockPrs({ emit: (e) => events.push(e), repos: [{ id: 'R1', full_name: 'acme/webapp' } as Repo], tasks: linked, startTask: () => ({}) as TaskView });
+    return api;
+  };
+  it('one row carries task_id when a task is linked, none otherwise', () => {
+    const items = withTask().inboxItems();
+    expect(items.find((i) => i.pr?.number === 501)?.task_id).toBe('T9');
+    expect(items.find((i) => i.pr?.number === 497)?.task_id).toBeNull();
+  });
+  it('stay in the inbox after the PR is opened (marked seen)', async () => {
+    const api = withTask();
+    const has = () => api.inboxItems().some((i) => i.pr?.number === 501 && i.group === 'review_requests');
+    expect(has()).toBe(true);
+    await api.prSeen!(ref(501));
+    expect(has()).toBe(true);
+  });
+});
+
 describe('mock PR data exercises every inbox state', () => {
   it('has CI failing, approved/ready, changes requested, draft, snoozed, muted, merged and closed PRs', async () => {
     const { api } = mockApi();

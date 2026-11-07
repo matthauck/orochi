@@ -295,7 +295,8 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       out.push({
         id: `pr-${v.owner}-${v.repo}-${v.number}`,
         kind: v.group === 'my_prs' ? 'pr_activity' : v.group === 'review_requests' ? 'review_request' : 'watching',
-        task_id: null, permission_id: null, title: v.title, since, snoozed_until: null, group: v.group,
+        // A review-requested PR with a linked task is one row that opens that task (docs/api.md inbox).
+        task_id: v.group === 'review_requests' ? (v.task_ids[0] ?? null) : null, permission_id: null, title: v.title, since, snoozed_until: null, group: v.group,
         pr: { forge: v.forge, owner: v.owner, repo: v.repo, number: v.number },
         author: v.author, author_tags: v.author_tags, reason: reasonOf(v),
       });

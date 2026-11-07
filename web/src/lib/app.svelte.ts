@@ -401,6 +401,7 @@ export function prefetchFor(it: { taskId?: string | null; pr?: PrRef | null } | 
   prefetchRest(key, () => {
     if (!it) return;
     if (it.taskId) {
+      if (it.pr && !store.prDetail[prKey(it.pr)]) void loadPr(it.pr, false);
       if (it.taskId === ui.taskId) return;
       void loadTask(it.taskId);
       if (ui.tab === 'diff') void loadDiff(it.taskId, 'base', 'live').catch(() => {});
@@ -636,6 +637,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
   switch (r.kind) {
     case 'task':
       if (prev.kind !== 'task' || prev.id !== r.id) {
+        ui.prTab = 'overview';
         ui.diff = { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 };
         ui.diffFiles = [];
         diffSel.cursor = null;
@@ -914,6 +916,7 @@ export function setTab(t: Tab) {
   if (!ui.taskId) return;
   const next = asTab(t);
   if (next === ui.tab) return;
+  if (next === 'pr' && !prForTask(ui.taskId)) return; // no linked PR, no PR tab
   ui.tab = next;
   writeHash(currentRoute()); // a history entry: Back returns to the previous tab
 }

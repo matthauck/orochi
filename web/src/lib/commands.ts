@@ -34,6 +34,8 @@ function currentPr() {
   if (ui.taskId) return prForTask(ui.taskId);
   return null;
 }
+/** A PR's own page, or the PR tab of a task pane. */
+const inPrView = () => !!ui.prRef || (!!ui.taskId && ui.tab === 'pr');
 const inDiff = () => !!ui.taskId && ui.tab === 'diff';
 
 /**
@@ -170,6 +172,7 @@ export const COMMANDS: Command[] = [
 
   { id: 'tab.transcript', title: 'Tab: Transcript', category: 'Task', when: hasTask, run: () => setTab('transcript') },
   { id: 'tab.diff', title: 'Tab: Diff', category: 'Task', when: hasTask, run: () => setTab('diff') },
+  { id: 'task.tab.pr', title: 'Tab: Pull request', category: 'Task', when: () => hasTask() && !!prForTask(ui.taskId ?? ''), run: () => setTab('pr') },
 
   {
     id: 'composer.focus', title: 'Write a message to the agent', category: 'Task', when: () => hasTask() && !currentTask()?.done_at,
@@ -216,10 +219,10 @@ export const COMMANDS: Command[] = [
   { id: 'pr.unseen', title: 'PR: mark unread', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, false) },
   { id: 'pr.toggleSeen', title: 'PR: toggle seen / unread', category: 'PR', hidden: true, when: () => !!currentPr(), run: () => { const p = currentPr()!; void setPrSeen(p, p.unseen); } },
   { id: 'pr.refresh', title: 'PR: refresh this PR from the forge', category: 'PR', when: () => !!currentPr(), run: () => void refreshPr(currentPr()!) },
-  { id: 'pr.tab.overview', title: 'PR: Overview tab', category: 'PR', when: () => !!ui.prRef, run: () => { ui.prTab = 'overview'; } },
-  { id: 'pr.file.next', title: 'PR: next file', category: 'PR', when: () => !!ui.prRef && ui.prTab === 'files', run: () => stepPrFile(1) },
-  { id: 'pr.file.prev', title: 'PR: previous file', category: 'PR', when: () => !!ui.prRef && ui.prTab === 'files', run: () => stepPrFile(-1) },
-  { id: 'pr.tab.files', title: 'PR: Files changed tab', category: 'PR', when: () => !!ui.prRef, run: () => { ui.prTab = 'files'; } },
+  { id: 'pr.tab.overview', title: 'PR: Overview tab', category: 'PR', when: () => inPrView(), run: () => { ui.prTab = 'overview'; } },
+  { id: 'pr.file.next', title: 'PR: next file', category: 'PR', when: () => inPrView() && ui.prTab === 'files', run: () => stepPrFile(1) },
+  { id: 'pr.file.prev', title: 'PR: previous file', category: 'PR', when: () => inPrView() && ui.prTab === 'files', run: () => stepPrFile(-1) },
+  { id: 'pr.tab.files', title: 'PR: Files changed tab', category: 'PR', when: () => inPrView(), run: () => { ui.prTab = 'files'; } },
   { id: 'snooze.hour', title: 'Snooze for 1 hour', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('hour') },
   { id: 'snooze.tonight', title: 'Snooze until tonight', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('tonight') },
   { id: 'snooze.tomorrow', title: 'Snooze until tomorrow 9:00', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('tomorrow') },

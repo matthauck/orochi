@@ -358,6 +358,11 @@ export function createMockApi(): Api {
 
   // E: waiting on others (PR open)
   mkTask('T5', 'Docs: API examples for tasks endpoint', 'R2', 'mhauck/docs-api', 'others', 'idle', 7200, { pr_number: 482, turn_count: 1, seen_turn: 1, usage: mkUsage(23_400, 1_000_000, 0.07) });
+  // Review session on a review-requested PR (acme/webapp#497): its inbox row opens this task's PR tab.
+  mkTask('T20', 'Review: Refactor session store', 'R2', 'me/review-pr-497', 'others', 'idle', 5400, { kind: 'review', pr_number: 497, turn_count: 1, seen_turn: 1 });
+  put('T20', { type: 'user_message', text: 'Review acme/webapp#497 (read-only) and summarise the risks.', queued: false }, ago(5600));
+  put('T20', { type: 'assistant_text', message_id: 'm20', text: 'Two risks: the session TTL moves to the store, and the migration is not reversible. Details in the PR tab.', partial: false }, ago(5400));
+  versions['T20'] = { '0': {}, live: {} };
   put('T5', { type: 'user_message', text: 'Add curl examples to docs/api.md for POST /api/tasks', queued: false }, ago(9000));
   put('T5', { type: 'assistant_text', message_id: 'm5', text: 'Added examples and opened PR #482. Waiting on review.', partial: false }, ago(7300));
   versions['T5'] = { '0': {}, '1': {}, live: {} };
