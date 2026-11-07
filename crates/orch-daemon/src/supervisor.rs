@@ -219,6 +219,7 @@ impl AppState {
             last_text: String::new(),
             last_final: None,
             deliver_held: false,
+            ordered_stream: session.harness != orch_harness::tmux::HARNESS_NAME,
         };
         tokio::spawn(runner.run(hs, rx));
         Ok(handle)
@@ -706,6 +707,10 @@ struct Runner {
     last_final: Option<TranscriptEntry>,
     /// The turn just ended with held messages waiting: the run loop delivers them next.
     deliver_held: bool,
+    /// The harness streams events in order (stream-json), so main-stream output after a
+    /// `result` is certainly new activity. False for `claude-tmux`, whose transcript tail also
+    /// sees turns the human typed in the pane, which are intentionally not shown as running.
+    ordered_stream: bool,
 }
 
 impl Runner {
@@ -1066,14 +1071,17 @@ impl Runner {
 
     /// Output arrived while no turn is pending: claude started a turn on its own, which it does
     /// when a background task or subagent finishes (it is told, and answers). Show the task as
-    /// running again; the `result` that follows ends this turn like any other. Only done once
-    /// sub-work has been seen, so stray late output is never mistaken for a turn.
+    /// running again; the `result` that follows ends this turn like any other. Besides the
+    /// sub-work case, claude also keeps going on its own after an interrupt (it runs a message
+    /// that was already on its stdin as a new turn). With an ordered stream (stream-json) any
+    /// main-stream output after a `result` is new activity; for tmux (transcript tail, may
+    /// include turns typed in the pane) it is only trusted once sub-work has been seen.
     async fn resume_unprompted_turn(&mut self) {
         if self.handle.running() {
             return;
         }
         let tid = self.tid().clone();
-        if !self.state.store.with_subwork(&tid, |t| t.seen_any()) {
+        if !self.ordered_stream && !self.state.store.with_subwork(&tid, |t| t.seen_any()) {
             return;
         }
         self.handle.begin_turn();

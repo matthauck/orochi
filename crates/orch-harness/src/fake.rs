@@ -94,6 +94,21 @@ impl FakeHarness {
         }
     }
 
+    /// Emit `ev` on every opened session, as if claude produced it unprompted.
+    pub fn emit(&self, ev: HarnessEvent) {
+        for weak in self
+            .shared
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            if let Some(tx) = weak.upgrade() {
+                let _ = tx.send(ev.clone());
+            }
+        }
+    }
+
     pub fn started(&self) -> usize {
         self.shared.started.load(Ordering::SeqCst)
     }

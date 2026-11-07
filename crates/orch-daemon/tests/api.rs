@@ -3525,3 +3525,108 @@ async fn config_reload_applies_new_values_and_rejects_bad_toml() {
     assert!(r.to_string().contains("parse"), "{r}");
     assert_eq!(e.state.config().permission_mode, "plan");
 }
+
+#[tokio::test]
+async fn output_after_an_interrupt_marks_the_task_running_again() {
+    // claude keeps working after the interrupt's `result` (e.g. it runs a message that was
+    // already on its stdin): no sub-work was ever seen, yet the task must show as running.
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert_eq!(st, 200);
+    wait_for("idle after interrupt", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+
+    fake.emit(HarnessEvent::ToolUse {
+        id: "toolu_sleep".into(),
+        name: "Bash".into(),
+        input: json!({"command": "sleep 30"}),
+        parent: None,
+    });
+    wait_for("running again", || async {
+        e.task(&tid).await["agent_state"] == "running"
+    })
+    .await;
+    // Ends once with the next result.
+    fake.end_turns();
+    wait_for("idle at the real end", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn text_and_thinking_after_a_turn_end_resume_running() {
+    for ev in [
+        HarnessEvent::AssistantText {
+            delta: "more".into(),
+        },
+        HarnessEvent::Thinking {
+            delta: "hmm".into(),
+        },
+    ] {
+        let fake = FakeHarness::scripted(vec![working_turn()]);
+        let (e, tid) = running_task(fake.clone()).await;
+        fake.end_turns();
+        wait_for("idle", || async {
+            e.task(&tid).await["agent_state"] == "idle"
+        })
+        .await;
+        fake.emit(ev);
+        wait_for("running again", || async {
+            e.task(&tid).await["agent_state"] == "running"
+        })
+        .await;
+        fake.end_turns();
+        wait_for("idle again", || async {
+            e.task(&tid).await["agent_state"] == "idle"
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn output_after_a_turn_with_background_work_still_resumes_running() {
+    use orch_core::{SubWorkEvent as W, SubWorkKind};
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::ToolUse {
+            id: "toolu_bg".into(),
+            name: "Bash".into(),
+            input: json!({"command": "sleep 20", "run_in_background": true}),
+            parent: None,
+        },
+        HarnessEvent::SubWork(W::Started {
+            id: "toolu_bg".into(),
+            kind: SubWorkKind::Background,
+            label: "sleep".into(),
+            detail: None,
+            backgrounded: true,
+        }),
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: orch_core::Usage::default(),
+        },
+    ]]);
+    let probe = fake.clone();
+    let e = setup_with(fake, 2).await;
+    let r = e.add_repo().await;
+    let t = e.new_task(r["repo"]["id"].as_str().unwrap(), "go").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    probe.emit(HarnessEvent::AssistantText {
+        delta: "bg done".into(),
+    });
+    wait_for("running again", || async {
+        e.task(&tid).await["agent_state"] == "running"
+    })
+    .await;
+    probe.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+}
