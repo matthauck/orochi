@@ -54,7 +54,7 @@ topic = "orch-some-long-random-topic"
 # token = "tk_..."           # for protected topics
 quiet_hours = "22:00-07:00"  # local time; pushes in this window are held and sent as one digest when it ends
 web_base_url = "http://my-box.tailnet.ts.net:7878"  # deep links: /#/task/<id>, /#/pr/<forge>/<owner>/<repo>/<n>
-long_run_secs = 60           # "turn finished" pushes only after runs at least this long; "needs input" always pushes
+long_run_secs = 60           # deprecated, ignored: finished turns no longer push; "needs input" and errors always do
 coalesce_secs = 10           # bursts become one push
 
 [notifications.kinds]        # all default to true

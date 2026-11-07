@@ -711,7 +711,7 @@ pub fn hub_from_config(
 }
 
 /// Watch the bus for task transitions into `turn == me` and submit candidates.
-pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Duration) {
+pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Duration) {
     let mut rx = state.bus.subscribe();
     let mut stop = state.shutdown.subscribe();
     tokio::spawn(async move {
@@ -744,11 +744,10 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Durati
                             continue;
                         }
                         let errored = st == AgentState::Errored;
-                        // A turn that ended asking for input always notifies; others only
-                        // after a long run.
+                        // Only turns that need me notify (asking for input, or an error). A plain
+                        // finished/idle turn is not an inbox item, so it does not push either.
                         let asks = st == AgentState::WaitingInput && started.is_some();
-                        let long = started.is_some_and(|s| s.elapsed() >= long_run);
-                        if !(errored || asks || long) {
+                        if !(errored || asks) {
                             continue;
                         }
                         let title = task_title(&state, &task_id).await;
