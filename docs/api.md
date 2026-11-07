@@ -53,6 +53,11 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // stored on the task and cleared when the agent starts running again (a message is sent) or the task is marked
 // done. A `needs_input` turn settles the session in `waiting_input` instead of `idle`, and the notification
 // reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>".
+// Enforcement: orch installs a Claude `Stop` hook (`orch hook-stop-status`, in each clone's
+// `.claude/settings.local.json`, next to the worktree hooks; a no-op unless ORCH_SESSION_ID is set). When the final
+// text has no status (classify_final_text yields none; a trailing `?` counts as one) it prints
+// `{"decision":"block","reason":...}` so Claude continues the same turn and writes the line; `stop_hook_active`
+// always allows, so it nudges at most once per turn. Errors and empty payloads allow silently.
 // Turn: a task without a worktree slot no longer implies `others`; only waiting on others (CI/review) does.
 
 // TaskUsage (additive; always present on TaskView). Cost and tokens are summed over all of the task's sessions

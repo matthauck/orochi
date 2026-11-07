@@ -816,7 +816,9 @@ impl AppState {
                 sh_quote(&self.info.agent_token_path().display().to_string()),
             )}]}])
         };
-        serde_json::json!({"WorktreeCreate": cmd("create"), "WorktreeRemove": cmd("remove")})
+        let stop = serde_json::json!([{"hooks": [{"type": "command", "timeout": 10,
+            "command": format!("{} {}", sh_quote(&exe), crate::stop_hook::HOOK_MARKER)}]}]);
+        serde_json::json!({"WorktreeCreate": cmd("create"), "WorktreeRemove": cmd("remove"), "Stop": stop})
     }
 
     /// Write orch's WorktreeCreate / WorktreeRemove hooks into `<clone>/.claude/settings.local.json`
@@ -961,7 +963,42 @@ pub(crate) fn exclude_local_settings(bare: &std::path::Path) -> std::io::Result<
     std::fs::write(&path, next)
 }
 
-/// Set `hooks.WorktreeCreate` / `hooks.WorktreeRemove` in `<clone>/.claude/settings.local.json`,
+/// Is this hook group one orch installed (its command runs an orch hook subcommand)?
+fn is_orch_group(group: &serde_json::Value) -> bool {
+    group["hooks"].as_array().is_some_and(|hs| {
+        hs.iter().any(|h| {
+            h["command"].as_str().is_some_and(|c| {
+                c.contains(crate::stop_hook::HOOK_MARKER) || c.contains("hook-worktree")
+            })
+        })
+    })
+}
+
+/// New value of one event's group list: the user's groups are kept, orch's group is replaced in
+/// place (first occurrence; duplicates dropped) or appended. A non-array old value is replaced.
+fn merge_event(old: Option<&serde_json::Value>, new: &serde_json::Value) -> serde_json::Value {
+    let (Some(old), Some(new)) = (old.and_then(|o| o.as_array()), new.as_array()) else {
+        return new.clone();
+    };
+    let mut out = Vec::new();
+    let mut placed = false;
+    for g in old {
+        if is_orch_group(g) {
+            if !placed {
+                out.extend(new.iter().cloned());
+                placed = true;
+            }
+        } else {
+            out.push(g.clone());
+        }
+    }
+    if !placed {
+        out.extend(new.iter().cloned());
+    }
+    serde_json::Value::Array(out)
+}
+
+/// Set orch's `WorktreeCreate` / `WorktreeRemove` / `Stop` hook groups in `<clone>/.claude/settings.local.json`,
 /// keeping every other key. A file that is not a JSON object is left alone (error).
 pub(crate) fn merge_hooks(
     clone: &std::path::Path,
@@ -983,7 +1020,8 @@ pub(crate) fn merge_hooks(
         .ok_or_else(|| format!("{}: `hooks` is not an object", path.display()))?;
     if let Some(src) = hooks.as_object() {
         for (k, v) in src {
-            h.insert(k.clone(), v.clone());
+            let merged = merge_event(h.get(k), v);
+            h.insert(k.clone(), merged);
         }
     }
     if serde_json::Value::Object(obj.clone()) == before {
@@ -1065,7 +1103,8 @@ mod tests {
             r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[1]}}"#,
         )
         .unwrap();
-        let hooks = serde_json::json!({"WorktreeCreate": [2], "WorktreeRemove": [3]});
+        let g = |n: i64| serde_json::json!({"n": n, "hooks": [{"command": "orch hook-worktree create"}]});
+        let hooks = serde_json::json!({"WorktreeCreate": [g(2)], "WorktreeRemove": [g(3)]});
         merge_hooks(dir.path(), &hooks).unwrap();
         let v: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(LOCAL_SETTINGS)).unwrap(),
@@ -1073,7 +1112,7 @@ mod tests {
         .unwrap();
         assert_eq!(v["permissions"]["allow"][0], "Bash(ls)");
         assert_eq!(v["hooks"]["Stop"][0], 1);
-        assert_eq!(v["hooks"]["WorktreeCreate"][0], 2);
+        assert_eq!(v["hooks"]["WorktreeCreate"][0], g(2));
         let mtime = std::fs::metadata(dir.path().join(LOCAL_SETTINGS))
             .unwrap()
             .modified()
@@ -1086,6 +1125,41 @@ mod tests {
                 .unwrap(),
             mtime
         );
+    }
+
+    #[test]
+    fn stop_hook_coexists_with_user_entries_and_does_not_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        let user = serde_json::json!({"hooks": [{"type": "command", "command": "echo mine"}]});
+        let old_orch = serde_json::json!({"hooks": [{"type": "command", "command": "/old/orch hook-stop-status"}]});
+        let path = dir.path().join(LOCAL_SETTINGS);
+        std::fs::write(
+            &path,
+            serde_json::json!({"hooks": {"Stop": [user, old_orch]}}).to_string(),
+        )
+        .unwrap();
+        let new_orch = serde_json::json!({"hooks": [{"type": "command", "command": "/new/orch hook-stop-status"}]});
+        let hooks = serde_json::json!({"Stop": [new_orch]});
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        for _ in 0..3 {
+            merge_hooks(dir.path(), &hooks).unwrap();
+            assert_eq!(read()["hooks"]["Stop"], serde_json::json!([user, new_orch]));
+        }
+        // Without an orch entry yet, ours is appended after the user's.
+        std::fs::write(
+            &path,
+            serde_json::json!({"hooks": {"Stop": [user]}}).to_string(),
+        )
+        .unwrap();
+        merge_hooks(dir.path(), &hooks).unwrap();
+        assert_eq!(read()["hooks"]["Stop"], serde_json::json!([user, new_orch]));
+        // A non-orch worktree-less group is not mistaken for ours.
+        assert!(!is_orch_group(&user));
+        assert!(!is_orch_group(&serde_json::json!(1)));
+        assert!(is_orch_group(&new_orch));
     }
 
     #[test]

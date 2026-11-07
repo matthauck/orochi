@@ -110,6 +110,9 @@ enum Command {
         #[arg(long)]
         token_file: PathBuf,
     },
+    /// `Stop` hook (installed in each clone's `.claude/settings.local.json`): asks the agent to
+    /// end its reply with an `orch-status:` line when it forgot. No-op outside orch sessions.
+    HookStopStatus,
     /// `WorktreeCreate` / `WorktreeRemove` hook (installed in each clone's
     /// `.claude/settings.local.json`): `create` prints the path of a pooled worktree for the
     /// session; `remove` releases it unless it holds work.
@@ -343,6 +346,7 @@ fn main() -> ExitCode {
             | Command::McpApprove { .. }
             | Command::HookPermission { .. }
             | Command::HookWorktree { .. }
+            | Command::HookStopStatus
             | Command::Tui { .. }
     );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -389,6 +393,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             daemon,
             token_file,
         } => orch_daemon::mcp_approve(session, daemon, &token_file).await,
+        Command::HookStopStatus => {
+            orch_daemon::hook_stop_status();
+            Ok(())
+        }
         Command::HookPermission {
             session,
             daemon,
