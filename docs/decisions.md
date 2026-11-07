@@ -73,3 +73,7 @@ One line each; add new ones at the bottom with a date.
 
 - The inbox lists only things I must act on: pending permissions, tasks whose agent is `waiting_input` or `errored`, and review-requested PRs. Idle, stopped and not-yet-started tasks stay on the task list/board (`turn == me` is unchanged and still drives "Your turn" and the `turn` filter). `my_prs` and `watching` are no longer inbox groups: each of my PRs has a task (agent needs me shows through it, otherwise it is waiting on review), and watched PRs are browsed in the PRs view. `PrView.group` and `GET /api/prs?group=` are unchanged; only inbox membership is filtered (`Store::inbox`). The enum variants and the `pr_activity` / `watching` kinds stay for the PRs view and wire compatibility.
 - Push notifications are driven by bus transitions. A plain finished (idle) turn no longer pushes, so pushes match the inbox: needs-input, error, permission, review requested. `notifications.long_run_secs` is deprecated and ignored.
+
+## Inbox dedupe (2026-11-06)
+
+- A `review_requests` PR linked to a live task (`tasks.pr_number` + repo `full_name`, newest task wins) is never a second row for that task: with no task item it keeps its row and gets `task_id` (open the task); if the task already has an inbox item, the PR row is folded into it (`pr` + `reason: review_requested` on the task item). Done/archived tasks do not link. Snooze on either side only hides that side's row. `my_prs` and `watching` are not deduped. Computed in `Store::inbox` / `Store::task_for_pr`, no schema change.

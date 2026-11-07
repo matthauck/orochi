@@ -124,6 +124,15 @@ Only `open` PRs. `snoozed` PRs/tasks are excluded. Only the `review_requests` gr
 
 `attention_since` is bumped to the poll time when, for a PR I authored: a review is submitted by someone else, a comment is added by someone else, or checks complete with a failure. For other PRs: a review is requested of me, a push, a review, or a comment. On first sight of a PR it is initialised from the PR state (author PR with `changes_requested` or `ci_state == failure`; review requested of me) using the forge `updated_at`. My own activity never counts. Opening the PR in the UI calls `POST .../seen`, which clears `my_prs`/`watching` items until new attention arrives.
 
+**Dedupe against tasks.** A PR is *linked* to a task when the task is not done/archived, its repo's `full_name` equals `owner/repo` (case-insensitive; a repo with a `forge_id` must match the PR's forge) and `task.pr_number == number`; with several, the most recently updated task. For `review_requests` PR items:
+
+- No linked task: unchanged (`task_id: null`).
+- Linked task, but the task has no inbox item of its own: the PR row stays, with `task_id` set to the task (clients open the task, not the PR).
+- Linked task that also has item(s) in the inbox (pending permission, needs input, error): the PR row is dropped. The task's item(s) stay in `agent_needs_me` and gain `pr` (the key) and `reason: "review_requested"`; their `kind`, `id`, `since`, `title` and `group` are unchanged. A task item with `pr` set is still a task item (`task_id` set).
+- Snooze: a snoozed PR contributes nothing (the task item then has `pr: null`). A snoozed task hides its own item, so the PR row shows with `task_id` set.
+
+Other groups (`my_prs`, `watching`) are not deduped and keep `task_id: null`.
+
 Snooze (PRs and tasks): `snoozed_until` (a time) and/or `snooze_until_activity`. Active when `snooze_until_activity` is true and (`snoozed_until` is null or still in the future), or when only `snoozed_until` is set and in the future. So `{until, until_activity:true}` ends at whichever comes first: the time, or new activity. **Activity** for a PR = any normalized event for it from a poll (this clears both fields); for a task = the agent's state changing (it starts running, asks for permission, finishes...), which also clears both.
 
 ## PRs

@@ -121,6 +121,8 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // InboxItem (see /api/inbox)
 { "id": "...", "kind": "permission|turn_finished|error|pr_activity|review_request|watching",
   "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null }
+// PR review_request items carry task_id when a live task is linked to the PR; a task item may carry
+// pr + reason "review_requested" instead of a separate PR row (docs/api-m3.md "Dedupe against tasks").
 
 // TurnRecord
 { "n": 3, "task_id": "...", "session_id": "...|null", "snapshot_ref": "<commit sha>|null",

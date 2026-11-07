@@ -3,8 +3,23 @@ use crate::tasks::TaskFilter;
 use crate::{Result, Store};
 use orch_core::{
     author_rank, now, snooze_active, AgentState, InboxGroup, InboxId, InboxItem, InboxKind,
-    PermissionId, PrState, Timestamp, Turn,
+    PermissionId, PrKey, PrState, TaskId, Timestamp, Turn,
 };
+use std::collections::HashSet;
+
+/// A live task linked to a PR: `tasks.pr_number` + the task's repo (`owner/name`).
+struct PrTaskLink {
+    full_name: String,
+    forge_id: Option<String>,
+    number: u64,
+    task: TaskId,
+}
+
+fn link_matches(l: &PrTaskLink, key: &PrKey) -> bool {
+    l.number == key.number
+        && l.full_name == format!("{}/{}", key.owner, key.repo).to_ascii_lowercase()
+        && l.forge_id.as_deref().map_or(true, |f| f == key.forge)
+}
 
 impl Store {
     /// Only things I must act on (docs/api-m3.md "Inbox"): `agent_needs_me` (one item per
@@ -12,10 +27,27 @@ impl Store {
     /// that has no pending permission), then `review_requests`. Idle/stopped tasks, own PRs and
     /// watched PRs are not inbox items. Snoozed items are excluded. `agent_needs_me` sorts by
     /// `since` ascending, `review_requests` by author rank then `since` ascending.
+    ///
+    /// Dedupe: a `review_requests` PR with a linked live task (see [`Store::task_for_pr`]) gets
+    /// `task_id` set; if that task also has its own item(s) in the inbox, the PR row is dropped
+    /// and the task item(s) carry `pr` and `reason = "review_requested"` instead.
     pub async fn inbox(&self) -> Result<Vec<InboxItem>> {
         let at = now();
         let mut items = self.task_inbox_items(at).await?;
-        items.extend(self.pr_inbox_items(at).await?);
+        let prs = self.pr_inbox_items(at).await?;
+        let with_items: HashSet<TaskId> = items.iter().filter_map(|i| i.task_id.clone()).collect();
+        for pr in prs {
+            let merged = pr.group == InboxGroup::ReviewRequests
+                && pr.task_id.as_ref().is_some_and(|t| with_items.contains(t));
+            if !merged {
+                items.push(pr);
+                continue;
+            }
+            for i in items.iter_mut().filter(|i| i.task_id == pr.task_id) {
+                i.pr = pr.pr.clone();
+                i.reason = Some("review_requested".into());
+            }
+        }
         let rank = |i: &InboxItem| match i.group {
             InboxGroup::ReviewRequests | InboxGroup::Watching => author_rank(&i.author_tags),
             _ => 0,
@@ -27,6 +59,37 @@ impl Store {
                 .then(a.since.cmp(&b.since))
         });
         Ok(items)
+    }
+
+    /// Live (not done, not archived) tasks that have a PR number, most recently updated first.
+    async fn pr_task_links(&self) -> Result<Vec<PrTaskLink>> {
+        let repos = self.list_repos().await?;
+        let rows = self.view_rows(&TaskFilter::default()).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let t = r.view.task;
+                let repo = repos.iter().find(|x| x.id == t.repo_id)?;
+                Some(PrTaskLink {
+                    full_name: repo.full_name.as_ref()?.to_ascii_lowercase(),
+                    forge_id: repo.forge_id.clone(),
+                    number: t.pr_number?,
+                    task: t.id,
+                })
+            })
+            .collect())
+    }
+
+    /// The non-archived, non-done task linked to a PR (task repo `owner/name` and
+    /// `pr_number` match; a repo with a `forge_id` must match the PR's forge). With several, the
+    /// most recently updated one.
+    pub async fn task_for_pr(&self, key: &PrKey) -> Result<Option<TaskId>> {
+        Ok(self
+            .pr_task_links()
+            .await?
+            .into_iter()
+            .find(|l| link_matches(l, key))
+            .map(|l| l.task))
     }
 
     async fn task_inbox_items(&self, at: Timestamp) -> Result<Vec<InboxItem>> {
@@ -106,6 +169,7 @@ impl Store {
             return Ok(vec![]);
         }
         let people = self.people_tags().await?;
+        let links = self.pr_task_links().await?;
         let mut items = Vec::new();
         for p in prs {
             let tags = people
@@ -125,13 +189,21 @@ impl Store {
             }
             let (kind, since) = (InboxKind::ReviewRequest, p.attention_since);
             let key = p.key();
+            let task_id = if group == InboxGroup::ReviewRequests {
+                links
+                    .iter()
+                    .find(|l| link_matches(l, &key))
+                    .map(|l| l.task.clone())
+            } else {
+                None
+            };
             items.push(InboxItem {
                 id: InboxId(format!(
                     "pr:{}:{}/{}#{}",
                     key.forge, key.owner, key.repo, key.number
                 )),
                 kind,
-                task_id: None,
+                task_id,
                 permission_id: None,
                 title: format!("{}/{}#{}: {}", p.owner, p.repo, p.number, p.title),
                 since: since.unwrap_or(p.last_activity),

@@ -1116,3 +1116,110 @@ async fn comment_author_defaults_to_user_and_roundtrips_agent() {
         CommentAuthor::Agent
     );
 }
+
+async fn put_review_pr(s: &Store, n: u64) -> PrKey {
+    let mut p = mk_pr("o", "a", n, "alice", PrRole::Reviewer);
+    p.review_requested = true;
+    p.attention_since = Some(now());
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    PrKey::new("github", "o", "a", n)
+}
+
+async fn mk_pr_task(s: &Store, repo: &Repo, slot: &Slot, n: u64, state: AgentState) -> Task {
+    let mut nt = NewTask::new(repo.id.clone(), format!("task {n}"), TaskKind::Review);
+    nt.slot_id = Some(slot.id.clone());
+    nt.pr_number = Some(n);
+    let t = s.create_task(&nt).await.unwrap();
+    let sess = s.create_session(&t.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, state).await.unwrap();
+    t
+}
+
+#[tokio::test]
+async fn inbox_dedupes_review_requests_against_tasks() {
+    let (s, repo) = setup().await;
+    let slots = mk_slots(&s, &repo, 3).await;
+    let key = put_review_pr(&s, 7).await;
+
+    // No task: unchanged.
+    assert_eq!(s.task_for_pr(&key).await.unwrap(), None);
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].task_id, None);
+    assert_eq!(inbox[0].pr, Some(key.clone()));
+
+    // Linked task whose agent is running: one PR row that opens the task.
+    let t = mk_pr_task(&s, &repo, &slots[0], 7, AgentState::Running).await;
+    assert_eq!(s.task_for_pr(&key).await.unwrap(), Some(t.id.clone()));
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].kind, InboxKind::ReviewRequest);
+    assert_eq!(inbox[0].task_id, Some(t.id.clone()));
+    assert_eq!(inbox[0].pr, Some(key.clone()));
+
+    // A task linked to another PR number does not link this one.
+    let other = put_review_pr(&s, 8).await;
+    assert_eq!(s.task_for_pr(&other).await.unwrap(), None);
+    assert_eq!(s.inbox().await.unwrap().len(), 2);
+
+    // Task now waits for me: the task's row only, carrying the PR and the reason.
+    let sess = s.create_session(&t.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, AgentState::Idle)
+        .await
+        .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 2, "{inbox:?}");
+    let row = inbox.iter().find(|i| i.pr == Some(key.clone())).unwrap();
+    assert_eq!(row.kind, InboxKind::TurnFinished);
+    assert_eq!(row.group, InboxGroup::AgentNeedsMe);
+    assert_eq!(row.task_id, Some(t.id.clone()));
+    assert_eq!(row.reason.as_deref(), Some("review_requested"));
+
+    // Snoozed PR: its annotation goes, the task item stays.
+    s.set_pr_snooze(&key, Some(now() + chrono::Duration::hours(1)), false)
+        .await
+        .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 2);
+    assert!(inbox.iter().all(|i| i.pr != Some(key.clone())));
+
+    // Snoozed task, PR not: the PR row shows and opens the task.
+    s.set_pr_snooze(&key, None, false).await.unwrap();
+    s.update_task(
+        &t.id,
+        &TaskPatch {
+            snoozed_until: Some(Some(now() + chrono::Duration::hours(1))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 2);
+    let row = inbox.iter().find(|i| i.pr == Some(key.clone())).unwrap();
+    assert_eq!(row.kind, InboxKind::ReviewRequest);
+    assert_eq!(row.task_id, Some(t.id.clone()));
+
+    // Done tasks are ignored.
+    s.update_task(
+        &t.id,
+        &TaskPatch {
+            done_at: Some(Some(now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.task_for_pr(&key).await.unwrap(), None);
+    let inbox = s.inbox().await.unwrap();
+    let row = inbox.iter().find(|i| i.pr == Some(key.clone())).unwrap();
+    assert_eq!(row.task_id, None);
+}
