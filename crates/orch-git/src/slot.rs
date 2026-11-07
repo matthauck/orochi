@@ -86,16 +86,17 @@ pub async fn prepare_slot_for_pr(
     default_branch: &str,
     config: &RepoConfig,
 ) -> Result<PrepareResult> {
-    if let Err(e) = fetch(slot_path).await {
-        tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
-    }
-    fetch_pr_head(slot_path, number).await?;
+    // Cheap, so before the (slow) fetches.
     if let Some(other) = crate::repo::branch_in_other_worktree(slot_path, branch).await? {
         return Err(GitError::Layout(format!(
             "branch {branch} is already checked out in the worktree at {}",
             other.display()
         )));
     }
+    if let Err(e) = fetch(slot_path).await {
+        tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
+    }
+    fetch_pr_head(slot_path, number).await?;
     let local = format!("refs/heads/{branch}");
     let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
     run(

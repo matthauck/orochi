@@ -366,6 +366,15 @@ impl AppState {
         let prep = match task.pr_number {
             Some(n) => {
                 let branch = self.pick_pr_branch(task, &repo, n).await?;
+                if let Some(other) = orch_git::branch_in_other_worktree(&slot.path, &branch)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?
+                {
+                    return Err(ApiError::Conflict(
+                        self.branch_conflict_message(&repo, n, &branch, &other)
+                            .await,
+                    ));
+                }
                 tracing::info!(task = %task.id, %branch, pr = n, "activate: fetching PR head and switching");
                 orch_git::prepare_slot_for_pr(&slot.path, &branch, n, &repo.default_branch, &cfg)
                     .await?
@@ -394,6 +403,42 @@ impl AppState {
         self.spawn_session(&task, &slot.path, session, None, prompt, None)
             .await?;
         Ok(())
+    }
+
+    /// Why PR `n` cannot start: its head branch is checked out in `other`. Names the orch task
+    /// holding that worktree when there is one.
+    async fn branch_conflict_message(
+        &self,
+        repo: &orch_core::Repo,
+        n: u64,
+        branch: &str,
+        other: &std::path::Path,
+    ) -> String {
+        let canon =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let other_c = canon(other);
+        let mut holder = None;
+        if let Ok(slots) = self.store.list_slots(&repo.id).await {
+            if let Some(slot) = slots.into_iter().find(|s| canon(&s.path) == other_c) {
+                let task = match &slot.leased_task {
+                    Some(t) => self.store.get_task(t).await.ok(),
+                    None => None,
+                };
+                holder = Some((slot.name, task));
+            }
+        }
+        let by = match holder {
+            Some((name, Some(t))) => {
+                format!("slot {name}, held by task \"{}\" ({})", t.title, t.id)
+            }
+            Some((name, None)) => {
+                format!("slot {name}, which has no active task (a leftover checkout?)")
+            }
+            None => format!("{}, which is not an orch slot", other.display()),
+        };
+        format!(
+            "PR #{n}'s branch {branch} is already checked out in {by}. Git allows a branch in one worktree at a time: finish or archive that task, or switch that checkout to another branch, then try again"
+        )
     }
 
     pub(crate) async fn first_prompt(&self, task_id: &TaskId) -> ApiResult<Option<String>> {
@@ -445,6 +490,10 @@ impl AppState {
             }
         }
         self.stop_watcher(task_id);
+        // A turn snapshot may still be running git in the slot (it runs after the turn
+        // settles); resetting under it fails on index.lock and parks the slot as dirty.
+        let snapshot_lock = self.snapshot_lock(task_id);
+        let _snapshotting = snapshot_lock.lock().await;
         let mut release_failed: Option<String> = None;
         if let Some(slot) = &slot {
             match orch_git::release_slot(&slot.path, &repo.default_branch, &cfg, force).await {
