@@ -102,13 +102,15 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 review = "/review-pr {{pr.url}}"        # what "Start review" (space v) sends; "" = orch's own review prompt
 respond = "/respond-pr {{pr.url}}"      # someone reviews a PR you wrote
 re_review = "/re-review-pr {{pr.url}}"  # new commits on a PR you are reviewing
+ci_finished = "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: {{checks.failed}}. Continue where you left off."  # CI done on a PR whose agent said `waiting`
 debounce_secs = 120                     # quiet period: a burst of reviews / pushes on one PR becomes one message
 ```
 
-`respond` and `re_review` become two built-in rules, listed (and toggled) in the Rules view with a `built-in` badge:
+`respond`, `re_review` and `ci_finished` become three built-in rules, listed (and toggled) in the Rules view with a `built-in` badge:
 
 - **respond to reviews on my PRs**: on `ReviewSubmitted` (changes requested or commented, not plain approvals) on a PR you authored, after `debounce_secs` without another review, it sends `respond` to the PR's newest open work task, or starts one on the PR branch. Come back to a session that has already worked through the review.
 - **re-review after new pushes**: on `PushedToPr` on an open PR you review, it moves your open review task's worktree to the new head (when the agent is idle and the worktree has no uncommitted changes) and sends `re_review` in that same session. It never starts a review by itself; with no open review task the firing is `skipped_no_task`. A review task you archived is not reopened.
+- **resume after CI finishes**: on `ChecksCompleted` for a PR you authored, if the PR's open work task ended its last turn with `orch-status: waiting` (the agent pushed and said it was waiting on CI), it sends `ci_finished` to that task. Tasks with any other status are left alone, and it never starts a task. The default is a plain prompt, not a slash command.
 
 An empty string turns one off. A rule with the same name in `rules.toml` replaces the built-in one. They share the rule limits (built-ins allow at least 20 firings an hour) and skip events while `max_sessions` sessions are busy. A prompt starting with `/` is sent as written, without the rule safety preamble, so it may only use trusted variables (`{{pr.url}}`, `{{repo}}`, `{{pr.number}}`, ...; not titles, bodies or review text). The command decides what it does; the session's permission mode still applies.
 

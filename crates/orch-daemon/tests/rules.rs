@@ -579,6 +579,110 @@ async fn builtin_respond_wakes_the_task_whose_branch_is_the_pr_head() {
 }
 
 #[tokio::test]
+async fn builtin_ci_finished_wakes_only_a_task_whose_status_is_waiting() {
+    use orch_core::AgentStatus;
+    use orch_forge::ChecksConclusion;
+    let cmds = PrCommandsConfig {
+        debounce_secs: 0,
+        ..PrCommandsConfig::default()
+    };
+    let e = setup_with("", cmds).await;
+    let (_, rules) = e.get("/api/rules").await;
+    let ci = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "resume after CI finishes")
+        .unwrap();
+    assert_eq!(ci["builtin"], true);
+    assert_eq!(ci["on"], "ChecksCompleted");
+    assert_eq!(ci["when"]["agent_status"], "waiting");
+    assert_eq!(ci["do"]["wake_task"]["kind"], "work");
+    assert_eq!(ci["do"]["wake_task"]["start_if_missing"], false);
+
+    let repo = e.add_repo().await;
+    e.poll().await;
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": repo, "prompt": "do it"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    let patch = orch_store::TaskPatch {
+        branch: Some(Some("branch-1".into())),
+        ..Default::default()
+    };
+    let task_id: orch_core::TaskId = tid.as_str().into();
+    e.state.store.update_task(&task_id, &patch).await.unwrap();
+
+    let key = PrRef::new("origin", "proj", 1);
+    let mut pr = sample_pr(key.clone(), "me", Utc::now());
+    pr.checks.conclusion = ChecksConclusion::Pending;
+    e.forge.set_pr(pr);
+    let mut t = Value::Null;
+    for _ in 0..40 {
+        e.poll().await;
+        t = e.get(&format!("/api/tasks/{tid}")).await.1;
+        if t["pr_number"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(t["pr_number"], 1, "{t}");
+    let before = user_messages(&e, &tid).await.len();
+
+    // The agent finished ("done"), not waiting: CI completing does not wake it.
+    e.state
+        .store
+        .set_agent_status(&task_id, Some((AgentStatus::Done, Some("shipped"))))
+        .await
+        .unwrap();
+    let mut step = 0i64;
+    let mut finish = |e: &Env, c: ChecksConclusion| {
+        step += 1;
+        e.forge.update_pr(&key, |d| {
+            d.checks.conclusion = c;
+            d.updated_at = Utc::now() + chrono::Duration::seconds(step);
+        });
+    };
+    finish(&e, ChecksConclusion::Success);
+    e.poll().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(e.firings().await.is_empty(), "{:?}", e.firings().await);
+    assert_eq!(user_messages(&e, &tid).await.len(), before);
+
+    // Now it says it is waiting on CI: the next completion resumes it.
+    e.state
+        .store
+        .set_agent_status(&task_id, Some((AgentStatus::Waiting, Some("CI running"))))
+        .await
+        .unwrap();
+    finish(&e, ChecksConclusion::Pending);
+    e.poll().await;
+    finish(&e, ChecksConclusion::Failure);
+    e.poll().await;
+    wait_for("ci firing", || async {
+        e.firings()
+            .await
+            .first()
+            .is_some_and(|f| !f["detail"].as_str().unwrap_or("").is_empty())
+    })
+    .await;
+    let f = e.firings().await;
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["rule"], "resume after CI finishes");
+    assert_eq!(f[0]["outcome"], "fired", "{f:?}");
+    assert_eq!(f[0]["task_id"], tid.as_str());
+    wait_for("woken message", || async {
+        user_messages(&e, &tid)
+            .await
+            .iter()
+            .any(|m| m.contains("CI finished on") && m.contains("failure"))
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
     let cmds = PrCommandsConfig {
         debounce_secs: 1,
@@ -594,7 +698,11 @@ async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
         .collect();
     assert_eq!(
         names,
-        ["respond to reviews on my PRs", "re-review after new pushes"]
+        [
+            "respond to reviews on my PRs",
+            "re-review after new pushes",
+            "resume after CI finishes"
+        ]
     );
     assert_eq!(rules[0]["builtin"], true);
     assert_eq!(rules[0]["debounce_secs"], 1);

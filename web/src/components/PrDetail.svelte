@@ -198,7 +198,7 @@
               <button class="sess" class:done={!!t.done_at} onclick={() => openTask(t.id)} title="Open this session">
                 <span class="kind k-{t.kind}">{sessionKindLabel(t)}</span>
                 <span class="stitle">{t.title}</span>
-                {#if t.done_at}<span class="dim">done</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} status={t.agent_status} reason={t.agent_status_reason} />{/if}
+                {#if t.done_at}<span class="dim">done</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} status={t.agent_status} reason={t.agent_status_reason} kind={t.kind} />{/if}
                 <span class="dim age">{relTime(t.created_at, ui.now)}</span>
                 <span class="go" aria-hidden="true">→</span>
               </button>

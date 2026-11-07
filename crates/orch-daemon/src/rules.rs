@@ -2,7 +2,7 @@
 //! (docs/api-m4.md "Rules"). Everything here is pure; the engine that executes actions lives in
 //! `rule_engine.rs`.
 
-use orch_core::{PersonTag, PrRole, TaskKind};
+use orch_core::{AgentStatus, PersonTag, PrRole, TaskKind};
 use orch_forge::{ForgeEvent, PrDetail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -106,6 +106,10 @@ pub struct Matchers {
     pub author: Option<Any>,
     /// Login that caused the event (review/comment author).
     pub actor: Option<Any>,
+    /// The `orch-status` (`needs_input` | `done` | `blocked` | `waiting`) the task this rule's
+    /// action would act on ended its last turn with. No such task, or one without a status,
+    /// never matches.
+    pub agent_status: Option<Any>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -283,6 +287,11 @@ impl Matchers {
             &self.conclusion,
             &["success", "failure", "pending", "none"],
         )?;
+        one_of(
+            "agent_status",
+            &self.agent_status,
+            &["needs_input", "done", "blocked", "waiting"],
+        )?;
         for (f, v) in [
             ("repo", &self.repo),
             ("author", &self.author),
@@ -302,6 +311,10 @@ pub struct MatchCtx<'a> {
     pub detail: &'a PrDetail,
     pub role: PrRole,
     pub author_tags: &'a [PersonTag],
+    /// Status of the task the rule's action would act on (see [`Matchers::agent_status`]);
+    /// `None` when there is no such task or it has no status. The engine resolves it only for
+    /// rules that use the matcher.
+    pub agent_status: Option<AgentStatus>,
 }
 
 fn snake<T: Serialize>(v: &T) -> String {
@@ -400,6 +413,12 @@ impl Matchers {
         if let Some(a) = &self.actor {
             match event_actor(c.event) {
                 Some(who) if a.0.iter().any(|x| x.eq_ignore_ascii_case(who)) => {}
+                _ => return false,
+            }
+        }
+        if let Some(a) = &self.agent_status {
+            match c.agent_status {
+                Some(s) if a.0.iter().any(|x| x.eq_ignore_ascii_case(s.as_str())) => {}
                 _ => return false,
             }
         }
@@ -629,6 +648,8 @@ fn check_slash_command(action: &Action) -> Result<(), String> {
 pub const BUILTIN_RESPOND: &str = "respond to reviews on my PRs";
 /// Name of the built-in "re-review after new pushes" rule.
 pub const BUILTIN_RE_REVIEW: &str = "re-review after new pushes";
+/// Name of the built-in "resume after CI finishes" rule.
+pub const BUILTIN_CI_FINISHED: &str = "resume after CI finishes";
 
 /// Rules implied by `[pr_commands]`, placed after the file's rules. A file rule with the same
 /// name replaces a built-in one; an empty command leaves it out.
@@ -706,6 +727,21 @@ pub fn builtin_rules(
             serde_json::json!({"role": "reviewer", "state": "open"}),
             &cmds.re_review,
             TaskKind::Review,
+            false,
+        ));
+    }
+    if !cmds.ci_finished.trim().is_empty() {
+        out.push(mk(
+            BUILTIN_CI_FINISHED,
+            "ChecksCompleted",
+            Matchers {
+                role: any(&["author"]),
+                agent_status: any(&["waiting"]),
+                ..Default::default()
+            },
+            serde_json::json!({"role": "author", "agent_status": "waiting"}),
+            &cmds.ci_finished,
+            TaskKind::Work,
             false,
         ));
     }
@@ -1026,6 +1062,7 @@ mod tests {
             detail: d,
             role,
             author_tags: tags,
+            agent_status: None,
         }
     }
 
@@ -1033,6 +1070,29 @@ mod tests {
         let m: Matchers = toml::from_str(toml_text).unwrap();
         m.validate().unwrap();
         m
+    }
+
+    #[test]
+    fn agent_status_matcher() {
+        let d = detail();
+        let cc = ForgeEvent::ChecksCompleted {
+            pr: d.pr.clone(),
+            conclusion: ChecksConclusion::Success,
+            head_sha: "abc123".into(),
+        };
+        let m = when(r#"agent_status = ["waiting", "blocked"]"#);
+        let with = |s: Option<AgentStatus>| {
+            let mut c = ctx(&cc, &d, PrRole::Author, &[]);
+            c.agent_status = s;
+            m.matches(&c)
+        };
+        assert!(with(Some(AgentStatus::Waiting)));
+        assert!(with(Some(AgentStatus::Blocked)));
+        assert!(!with(Some(AgentStatus::Done)));
+        assert!(!with(None), "no task or no status never matches");
+        assert!(Matchers::default().matches(&ctx(&cc, &d, PrRole::Author, &[])));
+        let bad: Matchers = toml::from_str(r#"agent_status = "sleepy""#).unwrap();
+        assert!(bad.validate().is_err());
     }
 
     #[test]

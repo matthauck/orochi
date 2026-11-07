@@ -8,8 +8,8 @@ use crate::rules::{self, Action, CompiledRule, MatchCtx};
 use crate::state::{lock, AppState};
 use orch_core::transcript::SystemLevel;
 use orch_core::{
-    now, Event, FiringOutcome, PersonTag, PrKey, PrRole, RuleFiring, RuleView, Task, TaskId,
-    TaskKind, Timestamp,
+    now, AgentStatus, Event, FiringOutcome, PersonTag, PrKey, PrRole, RuleFiring, RuleView, Task,
+    TaskId, TaskKind, Timestamp,
 };
 use orch_forge::{ForgeEvent, PrDetail};
 use orch_store::NewFiring;
@@ -250,11 +250,17 @@ impl AppState {
             if !overrides.get(&r.name).copied().unwrap_or(r.file_enabled) {
                 continue;
             }
+            let agent_status = if r.when.agent_status.is_some() {
+                self.rule_target_status(r, n).await
+            } else {
+                None
+            };
             let ctx = MatchCtx {
                 event: &n.event,
                 detail: &n.detail,
                 role: n.role,
                 author_tags: &tags,
+                agent_status,
             };
             if !r.when.matches(&ctx) {
                 continue;
@@ -265,6 +271,49 @@ impl AppState {
                 self.fire_rule(r, n).await;
             }
         }
+    }
+
+    /// `agent_status` of the task the rule's action would act on: for `wake_task` the one it
+    /// would wake (its `kind` filter applies); for other actions the PR's newest open task of
+    /// any kind. `None` if there is none or it has no status.
+    async fn rule_target_status(&self, r: &CompiledRule, n: &ForgeNote) -> Option<AgentStatus> {
+        let kind = match &r.action {
+            Some(Action::WakeTask { kind, .. }) => *kind,
+            _ => None,
+        };
+        let (task, _) = self.find_wake_target(n, kind).await.ok()??;
+        self.store.get_task_view(&task.id).await.ok()?.agent_status
+    }
+
+    /// The open task `wake_task` messages: the PR's newest open task of the wanted kind, else
+    /// (not for review/triage) the work task on the PR's head branch, possibly archived. The
+    /// flag says the task came from that branch fallback. Read-only.
+    async fn find_wake_target(
+        &self,
+        n: &ForgeNote,
+        kind: Option<TaskKind>,
+    ) -> ApiResult<Option<(Task, bool)>> {
+        let view = self.pr_view(self.store.get_pr(&n.key).await?).await?;
+        let mut tasks = Vec::new();
+        for id in &view.task_ids {
+            if let Ok(t) = self.store.get_task(id).await {
+                if t.done_at.is_none() && kind_matches(kind, t.kind) {
+                    tasks.push(t);
+                }
+            }
+        }
+        tasks.sort_by_key(|t| t.created_at);
+        if let Some(t) = tasks.pop() {
+            return Ok(Some((t, false)));
+        }
+        if !matches!(kind, Some(TaskKind::Review | TaskKind::Triage)) {
+            if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(&n.key).await) {
+                if let Some(t) = self.branch_tasks(&row, rid).await?.into_iter().next() {
+                    return Ok(Some((t, true)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Hold a matching event until the PR has been quiet for the rule's `debounce_secs`, then
@@ -485,33 +534,25 @@ impl AppState {
             } => {
                 let view = self.pr_view(self.store.get_pr(&n.key).await?).await?;
                 let text = rules::agent_message(&rules::render(prompt, &vars));
-                let mut tasks = Vec::new();
-                for id in &view.task_ids {
-                    if let Ok(t) = self.store.get_task(id).await {
-                        if t.done_at.is_none() && kind_matches(*kind, t.kind) {
-                            tasks.push(t);
+                let mut found = None;
+                // The agent may have opened the PR itself: the fallback is the task working on
+                // the PR's head branch (possibly archived: bring it back rather than start
+                // afresh).
+                if let Some((t, from_branch)) = self.find_wake_target(n, *kind).await? {
+                    if from_branch {
+                        if t.archived_at.is_some() {
+                            self.unarchive_task(&t.id).await?;
                         }
-                    }
-                }
-                tasks.sort_by_key(|t| t.created_at);
-                let mut found = tasks.pop();
-                // The agent may have opened the PR itself: fall back to the task working on the
-                // PR's head branch (possibly archived: bring it back rather than start afresh).
-                if found.is_none() && !matches!(kind, Some(TaskKind::Review | TaskKind::Triage)) {
-                    if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(&n.key).await) {
-                        if let Some(t) = self.branch_tasks(&row, rid).await?.into_iter().next() {
-                            if t.archived_at.is_some() {
-                                self.unarchive_task(&t.id).await?;
-                            }
-                            if t.pr_number.is_none() {
-                                let patch = orch_store::TaskPatch {
-                                    pr_number: Some(Some(n.key.number)),
-                                    ..Default::default()
-                                };
-                                self.store.update_task(&t.id, &patch).await?;
-                            }
-                            found = Some(self.store.get_task(&t.id).await?);
+                        if t.pr_number.is_none() {
+                            let patch = orch_store::TaskPatch {
+                                pr_number: Some(Some(n.key.number)),
+                                ..Default::default()
+                            };
+                            self.store.update_task(&t.id, &patch).await?;
                         }
+                        found = Some(self.store.get_task(&t.id).await?);
+                    } else {
+                        found = Some(t);
                     }
                 }
                 if let Some(t) = found {

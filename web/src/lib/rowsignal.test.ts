@@ -35,6 +35,10 @@ describe('taskSignal', () => {
     expect(taskSignal(t({ agent_status: 'needs_input', agent_status_reason: 'wants a go-ahead', agent_state: 'waiting_input' }))).toMatchObject({ text: 'waiting for you', tone: 'warn', title: 'wants a go-ahead' });
     expect(taskSignal(t({ agent_status: 'done' }))).toMatchObject({ text: 'ready for review', tone: 'ok' });
     expect(taskSignal(t({ agent_status: 'blocked', agent_status_reason: 'no access' }))).toMatchObject({ text: 'blocked', tone: 'err', title: 'no access' });
+    expect(taskSignal(t({ agent_status: 'waiting', agent_status_reason: 'CI running' }))).toMatchObject({ text: 'waiting', tone: 'dim', title: 'CI running' });
+    expect(taskSignal(t({ agent_status: 'done', kind: 'review' }))).toMatchObject({ text: 'review submitted', tone: 'ok' });
+    expect(taskSignal(t({ agent_status: 'done', kind: 'work' }))!.text).toBe('ready for review');
+    expect(taskSignal(t({ agent_status: 'needs_input', kind: 'review' }))!.text).toBe('waiting for you');
     expect(taskSignal(t({ agent_status: 'done', pending_permissions: 1 }))!.text).toBe('needs approval');
     expect(taskSignal(t({ agent_status: 'done', done_at: 'x' }))!.text).toBe('done');
     expect(taskSignal(t({ agent_status: null }))!.text).toBe('idle');

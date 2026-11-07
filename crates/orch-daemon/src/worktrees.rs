@@ -1092,7 +1092,9 @@ pub(crate) fn status_prompt() -> String {
      `needs_input` (you asked the user a question, offered options, or want a go-ahead before \
      continuing), `done` (the requested work is finished and ready for the user to review), \
      `blocked` (you cannot continue without something outside your control: missing access, a \
-     broken environment, a failing external service). Keep the reason under 80 characters. \
+     broken environment, a failing external service), `waiting` (you did your part and are \
+     waiting on something external that will finish on its own: CI running, a reviewer, a \
+     deploy; say what in the reason; orch may wake you when CI finishes on your PR). Keep the reason under 80 characters. \
      orch reads this line and hides it from the user, so do not mention it or refer to it \
      elsewhere in the reply."
         .to_string()

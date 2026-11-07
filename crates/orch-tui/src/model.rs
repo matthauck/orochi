@@ -1198,8 +1198,13 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
     ) {
         match t.agent_status {
             Some(AgentStatus::NeedsInput) => return ("your input".into(), Tone::Warn),
+            // A review task posts its review itself, so `done` means it was submitted.
+            Some(AgentStatus::Done) if t.task.kind == TaskKind::Review => {
+                return ("reviewed".into(), Tone::Ok)
+            }
             Some(AgentStatus::Done) => return ("ready".into(), Tone::Ok),
             Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),
+            Some(AgentStatus::Waiting) => return ("waiting".into(), Tone::Dim),
             None => {}
         }
     }

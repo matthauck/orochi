@@ -4,7 +4,8 @@
 //! answers `{"decision":"block","reason":...}`; Claude then continues the same turn and writes the
 //! line. Everything here is silent and fail-open: any problem means "allow".
 //!
-//! Choices: a final line ending in `?` already classifies as `needs_input`, so it is allowed
+//! Choices: any of the four statuses (`needs_input`, `done`, `blocked`, `waiting`) satisfies the
+//! hook. A final line ending in `?` already classifies as `needs_input`, so it is allowed
 //! without a nudge. A payload with no assistant text at all (interrupted or tool-only turn) is
 //! allowed too: there is nothing to classify. `stop_hook_active` (Claude is already continuing
 //! because of a Stop hook) always allows, so the nudge happens at most once per turn.
@@ -19,9 +20,10 @@ pub const SESSION_ENV: &str = "ORCH_SESSION_ID";
 pub const HOOK_MARKER: &str = "hook-stop-status";
 
 const NUDGE: &str = "Your final reply must end with exactly one last line: \
-`orch-status: <needs_input|done|blocked> — <short reason>` (needs_input = you asked a question or \
-want a go-ahead, done = work finished and ready for review, blocked = cannot continue without \
-something outside your control). Reply with only that line; do not repeat your answer.";
+`orch-status: <needs_input|done|blocked|waiting> — <short reason>` (needs_input = you asked a \
+question or want a go-ahead, done = work finished and ready for review, blocked = cannot continue \
+without something outside your control, waiting = you did your part and are waiting on something \
+external that finishes on its own, such as CI, a reviewer or a deploy). Reply with only that line; do not repeat your answer.";
 
 /// Most of a transcript file we look at (its tail).
 const TAIL_BYTES: u64 = 1 << 20;

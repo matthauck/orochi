@@ -1189,6 +1189,7 @@ impl Runner {
         let final_text = self.last_final.take();
         if st == AgentState::Idle {
             if let Some(status) = self.apply_status_line(&tid, final_text).await {
+                // `waiting` (on CI, a reviewer...) is not the user's turn: the session stays Idle.
                 if status == AgentStatus::NeedsInput {
                     st = AgentState::WaitingInput;
                 }

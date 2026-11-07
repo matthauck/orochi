@@ -13,6 +13,9 @@ pub enum AgentStatus {
     Done,
     /// It cannot continue without something outside its control.
     Blocked,
+    /// It did its part; the next move belongs to something external that resolves by itself
+    /// (CI running, a reviewer, a deploy). Not the user's turn and not broken.
+    Waiting,
 }
 
 impl AgentStatus {
@@ -21,6 +24,7 @@ impl AgentStatus {
             "needs_input" => Some(Self::NeedsInput),
             "done" => Some(Self::Done),
             "blocked" => Some(Self::Blocked),
+            "waiting" => Some(Self::Waiting),
             _ => None,
         }
     }
@@ -30,6 +34,7 @@ impl AgentStatus {
             Self::NeedsInput => "needs_input",
             Self::Done => "done",
             Self::Blocked => "blocked",
+            Self::Waiting => "waiting",
         }
     }
 }
@@ -123,6 +128,16 @@ mod tests {
         }
         let (_, r, _) = p("hi\n**orch-status: done — all green**").unwrap();
         assert_eq!(r.as_deref(), Some("all green"));
+    }
+
+    #[test]
+    fn waiting_status() {
+        let (s, r, t) = p("Pushed.\norch-status: waiting — CI running on abc123").unwrap();
+        assert_eq!(s, AgentStatus::Waiting);
+        assert_eq!(r.as_deref(), Some("CI running on abc123"));
+        assert_eq!(t, "Pushed.");
+        assert_eq!(AgentStatus::Waiting.as_str(), "waiting");
+        assert_eq!(AgentStatus::parse("WAITING"), Some(AgentStatus::Waiting));
     }
 
     #[test]

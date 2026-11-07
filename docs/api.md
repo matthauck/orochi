@@ -35,7 +35,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "branch": "mhauck/fix-flaky-test|null", "kind": "work", "base_commit": "abc123|null",
   "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "archived_at": null, "seen_turn": 2,
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
-  "agent_status": "needs_input|done|blocked",   // optional, omitted when unset (see "Agent status" below)
+  "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
@@ -43,8 +43,9 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 
 // Agent status (additive). orch appends an instruction to the agent's system prompt: as the very last line of the
 // final reply of every turn, write `orch-status: <status> — <short reason>` with status `needs_input` (asked a
-// question / wants a go-ahead), `done` (work finished, ready for review) or `blocked` (cannot continue without
-// something outside its control). The daemon parses it at turn end (orch_core::status::parse_status_line): the line
+// question / wants a go-ahead), `done` (work finished, ready for review), `blocked` (cannot continue without
+// something outside its control) or `waiting` (it did its part and is waiting on something external that will finish
+// by itself: CI running, a reviewer, a deploy; not the user's turn, not broken). The daemon parses it at turn end (orch_core::status::parse_status_line): the line
 // must be the last non-empty line of the turn's final assistant text; key is case-insensitive, surrounding
 // backticks/bold are tolerated, the separator may be `-`, `–`, `—` or `:`, the reason is optional (capped at 200
 // chars). Unknown status -> ignored. When the line is missing and the final text's last line ends with `?`, the
@@ -52,7 +53,12 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // `transcript_appended` replaces the streamed partial with the same seq). `agent_status`/`agent_status_reason` are
 // stored on the task and cleared when the agent starts running again (a message is sent) or the task is marked
 // done. A `needs_input` turn settles the session in `waiting_input` instead of `idle`, and the notification
-// reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>".
+// reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>". A `waiting` turn stays
+// `idle` and sends no notification. Labels: needs_input "Waiting for you", done "Ready for review", blocked
+// "Blocked", waiting "Waiting" (neutral). Tasks of kind `review` post their review to GitHub themselves, so there
+// `done` reads "Review submitted" (notification "review submitted: <reason>"); other kinds are unchanged. The
+// built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
+// checks of its PR finish.
 // Enforcement: orch installs a Claude `Stop` hook (`orch hook-stop-status`, in each clone's
 // `.claude/settings.local.json`, next to the worktree hooks; a no-op unless ORCH_SESSION_ID is set). When the final
 // text has no status (classify_final_text yields none; a trailing `?` counts as one) it prints

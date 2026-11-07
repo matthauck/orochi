@@ -131,6 +131,10 @@ pub struct PrCommandsConfig {
     /// Built-in rule "re-review after new pushes": sent to my open review task of a PR when
     /// new commits are pushed to it. Never starts a review by itself.
     pub re_review: String,
+    /// Built-in rule "resume after CI finishes": sent to the PR's work task when the checks of
+    /// a PR I authored finish, if that task's last `orch-status` was `waiting`. Never starts a
+    /// task by itself.
+    pub ci_finished: String,
     /// Quiet period before a built-in rule acts: a burst of reviews or pushes on one PR becomes
     /// one message.
     pub debounce_secs: u64,
@@ -142,6 +146,9 @@ impl Default for PrCommandsConfig {
             review: "/review-pr {{pr.url}}".into(),
             respond: "/respond-pr {{pr.url}}".into(),
             re_review: "/re-review-pr {{pr.url}}".into(),
+            ci_finished: "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: \
+                          {{checks.failed}}. Continue where you left off."
+                .into(),
             debounce_secs: 120,
         }
     }
@@ -154,6 +161,7 @@ impl PrCommandsConfig {
             review: String::new(),
             respond: String::new(),
             re_review: String::new(),
+            ci_finished: String::new(),
             debounce_secs: 0,
         }
     }
@@ -394,10 +402,13 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 ## ---- PR slash commands (these are the defaults; "" turns one off) ----
 ## review: what "Start review" sends. respond: sent to your PR's work session when someone
 ## reviews your PR. re_review: sent to your open review session when the PR gets new commits.
+## ci_finished: sent to your PR's work session when CI finishes, if the agent said it was
+## waiting (orch-status: waiting); a plain prompt, not a slash command.
 # [pr_commands]
 # review = "/review-pr {{pr.url}}"
 # respond = "/respond-pr {{pr.url}}"
 # re_review = "/re-review-pr {{pr.url}}"
+# ci_finished = "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: {{checks.failed}}. Continue where you left off."
 # debounce_secs = 120
 "##;
 
@@ -560,6 +571,11 @@ ci_failed = false
         assert!(c.pr_commands.respond.is_empty());
         assert!(c.pr_commands.re_review.starts_with("/re-review-pr"));
         assert_eq!(c.pr_commands.debounce_secs, 5);
+        // Configs written before `ci_finished` existed get the default.
+        assert!(c.pr_commands.ci_finished.contains("{{pr.url}}"));
+        assert!(!c.pr_commands.ci_finished.starts_with('/'));
+        let c = Config::from_toml("[pr_commands]\nci_finished = \"\"").unwrap();
+        assert!(c.pr_commands.ci_finished.is_empty());
     }
 
     #[test]

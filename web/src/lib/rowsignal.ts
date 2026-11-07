@@ -66,6 +66,7 @@ const STATE_TEXT: Record<AgentState, [string, Tone]> = {
 };
 const STATUS_SIGNAL: Record<AgentStatus, { text: string; tone: Tone }> = {
   needs_input: { text: 'waiting for you', tone: 'warn' }, done: { text: 'ready for review', tone: 'ok' }, blocked: { text: 'blocked', tone: 'err' },
+  waiting: { text: 'waiting', tone: 'dim' },
 };
 /** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */
 export function taskSignal(t: TaskView, questions = 0): Signal | null {
@@ -73,7 +74,10 @@ export function taskSignal(t: TaskView, questions = 0): Signal | null {
   if (t.done_at) return { text: 'done', tone: 'dim' };
   if (t.pending_permissions > 0 && questions >= t.pending_permissions) return { text: 'has a question', tone: 'warn' };
   if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
-  const st = t.agent_status && t.agent_state !== 'running' ? STATUS_SIGNAL[t.agent_status] : null;
+  // A review task posts its review itself, so `done` there means it was submitted.
+  const st = t.agent_status && t.agent_state !== 'running'
+    ? (t.agent_status === 'done' && t.kind === 'review' ? { text: 'review submitted', tone: 'ok' as Tone } : STATUS_SIGNAL[t.agent_status])
+    : null;
   if (st) {
     const sub = subworkShort(t.activity);
     return { ...st, ...(t.agent_status_reason ? { title: t.agent_status_reason } : {}), ...(sub ? { sub, subFull: subworkSummary(t.activity) ?? sub } : {}) };

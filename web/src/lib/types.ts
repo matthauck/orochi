@@ -8,7 +8,7 @@ export type AgentState =
   | 'idle'
   | 'errored'
   | 'stopped';
-export type AgentStatus = 'needs_input' | 'done' | 'blocked';
+export type AgentStatus = 'needs_input' | 'done' | 'blocked' | 'waiting';
 export type TaskKind = 'work' | 'review' | 'triage' | 'scratch';
 export type SlotState = 'free' | 'leased' | 'dirty';
 export type Decision = 'allow' | 'deny';
