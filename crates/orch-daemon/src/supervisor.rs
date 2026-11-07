@@ -1146,6 +1146,21 @@ impl Runner {
         }
         let summary = summarize(&self.last_text);
         self.last_text.clear();
+        if remaining == 0 {
+            if self.handle.has_held() && !self.handle.restart_pending.load(Ordering::SeqCst) {
+                // Messages were queued behind this turn: the run loop sends them next, so the
+                // task stays running.
+                self.deliver_held = true;
+                self.last_final = None;
+                self.state.emit_task_updated_quiet(&tid).await;
+            } else {
+                self.settle_idle().await;
+            }
+        } else {
+            self.state.emit_task_updated_quiet(&tid).await;
+        }
+        // Last: git can take seconds in a big repo, and the status line / idle state must not
+        // wait for it.
         if let Err(e) = self
             .state
             .take_turn_snapshot(&tid, Some(sid.clone()), usage, summary)
@@ -1160,19 +1175,6 @@ impl Runner {
                     format!("snapshot failed: {e}"),
                 )
                 .await;
-        }
-        if remaining == 0 {
-            if self.handle.has_held() && !self.handle.restart_pending.load(Ordering::SeqCst) {
-                // Messages were queued behind this turn: the run loop sends them next, so the
-                // task stays running.
-                self.deliver_held = true;
-                self.last_final = None;
-                self.state.emit_task_updated_quiet(&tid).await;
-            } else {
-                self.settle_idle().await;
-            }
-        } else {
-            self.state.emit_task_updated_quiet(&tid).await;
         }
     }
 

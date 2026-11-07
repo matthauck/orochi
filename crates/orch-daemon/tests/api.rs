@@ -3264,7 +3264,8 @@ async fn interrupt_restores_queued_messages_and_never_delivers_them() {
 
 #[tokio::test]
 async fn withdraw_one_queued_message_then_rest_is_delivered_at_turn_end() {
-    let fake = FakeHarness::scripted(vec![working_turn()]);
+    // Both turns stay open until the test ends them.
+    let fake = FakeHarness::scripted(vec![working_turn(), working_turn()]);
     let (e, tid) = running_task(fake.clone()).await;
     let mut seqs = vec![];
     for text in ["a", "b", "c"] {
@@ -3378,7 +3379,7 @@ async fn interrupt_does_not_restore_steered_messages() {
 
 #[tokio::test]
 async fn completions_come_from_init() {
-    let fake = FakeHarness::new();
+    let fake = FakeHarness::scripted(vec![working_turn()]);
     let (e, tid) = running_task(fake.clone()).await;
     wait_for("init recorded", || async {
         e.get(&format!("/api/tasks/{tid}/completions")).await.1["source"] == "session"
