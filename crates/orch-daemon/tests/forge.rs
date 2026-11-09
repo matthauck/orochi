@@ -1601,3 +1601,27 @@ async fn pr_refresh_repolls_just_that_pr() {
         404
     );
 }
+
+#[tokio::test]
+async fn a_pr_whose_repo_is_deleted_leaves_the_inbox() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    assert_eq!(
+        e.inbox_prs().await,
+        vec![("review_requests".to_string(), 2)]
+    );
+    // The repo is deleted: the review request falls out of the searches and its fetch 404s.
+    e.forge
+        .remove_pr(&orch_forge::PrRef::new("acme", "widgets", 2));
+    let st = e.poll().await;
+    assert_eq!(st[0]["last_poll_ok"], true, "{st}");
+    assert!(e.inbox_prs().await.is_empty());
+    assert_eq!(e.get("/api/prs/github/acme/widgets/2").await.0, 404);
+    // And it stays gone (no error on the next cycle).
+    let st = e.poll().await;
+    assert!(
+        st[0]["errors"].as_array().map_or(true, |a| a.is_empty()),
+        "{st}"
+    );
+}

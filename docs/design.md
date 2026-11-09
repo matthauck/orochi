@@ -220,7 +220,7 @@ Polling is the baseline and webhooks are an optional accelerator, so the daemon 
 
 ```rust
 trait Forge {
-    async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>>;   // author:@me, assignee:@me, review-requested:@me (direct + team), reviewed-by:@me; never involves:@me. Open PRs that stop matching are dropped (unless a task is linked)
+    async fn search_prs(&self, q: PrQuery) -> Result<Vec<PrSummary>>;   // author:@me, assignee:@me, review-requested:@me (direct + team), reviewed-by:@me; never involves:@me. Open PRs that stop matching are dropped (unless a task is linked); a tracked PR whose detail fetch is not found (404/410, GraphQL NOT_FOUND: PR or repo deleted) is forgotten, task or not
     async fn pr_detail(&self, pr: PrRef) -> Result<PrDetail>;           // reviews, threads, checks, head sha
     async fn notifications(&self, since: Timestamp) -> Result<Vec<Notification>>;
     async fn post_review(&self, pr: PrRef, review: DraftReview) -> Result<()>;

@@ -52,6 +52,11 @@ impl FakeForge {
         lock(&self.inner).files.insert(pr, files);
     }
 
+    /// Remove a PR (as if it or its repo was deleted): its fetch then answers 404.
+    pub fn remove_pr(&self, pr: &PrRef) {
+        lock(&self.inner).prs.remove(pr);
+    }
+
     /// Mutate a PR in place (no-op if unknown).
     pub fn update_pr(&self, pr: &PrRef, f: impl FnOnce(&mut PrDetail)) {
         if let Some(d) = lock(&self.inner).prs.get_mut(pr) {

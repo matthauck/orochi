@@ -707,6 +707,15 @@ impl AppState {
             self.store.delete_pr(&key).await?;
             removed = true;
         }
+        // The PR or its whole repo no longer exists: forget it, task or not (there is nothing
+        // left to show or poll).
+        for pr in &res.gone {
+            let key = PrKey::new(&forge_id, &pr.owner, &pr.repo, pr.number);
+            if self.store.find_pr(&key).await?.is_some() {
+                self.store.delete_pr(&key).await?;
+                removed = true;
+            }
+        }
         if res.updated.is_empty() {
             if removed {
                 self.publish(Event::InboxChanged);

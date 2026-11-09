@@ -73,3 +73,40 @@ async fn only_direct_involvement_is_listed_and_dropouts_are_dropped() {
     assert_eq!(r.dropped, vec![team.clone()]);
     assert!(!poller.state.seen.contains_key(&team));
 }
+
+#[tokio::test]
+async fn a_deleted_pr_or_repo_is_forgotten_not_retried() {
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "gone-repo", 1);
+    forge.set_pr(sample_pr(pr.clone(), "me", Utc::now()));
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    assert_eq!(poller.poll().await.unwrap().updated.len(), 1);
+
+    // The repo is deleted: no search finds it and its fetch is a 404.
+    forge.remove_pr(&pr);
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.gone, vec![pr.clone()]);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(!poller.state.seen.contains_key(&pr));
+    // Not fetched again.
+    let r = poller.poll().await.unwrap();
+    assert!(r.gone.is_empty() && r.errors.is_empty());
+}
+
+#[test]
+fn not_found_errors_are_recognised() {
+    use orch_forge::ForgeError;
+    let st = |status| ForgeError::Status {
+        status,
+        url: "u".into(),
+        body: String::new(),
+    };
+    assert!(st(404).is_not_found());
+    assert!(st(410).is_not_found());
+    assert!(!st(500).is_not_found());
+    assert!(ForgeError::Graphql(
+        r#"[{"type":"NOT_FOUND","message":"Could not resolve to a Repository with the name 'o/r'."}]"#.into()
+    )
+    .is_not_found());
+    assert!(!ForgeError::Graphql("boom".into()).is_not_found());
+}

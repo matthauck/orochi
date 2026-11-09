@@ -25,4 +25,18 @@ pub enum ForgeError {
     Excluded(String),
 }
 
+impl ForgeError {
+    /// The PR (or its whole repo) no longer exists or is no longer visible: REST 404/410, or
+    /// GraphQL `NOT_FOUND` / "Could not resolve to a Repository/PullRequest".
+    pub fn is_not_found(&self) -> bool {
+        match self {
+            ForgeError::Status { status, .. } => matches!(status, 404 | 410),
+            ForgeError::Graphql(m) => {
+                m.contains("NOT_FOUND") || m.contains("Could not resolve to a")
+            }
+            _ => false,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, ForgeError>;

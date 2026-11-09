@@ -48,6 +48,10 @@ pub struct PollResult {
     /// requested / not watched). They were removed from the poller state; the consumer should
     /// stop showing them (unless something else, e.g. a task, still references them).
     pub dropped: Vec<PrRef>,
+    /// Tracked PRs that no search matches any more and whose fetch says not found (the PR or
+    /// its whole repo was deleted, or access was lost). Removed from the poller state; the
+    /// consumer should forget them.
+    pub gone: Vec<PrRef>,
 }
 
 pub struct Poller {
@@ -202,6 +206,11 @@ impl Poller {
                     result.updated.push(detail);
                 }
                 Err(e @ ForgeError::RateLimited { .. }) => return Err(e),
+                Err(e) if e.is_not_found() && !matched.contains(&pr) => {
+                    tracing::info!(%pr, error = %e, "PR is gone; forgetting it");
+                    self.state.seen.remove(&pr);
+                    result.gone.push(pr);
+                }
                 Err(e) => {
                     tracing::warn!(%pr, error = %e, "pr_detail failed");
                     result.errors.push((pr, e.to_string()));
