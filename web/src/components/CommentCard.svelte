@@ -15,6 +15,13 @@
       ? rangeLabel({ start_line: c.current_start_line, end_line: c.current_end_line ?? c.current_start_line })
       : null,
   );
+  /** A click on the text opens the reply box (or the editor for an unsent comment); a text
+   *  selection made by dragging is left alone. Keyboard users have R / e. */
+  function openFromBody() {
+    if (window.getSelection()?.toString()) return;
+    if (c.status === 'pending') editComment(c);
+    else replyToComment(c);
+  }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -53,7 +60,8 @@
   {#if editing}
     <CommentEditor {label} flush />
   {:else}
-    <div class="body">{c.body}</div>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="body" onclick={openFromBody} title={c.status === 'pending' ? 'Click to edit' : 'Click to reply'}>{c.body}</div>
   {/if}
 </div>
 
@@ -78,6 +86,6 @@
   .tag.warn { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); font-weight: 600; }
   .tag.err { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); font-weight: 600; }
   .meta button { padding: 0 7px; font-size: var(--fs-xs); }
-  .body { white-space: pre-wrap; margin-top: 3px; overflow-wrap: anywhere; }
+  .body { white-space: pre-wrap; margin-top: 3px; overflow-wrap: anywhere; cursor: text; }
   .q { margin: 4px 0 0; padding: 4px 8px; background: var(--bg-sunk); border-radius: 5px; font: var(--fs-xs)/1.4 var(--mono); overflow-x: auto; }
 </style>

@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  /** Scroll position per task + view (from|to), kept across tab switches and task changes:
+   *  the file at the top of the viewport and how far into it, so it survives live updates. */
+  const scrollPos = new Map<string, { path: string | null; into: number; top: number }>();
+</script>
+
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { api, commentsFor, diffCacheKey, diffCache, diffCtl, diffSel, errMsg, loadDiff, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
@@ -35,10 +41,22 @@
   function load(): Record<string, string> {
     try { return JSON.parse(localStorage.getItem(`orch.viewed.${task.id}`) ?? '{}'); } catch { return {}; }
   }
-  function toggleViewed(path: string, sig: string) {
-    if (viewed[path] === sig) delete viewed[path];
-    else viewed[path] = sig;
+  function toggleViewed(path: string, sig: string, from: 'header' | 'tree' = 'tree') {
+    const marking = viewed[path] !== sig;
+    // Marking the file you are reading collapses it: continue at the next file. Anything else
+    // (e.g. ticking another file in the tree) keeps what is on screen where it is.
+    const advance = marking && (from === 'header' || path === activePath);
+    const keep = advance ? null : anchorAt();
+    if (marking) viewed[path] = sig;
+    else delete viewed[path];
     try { localStorage.setItem(vkey(), JSON.stringify(viewed)); } catch { /* ignore */ }
+    void tick().then(() => {
+      if (advance) {
+        const i = ordered.findIndex((f) => f.path === path);
+        const next = ordered.slice(i + 1).find((f) => !isViewed(f.path, fileSig(f)));
+        scrollToFile(next?.path ?? path, false);
+      } else if (keep) restoreAnchor(keep);
+    });
   }
   const isViewed = (path: string, sig: string) => viewed[path] === sig;
 
@@ -144,11 +162,51 @@
     let cur: string | null = o[0]?.el.dataset.file ?? null;
     for (const x of o) if (x.top <= 40) cur = x.el.dataset.file ?? cur;
     activePath = cur;
+    if (restoredKey === posKey) {
+      const a = anchorAt();
+      if (a) scrollPos.set(posKey, a);
+    }
   }
-  function scrollToFile(path: string) {
-    const el = [...(scroller?.querySelectorAll<HTMLElement>('[data-file]') ?? [])].find((e) => e.dataset.file === path);
-    if (el && scroller) scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 2, behavior: 'smooth' });
+  const fileEl = (path: string) =>
+    [...(scroller?.querySelectorAll<HTMLElement>('[data-file]') ?? [])].find((e) => e.dataset.file === path);
+  function scrollToFile(path: string, smooth = true) {
+    const el = fileEl(path);
+    if (el && scroller) scroller.scrollBy({ top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 2, behavior: smooth ? 'smooth' : 'instant' });
   }
+  /** The file at the top of the viewport and how far the viewport top is into it. */
+  function anchorAt(): { path: string | null; into: number; top: number } | null {
+    if (!scroller?.isConnected || !scroller.clientHeight) return null; // detached / hidden: no layout
+    const o = offsets('[data-file]');
+    let cur = o[0];
+    for (const x of o) if (x.top <= 2) cur = x;
+    return { path: cur?.el.dataset.file ?? null, into: cur ? -cur.top : 0, top: scroller.scrollTop };
+  }
+  function restoreAnchor(a: { path: string | null; into: number; top: number }) {
+    if (!scroller) return;
+    const el = a.path ? fileEl(a.path) : undefined;
+    if (!el) {
+      scroller.scrollTop = a.top;
+      return;
+    }
+    const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop += top + Math.min(a.into, Math.max(0, el.offsetHeight - 20));
+  }
+
+  // Restore the saved position once per task + view, as soon as that view's diff is rendered.
+  const posKey = $derived(`${task.id}|${refs.from}|${refs.to}`);
+  let restoredKey = '';
+  $effect(() => {
+    const key = posKey;
+    if (!data || !scroller || key === restoredKey) return;
+    void tick().then(() => {
+      if (key !== posKey) return;
+      const saved = scrollPos.get(key);
+      if (saved) restoreAnchor(saved);
+      else scroller.scrollTop = 0;
+      restoredKey = key;
+      onScroll();
+    });
+  });
 
   // ---- M2: line cursor, selection, comments ----
   const visibleFiles = $derived((data ? fileTree(data.files).flatMap((r) => (r.file ? [r.file] : [])) : []).filter((f) => !isViewed(f.path, fileSig(f))));
@@ -478,7 +536,7 @@
           </div>
         {/if}
         {#each ordered as f (f.path)}
-          <DiffFileView file={f} {layout} viewed={isViewed(f.path, fileSig(f))} onToggleViewed={() => toggleViewed(f.path, fileSig(f))} lineExtras={extras} {hasExtras} {lineClass} {expand} />
+          <DiffFileView file={f} {layout} viewed={isViewed(f.path, fileSig(f))} onToggleViewed={() => toggleViewed(f.path, fileSig(f), 'header')} lineExtras={extras} {hasExtras} {lineClass} {expand} />
         {/each}
       {/if}
     </div>
