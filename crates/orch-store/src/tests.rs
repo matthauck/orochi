@@ -1436,3 +1436,22 @@ async fn inbox_team_review_requests() {
         .all(|i| i.pr.as_ref().map(|k| k.number) != Some(3) || i.task_id.is_some()));
     let _ = personal;
 }
+
+#[tokio::test]
+async fn inbox_hides_draft_review_requests() {
+    let (s, _repo) = setup().await;
+    let key = put_review_pr(&s, 9).await;
+    assert_eq!(s.inbox().await.unwrap().len(), 1);
+    let mut p = s.get_pr(&key).await.unwrap();
+    p.draft = true;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(s.inbox().await.unwrap().is_empty());
+}

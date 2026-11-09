@@ -188,7 +188,8 @@ impl Store {
             let Some(group) = p.group(&tags) else {
                 continue;
             };
-            if p.snoozed(at) {
+            // Drafts are not ready for review: they wait on the PRs view until marked ready.
+            if p.snoozed(at) || p.draft {
                 continue;
             }
             // Only review requests (personal or via one of my teams) are inbox items; own PRs

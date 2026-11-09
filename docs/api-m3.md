@@ -108,6 +108,8 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 ### `GET /api/inbox`
 `200 -> InboxItem[]`. Same endpoint as M1; also contains review-request PR items. The inbox holds only things I must act on. Snoozed items are excluded. Order:
 
+Draft PRs are never inbox items (they stay on the PRs view until marked ready).
+
 1. By group: `agent_needs_me`, `review_requests`, `team_review_requests`.
 2. Within a group:
    - `agent_needs_me`: `since` ascending (waited longest first).

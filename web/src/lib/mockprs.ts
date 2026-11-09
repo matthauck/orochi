@@ -304,11 +304,12 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     const out: InboxItem[] = [];
     for (const p of prs) {
       const v = view(p);
-      if (!v.group || v.snoozed) continue;
-      const since = v.group === 'watching' ? v.last_activity : (v.attention_since ?? v.last_activity);
+      // Like the daemon: only review requests (personal or via my teams), never drafts.
+      if (!v.group || v.snoozed || v.draft || (v.group !== 'review_requests' && v.group !== 'team_review_requests')) continue;
+      const since = v.attention_since ?? v.last_activity;
       out.push({
         id: `pr-${v.owner}-${v.repo}-${v.number}`,
-        kind: v.group === 'my_prs' ? 'pr_activity' : v.group === 'review_requests' || v.group === 'team_review_requests' ? 'review_request' : 'watching',
+        kind: 'review_request',
         // A review-requested PR with a linked task is one row that opens that task (docs/api.md inbox).
         task_id: v.group === 'review_requests' ? (v.task_ids[0] ?? null) : null, permission_id: null, title: v.title, since, snoozed_until: null, group: v.group,
         pr: { forge: v.forge, owner: v.owner, repo: v.repo, number: v.number },
