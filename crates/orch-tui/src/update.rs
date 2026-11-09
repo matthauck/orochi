@@ -2493,7 +2493,7 @@ pub(crate) mod tests {
         );
         let mut review = mk("idle", Some("done"));
         review.task.kind = orch_core::TaskKind::Review;
-        assert_eq!(task_badge(&review), ("reviewed".into(), Tone::Ok));
+        assert_eq!(task_badge(&review), ("reviewed".into(), Tone::Dim));
         let mut unpushed = mk("idle", Some("done"));
         unpushed.ship_state = Some(orch_core::ShipState::Unpushed);
         assert_eq!(task_badge(&unpushed), ("push".into(), Tone::Warn));
@@ -2501,8 +2501,12 @@ pub(crate) mod tests {
         assert_eq!(task_badge(&unpushed), ("no PR".into(), Tone::Warn));
         unpushed.ship_state = Some(orch_core::ShipState::InReview);
         assert_eq!(task_badge(&unpushed), ("in review".into(), Tone::Dim));
+        unpushed.ship_state = Some(orch_core::ShipState::Approved);
+        assert_eq!(task_badge(&unpushed), ("approved".into(), Tone::Ok));
+        unpushed.ship_state = Some(orch_core::ShipState::CiFailed);
+        assert_eq!(task_badge(&unpushed), ("CI failed".into(), Tone::Err));
         unpushed.task.kind = orch_core::TaskKind::Review;
-        assert_eq!(task_badge(&unpushed), ("reviewed".into(), Tone::Ok));
+        assert_eq!(task_badge(&unpushed), ("reviewed".into(), Tone::Dim));
         assert_eq!(task_badge(&mk("idle", None)).0, "your turn");
         assert_eq!(task_badge(&mk("running", Some("done"))).0, "running");
     }

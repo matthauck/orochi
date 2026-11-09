@@ -838,6 +838,8 @@ fn status_body(
         Done if ship == Some(ShipState::Unpushed) => "ready to push",
         Done if ship == Some(ShipState::NoPr) => "ready for PR",
         Done if ship == Some(ShipState::InReview) => "waiting on review",
+        Done if ship == Some(ShipState::Approved) => "approved",
+        Done if ship == Some(ShipState::CiFailed) => "CI failed",
         Done => "ready for review",
         Blocked => "blocked",
         Waiting => "waiting",

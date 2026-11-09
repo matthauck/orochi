@@ -948,6 +948,10 @@ impl AppState {
             if let Some(pr) = self.store.find_pr(&key).await? {
                 self.publish(Event::PrUpdated { pr: ctx.view(pr) });
             }
+            // The linked task's view derives from the PR (`ship_state` "approved").
+            if let Ok(Some(tid)) = self.store.task_for_pr(&key).await {
+                self.emit_task_updated_quiet(&tid).await;
+            }
         }
         self.publish(Event::InboxChanged);
         Ok(())

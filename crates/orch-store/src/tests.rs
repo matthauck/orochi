@@ -1228,6 +1228,56 @@ async fn inbox_dedupes_review_requests_against_tasks() {
 }
 
 #[tokio::test]
+async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
+    let (s, repo) = setup().await;
+    let mut nt = NewTask::new(repo.id.clone(), "mine", TaskKind::Work);
+    nt.pr_number = Some(9);
+    let t = s.create_task(&nt).await.unwrap();
+    s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap();
+    s.set_ship_state(&t.id, Some(ShipState::InReview))
+        .await
+        .unwrap();
+    let name = repo.full_name.clone().unwrap();
+    let (owner, rname) = name.split_once('/').unwrap();
+    let mut p = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    let put = |p: PullRequest| {
+        let s = s.clone();
+        async move {
+            s.upsert_pr_from_poll(
+                &PrRow {
+                    pr: p,
+                    detail: json!(null),
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    put(p.clone()).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::InReview)
+    );
+    p.review_state = ReviewDecision::Approved;
+    put(p).await;
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.ship_state, Some(ShipState::Approved));
+    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "approved");
+    // Failing CI wins over the approval.
+    let mut p2 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p2.review_state = ReviewDecision::Approved;
+    p2.ci_state = CiState::Failure;
+    put(p2).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::CiFailed)
+    );
+}
+
+#[tokio::test]
 async fn ship_state_roundtrips_and_clears_with_status() {
     let (s, repo) = setup().await;
     let t = mk_task(&s, &repo, "t").await;

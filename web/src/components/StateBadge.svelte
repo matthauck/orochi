@@ -6,7 +6,7 @@
   } = $props();
   const statusLabel: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked', waiting: 'Waiting' };
   // A finished work task whose changes are not on GitHub yet is not ready for review.
-  const doneLabel = $derived(kind === 'review' ? 'Review submitted' : ship === 'unpushed' ? 'Ready to push' : ship === 'no_pr' ? 'Ready for PR' : ship === 'in_review' ? 'Waiting on review' : statusLabel.done);
+  const doneLabel = $derived(kind === 'review' ? 'Review submitted' : ship === 'unpushed' ? 'Ready to push' : ship === 'no_pr' ? 'Ready for PR' : ship === 'in_review' ? 'Waiting on review' : ship === 'approved' ? 'Approved' : ship === 'ci_failed' ? 'CI failed' : statusLabel.done);
   const shipWarn = $derived(status === 'done' && kind !== 'review' && (ship === 'unpushed' || ship === 'no_pr'));
   // The agent's own verdict replaces "Idle"/"Waiting for you" once its turn is over.
   const verdict = $derived(status && state !== 'running' && state !== 'waiting_permission' ? status : null);
@@ -21,7 +21,7 @@
 </script>
 
 {#if starting}<span class="b s-starting" role="status"><span class="spin" aria-hidden="true"></span>{startingLabel(starting)}</span>
-{:else if state && verdict}<span class="b v-{verdict}" class:v-ship={shipWarn} class:v-wait={status === 'done' && kind !== 'review' && ship === 'in_review'} title={reason ?? ''}><i></i>{verdict === 'done' ? doneLabel : statusLabel[verdict]}{#if reason}<span class="why"> · {reason}</span>{/if}</span>
+{:else if state && verdict}<span class="b v-{verdict}" class:v-ship={shipWarn} class:v-wait={status === 'done' && (kind === 'review' || ship === 'in_review')} class:v-fail={status === 'done' && kind !== 'review' && ship === 'ci_failed'} title={reason ?? ''}><i></i>{verdict === 'done' ? doneLabel : statusLabel[verdict]}{#if reason}<span class="why"> · {reason}</span>{/if}</span>
 {:else if state}<span class="b s-{state}"><i></i>{state === 'waiting_permission' && question ? 'Has a question' : label[state]}</span>{/if}
 {#if turn === 'me' && !starting}<span class="b t-me">Your turn</span>{/if}
 
@@ -47,6 +47,8 @@
   .v-done.v-ship i { background: var(--warn); }
   .v-done.v-wait { background: var(--bg-sunk); color: var(--fg-dim); }
   .v-done.v-wait i { background: var(--fg-faint); }
+  .v-done.v-fail { background: var(--err-soft); color: var(--err); }
+  .v-done.v-fail i { background: var(--err); }
   .v-blocked { background: var(--err-soft); color: var(--err); }
   .v-blocked i { background: var(--err); }
   .v-waiting i { background: var(--fg-faint); }

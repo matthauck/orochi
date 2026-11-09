@@ -186,7 +186,15 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
   ) AS ctx_window,
   (SELECT x.context_window FROM sessions x JOIN tasks y ON y.id = x.task_id
      WHERE t.model IS NOT NULL AND y.model = t.model AND x.context_window IS NOT NULL
-     ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_window_model
+     ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_window_model,
+  (SELECT p.review_state FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_review,
+  (SELECT p.ci_state FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_ci
 FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
@@ -230,9 +238,24 @@ fn view_from_row(
                 .try_get::<Option<String>, _>("agent_status")?
                 .and_then(|s| orch_core::AgentStatus::parse(&s)),
             agent_status_reason: r.try_get("agent_status_reason")?,
-            ship_state: r
+            ship_state: match r
                 .try_get::<Option<String>, _>("ship_state")?
-                .and_then(|s| orch_core::ShipState::parse(&s)),
+                .and_then(|s| orch_core::ShipState::parse(&s))
+            {
+                // Waiting on review: failing CI on the PR comes first, then an approval.
+                Some(orch_core::ShipState::InReview)
+                    if r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure") =>
+                {
+                    Some(orch_core::ShipState::CiFailed)
+                }
+                Some(orch_core::ShipState::InReview)
+                    if r.try_get::<Option<String>, _>("pr_review")?.as_deref()
+                        == Some("approved") =>
+                {
+                    Some(orch_core::ShipState::Approved)
+                }
+                s => s,
+            },
             pending_permissions: pending,
             turn_count: r.try_get::<i64, _>("turn_count")? as u32,
             repo_name: r.try_get("repo_name")?,

@@ -28,6 +28,12 @@ pub enum ShipState {
     NoPr,
     /// Pushed with a PR and nothing left to ship: waiting on the review.
     InReview,
+    /// Like `in_review`, and the PR is approved: ready to merge. Derived when the task view is
+    /// built (the PR mirror's review state), never stored.
+    Approved,
+    /// Like `in_review` / `approved`, but the PR's CI is failing. Derived like `approved`;
+    /// takes precedence over it.
+    CiFailed,
 }
 
 impl ShipState {
@@ -36,6 +42,8 @@ impl ShipState {
             "unpushed" => Some(Self::Unpushed),
             "no_pr" => Some(Self::NoPr),
             "in_review" => Some(Self::InReview),
+            "approved" => Some(Self::Approved),
+            "ci_failed" => Some(Self::CiFailed),
             _ => None,
         }
     }
@@ -45,6 +53,8 @@ impl ShipState {
             Self::Unpushed => "unpushed",
             Self::NoPr => "no_pr",
             Self::InReview => "in_review",
+            Self::Approved => "approved",
+            Self::CiFailed => "ci_failed",
         }
     }
 }

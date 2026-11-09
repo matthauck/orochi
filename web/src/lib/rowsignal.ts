@@ -71,10 +71,13 @@ const STATUS_SIGNAL: Record<AgentStatus, { text: string; tone: Tone }> = {
 };
 /** `done`: review tasks submitted their review; work not on GitHub yet is not ready for review. */
 function doneSignal(t: TaskView): { text: string; tone: Tone } {
-  if (t.kind === 'review') return { text: 'review submitted', tone: 'ok' };
+  // Nothing left to do on a submitted review: grey. Green is for an approved PR of your own.
+  if (t.kind === 'review') return { text: 'review submitted', tone: 'dim' };
   if (t.ship_state === 'unpushed') return { text: 'ready to push', tone: 'warn' };
   if (t.ship_state === 'no_pr') return { text: 'ready for PR', tone: 'warn' };
   if (t.ship_state === 'in_review') return { text: 'waiting on review', tone: 'dim' };
+  if (t.ship_state === 'approved') return { text: 'approved', tone: 'ok' };
+  if (t.ship_state === 'ci_failed') return { text: 'CI failed', tone: 'err' };
   return STATUS_SIGNAL.done;
 }
 /** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */
