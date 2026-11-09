@@ -18,6 +18,33 @@ pub enum AgentStatus {
     Waiting,
 }
 
+/// Where a `done` task's work stands relative to GitHub, when it is not ready for review yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShipState {
+    /// Uncommitted changes, or commits on no remote.
+    Unpushed,
+    /// Pushed, but the task has no PR and its branch is ahead of the default branch.
+    NoPr,
+}
+
+impl ShipState {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "unpushed" => Some(Self::Unpushed),
+            "no_pr" => Some(Self::NoPr),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unpushed => "unpushed",
+            Self::NoPr => "no_pr",
+        }
+    }
+}
+
 impl AgentStatus {
     pub fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {

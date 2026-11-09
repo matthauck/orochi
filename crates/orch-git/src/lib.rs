@@ -27,7 +27,10 @@ pub use pool::{
     add_slot, ensure_main, is_worktree_root, main_path, next_slot_name, prune_worktrees,
     refresh_main, remove_slot, MainRefresh, MAIN_NAME,
 };
-pub use push::{branch_head, push_commit, push_summary, CommitInfo, FileStat, PushSummary};
+pub use push::{
+    branch_head, commits_ahead_of_default, push_commit, push_summary, CommitInfo, FileStat,
+    PushSummary,
+};
 pub use repo::{
     add_repo, branch_in_other_worktree, checked_out_branches, current_branch,
     detect_default_branch, discover, ensure_pool, list_slots, Hooks, RepoConfig, RepoInfo,

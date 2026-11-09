@@ -65,6 +65,18 @@ pub async fn branch_head(slot: &Path, branch: &str) -> Result<String> {
     .await
 }
 
+/// Number of commits on `HEAD` not on `origin/<default_branch>` (local refs only, no fetch).
+/// Errors when the remote-tracking ref does not exist.
+pub async fn commits_ahead_of_default(slot: &Path, default_branch: &str) -> Result<u32> {
+    check_branch(default_branch)?;
+    let range = format!("refs/remotes/origin/{default_branch}..HEAD");
+    Ok(run(slot, &["rev-list", "--count", &range])
+        .await?
+        .trim()
+        .parse()
+        .unwrap_or(0))
+}
+
 /// What pushing `branch` to `origin` would publish: commits not yet on `origin/<branch>` (or,
 /// for a new branch, not on `origin/<default_branch>`) and the net diff of those commits.
 pub async fn push_summary(slot: &Path, branch: &str, default_branch: &str) -> Result<PushSummary> {

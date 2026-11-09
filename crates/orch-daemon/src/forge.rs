@@ -976,7 +976,22 @@ impl AppState {
                 ..Default::default()
             };
             match self.store.update_task(&t.id, &patch).await {
-                Ok(_) => self.emit_task_updated_quiet(&t.id).await,
+                Ok(_) => {
+                    // The PR now exists: "ready for PR" no longer applies.
+                    let no_pr = self
+                        .store
+                        .get_task_view(&t.id)
+                        .await
+                        .ok()
+                        .and_then(|v| v.ship_state)
+                        == Some(orch_core::ShipState::NoPr);
+                    if no_pr {
+                        if let Err(e) = self.store.set_ship_state(&t.id, None).await {
+                            tracing::warn!(task = %t.id, error = %e, "clearing ship state failed");
+                        }
+                    }
+                    self.emit_task_updated_quiet(&t.id).await
+                }
                 Err(e) => tracing::warn!(task = %t.id, error = %e, "linking task to PR failed"),
             }
         }

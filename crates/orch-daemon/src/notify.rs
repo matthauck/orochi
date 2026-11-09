@@ -760,12 +760,13 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
                                 .await
                                 .ok()
                                 .and_then(|v| {
-                                    v.agent_status
-                                        .map(|s| (s, v.agent_status_reason, v.task.kind))
+                                    v.agent_status.map(|s| {
+                                        (s, v.agent_status_reason, v.task.kind, v.ship_state)
+                                    })
                                 })
                         };
                         // `waiting` (on CI, a reviewer...) is not the user's turn: no push.
-                        if matches!(status, Some((orch_core::AgentStatus::Waiting, _, _))) {
+                        if matches!(status, Some((orch_core::AgentStatus::Waiting, _, _, _))) {
                             continue;
                         }
                         state
@@ -783,8 +784,8 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
                                 },
                                 body: if errored {
                                     "The session hit an error and needs you.".into()
-                                } else if let Some((s, reason, kind)) = status {
-                                    status_body(s, reason.as_deref(), kind)
+                                } else if let Some((s, reason, kind, ship)) = status {
+                                    status_body(s, reason.as_deref(), kind, ship)
                                 } else {
                                     "The agent finished and is waiting for you.".into()
                                 },
@@ -819,12 +820,16 @@ fn status_body(
     status: orch_core::AgentStatus,
     reason: Option<&str>,
     kind: orch_core::TaskKind,
+    ship: Option<orch_core::ShipState>,
 ) -> String {
     use orch_core::AgentStatus::*;
+    use orch_core::ShipState;
     let head = match status {
         NeedsInput => "needs your input",
         // A review task posts its review to GitHub itself, so "done" means it is submitted.
         Done if kind == orch_core::TaskKind::Review => "review submitted",
+        Done if ship == Some(ShipState::Unpushed) => "ready to push",
+        Done if ship == Some(ShipState::NoPr) => "ready for PR",
         Done => "ready for review",
         Blocked => "blocked",
         Waiting => "waiting",
@@ -952,17 +957,32 @@ mod tests {
 
     #[test]
     fn status_body_labels() {
-        use orch_core::{AgentStatus as S, TaskKind as K};
+        use orch_core::{AgentStatus as S, ShipState as Ship, TaskKind as K};
         assert_eq!(
-            status_body(S::Done, Some("approved"), K::Review),
+            status_body(S::Done, Some("approved"), K::Review, Some(Ship::Unpushed)),
             "review submitted: approved"
         );
-        assert_eq!(status_body(S::Done, None, K::Work), "ready for review");
         assert_eq!(
-            status_body(S::NeedsInput, Some("q"), K::Review),
+            status_body(S::Done, None, K::Work, None),
+            "ready for review"
+        );
+        assert_eq!(
+            status_body(S::Done, None, K::Work, Some(Ship::Unpushed)),
+            "ready to push"
+        );
+        assert_eq!(
+            status_body(S::Done, Some("x"), K::Work, Some(Ship::NoPr)),
+            "ready for PR: x"
+        );
+        assert_eq!(
+            status_body(S::NeedsInput, None, K::Work, Some(Ship::NoPr)),
+            "needs your input"
+        );
+        assert_eq!(
+            status_body(S::NeedsInput, Some("q"), K::Review, None),
             "needs your input: q"
         );
-        assert_eq!(status_body(S::Waiting, None, K::Work), "waiting");
+        assert_eq!(status_body(S::Waiting, None, K::Work, None), "waiting");
     }
 
     #[tokio::test]

@@ -74,8 +74,9 @@ impl Store {
             None => (None, None),
         };
         let n = sqlx::query(
-            "UPDATE tasks SET agent_status = ?1, agent_status_reason = ?2
-             WHERE id = ?3 AND (agent_status IS NOT ?1 OR agent_status_reason IS NOT ?2)",
+            "UPDATE tasks SET agent_status = ?1, agent_status_reason = ?2, ship_state = NULL
+             WHERE id = ?3 AND (agent_status IS NOT ?1 OR agent_status_reason IS NOT ?2
+                                OR ship_state IS NOT NULL)",
         )
         .bind(st)
         .bind(reason)
@@ -83,6 +84,23 @@ impl Store {
         .execute(&self.pool)
         .await?
         .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// Record where a `done` task's work stands (`None` clears it). Always cleared by
+    /// [`Store::set_agent_status`], so call this after it.
+    pub async fn set_ship_state(
+        &self,
+        id: &TaskId,
+        ship: Option<orch_core::ShipState>,
+    ) -> Result<bool> {
+        let n =
+            sqlx::query("UPDATE tasks SET ship_state = ?1 WHERE id = ?2 AND ship_state IS NOT ?1")
+                .bind(ship.map(|s| s.as_str()))
+                .bind(id.as_str())
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
         Ok(n > 0)
     }
 
@@ -204,6 +222,9 @@ fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewR
                 .try_get::<Option<String>, _>("agent_status")?
                 .and_then(|s| orch_core::AgentStatus::parse(&s)),
             agent_status_reason: r.try_get("agent_status_reason")?,
+            ship_state: r
+                .try_get::<Option<String>, _>("ship_state")?
+                .and_then(|s| orch_core::ShipState::parse(&s)),
             pending_permissions: pending,
             turn_count: r.try_get::<i64, _>("turn_count")? as u32,
             repo_name: r.try_get("repo_name")?,
@@ -287,6 +308,7 @@ impl Store {
                done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
                agent_status  = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status END,
                agent_status_reason = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status_reason END,
+               ship_state    = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE ship_state END,
                archived_at   = CASE WHEN ?25 THEN ?26 ELSE archived_at END,
                seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
                snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,

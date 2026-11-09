@@ -68,6 +68,13 @@ const STATUS_SIGNAL: Record<AgentStatus, { text: string; tone: Tone }> = {
   needs_input: { text: 'waiting for you', tone: 'warn' }, done: { text: 'ready for review', tone: 'ok' }, blocked: { text: 'blocked', tone: 'err' },
   waiting: { text: 'waiting', tone: 'dim' },
 };
+/** `done`: review tasks submitted their review; work not on GitHub yet is not ready for review. */
+function doneSignal(t: TaskView): { text: string; tone: Tone } {
+  if (t.kind === 'review') return { text: 'review submitted', tone: 'ok' };
+  if (t.ship_state === 'unpushed') return { text: 'ready to push', tone: 'warn' };
+  if (t.ship_state === 'no_pr') return { text: 'ready for PR', tone: 'warn' };
+  return STATUS_SIGNAL.done;
+}
 /** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */
 export function taskSignal(t: TaskView, questions = 0): Signal | null {
   if (t.archived_at) return { text: 'archived', tone: 'dim' };
@@ -76,7 +83,7 @@ export function taskSignal(t: TaskView, questions = 0): Signal | null {
   if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
   // A review task posts its review itself, so `done` there means it was submitted.
   const st = t.agent_status && t.agent_state !== 'running'
-    ? (t.agent_status === 'done' && t.kind === 'review' ? { text: 'review submitted', tone: 'ok' as Tone } : STATUS_SIGNAL[t.agent_status])
+    ? (t.agent_status === 'done' ? doneSignal(t) : STATUS_SIGNAL[t.agent_status])
     : null;
   if (st) {
     const sub = subworkShort(t.activity);

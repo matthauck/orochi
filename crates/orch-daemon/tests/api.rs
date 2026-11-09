@@ -3825,3 +3825,80 @@ async fn comments_sent_mid_turn_steer_the_running_turn() {
     assert_eq!(fake.sent().len(), 2);
     assert!(fake.sent()[1].contains("rename this"));
 }
+
+#[tokio::test]
+async fn done_turn_records_ship_state_from_the_slot() {
+    use orch_core::Usage;
+    let done_turn = |text: &str| {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: format!("{text}\norch-status: done\n"),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ]
+    };
+    let fake = FakeHarness::scripted(vec![
+        done_turn("answered"),
+        done_turn("edited"),
+        done_turn("committed"),
+        done_turn("pushed"),
+        done_turn("pr opened"),
+    ]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "work").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    // No changes at all (an answer): plain "ready for review".
+    assert_eq!(v["agent_status"], "done");
+    assert!(v.get("ship_state").is_none(), "{v}");
+    let slot = e.slot_path(&rid, &v).await;
+    let branch = v["branch"].as_str().unwrap().to_string();
+
+    let next = |n: u64, text: &'static str| {
+        let (e, tid) = (&e, tid.clone());
+        async move {
+            let (st, _) = e
+                .post(&format!("/api/tasks/{tid}/messages"), json!({"text": text}))
+                .await;
+            assert_eq!(st, 202);
+            e.wait_turns(&tid, n).await
+        }
+    };
+
+    // An uncommitted file.
+    std::fs::write(slot.join("a.txt"), "work").unwrap();
+    let v = next(2, "go").await;
+    assert_eq!(v["agent_status"], "done");
+    assert_eq!(v["ship_state"], "unpushed", "{v}");
+
+    // Committed but not pushed.
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "work"]);
+    let v = next(3, "go").await;
+    assert_eq!(v["ship_state"], "unpushed", "{v}");
+
+    // Pushed, no PR, ahead of main.
+    git(&slot, &["push", "-q", "origin", &branch]);
+    let v = next(4, "go").await;
+    assert_eq!(v["ship_state"], "no_pr", "{v}");
+
+    // With a PR number the work is ready for review.
+    e.store
+        .update_task(
+            &orch_core::TaskId(tid.clone()),
+            &orch_store::TaskPatch {
+                pr_number: Some(Some(7)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let v = next(5, "go").await;
+    assert_eq!(v["agent_status"], "done");
+    assert!(v.get("ship_state").is_none(), "{v}");
+}

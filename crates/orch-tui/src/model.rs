@@ -1202,7 +1202,11 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
             Some(AgentStatus::Done) if t.task.kind == TaskKind::Review => {
                 return ("reviewed".into(), Tone::Ok)
             }
-            Some(AgentStatus::Done) => return ("ready".into(), Tone::Ok),
+            Some(AgentStatus::Done) => match t.ship_state {
+                Some(ShipState::Unpushed) => return ("push".into(), Tone::Warn),
+                Some(ShipState::NoPr) => return ("no PR".into(), Tone::Warn),
+                None => return ("ready".into(), Tone::Ok),
+            },
             Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),
             Some(AgentStatus::Waiting) => return ("waiting".into(), Tone::Dim),
             None => {}

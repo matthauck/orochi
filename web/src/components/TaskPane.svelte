@@ -146,7 +146,7 @@
           </div>
         </div>
         <div class="r2">
-          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} question={onlyQuestions} status={task.agent_status} reason={task.agent_status_reason} kind={task.kind} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
+          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} question={onlyQuestions} status={task.agent_status} reason={task.agent_status_reason} kind={task.kind} ship={task.ship_state} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
           <div class="sub">
             <span>{task.repo_name}</span>
             {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}

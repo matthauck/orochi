@@ -1199,6 +1199,9 @@ impl Runner {
                 if status == AgentStatus::NeedsInput {
                     st = AgentState::WaitingInput;
                 }
+                if status == AgentStatus::Done {
+                    self.record_ship_state(&tid).await;
+                }
             }
         }
         self.state.set_agent_state(&sid, &tid, st).await;
@@ -1213,6 +1216,49 @@ impl Runner {
                 state.redeliver_held(handle.task_id.clone(), held).await;
             });
         }
+    }
+
+    /// A non-review task that ended a turn `done`: record whether its work still has to reach
+    /// GitHub (uncommitted/unpushed changes, or pushed but no PR). Local git only; any error
+    /// leaves no ship state ("ready for review").
+    async fn record_ship_state(&self, tid: &TaskId) {
+        let store = &self.state.store;
+        let ship = match self.compute_ship_state(tid).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::debug!(%tid, error = %e, "ship state check failed");
+                None
+            }
+        };
+        if let Err(e) = store.set_ship_state(tid, ship).await {
+            tracing::warn!(%tid, error = %e, "store ship state failed");
+        }
+    }
+
+    async fn compute_ship_state(
+        &self,
+        tid: &TaskId,
+    ) -> Result<Option<orch_core::ShipState>, Box<dyn std::error::Error + Send + Sync>> {
+        use orch_core::ShipState;
+        let store = &self.state.store;
+        let task = store.get_task(tid).await?;
+        if task.kind == orch_core::TaskKind::Review {
+            return Ok(None);
+        }
+        // Only slot tasks have a worktree of their own to inspect.
+        let Some(slot) = store.slot_for_task(tid).await? else {
+            return Ok(None);
+        };
+        let status = orch_git::slot_status(&slot.path).await?;
+        if !status.is_clean() {
+            return Ok(Some(ShipState::Unpushed));
+        }
+        if task.pr_number.is_some() {
+            return Ok(None);
+        }
+        let repo = store.get_repo(&task.repo_id).await?;
+        let ahead = orch_git::commits_ahead_of_default(&slot.path, &repo.default_branch).await?;
+        Ok((ahead > 0).then_some(ShipState::NoPr))
     }
 
     /// Read the turn's final assistant text for the `orch-status:` line (else the trailing-`?`

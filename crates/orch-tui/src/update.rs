@@ -2230,6 +2230,13 @@ pub(crate) mod tests {
         let mut review = mk("idle", Some("done"));
         review.task.kind = orch_core::TaskKind::Review;
         assert_eq!(task_badge(&review), ("reviewed".into(), Tone::Ok));
+        let mut unpushed = mk("idle", Some("done"));
+        unpushed.ship_state = Some(orch_core::ShipState::Unpushed);
+        assert_eq!(task_badge(&unpushed), ("push".into(), Tone::Warn));
+        unpushed.ship_state = Some(orch_core::ShipState::NoPr);
+        assert_eq!(task_badge(&unpushed), ("no PR".into(), Tone::Warn));
+        unpushed.task.kind = orch_core::TaskKind::Review;
+        assert_eq!(task_badge(&unpushed), ("reviewed".into(), Tone::Ok));
         assert_eq!(task_badge(&mk("idle", None)).0, "your turn");
         assert_eq!(task_badge(&mk("running", Some("done"))).0, "running");
     }

@@ -37,6 +37,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
+  "ship_state": "unpushed|no_pr",                // optional: only with agent_status done on a work task (see "Agent status")
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "usage": TaskUsage }
@@ -56,7 +57,14 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>". A `waiting` turn stays
 // `idle` and sends no notification. Labels: needs_input "Waiting for you", done "Ready for review", blocked
 // "Blocked", waiting "Waiting" (neutral). Tasks of kind `review` post their review to GitHub themselves, so there
-// `done` reads "Review submitted" (notification "review submitted: <reason>"); other kinds are unchanged. The
+// `done` reads "Review submitted" (notification "review submitted: <reason>"); other kinds are unchanged. `ship_state`:
+// when a non-review task settles with `done` and has a slot, the daemon inspects the slot with local git only (no
+// fetch): `unpushed` if the worktree has uncommitted changes or commits on no remote ref (`slot_status`), else `no_pr`
+// if the task has no `pr_number` and HEAD has commits beyond `origin/<default branch>` (`rev-list --count`). Otherwise
+// (has a PR, or no changes; also tasks without a slot, review tasks, any git error) it is omitted. It is set before
+// the task update/notification is emitted and cleared with `agent_status`. Labels for `done` with `ship_state`:
+// `unpushed` "Ready to push" (notification "ready to push"), `no_pr` "Ready for PR" ("ready for PR"); without it
+// "Ready for review". The TUI badges are `push` / `no PR` / `ready`. The
 // built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
 // checks of its PR finish.
 // Enforcement: orch installs a Claude `Stop` hook (`orch hook-stop-status`, in each clone's

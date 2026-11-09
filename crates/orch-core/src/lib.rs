@@ -26,7 +26,7 @@ pub use model::*;
 pub use pr::*;
 pub use rule::*;
 pub use settings::{EffectiveSettings, Resolved, SettingSource};
-pub use status::{classify_final_text, parse_status_line, AgentStatus};
+pub use status::{classify_final_text, parse_status_line, AgentStatus, ShipState};
 pub use subwork::{
     SubWork, SubWorkActivity, SubWorkEvent, SubWorkKind, SubWorkStatus, SubWorkTracker,
 };

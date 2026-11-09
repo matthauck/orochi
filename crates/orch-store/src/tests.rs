@@ -1225,3 +1225,60 @@ async fn inbox_dedupes_review_requests_against_tasks() {
     let row = inbox.iter().find(|i| i.pr == Some(key.clone())).unwrap();
     assert_eq!(row.task_id, None);
 }
+
+#[tokio::test]
+async fn ship_state_roundtrips_and_clears_with_status() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+
+    s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap();
+    assert!(s
+        .set_ship_state(&t.id, Some(ShipState::Unpushed))
+        .await
+        .unwrap());
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.agent_status, Some(AgentStatus::Done));
+    assert_eq!(v.ship_state, Some(ShipState::Unpushed));
+    let json = serde_json::to_value(&v).unwrap();
+    assert_eq!(json["ship_state"], "unpushed");
+
+    // Re-applying the same status clears it (the caller sets it again afterwards).
+    assert!(s
+        .set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap());
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+
+    s.set_ship_state(&t.id, Some(ShipState::NoPr))
+        .await
+        .unwrap();
+    // A new turn clears the status and the ship state.
+    s.set_agent_status(&t.id, None).await.unwrap();
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!((v.agent_status, v.ship_state), (None, None));
+    assert!(serde_json::to_value(&v)
+        .unwrap()
+        .get("ship_state")
+        .is_none());
+
+    // Marking the task done clears it too.
+    s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap();
+    s.set_ship_state(&t.id, Some(ShipState::NoPr))
+        .await
+        .unwrap();
+    s.update_task(
+        &t.id,
+        &TaskPatch {
+            done_at: Some(Some(now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+}
