@@ -202,7 +202,7 @@
       if (key !== posKey) return;
       const saved = scrollPos.get(key);
       if (saved) restoreAnchor(saved);
-      else scroller.scrollTop = 0;
+      else if (scroller) scroller.scrollTop = 0;
       restoredKey = key;
       onScroll();
     });
