@@ -165,6 +165,16 @@ pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 /// Window assumed instead when the context already exceeds [`DEFAULT_CONTEXT_WINDOW`].
 pub const LARGE_CONTEXT_WINDOW: u64 = 1_000_000;
 
+/// The context window a model name implies on its own: claude's `[1m]` suffix (e.g.
+/// `opus[1m]`, `claude-opus-5-5[1m]`) selects the 1M window.
+pub fn window_hint(model: &str) -> Option<u64> {
+    model
+        .trim()
+        .to_ascii_lowercase()
+        .ends_with("[1m]")
+        .then_some(LARGE_CONTEXT_WINDOW)
+}
+
 /// Per-task context and cost, served as `TaskView.usage`.
 ///
 /// Tokens and cost are summed over all of the task's sessions. The context figures describe the
@@ -237,6 +247,11 @@ mod tests {
         assert!(u.context_window_assumed);
         let u = TaskUsage::new(&t, Some(300_000), None);
         assert_eq!(u.context_window, Some(LARGE_CONTEXT_WINDOW));
+        assert_eq!(
+            window_hint("claude-opus-5-5[1m]"),
+            Some(LARGE_CONTEXT_WINDOW)
+        );
+        assert_eq!(window_hint("opus"), None);
         let u = TaskUsage::new(&t, None, Some(200_000));
         assert_eq!((u.context_pct, u.context_window), (None, None));
     }

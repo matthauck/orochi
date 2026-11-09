@@ -2952,7 +2952,14 @@ async fn task_settings_create_validate_and_effective() {
     assert_eq!(t["effective"]["model"]["source"], "default");
     assert!(t["effective"]["model"]["value"].is_null());
     assert!(t.get("permission_mode").is_none());
-    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+    let plain = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&plain, 1).await;
+    // ...then pinned to the model the session reported, so it is named and stays put.
+    wait_for("model pinned", || async {
+        e.task(&plain).await["model"] == "fake"
+    })
+    .await;
+    assert_eq!(e.task(&plain).await["effective"]["model"]["source"], "task");
 
     // Explicit values are stored (trimmed) and reach the harness.
     let (st, t) = e

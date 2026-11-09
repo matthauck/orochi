@@ -183,7 +183,10 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
   COALESCE(
     (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1),
     (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id AND x.context_window IS NOT NULL ORDER BY x.started_at DESC, x.id DESC LIMIT 1)
-  ) AS ctx_window
+  ) AS ctx_window,
+  (SELECT x.context_window FROM sessions x JOIN tasks y ON y.id = x.task_id
+     WHERE t.model IS NOT NULL AND y.model = t.model AND x.context_window IS NOT NULL
+     ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_window_model
 FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
@@ -254,7 +257,19 @@ fn view_from_row(
                     cost_usd: r.try_get::<f64, _>("u_cost")?,
                 },
                 r.try_get::<Option<i64>, _>("ctx_tokens")?.map(|n| n as u64),
-                r.try_get::<Option<i64>, _>("ctx_window")?.map(|n| n as u64),
+                // Before this session reports its window (end of its first turn): the window
+                // the model name implies (`[1m]`), else the last one any task on the same model
+                // reported.
+                r.try_get::<Option<i64>, _>("ctx_window")?
+                    .map(|n| n as u64)
+                    .or_else(|| {
+                        task.model
+                            .as_deref()
+                            .and_then(orch_core::event::window_hint)
+                    })
+                    .or(r
+                        .try_get::<Option<i64>, _>("ctx_window_model")?
+                        .map(|n| n as u64)),
             ),
             task,
         },

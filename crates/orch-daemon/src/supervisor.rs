@@ -1058,6 +1058,9 @@ impl Runner {
                 {
                     tracing::warn!(error = %e, "store harness id failed");
                 }
+                if let Some(m) = &model {
+                    self.state.pin_default_model(self.tid(), m).await;
+                }
                 let text = match model {
                     Some(m) => format!("session started (model {m})"),
                     None => "session started".to_string(),

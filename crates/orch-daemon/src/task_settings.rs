@@ -81,6 +81,36 @@ impl AppState {
         Ok((mode, e.model.value, e.effort.value))
     }
 
+    /// A task left on claude's default model is pinned to the model its first session reported
+    /// (`init`), so the UI names it and later sessions (`--resume`) keep it even if claude's
+    /// default changes. A model set on the task or in the config is left alone.
+    pub(crate) async fn pin_default_model(&self, task_id: &TaskId, model: &str) {
+        let Ok(task) = self.store.get_task(task_id).await else {
+            return;
+        };
+        let eff = self.config().effective_settings(
+            task.kind,
+            task.permission_mode.as_deref(),
+            task.model.as_deref(),
+            task.effort.as_deref(),
+        );
+        if eff.model.source != orch_core::settings::SettingSource::Default {
+            return;
+        }
+        let Ok(model) = normalize_model(model) else {
+            return;
+        };
+        let patch = TaskPatch {
+            model: Some(Some(model)),
+            ..Default::default()
+        };
+        if let Err(e) = self.store.update_task(task_id, &patch).await {
+            tracing::warn!(%task_id, error = %e, "pin default model failed");
+            return;
+        }
+        self.emit_task_updated_quiet(task_id).await;
+    }
+
     /// Change a task's settings. They apply from the next turn: an idle session process is shut
     /// down now (the next message resumes it with `--resume <id>` and the new flags); a running
     /// turn finishes first and the process is recycled right after it.
