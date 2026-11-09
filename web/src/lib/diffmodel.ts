@@ -123,6 +123,14 @@ export function refsFor(v: DiffView): { from: string; to: string } {
 }
 export const isLive = (v: DiffView) => v.mode === 'whole' || v.mode === 'seen' || (v.mode === 'range' && v.rangeTo === 0);
 
+/**
+ * Freeze: the live version a frozen diff holds. While `hold` (manual freeze or an open comment editor) the version
+ * seen at freeze time sticks (`held ?? current`); once released it is `null` and the view follows the live version.
+ */
+export const heldVersion = (held: number | null, hold: boolean, current: number): number | null => (hold ? (held ?? current) : null);
+/** Frozen view whose live version has moved on (the agent changed files since the freeze). */
+export const isStale = (held: number | null, current: number): boolean => held !== null && held !== current;
+
 // ---------- M2: line cursor + range selection (pure) ----------
 
 export interface NavItem extends LineAnchor {

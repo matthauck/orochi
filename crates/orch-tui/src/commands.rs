@@ -112,6 +112,11 @@ pub static COMMANDS: &[Command] = &[
     c("diff.seen", "Diff: since I looked", "Diff"),
     c("diff.markSeen", "Diff: mark as seen", "Diff"),
     c(
+        "diff.freeze",
+        "Diff: freeze / unfreeze live updates",
+        "Diff",
+    ),
+    c(
         "diff.select",
         "Diff: select lines (j/k extends, then c)",
         "Comments",
@@ -184,6 +189,9 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "tab.transcript" | "tab.diff" | "diff.prevTurn" | "diff.nextTurn" | "diff.whole"
         | "diff.seen" | "diff.markSeen" | "transcript.tools" => in_task(m),
         "diff.prevFile" | "diff.nextFile" | "diff.prevHunk" | "diff.nextHunk" => in_diff(m),
+        "diff.freeze" => m
+            .task_pane()
+            .is_some_and(|p| p.tab == Tab::Diff && p.diff.is_live()),
         "diff.select" | "diff.comment" | "comment.prev" | "comment.next" => diff_ready(m),
         "diff.cancel" => m.task_pane().is_some_and(|p| p.diff.cursor.is_some()),
         "comment.send" | "comment.edit" | "comment.delete" => m

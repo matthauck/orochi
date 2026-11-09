@@ -269,6 +269,7 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                                 });
                             }
                             p.diff.delta = None;
+                            p.diff.pending = false;
                             p.diff.state = DiffState::Ready { data, render };
                             validate_cursor(&mut p.diff);
                             apply_jump(m);
@@ -574,15 +575,27 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             m.permissions.retain(|p| p.id != permission_id)
         }
         Event::DiffChanged { task_id } => {
-            if let Screen::Task(p) = &m.screen {
+            // A line comment being written freezes the diff too, so its lines can't move.
+            let composing = matches!(
+                &m.overlay,
+                Some(Overlay::Input(InputState {
+                    kind: InputKind::Comment { .. },
+                    ..
+                }))
+            );
+            if let Screen::Task(p) = &mut m.screen {
                 if p.id == task_id.as_str()
                     && p.tab == Tab::Diff
                     && !matches!(p.diff.mode, DiffMode::Turn(_))
                 {
-                    fx.push(Effect::LoadDiff {
-                        task: p.id.clone(),
-                        mode: p.diff.mode,
-                    });
+                    if p.diff.frozen || composing {
+                        p.diff.pending = true;
+                    } else {
+                        fx.push(Effect::LoadDiff {
+                            task: p.id.clone(),
+                            mode: p.diff.mode,
+                        });
+                    }
                 }
             }
         }
@@ -942,10 +955,38 @@ fn current_diff_file(m: &Model) -> Option<String> {
 fn load_diff(m: &mut Model, fx: &mut Vec<Effect>) {
     if let Screen::Task(p) = &mut m.screen {
         p.diff.state = DiffState::Loading;
+        p.diff.pending = false;
         p.diff.scroll = 0;
         p.diff.delta = None;
         p.diff.cursor = None;
         p.diff.select = None;
+        fx.push(Effect::LoadDiff {
+            task: p.id.clone(),
+            mode: p.diff.mode,
+        });
+    }
+}
+
+/// `f`: freeze / unfreeze live updates. Unfreezing (or pressing `f` on a diff with held-back changes) loads them.
+fn diff_freeze(m: &mut Model, fx: &mut Vec<Effect>) {
+    let Screen::Task(p) = &mut m.screen else {
+        return;
+    };
+    if !p.diff.is_live() {
+        m.set_toast("only live diff views can be frozen", false);
+        return;
+    }
+    let refresh = if p.diff.frozen {
+        p.diff.frozen = false;
+        p.diff.pending
+    } else if p.diff.pending {
+        true
+    } else {
+        p.diff.frozen = true;
+        false
+    };
+    if refresh {
+        p.diff.pending = false;
         fx.push(Effect::LoadDiff {
             task: p.id.clone(),
             mode: p.diff.mode,
@@ -1517,6 +1558,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "diff.nextFile" => diff_jump(m, true, true),
         "diff.prevHunk" => diff_jump(m, false, false),
         "diff.nextHunk" => diff_jump(m, false, true),
+        "diff.freeze" => diff_freeze(m, fx),
         "diff.markSeen" => {
             if let Some(t) = task_id {
                 fx.push(Effect::MarkSeen(t));
@@ -3210,6 +3252,45 @@ pub(crate) mod tests {
             }),
         );
         assert!(m.comments_of("T1").is_empty());
+    }
+
+    fn diff_changed(m: &mut Model) -> Vec<Effect> {
+        update(
+            m,
+            Msg::Server(Event::DiffChanged {
+                task_id: "T1".into(),
+            }),
+        )
+    }
+
+    fn reloads(fx: &[Effect]) -> bool {
+        fx.iter().any(|e| matches!(e, Effect::LoadDiff { .. }))
+    }
+
+    #[test]
+    fn frozen_diff_holds_refreshes_until_unfrozen() {
+        let mut m = diff_model();
+        assert!(reloads(&diff_changed(&mut m)));
+        press(&mut m, "f");
+        assert!(m.task_pane().unwrap().diff.frozen);
+        assert!(!reloads(&diff_changed(&mut m)));
+        assert!(m.task_pane().unwrap().diff.pending);
+        // Unfreezing loads the held-back change.
+        let fx = press(&mut m, "f");
+        assert!(reloads(&fx));
+        let d = &m.task_pane().unwrap().diff;
+        assert!(!d.frozen && !d.pending);
+        // Freezing with nothing pending does not load.
+        assert!(!reloads(&press(&mut m, "f")));
+    }
+
+    #[test]
+    fn composing_a_line_comment_holds_refreshes() {
+        let mut m = diff_model();
+        press(&mut m, "v c");
+        assert!(matches!(&m.overlay, Some(Overlay::Input(_))));
+        assert!(!reloads(&diff_changed(&mut m)));
+        assert!(m.task_pane().unwrap().diff.pending);
     }
 
     #[test]

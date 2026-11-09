@@ -3,7 +3,7 @@
   import { api, commentsFor, diffCacheKey, diffCache, diffCtl, diffSel, errMsg, loadDiff, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
   import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
   import {
-    anchorKey, fileSig, fileTree, isLive, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor,
+    anchorKey, fileSig, fileTree, heldVersion, isLive, isStale, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor,
     sameLine, stepCursor, stepHead, type LineAnchor,
   } from '../lib/diffmodel';
   import type { Comment, DiffResponse, TaskView } from '../lib/types';
@@ -45,7 +45,25 @@
   // ---- fetching ----
   const refs = $derived(refsFor(ui.diff));
   const live = $derived(isLive(ui.diff));
-  const version = $derived(live ? (store.diffVersion[task.id] ?? 0) : 0);
+  const liveVersion = $derived(live ? (store.diffVersion[task.id] ?? 0) : 0);
+  // Freeze: manual toggle, plus automatically while a comment editor is open so the commented lines can't move.
+  let frozen = $state(false);
+  const editing = $derived(!!diffSel.editor);
+  const hold = $derived(live && (frozen || editing));
+  let heldAt = $state<number | null>(null);
+  $effect.pre(() => {
+    heldAt = heldVersion(untrack(() => heldAt), hold, liveVersion);
+  });
+  // The version the fetch effect follows: pinned while held, so version bumps neither refetch nor replace `data`.
+  const version = $derived(heldAt ?? liveVersion);
+  const stale = $derived(hold && isStale(heldAt, liveVersion));
+  $effect(() => {
+    task.id;
+    untrack(() => (frozen = false));
+  });
+  const toggleFreeze = () => {
+    if (live) frozen = !frozen;
+  };
   let reqSeq = 0;
   let wholeLoaded = false;
   let lastKey = '';
@@ -319,6 +337,7 @@
     diffCtl.select = toggleSelect;
     diffCtl.comment = openEditor;
     diffCtl.viewOf = () => view;
+    diffCtl.freeze = toggleFreeze;
     diffCtl.nextFile = () => go('[data-file]', 1);
     diffCtl.prevFile = () => go('[data-file]', -1);
     diffCtl.nextHunk = () => go('[data-hunk]', 1);
@@ -410,6 +429,13 @@
     {#if resolvedCount > 0}
       <button class="ghost" class:on={ui.showResolved} aria-pressed={ui.showResolved} onclick={toggleShowResolved} title="Resolved comments are one-line stubs by default">{ui.showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})</button>
     {/if}
+    {#if stale}
+      <span class="stale" role="status">Agent changed files ·
+        {#if editing}<span class="dim">refresh after commenting</span>{:else}<button class="link" onclick={() => (frozen = false)}>Refresh</button>{/if}</span>
+    {/if}
+    {#if live && !task.done_at}
+      <button class="ghost" class:on={frozen || editing} aria-pressed={frozen || editing} disabled={editing} onclick={toggleFreeze} title={editing ? 'Frozen while a comment is open' : 'Freeze / unfreeze live updates (f)'}>{frozen || editing ? 'Frozen' : 'Freeze'} <kbd>f</kbd></button>
+    {/if}
     {#if live && !task.done_at}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
     {#if data}<span class="stats dim">{data.stats.files} files <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span> · {viewedCount} viewed</span>{/if}
     <button class="ghost hide-sm" onclick={() => (showTree = !showTree)} title="Toggle file tree">Files</button>
@@ -471,6 +497,8 @@
   .spacer { flex: 1; }
   .dim { color: var(--fg-faint); }
   .stats { font-size: var(--fs-xs); } .a { color: var(--ok); } .d { color: var(--err); }
+  .stale { font-size: var(--fs-xs); color: var(--warn, var(--fg-dim)); border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; }
+  .stale .link { border: 0; background: transparent; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
   .livebadge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--ok); }
   .livebadge i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: p 1.6s ease-in-out infinite; }
   @keyframes p { 50% { opacity: 0.25; } }

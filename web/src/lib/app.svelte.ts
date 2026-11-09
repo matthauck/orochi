@@ -155,6 +155,8 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
 export const diffCtl: {
   nextFile?: () => void; prevFile?: () => void; nextHunk?: () => void; prevHunk?: () => void;
   scrollToFile?: (path: string) => void;
+  /** Freeze / unfreeze live updates of the diff (the `f` key). */
+  freeze?: () => void;
   /** M2: move the line cursor (extends the range in select mode). */
   move?: (delta: number) => void;
   /** M2: enter/leave line-select mode at the cursor (or hovered / first visible line). */

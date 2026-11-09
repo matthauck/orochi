@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  anchorKey, expandGap, fileTree, gapAt, gapLines, hiddenBefore, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
+  anchorKey, expandGap, fileTree, gapAt, gapLines, heldVersion, hiddenBefore, isStale, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
   stepCursor, stepHead,
 } from './diffmodel';
 import type { DiffFile } from './types';
@@ -100,5 +100,18 @@ describe('line cursor + selection', () => {
     expect(expandGap(g1, all.state, 'up')).toBeNull();
     // the head gap only grows upward
     expect(expandGap(g0, { top: 0, bottom: 0 }, 'down')!.state).toEqual({ top: 0, bottom: g0.size });
+  });
+});
+
+describe('freeze helpers', () => {
+  it('holds the version seen at freeze time and releases it', () => {
+    expect(heldVersion(null, true, 4)).toBe(4);
+    expect(heldVersion(4, true, 7)).toBe(4);
+    expect(heldVersion(4, false, 7)).toBeNull();
+  });
+  it('is stale only when held and the live version moved on', () => {
+    expect(isStale(null, 7)).toBe(false);
+    expect(isStale(4, 4)).toBe(false);
+    expect(isStale(4, 7)).toBe(true);
   });
 });

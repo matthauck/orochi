@@ -94,6 +94,7 @@ pub fn default_bindings() -> Vec<Binding> {
         // M2 line comments (ids and keys as in the web client; `esc` leaves line mode).
         bs("v", "diff.select", Diff),
         bs("c", "diff.comment", Diff),
+        bs("f", "diff.freeze", Diff),
         bs("esc", "diff.cancel", Select),
         bs("[ c", "comment.prev", Diff),
         bs("] c", "comment.next", Diff),

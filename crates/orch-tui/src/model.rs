@@ -151,9 +151,18 @@ pub struct DiffPane {
     pub select: Option<LineAnchor>,
     /// A comment to land the cursor on once the diff is (re)loaded.
     pub jump: Option<String>,
+    /// Freeze (`f`): live `DiffChanged` refreshes are held back so the lines don't move under the reader.
+    pub frozen: bool,
+    /// A refresh was held back (frozen, or a line comment was being written).
+    pub pending: bool,
 }
 
 impl DiffPane {
+    /// Live views (the only ones that change under the reader).
+    pub fn is_live(&self) -> bool {
+        matches!(self.mode, DiffMode::Whole | DiffMode::Seen)
+    }
+
     /// The render on screen: `delta` for plain viewing, the built-in one (cursor, comments) otherwise.
     pub fn shown(&self) -> Option<&DiffRender> {
         let DiffState::Ready { render, .. } = &self.state else {
@@ -208,6 +217,8 @@ impl TaskPane {
                 cursor: None,
                 select: None,
                 jump: None,
+                frozen: false,
+                pending: false,
             },
         }
     }

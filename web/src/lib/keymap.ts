@@ -68,6 +68,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   // M2 line comments. `s` is scoped: snooze in the list, send-comment on a focused comment.
   { keys: 'v', command: 'diff.select', scope: 'diff' },
   { keys: 'c', command: 'diff.comment', scope: 'diff' },
+  { keys: 'f', command: 'diff.freeze', scope: 'diff' },
   { keys: 'esc', command: 'diff.cancel', scope: 'select' },
   { keys: '[ c', command: 'comment.prev', scope: 'diff' },
   { keys: '] c', command: 'comment.next', scope: 'diff' },

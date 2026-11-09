@@ -328,6 +328,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `ctrl-c` | interrupt the agent |
 | `[t` `]t` · `[f` `]f` · `[h` `]h` | previous/next turn · file · hunk |
 | `v` then `c` | select lines, comment |
+| `f` | freeze / unfreeze live diff updates (also automatic while a comment editor is open) |
 | `ctrl-enter` | send pending comments as steering |
 | `o` · `w` | open in Helix · open in web |
 | `s` · `*` · `m` | snooze · watch author · mute author |

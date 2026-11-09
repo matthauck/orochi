@@ -657,7 +657,16 @@ pub fn draw_list(f: &mut Frame, area: Rect, m: &Model, focused: bool, rules_deta
 
 fn tab_labels(p: &TaskPane, data_totals: Option<(u32, u32)>) -> [(Tab, String); 2] {
     let _ = data_totals;
-    let diff = format!("Diff · {}", p.diff.mode.label());
+    let mut diff = format!("Diff · {}", p.diff.mode.label());
+    if p.diff.frozen {
+        diff.push_str(if p.diff.pending {
+            " · ❄ frozen · changes pending"
+        } else {
+            " · ❄ frozen"
+        });
+    } else if p.diff.pending {
+        diff.push_str(" · changes pending (f)");
+    }
     [
         (Tab::Transcript, "Transcript".to_string()),
         (Tab::Diff, diff),
