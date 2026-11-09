@@ -593,7 +593,13 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
             lines,
             action,
         } => {
-            let danger = matches!(action, crate::model::ConfirmAction::DeleteTask(_));
+            let danger = matches!(
+                action,
+                crate::model::ConfirmAction::DeleteTask(_)
+                    | crate::model::ConfirmAction::DeclineReview(_)
+                    | crate::model::ConfirmAction::RemoveTeamRequest(..)
+            );
+            let pick = matches!(action, crate::model::ConfirmAction::PickTeamRequest(..));
             let w = area.width.saturating_sub(8).clamp(30, 70);
             let mut ls: Vec<Line> = lines
                 .iter()
@@ -601,8 +607,18 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                 .map(Line::raw)
                 .collect();
             ls.push(Line::raw(""));
-            ls.push(if danger {
-                key_hint(&[("y", "delete", t.err), ("n/esc", "cancel", t.dim)])
+            ls.push(if pick {
+                key_hint(&[
+                    ("1-9", "remove that team", t.err),
+                    ("n/esc", "cancel", t.dim),
+                ])
+            } else if danger {
+                let verb = if matches!(action, crate::model::ConfirmAction::DeleteTask(_)) {
+                    "delete"
+                } else {
+                    "remove"
+                };
+                key_hint(&[("y", verb, t.err), ("n/esc", "cancel", t.dim)])
             } else {
                 key_hint(&[("y/enter", "confirm", t.warn), ("n/esc", "cancel", t.dim)])
             });

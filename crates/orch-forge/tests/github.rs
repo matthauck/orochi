@@ -339,6 +339,38 @@ async fn post_reply_targets_thread_or_conversation() {
 }
 
 #[tokio::test]
+async fn remove_review_request_sends_delete_with_body() {
+    let m = Mock::start().await;
+    m.on(
+        "DELETE",
+        "/repos/acme/widgets/pulls/42/requested_reviewers",
+        Reply::json(r#"{"number": 42}"#),
+    );
+    let f = forge(&m);
+    let pr = PrRef::new("acme", "widgets", 42);
+    f.remove_review_request(&pr, &["me".to_string()], &["core".to_string()])
+        .await
+        .unwrap();
+    let hits = m.hits();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].method, "DELETE");
+    let b: serde_json::Value = serde_json::from_str(&hits[0].body).unwrap();
+    assert_eq!(b["reviewers"], serde_json::json!(["me"]));
+    assert_eq!(b["team_reviewers"], serde_json::json!(["core"]));
+
+    m.on(
+        "DELETE",
+        "/repos/acme/widgets/pulls/42/requested_reviewers",
+        Reply::json(r#"{"message": "Review cannot be requested"}"#).status(422),
+    );
+    let err = f
+        .remove_review_request(&pr, &[], &["core".to_string()])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ForgeError::Config(_)), "{err:?}");
+}
+
+#[tokio::test]
 async fn open_pr_returns_ref() {
     let m = Mock::start().await;
     m.on(
@@ -547,6 +579,10 @@ async fn excluded_owner_never_produces_a_request() {
     ));
     assert!(matches!(
         f.post_reply(&pr, None, "x").await,
+        Err(ForgeError::Excluded(_))
+    ));
+    assert!(matches!(
+        f.remove_review_request(&pr, &["me".to_string()], &[]).await,
         Err(ForgeError::Excluded(_))
     ));
     let spec = PrSpec {

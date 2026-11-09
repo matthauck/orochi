@@ -111,6 +111,12 @@ pub static COMMANDS: &[Command] = &[
     ),
     c("pr.work", "PR: start work task", "PR"),
     c("pr.forge", "PR: open on forge", "PR"),
+    c("pr.decline_review", "PR: decline review (remove me)", "PR"),
+    c(
+        "pr.remove_team_request",
+        "PR: remove team review request",
+        "PR",
+    ),
     c("repo.discover", "Discover repos", "Repos"),
     c("diff.prevTurn", "Diff: previous turn", "Diff"),
     c("diff.nextTurn", "Diff: next turn", "Diff"),
@@ -236,6 +242,12 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
         "pr.review" | "pr.work" => matches!(m.focus_target(), Some(Target::Pr(_))),
         "pr.forge" => m.pr_target().is_some(),
+        "pr.decline_review" => m
+            .pr_for_review_removal()
+            .is_some_and(|p| p.pr.review_requested),
+        "pr.remove_team_request" => m
+            .pr_for_review_removal()
+            .is_some_and(|p| !p.my_requested_teams.is_empty()),
         "list.filter" | "task.open" => !in_task(m),
         "inbox.toggle_group" => m.cursor_section().is_some(),
         _ => true,
@@ -315,6 +327,8 @@ mod tests {
             "comments.send",
             "comments.tray",
             "comments.note",
+            "pr.decline_review",
+            "pr.remove_team_request",
         ] {
             assert!(find(id).is_some(), "{id} missing in TUI");
             assert!(

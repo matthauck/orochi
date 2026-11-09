@@ -252,6 +252,8 @@ export interface PrView extends PrRef {
   group: 'my_prs' | 'review_requests' | 'team_review_requests' | 'watching' | null;
   /** Slugs of the teams a review is requested from (not narrowed to my teams). */
   requested_teams?: string[];
+  /** The requested teams that are mine (all of them while membership is unknown). */
+  my_requested_teams?: string[];
   unseen: boolean;
   snoozed: boolean;
   task_ids: string[];
@@ -378,6 +380,9 @@ export interface IgnoringEntry {
   requested_since: string;
   age_secs: number;
 }
+
+/** `POST .../review-request/remove`: exactly one of the two. */
+export type RemoveReviewRequestBody = { me: true } | { team: string };
 
 export interface SnoozeBody {
   until?: string;

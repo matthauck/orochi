@@ -207,6 +207,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(prs::snooze).delete(prs::unsnooze),
         )
         .route(
+            "/api/prs/{forge}/{owner}/{repo}/{number}/review-request/remove",
+            post(prs::remove_review_request),
+        )
+        .route(
             "/api/prs/{forge}/{owner}/{repo}/{number}/task",
             post(prs::open_task),
         )

@@ -278,6 +278,23 @@ impl GitHubForge {
         Ok(out)
     }
 
+    async fn delete_json(&self, url: &str, body: &Value) -> Result<Value> {
+        let resp = self
+            .apply(self.client.delete(url).json(body))
+            .send()
+            .await?;
+        self.record_rate(resp.headers());
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            return Err(self.map_error(status, url, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).map_err(|e| ForgeError::Parse(format!("{url}: {e}")))
+    }
+
     async fn post_json(&self, url: &str, body: &Value) -> Result<Value> {
         let resp = self.apply(self.client.post(url).json(body)).send().await?;
         self.record_rate(resp.headers());
@@ -590,6 +607,31 @@ impl Forge for GitHubForge {
         self.post_json(&url, &json!({ "body": body }))
             .await
             .map(|_| ())
+    }
+
+    async fn remove_review_request(
+        &self,
+        pr: &PrRef,
+        users: &[String],
+        teams: &[String],
+    ) -> Result<()> {
+        self.exclude.check(&pr.owner)?;
+        let url = self.url(
+            &format!(
+                "/repos/{}/{}/pulls/{}/requested_reviewers",
+                pr.owner, pr.repo, pr.number
+            ),
+            &[],
+        )?;
+        let body = json!({ "reviewers": users, "team_reviewers": teams });
+        match self.delete_json(&url, &body).await {
+            Err(ForgeError::Status {
+                status: 422, body, ..
+            }) => Err(ForgeError::Config(format!(
+                "GitHub refused to remove the review request (is it still requested?): {body}"
+            ))),
+            other => other.map(|_| ()),
+        }
     }
 
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {

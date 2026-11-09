@@ -276,6 +276,7 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       group: groupOf(p.v, tags),
       unseen: !p.v.last_seen || p.v.last_seen < p.v.last_activity,
       snoozed: isSnoozed(p.v),
+      my_requested_teams: [...(p.v.requested_teams ?? [])],
       task_ids: Object.values(deps.tasks)
         .filter((t) => !t.done_at && t.pr_number === p.v.number && repoOf(p.v)?.id === t.repo_id)
         .map((t) => t.id),
@@ -350,6 +351,23 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     async prUnseen(r) {
       const p = find(r);
       p.v.last_seen = null;
+      emitPr(p);
+      return view(p);
+    },
+    async prRemoveReviewRequest(r, body) {
+      const p = find(r);
+      if ('team' in body) {
+        const slug = (p.v.requested_teams ?? []).find((t) => t.toLowerCase() === body.team.toLowerCase());
+        if (!slug) throw new ApiError(409, 'conflict', `team "${body.team}" is not one of your teams with a requested review`);
+        p.v.requested_teams = (p.v.requested_teams ?? []).filter((t) => t !== slug);
+        p.detail.requested_teams = p.v.requested_teams;
+        p.events.push({ id: Date.now(), at: now(), kind: 'review_request_removed', event: { type: 'review_request_removed', team: slug } });
+      } else {
+        if (!p.v.review_requested) throw new ApiError(409, 'conflict', 'a review is not requested of you personally');
+        p.v.review_requested = false;
+        p.detail.requested_reviewers = [];
+        p.events.push({ id: Date.now(), at: now(), kind: 'review_request_removed', event: { type: 'review_request_removed', user: forge.me ?? 'mhauck' } });
+      }
       emitPr(p);
       return view(p);
     },

@@ -17,6 +17,7 @@ import type {
   PrDiffResponse,
   PrRef,
   PrView,
+  RemoveReviewRequestBody,
   SnoozeBody,
   NewComment,
   OrchEvent,
@@ -198,6 +199,8 @@ export interface Api {
   prRefresh(ref: PrRef): Promise<PrDetailView>;
   /** Changed files with patches, in the task-diff shape. */
   prDiff(ref: PrRef): Promise<PrDiffResponse>;
+  /** Drop my (or one of my teams') review request on the forge. */
+  prRemoveReviewRequest(ref: PrRef, body: RemoveReviewRequestBody): Promise<PrView>;
   prSnooze(ref: PrRef, body: SnoozeBody): Promise<PrView>;
   prUnsnooze(ref: PrRef): Promise<PrView>;
   prTask(ref: PrRef, req: { kind: 'review' | 'work'; prompt?: string }): Promise<TaskView>;
@@ -397,6 +400,7 @@ export function createHttpApi(): Api {
     prUnseen: (r) => req('DELETE', `${prPath(r)}/seen`),
     prRefresh: (r) => req('POST', `${prPath(r)}/refresh`),
     prDiff: (r) => req('GET', `${prPath(r)}/diff`),
+    prRemoveReviewRequest: (r, b) => req('POST', `${prPath(r)}/review-request/remove`, b),
     prSnooze: (r, b) => req('POST', `${prPath(r)}/snooze`, b),
     prUnsnooze: (r) => req('DELETE', `${prPath(r)}/snooze`),
     prTask: (r, b) => req('POST', `${prPath(r)}/task`, b),

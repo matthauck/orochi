@@ -245,6 +245,83 @@ pub async fn unsnooze(
     Ok(Json(s.emit_pr_changed(pr).await?))
 }
 
+#[derive(Deserialize, Default)]
+pub struct RemoveReviewRequestReq {
+    #[serde(default)]
+    pub me: Option<bool>,
+    #[serde(default)]
+    pub team: Option<String>,
+}
+
+/// `POST .../review-request/remove` with `{"me": true}` or `{"team": "<slug>"}`: drop my
+/// personal (or one of my teams') review request on the forge, then re-poll the PR.
+pub async fn remove_review_request(
+    State(s): State<Arc<AppState>>,
+    Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
+    body: Bytes,
+) -> ApiResult<Json<PrView>> {
+    let key = parse_key(forge, owner, repo, number)?;
+    let req: RemoveReviewRequestReq = parse_body(&body)?;
+    let me = req.me.unwrap_or(false);
+    let team = req.team.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if me == team.is_some() {
+        return Err(ApiError::BadRequest(
+            "give exactly one of `me: true` or `team: \"<slug>\"`".into(),
+        ));
+    }
+    let pr = s.store.get_pr(&key).await?;
+    let rt = s
+        .forge_runtime(&key.forge)
+        .ok_or_else(|| ApiError::NotFound(format!("forge {} not found", key.forge)))?;
+    if rt.cfg.is_excluded(&key.owner) {
+        return Err(ApiError::NotFound(format!("pr {key} not found")));
+    }
+    let (users, teams, event) = if me {
+        if !pr.review_requested {
+            return Err(ApiError::Conflict(
+                "a review is not requested of you personally".into(),
+            ));
+        }
+        let login = rt
+            .status()
+            .me
+            .ok_or_else(|| ApiError::Conflict("forge login is not known yet".into()))?;
+        let ev = json!({"type": "review_request_removed", "user": login});
+        (vec![login], vec![], ev)
+    } else {
+        let want = team.unwrap_or_default();
+        let info = s.store.forge_team_info(&key.forge).await?;
+        let mine = orch_core::matching_teams(
+            &key.owner,
+            &pr.requested_teams,
+            info.as_ref().map(|i| i.teams.as_slice()),
+        );
+        let slug = mine
+            .iter()
+            .find(|t| t.eq_ignore_ascii_case(want))
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::Conflict(format!(
+                    "team {want:?} is not one of your teams with a requested review"
+                ))
+            })?;
+        let ev = json!({"type": "review_request_removed", "team": slug});
+        (vec![], vec![slug], ev)
+    };
+    let client = s.forge_client(&key.forge).await?;
+    let pref = orch_forge::PrRef::new(&key.owner, &key.repo, key.number);
+    client
+        .remove_review_request(&pref, &users, &teams)
+        .await
+        .map_err(|e| ApiError::Upstream(e.to_string()))?;
+    s.store
+        .append_forge_event(&key, "review_request_removed", &event)
+        .await?;
+    s.refresh_pr(&key.forge, pref).await;
+    let pr = s.store.get_pr(&key).await?;
+    Ok(Json(s.emit_pr_changed(pr).await?))
+}
+
 #[derive(Deserialize)]
 struct OpenTaskReq {
     kind: TaskKind,

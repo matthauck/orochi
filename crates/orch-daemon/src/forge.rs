@@ -308,14 +308,13 @@ impl ViewCtx {
             self.mes.get(&pr.forge).map(String::as_str),
         );
         // A team request only counts when one of the requested teams is mine.
+        let my_requested_teams = orch_core::matching_teams(
+            &pr.owner,
+            &pr.requested_teams,
+            self.teams.get(&pr.forge).map(|i| i.teams.as_slice()),
+        );
         let group = pr.group(&tags).filter(|g| {
-            *g != orch_core::InboxGroup::TeamReviewRequests
-                || !orch_core::matching_teams(
-                    &pr.owner,
-                    &pr.requested_teams,
-                    self.teams.get(&pr.forge).map(|i| i.teams.as_slice()),
-                )
-                .is_empty()
+            *g != orch_core::InboxGroup::TeamReviewRequests || !my_requested_teams.is_empty()
         });
         PrView {
             signals,
@@ -325,6 +324,7 @@ impl ViewCtx {
             repo_id,
             author_tags: tags,
             task_ids,
+            my_requested_teams,
             pr,
         }
     }
@@ -713,31 +713,42 @@ impl AppState {
             }
         };
         let me = c.me.to_ascii_lowercase();
-        let mut teammates = std::collections::BTreeSet::new();
+        let mut members = Vec::new();
         for t in &teams {
-            match forge.team_members(&t.org, &t.slug).await {
+            let logins: Vec<String> = match forge.team_members(&t.org, &t.slug).await {
                 Ok(m) if m.len() > TEAM_MEMBER_CAP => {
                     tracing::info!(
                         team = %format!("{}/{}", t.org, t.slug), members = m.len(),
                         "team too large; its members are not counted as teammates"
                     );
+                    vec![]
                 }
                 Ok(m) => {
-                    teammates.extend(m.into_iter().map(|l| l.to_ascii_lowercase()));
+                    let set: std::collections::BTreeSet<String> = m
+                        .into_iter()
+                        .map(|l| l.to_ascii_lowercase())
+                        .filter(|l| *l != me)
+                        .collect();
+                    set.into_iter().collect()
                 }
-                Err(e) => tracing::warn!(
-                    team = %format!("{}/{}", t.org, t.slug), error = %e,
-                    "could not fetch team members"
-                ),
-            }
+                Err(e) => {
+                    tracing::warn!(
+                        team = %format!("{}/{}", t.org, t.slug), error = %e,
+                        "could not fetch team members"
+                    );
+                    vec![]
+                }
+            };
+            members.push(orch_core::TeamMembers {
+                org: t.org.clone(),
+                slug: t.slug.clone(),
+                logins,
+            });
         }
-        teammates.remove(&me);
+        members.sort_by(|a, b| (&a.org, &a.slug).cmp(&(&b.org, &b.slug)));
         let mut teams = teams;
         teams.sort();
-        let info = orch_core::TeamInfo {
-            teams,
-            teammates: teammates.into_iter().collect(),
-        };
+        let info = orch_core::TeamInfo { teams, members };
         match self.store.set_forge_team_info(&rt.cfg.id, &info).await {
             Ok(true) => self.publish(Event::InboxChanged),
             Ok(false) => {}

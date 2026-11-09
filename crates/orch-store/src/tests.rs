@@ -1352,6 +1352,11 @@ async fn inbox_team_review_requests() {
     );
     assert_eq!(inbox[1].reason.as_deref(), Some("team_review_requested"));
 
+    // Tina shares `core` with me but this PR only requests `alpha`: not from a teammate.
+    put_team_pr(&s, 6, "tina", &["alpha"], false).await;
+    // Ana is in `alpha`, the requested team: from a teammate.
+    put_team_pr(&s, 7, "ana", &["alpha"], false).await;
+
     // Known membership: teammates first, non-member teams drop out.
     let info = TeamInfo {
         teams: vec![
@@ -1364,11 +1369,33 @@ async fn inbox_team_review_requests() {
                 slug: "alpha".into(),
             },
         ],
-        teammates: vec!["tina".into()],
+        members: vec![
+            orch_core::TeamMembers {
+                org: "O".into(),
+                slug: "core".into(),
+                logins: vec!["tina".into()],
+            },
+            orch_core::TeamMembers {
+                org: "o".into(),
+                slug: "alpha".into(),
+                // Tina is in alpha too, but PR 2 (alpha + core) is by someone else.
+                logins: vec!["ana".into()],
+            },
+        ],
     };
     assert!(s.set_forge_team_info("github", &info).await.unwrap());
     assert!(!s.set_forge_team_info("github", &info).await.unwrap());
     let inbox = s.inbox().await.unwrap();
+    let shape = inbox_shape(&inbox);
+    let flag = |n: u64| shape.iter().find(|x| x.1 == n).map(|x| x.2);
+    assert_eq!(flag(6), Some(false), "{shape:?}");
+    assert_eq!(flag(7), Some(true), "{shape:?}");
+    assert_eq!(flag(3), Some(true));
+    assert_eq!(flag(2), Some(false));
+    let inbox: Vec<_> = inbox
+        .into_iter()
+        .filter(|i| !matches!(i.pr.as_ref().map(|p| p.number), Some(6 | 7)))
+        .collect();
     assert_eq!(
         inbox_shape(&inbox),
         vec![
@@ -1382,6 +1409,10 @@ async fn inbox_team_review_requests() {
             ),
         ]
     );
+
+    // Drop the two extra PRs again (no team requested).
+    put_team_pr(&s, 6, "tina", &[], false).await;
+    put_team_pr(&s, 7, "ana", &[], false).await;
 
     // Snooze hides a team item like any PR.
     s.set_pr_snooze(&tm, Some(now() + chrono::Duration::hours(1)), false)

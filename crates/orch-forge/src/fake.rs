@@ -19,6 +19,7 @@ struct Inner {
     posted: Vec<(PrRef, DraftReview)>,
     replies: Vec<(PrRef, Option<u64>, String)>,
     opened: Vec<PrSpec>,
+    removed: Vec<(PrRef, Vec<String>, Vec<String>)>,
     /// `None`: membership unsupported (the calls fail).
     teams: Option<Vec<TeamRef>>,
     members: HashMap<(String, String), Vec<String>>,
@@ -93,6 +94,11 @@ impl FakeForge {
     /// Replies posted through `post_reply`.
     pub fn replies(&self) -> Vec<(PrRef, Option<u64>, String)> {
         lock(&self.inner).replies.clone()
+    }
+
+    /// Calls to `remove_review_request`: (pr, users, teams).
+    pub fn removed_requests(&self) -> Vec<(PrRef, Vec<String>, Vec<String>)> {
+        lock(&self.inner).removed.clone()
     }
 
     /// PRs opened through `open_pr`.
@@ -227,6 +233,28 @@ impl Forge for FakeForge {
         lock(&self.inner)
             .replies
             .push((pr.clone(), in_reply_to, body.to_string()));
+        Ok(())
+    }
+
+    async fn remove_review_request(
+        &self,
+        pr: &PrRef,
+        users: &[String],
+        teams: &[String],
+    ) -> Result<()> {
+        self.check()?;
+        let mut g = lock(&self.inner);
+        g.removed.push((pr.clone(), users.to_vec(), teams.to_vec()));
+        let d = g.prs.get_mut(pr).ok_or_else(|| ForgeError::Status {
+            status: 404,
+            url: pr.to_string(),
+            body: "not found".into(),
+        })?;
+        d.requested_reviewers
+            .retain(|r| !users.iter().any(|u| u.eq_ignore_ascii_case(r)));
+        d.requested_teams
+            .retain(|t| !teams.iter().any(|x| x.eq_ignore_ascii_case(t)));
+        d.updated_at = chrono::Utc::now().max(d.updated_at + chrono::Duration::seconds(1));
         Ok(())
     }
 

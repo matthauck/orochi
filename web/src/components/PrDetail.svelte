@@ -1,12 +1,13 @@
 <script lang="ts">
   import {
-    loadPr, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
+    loadPr, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, requestDeclineReview, requestRemoveTeamRequest, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
   } from '../lib/app.svelte';
   import { activePrTask, sessionKindLabel, tasksForPr } from '../lib/prtasks';
   import StateBadge from './StateBadge.svelte';
   import { relTime, renderMarkdown } from '../lib/format';
   import { prKey } from '../lib/reduce';
   import { isSnoozed } from '../lib/snooze';
+  import { reviewRequestActions } from '../lib/reviewrequest';
   import type { PrCheckItem, PrRef, PrReviewState, PrThread } from '../lib/types';
   import PrFiles from './PrFiles.svelte';
   import PrTags from './PrTags.svelte';
@@ -22,6 +23,7 @@
   const sig = $derived(view?.signals ?? null);
   const snoozed = $derived(!!view && (view.snoozed || isSnoozed(view, ui.now)));
   const mine = $derived(view?.my_role === 'author');
+  const rrActions = $derived(reviewRequestActions(view));
   let busy = $state(false);
   /** Review / work sessions started from this PR (unfinished first). */
   const sessions = $derived(tasksForPr(view, store.tasks));
@@ -185,6 +187,12 @@
         {/if}
         <button class="ghost" onclick={openSnoozePicker} title="Snooze (s)">Snooze… <kbd>s</kbd></button>
         <button class="ghost" onclick={() => view && setPrSeen(ref, !!view.unseen)} title="Toggle seen (u)">{view?.unseen ? 'Mark seen' : 'Mark unread'} <kbd>u</kbd></button>
+        {#if rrActions.decline}
+          <button class="ghost" onclick={() => requestDeclineReview(ref)} title="Remove me from the requested reviewers on GitHub (g d)">Decline review <kbd>g d</kbd></button>
+        {/if}
+        {#each rrActions.teams as t (t)}
+          <button class="ghost" onclick={() => requestRemoveTeamRequest(ref, t)} title="Remove team/{t} from the requested reviewers: it leaves your teammates' inboxes too (g x)">Remove team/{t} <kbd>g x</kbd></button>
+        {/each}
         <button class="ghost" disabled={busy} onclick={refresh} title="Re-fetch just this PR from the forge (g r)">Refresh <kbd>g r</kbd></button>
         {#if author}
           <button class="ghost" onclick={() => toggleTag(author, 'watch')} title="Watch this author: their PRs show up in the inbox (*)">{authorTags.includes('watch') ? 'Unwatch' : 'Watch'} @{author}</button>

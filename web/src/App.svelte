@@ -12,6 +12,7 @@
   import SettingsPicker from './components/SettingsPicker.svelte';
   import ConfirmDone from './components/ConfirmDone.svelte';
   import ConfirmDelete from './components/ConfirmDelete.svelte';
+  import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
@@ -33,7 +34,7 @@
   const spendTasks = $derived(Object.values(store.tasks));
   const spendTotal = $derived(totalCost(spendTasks));
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || ui.snooze.open;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.confirmReviewRemoval || ui.snooze.open;
 
   function isTyping(t: EventTarget | null): boolean {
     const el = t as HTMLElement | null;
@@ -204,6 +205,7 @@
 {#if ui.picker.open}<SettingsPicker />{/if}
 {#if ui.confirm}<ConfirmDone />{/if}
 {#if ui.confirmDelete}<ConfirmDelete />{/if}
+{#if ui.confirmReviewRemoval}<ConfirmReviewRemoval />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
 
 {#if ui.unauthorized && !mock}

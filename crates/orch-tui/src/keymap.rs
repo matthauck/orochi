@@ -115,6 +115,9 @@ pub fn default_bindings() -> Vec<Binding> {
         b("U", "task.unarchive"),
         b("X", "task.delete"),
         b("g a", "view.showArchived"),
+        // Drop a review request on the forge (same ids and keys as the web client).
+        b("g d", "pr.decline_review"),
+        b("g x", "pr.remove_team_request"),
         bs("s", "task.snooze", List),
         bs("s", "task.snooze", Pane),
         b("*", "author.watch"),

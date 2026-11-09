@@ -213,8 +213,9 @@ impl Store {
                 if teams.is_empty() {
                     continue;
                 }
-                let author = p.author.to_ascii_lowercase();
-                from_teammate = info.is_some_and(|i| i.teammates.contains(&author));
+                from_teammate = info.is_some_and(|i| {
+                    i.author_in_requested_team(&p.owner, &p.requested_teams, &p.author)
+                });
             }
             let (kind, since) = (InboxKind::ReviewRequest, p.attention_since);
             let key = p.key();

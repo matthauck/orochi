@@ -146,6 +146,11 @@ pub enum Effect {
         target: Target,
         choice: SnoozeChoice,
     },
+    /// `POST .../review-request/remove`: `team: None` declines for me.
+    RemoveReviewRequest {
+        key: PrKey,
+        team: Option<String>,
+    },
     /// `PATCH /api/tasks/:id` with a new title. `prev` is restored if the daemon refuses.
     Rename {
         task: String,
@@ -1622,6 +1627,55 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 fx.push(Effect::SetTags { login, tags });
             }
         }
+        "pr.decline_review" => {
+            if let Some(p) = m.pr_for_review_removal().cloned() {
+                if p.pr.review_requested {
+                    m.overlay = Some(Overlay::Confirm {
+                        title: "Decline this review?".into(),
+                        lines: vec![
+                            "You are removed from the requested reviewers on GitHub.".into(),
+                            "The PR author can re-request you.".into(),
+                        ],
+                        action: ConfirmAction::DeclineReview(pr_key(&p)),
+                    });
+                } else {
+                    m.set_toast("no review is requested of you personally", true);
+                }
+            }
+        }
+        "pr.remove_team_request" => {
+            if let Some(p) = m.pr_for_review_removal().cloned() {
+                let k = pr_key(&p);
+                let note = "It disappears from your teammates' inboxes too.".to_string();
+                match p.my_requested_teams.as_slice() {
+                    [] => m.set_toast("none of your teams has a review requested here", true),
+                    [t] => {
+                        m.overlay = Some(Overlay::Confirm {
+                            title: format!("Remove team/{t} from review?"),
+                            lines: vec![note],
+                            action: ConfirmAction::RemoveTeamRequest(k, t.clone()),
+                        })
+                    }
+                    ts => {
+                        let mut lines = vec![note];
+                        lines.extend(
+                            ts.iter()
+                                .take(9)
+                                .enumerate()
+                                .map(|(i, t)| format!("{}  team/{t}", i + 1)),
+                        );
+                        m.overlay = Some(Overlay::Confirm {
+                            title: "Remove which team from review?".into(),
+                            lines,
+                            action: ConfirmAction::PickTeamRequest(
+                                k,
+                                ts.iter().take(9).cloned().collect(),
+                            ),
+                        })
+                    }
+                }
+            }
+        }
         "forge.poll" => fx.push(Effect::PollForge),
         "repo.discover" => fx.push(Effect::Discover),
         "pr.review" | "pr.work" => {
@@ -2282,6 +2336,33 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
             lines,
             action,
         } => match (is_char(&k), k.code) {
+            (Some(d @ '1'..='9'), _) if matches!(action, ConfirmAction::PickTeamRequest(..)) => {
+                if let ConfirmAction::PickTeamRequest(key, teams) = &action {
+                    match teams.get(d as usize - '1' as usize) {
+                        Some(t) => fx.push(Effect::RemoveReviewRequest {
+                            key: key.clone(),
+                            team: Some(t.clone()),
+                        }),
+                        None => {
+                            m.overlay = Some(Overlay::Confirm {
+                                title,
+                                lines,
+                                action,
+                            })
+                        }
+                    }
+                }
+            }
+            (Some('y'), _) | (_, KeyCode::Enter)
+                if matches!(action, ConfirmAction::PickTeamRequest(..)) =>
+            {
+                // Picking needs a digit: y / Enter keep the prompt open.
+                m.overlay = Some(Overlay::Confirm {
+                    title,
+                    lines,
+                    action,
+                })
+            }
             // Deleting needs an explicit `y`: Enter must not confirm something irreversible.
             (_, KeyCode::Enter) if matches!(action, ConfirmAction::DeleteTask(_)) => {
                 m.overlay = Some(Overlay::Confirm {
@@ -2296,6 +2377,13 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                     force: true,
                 }),
                 ConfirmAction::DeleteTask(t) => fx.push(Effect::Delete(t)),
+                ConfirmAction::DeclineReview(key) => {
+                    fx.push(Effect::RemoveReviewRequest { key, team: None })
+                }
+                ConfirmAction::RemoveTeamRequest(key, t) => {
+                    fx.push(Effect::RemoveReviewRequest { key, team: Some(t) })
+                }
+                ConfirmAction::PickTeamRequest(..) => {}
             },
             (_, KeyCode::Esc) | (Some('n' | 'q'), _) => {}
             _ => {
@@ -2554,6 +2642,75 @@ pub(crate) mod tests {
         // A finished review no longer counts.
         m.tasks.get_mut("T2").unwrap().task.done_at = Some(m.now);
         assert_eq!(active_pr_task(&m, &k, TaskKind::Review), None);
+    }
+
+    fn focus_pr0(m: &mut Model) -> PrKey {
+        let k = pr_key(&m.prs[0]);
+        let tid = m.tasks.keys().next().unwrap().to_string();
+        m.prs[0].task_ids = vec![tid.as_str().into()];
+        m.prs[0].pr.state = orch_core::PrState::Open;
+        m.screen = Screen::Task(Box::new(TaskPane::new(&tid)));
+        k
+    }
+
+    #[test]
+    fn decline_review_confirms_then_posts() {
+        let mut m = sample_model();
+        let k = focus_pr0(&mut m);
+        m.prs[0].pr.review_requested = false;
+        let mut fx = vec![];
+        run_command(&mut m, "pr.decline_review", &mut fx);
+        assert!(
+            m.overlay.is_none() && fx.is_empty(),
+            "not requested: nothing"
+        );
+        assert!(!crate::commands::enabled(&m, "pr.decline_review"));
+
+        m.prs[0].pr.review_requested = true;
+        assert!(crate::commands::enabled(&m, "pr.decline_review"));
+        run_command(&mut m, "pr.decline_review", &mut fx);
+        assert!(matches!(
+            &m.overlay,
+            Some(Overlay::Confirm { action: ConfirmAction::DeclineReview(x), .. }) if *x == k
+        ));
+        assert!(fx.is_empty(), "nothing is sent before confirming");
+        let mut fx = vec![];
+        fx.extend(press(&mut m, "y"));
+        assert!(matches!(
+            &fx[..],
+            [Effect::RemoveReviewRequest { key, team: None }] if *key == k
+        ));
+    }
+
+    #[test]
+    fn remove_team_request_single_and_picked() {
+        let mut m = sample_model();
+        let k = focus_pr0(&mut m);
+        m.prs[0].my_requested_teams = vec!["core".into()];
+        let mut fx = vec![];
+        run_command(&mut m, "pr.remove_team_request", &mut fx);
+        fx.extend(press(&mut m, "y"));
+        assert!(matches!(
+            &fx[..],
+            [Effect::RemoveReviewRequest { key, team: Some(t) }] if *key == k && t == "core"
+        ));
+
+        m.prs[0].my_requested_teams = vec!["core".into(), "ops".into()];
+        let mut fx = vec![];
+        run_command(&mut m, "pr.remove_team_request", &mut fx);
+        // y does not pick; a digit does.
+        fx.extend(press(&mut m, "y"));
+        assert!(fx.is_empty() && m.overlay.is_some());
+        fx.extend(press(&mut m, "2"));
+        assert!(matches!(
+            &fx[..],
+            [Effect::RemoveReviewRequest { team: Some(t), .. }] if t == "ops"
+        ));
+        // Esc cancels.
+        let mut fx = vec![];
+        run_command(&mut m, "pr.remove_team_request", &mut fx);
+        fx.extend(press(&mut m, "esc"));
+        assert!(fx.is_empty() && m.overlay.is_none());
     }
 
     #[test]

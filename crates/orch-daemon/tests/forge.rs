@@ -1666,7 +1666,15 @@ async fn team_requests_split_into_teammates_and_others() {
     team_pr(&e.forge, 11, "stranger", &["core"]);
     team_pr(&e.forge, 12, "bigfish", &["huge"]); // member of a team over the cap
     team_pr(&e.forge, 13, "stranger", &["notmine"]); // a team I'm not in
-    e.forge.set_teams(Some(vec![team("core"), team("huge")]));
+                                                     // Tina shares `core` with me, but this PR requests `huge` (also mine): not a teammate PR.
+    team_pr(&e.forge, 14, "Tina", &["huge"]);
+    // Tina is on `core`, not `ops`: PR 15 (requests ops) is not from a teammate; Olga is on ops.
+    team_pr(&e.forge, 15, "Tina", &["ops"]);
+    team_pr(&e.forge, 16, "olga", &["ops"]);
+    e.forge
+        .set_teams(Some(vec![team("core"), team("huge"), team("ops")]));
+    e.forge
+        .set_team_members("acme", "ops", vec!["olga".into(), "me".into()]);
     e.forge
         .set_team_members("acme", "core", vec!["tina".into(), "me".into()]);
     e.forge.set_team_members(
@@ -1683,8 +1691,11 @@ async fn team_requests_split_into_teammates_and_others() {
         team_items(&e).await,
         vec![
             (grp.clone(), 10, true, vec!["core".to_string()]),
+            (grp.clone(), 16, true, vec!["ops".to_string()]),
             (grp.clone(), 11, false, vec!["core".to_string()]),
             (grp.clone(), 12, false, vec!["huge".to_string()]),
+            (grp.clone(), 14, false, vec!["huge".to_string()]),
+            (grp.clone(), 15, false, vec!["ops".to_string()]),
         ]
     );
     let inbox = e.inbox().await;
@@ -1713,4 +1724,97 @@ async fn team_requests_fall_back_to_everything_without_membership() {
             (grp, 13, false, vec!["notmine".to_string()]),
         ]
     );
+}
+
+const RM: &str = "/api/prs/github/acme/widgets/{n}/review-request/remove";
+
+fn rm_path(n: u64) -> String {
+    RM.replace("{n}", &n.to_string())
+}
+
+#[tokio::test]
+async fn decline_review_removes_me_and_the_pr_leaves_review_requests() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let groups = |items: Vec<Value>| -> Vec<(u64, String)> {
+        items
+            .iter()
+            .filter(|i| !i["pr"].is_null())
+            .map(|i| {
+                (
+                    i["pr"]["number"].as_u64().unwrap(),
+                    i["group"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    assert!(groups(e.inbox().await).contains(&(2, "review_requests".to_string())));
+    // Validation: neither / both / not requested / team not requested.
+    let (st, _) = e.post(&rm_path(2), json!({})).await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .post(&rm_path(2), json!({"me": true, "team": "core"}))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e.post(&rm_path(1), json!({"me": true})).await;
+    assert_eq!(st, 409);
+    let (st, _) = e.post(&rm_path(2), json!({"team": "core"})).await;
+    assert_eq!(st, 409);
+    assert!(e.forge.removed_requests().is_empty());
+
+    let (st, v) = e.post(&rm_path(2), json!({"me": true})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["review_requested"], false, "{v}");
+    let calls = e.forge.removed_requests();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, vec!["me".to_string()]);
+    assert!(!groups(e.inbox().await).iter().any(|(n, _)| *n == 2));
+    // A second decline is now a conflict.
+    let (st, _) = e.post(&rm_path(2), json!({"me": true})).await;
+    assert_eq!(st, 409);
+}
+
+#[tokio::test]
+async fn remove_team_request_only_for_my_requested_teams() {
+    let e = setup().await;
+    team_pr(&e.forge, 10, "stranger", &["core", "notmine"]);
+    e.forge.set_teams(Some(vec![team("core")]));
+    e.poll().await;
+    let grp = "team_review_requests".to_string();
+    assert_eq!(team_items(&e).await.len(), 1);
+    // Not one of my teams, even though requested.
+    let (st, _) = e.post(&rm_path(10), json!({"team": "notmine"})).await;
+    assert_eq!(st, 409);
+    // Not requested at all.
+    let (st, _) = e.post(&rm_path(10), json!({"team": "other"})).await;
+    assert_eq!(st, 409);
+    let (st, v) = e.post(&rm_path(10), json!({"team": "core"})).await;
+    assert_eq!(st, 200, "{v}");
+    let calls = e.forge.removed_requests();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].2, vec!["core".to_string()]);
+    assert!(calls[0].1.is_empty());
+    // "notmine" remains requested but isn't mine: the PR leaves the team group.
+    assert!(
+        !team_items(&e)
+            .await
+            .iter()
+            .any(|(g, n, ..)| g == &grp && *n == 10),
+        "{:?}",
+        team_items(&e).await
+    );
+    let (_, v) = e.get("/api/prs/github/acme/widgets/10").await;
+    assert!(v["group"].is_null(), "{v}");
+}
+
+#[tokio::test]
+async fn remove_team_request_with_unknown_membership_allows_any_requested_team() {
+    let e = setup().await;
+    team_pr(&e.forge, 13, "stranger", &["notmine"]);
+    e.forge.set_teams(None);
+    e.poll().await;
+    let (st, v) = e.post(&rm_path(13), json!({"team": "notmine"})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(team_items(&e).await.is_empty());
 }

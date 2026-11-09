@@ -201,7 +201,7 @@ pub struct InboxItem {
     /// Why a PR item is here (PR items), e.g. `changes_requested`.
     #[serde(default)]
     pub reason: Option<String>,
-    /// `team_review_requests` items: the PR author shares a team with me ("From your teammates").
+    /// `team_review_requests` items: the PR author is a member of one of the requested teams that I am also in ("From your teammates").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_teammate: bool,
     /// `team_review_requests` items: the requested teams that are mine.

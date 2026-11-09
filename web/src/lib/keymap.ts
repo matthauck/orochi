@@ -96,6 +96,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space v', command: 'pr.review' },
   { keys: 'space a', command: 'pr.address' },
   { keys: 'g o', command: 'pr.forge' },
+  { keys: 'g d', command: 'pr.decline_review' },
+  { keys: 'g x', command: 'pr.remove_team_request' },
   { keys: '*', command: 'author.watch' },
   { keys: 'm', command: 'author.mute' },
   { keys: '/', command: 'list.filter' },

@@ -141,13 +141,48 @@ pub struct TeamRef {
     pub slug: String,
 }
 
-/// My team memberships on a forge and the people who share a team with me.
+/// The members of one of my teams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMembers {
+    pub org: String,
+    pub slug: String,
+    /// Lowercased logins (excluding me). Empty for a team over the size cap or unreadable.
+    pub logins: Vec<String>,
+}
+
+/// My team memberships on a forge and, per team, who else is in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamInfo {
     pub teams: Vec<TeamRef>,
-    /// Lowercased logins of members of my teams (excluding me; teams over the size cap are not
-    /// included).
-    pub teammates: Vec<String>,
+    /// Per-team members. Absent in the pre-per-team stored shape (parses as empty until the next
+    /// refresh rewrites it).
+    #[serde(default)]
+    pub members: Vec<TeamMembers>,
+}
+
+impl TeamInfo {
+    /// Is `author` a member of one of the `requested` teams of `owner` that I am also in?
+    pub fn author_in_requested_team(
+        &self,
+        owner: &str,
+        requested: &[String],
+        author: &str,
+    ) -> bool {
+        let author = author.to_ascii_lowercase();
+        requested.iter().any(|t| {
+            let t = t.trim();
+            let (org, slug) = t.split_once('/').unwrap_or((owner, t));
+            let mine = self
+                .teams
+                .iter()
+                .any(|m| m.org.eq_ignore_ascii_case(org) && m.slug.eq_ignore_ascii_case(slug));
+            mine && self.members.iter().any(|m| {
+                m.org.eq_ignore_ascii_case(org)
+                    && m.slug.eq_ignore_ascii_case(slug)
+                    && m.logins.contains(&author)
+            })
+        })
+    }
 }
 
 /// The requested teams that are mine, sorted by slug (case-insensitive). `requested` entries
@@ -304,6 +339,10 @@ pub struct PrView {
     pub unseen: bool,
     pub snoozed: bool,
     pub task_ids: Vec<TaskId>,
+    /// The requested teams (slugs) that are mine (all requested teams while membership is
+    /// unknown). Empty (and omitted) when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub my_requested_teams: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

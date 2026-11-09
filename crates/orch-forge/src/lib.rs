@@ -41,6 +41,18 @@ pub trait Forge: Send + Sync {
     /// Post a comment: a reply to review comment `in_reply_to`, or (None) a conversation
     /// comment on the PR. Callers must only do this after the user approved the draft.
     async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()>;
+    /// Remove requested reviewers (users and/or team slugs of the PR's org) from a PR. Callers
+    /// must only do this after the user confirmed. Default: unsupported.
+    async fn remove_review_request(
+        &self,
+        _pr: &PrRef,
+        _users: &[String],
+        _teams: &[String],
+    ) -> Result<()> {
+        Err(ForgeError::Config(
+            "removing review requests is not supported".into(),
+        ))
+    }
     /// Open a PR. Callers must only do this after the user approved the draft.
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef>;
     /// Teams I belong to (GitHub `GET /user/teams`). Default: unsupported, which callers treat

@@ -63,6 +63,16 @@ impl Forge for ExcludingForge {
         self.inner.post_review(pr, review).await
     }
 
+    async fn remove_review_request(
+        &self,
+        pr: &PrRef,
+        users: &[String],
+        teams: &[String],
+    ) -> Result<()> {
+        self.exclude.check(&pr.owner)?;
+        self.inner.remove_review_request(pr, users, teams).await
+    }
+
     async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()> {
         self.exclude.check(&pr.owner)?;
         self.inner.post_reply(pr, in_reply_to, body).await

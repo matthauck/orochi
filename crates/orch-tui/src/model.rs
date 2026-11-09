@@ -314,6 +314,12 @@ pub enum ConfirmAction {
     ForceArchive(String),
     /// Permanently delete a done / archived task (the dry-run summary is in the overlay).
     DeleteTask(String),
+    /// Remove me from a PR's requested reviewers.
+    DeclineReview(PrKey),
+    /// Remove one of my requested teams (slug) from a PR's requested reviewers.
+    RemoveTeamRequest(PrKey, String),
+    /// Several of my teams are requested: digit keys pick which one to remove (no further confirm).
+    PickTeamRequest(PrKey, Vec<String>),
 }
 
 /// The mode / model / effort picker overlay.
@@ -527,6 +533,13 @@ impl Model {
             Target::Task(t) => self.pr_for_task(&t).map(pr_key),
             _ => None,
         }
+    }
+
+    /// The open PR the review-removal commands act on (same target as `pr.forge`).
+    pub fn pr_for_review_removal(&self) -> Option<&PrView> {
+        let k = self.pr_target()?;
+        self.pr(&k)
+            .filter(|p| p.pr.state == orch_core::PrState::Open)
     }
 
     pub fn permissions_for(&self, task: &str) -> Vec<&PendingPermission> {

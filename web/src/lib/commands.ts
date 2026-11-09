@@ -5,10 +5,11 @@ import {
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
-  openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
+  openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
 import { queuedOf } from './interrupt';
+import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
@@ -226,6 +227,8 @@ export const COMMANDS: Command[] = [
   { id: 'pr.seen', title: 'PR: mark seen', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, true) },
   { id: 'pr.unseen', title: 'PR: mark unread', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, false) },
   { id: 'pr.toggleSeen', title: 'PR: toggle seen / unread', category: 'PR', hidden: true, when: () => !!currentPr(), run: () => { const p = currentPr()!; void setPrSeen(p, p.unseen); } },
+  { id: 'pr.decline_review', title: 'PR: decline review (remove me)', category: 'PR', when: () => reviewRequestActions(currentPr()).decline, run: () => requestDeclineReview(currentPr()!) },
+  { id: 'pr.remove_team_request', title: 'PR: remove team review request', category: 'PR', when: () => reviewRequestActions(currentPr()).teams.length > 0, run: () => requestRemoveTeamRequest(currentPr()!) },
   { id: 'pr.refresh', title: 'PR: refresh this PR from the forge', category: 'PR', when: () => !!currentPr(), run: () => void refreshPr(currentPr()!) },
   { id: 'pr.tab.overview', title: 'PR: Overview tab', category: 'PR', when: () => inPrView(), run: () => { ui.prTab = 'overview'; } },
   { id: 'pr.file.next', title: 'PR: next file', category: 'PR', when: () => inPrView() && ui.prTab === 'files', run: () => stepPrFile(1) },

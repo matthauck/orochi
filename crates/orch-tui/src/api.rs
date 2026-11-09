@@ -396,6 +396,22 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 }
             }
         }
+        Effect::RemoveReviewRequest { key, team } => {
+            let body = match &team {
+                Some(t) => json!({ "team": t }),
+                None => json!({ "me": true }),
+            };
+            env.send(
+                "POST",
+                &format!("{}/review-request/remove", pr_path(&key)),
+                Some(body),
+            )
+            .await?;
+            note(&match team {
+                Some(t) => format!("removed team/{t} from the review request"),
+                None => "review declined".to_string(),
+            })
+        }
         Effect::SetTags { login, tags } => {
             env.send(
                 "PUT",

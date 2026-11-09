@@ -19,10 +19,11 @@ import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
+import { reviewRequestActions } from './reviewrequest';
 import { queuedOf, snapBackPrompt } from './interrupt';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
+  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -64,6 +65,8 @@ export const ui = $state({
   showArchived: lsGet('orch.showArchived') === '1',
   /** Delete confirm: the dry-run summary of what will be removed / kept. */
   confirmDelete: null as null | { summary: TaskDeleteSummary; busy: boolean },
+  /** Confirm before dropping a review request on the forge: `team: null` = decline for me; `choices` = teams to pick from. */
+  confirmReviewRemoval: null as null | { ref: PrRef; team: string | null; choices: string[]; busy: boolean },
   /** In-app confirm dialog (replaces window.confirm). */
   confirm: null as null | { taskId: string; title: string; message: string },
   taskId: null as string | null,
@@ -756,6 +759,42 @@ export async function setPrSeen(ref: PrRef, seen: boolean) {
     void refetchInbox();
   }
 }
+
+/** Ask to decline my review request on `ref` (confirm first). */
+export function requestDeclineReview(ref: PrRef) {
+  const a = reviewRequestActions(prFor(ref));
+  if (!a.decline) return toast('No review is requested of you personally', 'error');
+  ui.confirmReviewRemoval = { ref, team: null, choices: [], busy: false };
+}
+
+/** Ask to remove one of my requested teams from `ref`; with several, the dialog asks which. */
+export function requestRemoveTeamRequest(ref: PrRef, team?: string) {
+  const a = reviewRequestActions(prFor(ref));
+  if (team && a.teams.includes(team)) {
+    ui.confirmReviewRemoval = { ref, team, choices: [team], busy: false };
+    return;
+  }
+  if (!a.teams.length) return toast('None of your teams has a review requested here', 'error');
+  ui.confirmReviewRemoval = { ref, team: a.teams.length === 1 ? a.teams[0] : null, choices: a.teams, busy: false };
+}
+
+/** Confirm: `team` picks among `choices` (omit for the single / personal case). */
+export async function confirmRemoveReviewRequest(team?: string) {
+  const c = ui.confirmReviewRemoval;
+  if (!c || c.busy) return;
+  const t = team ?? c.team;
+  if (c.choices.length && !t) return;
+  c.busy = true;
+  const body: RemoveReviewRequestBody = t ? { team: t } : { me: true };
+  const v = await guard(api.prRemoveReviewRequest(c.ref, body));
+  ui.confirmReviewRemoval = null;
+  if (v) {
+    store.prs[prKey(c.ref)] = v;
+    toast(t ? `Removed team/${t} from the review request` : 'Review declined');
+    void refetchInbox();
+  }
+}
+export const cancelRemoveReviewRequest = () => (ui.confirmReviewRemoval = null);
 
 /** Re-fetch just this PR from the forge now. */
 export async function refreshPr(ref: PrRef) {
