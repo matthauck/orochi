@@ -871,13 +871,14 @@ export function createMockApi(): Api {
       if (picked.length === 0) throw new ApiError(400, 'bad_request', 'no pending comments');
       const sorted = sortForSend(picked as Comment[]);
       const message_text = composeMessage(sorted, r.note, t.base_commit);
-      const queued = t.agent_state === 'running';
-      const entry = push(tid, { type: 'user_message', text: message_text, queued });
+      // Sent as a steer: mid-turn it joins the running turn (not held, not withdrawable).
+      const steered = t.agent_state === 'running';
+      const queued = false;
+      const entry = push(tid, { type: 'user_message', text: message_text, queued, ...(steered ? { steered } : {}) });
       const sentAt = now();
       for (const c of sorted) Object.assign(c, { status: 'sent', sent_at: sentAt, sent_in_turn: t.turn_count + 1 });
       emit({ type: 'comments_sent', task_id: tid, comment_ids: sorted.map((c) => c.id), comments: sorted.map((c) => ({ ...c })), message_text, queued });
-      if (queued) (held[tid] ??= []).push(entry.seq);
-      else void reply(tid, 'review comments');
+      if (!steered) void reply(tid, 'review comments');
       return { message_text, comment_ids: sorted.map((c) => c.id), queued, entry: { ...entry } };
     },
     async usage() {

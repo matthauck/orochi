@@ -203,7 +203,8 @@ impl AppState {
     }
 
     /// Compose the selected pending comments (default: all) into one message and deliver it
-    /// like `POST /messages`.
+    /// like `POST /messages` with `steer`: mid-turn it goes to the agent right away (read at its
+    /// next tool call) instead of waiting for the turn to end.
     pub async fn send_comments(
         self: &Arc<Self>,
         task_id: &TaskId,
@@ -242,7 +243,9 @@ impl AppState {
         let message_text =
             compose_message(&mut selected, note.as_deref(), task.base_commit.as_deref());
         let turn_count = self.store.get_task_view(task_id).await?.turn_count;
-        let (queued, entry) = self.send_message(task_id, message_text.clone()).await?;
+        let (queued, entry) = self
+            .send_message_opts(task_id, message_text.clone(), true)
+            .await?;
         let at = now();
         for c in &mut selected {
             c.status = CommentStatus::Sent;

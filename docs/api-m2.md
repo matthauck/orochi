@@ -2,7 +2,7 @@
 
 Addendum to `docs/api.md` (same conventions: JSON, snake_case, ULIDs, RFC 3339 UTC, bearer auth, error shape). Implemented by the daemon (`crates/orch-daemon/src/comments.rs`, composer/re-anchoring in `crates/orch-core/src/comment.rs`).
 
-Model: a **comment** is anchored to `(snapshot, path, line range, side)` plus the quoted lines. Comments collect per task as `pending` (an unsubmitted review). **Send** composes them into ONE user message and delivers it exactly like `POST /api/tasks/:id/messages` (queued steer if the agent is mid-turn, else starts/resumes a turn). Sent comments stay visible; after a later turn the server reports whether their lines changed.
+Model: a **comment** is anchored to `(snapshot, path, line range, side)` plus the quoted lines. Comments collect per task as `pending` (an unsubmitted review). **Send** composes them into ONE user message and delivers it like `POST /api/tasks/:id/messages` with `steer: true`: if the agent is mid-turn it is written to the agent right away and read at its next tool call within the same turn (`steered: true`, not withdrawable); else it starts/resumes a turn. Sent comments stay visible; after a later turn the server reports whether their lines changed.
 
 ## Comment shape
 
@@ -25,7 +25,7 @@ Model: a **comment** is anchored to `(snapshot, path, line range, side)` plus th
   "author": "user",                  // "user" | "agent" (agent replies come from the comment_reply MCP tool; always "user" via /api)
   "created_at": "...",
   "sent_at": null,                   // set when status becomes "sent"
-  "sent_in_turn": null,              // number of the turn the message belongs to (turn_count + 1 at send time, also for a queued steer)
+  "sent_in_turn": null,              // number of the turn the message belongs to (turn_count + 1 at send time, also when sent mid-turn)
   // computed by the server (see "Re-anchoring"); always present
   "outdated": false,                 // true when the quote can no longer be found anywhere in the latest snapshot ("new" side only)
   "lines_changed_since_sent": false, // true when status != pending, a snapshot with n >= sent_in_turn exists, and `outdated` is true (the commented code was edited or removed)

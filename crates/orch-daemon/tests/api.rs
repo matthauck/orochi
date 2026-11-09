@@ -3803,3 +3803,25 @@ async fn premature_status_line_is_hidden_and_not_applied() {
         .collect();
     assert_eq!(texts, vec!["Pushed; checking CI.", "CI is green."]);
 }
+
+#[tokio::test]
+async fn comments_sent_mid_turn_steer_the_running_turn() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let base = format!("/api/tasks/{tid}/comments");
+    let anchor = json!({"snapshot": "abc1234", "turn": 0, "path": "a.txt", "start_line": 1, "end_line": 1, "side": "new"});
+    let (st, c) = e
+        .post(
+            &base,
+            json!({"anchor": anchor, "quote": ["x"], "body": "rename this"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{c}");
+    let (st, r) = e.post(&format!("{base}/send"), json!({})).await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["queued"], false);
+    assert_eq!(r["entry"]["steered"], true);
+    // Written to the agent right away, not held for the turn end.
+    assert_eq!(fake.sent().len(), 2);
+    assert!(fake.sent()[1].contains("rename this"));
+}

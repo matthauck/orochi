@@ -1292,7 +1292,7 @@ export async function sendComments(taskId: string, ids?: string[], note?: string
   upsertEntry(store.transcripts[taskId], r.entry);
   store.comments[taskId] = await api.listComments(taskId).catch(() => commentsFor(taskId));
   if (!ids || ids.length === n) ui.tray.note = '';
-  toast(`Sent ${r.comment_ids.length} comment${r.comment_ids.length === 1 ? '' : 's'}${r.queued ? ' (queued as steer)' : ''}`);
+  toast(`Sent ${r.comment_ids.length} comment${r.comment_ids.length === 1 ? '' : 's'}${r.entry?.type === 'user_message' && r.entry.steered ? ' (sent mid-turn)' : r.queued ? ' (queued)' : ''}`);
   return true;
 }
 

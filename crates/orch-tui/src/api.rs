@@ -500,10 +500,17 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 .await?;
             let n = v["comment_ids"].as_array().map_or(0, Vec::len);
             let queued = v["queued"].as_bool().unwrap_or(false);
+            let steered = v["entry"]["steered"].as_bool().unwrap_or(false);
             let mut out = vec![Msg::Notice(format!(
                 "sent {n} comment{}{}",
                 if n == 1 { "" } else { "s" },
-                if queued { " (queued as steer)" } else { "" }
+                if steered {
+                    " (sent mid-turn)"
+                } else if queued {
+                    " (queued)"
+                } else {
+                    ""
+                }
             ))];
             if let Ok(entry) = serde_json::from_value::<TranscriptEntry>(v["entry"].clone()) {
                 out.push(Msg::Transcript {
