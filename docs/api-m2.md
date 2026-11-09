@@ -124,7 +124,7 @@ The reference implementation is `composeMessage` in `web/src/lib/comments.ts` (u
 
 ## Agent replies (`comment_reply`)
 
-The `orch` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it as `mcp__orch__comment_reply`; pre-allowed: it is in `--allowedTools` and the daemon's permission auto-allow, since it only writes orch's own state) lets the agent answer a comment. It calls `POST /internal/comment-reply`.
+The `orch` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it as `mcp__orch__comment_reply`; pre-allowed: it is in `--allowedTools` and the daemon's permission auto-allow, since it only writes orch's own state) lets the agent answer a comment. It calls `POST /internal/comment-reply`. The agent is told (system prompt and tool description) to resolve only threads that asked for a change it has made; questions and discussion stay open.
 
 ### `POST /internal/comment-reply`  (agent token or user token)
 Request: `{ "session_id": "...", "comment_id": "01J...", "body": "text", "resolve": false }`. `resolve` is optional (default `false`).

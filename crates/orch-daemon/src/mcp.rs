@@ -51,11 +51,11 @@ fn tool_schema() -> Value {
 fn comment_reply_schema() -> Value {
     json!({
         "name": COMMENT_REPLY_TOOL,
-        "description": "Reply to a diff line comment the user sent you (the `[c:<id>]` tokens in a \"Review comments on your changes (N):\" message; line numbers are as of the commit shown, so read the file there with `git show <commit>:<path>` if it has moved). The reply shows up under that comment in the user's diff view. Set `resolve` to true when the comment is fully addressed.",
+        "description": "Reply to a diff line comment the user sent you (the `[c:<id>]` tokens in a \"Review comments on your changes (N):\" message; line numbers are as of the commit shown, so read the file there with `git show <commit>:<path>` if it has moved). The reply shows up under that comment in the user's diff view. Set `resolve` to true only when the comment asked for a change and you have made it; leave questions and discussion unresolved so the user sees your answer.",
         "inputSchema": {"type": "object", "properties": {
             "comment_id": {"type": "string", "description": "The id inside `[c:<id>]`"},
             "body": {"type": "string", "description": "Your reply (markdown)"},
-            "resolve": {"type": "boolean", "description": "Also mark the comment thread resolved (default false)"}
+            "resolve": {"type": "boolean", "description": "Also mark the thread resolved (default false). Only for a requested change you have made, never for a question you answered."}
         }, "required": ["comment_id", "body"]}
     })
 }

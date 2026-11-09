@@ -1219,7 +1219,10 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
 pub(crate) const COMMENT_HELP: &str = "The user may send diff line comments in a message starting \
      `Review comments on your changes (N):`. Each `[c:<id>]` block is one comment; answer one \
      with the orch `comment_reply` tool if useful. Line numbers are as of the commit shown; \
-     read the file there (`git show <commit>:<path>`) if it has moved since.";
+     read the file there (`git show <commit>:<path>`) if it has moved since. Resolve a thread \
+     (`resolve: true`) only when it asked you to change something and you have made that \
+     change; a question, a discussion or anything you only answered stays open so the user can \
+     read your answer and follow up.";
 
 /// Add-on asking for the end-of-turn `orch-status:` line (parsed by `orch_core::status`).
 pub(crate) fn status_prompt() -> String {
