@@ -6,8 +6,8 @@
   } = $props();
   const statusLabel: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked', waiting: 'Waiting' };
   // A finished work task whose changes are not on GitHub yet is not ready for review.
-  const doneLabel = $derived(kind === 'review' ? 'Review submitted' : ship === 'unpushed' ? 'Ready to push' : ship === 'no_pr' ? 'Ready for PR' : ship === 'in_review' ? 'Waiting on review' : ship === 'approved' ? 'Approved' : ship === 'ci_failed' ? 'CI failed' : statusLabel.done);
-  const shipWarn = $derived(status === 'done' && kind !== 'review' && (ship === 'unpushed' || ship === 'no_pr'));
+  const doneLabel = $derived(kind === 'review' ? 'Review submitted' : ship === 'unpushed' ? 'Ready to push' : ship === 'no_pr' ? 'Ready for PR' : ship === 'in_review' ? 'Waiting on review' : ship === 'approved' ? 'Approved' : ship === 'ci_failed' ? 'CI failed' : ship === 'changes_requested' ? 'Changes requested' : statusLabel.done);
+  const shipWarn = $derived(status === 'done' && kind !== 'review' && (ship === 'unpushed' || ship === 'no_pr' || ship === 'changes_requested'));
   // The agent's own verdict replaces "Idle"/"Waiting for you" once its turn is over.
   const verdict = $derived(status && state !== 'running' && state !== 'waiting_permission' ? status : null);
   const label: Record<AgentState, string> = {

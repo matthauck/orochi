@@ -840,6 +840,7 @@ fn status_body(
         Done if ship == Some(ShipState::InReview) => "waiting on review",
         Done if ship == Some(ShipState::Approved) => "approved",
         Done if ship == Some(ShipState::CiFailed) => "CI failed",
+        Done if ship == Some(ShipState::ChangesRequested) => "changes requested",
         Done => "ready for review",
         Blocked => "blocked",
         Waiting => "waiting",

@@ -242,11 +242,17 @@ fn view_from_row(
                 .try_get::<Option<String>, _>("ship_state")?
                 .and_then(|s| orch_core::ShipState::parse(&s))
             {
-                // Waiting on review: failing CI on the PR comes first, then an approval.
+                // Waiting on review: failing CI on the PR comes first, then requested changes, then an approval.
                 Some(orch_core::ShipState::InReview)
                     if r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure") =>
                 {
                     Some(orch_core::ShipState::CiFailed)
+                }
+                Some(orch_core::ShipState::InReview)
+                    if r.try_get::<Option<String>, _>("pr_review")?.as_deref()
+                        == Some("changes_requested") =>
+                {
+                    Some(orch_core::ShipState::ChangesRequested)
                 }
                 Some(orch_core::ShipState::InReview)
                     if r.try_get::<Option<String>, _>("pr_review")?.as_deref()

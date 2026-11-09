@@ -34,6 +34,9 @@ pub enum ShipState {
     /// Like `in_review` / `approved`, but the PR's CI is failing. Derived like `approved`;
     /// takes precedence over it.
     CiFailed,
+    /// Like `in_review`, and a reviewer requested changes. Derived like `approved`; after
+    /// `ci_failed`, before `approved`.
+    ChangesRequested,
 }
 
 impl ShipState {
@@ -44,6 +47,7 @@ impl ShipState {
             "in_review" => Some(Self::InReview),
             "approved" => Some(Self::Approved),
             "ci_failed" => Some(Self::CiFailed),
+            "changes_requested" => Some(Self::ChangesRequested),
             _ => None,
         }
     }
@@ -55,6 +59,7 @@ impl ShipState {
             Self::InReview => "in_review",
             Self::Approved => "approved",
             Self::CiFailed => "ci_failed",
+            Self::ChangesRequested => "changes_requested",
         }
     }
 }

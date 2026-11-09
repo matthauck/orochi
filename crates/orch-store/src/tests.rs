@@ -1266,7 +1266,14 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
     let v = s.get_task_view(&t.id).await.unwrap();
     assert_eq!(v.ship_state, Some(ShipState::Approved));
     assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "approved");
-    // Failing CI wins over the approval.
+    let mut p3 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p3.review_state = ReviewDecision::ChangesRequested;
+    put(p3).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::ChangesRequested)
+    );
+    // Failing CI wins over the review.
     let mut p2 = mk_pr(owner, rname, 9, "me", PrRole::Author);
     p2.review_state = ReviewDecision::Approved;
     p2.ci_state = CiState::Failure;

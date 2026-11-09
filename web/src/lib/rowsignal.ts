@@ -78,6 +78,7 @@ function doneSignal(t: TaskView): { text: string; tone: Tone } {
   if (t.ship_state === 'in_review') return { text: 'waiting on review', tone: 'dim' };
   if (t.ship_state === 'approved') return { text: 'approved', tone: 'ok' };
   if (t.ship_state === 'ci_failed') return { text: 'CI failed', tone: 'err' };
+  if (t.ship_state === 'changes_requested') return { text: 'changes requested', tone: 'warn' };
   return STATUS_SIGNAL.done;
 }
 /** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */

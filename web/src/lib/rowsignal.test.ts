@@ -43,6 +43,7 @@ describe('taskSignal', () => {
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'in_review' }))).toMatchObject({ text: 'waiting on review', tone: 'dim' });
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'approved' }))).toMatchObject({ text: 'approved', tone: 'ok' });
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'ci_failed' }))).toMatchObject({ text: 'CI failed', tone: 'err' });
+    expect(taskSignal(t({ agent_status: 'done', ship_state: 'changes_requested' }))).toMatchObject({ text: 'changes requested', tone: 'warn' });
     expect(taskSignal(t({ agent_status: 'done', kind: 'review', ship_state: 'unpushed' }))!.text).toBe('review submitted');
     expect(taskSignal(t({ agent_status: 'needs_input', ship_state: 'no_pr', agent_state: 'waiting_input' }))!.text).toBe('waiting for you');
     expect(taskSignal(t({ agent_status: 'needs_input', kind: 'review' }))!.text).toBe('waiting for you');

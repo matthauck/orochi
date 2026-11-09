@@ -37,7 +37,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
-  "ship_state": "unpushed|no_pr|in_review|approved|ci_failed",                // optional: only with agent_status done on a work task (see "Agent status")
+  "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested",                // optional: only with agent_status done on a work task (see "Agent status")
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "starting": "worktree|agent",    // omitted unless the first session is being prepared (see below)
@@ -78,12 +78,13 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // `in_review`. Otherwise (no changes; also tasks without a slot, review tasks, any git error) it is omitted. It is set before
 // the task update/notification is emitted and cleared with `agent_status`. Labels for `done` with `ship_state`:
 // `unpushed` "Ready to push" (notification "ready to push"), `no_pr` "Ready for PR" ("ready for PR"), `in_review` "Waiting on review" ("waiting on review", neutral tone); without it
-// "Ready for review". `approved` and `ci_failed` are never stored: the task view derives them from a stored
+// "Ready for review". `approved`, `ci_failed` and `changes_requested` are never stored: the task view derives them from a stored
 // `in_review` and the linked open PR in the mirror (repo owner/name case-insensitive, same forge when the repo has
-// one): `ci_failed` "CI failed" (error tone) when the PR's `ci_state` is `failure`, else `approved` "Approved" (ok
-// tone) when its `review_state` is `approved`. A PR poll update re-emits `task_updated` for the linked task. "Review
+// one): `ci_failed` "CI failed" (error tone) when the PR's `ci_state` is `failure`, else `changes_requested` "Changes
+// requested" (warn tone) when its `review_state` is `changes_requested`, else `approved` "Approved" (ok tone) when it is
+// `approved`. A PR poll update re-emits `task_updated` for the linked task. "Review
 // submitted" uses the neutral tone (nothing left to do). The TUI badges are `push` / `no PR` / `in review` /
-// `approved` / `CI failed` / `ready`, and `reviewed` (neutral). The
+// `approved` / `CI failed` / `changes` / `ready`, and `reviewed` (neutral). The
 // built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
 // checks of its PR finish.
 // Enforcement: orch installs a Claude `Stop` hook (`orch hook-stop-status`, in each clone's
