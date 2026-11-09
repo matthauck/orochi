@@ -191,6 +191,11 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
      LIMIT 1) AS pr_review,
+  (SELECT (json_extract(p.detail, '$.mergeable') = 0
+          OR json_extract(p.detail, '$.mergeable_state') = 'dirty') FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_conflict,
   (SELECT p.ci_state FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
@@ -242,7 +247,13 @@ fn view_from_row(
                 .try_get::<Option<String>, _>("ship_state")?
                 .and_then(|s| orch_core::ShipState::parse(&s))
             {
-                // Waiting on review: failing CI on the PR comes first, then requested changes, then an approval.
+                // Waiting on review: merge conflicts come first, then failing CI, then
+                // requested changes, then an approval.
+                Some(orch_core::ShipState::InReview)
+                    if r.try_get::<Option<i64>, _>("pr_conflict")?.unwrap_or(0) != 0 =>
+                {
+                    Some(orch_core::ShipState::Conflicts)
+                }
                 Some(orch_core::ShipState::InReview)
                     if r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure") =>
                 {

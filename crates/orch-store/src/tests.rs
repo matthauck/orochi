@@ -1273,6 +1273,22 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
         s.get_task_view(&t.id).await.unwrap().ship_state,
         Some(ShipState::ChangesRequested)
     );
+    // Merge conflicts (from the stored detail) win over everything.
+    let mut p4 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p4.ci_state = CiState::Failure;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p4,
+            detail: json!({"mergeable": false, "mergeable_state": "dirty"}),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::Conflicts)
+    );
     // Failing CI wins over the review.
     let mut p2 = mk_pr(owner, rname, 9, "me", PrRole::Author);
     p2.review_state = ReviewDecision::Approved;

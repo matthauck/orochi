@@ -1334,6 +1334,7 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
                 Some(ShipState::Approved) => return ("approved".into(), Tone::Ok),
                 Some(ShipState::CiFailed) => return ("CI failed".into(), Tone::Err),
                 Some(ShipState::ChangesRequested) => return ("changes".into(), Tone::Warn),
+                Some(ShipState::Conflicts) => return ("conflict".into(), Tone::Err),
                 None => return ("ready".into(), Tone::Ok),
             },
             Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),
