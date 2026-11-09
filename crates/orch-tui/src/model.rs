@@ -1220,6 +1220,7 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
             Some(AgentStatus::Done) => match t.ship_state {
                 Some(ShipState::Unpushed) => return ("push".into(), Tone::Warn),
                 Some(ShipState::NoPr) => return ("no PR".into(), Tone::Warn),
+                Some(ShipState::InReview) => return ("in review".into(), Tone::Dim),
                 None => return ("ready".into(), Tone::Ok),
             },
             Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),

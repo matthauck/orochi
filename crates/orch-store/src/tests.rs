@@ -1255,6 +1255,15 @@ async fn ship_state_roundtrips_and_clears_with_status() {
     s.set_ship_state(&t.id, Some(ShipState::NoPr))
         .await
         .unwrap();
+    s.set_ship_state(&t.id, Some(ShipState::InReview))
+        .await
+        .unwrap();
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.ship_state, Some(ShipState::InReview));
+    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "in_review");
+    s.set_ship_state(&t.id, Some(ShipState::NoPr))
+        .await
+        .unwrap();
     // A new turn clears the status and the ship state.
     s.set_agent_status(&t.id, None).await.unwrap();
     let v = s.get_task_view(&t.id).await.unwrap();

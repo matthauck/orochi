@@ -977,7 +977,7 @@ impl AppState {
             };
             match self.store.update_task(&t.id, &patch).await {
                 Ok(_) => {
-                    // The PR now exists: "ready for PR" no longer applies.
+                    // The PR now exists: "ready for PR" becomes "waiting on review".
                     let no_pr = self
                         .store
                         .get_task_view(&t.id)
@@ -986,7 +986,11 @@ impl AppState {
                         .and_then(|v| v.ship_state)
                         == Some(orch_core::ShipState::NoPr);
                     if no_pr {
-                        if let Err(e) = self.store.set_ship_state(&t.id, None).await {
+                        if let Err(e) = self
+                            .store
+                            .set_ship_state(&t.id, Some(orch_core::ShipState::InReview))
+                            .await
+                        {
                             tracing::warn!(task = %t.id, error = %e, "clearing ship state failed");
                         }
                     }

@@ -37,7 +37,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
-  "ship_state": "unpushed|no_pr",                // optional: only with agent_status done on a work task (see "Agent status")
+  "ship_state": "unpushed|no_pr|in_review",                // optional: only with agent_status done on a work task (see "Agent status")
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "usage": TaskUsage }
@@ -60,11 +60,16 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // `done` reads "Review submitted" (notification "review submitted: <reason>"); other kinds are unchanged. `ship_state`:
 // when a non-review task settles with `done` and has a slot, the daemon inspects the slot with local git only (no
 // fetch): `unpushed` if the worktree has uncommitted changes or commits on no remote ref (`slot_status`), else `no_pr`
-// if the task has no `pr_number` and HEAD has commits beyond `origin/<default branch>` (`rev-list --count`). Otherwise
-// (has a PR, or no changes; also tasks without a slot, review tasks, any git error) it is omitted. It is set before
+// if the task has no PR and HEAD has commits beyond `origin/<default branch>` (`rev-list --count`), else `in_review`
+// if the task has a PR. When `pr_number` is unset and the branch is pushed and ahead, the daemon first looks for the
+// PR itself (the forge poll may not have linked it yet): an open synced PR of the task's repo (owner/name
+// case-insensitive, same forge) whose `head_ref` is the slot's current branch or the task's branch, else the last
+// `https://<host>/<owner>/<repo>/pull/<n>` URL of the task's repo in its transcript (tool results and assistant text).
+// A hit is stored as `pr_number`. When the forge poll links a PR to a task whose `ship_state` is `no_pr`, it becomes
+// `in_review`. Otherwise (no changes; also tasks without a slot, review tasks, any git error) it is omitted. It is set before
 // the task update/notification is emitted and cleared with `agent_status`. Labels for `done` with `ship_state`:
-// `unpushed` "Ready to push" (notification "ready to push"), `no_pr` "Ready for PR" ("ready for PR"); without it
-// "Ready for review". The TUI badges are `push` / `no PR` / `ready`. The
+// `unpushed` "Ready to push" (notification "ready to push"), `no_pr` "Ready for PR" ("ready for PR"), `in_review` "Waiting on review" ("waiting on review", neutral tone); without it
+// "Ready for review". The TUI badges are `push` / `no PR` / `in review` / `ready`. The
 // built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
 // checks of its PR finish.
 // Enforcement: orch installs a Claude `Stop` hook (`orch hook-stop-status`, in each clone's

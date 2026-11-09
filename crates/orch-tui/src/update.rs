@@ -2380,6 +2380,8 @@ pub(crate) mod tests {
         assert_eq!(task_badge(&unpushed), ("push".into(), Tone::Warn));
         unpushed.ship_state = Some(orch_core::ShipState::NoPr);
         assert_eq!(task_badge(&unpushed), ("no PR".into(), Tone::Warn));
+        unpushed.ship_state = Some(orch_core::ShipState::InReview);
+        assert_eq!(task_badge(&unpushed), ("in review".into(), Tone::Dim));
         unpushed.task.kind = orch_core::TaskKind::Review;
         assert_eq!(task_badge(&unpushed), ("reviewed".into(), Tone::Ok));
         assert_eq!(task_badge(&mk("idle", None)).0, "your turn");

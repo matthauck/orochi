@@ -1328,12 +1328,94 @@ impl Runner {
         if !status.is_clean() {
             return Ok(Some(ShipState::Unpushed));
         }
-        if task.pr_number.is_some() {
-            return Ok(None);
-        }
         let repo = store.get_repo(&task.repo_id).await?;
         let ahead = orch_git::commits_ahead_of_default(&slot.path, &repo.default_branch).await?;
+        let mut has_pr = task.pr_number.is_some();
+        if !has_pr && ahead > 0 {
+            // The agent may have opened the PR after the last forge poll (or the forge never
+            // links it): look in the synced PRs, then in what the agent said.
+            if let Some(n) = self.detect_pr(&task, &repo, status.branch.as_deref()).await {
+                let patch = orch_store::TaskPatch {
+                    pr_number: Some(Some(n)),
+                    ..Default::default()
+                };
+                store.update_task(tid, &patch).await?;
+                has_pr = true;
+            }
+        }
+        if has_pr {
+            return Ok(Some(ShipState::InReview));
+        }
         Ok((ahead > 0).then_some(ShipState::NoPr))
+    }
+
+    /// The PR number of an open PR of the task's branch: a synced PR whose head matches the
+    /// slot's branch or the task's, else the last PR URL of the task's repo in its transcript.
+    async fn detect_pr(
+        &self,
+        task: &orch_core::Task,
+        repo: &orch_core::Repo,
+        slot_branch: Option<&str>,
+    ) -> Option<u64> {
+        let store = &self.state.store;
+        let full = repo.full_name.as_deref()?.to_ascii_lowercase();
+        let prs = store
+            .list_prs(&orch_store::PrFilter {
+                forge: repo.forge_id.clone(),
+                state: Some(orch_core::PrState::Open),
+            })
+            .await
+            .unwrap_or_default();
+        let synced = prs.iter().find(|p| {
+            format!("{}/{}", p.owner, p.repo).to_ascii_lowercase() == full
+                && !p.head_ref.is_empty()
+                && (Some(p.head_ref.as_str()) == slot_branch
+                    || Some(p.head_ref.as_str()) == task.branch.as_deref())
+        });
+        if let Some(p) = synced {
+            return Some(p.number);
+        }
+        let entries = store.list_transcript(&task.id, 0, None).await.ok()?;
+        // Prefer the output of the call that created the PR (`gh pr create`, a
+        // create_pull_request tool): a URL elsewhere may be some other PR the agent looked at.
+        let creates: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                TranscriptKind::ToolUse {
+                    tool_use_id,
+                    name,
+                    input,
+                    ..
+                } if name.to_ascii_lowercase().contains("create_pull_request")
+                    || input.to_string().contains("pr create") =>
+                {
+                    Some(tool_use_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        let created = entries.iter().rev().find_map(|e| match &e.kind {
+            TranscriptKind::ToolResult {
+                tool_use_id,
+                summary,
+                ..
+            } if creates.contains(tool_use_id.as_str()) => {
+                orch_core::last_pr_number_in_text(summary, &full)
+            }
+            _ => None,
+        });
+        if created.is_some() {
+            return created;
+        }
+        entries.iter().rev().find_map(|e| match &e.kind {
+            TranscriptKind::ToolResult { summary, .. } => {
+                orch_core::last_pr_number_in_text(summary, &full)
+            }
+            TranscriptKind::AssistantText { text, .. } => {
+                orch_core::last_pr_number_in_text(text, &full)
+            }
+            _ => None,
+        })
     }
 
     /// Read the turn's final assistant text for the `orch-status:` line (else the trailing-`?`

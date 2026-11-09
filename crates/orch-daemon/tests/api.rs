@@ -3885,6 +3885,8 @@ async fn done_turn_records_ship_state_from_the_slot() {
         done_turn("committed"),
         done_turn("pushed"),
         done_turn("pr opened"),
+        done_turn("pr found"),
+        done_turn("pr set"),
     ]);
     let e = setup_with(fake, 1).await;
     let repo = e.add_repo().await;
@@ -3926,7 +3928,45 @@ async fn done_turn_records_ship_state_from_the_slot() {
     let v = next(4, "go").await;
     assert_eq!(v["ship_state"], "no_pr", "{v}");
 
-    // With a PR number the work is ready for review.
+    // A PR URL of another repo in the agent's output is ignored.
+    e.store
+        .append_transcript(
+            &TaskId(tid.clone()),
+            None,
+            orch_core::TranscriptKind::ToolResult {
+                tool_use_id: "t1".into(),
+                ok: true,
+                summary: "https://github.com/someone/else/pull/99".into(),
+                parent_tool_use_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let v = next(5, "go").await;
+    assert_eq!(v["ship_state"], "no_pr", "{v}");
+    assert!(v.get("pr_number").map_or(true, |p| p.is_null()), "{v}");
+
+    // The agent opened the PR itself: found in its tool output, linked, "waiting on review".
+    let full = repo["repo"]["full_name"].as_str().unwrap().to_string();
+    e.store
+        .append_transcript(
+            &TaskId(tid.clone()),
+            None,
+            orch_core::TranscriptKind::ToolResult {
+                tool_use_id: "t2".into(),
+                ok: true,
+                summary: format!("https://github.com/{}/pull/481\n", full.to_uppercase()),
+                parent_tool_use_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let v = next(6, "go").await;
+    assert_eq!(v["agent_status"], "done");
+    assert_eq!(v["pr_number"], 481, "{v}");
+    assert_eq!(v["ship_state"], "in_review", "{v}");
+
+    // With a PR number already set the work is waiting on review too.
     e.store
         .update_task(
             &orch_core::TaskId(tid.clone()),
@@ -3937,7 +3977,79 @@ async fn done_turn_records_ship_state_from_the_slot() {
         )
         .await
         .unwrap();
-    let v = next(5, "go").await;
-    assert_eq!(v["agent_status"], "done");
-    assert!(v.get("ship_state").is_none(), "{v}");
+    let v = next(7, "go").await;
+    assert_eq!(v["ship_state"], "in_review", "{v}");
+    assert_eq!(v["pr_number"], 7, "{v}");
+}
+
+/// A synced open PR whose head is the task's branch is found without any transcript hint.
+#[tokio::test]
+async fn done_turn_detects_a_synced_pr_by_branch() {
+    use orch_core::Usage;
+    let turn = |text: &str| {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: format!("{text}\norch-status: done\n"),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ]
+    };
+    let e = setup_with(FakeHarness::scripted(vec![turn("a"), turn("b")]), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let full = repo["repo"]["full_name"].as_str().unwrap().to_string();
+    let (owner, name) = full.split_once('/').unwrap();
+    let t = e.new_task(&rid, "work").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    let branch = v["branch"].as_str().unwrap().to_string();
+    std::fs::write(slot.join("a.txt"), "work").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "work"]);
+    git(&slot, &["push", "-q", "origin", &branch]);
+    let now = orch_core::now();
+    let pr = orch_core::PullRequest {
+        forge: "github".into(),
+        owner: owner.to_ascii_uppercase(),
+        repo: name.to_string(),
+        number: 55,
+        title: "t".into(),
+        author: "me".into(),
+        my_role: orch_core::PrRole::Author,
+        state: orch_core::PrState::Open,
+        draft: false,
+        review_state: orch_core::ReviewDecision::None,
+        ci_state: orch_core::CiState::None,
+        review_requested: false,
+        html_url: String::new(),
+        head_sha: "abc".into(),
+        head_ref: branch.clone(),
+        base_ref: "main".into(),
+        last_activity: now,
+        attention_since: None,
+        last_seen: None,
+        snoozed_until: None,
+        snooze_until_activity: false,
+    };
+    e.store
+        .upsert_pr_from_poll(
+            &orch_store::PrRow {
+                pr,
+                detail: json!({}),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/messages"), json!({"text": "go"}))
+        .await;
+    assert_eq!(st, 202);
+    let v = e.wait_turns(&tid, 2).await;
+    assert_eq!(v["pr_number"], 55, "{v}");
+    assert_eq!(v["ship_state"], "in_review", "{v}");
 }

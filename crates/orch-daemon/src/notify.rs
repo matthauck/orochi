@@ -830,6 +830,7 @@ fn status_body(
         Done if kind == orch_core::TaskKind::Review => "review submitted",
         Done if ship == Some(ShipState::Unpushed) => "ready to push",
         Done if ship == Some(ShipState::NoPr) => "ready for PR",
+        Done if ship == Some(ShipState::InReview) => "waiting on review",
         Done => "ready for review",
         Blocked => "blocked",
         Waiting => "waiting",
@@ -973,6 +974,10 @@ mod tests {
         assert_eq!(
             status_body(S::Done, Some("x"), K::Work, Some(Ship::NoPr)),
             "ready for PR: x"
+        );
+        assert_eq!(
+            status_body(S::Done, None, K::Work, Some(Ship::InReview)),
+            "waiting on review"
         );
         assert_eq!(
             status_body(S::NeedsInput, None, K::Work, Some(Ship::NoPr)),

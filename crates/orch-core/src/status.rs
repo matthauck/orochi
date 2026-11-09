@@ -26,6 +26,8 @@ pub enum ShipState {
     Unpushed,
     /// Pushed, but the task has no PR and its branch is ahead of the default branch.
     NoPr,
+    /// Pushed with a PR and nothing left to ship: waiting on the review.
+    InReview,
 }
 
 impl ShipState {
@@ -33,6 +35,7 @@ impl ShipState {
         match s {
             "unpushed" => Some(Self::Unpushed),
             "no_pr" => Some(Self::NoPr),
+            "in_review" => Some(Self::InReview),
             _ => None,
         }
     }
@@ -41,8 +44,39 @@ impl ShipState {
         match self {
             Self::Unpushed => "unpushed",
             Self::NoPr => "no_pr",
+            Self::InReview => "in_review",
         }
     }
+}
+
+/// The number of the last `https://<host>/<owner>/<repo>/pull/<n>` URL in `text` whose
+/// `<owner>/<repo>` equals `full_name` (case-insensitive). Trailing punctuation, `)` and
+/// sub-paths (`/files`) are ignored.
+pub fn last_pr_number_in_text(text: &str, full_name: &str) -> Option<u64> {
+    let want = full_name.to_ascii_lowercase();
+    let mut found = None;
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i);
+        let after = &tail[3..];
+        let scheme_ok = head.ends_with("https") || head.ends_with("http");
+        let end = after
+            .find(|c: char| c.is_whitespace() || ")]>\"'<`,".contains(c))
+            .unwrap_or(after.len());
+        if scheme_ok {
+            let segs: Vec<&str> = after[..end].split('/').collect();
+            if segs.len() >= 5 && segs[3] == "pull" && !segs[0].is_empty() {
+                let digits: String = segs[4].chars().take_while(char::is_ascii_digit).collect();
+                if format!("{}/{}", segs[1], segs[2]).to_ascii_lowercase() == want {
+                    if let Ok(n) = digits.parse::<u64>() {
+                        found = Some(n);
+                    }
+                }
+            }
+        }
+        rest = &after[end.min(after.len())..];
+    }
+    found
 }
 
 impl AgentStatus {
@@ -204,5 +238,31 @@ mod tests {
     fn multibyte_safe() {
         assert!(p("héllo wörld\néé").is_none());
         assert!(p("é").is_none());
+    }
+
+    #[test]
+    fn pr_url_in_text() {
+        let f = |t: &str| last_pr_number_in_text(t, "Acme/Widgets");
+        assert_eq!(
+            f("opened https://github.com/acme/widgets/pull/481"),
+            Some(481)
+        );
+        assert_eq!(f("see (http://ghe.corp/ACME/widgets/pull/12)."), Some(12));
+        assert_eq!(
+            f("https://github.com/acme/widgets/pull/481/files"),
+            Some(481)
+        );
+        assert_eq!(f("PR: https://github.com/acme/widgets/pull/9."), Some(9));
+        assert_eq!(
+            f("[x](https://github.com/acme/widgets/pull/3#issuecomment-1)"),
+            Some(3)
+        );
+        assert_eq!(f("https://github.com/acme/other/pull/5"), None);
+        assert_eq!(f("https://github.com/acme/widgets/issues/5"), None);
+        assert_eq!(f("ftp://github.com/acme/widgets/pull/5"), None);
+        assert_eq!(f("no url"), None);
+        // The last match wins; other repos in between are ignored.
+        let t = "https://github.com/acme/widgets/pull/1 then https://github.com/acme/widgets/pull/2 and https://github.com/x/y/pull/3";
+        assert_eq!(f(t), Some(2));
     }
 }

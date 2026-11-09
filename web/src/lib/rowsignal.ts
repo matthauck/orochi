@@ -73,6 +73,7 @@ function doneSignal(t: TaskView): { text: string; tone: Tone } {
   if (t.kind === 'review') return { text: 'review submitted', tone: 'ok' };
   if (t.ship_state === 'unpushed') return { text: 'ready to push', tone: 'warn' };
   if (t.ship_state === 'no_pr') return { text: 'ready for PR', tone: 'warn' };
+  if (t.ship_state === 'in_review') return { text: 'waiting on review', tone: 'dim' };
   return STATUS_SIGNAL.done;
 }
 /** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */
