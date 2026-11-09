@@ -3756,3 +3756,50 @@ async fn attachments_upload_serve_and_deliver_in_order() {
         3
     );
 }
+
+#[tokio::test]
+async fn premature_status_line_is_hidden_and_not_applied() {
+    use orch_core::Usage;
+    // The agent writes a status line, then keeps working (a tool call, then a final text).
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::AssistantText {
+            delta: "Pushed; checking CI.\norch_status: waiting \u{2014} CI running\n".into(),
+        },
+        HarnessEvent::ToolUse {
+            id: "toolu_1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "gh pr checks"}),
+            parent: None,
+        },
+        HarnessEvent::ToolResult {
+            id: "toolu_1".into(),
+            ok: true,
+            summary: "pass".into(),
+            parent: None,
+        },
+        HarnessEvent::AssistantText {
+            delta: "CI is green.".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap();
+    let v = e.wait_turns(tid, 1).await;
+    assert!(v.get("agent_status").is_none(), "{v}");
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let texts: Vec<&str> = tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] == "assistant_text")
+        .map(|x| x["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, vec!["Pushed; checking CI.", "CI is green."]);
+}

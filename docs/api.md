@@ -46,9 +46,9 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // question / wants a go-ahead), `done` (work finished, ready for review), `blocked` (cannot continue without
 // something outside its control) or `waiting` (it did its part and is waiting on something external that will finish
 // by itself: CI running, a reviewer, a deploy; not the user's turn, not broken). The daemon parses it at turn end (orch_core::status::parse_status_line): the line
-// must be the last non-empty line of the turn's final assistant text; key is case-insensitive, surrounding
+// must be the last non-empty line of the turn's final assistant text; key is case-insensitive (`orch_status` also accepted), surrounding
 // backticks/bold are tolerated, the separator may be `-`, `–`, `—` or `:`, the reason is optional (capped at 200
-// chars). Unknown status -> ignored. When the line is missing and the final text's last line ends with `?`, the
+// chars). Unknown status -> ignored. A status line in an assistant text that turns out not to be final (a tool call, a newer text or queued messages follow) is removed from that entry but not applied. When the line is missing and the final text's last line ends with `?`, the
 // status is `needs_input` with no reason. The line is stripped from the stored `assistant_text` entry (a final
 // `transcript_appended` replaces the streamed partial with the same seq). `agent_status`/`agent_status_reason` are
 // stored on the task and cleared when the agent starts running again (a message is sent) or the task is marked

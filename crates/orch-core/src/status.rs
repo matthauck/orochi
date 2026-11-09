@@ -53,9 +53,9 @@ pub fn parse_status_line(text: &str) -> Option<(AgentStatus, Option<String>, Str
     let body = text.trim_end();
     let start = body.rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line = body[start..].trim_matches(is_deco);
-    let rest = line
-        .get(..11)
-        .filter(|k| k.eq_ignore_ascii_case("orch-status"))?;
+    let rest = line.get(..11).filter(|k| {
+        k.eq_ignore_ascii_case("orch-status") || k.eq_ignore_ascii_case("orch_status")
+    })?;
     let rest = &line[rest.len()..];
     let rest = rest.trim_start_matches(is_deco);
     let rest = rest.strip_prefix(':')?;
@@ -138,6 +138,13 @@ mod tests {
         assert_eq!(t, "Pushed.");
         assert_eq!(AgentStatus::Waiting.as_str(), "waiting");
         assert_eq!(AgentStatus::parse("WAITING"), Some(AgentStatus::Waiting));
+    }
+
+    #[test]
+    fn underscore_key() {
+        let (s, r, _) = p("x\norch_status: done — ok").unwrap();
+        assert_eq!(s, AgentStatus::Done);
+        assert_eq!(r.as_deref(), Some("ok"));
     }
 
     #[test]

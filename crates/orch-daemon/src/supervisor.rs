@@ -871,7 +871,9 @@ impl Runner {
         if !final_ {
             self.cur = Some(e);
         } else if matches!(e.kind, TranscriptKind::AssistantText { .. }) {
-            self.last_final = Some(e);
+            // A newer text supersedes the previous one as the turn's final reply.
+            let prev = self.last_final.replace(e);
+            self.strip_status_line(prev).await;
         }
     }
 
@@ -1012,7 +1014,9 @@ impl Runner {
                 if parent.is_none() {
                     self.resume_unprompted_turn().await;
                     self.flush(true).await;
-                    self.last_final = None;
+                    // More work follows: not the final reply, but hide a premature status line.
+                    let e = self.last_final.take();
+                    self.strip_status_line(e).await;
                 }
                 self.append(TranscriptKind::ToolUse {
                     tool_use_id: id,
@@ -1151,7 +1155,9 @@ impl Runner {
                 // Messages were queued behind this turn: the run loop sends them next, so the
                 // task stays running.
                 self.deliver_held = true;
-                self.last_final = None;
+                // The queued messages start another turn: no verdict yet, but hide the line.
+                let e = self.last_final.take();
+                self.strip_status_line(e).await;
                 self.state.emit_task_updated_quiet(&tid).await;
             } else {
                 self.settle_idle().await;
@@ -1225,12 +1231,7 @@ impl Runner {
             if let TranscriptKind::AssistantText { text, .. } = &mut entry.kind {
                 *text = stripped;
             }
-            match self.state.store.upsert_transcript(&entry).await {
-                Ok(()) => self.state.publish(Event::TranscriptAppended { entry }),
-                Err(e) => {
-                    tracing::warn!(error = %e, "rewrite transcript without status line failed")
-                }
-            }
+            self.rewrite_entry(entry).await;
         }
         if let Err(e) = self
             .state
@@ -1241,6 +1242,27 @@ impl Runner {
             tracing::warn!(%tid, error = %e, "store agent status failed");
         }
         Some(status)
+    }
+
+    /// Remove an `orch-status:` line from an assistant text that turned out not to be the
+    /// turn's final reply (a tool call or queued messages follow). The status is not applied.
+    async fn strip_status_line(&self, entry: Option<TranscriptEntry>) {
+        let Some(mut entry) = entry else { return };
+        let TranscriptKind::AssistantText { text, .. } = &mut entry.kind else {
+            return;
+        };
+        let Some((_, _, stripped)) = orch_core::parse_status_line(text) else {
+            return;
+        };
+        *text = stripped;
+        self.rewrite_entry(entry).await;
+    }
+
+    async fn rewrite_entry(&self, entry: TranscriptEntry) {
+        match self.state.store.upsert_transcript(&entry).await {
+            Ok(()) => self.state.publish(Event::TranscriptAppended { entry }),
+            Err(e) => tracing::warn!(error = %e, "rewrite transcript without status line failed"),
+        }
     }
 
     /// Send the held messages to the agent as one user turn (they were typed while it worked).
