@@ -29,12 +29,13 @@ export interface Section {
 }
 
 export const GROUP_ORDER: InboxGroup[] = [
-  'agent_needs_me', 'my_prs', 'review_requests', 'watching',
+  'agent_needs_me', 'my_prs', 'review_requests', 'team_review_requests', 'watching',
 ];
 export const GROUP_LABEL: Record<InboxGroup, string> = {
   agent_needs_me: 'Agent needs me',
   my_prs: 'My PRs',
   review_requests: 'Review requests',
+  team_review_requests: 'Team review requests',
   watching: 'Watching',
 };
 
@@ -58,7 +59,7 @@ export function authorRank(tags: PersonTag[] | undefined): number {
 
 /** Order within a group: review_requests/watching by author rank then age; the rest oldest first. */
 export function compareInbox(group: InboxGroup, a: InboxItem, b: InboxItem): number {
-  if (group === 'review_requests' || group === 'watching') {
+  if (group === 'review_requests' || group === 'team_review_requests' || group === 'watching') {
     const r = authorRank(a.author_tags) - authorRank(b.author_tags);
     if (r !== 0) return r;
   }
@@ -256,7 +257,7 @@ function sortPrRows(rows: ListItem[], sort: PrSort | undefined): ListItem[] {
 export function prAsInboxItem(p: PrView, since: string): InboxItem {
   return {
     id: `pr:${prKey(p)}`,
-    kind: p.group === 'review_requests' ? 'review_request' : p.group === 'watching' ? 'watching' : 'pr_activity',
+    kind: p.group === 'review_requests' || p.group === 'team_review_requests' ? 'review_request' : p.group === 'watching' ? 'watching' : 'pr_activity',
     task_id: null,
     permission_id: null,
     title: p.title,
@@ -298,14 +299,10 @@ export function buildSections(
 
   let sections: Section[];
   if (mode === 'inbox') {
-    sections = GROUP_ORDER.map((g) => ({
-      id: g,
-      label: GROUP_LABEL[g],
-      items: inbox
-        .filter((i) => groupOf(i) === g && !i.snoozed_until)
-        .sort((a, b) => compareInbox(g, a, b))
-        .map(rowOf),
-    }));
+    sections = GROUP_ORDER.flatMap((g) => {
+      const rows = inbox.filter((i) => groupOf(i) === g && !i.snoozed_until).sort((a, b) => compareInbox(g, a, b));
+      return g === 'team_review_requests' ? teamSections(rows).map((s) => ({ ...s, items: s.items.map(rowOf) })) : [{ id: g, label: GROUP_LABEL[g], items: rows.map(rowOf) }];
+    });
     sections = sections.map((sec) => ({ ...sec, items: sortPrRows(sec.items, extra.sort) }));
     if (extra.showSnoozed) {
       const snoozedTasks = Object.values(tasks)
@@ -390,6 +387,32 @@ export function buildSections(
     }));
   }
   return sections.filter((s) => s.items.length > 0);
+}
+
+/** Collapsible inbox sections: team review requests split by whether the PR author is on one of my teams. */
+export const TEAM_SECTIONS: Array<{ id: 'teammates' | 'others'; label: string }> = [
+  { id: 'teammates', label: 'From your teammates' },
+  { id: 'others', label: 'Team requests' },
+];
+export const INBOX_COLLAPSIBLE: readonly string[] = TEAM_SECTIONS.map((s) => s.id);
+
+/** Split `team_review_requests` items into "From your teammates" then "Team requests" (order within kept; empty ones omitted). */
+export function teamSections<T extends InboxItem>(rows: T[]): Array<{ id: string; label: string; items: T[] }> {
+  return TEAM_SECTIONS.map(({ id, label }) => ({
+    id,
+    label,
+    items: rows.filter((i) => !!i.from_teammate === (id === 'teammates')),
+  })).filter((s) => s.items.length > 0);
+}
+
+/** Collapsed section ids from a stored JSON string (tolerates junk). */
+export function parseCollapsed(raw: string | null | undefined): string[] {
+  try {
+    const v = JSON.parse(raw ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 export const flatItems = (sections: Section[]): ListItem[] => sections.flatMap((s) => s.items);

@@ -76,6 +76,7 @@ pub fn default_bindings() -> Vec<Binding> {
         b("home", "nav.top"),
         b("end", "nav.bottom"),
         bs("enter", "task.open", List),
+        b("z a", "inbox.toggle_group"),
         b("n", "task.new"),
         b("/", "list.filter"),
         b("1", "tab.transcript"),

@@ -156,6 +156,7 @@ mod tests {
             review_state: ReviewDecision::None,
             ci_state: CiState::None,
             review_requested: false,
+            requested_teams: vec![],
             html_url: String::new(),
             head_sha: String::new(),
             head_ref: String::new(),

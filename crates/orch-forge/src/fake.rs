@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use orch_core::Timestamp;
+use orch_core::{TeamRef, Timestamp};
 
 use crate::error::{ForgeError, Result};
 use crate::types::*;
@@ -19,6 +19,9 @@ struct Inner {
     posted: Vec<(PrRef, DraftReview)>,
     replies: Vec<(PrRef, Option<u64>, String)>,
     opened: Vec<PrSpec>,
+    /// `None`: membership unsupported (the calls fail).
+    teams: Option<Vec<TeamRef>>,
+    members: HashMap<(String, String), Vec<String>>,
 }
 
 /// A scripted forge: set PR details, the searches derive from them relative to `me`.
@@ -62,6 +65,19 @@ impl FakeForge {
         if let Some(d) = lock(&self.inner).prs.get_mut(pr) {
             f(d);
         }
+    }
+
+    /// Set my team memberships (`None` = unsupported, as on a token without `read:org`).
+    pub fn set_teams(&self, teams: Option<Vec<TeamRef>>) {
+        lock(&self.inner).teams = teams;
+    }
+
+    /// Set the members of a team.
+    pub fn set_team_members(&self, org: &str, slug: &str, members: Vec<String>) {
+        lock(&self.inner).members.insert(
+            (org.to_ascii_lowercase(), slug.to_ascii_lowercase()),
+            members,
+        );
     }
 
     /// Make every call fail with an auth error (None restores).
@@ -181,6 +197,23 @@ impl Forge for FakeForge {
     async fn notifications(&self, _since: Timestamp) -> Result<Vec<Notification>> {
         self.check()?;
         Ok(Vec::new())
+    }
+
+    async fn my_teams(&self) -> Result<Vec<TeamRef>> {
+        self.check()?;
+        lock(&self.inner)
+            .teams
+            .clone()
+            .ok_or_else(|| ForgeError::Auth("missing read:org scope".into()))
+    }
+
+    async fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>> {
+        self.check()?;
+        Ok(lock(&self.inner)
+            .members
+            .get(&(org.to_ascii_lowercase(), slug.to_ascii_lowercase()))
+            .cloned()
+            .unwrap_or_default())
     }
 
     async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()> {

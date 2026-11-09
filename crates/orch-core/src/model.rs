@@ -201,6 +201,12 @@ pub struct InboxItem {
     /// Why a PR item is here (PR items), e.g. `changes_requested`.
     #[serde(default)]
     pub reason: Option<String>,
+    /// `team_review_requests` items: the PR author shares a team with me ("From your teammates").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_teammate: bool,
+    /// `team_review_requests` items: the requested teams that are mine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

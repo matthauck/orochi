@@ -677,6 +677,7 @@ fn mk_pr(owner: &str, repo: &str, n: u64, author: &str, role: PrRole) -> PullReq
         review_state: ReviewDecision::None,
         ci_state: CiState::None,
         review_requested: false,
+        requested_teams: vec![],
         html_url: format!("https://x/{owner}/{repo}/pull/{n}"),
         head_sha: "abc".into(),
         head_ref: "feat".into(),
@@ -1290,4 +1291,117 @@ async fn ship_state_roundtrips_and_clears_with_status() {
     .await
     .unwrap();
     assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+}
+
+async fn put_team_pr(s: &Store, n: u64, author: &str, teams: &[&str], personal: bool) -> PrKey {
+    let mut p = mk_pr("o", "a", n, author, PrRole::Watching);
+    p.requested_teams = teams.iter().map(|t| t.to_string()).collect();
+    p.review_requested = personal;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    PrKey::new("github", "o", "a", n)
+}
+
+fn inbox_shape(items: &[InboxItem]) -> Vec<(InboxGroup, u64, bool, Vec<String>)> {
+    items
+        .iter()
+        .map(|i| {
+            (
+                i.group,
+                i.pr.as_ref().unwrap().number,
+                i.from_teammate,
+                i.teams.clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn inbox_team_review_requests() {
+    use InboxGroup::*;
+    let (s, repo) = setup().await;
+    let slots = mk_slots(&s, &repo, 1).await;
+    let personal = put_team_pr(&s, 1, "pat", &["core"], true).await; // both: personal wins
+    put_team_pr(&s, 2, "stranger", &["core", "alpha"], false).await;
+    let tm = put_team_pr(&s, 3, "Tina", &["core"], false).await; // teammate
+    put_team_pr(&s, 4, "stranger", &["other"], false).await; // not my team
+    put_team_pr(&s, 5, "stranger", &[], false).await; // no request: not an item
+
+    // Membership unknown: every requested team is mine, nobody is a teammate.
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(
+        inbox_shape(&inbox),
+        vec![
+            (ReviewRequests, 1, false, vec![]),
+            (
+                TeamReviewRequests,
+                2,
+                false,
+                vec!["alpha".into(), "core".into()]
+            ),
+            (TeamReviewRequests, 3, false, vec!["core".into()]),
+            (TeamReviewRequests, 4, false, vec!["other".into()]),
+        ]
+    );
+    assert_eq!(inbox[1].reason.as_deref(), Some("team_review_requested"));
+
+    // Known membership: teammates first, non-member teams drop out.
+    let info = TeamInfo {
+        teams: vec![
+            TeamRef {
+                org: "O".into(),
+                slug: "core".into(),
+            },
+            TeamRef {
+                org: "o".into(),
+                slug: "alpha".into(),
+            },
+        ],
+        teammates: vec!["tina".into()],
+    };
+    assert!(s.set_forge_team_info("github", &info).await.unwrap());
+    assert!(!s.set_forge_team_info("github", &info).await.unwrap());
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(
+        inbox_shape(&inbox),
+        vec![
+            (ReviewRequests, 1, false, vec![]),
+            (TeamReviewRequests, 3, true, vec!["core".into()]),
+            (
+                TeamReviewRequests,
+                2,
+                false,
+                vec!["alpha".into(), "core".into()]
+            ),
+        ]
+    );
+
+    // Snooze hides a team item like any PR.
+    s.set_pr_snooze(&tm, Some(now() + chrono::Duration::hours(1)), false)
+        .await
+        .unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 2);
+    s.set_pr_snooze(&tm, None, false).await.unwrap();
+
+    // A linked task that has its own inbox item absorbs the team item and carries the reason.
+    let t = mk_pr_task(&s, &repo, &slots[0], 3, AgentState::WaitingInput).await;
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 3);
+    let ti = inbox
+        .iter()
+        .find(|i| i.task_id.as_ref() == Some(&t.id))
+        .unwrap();
+    assert_eq!(ti.pr, Some(tm));
+    assert_eq!(ti.reason.as_deref(), Some("team_review_requested"));
+    assert!(inbox
+        .iter()
+        .all(|i| i.pr.as_ref().map(|k| k.number) != Some(3) || i.task_id.is_some()));
+    let _ = personal;
 }

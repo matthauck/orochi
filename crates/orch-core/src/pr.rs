@@ -50,6 +50,8 @@ pub enum InboxGroup {
     AgentNeedsMe,
     MyPrs,
     ReviewRequests,
+    /// A review requested from one of my teams (not me personally).
+    TeamReviewRequests,
     Watching,
 }
 
@@ -105,6 +107,10 @@ pub struct PullRequest {
     pub ci_state: CiState,
     /// A review is requested of me personally.
     pub review_requested: bool,
+    /// Slugs of the teams a review is requested from (as the forge reports them; the owning org
+    /// is the PR's `owner`). Not narrowed to my teams: see [`matching_team`].
+    #[serde(default)]
+    pub requested_teams: Vec<String>,
     pub html_url: String,
     pub head_sha: String,
     pub head_ref: String,
@@ -125,6 +131,47 @@ pub fn snooze_active(until: Option<Timestamp>, until_activity: bool, at: Timesta
     } else {
         until.is_some_and(|u| u > at)
     }
+}
+
+/// A team I belong to on a forge (`GET /user/teams`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TeamRef {
+    /// Org login (the owner of the repos the team can be requested on).
+    pub org: String,
+    pub slug: String,
+}
+
+/// My team memberships on a forge and the people who share a team with me.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamInfo {
+    pub teams: Vec<TeamRef>,
+    /// Lowercased logins of members of my teams (excluding me; teams over the size cap are not
+    /// included).
+    pub teammates: Vec<String>,
+}
+
+/// The requested teams that are mine, sorted by slug (case-insensitive). `requested` entries
+/// are team slugs of the PR's `owner` org; an `org/slug` entry is accepted too. `mine = None`
+/// means the membership list is unknown: every requested team counts as mine.
+pub fn matching_teams(owner: &str, requested: &[String], mine: Option<&[TeamRef]>) -> Vec<String> {
+    let mut out: Vec<String> = requested
+        .iter()
+        .filter_map(|t| {
+            let t = t.trim();
+            let (org, slug) = t.split_once('/').unwrap_or((owner, t));
+            if slug.is_empty() {
+                return None;
+            }
+            let is_mine = mine.map_or(true, |m| {
+                m.iter()
+                    .any(|t| t.org.eq_ignore_ascii_case(org) && t.slug.eq_ignore_ascii_case(slug))
+            });
+            is_mine.then(|| slug.to_string())
+        })
+        .collect();
+    out.sort_by_key(|s| s.to_ascii_lowercase());
+    out.dedup();
+    out
 }
 
 /// Sort rank of an author: `priority` first, then `watch`, then everyone else.
@@ -169,6 +216,11 @@ impl PullRequest {
         if self.review_requested {
             return Some(InboxGroup::ReviewRequests);
         }
+        // A personal request wins over a team request. Whether the team is one of mine is
+        // decided by the caller with [`matching_team`] (it needs the membership list).
+        if !self.requested_teams.is_empty() {
+            return Some(InboxGroup::TeamReviewRequests);
+        }
         let watched =
             author_tags.contains(&PersonTag::Watch) && !author_tags.contains(&PersonTag::Mute);
         (watched && self.unseen()).then_some(InboxGroup::Watching)
@@ -189,6 +241,7 @@ impl PullRequest {
                 }
             }
             InboxGroup::ReviewRequests => "review_requested",
+            InboxGroup::TeamReviewRequests => "team_review_requested",
             InboxGroup::Watching => "new_activity",
             _ => "activity",
         }
@@ -306,6 +359,7 @@ mod tests {
             review_state: ReviewDecision::None,
             ci_state: CiState::None,
             review_requested: false,
+            requested_teams: vec![],
             html_url: String::new(),
             head_sha: String::new(),
             head_ref: String::new(),
@@ -349,6 +403,27 @@ mod tests {
         p.last_seen = Some(now + Duration::seconds(5));
         assert_eq!(p.group(&[]), Some(InboxGroup::ReviewRequests));
 
+        // Team request: only when not personally requested, not mine, open.
+        let mut p = pr(PrRole::Reviewer);
+        p.requested_teams = vec!["core".into()];
+        assert_eq!(p.group(&[]), Some(InboxGroup::TeamReviewRequests));
+        assert_eq!(
+            p.reason(InboxGroup::TeamReviewRequests),
+            "team_review_requested"
+        );
+        p.review_requested = true;
+        assert_eq!(
+            p.group(&[]),
+            Some(InboxGroup::ReviewRequests),
+            "personal wins"
+        );
+        p.review_requested = false;
+        p.my_role = PrRole::Author;
+        assert_eq!(p.group(&[]), None, "own PRs are never team requests");
+        p.my_role = PrRole::Watching;
+        p.state = PrState::Closed;
+        assert_eq!(p.group(&[]), None);
+
         let mut p = pr(PrRole::Watching);
         assert_eq!(p.group(&[]), None);
         assert_eq!(p.group(&[PersonTag::Watch]), Some(InboxGroup::Watching));
@@ -359,6 +434,49 @@ mod tests {
         );
         p.last_seen = Some(now + Duration::seconds(5));
         assert_eq!(p.group(&[PersonTag::Watch]), None, "seen after activity");
+    }
+
+    #[test]
+    fn team_matching() {
+        let mine = vec![
+            TeamRef {
+                org: "Acme".into(),
+                slug: "core".into(),
+            },
+            TeamRef {
+                org: "acme".into(),
+                slug: "alpha".into(),
+            },
+            TeamRef {
+                org: "other".into(),
+                slug: "zed".into(),
+            },
+        ];
+        let req = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Mine only, sorted by slug.
+        assert_eq!(
+            matching_teams("acme", &req(&["core", "alpha", "nope"]), Some(&mine)),
+            vec!["alpha", "core"]
+        );
+        assert!(matching_teams("acme", &req(&["nope"]), Some(&mine)).is_empty());
+        // Membership is per org: `zed` belongs to another org.
+        assert!(matching_teams("acme", &req(&["zed"]), Some(&mine)).is_empty());
+        assert_eq!(
+            matching_teams("other", &req(&["zed"]), Some(&mine)),
+            vec!["zed"]
+        );
+        // `org/slug` form.
+        assert_eq!(
+            matching_teams("x", &req(&["acme/core"]), Some(&mine)),
+            vec!["core"]
+        );
+        // Unknown membership: everything counts; empty request: nothing.
+        assert_eq!(
+            matching_teams("acme", &req(&["b", "a"]), None),
+            vec!["a", "b"]
+        );
+        assert!(matching_teams("acme", &[], None).is_empty());
+        assert!(matching_teams("acme", &req(&["core"]), Some(&[])).is_empty());
     }
 
     #[test]

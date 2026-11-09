@@ -66,6 +66,8 @@ pub enum Tone {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub header: bool,
+    /// A selectable, collapsible section header (key `teammates` / `others`).
+    pub section: Option<&'static str>,
     pub target: Option<Target>,
     pub title: String,
     /// Quiet second line (repo, branch, author...), without the age.
@@ -82,6 +84,7 @@ impl Row {
     fn header(title: impl Into<String>) -> Self {
         Row {
             header: true,
+            section: None,
             target: None,
             title: title.into(),
             meta: String::new(),
@@ -371,6 +374,8 @@ pub struct ListState {
     pub filter: String,
     /// List archived tasks too (fetches `archived=all`).
     pub show_archived: bool,
+    /// Collapsed inbox sections (`teammates`, `others`); in memory only.
+    pub collapsed: std::collections::HashSet<&'static str>,
 }
 
 /// Presentation state that is not part of the server mirror: pane split, animation clock.
@@ -475,6 +480,7 @@ impl Model {
                 cursor: 0,
                 filter: String::new(),
                 show_archived: false,
+                collapsed: Default::default(),
             },
             ui: UiState::default(),
             screen: Screen::List,
@@ -736,15 +742,16 @@ impl Model {
         if !self.list.filter.is_empty() {
             for (_, rows) in groups.iter_mut() {
                 rows.retain(|r| {
-                    fuzzy::fuzzy(
-                        &self.list.filter,
-                        &format!("{} {} {}", r.title, r.meta, r.badge),
-                    )
-                    .is_some()
+                    r.section.is_some()
+                        || fuzzy::fuzzy(
+                            &self.list.filter,
+                            &format!("{} {} {}", r.title, r.meta, r.badge),
+                        )
+                        .is_some()
                 });
             }
             // Tree repo headers with no match drop out; other headers too.
-            groups.retain(|(_, rows)| !rows.is_empty());
+            groups.retain(|(_, rows)| rows.iter().any(|r| r.section.is_none()));
         }
         let mut out = vec![];
         for (h, rows) in groups {
@@ -779,6 +786,7 @@ impl Model {
         let age = self.age(t.waiting_since.unwrap_or(t.task.updated_at));
         Row {
             header: false,
+            section: None,
             target: Some(Target::Task(t.task.id.0.clone())),
             title: t.task.title.clone(),
             meta: meta.join(" · "),
@@ -812,6 +820,7 @@ impl Model {
 
     fn inbox_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
         let mut groups: Vec<(InboxGroup, Vec<Row>)> = vec![];
+        let mut team_rows: Vec<(&'static str, Vec<Row>)> = vec![];
         for it in &self.inbox {
             let target = inbox_target(it);
             let (badge, tone) = inbox_badge(it);
@@ -826,8 +835,18 @@ impl Model {
             if let Some(a) = &it.author {
                 meta.push(format!("@{a}"));
             }
+            if !it.teams.is_empty() {
+                meta.push(
+                    it.teams
+                        .iter()
+                        .map(|t| format!("team/{t}"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
             let row = Row {
                 header: false,
+                section: None,
                 target,
                 title: it.title.clone(),
                 meta: meta.join(" · "),
@@ -836,16 +855,77 @@ impl Model {
                 tone,
                 indent: 0,
             };
+            if it.group == InboxGroup::TeamReviewRequests {
+                let (key, _) = team_section(it);
+                match team_rows.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, rows)) => rows.push(row),
+                    None => team_rows.push((key, vec![row])),
+                }
+                continue;
+            }
             match groups.iter_mut().find(|(g, _)| *g == it.group) {
                 Some((_, rows)) => rows.push(row),
                 None => groups.push((it.group, vec![row])),
             }
         }
         groups.sort_by_key(|(g, _)| *g);
-        groups
-            .into_iter()
-            .map(|(g, rows)| (Some(format!("{} ({})", group_title(g), rows.len())), rows))
-            .collect()
+        let mut out: Vec<(Option<String>, Vec<Row>)> = vec![];
+        let mut team_done = false;
+        let push_team = |out: &mut Vec<(Option<String>, Vec<Row>)>| {
+            // "From your teammates" first, then "Team requests"; each header toggles.
+            for key in ["teammates", "others"] {
+                let Some((_, rows)) = team_rows.iter().find(|(k, _)| *k == key) else {
+                    continue;
+                };
+                let title = if key == "teammates" {
+                    "From your teammates"
+                } else {
+                    "Team requests"
+                };
+                let collapsed = self.list.filter.is_empty() && self.list.collapsed.contains(key);
+                let mut head = Row::header(format!(
+                    "{} {title} ({})",
+                    if collapsed { "▸" } else { "▾" },
+                    rows.len()
+                ));
+                head.header = false;
+                head.section = Some(key);
+                let mut v = vec![head];
+                if !collapsed {
+                    v.extend(rows.iter().cloned());
+                }
+                out.push((None, v));
+            }
+        };
+        for (g, rows) in groups {
+            if g > InboxGroup::TeamReviewRequests && !team_done {
+                push_team(&mut out);
+                team_done = true;
+            }
+            out.push((Some(format!("{} ({})", group_title(g), rows.len())), rows));
+        }
+        if !team_done {
+            push_team(&mut out);
+        }
+        out
+    }
+
+    /// The section header under the cursor (inbox view).
+    pub fn cursor_section(&self) -> Option<&'static str> {
+        if self.list.view != ListView::Inbox || !matches!(self.screen, Screen::List) {
+            return None;
+        }
+        self.rows().get(self.list.cursor).and_then(|r| r.section)
+    }
+
+    /// Collapse / expand an inbox section; the cursor stays on its header.
+    pub fn toggle_section(&mut self, key: &'static str) {
+        if !self.list.collapsed.remove(key) {
+            self.list.collapsed.insert(key);
+        }
+        if let Some(i) = self.rows().iter().position(|r| r.section == Some(key)) {
+            self.list.cursor = i;
+        }
     }
 
     fn board_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
@@ -927,6 +1007,7 @@ impl Model {
                 };
                 Row {
                     header: false,
+                    section: None,
                     target: Some(Target::Rule(r.name.clone())),
                     title: r.name.clone(),
                     meta: meta.join(" · "),
@@ -948,6 +1029,7 @@ impl Model {
                 }
                 Row {
                     header: false,
+                    section: None,
                     target: Some(Target::Firing(f.id)),
                     title: format!("{} · {}", f.rule, f.detail),
                     meta: meta.join(" · "),
@@ -1171,11 +1253,21 @@ pub fn inbox_target(it: &InboxItem) -> Option<Target> {
     it.task_id.as_ref().map(|t| Target::Task(t.0.clone()))
 }
 
+/// The collapsible section a team review request belongs to: `teammates` or `others`.
+pub fn team_section(it: &InboxItem) -> (&'static str, bool) {
+    if it.from_teammate {
+        ("teammates", true)
+    } else {
+        ("others", false)
+    }
+}
+
 pub fn group_title(g: InboxGroup) -> &'static str {
     match g {
         InboxGroup::AgentNeedsMe => "Agent needs me",
         InboxGroup::MyPrs => "My PRs",
         InboxGroup::ReviewRequests => "Review requests",
+        InboxGroup::TeamReviewRequests => "Team review requests",
         InboxGroup::Watching => "Watching",
     }
 }

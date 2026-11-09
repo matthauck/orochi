@@ -57,12 +57,13 @@ web_base_url = "http://my-box.tailnet.ts.net:7878"  # deep links: /#/task/<id>, 
 long_run_secs = 60           # deprecated, ignored: finished turns no longer push; "needs input" and errors always do
 coalesce_secs = 10           # bursts become one push
 
-[notifications.kinds]        # all default to true
+[notifications.kinds]        # all default to true except team_review_requested
 permission = true
 turn_finished = true
 changes_requested = true
 ci_failed = true
-review_requested = true
+review_requested = true       # a review requested of you personally
+team_review_requested = false  # default false: a review requested of one of your teams (the inbox still lists it)
 ```
 
 No push service? Two native routes:

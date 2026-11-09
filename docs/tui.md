@@ -33,6 +33,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
 
 | Key | Command id | Action |
 |---|---|---|
+| `enter`, `z a` | `task.open`, `inbox.toggle_group` | on a collapsible inbox section header ("From your teammates", "Team requests"; they are cursor stops) `enter` or `z a` collapses / expands it (in memory only). The web client uses `z a` for the section under the cursor, and clicking the header |
 | `ctrl-b`, `g b` | `view.toggleList` | hide / show the list (same id and keys as the web client; use `g b` inside tmux, where `ctrl-b` is the prefix): the open task takes the whole width, on the list screen the list does |
 | (palette) | `notify.desktop` | toggle desktop notifications: every daemon `notification` event is also written to the terminal as an OSC 9 notification (`ESC ] 9 ; title: body BEL`, control characters stripped), which iTerm2, Ghostty and WezTerm show as a macOS notification. Off by default; remembered in `~/.config/orch/tui-desktop-notify` (`$XDG_CONFIG_HOME` honoured) |
 | `<` / `>` | `view.listNarrower` / `view.listWider` | resize the list pane by 4 columns |

@@ -2,8 +2,8 @@ use crate::pr::PrFilter;
 use crate::tasks::TaskFilter;
 use crate::{Result, Store};
 use orch_core::{
-    author_rank, now, snooze_active, AgentState, InboxGroup, InboxId, InboxItem, InboxKind,
-    PermissionId, PrKey, PrState, TaskId, Timestamp, Turn,
+    author_rank, matching_teams, now, snooze_active, AgentState, InboxGroup, InboxId, InboxItem,
+    InboxKind, PermissionId, PrKey, PrState, TaskId, Timestamp, Turn,
 };
 use std::collections::HashSet;
 
@@ -24,7 +24,7 @@ fn link_matches(l: &PrTaskLink, key: &PrKey) -> bool {
 impl Store {
     /// Only things I must act on (docs/api-m3.md "Inbox"): `agent_needs_me` (one item per
     /// pending permission, plus one per task whose agent is waiting for input or errored and
-    /// that has no pending permission), then `review_requests`. Idle/stopped tasks, own PRs and
+    /// that has no pending permission), then `review_requests` and `team_review_requests` (requested of one of my teams, not me; first "From your teammates" - author shares a team with me - then the rest). Idle/stopped tasks, own PRs and
     /// watched PRs are not inbox items. Snoozed items are excluded. `agent_needs_me` sorts by
     /// `since` ascending, `review_requests` by author rank then `since` ascending.
     ///
@@ -37,24 +37,30 @@ impl Store {
         let prs = self.pr_inbox_items(at).await?;
         let with_items: HashSet<TaskId> = items.iter().filter_map(|i| i.task_id.clone()).collect();
         for pr in prs {
-            let merged = pr.group == InboxGroup::ReviewRequests
-                && pr.task_id.as_ref().is_some_and(|t| with_items.contains(t));
+            let merged = matches!(
+                pr.group,
+                InboxGroup::ReviewRequests | InboxGroup::TeamReviewRequests
+            ) && pr.task_id.as_ref().is_some_and(|t| with_items.contains(t));
             if !merged {
                 items.push(pr);
                 continue;
             }
             for i in items.iter_mut().filter(|i| i.task_id == pr.task_id) {
                 i.pr = pr.pr.clone();
-                i.reason = Some("review_requested".into());
+                i.reason = pr.reason.clone();
             }
         }
         let rank = |i: &InboxItem| match i.group {
-            InboxGroup::ReviewRequests | InboxGroup::Watching => author_rank(&i.author_tags),
+            InboxGroup::ReviewRequests | InboxGroup::TeamReviewRequests | InboxGroup::Watching => {
+                author_rank(&i.author_tags)
+            }
             _ => 0,
         };
         items.sort_by(|a, b| {
             a.group
                 .cmp(&b.group)
+                // "From your teammates" before "Team requests".
+                .then(b.from_teammate.cmp(&a.from_teammate))
                 .then(rank(a).cmp(&rank(b)))
                 .then(a.since.cmp(&b.since))
         });
@@ -128,6 +134,8 @@ impl Store {
                 author: None,
                 author_tags: vec![],
                 reason: None,
+                from_teammate: false,
+                teams: vec![],
             };
             if v.pending_permissions > 0 {
                 for p in self.list_pending_permissions_for_task(&v.task.id).await? {
@@ -170,6 +178,7 @@ impl Store {
         }
         let people = self.people_tags().await?;
         let links = self.pr_task_links().await?;
+        let team_info = self.all_forge_team_info().await?;
         let mut items = Vec::new();
         for p in prs {
             let tags = people
@@ -182,21 +191,37 @@ impl Store {
             if p.snoozed(at) {
                 continue;
             }
-            // Only review requests are inbox items; own PRs surface through their task and
-            // watched PRs stay on the PRs view.
-            if group != InboxGroup::ReviewRequests {
+            // Only review requests (personal or via one of my teams) are inbox items; own PRs
+            // surface through their task and watched PRs stay on the PRs view.
+            if !matches!(
+                group,
+                InboxGroup::ReviewRequests | InboxGroup::TeamReviewRequests
+            ) {
                 continue;
+            }
+            let mut teams = Vec::new();
+            let mut from_teammate = false;
+            if group == InboxGroup::TeamReviewRequests {
+                // Membership unknown (never fetched): every requested team is mine, nobody is
+                // a teammate.
+                let info = team_info.get(&p.forge);
+                teams = matching_teams(
+                    &p.owner,
+                    &p.requested_teams,
+                    info.map(|i| i.teams.as_slice()),
+                );
+                if teams.is_empty() {
+                    continue;
+                }
+                let author = p.author.to_ascii_lowercase();
+                from_teammate = info.is_some_and(|i| i.teammates.contains(&author));
             }
             let (kind, since) = (InboxKind::ReviewRequest, p.attention_since);
             let key = p.key();
-            let task_id = if group == InboxGroup::ReviewRequests {
-                links
-                    .iter()
-                    .find(|l| link_matches(l, &key))
-                    .map(|l| l.task.clone())
-            } else {
-                None
-            };
+            let task_id = links
+                .iter()
+                .find(|l| link_matches(l, &key))
+                .map(|l| l.task.clone());
             items.push(InboxItem {
                 id: InboxId(format!(
                     "pr:{}:{}/{}#{}",
@@ -213,6 +238,8 @@ impl Store {
                 author: Some(p.author.clone()),
                 author_tags: tags,
                 pr: Some(key),
+                from_teammate,
+                teams,
             });
         }
         Ok(items)

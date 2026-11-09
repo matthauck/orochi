@@ -18,7 +18,7 @@ pub use poller::{PollResult, PollState, Poller};
 pub use types::*;
 
 use async_trait::async_trait;
-use orch_core::Timestamp;
+use orch_core::{TeamRef, Timestamp};
 
 #[async_trait]
 pub trait Forge: Send + Sync {
@@ -43,6 +43,17 @@ pub trait Forge: Send + Sync {
     async fn post_reply(&self, pr: &PrRef, in_reply_to: Option<u64>, body: &str) -> Result<()>;
     /// Open a PR. Callers must only do this after the user approved the draft.
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef>;
+    /// Teams I belong to (GitHub `GET /user/teams`). Default: unsupported, which callers treat
+    /// as "membership unknown".
+    async fn my_teams(&self) -> Result<Vec<TeamRef>> {
+        Err(ForgeError::Config(
+            "team membership is not supported".into(),
+        ))
+    }
+    /// Logins of the members of team `org`/`slug` (GitHub `GET /orgs/{org}/teams/{slug}/members`).
+    async fn team_members(&self, _org: &str, _slug: &str) -> Result<Vec<String>> {
+        Err(ForgeError::Config("team members are not supported".into()))
+    }
     /// Last observed API budget, if the forge reports one.
     fn rate_limit(&self) -> Option<RateLimit> {
         None

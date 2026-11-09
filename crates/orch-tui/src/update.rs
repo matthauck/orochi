@@ -1483,6 +1483,11 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "nav.top" => nav(m, 0, Some(false)),
         "nav.bottom" => nav(m, 0, Some(true)),
         "task.open" => open_cursor(m, fx),
+        "inbox.toggle_group" => {
+            if let Some(sec) = m.cursor_section() {
+                m.toggle_section(sec);
+            }
+        }
         "pane.back" => match &m.screen {
             Screen::Task(_) => m.screen = Screen::List,
             Screen::List if !m.list.filter.is_empty() => {
@@ -1783,6 +1788,10 @@ fn open_pane_task(m: &Model) -> Option<String> {
 
 /// What `enter` (or a click) does on the list row under the cursor.
 fn open_cursor(m: &mut Model, fx: &mut Vec<Effect>) {
+    if let Some(sec) = m.cursor_section() {
+        m.toggle_section(sec);
+        return;
+    }
     match m.cursor_target() {
         Some(Target::Task(t)) => open_task(m, &t, fx),
         Some(Target::Pr(k)) => {
@@ -2584,6 +2593,62 @@ pub(crate) mod tests {
         assert_eq!(m.cursor_target(), Some(Target::Task("T1".into())));
         press(&mut m, "g e");
         assert!(matches!(m.cursor_target(), Some(Target::Pr(_))));
+    }
+
+    fn team_item(id: u64, from_teammate: bool) -> InboxItem {
+        serde_json::from_value(json!({
+            "id": format!("pr{id}"), "kind": "review_request", "task_id": null, "permission_id": null,
+            "title": format!("Team PR {id}"), "since": "2026-11-05T08:00:00Z", "snoozed_until": null,
+            "group": "team_review_requests", "reason": "team_review_requested",
+            "pr": {"forge": "github", "owner": "acme", "repo": "widgets", "number": id},
+            "author": "bob", "author_tags": [], "from_teammate": from_teammate, "teams": ["core"]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn team_sections_collapse_and_cursor_skips_hidden_rows() {
+        let mut m = sample_model();
+        m.inbox.push(team_item(50, false));
+        m.inbox.push(team_item(51, true));
+        m.inbox.push(team_item(52, true));
+        let titles =
+            |m: &Model| -> Vec<String> { m.rows().iter().map(|r| r.title.clone()).collect() };
+        let t = titles(&m);
+        // Teammates first, then others; both after "Review requests".
+        let pos = |s: &str| t.iter().position(|x| x.contains(s)).unwrap();
+        assert!(pos("Review requests") < pos("From your teammates (2)"));
+        assert!(pos("From your teammates (2)") < pos("Team requests (1)"));
+        assert!(pos("Team PR 51") < pos("Team requests (1)"));
+        // Section headers are cursor stops.
+        press(&mut m, "g g");
+        for _ in 0..40 {
+            if m.cursor_section() == Some("teammates") {
+                break;
+            }
+            press(&mut m, "j");
+        }
+        assert_eq!(m.cursor_section(), Some("teammates"));
+        // Enter collapses: its items disappear, the count stays, the cursor stays on it.
+        press(&mut m, "enter");
+        let t = titles(&m);
+        assert!(!t.iter().any(|x| x.contains("Team PR 51")));
+        assert!(t.iter().any(|x| x.contains("▸ From your teammates (2)")));
+        assert_eq!(m.cursor_section(), Some("teammates"));
+        // j skips to the next section header, then its item.
+        press(&mut m, "j");
+        assert_eq!(m.cursor_section(), Some("others"));
+        press(&mut m, "j");
+        assert_eq!(
+            m.cursor_target(),
+            Some(Target::Pr(PrKey::new("github", "acme", "widgets", 50)))
+        );
+        // The command expands it again (cursor must be on a header).
+        press(&mut m, "k z a");
+        assert_eq!(m.cursor_section(), Some("others"));
+        press(&mut m, "k enter");
+        assert_eq!(m.cursor_section(), Some("teammates"));
+        assert!(titles(&m).iter().any(|x| x.contains("Team PR 51")));
     }
 
     #[test]

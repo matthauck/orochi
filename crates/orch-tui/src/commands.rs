@@ -53,6 +53,11 @@ pub static COMMANDS: &[Command] = &[
     c("nav.top", "Go to top", "Navigate"),
     c("nav.bottom", "Go to bottom", "Navigate"),
     h("task.open", "Open task / PR", "Navigate"),
+    c(
+        "inbox.toggle_group",
+        "Inbox: collapse / expand section",
+        "Navigate",
+    ),
     c("task.new", "New task…", "Task"),
     h("pane.back", "Back", "Navigate"),
     c("tab.transcript", "Tab: Transcript", "Task"),
@@ -232,6 +237,7 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "pr.review" | "pr.work" => matches!(m.focus_target(), Some(Target::Pr(_))),
         "pr.forge" => m.pr_target().is_some(),
         "list.filter" | "task.open" => !in_task(m),
+        "inbox.toggle_group" => m.cursor_section().is_some(),
         _ => true,
     }
 }

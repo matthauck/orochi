@@ -89,7 +89,7 @@ pub fn geometry(area: Rect, adjust: i16, hidden: bool, task_open: bool) -> Geome
 
 /// Rows of text a list row occupies: a group header is one line, an item two.
 pub fn row_height(r: &Row) -> usize {
-    if r.header {
+    if r.header || r.section.is_some() {
         1
     } else {
         2

@@ -3,7 +3,8 @@
 use crate::util::*;
 use crate::{Result, Store, StoreError};
 use orch_core::{
-    now, CiState, Person, PersonTag, PrKey, PrRole, PrState, PullRequest, ReviewDecision, Timestamp,
+    now, CiState, Person, PersonTag, PrKey, PrRole, PrState, PullRequest, ReviewDecision, TeamInfo,
+    Timestamp,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -65,6 +66,7 @@ pub(crate) fn pr_from_row(r: &SqliteRow) -> Result<PullRequest> {
         review_state: parse_enum::<ReviewDecision>(&r.try_get::<String, _>("review_state")?)?,
         ci_state: parse_enum::<CiState>(&r.try_get::<String, _>("ci_state")?)?,
         review_requested: r.try_get::<i64, _>("review_requested")? != 0,
+        requested_teams: parse_json(&r.try_get::<String, _>("requested_teams")?)?,
         html_url: r.try_get("html_url")?,
         head_sha: r.try_get("head_sha")?,
         head_ref: r.try_get("head_ref")?,
@@ -77,7 +79,7 @@ pub(crate) fn pr_from_row(r: &SqliteRow) -> Result<PullRequest> {
     })
 }
 
-const LIST_COLS: &str = "forge, owner, repo, number, title, author, my_role, state, draft, review_state, ci_state, review_requested, html_url, head_sha, head_ref, base_ref, last_activity, attention_since, last_seen, snoozed_until, snooze_until_activity";
+const LIST_COLS: &str = "forge, owner, repo, number, title, author, my_role, state, draft, review_state, ci_state, review_requested, requested_teams, html_url, head_sha, head_ref, base_ref, last_activity, attention_since, last_seen, snoozed_until, snooze_until_activity";
 
 pub(crate) fn normalize_login(login: &str) -> String {
     login.trim().trim_start_matches('@').to_ascii_lowercase()
@@ -92,8 +94,8 @@ impl Store {
             "INSERT INTO prs (forge, owner, repo, number, title, author, my_role, state, draft,
                review_state, ci_state, review_requested, html_url, head_sha, head_ref, base_ref,
                last_activity, attention_since, last_seen, snoozed_until, snooze_until_activity,
-               detail, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)
+               detail, updated_at, requested_teams)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?25)
              ON CONFLICT (forge, owner, repo, number) DO UPDATE SET
                title = excluded.title, author = excluded.author, my_role = excluded.my_role,
                state = excluded.state, draft = excluded.draft,
@@ -103,7 +105,8 @@ impl Store {
                last_activity = excluded.last_activity, attention_since = excluded.attention_since,
                snoozed_until = CASE WHEN ?24 AND prs.snooze_until_activity = 1 THEN NULL ELSE prs.snoozed_until END,
                snooze_until_activity = CASE WHEN ?24 THEN 0 ELSE prs.snooze_until_activity END,
-               detail = excluded.detail, updated_at = excluded.updated_at",
+               detail = excluded.detail, updated_at = excluded.updated_at,
+               requested_teams = excluded.requested_teams",
         )
         .bind(&p.forge)
         .bind(&p.owner)
@@ -129,6 +132,7 @@ impl Store {
         .bind(json_str(&row.detail)?)
         .bind(ts(&now()))
         .bind(wake)
+        .bind(json_str(&p.requested_teams)?)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -306,6 +310,47 @@ impl Store {
             return Err(StoreError::NotFound(format!("pr {}:{key}", key.forge)));
         }
         self.get_pr(key).await
+    }
+
+    // ---- my teams ----
+
+    /// My team memberships and teammates on `forge`; `None` when never fetched successfully
+    /// (callers then treat every requested team as mine and nobody as a teammate).
+    pub async fn forge_team_info(&self, forge: &str) -> Result<Option<TeamInfo>> {
+        let v: Option<String> = sqlx::query_scalar("SELECT info FROM forge_teams WHERE forge = ?")
+            .bind(forge)
+            .fetch_optional(&self.pool)
+            .await?;
+        v.map(|s| parse_json(&s)).transpose()
+    }
+
+    /// Replace the stored team info of `forge`; true when it changed.
+    pub async fn set_forge_team_info(&self, forge: &str, info: &TeamInfo) -> Result<bool> {
+        let changed = self.forge_team_info(forge).await?.as_ref() != Some(info);
+        sqlx::query(
+            "INSERT INTO forge_teams (forge, info, updated_at) VALUES (?,?,?)
+             ON CONFLICT (forge) DO UPDATE SET info = excluded.info, updated_at = excluded.updated_at",
+        )
+        .bind(forge)
+        .bind(json_str(info)?)
+        .bind(ts(&now()))
+        .execute(&self.pool)
+        .await?;
+        Ok(changed)
+    }
+
+    /// Team info of every forge that has one.
+    pub async fn all_forge_team_info(&self) -> Result<HashMap<String, TeamInfo>> {
+        let rows = sqlx::query("SELECT forge, info FROM forge_teams")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut out = HashMap::new();
+        for r in rows {
+            if let Ok(i) = parse_json(&r.try_get::<String, _>("info")?) {
+                out.insert(r.try_get::<String, _>("forge")?, i);
+            }
+        }
+        Ok(out)
     }
 
     // ---- people ----

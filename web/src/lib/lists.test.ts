@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCollapsed, buildSections, flatItems, sectionOfKey, toggleCollapsed } from './lists';
+import { applyCollapsed, buildSections, flatItems, parseCollapsed, sectionOfKey, teamSections, toggleCollapsed } from './lists';
 import type { TaskView } from './types';
 
 const task = (id: string, done: boolean) =>
@@ -285,5 +285,42 @@ describe('filter term helpers', () => {
   it('reads the active host', () => {
     expect(activeHost('x host:ghe.corp')).toBe('ghe.corp');
     expect(activeHost('x -host:ghe.corp')).toBeNull();
+  });
+});
+
+describe('team review request sections', () => {
+  const item = (id: string, group: InboxItem['group'], extra: Partial<InboxItem> = {}): InboxItem => ({
+    id, kind: 'review_request', task_id: null, permission_id: null, title: id, since: `2026-01-0${id.length}`, snoozed_until: null,
+    group, pr: { forge: 'github', owner: 'o', repo: 'r', number: id.length }, author: 'x', author_tags: [], reason: null, ...extra,
+  });
+  const inbox = [
+    item('o1', 'team_review_requests', { teams: ['core'] }),
+    item('t11', 'team_review_requests', { from_teammate: true, teams: ['core'] }),
+    item('t2', 'team_review_requests', { from_teammate: true, since: '2026-01-01' }),
+    item('p', 'review_requests'),
+  ];
+  it('puts teammates first, then the rest, after review requests', () => {
+    const s = buildSections('inbox', {}, inbox, []);
+    expect(s.map((x) => x.id)).toEqual(['review_requests', 'teammates', 'others']);
+    expect(s[1].label).toBe('From your teammates');
+    expect(s[2].label).toBe('Team requests');
+    // oldest first within a section
+    expect(s[1].items.map((i) => i.inbox?.id)).toEqual(['t2', 't11']);
+    expect(s[2].items.map((i) => i.inbox?.id)).toEqual(['o1']);
+  });
+  it('omits an empty section', () => {
+    expect(teamSections([item('a', 'team_review_requests')]).map((x) => x.id)).toEqual(['others']);
+  });
+  it('collapsing hides the rows, so the cursor skips them', () => {
+    const s = applyCollapsed(buildSections('inbox', {}, inbox, []), ['teammates']);
+    expect(s.map((x) => x.id)).toEqual(['review_requests', 'teammates', 'others']);
+    expect(flatItems(s).map((i) => i.inbox?.id)).toEqual(['p', 'o1']);
+  });
+  it('parses stored collapsed state defensively', () => {
+    expect(parseCollapsed('["teammates"]')).toEqual(['teammates']);
+    expect(parseCollapsed('{"a":1}')).toEqual([]);
+    expect(parseCollapsed('nope')).toEqual([]);
+    expect(parseCollapsed(null)).toEqual([]);
+    expect(parseCollapsed('["a", 3]')).toEqual(['a']);
   });
 });

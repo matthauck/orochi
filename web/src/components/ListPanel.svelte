@@ -1,12 +1,12 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
-    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, isCollapsed, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
+    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, isCollapsed, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
     toggleShowArchived, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
-  import { activeHost, draftMode, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
+  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
   import { indexForKey, isOpenRow, openTarget } from '../lib/nav';
   import { isQuestionTool } from '../lib/questions';
   import { prSignal, taskSignal, type Signal } from '../lib/rowsignal';
@@ -146,9 +146,13 @@
     navigate(r);
   }
 
+  const teamSec = (id: string) => INBOX_COLLAPSIBLE.includes(id);
   function metaOf(it: (typeof flat)[number]): string {
     const t = it.task, ib = it.inbox, p = it.prView;
-    if (it.pr) return `${it.pr.repo}#${it.pr.number}${ib?.author ?? p?.author ? ` · @${ib?.author ?? p?.author}` : ''}`;
+    if (it.pr) {
+      const teams = ib?.teams?.length ? ` · ${ib.teams.map((x) => `team/${x}`).join(' ')}` : '';
+      return `${it.pr.repo}#${it.pr.number}${ib?.author ?? p?.author ? ` · @${ib?.author ?? p?.author}` : ''}${teams}`;
+    }
     if (t && t.pr_number) return [`${t.kind === 'review' ? 'review of' : 'PR'} ${t.repo_name}#${t.pr_number}`, t.branch].filter(Boolean).join(' · ');
     if (t) return [t.repo_name, t.branch].filter(Boolean).join(' · ');
     return '';
@@ -276,7 +280,7 @@
             <p class="hint">The last sync with {emptyInbox.hosts.join(', ')} failed{emptyInbox.error ? `: ${emptyInbox.error}` : ''}. Retry with Refresh (g R).</p>
           {:else}
             <p class="lead"><strong>Inbox zero.</strong> Nothing needs you right now.</p>
-            <p class="hint">{#if emptyInbox.prs}Review requests, feedback on your PRs, failing CI and agents waiting on you land here. <kbd>space</kbd> <kbd>o</kbd> lists every open PR.{:else}Agents waiting on you land here. No forge is configured, so PRs aren't tracked (see the README).{/if}</p>
+            <p class="hint">{#if emptyInbox.prs}Review requests (yours, and your teams') and agents waiting on you land here. <kbd>space</kbd> <kbd>o</kbd> lists every open PR.{:else}Agents waiting on you land here. No forge is configured, so PRs aren't tracked (see the README).{/if}</p>
           {/if}
         {:else if ui.listMode === 'prs'}
           <p class="lead">No open pull requests mirrored yet.</p>
@@ -290,7 +294,14 @@
     {/if}
     {#each secs as s (s.id)}
       {@const unseenN = s.items.filter((i) => i.prView?.unseen).length}
-      <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{s.items.length}</span></div>
+      {#if teamSec(s.id)}
+        {@const col = isCollapsed(s.id)}
+        <button class="sec fold" aria-expanded={!col} onclick={() => toggleSection(s.id)} title={col ? 'Expand section' : 'Collapse section'}>
+          <span><span class="chev" aria-hidden="true">{col ? '▸' : '▾'}</span> {s.label}</span><span class="count">{s.items.length}</span>
+        </button>
+      {:else}
+        <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{s.items.length}</span></div>
+      {/if}
       {#each isCollapsed(s.id) ? [] : s.items as it (it.key)}
         {@const p = it.prView}
         {@const sig = signalOf(it)}
@@ -381,6 +392,9 @@
     padding: 0 var(--sp-3) 4px 14px; font-size: var(--fs-xs); font-weight: 650; color: var(--fg-dim);
     background: var(--bg); border-bottom: 1px solid var(--border);
   }
+  button.sec.fold { width: 100%; border-radius: 0; border-width: 0 0 1px; cursor: pointer; text-align: left; }
+  button.sec.fold:hover { color: var(--fg); }
+  .chev { display: inline-block; width: 1em; }
   .count { font-weight: 500; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
   .un { color: var(--accent); margin-right: var(--sp-2); font-weight: 600; }
   .row {

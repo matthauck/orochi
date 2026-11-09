@@ -25,6 +25,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "review_state": "changes_requested",  // none | approved | changes_requested   (latest decisive review per reviewer; any changes_requested wins)
   "ci_state": "failure",                // none | pending | success | failure
   "review_requested": false,            // true while a review is requested from ME personally (not a team)
+  "requested_teams": ["core"],          // slugs of the teams a review is requested from (owning org = `owner`); NOT narrowed to my teams
   "html_url": "https://github.com/acme/widgets/pull/42",
   "head_sha": "abc123", "head_ref": "alice/retry", "base_ref": "main",
   "last_activity": "2026-11-05T12:00:00.000Z",  // forge `updated_at` of the PR
@@ -34,7 +35,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "snooze_until_activity": false,
   "repo_id": "01J...|null",             // registered repo this PR belongs to
   "author_tags": ["watch"],             // tags on `author` (see People); [] if none
-  "group": "my_prs",                    // inbox group the PR belongs to right now, ignoring snooze: "my_prs" | "review_requests" | "watching" | null
+  "group": "my_prs",                    // inbox group the PR belongs to right now, ignoring snooze: "my_prs" | "review_requests" | "team_review_requests" | "watching" | null
   "unseen": true,                       // last_seen is null or older than last_activity
   "snoozed": false,                     // snooze currently active
   "task_ids": ["01J..."]                // not-done tasks linked to this PR (tasks.pr_number + repo)
@@ -73,11 +74,13 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "id": "...", "kind": "permission|turn_finished|error|pr_activity|review_request|watching",
   "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null,
   // new in M3:
-  "group": "agent_needs_me",            // agent_needs_me | my_prs | review_requests | watching
+  "group": "agent_needs_me",            // agent_needs_me | my_prs | review_requests | team_review_requests | watching
   "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 42 } ,   // null for task items
   "author": "alice",                    // PR author, null for task items
   "author_tags": ["priority"],          // [] for task items
-  "reason": "changes_requested"         // PR items only: changes_requested | ci_failed | approved | activity | review_requested | new_activity ; null for task items
+  "reason": "changes_requested"         // PR items only: changes_requested | ci_failed | approved | activity | review_requested | team_review_requested | new_activity ; null for task items
+  "from_teammate": true,                // team_review_requests only, omitted when false: the PR author shares a team with me
+  "teams": ["core"]                     // team_review_requests only, omitted when empty: the requested teams that are mine (sorted)
 }
 
 // ForgeStatus
@@ -105,26 +108,29 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 ### `GET /api/inbox`
 `200 -> InboxItem[]`. Same endpoint as M1; also contains review-request PR items. The inbox holds only things I must act on. Snoozed items are excluded. Order:
 
-1. By group: `agent_needs_me`, `review_requests`.
+1. By group: `agent_needs_me`, `review_requests`, `team_review_requests`.
 2. Within a group:
    - `agent_needs_me`: `since` ascending (waited longest first).
-   - `review_requests`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first).
+   - `review_requests` and `team_review_requests`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first). In `team_review_requests`, items with `from_teammate` come first ("From your teammates"), then the rest ("Team requests"); each part keeps that order.
 
 Task items (`agent_needs_me`) are: one `permission` item per pending permission; otherwise one item for a task whose `agent_state` is `waiting_input` (`kind` `turn_finished`) or `errored` (`kind` `error`). Idle, stopped and not-yet-started tasks (even with `turn == me`) are not inbox items; they stay on the task list. Clients that ignore `group` keep working.
 
 ### Inbox semantics (PR items)
 
-Only `open` PRs. `snoozed` PRs/tasks are excluded. Only the `review_requests` group is in the inbox; `PrView.group` still reports `my_prs` and `watching` for the PRs view, but those PRs are not inbox items (my own PRs surface through their task, or are just waiting on review).
+Only `open` PRs. `snoozed` PRs/tasks are excluded. Only the `review_requests` and `team_review_requests` groups are in the inbox; `PrView.group` still reports `my_prs` and `watching` for the PRs view, but those PRs are not inbox items (my own PRs surface through their task, or are just waiting on review).
 
 | Group | A PR is in it when | `since` | `kind` |
 |---|---|---|---|
 | `review_requests` | `review_requested == true` (stays until I submit a review or the request is removed, even after I open it) | `attention_since` (when requested) | `review_request` |
+| `team_review_requests` | not mine (`my_role != author`), `review_requested == false` (a personal request wins: the PR is in `review_requests` only), and at least one requested team is one of mine (see below) | `attention_since` | `review_request` (`reason: team_review_requested`) |
 | `my_prs` (PRs view only) | `my_role == author` and `attention_since` is set and (`last_seen` is null or `< attention_since`) | n/a | n/a |
 | `watching` (PRs view only) | not mine, not review-requested, author has tag `watch` and not `mute`, and (`last_seen` null or `< last_activity`) | n/a | n/a |
 
 `attention_since` is bumped to the poll time when, for a PR I authored: a review is submitted by someone else, a comment is added by someone else, or checks complete with a failure. For other PRs: a review is requested of me, a push, a review, or a comment. On first sight of a PR it is initialised from the PR state (author PR with `changes_requested` or `ci_state == failure`; review requested of me) using the forge `updated_at`. My own activity never counts. Opening the PR in the UI calls `POST .../seen`, which clears `my_prs`/`watching` items until new attention arrives.
 
-**Dedupe against tasks.** A PR is *linked* to a task when the task is not done/archived, its repo's `full_name` equals `owner/repo` (case-insensitive; a repo with a `forge_id` must match the PR's forge) and `task.pr_number == number`; with several, the most recently updated task. For `review_requests` PR items:
+**Teams.** Once at connect and then at most hourly the daemon asks the forge for my teams (GitHub `GET /user/teams`, paginated; org + slug) and, for each team, its members (`GET /orgs/{org}/teams/{slug}/members`, paginated). It keeps the team list and the lowercased logins of everyone sharing a team with me (excluding me) in the store (`forge_teams`). Teams with more than 200 members are ignored for teammate purposes (an org-wide team would make everyone a teammate), as is a team whose members cannot be read. `requested_teams` holds bare slugs (the PR's `owner` is the org; an `org/slug` entry is accepted too), matched case-insensitively against my teams of that org. A PR is a team request when at least one requested team is mine; `teams` lists those; `from_teammate` is true when the PR author is in the teammate set. If the memberships cannot be fetched (e.g. the token lacks `read:org`) the daemon logs it once and falls back: every requested team counts as mine and nobody is a teammate, so every team request lands in "Team requests". A previously fetched list is kept across failures. `PrView.group` applies the same rule. Team requests push a notification only if `[notifications.kinds] team_review_requested` is on (default off); that notification fires when a team request on a PR first becomes mine.
+
+**Dedupe against tasks.** A PR is *linked* to a task when the task is not done/archived, its repo's `full_name` equals `owner/repo` (case-insensitive; a repo with a `forge_id` must match the PR's forge) and `task.pr_number == number`; with several, the most recently updated task. For `review_requests` and `team_review_requests` PR items (the folded task item gets the PR item's reason, `review_requested` or `team_review_requested`):
 
 - No linked task: unchanged (`task_id: null`).
 - Linked task, but the task has no inbox item of its own: the PR row stays, with `task_id` set to the task (clients open the task, not the PR).
@@ -139,7 +145,7 @@ Snooze (PRs and tasks): `snoozed_until` (a time) and/or `snooze_until_activity`.
 
 ### `GET /api/prs?group=&role=&state=&forge=&repo_id=&author=&snoozed=`
 All optional.
-- `group`: `my_prs` | `review_requests` | `watching` (matches `PrView.group`; snoozed PRs are included unless `snoozed=exclude`).
+- `group`: `my_prs` | `review_requests` | `team_review_requests` | `watching` (matches `PrView.group`; snoozed PRs are included unless `snoozed=exclude`).
 - `role`: `author` | `reviewer` | `mentioned` | `watching`.
 - `state`: `open` (default) | `closed` | `merged` | `all`.
 - `forge`: forge id. `repo_id`: only PRs mapped to that registered repo. `author`: login, case-insensitive.
@@ -264,9 +270,9 @@ Pushes fire on transitions into "my move": a permission is requested; an agent t
 - Quiet hours: candidates that pass the per-kind toggles but fall inside the window are held, not dropped. Held items are persisted in `<data_dir>/held-notifications.json` (so a restart does not lose them; at most 200, oldest dropped) and, once the window has ended (checked every 30 s, and at daemon start), sent as ONE digest push: a single held item as itself, several as "N items held during quiet hours" (one line each, highest priority, link to the inbox). A failed send is retried on the next check.
 - ntfy request: `POST {ntfy_url}/{topic}`, body = message text, headers `Title`, `Click`, `Priority` (1-5), `Tags` (comma separated), and `Authorization: Bearer <token>` when configured. Non-ASCII header values are RFC 2047 base64-encoded (`=?UTF-8?B?...?=`), which ntfy decodes.
 - Deep links (`Click`): `{web_base_url}/#/task/<task_id>`, `{web_base_url}/#/pr/<forge>/<owner>/<repo>/<number>`, and `{web_base_url}/#/inbox` for summaries. **The web client must route these hash URLs.** Without `web_base_url` no `Click` header is sent.
-- Kinds -> priority/tags: permission 4 `raised_hand`; turn_finished 3 `white_check_mark`; changes_requested 4 `warning`; ci_failed 4 `x`; review_requested 3 `eyes`. A summary uses the highest priority of its members.
+- Kinds -> priority/tags: permission 4 `raised_hand`; turn_finished 3 `white_check_mark`; changes_requested 4 `warning`; ci_failed 4 `x`; review_requested 3 `eyes`; team_review_requested 2 `busts_in_silhouette` (off by default). A summary uses the highest priority of its members.
 - Backend `macos` (a daemon running on the Mac itself): uses `terminal-notifier` when it is on PATH (`-title orch -subtitle <title> -message <body> -group <kind+route>`, plus `-open <web_base_url>/<route>` when `web_base_url` is set), else `osascript` with the title and body passed as script arguments (`on run argv` ... `display notification (item 2 of argv) with title "orch" subtitle (item 1 of argv)`), so nothing needs escaping. On other platforms, or with neither binary, it warns once and behaves like `none`.
-- `notification` event: whatever the backend (including `none`), each delivered push (after coalescing, per-kind toggles and quiet hours, including the quiet-hours digest) is also published on the event bus and so sent over `WS /api/events`. `kind` is the notify kind (`permission`, `turn_finished`, `changes_requested`, `ci_failed`, `review_requested`, `rule`) or `"summary"` for a multi-item push; `title`/`body` are the push text; `priority` is 1-5; `route` is the in-app hash route (`#/task/<id>`, `#/pr/<forge>/<owner>/<repo>/<n>`, or `#/inbox` for a summary), independent of `web_base_url`. A failing backend does not stop the event. The web client turns it into a browser Notification while the app is in the background (per-device toggle, command `notify.desktop`; needs https or localhost), and `orch tui` can write an OSC 9 terminal notification (`notify.desktop`).
+- `notification` event: whatever the backend (including `none`), each delivered push (after coalescing, per-kind toggles and quiet hours, including the quiet-hours digest) is also published on the event bus and so sent over `WS /api/events`. `kind` is the notify kind (`permission`, `turn_finished`, `changes_requested`, `ci_failed`, `review_requested`, `team_review_requested`, `rule`) or `"summary"` for a multi-item push; `title`/`body` are the push text; `priority` is 1-5; `route` is the in-app hash route (`#/task/<id>`, `#/pr/<forge>/<owner>/<repo>/<n>`, or `#/inbox` for a summary), independent of `web_base_url`. A failing backend does not stop the event. The web client turns it into a browser Notification while the app is in the background (per-device toggle, command `notify.desktop`; needs https or localhost), and `orch tui` can write an OSC 9 terminal notification (`notify.desktop`).
 - Permission pushes contain the task title and tool name only (never tool input). Delivery failures are logged and never block the daemon.
 
 ## Implementation notes (no wire deviations)

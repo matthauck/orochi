@@ -8,7 +8,7 @@ import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
-import { applyCollapsed, buildSections, flatItems, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
+import { applyCollapsed, buildSections, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { createMockApi } from './mock';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
@@ -82,6 +82,8 @@ export const ui = $state({
   prColSort: null as PrColSort | null,
   /** PRs view: ids of collapsed sections (remembered per browser). */
   collapsedSecs: ((): string[] => { try { const v = JSON.parse(lsGet('orch.prCollapsed') ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } })(),
+  /** Inbox: ids of collapsed team sections (`teammates` / `others`), remembered per browser. */
+  inboxCollapsed: parseCollapsed(lsGet('orch.inboxCollapsed')),
   /** Show the wide PR table in the main pane when the PRs list is active and no PR is open. */
   prTable: lsGet('orch.prTable') !== '0',
   /** Width in px of the list column on desktop layouts (null = default `--list-w`). */
@@ -432,10 +434,22 @@ export function sections(mode: ListMode = ui.listMode): Section[] {
 export const collapseActive = (): boolean => ui.listMode === 'prs' && ui.prTable && !ui.filter.trim() && !ui.prColSort;
 export function visibleSections(): Section[] {
   const s = sections();
+  if (inboxCollapseActive()) return applyCollapsed(s, ui.inboxCollapsed.filter((x) => INBOX_COLLAPSIBLE.includes(x)));
   return collapseActive() ? applyCollapsed(s, ui.collapsedSecs) : s;
 }
-export const isCollapsed = (id: string): boolean => collapseActive() && !UNCOLLAPSIBLE.has(id) && ui.collapsedSecs.includes(id);
+/** The inbox's team sections collapse unless a filter is active (matches stay visible). */
+export const inboxCollapseActive = (): boolean => ui.listMode === 'inbox' && !ui.filter.trim();
+export const isCollapsed = (id: string): boolean =>
+  ui.listMode === 'inbox'
+    ? inboxCollapseActive() && INBOX_COLLAPSIBLE.includes(id) && ui.inboxCollapsed.includes(id)
+    : collapseActive() && !UNCOLLAPSIBLE.has(id) && ui.collapsedSecs.includes(id);
 export function toggleSection(id: string) {
+  if (ui.listMode === 'inbox') {
+    if (!INBOX_COLLAPSIBLE.includes(id)) return;
+    ui.inboxCollapsed = toggleCollapsed(ui.inboxCollapsed, id);
+    lsSet('orch.inboxCollapsed', JSON.stringify(ui.inboxCollapsed));
+    return;
+  }
   ui.collapsedSecs = toggleCollapsed(ui.collapsedSecs, id);
   lsSet('orch.prCollapsed', JSON.stringify(ui.collapsedSecs));
 }

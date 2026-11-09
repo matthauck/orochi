@@ -15,6 +15,8 @@ const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
 const now = () => new Date().toISOString();
 const H = 3600;
 const D = 86400;
+/** Logins that share a team with the mock user. */
+const MOCK_TEAMMATES = ['tina', 'bob'];
 
 type Base = Omit<PrView, 'author_tags' | 'group' | 'unseen' | 'snoozed' | 'task_ids' | 'repo_id' | 'signals'>;
 interface MockPr {
@@ -86,6 +88,7 @@ function seed(): MockPr[] {
       labels: [], additions: 42, deletions: 9, changed_files: 3,
       reviews: [], threads: [], comments: [], checks: checks(3, 0, 0), ...d,
     };
+    v.requested_teams = detail.requested_teams;
     return { v, detail, events: [] };
   };
   const ev = (id: number, kind: string, secs: number, extra: Record<string, unknown> = {}): PrEvent => ({
@@ -171,6 +174,14 @@ function seed(): MockPr[] {
     review_requested: true, attention_since: ago(9 * D), last_activity: ago(9 * D), my_role: 'reviewer',
   }, { requested_reviewers: ['mhauck'], labels: ['security'], mergeable: null, mergeable_state: null });
 
+  // Team review requests (not me personally): two from teammates, two from others.
+  const team = (n: number, title: string, who: string, teams: string[], ageH: number) =>
+    mk('acme', 'webapp', n, title, who, { last_activity: ago(ageH * H), attention_since: ago(ageH * H), my_role: 'watching' }, { requested_teams: teams, labels: ['team'], additions: 90, deletions: 14, changed_files: 5 });
+  const p601 = team(601, 'Add pagination to the audit log', 'tina', ['platform'], 4);
+  const p602 = team(602, 'Warm caches on boot', 'tina', ['platform', 'sre'], 9);
+  const p603 = team(603, 'Upgrade protobuf to 4.x', 'zoe', ['platform'], 7);
+  const p604 = team(604, 'Fix flaky e2e on CI', 'yuri', ['sre'], 26);
+
   // Watched author, draft, CI failing, a few comments.
   const p510 = mk('acme', 'webapp', 510, 'Experiment: edge cache for static assets', 'dana', {
     last_activity: ago(3 * H), draft: true, ci_state: 'failure',
@@ -218,7 +229,7 @@ function seed(): MockPr[] {
   const g225 = mk('platform', 'billing', 225, 'Spike: ledger event sourcing', 'dana', g({
     html_url: ghe(225), draft: true, last_activity: ago(4 * H), ci_state: 'none',
   }), { draft: true, mergeable_state: 'draft', labels: ['spike'], additions: 780, deletions: 0, changed_files: 15, checks: checks(0, 0, 0) });
-  return [p482, p77, p512, p430, p501, p88, p497, p3, p510, p520, p12, p90, p455, p301, g214, g220, g223, g225];
+  return [p482, p77, p512, p430, p501, p88, p497, p3, p601, p602, p603, p604, p510, p520, p12, p90, p455, p301, g214, g220, g223, g225];
 }
 
 export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): InboxItem[] } {
@@ -251,6 +262,7 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     const unseen = !v.last_seen || v.last_seen < v.last_activity;
     if (v.my_role === 'author') return v.attention_since && (!v.last_seen || v.last_seen < v.attention_since) ? 'my_prs' : null;
     if (v.review_requested) return 'review_requests';
+    if (v.requested_teams?.length) return 'team_review_requests';
     if (tags.includes('watch') && !tags.includes('mute') && unseen) return 'watching';
     return null;
   }
@@ -279,6 +291,7 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
   }
   function reasonOf(v: PrView): InboxReason {
     if (v.group === 'review_requests') return 'review_requested';
+    if (v.group === 'team_review_requests') return 'team_review_requested';
     if (v.group === 'watching') return 'new_activity';
     if (v.review_state === 'changes_requested') return 'changes_requested';
     if (v.ci_state === 'failure') return 'ci_failed';
@@ -294,17 +307,20 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       const since = v.group === 'watching' ? v.last_activity : (v.attention_since ?? v.last_activity);
       out.push({
         id: `pr-${v.owner}-${v.repo}-${v.number}`,
-        kind: v.group === 'my_prs' ? 'pr_activity' : v.group === 'review_requests' ? 'review_request' : 'watching',
+        kind: v.group === 'my_prs' ? 'pr_activity' : v.group === 'review_requests' || v.group === 'team_review_requests' ? 'review_request' : 'watching',
         // A review-requested PR with a linked task is one row that opens that task (docs/api.md inbox).
         task_id: v.group === 'review_requests' ? (v.task_ids[0] ?? null) : null, permission_id: null, title: v.title, since, snoozed_until: null, group: v.group,
         pr: { forge: v.forge, owner: v.owner, repo: v.repo, number: v.number },
         author: v.author, author_tags: v.author_tags, reason: reasonOf(v),
+        ...(v.group === 'team_review_requests' ? { teams: [...(v.requested_teams ?? [])].sort(), ...(MOCK_TEAMMATES.includes(v.author.toLowerCase()) ? { from_teammate: true } : {}) } : {}),
       });
     }
     return out.sort((a, b) => {
       const ga = GROUP_ORDER.indexOf(a.group!);
       const gb = GROUP_ORDER.indexOf(b.group!);
-      return ga !== gb ? ga - gb : compareInbox(a.group!, a, b);
+      if (ga !== gb) return ga - gb;
+      if (!!a.from_teammate !== !!b.from_teammate) return a.from_teammate ? -1 : 1;
+      return compareInbox(a.group!, a, b);
     });
   }
 

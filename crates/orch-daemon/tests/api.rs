@@ -4025,6 +4025,7 @@ async fn done_turn_detects_a_synced_pr_by_branch() {
         review_state: orch_core::ReviewDecision::None,
         ci_state: orch_core::CiState::None,
         review_requested: false,
+        requested_teams: vec![],
         html_url: String::new(),
         head_sha: "abc".into(),
         head_ref: branch.clone(),

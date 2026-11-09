@@ -91,6 +91,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'S', command: 'view.sort' },
   { keys: 'g t', command: 'prs.table' },
   { keys: 'g R', command: 'forge.poll' },
+  { keys: 'z a', command: 'inbox.toggle_group' },
   { keys: 'g r', command: 'pr.refresh' },
   { keys: 'space v', command: 'pr.review' },
   { keys: 'space a', command: 'pr.address' },

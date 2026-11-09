@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use orch_core::Timestamp;
+use orch_core::{TeamRef, Timestamp};
 
 use crate::error::Result;
 use crate::types::*;
@@ -71,6 +71,17 @@ impl Forge for ExcludingForge {
     async fn open_pr(&self, spec: PrSpec) -> Result<PrRef> {
         self.exclude.check(&spec.owner)?;
         self.inner.open_pr(spec).await
+    }
+
+    async fn my_teams(&self) -> Result<Vec<TeamRef>> {
+        let mut v = self.inner.my_teams().await?;
+        v.retain(|t| !self.exclude.contains(&t.org));
+        Ok(v)
+    }
+
+    async fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>> {
+        self.exclude.check(org)?;
+        self.inner.team_members(org, slug).await
     }
 
     fn rate_limit(&self) -> Option<RateLimit> {

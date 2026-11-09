@@ -161,13 +161,14 @@ export type InboxKind =
   | 'review_request'
   | 'watching';
 
-export type InboxGroup = 'agent_needs_me' | 'my_prs' | 'review_requests' | 'watching';
+export type InboxGroup = 'agent_needs_me' | 'my_prs' | 'review_requests' | 'team_review_requests' | 'watching';
 export type InboxReason =
   | 'changes_requested'
   | 'ci_failed'
   | 'approved'
   | 'activity'
   | 'review_requested'
+  | 'team_review_requested'
   | 'new_activity';
 
 export interface InboxItem {
@@ -184,6 +185,10 @@ export interface InboxItem {
   author?: string | null;
   author_tags?: PersonTag[];
   reason?: InboxReason | null;
+  /** `team_review_requests` items: the PR author shares a team with me ("From your teammates"). */
+  from_teammate?: boolean;
+  /** `team_review_requests` items: the requested teams that are mine. */
+  teams?: string[];
 }
 
 // ---------- M3: PR inbox (docs/api-m3.md) ----------
@@ -244,7 +249,9 @@ export interface PrView extends PrRef {
   snooze_until_activity: boolean;
   repo_id: string | null;
   author_tags: PersonTag[];
-  group: 'my_prs' | 'review_requests' | 'watching' | null;
+  group: 'my_prs' | 'review_requests' | 'team_review_requests' | 'watching' | null;
+  /** Slugs of the teams a review is requested from (not narrowed to my teams). */
+  requested_teams?: string[];
   unseen: boolean;
   snoozed: boolean;
   task_ids: string[];

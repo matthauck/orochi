@@ -244,6 +244,7 @@ The inbox holds only things I must act on, grouped and aged:
 |---|---|
 | Agent needs me | pending permission request, agent waiting for input, errored session |
 | Review requests | requested of me, sorted by author priority then age |
+| Team review requests | requested of one of my teams but not of me personally; two collapsible sections, "From your teammates" (the author shares a team with me) then "Team requests", each sorted by author priority then age. Team membership comes from the forge (hourly); when it cannot be read every requested team counts and nobody is a teammate |
 
 Not in the inbox: idle, stopped or not-yet-started tasks (they stay on the task list and board), my own PRs (I have a task per PR; if the agent needs me, that shows up through the task, otherwise it is just waiting on review) and watched PRs. Those PRs remain visible, grouped, in the PRs view.
 

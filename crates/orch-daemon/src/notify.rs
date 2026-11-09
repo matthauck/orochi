@@ -24,6 +24,8 @@ pub enum NotifyKind {
     ChangesRequested,
     CiFailed,
     ReviewRequested,
+    /// A review requested from one of my teams (off by default).
+    TeamReviewRequested,
     /// A `notify` rule action (M4).
     Rule,
 }
@@ -34,6 +36,7 @@ impl NotifyKind {
         match self {
             NotifyKind::Permission | NotifyKind::ChangesRequested | NotifyKind::CiFailed => 4,
             NotifyKind::TurnFinished | NotifyKind::ReviewRequested | NotifyKind::Rule => 3,
+            NotifyKind::TeamReviewRequested => 2,
         }
     }
 
@@ -45,6 +48,7 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => "warning",
             NotifyKind::CiFailed => "x",
             NotifyKind::ReviewRequested => "eyes",
+            NotifyKind::TeamReviewRequested => "busts_in_silhouette",
             NotifyKind::Rule => "gear",
         }
     }
@@ -56,6 +60,7 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => "changes_requested",
             NotifyKind::CiFailed => "ci_failed",
             NotifyKind::ReviewRequested => "review_requested",
+            NotifyKind::TeamReviewRequested => "team_review_requested",
             NotifyKind::Rule => "rule",
         }
     }
@@ -67,6 +72,7 @@ impl NotifyKind {
             "changes_requested" => NotifyKind::ChangesRequested,
             "ci_failed" => NotifyKind::CiFailed,
             "review_requested" => NotifyKind::ReviewRequested,
+            "team_review_requested" => NotifyKind::TeamReviewRequested,
             "rule" => NotifyKind::Rule,
             _ => return None,
         })
@@ -79,6 +85,7 @@ impl NotifyKind {
             NotifyKind::ChangesRequested => k.changes_requested,
             NotifyKind::CiFailed => k.ci_failed,
             NotifyKind::ReviewRequested => k.review_requested,
+            NotifyKind::TeamReviewRequested => k.team_review_requested,
             NotifyKind::Rule => k.rule,
         }
     }

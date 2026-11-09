@@ -1625,3 +1625,92 @@ async fn a_pr_whose_repo_is_deleted_leaves_the_inbox() {
         "{st}"
     );
 }
+
+fn team(slug: &str) -> orch_core::TeamRef {
+    orch_core::TeamRef {
+        org: "acme".into(),
+        slug: slug.into(),
+    }
+}
+
+fn team_pr(f: &FakeForge, n: u64, author: &str, teams: &[&str]) {
+    let mut d = sample_pr(PrRef::new("acme", "widgets", n), author, Utc::now());
+    d.requested_teams = teams.iter().map(|t| t.to_string()).collect();
+    f.set_pr(d);
+}
+
+/// (group, pr number, from_teammate, teams) of the PR items of the inbox.
+async fn team_items(e: &Env) -> Vec<(String, u64, bool, Vec<String>)> {
+    e.inbox()
+        .await
+        .iter()
+        .filter(|i| !i["pr"].is_null())
+        .map(|i| {
+            (
+                i["group"].as_str().unwrap().to_string(),
+                i["pr"]["number"].as_u64().unwrap(),
+                i["from_teammate"].as_bool().unwrap_or(false),
+                i["teams"]
+                    .as_array()
+                    .map(|a| a.iter().map(|t| t.as_str().unwrap().to_string()).collect())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn team_requests_split_into_teammates_and_others() {
+    let e = setup().await;
+    team_pr(&e.forge, 10, "Tina", &["core"]); // author is on my team
+    team_pr(&e.forge, 11, "stranger", &["core"]);
+    team_pr(&e.forge, 12, "bigfish", &["huge"]); // member of a team over the cap
+    team_pr(&e.forge, 13, "stranger", &["notmine"]); // a team I'm not in
+    e.forge.set_teams(Some(vec![team("core"), team("huge")]));
+    e.forge
+        .set_team_members("acme", "core", vec!["tina".into(), "me".into()]);
+    e.forge.set_team_members(
+        "acme",
+        "huge",
+        (0..201)
+            .map(|i| format!("user{i}"))
+            .chain(["bigfish".into()])
+            .collect(),
+    );
+    e.poll().await;
+    let grp = "team_review_requests".to_string();
+    assert_eq!(
+        team_items(&e).await,
+        vec![
+            (grp.clone(), 10, true, vec!["core".to_string()]),
+            (grp.clone(), 11, false, vec!["core".to_string()]),
+            (grp.clone(), 12, false, vec!["huge".to_string()]),
+        ]
+    );
+    let inbox = e.inbox().await;
+    assert_eq!(inbox[0]["reason"], "team_review_requested");
+    // The PRs view agrees: the PR from a team I'm not in has no inbox group.
+    let (_, v) = e.get("/api/prs/github/acme/widgets/13").await;
+    assert!(v["group"].is_null(), "{v}");
+    let (_, v) = e.get("/api/prs/github/acme/widgets/10").await;
+    assert_eq!(v["group"], "team_review_requests");
+}
+
+#[tokio::test]
+async fn team_requests_fall_back_to_everything_without_membership() {
+    let e = setup().await;
+    team_pr(&e.forge, 10, "tina", &["core"]);
+    team_pr(&e.forge, 13, "stranger", &["notmine"]);
+    // Membership can't be fetched (no read:org): every requested team counts, nobody is a
+    // teammate.
+    e.forge.set_teams(None);
+    e.poll().await;
+    let grp = "team_review_requests".to_string();
+    assert_eq!(
+        team_items(&e).await,
+        vec![
+            (grp.clone(), 10, false, vec!["core".to_string()]),
+            (grp, 13, false, vec!["notmine".to_string()]),
+        ]
+    );
+}

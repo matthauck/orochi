@@ -35,7 +35,17 @@ struct Conn {
     first_sync: bool,
     /// Signature of the ETag set last written to the store (skip identical rewrites).
     etag_sig: u64,
+    /// When team memberships were last fetched (or attempted).
+    teams_at: Option<Instant>,
+    /// A failed membership fetch was already logged.
+    teams_warned: bool,
 }
+
+/// Team memberships (and teammates) are refreshed at most this often.
+const TEAMS_REFRESH: Duration = Duration::from_secs(3600);
+/// Teams with more members than this are ignored for "teammate" purposes (an org-wide team
+/// would make everyone a teammate).
+pub(crate) const TEAM_MEMBER_CAP: usize = 200;
 
 /// One enabled forge.
 pub struct ForgeRuntime {
@@ -265,6 +275,8 @@ pub(crate) struct ViewCtx {
     /// forge id -> my login there.
     mes: HashMap<String, String>,
     details: HashMap<PrKey, PrDetail>,
+    /// forge id -> my team memberships (absent = unknown).
+    teams: HashMap<String, orch_core::TeamInfo>,
 }
 
 impl ViewCtx {
@@ -295,9 +307,19 @@ impl ViewCtx {
             self.details.get(&pr.key()),
             self.mes.get(&pr.forge).map(String::as_str),
         );
+        // A team request only counts when one of the requested teams is mine.
+        let group = pr.group(&tags).filter(|g| {
+            *g != orch_core::InboxGroup::TeamReviewRequests
+                || !orch_core::matching_teams(
+                    &pr.owner,
+                    &pr.requested_teams,
+                    self.teams.get(&pr.forge).map(|i| i.teams.as_slice()),
+                )
+                .is_empty()
+        });
         PrView {
             signals,
-            group: pr.group(&tags),
+            group,
             unseen: pr.unseen(),
             snoozed: pr.snoozed(at),
             repo_id,
@@ -559,6 +581,8 @@ impl AppState {
                 rate: None,
                 first_sync,
                 etag_sig,
+                teams_at: None,
+                teams_warned: false,
             });
         }
         Ok(())
@@ -611,6 +635,7 @@ impl AppState {
         let Some(c) = conn.as_mut() else {
             return Err(fail("not connected".into()));
         };
+        self.refresh_teams(rt, c).await;
         let people = self
             .store
             .people_tags()
@@ -659,6 +684,65 @@ impl AppState {
         }
         self.persist_etags(rt, c).await;
         Ok(errors)
+    }
+
+    /// Fetch my teams and their members (at connect, then at most hourly) into the store. A
+    /// failed membership fetch (e.g. a token without `read:org`) is logged once and leaves
+    /// whatever was stored; with nothing stored every requested team counts as mine and nobody
+    /// as a teammate. A team that cannot be read, or has more than [`TEAM_MEMBER_CAP`] members,
+    /// contributes no teammates.
+    async fn refresh_teams(&self, rt: &ForgeRuntime, c: &mut Conn) {
+        if c.teams_at.is_some_and(|t| t.elapsed() < TEAMS_REFRESH) {
+            return;
+        }
+        c.teams_at = Some(Instant::now());
+        let Some(forge) = lock(&rt.client).clone() else {
+            return;
+        };
+        let teams = match forge.my_teams().await {
+            Ok(t) => t,
+            Err(e) => {
+                if !c.teams_warned {
+                    c.teams_warned = true;
+                    tracing::warn!(
+                        forge = %rt.cfg.id, error = %e,
+                        "could not fetch team memberships; treating every requested team as mine"
+                    );
+                }
+                return;
+            }
+        };
+        let me = c.me.to_ascii_lowercase();
+        let mut teammates = std::collections::BTreeSet::new();
+        for t in &teams {
+            match forge.team_members(&t.org, &t.slug).await {
+                Ok(m) if m.len() > TEAM_MEMBER_CAP => {
+                    tracing::info!(
+                        team = %format!("{}/{}", t.org, t.slug), members = m.len(),
+                        "team too large; its members are not counted as teammates"
+                    );
+                }
+                Ok(m) => {
+                    teammates.extend(m.into_iter().map(|l| l.to_ascii_lowercase()));
+                }
+                Err(e) => tracing::warn!(
+                    team = %format!("{}/{}", t.org, t.slug), error = %e,
+                    "could not fetch team members"
+                ),
+            }
+        }
+        teammates.remove(&me);
+        let mut teams = teams;
+        teams.sort();
+        let info = orch_core::TeamInfo {
+            teams,
+            teammates: teammates.into_iter().collect(),
+        };
+        match self.store.set_forge_team_info(&rt.cfg.id, &info).await {
+            Ok(true) => self.publish(Event::InboxChanged),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "persist team info failed"),
+        }
     }
 
     /// Write the forge's ETag cache to the store when it changed.
@@ -728,6 +812,14 @@ impl AppState {
             by_pr.entry(ev.pr().clone()).or_default().push(ev);
         }
         let hub = self.notifier();
+        let team_info = self.store.forge_team_info(&forge_id).await?;
+        let my_teams = |owner: &str, requested: &[String]| {
+            orch_core::matching_teams(
+                owner,
+                requested,
+                team_info.as_ref().map(|i| i.teams.as_slice()),
+            )
+        };
         for d in res
             .updated
             .iter()
@@ -766,6 +858,7 @@ impl AppState {
                 review_state,
                 ci_state: ci,
                 review_requested,
+                requested_teams: d.requested_teams.clone(),
                 html_url: d.html_url.clone(),
                 head_sha: d.head_sha.clone(),
                 head_ref: d.head_ref.clone(),
@@ -792,6 +885,30 @@ impl AppState {
             let time_snoozed = prev
                 .as_ref()
                 .is_some_and(|p| !p.snooze_until_activity && p.snoozed(at));
+            // A review newly requested from one of my teams (not personally): off by default.
+            if !suppress_notify
+                && !time_snoozed
+                && !review_requested
+                && role != PrRole::Author
+                && pr.state == PrState::Open
+                && !my_teams(&pr.owner, &pr.requested_teams).is_empty()
+                && prev
+                    .as_ref()
+                    .map_or(true, |p| my_teams(&p.owner, &p.requested_teams).is_empty())
+            {
+                if let Some(hub) = &hub {
+                    hub.submit(Candidate {
+                        kind: NotifyKind::TeamReviewRequested,
+                        key: format!("trr:{key}"),
+                        title: format!(
+                            "Team review requested: {}/{}#{}",
+                            key.owner, key.repo, key.number
+                        ),
+                        body: format!("{} by @{}", d.title, d.author),
+                        link: Some(Link::Pr(key.clone())),
+                    });
+                }
+            }
             for ev in &evs {
                 let v = serde_json::to_value(ev).map_err(ApiError::internal)?;
                 let kind = v["type"].as_str().unwrap_or("event").to_string();
@@ -862,6 +979,7 @@ impl AppState {
             tasks,
             mes,
             details,
+            teams: self.store.all_forge_team_info().await?,
         })
     }
 

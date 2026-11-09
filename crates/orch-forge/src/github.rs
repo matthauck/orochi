@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
-use orch_core::Timestamp;
+use orch_core::{TeamRef, Timestamp};
 use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, ETAG, IF_NONE_MATCH};
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
@@ -609,6 +609,49 @@ impl Forge for GitHubForge {
             .and_then(Value::as_u64)
             .ok_or_else(|| ForgeError::Parse("missing number in create-PR response".into()))?;
         Ok(PrRef::new(spec.owner, spec.repo, number))
+    }
+
+    async fn my_teams(&self) -> Result<Vec<TeamRef>> {
+        let url = self.url("/user/teams", &[("per_page", "100")])?;
+        let items = self.get_all(&url, None, false).await?;
+        let mut out = Vec::new();
+        for v in items {
+            let slug = v.get("slug").and_then(Value::as_str);
+            let org = v
+                .get("organization")
+                .and_then(|o| o.get("login"))
+                .and_then(Value::as_str);
+            if let (Some(slug), Some(org)) = (slug, org) {
+                if !self.exclude.contains(org) {
+                    out.push(TeamRef {
+                        org: org.to_string(),
+                        slug: slug.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn team_members(&self, org: &str, slug: &str) -> Result<Vec<String>> {
+        self.exclude.check(org)?;
+        let ok = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        if !ok(org) || !ok(slug) {
+            return Err(ForgeError::Config(format!("bad team {org}/{slug}")));
+        }
+        let url = self.url(
+            &format!("/orgs/{org}/teams/{slug}/members"),
+            &[("per_page", "100")],
+        )?;
+        let items = self.get_all(&url, None, false).await?;
+        Ok(items
+            .iter()
+            .filter_map(|v| v.get("login").and_then(Value::as_str).map(str::to_string))
+            .collect())
     }
 
     fn rate_limit(&self) -> Option<RateLimit> {

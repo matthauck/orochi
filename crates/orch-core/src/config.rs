@@ -277,7 +277,7 @@ impl Default for NotificationsConfig {
     }
 }
 
-/// Per-kind notification toggles (all on by default).
+/// Per-kind notification toggles (all on by default except `team_review_requested`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotifyKinds {
@@ -286,6 +286,8 @@ pub struct NotifyKinds {
     pub changes_requested: bool,
     pub ci_failed: bool,
     pub review_requested: bool,
+    /// A review newly requested from one of my teams (default off: team requests are noisy).
+    pub team_review_requested: bool,
     /// Pushes from `notify` rule actions.
     pub rule: bool,
 }
@@ -298,6 +300,7 @@ impl Default for NotifyKinds {
             changes_requested: true,
             ci_failed: true,
             review_requested: true,
+            team_review_requested: false,
             rule: true,
         }
     }

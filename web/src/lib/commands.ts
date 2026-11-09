@@ -146,6 +146,7 @@ export const COMMANDS: Command[] = [
   ),
   { id: 'view.showSnoozed', title: 'Toggle: show snoozed and muted PRs', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
   { id: 'prs.table', title: 'Toggle: PR table in the main pane (PRs view)', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
+  { id: 'inbox.toggle_group', title: 'Inbox: collapse/expand the team section under the cursor', category: 'View', when: () => ui.listMode === 'inbox', run: () => toggleCursorSection() },
   { id: 'prs.toggleSection', title: 'Toggle: collapse/expand the PR section under the cursor (PRs view)', category: 'View', run: () => { if (ui.listMode === 'prs') toggleCursorSection(); } },
   { id: 'view.sort', title: 'Cycle PR order (smart / newest / oldest activity)', category: 'View', run: cyclePrSort },
 

@@ -598,7 +598,10 @@ pub fn draw_list(f: &mut Frame, area: Rect, m: &Model, focused: bool, rules_deta
     if rows.is_empty() {
         let (msg, hint) = match (m.list.view, m.list.filter.is_empty()) {
             (_, false) => ("Nothing matches the filter.", "esc clears it"),
-            (ListView::Inbox, _) => ("Inbox zero.", "Nothing needs you right now."),
+            (ListView::Inbox, _) => (
+                "Inbox zero.",
+                "No review requests (yours or your teams') and no agents waiting on you.",
+            ),
             (ListView::Rules, _) if !m.rules_loaded => ("Loading rules…", ""),
             (ListView::Rules, _) => (
                 "No rules.",
@@ -644,6 +647,17 @@ pub fn draw_list(f: &mut Frame, area: Rect, m: &Model, focused: bool, rules_deta
             (true, false) => Sel::Dim,
             _ => Sel::No,
         };
+        if r.section.is_some() {
+            // A collapsible section header: a cursor stop that reads as a heading.
+            let mut l = header_line(r, w);
+            if sel != Sel::No {
+                for sp in l.spans.iter_mut() {
+                    sp.style = sp.style.patch(th().accent);
+                }
+            }
+            lines.push(l);
+            continue;
+        }
         let is_open = open.is_some() && r.target == open;
         let [a, b] = item_lines(r, w, sel, is_open, m.ui.frame);
         lines.push(a);

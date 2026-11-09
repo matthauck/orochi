@@ -76,4 +76,5 @@ One line each; add new ones at the bottom with a date.
 
 ## Inbox dedupe (2026-11-06)
 
+- **Team review requests** are a computed group like the others. `prs.requested_teams` (JSON slugs, migration 0015, filled from the forge detail) is matched at query time against `forge_teams` (my teams + teammate logins per forge, refreshed hourly by the daemon through `Forge::my_teams` / `Forge::team_members`), so a membership change regroups PRs without a new poll. Unknown membership falls back to "all requested teams are mine, nobody is a teammate".
 - A `review_requests` PR linked to a live task (`tasks.pr_number` + repo `full_name`, newest task wins) is never a second row for that task: with no task item it keeps its row and gets `task_id` (open the task); if the task already has an inbox item, the PR row is folded into it (`pr` + `reason: review_requested` on the task item). Done/archived tasks do not link. Snooze on either side only hides that side's row. `my_prs` and `watching` are not deduped. Computed in `Store::inbox` / `Store::task_for_pr`, no schema change.

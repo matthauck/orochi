@@ -41,6 +41,7 @@ function prReasonText(r: PrReason, p: PrView): string {
 const INBOX_REASON: Record<string, [string, Tone]> = {
   changes_requested: ['changes requested', 'err'], ci_failed: ['CI failed', 'err'], approved: ['approved', 'ok'],
   activity: ['new activity', 'info'], new_activity: ['new activity', 'info'], review_requested: ['review requested', 'warn'],
+  team_review_requested: ['team review requested', 'info'],
 };
 
 export function prSignal(p: PrView | null, ib: InboxItem | null): Signal | null {
