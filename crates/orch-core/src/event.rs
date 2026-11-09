@@ -144,6 +144,19 @@ pub struct TaskView {
     /// Context fill and spend (see [`TaskUsage`]).
     #[serde(default)]
     pub usage: TaskUsage,
+    /// Set while the task's first session is being prepared; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting: Option<StartPhase>,
+}
+
+/// Which part of starting a task is under way (`TaskView.starting`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartPhase {
+    /// A worktree is being leased / created and its branch (the PR head) checked out.
+    Worktree,
+    /// The agent session is being spawned.
+    Agent,
 }
 
 /// Context window assumed when the harness has not reported one (tmux transcripts carry none,

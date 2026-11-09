@@ -1,7 +1,7 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
 import { isQuestionTool } from './questions';
-import { activePrTask } from './prtasks';
+import { activePrTask, withTask } from './prtasks';
 import { createInflight } from './inflight';
 import { checkWebBuild } from './webbuild';
 import { cleanTitle } from './rename';
@@ -824,6 +824,10 @@ export async function startPrTask(ref: PrRef, kind: 'review' | 'work', prompt?: 
   const t = await guard(api.prTask(ref, { kind, prompt: prompt || undefined }));
   if (t) {
     store.tasks[t.id] = t;
+    // Link it to the PR now; the `pr_updated` event only confirms.
+    const k = prKey(ref);
+    const cur = store.prs[k];
+    if (cur) store.prs[k] = withTask(cur, t.id);
     toast(`${kind === 'review' ? 'Review' : 'Work'} task started`);
     openTask(t.id);
     setTab('transcript');

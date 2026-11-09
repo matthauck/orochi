@@ -7,7 +7,7 @@
 //! extra slots beyond `pool_size` are removed again once they are free and clean.
 
 use crate::error::{ApiError, ApiResult};
-use crate::state::AppState;
+use crate::state::{lock, AppState};
 use orch_core::transcript::SystemLevel;
 use orch_core::TaskKind;
 use orch_core::{AgentState, Event, Repo, Session, SessionId, Slot, SlotId, SlotState, Task};
@@ -60,6 +60,12 @@ fn canonical(p: &std::path::Path) -> PathBuf {
     p.to_path_buf()
 }
 
+/// How many free slots a repo keeps warm: `pool_size`, or twice the leased ones when that is
+/// more (room for new work). Free slots beyond this are trimmed; dirty slots never count.
+pub(crate) fn slots_to_keep_free(pool_size: usize, leased: usize) -> usize {
+    pool_size.max(leased.saturating_mul(2))
+}
+
 impl AppState {
     /// Start a fresh task: lease a slot now (review/PR/`worktree` tasks) or begin in the shared
     /// main checkout. Never waits for a slot: the pool grows instead.
@@ -69,10 +75,19 @@ impl AppState {
         want_slot: bool,
         activation: crate::state::ActivationGuard,
     ) {
+        // Test hook: hold the start until the gate is opened.
+        let gate = lock(&self.start_gate).clone();
+        if let Some(g) = gate {
+            if let Ok(p) = g.acquire().await {
+                p.forget();
+            }
+        }
         if !want_slot {
             self.launch_in_main(task, activation).await;
             return;
         }
+        self.system_note(&task.id, None, SystemLevel::Info, "getting a worktree…")
+            .await;
         let leased = match self.store.get_repo(&task.repo_id).await {
             Ok(repo) => self.acquire_slot(&repo, SlotOwner::Task(&task)).await,
             Err(e) => Err(e.into()),
@@ -81,6 +96,7 @@ impl AppState {
             Ok(slot) => self.launch_leased(task, slot, activation).await,
             Err(e) => {
                 tracing::warn!(task = %task.id, error = %e, "could not get a worktree slot");
+                self.set_start_phase(&task.id, None).await;
                 self.fail_start(&task, format!("could not get a worktree: {e}"))
                     .await;
             }
@@ -107,6 +123,18 @@ impl AppState {
     /// Tasks that never got a session (created while the daemon was stopping, or queued by an
     /// older version that waited for slots) are started at daemon start.
     pub async fn start_unstarted_tasks(self: &Arc<Self>) {
+        // Leftovers of an interrupted slot deletion.
+        if let Ok(repos) = self.store.list_repos().await {
+            tokio::spawn(async move {
+                for r in repos {
+                    if let Err(e) =
+                        orch_git::purge_all_trash(&r.bare_path, &r.root_path.join("wt")).await
+                    {
+                        tracing::warn!(repo = %r.name, error = %e, "purging trashed slots failed");
+                    }
+                }
+            });
+        }
         let tasks = match self.store.list_tasks(&TaskFilter::default()).await {
             Ok(v) => v,
             Err(e) => {
@@ -122,7 +150,12 @@ impl AppState {
                 Ok(None) => {
                     let want = task.kind == TaskKind::Review || task.pr_number.is_some();
                     let activation = self.begin_activation(&task.id);
-                    self.start_task(task, want, activation).await;
+                    self.store
+                        .set_starting(&task.id, Some(orch_core::StartPhase::Worktree));
+                    let this = self.clone();
+                    tokio::spawn(async move {
+                        this.start_task(task, want, activation).await;
+                    });
                 }
                 Ok(Some(_)) => {}
                 Err(e) => tracing::warn!(error = %e, "session lookup failed"),
@@ -133,7 +166,45 @@ impl AppState {
     /// Lease a free slot of `repo` to `owner`, creating a new `wt/NN` when every one is taken.
     /// A dirty slot is left alone (never reset, never waited for): the pool just grows.
     pub(crate) async fn acquire_slot(&self, repo: &Repo, owner: SlotOwner<'_>) -> ApiResult<Slot> {
-        let _g = self.queue_lock.lock().await;
+        let note_for = match owner {
+            SlotOwner::Task(t) => Some(t.id.clone()),
+            SlotOwner::External(_) => None,
+        };
+        let unchecked = matches!(owner, SlotOwner::Task(t) if t.pr_number.is_some());
+        struct Acquiring<'a>(&'a AppState, orch_core::RepoId);
+        impl Drop for Acquiring<'_> {
+            fn drop(&mut self) {
+                let mut m = lock(&self.0.acquiring);
+                if let Some(n) = m.get_mut(&self.1) {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        m.remove(&self.1);
+                    }
+                }
+            }
+        }
+        *lock(&self.acquiring).entry(repo.id.clone()).or_insert(0) += 1;
+        let _acquiring = Acquiring(self, repo.id.clone());
+        let lock_began = std::time::Instant::now();
+        let _g = match self.queue_lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(id) = &note_for {
+                    self.system_note(
+                        id,
+                        None,
+                        SystemLevel::Info,
+                        "waiting for another worktree operation to finish…",
+                    )
+                    .await;
+                }
+                self.queue_lock.lock().await
+            }
+        };
+        let waited_ms = lock_began.elapsed().as_millis() as u64;
+        if waited_ms > 50 {
+            tracing::info!(repo = %repo.name, waited_ms, "acquire-slot: waited for queue_lock");
+        }
         let leased = match owner {
             SlotOwner::Task(t) => self.store.lease_free_slot(&repo.id, &t.id).await?,
             SlotOwner::External(o) => self.store.lease_free_slot_external(&repo.id, o).await?,
@@ -142,6 +213,18 @@ impl AppState {
             self.install_clone_hooks(repo, &slot.path);
             return Ok(slot);
         }
+        if let Some(id) = &note_for {
+            self.system_note(
+                id,
+                None,
+                SystemLevel::Info,
+                format!(
+                    "creating a new worktree (the first checkout of {} can take a while)…",
+                    repo.name
+                ),
+            )
+            .await;
+        }
         let existing = self.store.list_slots(&repo.id).await?;
         let mut taken: Vec<String> = existing.iter().map(|s| s.name.clone()).collect();
         let wt = repo.root_path.join("wt");
@@ -149,7 +232,16 @@ impl AppState {
         let mut last_err = None;
         for _ in 0..5 {
             let name = orch_git::next_slot_name(&wt, &taken);
-            match orch_git::add_slot(&repo.bare_path, &wt, &name, &repo.default_branch).await {
+            let add_began = std::time::Instant::now();
+            let added = if unchecked {
+                // The PR head is checked out next; skip a first checkout of the default branch.
+                orch_git::add_slot_unchecked(&repo.bare_path, &wt, &name, &repo.default_branch)
+                    .await
+            } else {
+                orch_git::add_slot(&repo.bare_path, &wt, &name, &repo.default_branch).await
+            };
+            tracing::info!(repo = %repo.name, slot = %name, unchecked, ok = added.is_ok(), add_slot_ms = add_began.elapsed().as_millis() as u64, "acquire-slot: add_slot finished");
+            match added {
                 Ok(path) => {
                     let slot = Slot {
                         id: SlotId::new(),
@@ -183,48 +275,87 @@ impl AppState {
             .unwrap_or_else(|| ApiError::Internal("could not create a worktree slot".into())))
     }
 
-    /// Remove free slots beyond the repo's `pool_size` (highest names first). Leased and dirty
-    /// slots are never touched. Returns how many were removed.
+    /// Remove free slots beyond `max(pool_size, 2 x leased)` (highest names first; see
+    /// [`slots_to_keep_free`]). Leased and dirty slots are never touched. Returns how many were removed.
     pub async fn trim_pool(&self, repo: &Repo) -> usize {
-        let _g = self.queue_lock.lock().await;
-        let keep = orch_git::RepoConfig::load(&repo.root_path)
-            .unwrap_or_default()
-            .pool_size as usize;
-        let slots = match self.store.list_slots(&repo.id).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(error = %e, "list slots failed");
+        // Under the lock: decide, drop the rows and move the directories aside (instant), so
+        // a start never waits on deleting a big checkout. The deletion runs after the lock.
+        let trashed: Vec<(String, PathBuf)> = {
+            let _g = self.queue_lock.lock().await;
+            if lock(&self.acquiring).get(&repo.id).is_some_and(|n| *n > 0) {
+                // A task is waiting for a slot of this repo: leave the free ones for it.
                 return 0;
             }
-        };
-        let mut total = slots.len();
-        let mut removed = 0;
-        let mut free: Vec<&Slot> = slots
-            .iter()
-            .filter(|s| s.state == SlotState::Free && s.leased_task.is_none())
-            .collect();
-        free.sort_by(|a, b| b.name.cmp(&a.name));
-        for s in free {
-            if total <= keep {
-                break;
-            }
-            // The row goes first (atomic against a concurrent lease), then the worktree.
-            match self.store.delete_slot_if_free(&s.id).await {
-                Ok(true) => {}
-                Ok(false) => continue,
+            let keep = orch_git::RepoConfig::load(&repo.root_path)
+                .unwrap_or_default()
+                .pool_size as usize;
+            let slots = match self.store.list_slots(&repo.id).await {
+                Ok(v) => v,
                 Err(e) => {
-                    tracing::warn!(error = %e, "delete slot failed");
-                    continue;
+                    tracing::warn!(error = %e, "list slots failed");
+                    return 0;
+                }
+            };
+            let leased = slots
+                .iter()
+                .filter(|s| s.state == SlotState::Leased)
+                .count();
+            let mut out = Vec::new();
+            let mut free: Vec<&Slot> = slots
+                .iter()
+                .filter(|s| s.state == SlotState::Free && s.leased_task.is_none())
+                .collect();
+            free.sort_by(|a, b| b.name.cmp(&a.name));
+            let mut free_count = free.len();
+            let allowed = slots_to_keep_free(keep, leased);
+            let wt = repo.root_path.join("wt");
+            for s in free {
+                if free_count <= allowed {
+                    break;
+                }
+                // The row goes first (atomic against a concurrent lease), then the directory.
+                match self.store.delete_slot_if_free(&s.id).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "delete slot failed");
+                        continue;
+                    }
+                }
+                free_count -= 1;
+                match orch_git::trash_slot(&wt, &s.path) {
+                    Ok(t) => out.push((s.name.clone(), t)),
+                    Err(e) => {
+                        tracing::warn!(slot = %s.name, error = %e, "moving extra slot aside failed; deleting it in place");
+                        out.push((s.name.clone(), s.path.clone()));
+                    }
                 }
             }
-            total -= 1;
-            removed += 1;
-            match orch_git::remove_slot(&repo.bare_path, &s.path).await {
-                Ok(()) => {
-                    tracing::info!(repo = %repo.name, slot = %s.name, "pool trimmed: removed extra slot")
+            out
+        };
+        let removed = trashed.len();
+        if removed > 0 {
+            let bare = repo.bare_path.clone();
+            let name = repo.name.clone();
+            let gate = lock(&self.purge_gate).clone();
+            tokio::spawn(async move {
+                if let Some(g) = gate {
+                    if let Ok(p) = g.acquire().await {
+                        p.forget();
+                    }
                 }
-                Err(e) => tracing::warn!(slot = %s.name, error = %e, "removing extra slot failed"),
-            }
+                for (slot, path) in trashed {
+                    let began = std::time::Instant::now();
+                    match orch_git::purge_trash(&bare, &path).await {
+                        Ok(()) => {
+                            tracing::info!(repo = %name, %slot, ms = began.elapsed().as_millis() as u64, "pool trimmed: removed extra slot")
+                        }
+                        Err(e) => {
+                            tracing::warn!(%slot, error = %e, "removing extra slot failed")
+                        }
+                    }
+                }
+            });
         }
         removed
     }
@@ -276,6 +407,7 @@ impl AppState {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(error = %e, "create session failed");
+                self.set_start_phase(&task.id, None).await;
                 return;
             }
         };
@@ -284,7 +416,9 @@ impl AppState {
         let this = self.clone();
         tokio::spawn(async move {
             let _activation = activation;
-            if let Err(e) = this.activate_main(&task, &session).await {
+            let res = this.activate_main(&task, &session).await;
+            this.set_start_phase(&task.id, None).await;
+            if let Err(e) = res {
                 tracing::warn!(task = %task.id, error = %e, "task activation failed");
                 this.system_note(
                     &task.id,
@@ -328,6 +462,8 @@ impl AppState {
             repo.root_path.clone()
         };
         self.install_clone_hooks(&repo, &cwd);
+        self.set_start_phase(&task.id, Some(orch_core::StartPhase::Agent))
+            .await;
         let prompt = self.first_prompt(&task.id).await?;
         let _g = self.spawn_lock.lock().await;
         self.spawn_session(task, &cwd, session, None, prompt, None)
@@ -1211,5 +1347,19 @@ mod tests {
         exclude_local_settings(dir.path()).unwrap();
         let t = std::fs::read_to_string(dir.path().join("info/exclude")).unwrap();
         assert_eq!(t.matches("settings.local.json").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::slots_to_keep_free;
+
+    #[test]
+    fn keeps_pool_size_or_twice_leased() {
+        assert_eq!(slots_to_keep_free(2, 0), 2);
+        assert_eq!(slots_to_keep_free(2, 1), 2);
+        assert_eq!(slots_to_keep_free(2, 3), 6);
+        assert_eq!(slots_to_keep_free(0, 0), 0);
+        assert_eq!(slots_to_keep_free(4, 2), 4);
     }
 }

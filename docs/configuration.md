@@ -4,6 +4,8 @@ The config file is optional. `orch init` writes a commented starter to `~/.confi
 
 Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orch tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
 
+`pool_size` is the number of free worktree slots kept warm per repo; with more than `pool_size / 2` slots leased, twice the leased count is kept free instead (`max(pool_size, 2 × leased)`), and only free slots beyond that are trimmed.
+
 ## Permission mode, model and effort
 
 ```toml

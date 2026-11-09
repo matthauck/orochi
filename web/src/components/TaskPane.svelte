@@ -146,7 +146,7 @@
           </div>
         </div>
         <div class="r2">
-          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} question={onlyQuestions} status={task.agent_status} reason={task.agent_status_reason} kind={task.kind} ship={task.ship_state} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
+          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} question={onlyQuestions} status={task.agent_status} reason={task.agent_status_reason} kind={task.kind} ship={task.ship_state} starting={task.starting} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
           <div class="sub">
             <span>{task.repo_name}</span>
             {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}
@@ -186,7 +186,11 @@
       {#if ui.tab === 'transcript'}
         {#key task.id}<Transcript {task} />{/key}
       {:else if ui.tab === 'diff'}
-        {#key task.id}<DiffView {task} />{/key}
+        {#if task.starting === 'worktree'}
+          <div class="state" role="status">Worktree is still being prepared</div>
+        {:else}
+          {#key task.id}<DiffView {task} />{/key}
+        {/if}
       {:else if linkedPr}
         {#key `${task.id}|${linkedPr.forge}/${linkedPr.owner}/${linkedPr.repo}#${linkedPr.number}`}
           <svelte:boundary onerror={(e) => console.error('PR tab failed to render', e)}>

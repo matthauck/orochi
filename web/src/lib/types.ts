@@ -58,6 +58,9 @@ export interface SubWorkActivity {
   background: SubWork[];
 }
 
+/** `worktree`: leasing a slot / checking out the PR head; `agent`: spawning the session. */
+export type StartPhase = 'worktree' | 'agent';
+
 export interface TaskView {
   id: string;
   title: string;
@@ -86,6 +89,8 @@ export interface TaskView {
   waiting_since: string | null;
   /** Running (and recently finished) subagents / background tasks. */
   activity?: SubWorkActivity;
+  /** Set while the first session is being prepared; omitted otherwise (docs/api.md). */
+  starting?: StartPhase | null;
   // M3 (docs/api-m3.md)
   snoozed_until: string | null;
   snooze_until_activity: boolean;

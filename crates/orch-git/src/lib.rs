@@ -24,8 +24,9 @@ pub use diff::{
 };
 pub use error::{GitError, Result};
 pub use pool::{
-    add_slot, ensure_main, is_worktree_root, main_path, next_slot_name, prune_worktrees,
-    refresh_main, remove_slot, MainRefresh, MAIN_NAME,
+    add_slot, add_slot_unchecked, ensure_main, is_worktree_root, main_path, next_slot_name,
+    prune_worktrees, purge_all_trash, purge_trash, refresh_main, remove_slot, trash_slot,
+    MainRefresh, MAIN_NAME, TRASH_NAME,
 };
 pub use push::{
     branch_head, commits_ahead_of_default, push_commit, push_summary, CommitInfo, FileStat,

@@ -59,6 +59,56 @@ fn make_remote_with_pr(base: &Path) -> (PathBuf, String) {
     (remote, sha)
 }
 
+#[tokio::test]
+async fn open_review_task_responds_while_starting() {
+    let e = setup().await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "carol", Utc::now());
+    d.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(d);
+    e.poll().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    // Hold the background start so the `starting` phase can be observed.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.start_gate.lock().unwrap() = Some(gate.clone());
+
+    let url = "/api/prs/github/origin/proj/1/task";
+    let (st, t) = e.post(url, json!({"kind": "review"})).await;
+    assert_eq!(st, 201, "{t}");
+    assert_eq!(t["starting"], "worktree", "{t}");
+    assert_eq!(t["turn"], "agent", "starting is the agent's turn: {t}");
+    assert!(t["agent_state"].is_null());
+    let tid = t["id"].as_str().unwrap().to_string();
+    // The PR lists the task at once, and no slot exists yet.
+    let (_, pr) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(pr["task_ids"], json!([tid]));
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    assert!(slots
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["leased_task"] != tid.as_str()));
+    assert_eq!(
+        e.get(&format!("/api/tasks/{tid}")).await.1["starting"],
+        "worktree"
+    );
+
+    // A message sent while starting waits for the start (it is not lost, nor a rival session).
+    let msg_url = format!("/api/tasks/{tid}/messages");
+    let (sent, ()) = tokio::join!(e.post(&msg_url, json!({"text": "hello"})), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        gate.add_permits(1);
+    });
+    assert!(sent.0 < 300, "{}", sent.0);
+    let v = wait_task_idle(&e, &tid).await;
+    assert!(v.get("starting").is_none(), "{v}");
+    assert!(v["slot_id"].is_string());
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let texts = tr.to_string();
+    assert!(texts.contains("getting a worktree"), "{texts}");
+    assert!(!texts.contains("could not start"), "{texts}");
+}
+
 struct Env {
     _tmp: tempfile::TempDir,
     state: Arc<AppState>,

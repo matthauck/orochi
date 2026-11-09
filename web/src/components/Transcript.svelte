@@ -10,6 +10,7 @@
   import QuestionCard from './QuestionCard.svelte';
   import { isQuestionTool } from '../lib/questions';
   import CommentChip from './CommentChip.svelte';
+  import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
@@ -227,7 +228,12 @@
           {/if}
         {/if}
       {/each}
-      {#if activity.kind !== 'none'}
+      {#if task.starting}
+        <div class="activity" role="status" aria-live="polite" data-activity="starting">
+          <span class="spin" aria-hidden="true"></span>
+          <span>{startingLabel(task.starting)}</span>
+        </div>
+      {:else if activity.kind !== 'none'}
         <div class="activity" role="status" aria-live="polite" data-activity={activity.kind}>
           <span class="spin" aria-hidden="true"></span>
           <span>{activityLabel(activity, nowMs)}</span>

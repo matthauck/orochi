@@ -2,7 +2,7 @@
   import {
     loadPr, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, requestDeclineReview, requestRemoveTeamRequest, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
   } from '../lib/app.svelte';
-  import { activePrTask, sessionKindLabel, tasksForPr } from '../lib/prtasks';
+  import { activePrTask, prTaskLabel, sessionKindLabel, tasksForPr } from '../lib/prtasks';
   import StateBadge from './StateBadge.svelte';
   import { relTime, renderMarkdown } from '../lib/format';
   import { prKey } from '../lib/reduce';
@@ -65,11 +65,16 @@
   };
 
   /** Open the running session of `kind`, else start one; `fresh` always starts another. */
+  /** The kind being started right now (the POST is in flight). */
+  let startingKind = $state<'review' | 'work' | null>(null);
   async function start(kind: 'review' | 'work', fresh = false) {
     busy = true;
+    if (fresh || !(kind === 'review' ? openReview : openWork)) startingKind = kind;
     await (fresh ? startPrTask(ref, kind) : openOrStartPrTask(ref, kind));
+    startingKind = null;
     busy = false;
   }
+  const label = (kind: 'review' | 'work') => prTaskLabel(kind, kind === 'review' ? openReview : openWork, startingKind === kind, mine);
   async function refresh() {
     busy = true;
     await refreshPr(ref);
@@ -173,17 +178,17 @@
           {#if openWork}
             <button class="primary" onclick={() => start('work')} title="Open the running work session on this PR">Open work session <kbd>␣a</kbd></button>
           {:else}
-            <button class="primary" disabled={busy || noRepo} title={tip || 'Work task on the PR branch with the open feedback in the prompt'} onclick={() => start('work')}>Address feedback <kbd>␣a</kbd></button>
+            <button class="primary" disabled={busy || noRepo} title={tip || 'Work task on the PR branch with the open feedback in the prompt'} onclick={() => start('work')}>{label('work')} <kbd>␣a</kbd></button>
           {/if}
-          <button disabled={busy || noRepo} title={openReview ? 'Open the running self-review' : tip} onclick={() => start('review')}>{openReview ? 'Open self-review' : 'Self-review'}</button>
+          <button disabled={busy || noRepo} title={openReview ? 'Open the running self-review' : tip} onclick={() => start('review')}>{label('review')}</button>
         {:else}
           {#if openReview}
             <button class="primary" onclick={() => start('review')} title="Open the running review session on this PR">Open review <kbd>␣v</kbd></button>
             <button class="ghost" disabled={busy || noRepo} title={tip || 'Start a second review task'} onclick={() => start('review', true)}>New review</button>
           {:else}
-            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>Start review <kbd>␣v</kbd></button>
+            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>{label('review')} <kbd>␣v</kbd></button>
           {/if}
-          <button disabled={busy || noRepo} title={openWork ? 'Open the running work session' : tip} onclick={() => start('work')}>{openWork ? 'Open work session' : 'Work on it'}</button>
+          <button disabled={busy || noRepo} title={openWork ? 'Open the running work session' : tip} onclick={() => start('work')}>{label('work')}</button>
         {/if}
         <button class="ghost" onclick={openSnoozePicker} title="Snooze (s)">Snooze… <kbd>s</kbd></button>
         <button class="ghost" onclick={() => view && setPrSeen(ref, !!view.unseen)} title="Toggle seen (u)">{view?.unseen ? 'Mark seen' : 'Mark unread'} <kbd>u</kbd></button>
@@ -206,7 +211,7 @@
               <button class="sess" class:done={!!t.done_at} onclick={() => openTask(t.id)} title="Open this session">
                 <span class="kind k-{t.kind}">{sessionKindLabel(t)}</span>
                 <span class="stitle">{t.title}</span>
-                {#if t.done_at}<span class="dim">done</span>{:else}<StateBadge state={t.agent_state} turn={t.turn} status={t.agent_status} reason={t.agent_status_reason} kind={t.kind} ship={t.ship_state} />{/if}
+                {#if t.done_at}<span class="dim">done</span>{:else}<StateBadge state={t.agent_state} starting={t.starting} turn={t.turn} status={t.agent_status} reason={t.agent_status_reason} kind={t.kind} ship={t.ship_state} />{/if}
                 <span class="dim age">{relTime(t.created_at, ui.now)}</span>
                 <span class="go" aria-hidden="true">→</span>
               </button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activePrTask, prSessionBadge, tasksForPr } from './prtasks';
+import { activePrTask, prSessionBadge, prTaskLabel, startingLabel, tasksForPr, withTask } from './prtasks';
 import type { PrView, TaskView } from './types';
 
 const t = (id: string, x: Partial<TaskView>) =>
@@ -29,5 +29,27 @@ describe('tasksForPr', () => {
     expect(b.live).toBe(true);
     expect(b.taskId).toBe('b');
     expect(prSessionBadge(pr(['a']), tasks)).toBeNull();
+  });
+});
+
+describe('start labels', () => {
+  const open = t('x', {});
+  it('flips from start to open as soon as the task exists, and shows Starting… in flight', () => {
+    expect(prTaskLabel('review', null, false)).toBe('Start review');
+    expect(prTaskLabel('review', null, true)).toBe('Starting…');
+    expect(prTaskLabel('review', open, false)).toBe('Open review');
+    expect(prTaskLabel('work', null, false)).toBe('Work on it');
+    expect(prTaskLabel('work', open, false)).toBe('Open work session');
+    expect(prTaskLabel('review', null, false, true)).toBe('Self-review');
+  });
+  it('adds the task id once', () => {
+    const p = pr(['a']);
+    expect(withTask(p, 'b').task_ids).toEqual(['a', 'b']);
+    expect(withTask(withTask(p, 'b'), 'b').task_ids).toEqual(['a', 'b']);
+  });
+  it('words the start phase', () => {
+    expect(startingLabel('worktree')).toBe('Preparing worktree…');
+    expect(startingLabel('agent')).toBe('Starting agent…');
+    expect(startingLabel(undefined)).toBeNull();
   });
 });

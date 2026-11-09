@@ -28,6 +28,28 @@ pub async fn add_slot(
     name: &str,
     default_branch: &str,
 ) -> Result<PathBuf> {
+    add_slot_inner(bare, wt_dir, name, default_branch, true).await
+}
+
+/// Like [`add_slot`] but nothing is checked out (empty index). For a slot that is about to be
+/// switched to a PR head, so a big repo is checked out once, not twice;
+/// [`crate::prepare_slot_for_pr`] and [`crate::prepare_slot`] populate such a slot.
+pub async fn add_slot_unchecked(
+    bare: &Path,
+    wt_dir: &Path,
+    name: &str,
+    default_branch: &str,
+) -> Result<PathBuf> {
+    add_slot_inner(bare, wt_dir, name, default_branch, false).await
+}
+
+async fn add_slot_inner(
+    bare: &Path,
+    wt_dir: &Path,
+    name: &str,
+    default_branch: &str,
+    checkout: bool,
+) -> Result<PathBuf> {
     // A directory deleted behind git's back would block re-adding the path.
     run(bare, &["worktree", "prune"]).await?;
     std::fs::create_dir_all(wt_dir)?;
@@ -40,7 +62,12 @@ pub async fn add_slot(
     }
     let start = format!("refs/remotes/origin/{default_branch}");
     let p = path.to_string_lossy().into_owned();
-    run(bare, &["worktree", "add", "--detach", &p, &start]).await?;
+    let mut args = vec!["worktree", "add", "--detach"];
+    if !checkout {
+        args.push("--no-checkout");
+    }
+    args.extend([p.as_str(), start.as_str()]);
+    run(bare, &args).await?;
     Ok(path)
 }
 
@@ -73,6 +100,56 @@ pub async fn remove_slot(bare: &Path, path: &Path) -> Result<()> {
         }
     }
     run(bare, &["worktree", "prune"]).await?;
+    Ok(())
+}
+
+/// Directory (under `wt/`) holding slots that were removed but not yet deleted from disk.
+pub const TRASH_NAME: &str = ".trash";
+
+/// Move a slot's directory out of the way (an atomic rename, instant even for a huge checkout)
+/// so its name is free at once. Returns the trash path; delete it with [`purge_trash`].
+pub fn trash_slot(wt_dir: &Path, path: &Path) -> Result<PathBuf> {
+    let trash = wt_dir.join(TRASH_NAME);
+    std::fs::create_dir_all(&trash)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "slot".into());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dest = trash.join(format!("{name}-{nanos}"));
+    std::fs::rename(path, &dest)?;
+    Ok(dest)
+}
+
+/// Delete a trashed slot directory (slow on a big checkout; never call under a lock) and forget
+/// its git worktree metadata (`git worktree prune` sees the old path is gone).
+pub async fn purge_trash(bare: &Path, trashed: &Path) -> Result<()> {
+    let t = trashed.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if t.exists() {
+            std::fs::remove_dir_all(&t)
+        } else {
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| GitError::Layout(e.to_string()))??;
+    run(bare, &["worktree", "prune"]).await?;
+    Ok(())
+}
+
+/// Delete everything left in `wt/.trash` (daemon start; leftovers of an interrupted purge).
+pub async fn purge_all_trash(bare: &Path, wt_dir: &Path) -> Result<()> {
+    let trash = wt_dir.join(TRASH_NAME);
+    let Ok(rd) = std::fs::read_dir(&trash) else {
+        return Ok(());
+    };
+    for e in rd.flatten() {
+        purge_trash(bare, &e.path()).await?;
+    }
     Ok(())
 }
 

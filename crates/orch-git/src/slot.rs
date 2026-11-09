@@ -15,6 +15,32 @@ pub struct PrepareResult {
     pub created: bool,
 }
 
+/// A worktree made with `--no-checkout` that nothing has populated yet: HEAD has files but the
+/// index is empty. Switching away from it needs `-f` (the "deleted" files are not user changes).
+async fn is_unchecked(slot_path: &Path) -> bool {
+    // Cheap on a huge checkout: look for the index file instead of listing it. A
+    // `--no-checkout` worktree has none (or an empty one) until something populates it.
+    let has_index = match run(slot_path, &["rev-parse", "--git-path", "index"]).await {
+        Ok(p) => {
+            let p = std::path::PathBuf::from(p.trim());
+            let p = if p.is_relative() {
+                slot_path.join(p)
+            } else {
+                p
+            };
+            std::fs::metadata(&p).map(|m| m.len() > 32).unwrap_or(false)
+        }
+        Err(_) => true,
+    };
+    if has_index {
+        return false;
+    }
+    run(slot_path, &["ls-tree", "--name-only", "HEAD"])
+        .await
+        .map(|o| !o.is_empty())
+        .unwrap_or(false)
+}
+
 /// Fetch, switch the slot to `branch` (creating it from `origin/<default>` if new), run setup.
 pub async fn prepare_slot(
     slot_path: &Path,
@@ -29,14 +55,21 @@ pub async fn prepare_slot(
     let origin_default = format!("refs/remotes/origin/{default_branch}");
     let local = format!("refs/heads/{branch}");
     let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
-    if exists {
-        run(slot_path, &["switch", branch]).await?;
+    let force: &[&str] = if is_unchecked(slot_path).await {
+        &["-f"]
     } else {
-        run(
-            slot_path,
-            &["switch", "--no-track", "-C", branch, &origin_default],
-        )
-        .await?;
+        &[]
+    };
+    if exists {
+        let mut args = vec!["switch"];
+        args.extend(force);
+        args.push(branch);
+        run(slot_path, &args).await?;
+    } else {
+        let mut args = vec!["switch"];
+        args.extend(force);
+        args.extend(["--no-track", "-C", branch, origin_default.as_str()]);
+        run(slot_path, &args).await?;
     }
     let base_commit = merge_base(slot_path, branch, default_branch).await?;
     if let Some(setup) = &config.hooks.setup {
@@ -93,19 +126,53 @@ pub async fn prepare_slot_for_pr(
             other.display()
         )));
     }
-    if let Err(e) = fetch(slot_path).await {
-        tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
+    // Only what is needed, in one round trip: the default branch (for the merge base) and the
+    // PR head. A full `git fetch origin` on a big repo can take minutes.
+    let t = std::time::Instant::now();
+    let default_spec = format!("+refs/heads/{default_branch}:refs/remotes/origin/{default_branch}");
+    let pr_spec = format!("+refs/pull/{number}/head:{}", pr_head_ref(number));
+    match run(slot_path, &["fetch", "origin", &default_spec, &pr_spec]).await {
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "targeted fetch failed; retrying the parts separately");
+            if let Err(e) = run(slot_path, &["fetch", "origin", &default_spec]).await {
+                tracing::warn!(error = %e, "default branch fetch failed; continuing with cached refs");
+            }
+            fetch_pr_head(slot_path, number).await?;
+        }
     }
-    fetch_pr_head(slot_path, number).await?;
-    let local = format!("refs/heads/{branch}");
-    let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
     run(
         slot_path,
-        &["switch", "--no-track", "-C", branch, &pr_head_ref(number)],
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", pr_head_ref(number)),
+        ],
     )
     .await?;
+    tracing::info!(
+        pr = number,
+        fetch_ms = t.elapsed().as_millis() as u64,
+        "prepare PR slot: fetched default branch and PR head"
+    );
+    let t = std::time::Instant::now();
+    let local = format!("refs/heads/{branch}");
+    let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
+    let pr_ref = pr_head_ref(number);
+    let mut args = vec!["switch"];
+    if is_unchecked(slot_path).await {
+        args.push("-f");
+    }
+    args.extend(["--no-track", "-C", branch, pr_ref.as_str()]);
+    run(slot_path, &args).await?;
+    tracing::info!(
+        pr = number,
+        switch_ms = t.elapsed().as_millis() as u64,
+        "prepare PR slot: switched to PR head"
+    );
     let base_commit = merge_base(slot_path, branch, default_branch).await?;
     if let Some(setup) = &config.hooks.setup {
+        let t = std::time::Instant::now();
         run_hook(
             "setup",
             setup,
@@ -116,6 +183,11 @@ pub async fn prepare_slot_for_pr(
             ],
         )
         .await?;
+        tracing::info!(
+            pr = number,
+            setup_ms = t.elapsed().as_millis() as u64,
+            "prepare PR slot: setup hook done"
+        );
     }
     Ok(PrepareResult {
         branch: branch.to_string(),

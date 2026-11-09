@@ -1309,6 +1309,11 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
     if t.task.done_at.is_some() {
         return ("done".into(), Tone::Dim);
     }
+    match t.starting {
+        Some(orch_core::StartPhase::Worktree) => return ("worktree…".into(), Tone::Agent),
+        Some(orch_core::StartPhase::Agent) => return ("starting".into(), Tone::Agent),
+        None => {}
+    }
     if t.pending_permissions > 0 {
         return ("approve".into(), Tone::Warn);
     }

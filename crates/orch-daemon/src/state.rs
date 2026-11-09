@@ -73,6 +73,15 @@ pub struct AppState {
     /// Tasks whose first session is still being prepared (slot, PR fetch, spawn with the first
     /// prompt). A message sent meanwhile waits for it instead of starting a rival session.
     pub(crate) activating: Mutex<HashMap<TaskId, watch::Receiver<()>>>,
+    /// Test hook: when set, a task's start waits for a permit of this semaphore before it begins
+    /// (so tests can observe the `starting` phase deterministically). Never set in production.
+    pub start_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Test hook: when set, deleting a trimmed slot's directory waits for a permit of this
+    /// semaphore. Never set in production.
+    pub purge_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Repos with a slot acquisition in progress (count); trimming skips them so it never
+    /// removes a slot a starting task is about to take.
+    pub(crate) acquiring: Mutex<HashMap<orch_core::RepoId, usize>>,
     /// Serializes `POST /comments/send` so a comment is never sent twice.
     pub(crate) comment_send_lock: tokio::sync::Mutex<()>,
     /// Enabled forges (M3).
@@ -131,6 +140,9 @@ impl AppState {
             enter_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),
             activating: Mutex::new(HashMap::new()),
+            start_gate: Mutex::new(None),
+            purge_gate: Mutex::new(None),
+            acquiring: Mutex::new(HashMap::new()),
             comment_send_lock: tokio::sync::Mutex::new(()),
             forges: Mutex::new(Vec::new()),
             notify: Mutex::new(None),
@@ -197,6 +209,19 @@ impl AppState {
         let task = self.store.get_task_view(task_id).await?;
         self.publish(Event::TaskUpdated { task });
         Ok(())
+    }
+
+    /// Set (or with `None` clear) the task's start phase and publish `task_updated`.
+    pub(crate) async fn set_start_phase(
+        &self,
+        task_id: &TaskId,
+        phase: Option<orch_core::StartPhase>,
+    ) {
+        if self.store.starting_phase(task_id) == phase {
+            return;
+        }
+        self.store.set_starting(task_id, phase);
+        self.emit_task_updated_quiet(task_id).await;
     }
 
     /// Best-effort variant for background paths.
@@ -267,6 +292,8 @@ pub(crate) struct ActivationGuard {
 impl Drop for ActivationGuard {
     fn drop(&mut self) {
         lock(&self.state.activating).remove(&self.task);
+        // Safety net: explicit paths clear the phase (and tell clients) earlier.
+        self.state.store.set_starting(&self.task, None);
     }
 }
 

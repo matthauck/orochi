@@ -350,6 +350,114 @@ async fn prepare_slot_for_pr_checks_out_pull_head() {
 }
 
 #[tokio::test]
+async fn pr_prepare_fetches_only_default_branch_and_pr_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let slot = &repo.slots[0].path;
+    // After the clone, origin moves on: main gets a commit, an unrelated branch appears, and a
+    // PR branches off the new main.
+    write(&remote.join("src/main2.rs"), "fn m() {}\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "main moves"]);
+    let main_sha = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["branch", "unrelated"]);
+    git(&remote, &["switch", "-q", "-c", "feature"]);
+    write(&remote.join("src/pr.rs"), "fn pr() {}\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "pr change"]);
+    let pr_sha = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["update-ref", "refs/pull/3/head", &pr_sha]);
+    git(&remote, &["switch", "-q", "main"]);
+
+    let r = prepare_slot_for_pr(slot, "review/pr-3", 3, "main", &repo.config)
+        .await
+        .unwrap();
+    assert_eq!(git(slot, &["rev-parse", "HEAD"]), pr_sha);
+    assert_eq!(
+        r.base_commit, main_sha,
+        "merge base uses the freshly fetched main"
+    );
+    // The targeted fetch did not pull in other branches.
+    let unrelated = std::process::Command::new("git")
+        .current_dir(slot)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/origin/unrelated",
+        ])
+        .output()
+        .unwrap();
+    assert!(!unrelated.status.success());
+}
+
+#[tokio::test]
+async fn trash_then_purge_leaves_worktree_list_clean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let wt = repo.slots[0].path.parent().unwrap().to_path_buf();
+    let slot = add_slot(&repo.bare_path, &wt, "07", "main").await.unwrap();
+    let trashed = trash_slot(&wt, &slot).unwrap();
+    assert!(!slot.exists(), "name is free at once");
+    assert!(trashed.starts_with(wt.join(TRASH_NAME)));
+    purge_trash(&repo.bare_path, &trashed).await.unwrap();
+    assert!(!trashed.exists());
+    let list = git(&repo.bare_path, &["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("/07"), "{list}");
+    assert!(!list.contains(TRASH_NAME), "{list}");
+    // Leftovers are swept.
+    let slot = add_slot(&repo.bare_path, &wt, "07", "main").await.unwrap();
+    trash_slot(&wt, &slot).unwrap();
+    purge_all_trash(&repo.bare_path, &wt).await.unwrap();
+    assert_eq!(std::fs::read_dir(wt.join(TRASH_NAME)).unwrap().count(), 0);
+    assert!(!git(&repo.bare_path, &["worktree", "list", "--porcelain"]).contains("/07"));
+}
+
+#[tokio::test]
+async fn unchecked_slot_is_populated_once_by_prepare_for_pr() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    git(&remote, &["switch", "-q", "-c", "feature"]);
+    write(&remote.join("src/new.rs"), "fn pr() {}\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "pr change"]);
+    let pr_sha = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["update-ref", "refs/pull/7/head", &pr_sha]);
+    git(&remote, &["switch", "-q", "main"]);
+    git(&remote, &["branch", "-q", "-D", "feature"]);
+
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let wt = repo.slots[0].path.parent().unwrap().to_path_buf();
+    let slot = add_slot_unchecked(&repo.bare_path, &wt, "05", "main")
+        .await
+        .unwrap();
+    assert!(!slot.join("src/lib.rs").exists(), "nothing checked out yet");
+    let r = prepare_slot_for_pr(&slot, "review/pr-7", 7, "main", &repo.config)
+        .await
+        .unwrap();
+    assert_eq!(r.branch, "review/pr-7");
+    assert_eq!(git(&slot, &["rev-parse", "HEAD"]), pr_sha);
+    assert!(slot.join("src/lib.rs").is_file());
+    assert!(slot.join("src/new.rs").is_file());
+    assert_eq!(git(&slot, &["status", "--porcelain"]), "", "clean tree");
+
+    // The same for a plain task branch.
+    let slot2 = add_slot_unchecked(&repo.bare_path, &wt, "06", "main")
+        .await
+        .unwrap();
+    prepare_slot(&slot2, "feat/x", "main", &repo.config)
+        .await
+        .unwrap();
+    assert!(slot2.join("src/lib.rs").is_file());
+    assert_eq!(git(&slot2, &["status", "--porcelain"]), "", "clean tree");
+}
+
+#[tokio::test]
 async fn branch_cleanup_assessment() {
     let tmp = tempfile::tempdir().unwrap();
     let remote = make_remote(tmp.path());

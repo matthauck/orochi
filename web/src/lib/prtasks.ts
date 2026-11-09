@@ -30,3 +30,20 @@ export function prSessionBadge(p: PrView | null, tasks: Record<string, TaskView>
   const kind = sessionKindLabel(t).toLowerCase();
   return { text: kind, title: s ? `${kind} · ${s.text}` : kind, tone: s?.tone ?? 'dim', live: s?.live, taskId: t.id };
 }
+
+/** Label of a PR page button that starts or opens a session of `kind`. */
+export function prTaskLabel(kind: 'review' | 'work', open: TaskView | null, starting: boolean, mine = false): string {
+  if (starting) return 'Starting…';
+  if (open) return kind === 'review' ? (mine ? 'Open self-review' : 'Open review') : 'Open work session';
+  return kind === 'review' ? (mine ? 'Self-review' : 'Start review') : mine ? 'Address feedback' : 'Work on it';
+}
+
+/** `PrView` with `taskId` added to its linked tasks (the POST response, before `pr_updated` arrives). */
+export function withTask(p: PrView, taskId: string): PrView {
+  return p.task_ids.includes(taskId) ? p : { ...p, task_ids: [...p.task_ids, taskId] };
+}
+
+/** What a task that is still starting is doing, for badges and the transcript. */
+export function startingLabel(phase: TaskView['starting']): string | null {
+  return phase === 'worktree' ? 'Preparing worktree…' : phase === 'agent' ? 'Starting agent…' : null;
+}

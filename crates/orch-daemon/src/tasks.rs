@@ -123,6 +123,8 @@ impl AppState {
         let task = self.store.create_task(&new).await?;
         // Held from here (the task becomes visible below) until its session has been spawned.
         let activation = self.begin_activation(&task.id);
+        self.store
+            .set_starting(&task.id, Some(orch_core::StartPhase::Worktree));
         let entry = self
             .store
             .append_transcript(
@@ -149,8 +151,16 @@ impl AppState {
         // Review and PR tasks check out a PR head, so they need a slot of their own now; others
         // start in the shared main checkout unless a worktree was asked for.
         let want_slot = req.worktree || task.kind == TaskKind::Review || task.pr_number.is_some();
-        self.start_task(task.clone(), want_slot, activation).await;
-        Ok(self.store.get_task_view(&task.id).await?)
+        // The git work (worktree lease / PR checkout) and the session spawn run in the
+        // background: the caller gets the task now, with `starting` set. A failure becomes an
+        // errored session plus a transcript note (`fail_start`).
+        let view = self.store.get_task_view(&task.id).await?;
+        let this = self.clone();
+        let started = task.clone();
+        tokio::spawn(async move {
+            this.start_task(started, want_slot, activation).await;
+        });
+        Ok(view)
     }
 
     /// Which harness a new session of `task` uses: the task's own choice, then the repo's
@@ -239,6 +249,7 @@ impl AppState {
         };
         if let Err(e) = self.store.update_task(&task.id, &patch).await {
             tracing::warn!(error = %e, "attach slot failed");
+            self.set_start_phase(&task.id, None).await;
             return;
         }
         let harness = self.harness_name_for(&task).await;
@@ -246,6 +257,7 @@ impl AppState {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(error = %e, "create session failed");
+                self.set_start_phase(&task.id, None).await;
                 return;
             }
         };
@@ -254,7 +266,9 @@ impl AppState {
         let this = self.clone();
         tokio::spawn(async move {
             let _activation = activation;
-            if let Err(e) = this.activate(&task, &slot, &session).await {
+            let res = this.activate(&task, &slot, &session).await;
+            this.set_start_phase(&task.id, None).await;
+            if let Err(e) = res {
                 tracing::warn!(task = %task.id, error = %e, "task activation failed");
                 this.system_note(
                     &task.id,
@@ -396,12 +410,17 @@ impl AppState {
                 },
             )
             .await?;
+        // Branch / base commit changed; the phase flips to `agent` in the same event.
+        self.store
+            .set_starting(&task.id, Some(orch_core::StartPhase::Agent));
         self.emit_task_updated_quiet(&task.id).await;
         self.start_watcher(&task, slot).await;
         let prompt = self.first_prompt(&task.id).await?;
         let _g = self.spawn_lock.lock().await;
+        let spawn_began = std::time::Instant::now();
         self.spawn_session(&task, &slot.path, session, None, prompt, None)
             .await?;
+        tracing::info!(task = %task.id, elapsed_ms = spawn_began.elapsed().as_millis() as u64, "activate: agent spawned");
         Ok(())
     }
 

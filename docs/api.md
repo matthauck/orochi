@@ -40,8 +40,17 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "ship_state": "unpushed|no_pr|in_review",                // optional: only with agent_status done on a work task (see "Agent status")
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
+  "starting": "worktree|agent",    // omitted unless the first session is being prepared (see below)
   "usage": TaskUsage }
 
+// Starting (additive). `POST /api/tasks` (and `POST /api/prs/.../task`) return at once, with the task row and its first
+// message; the worktree lease / PR head checkout and the agent spawn run in the background. `starting` is `worktree`
+// while a slot is leased or created and the branch (the PR head) is checked out, then `agent` while the session is
+// spawned; it is omitted otherwise. In memory only (a restart starts unstarted tasks again). Every change publishes
+// `task_updated`. While `starting` is set and the task has no session, `turn` is `agent`. Progress notes
+// ("getting a worktree…", "creating a new worktree…") land in the transcript; a failure ends as an errored session with
+// a "could not start task" note. Messages sent meanwhile wait for the start and are delivered after it.
+//
 // Agent status (additive). orch appends an instruction to the agent's system prompt: as the very last line of the
 // final reply of every turn, write `orch-status: <status> — <short reason>` with status `needs_input` (asked a
 // question / wants a go-ahead), `done` (work finished, ready for review), `blocked` (cannot continue without
@@ -195,7 +204,7 @@ Request:
 `permission_mode`, `model` and `effort` are optional per-task Claude settings (see "Task settings" below); absent = use the config defaults. `400` for an unknown mode/effort, a blank model, or `bypassPermissions` while the config lacks `allow_bypass_permissions = true`.
 `harness` is optional: `claude` (headless stream-json, the default) or `claude-tmux` (interactive claude in a tmux session you can `orch attach` to). When absent the harness is resolved at session start: `.orch/repo.toml` `default_harness`, then the config's `harnesses.<kind>`, then `default_harness`, then `claude`. The task echoes the explicit choice as `harness`. `400` for an unknown name, or for `claude-tmux` when `tmux` is not installed (a `claude-tmux` default chosen by config instead fails the task start with a `could not start task: tmux not found ...` system note).
 Daemon creates the task, starts a session and sends `prompt` as the first user message. Returns immediately after the task row exists; progress arrives via WS.
-Where it starts: a plain task starts at the **clone root** (`<repos_root>/<host>/<owner>/<repo>`, which holds `.bare/` and `wt/`; it is not a worktree) with no slot, branch or base commit; `wt/main` is a shared checkout of the default branch, fast-forwarded from origin at each start when clean, for reading. The agent takes a worktree itself with Claude Code's `EnterWorktree` tool (see `POST /internal/enter-worktree`). Review and PR tasks (`kind: "review"` or `pr_number` set), and tasks created with `worktree: true`, lease a slot up front and prepare their branch. A slot is never waited for: when every slot is taken the pool grows by one (`wt/NN`), and free slots beyond `pool_size` are removed again later.
+Where it starts: a plain task starts at the **clone root** (`<repos_root>/<host>/<owner>/<repo>`, which holds `.bare/` and `wt/`; it is not a worktree) with no slot, branch or base commit; `wt/main` is a shared checkout of the default branch, fast-forwarded from origin at each start when clean, for reading. The agent takes a worktree itself with Claude Code's `EnterWorktree` tool (see `POST /internal/enter-worktree`). Review and PR tasks (`kind: "review"` or `pr_number` set), and tasks created with `worktree: true`, lease a slot up front and prepare their branch. A slot is never waited for: when every slot is taken the pool grows by one (`wt/NN`), and free slots beyond `max(pool_size, 2 × leased)` are removed again later (the directory is moved to `wt/.trash` at once and deleted in the background).
 `201` -> `TaskView`
 
 ### `GET /api/tasks/:id`

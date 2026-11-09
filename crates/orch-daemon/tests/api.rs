@@ -155,7 +155,21 @@ impl Env {
             )
             .await;
         assert_eq!(st, 201, "{v}");
-        v
+        // The response is immediate (`starting`); wait for the worktree lease.
+        self.wait_slot(v["id"].as_str().unwrap()).await
+    }
+
+    /// Wait until the task holds a slot (its start leases one in the background).
+    async fn wait_slot(&self, id: &str) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..200 {
+            last = self.task(id).await;
+            if last["slot_id"].is_string() {
+                return last;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("task never got a slot: {last}");
     }
 
     async fn task(&self, id: &str) -> Value {
@@ -954,13 +968,14 @@ async fn done_releases_slot_and_trims_the_extra_one() {
     assert!(done["done_at"].is_string());
     assert!(done["slot_id"].is_null());
 
-    // B keeps running in 01; the released slot 00 is beyond pool_size (1) and was removed
+    // B keeps running in 01. One slot is leased, so up to max(pool_size, 2 x 1) = 2 free ones
+    // are kept: the released 00 stays for new work.
     let bv = e.task(&bid).await;
     assert_eq!(bv["slot_name"], "01");
-    // Trimming happens after the reply.
-    wait_for("extra slot removed", || async { !slot.exists() }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(slot.exists(), "free slot within allowance is kept");
     let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
-    assert_eq!(slots.as_array().unwrap().len(), 1, "{slots}");
+    assert_eq!(slots.as_array().unwrap().len(), 2, "{slots}");
     // `done` archives: A is gone from the default list, present under archived
     assert!(done["archived_at"].is_string());
     let (_, list) = e.get("/api/tasks").await;
@@ -989,8 +1004,20 @@ async fn done_releases_slot_and_trims_the_extra_one() {
         .post(&format!("/api/tasks/{bid}/done"), json!({"force": false}))
         .await;
     assert_eq!(st, 200, "{d}");
+    // Nothing leased now: only pool_size (1) free slot is kept, the other (highest name) goes.
+    wait_for("extra slot trimmed", || async {
+        e.get(&format!("/api/repos/{rid}/slots"))
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    })
+    .await;
     let slots = e.get(&format!("/api/repos/{rid}/slots")).await.1;
     assert_eq!(slots[0]["state"], "free");
+    assert_eq!(slots[0]["name"], "00");
 }
 
 #[tokio::test]
@@ -1805,6 +1832,58 @@ async fn extra_slot_with_unsaved_work_is_kept_and_swept_later() {
 }
 
 #[tokio::test]
+async fn trimming_a_slot_does_not_block_a_new_start() {
+    let e = setup_with(FakeHarness::new(), 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let a = e.new_task(&rid, "a").await;
+    let b = e.new_task(&rid, "b").await;
+    let (aid, bid) = (
+        a["id"].as_str().unwrap().to_string(),
+        b["id"].as_str().unwrap().to_string(),
+    );
+    e.wait_turns(&aid, 1).await;
+    e.wait_turns(&bid, 1).await;
+    let bpath = e.slot_path(&rid, &b).await;
+    let trash = bpath.parent().unwrap().join(".trash");
+    // Deleting a trimmed slot's directory blocks until the gate opens.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.purge_gate.lock().unwrap() = Some(gate.clone());
+    // Nothing leased afterwards: only `pool_size` (1) free slot is kept, the other is trimmed.
+    let (st, _) = e.post(&format!("/api/tasks/{aid}/done"), json!({})).await;
+    assert_eq!(st, 200);
+    let (st, _) = e.post(&format!("/api/tasks/{bid}/done"), json!({})).await;
+    assert_eq!(st, 200);
+    let mut moved = false;
+    for _ in 0..100 {
+        if std::fs::read_dir(&trash).map(|d| d.count()).unwrap_or(0) == 1 {
+            moved = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(moved, "the extra slot was moved to .trash");
+    assert!(!bpath.exists(), "its name is free at once");
+    // A new task starts and runs while the deletion is still blocked.
+    let c = e.new_task(&rid, "c").await;
+    let cid = c["id"].as_str().unwrap().to_string();
+    e.wait_turns(&cid, 1).await;
+    assert_eq!(
+        std::fs::read_dir(&trash).unwrap().count(),
+        1,
+        "still not deleted"
+    );
+    gate.add_permits(1);
+    for _ in 0..100 {
+        if std::fs::read_dir(&trash).unwrap().count() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("trash never purged");
+}
+
+#[tokio::test]
 async fn dirty_slot_is_left_alone_and_never_blocks_a_new_task() {
     let e = setup_with(FakeHarness::new(), 1).await;
     let repo = e.add_repo().await;
@@ -2066,7 +2145,7 @@ async fn review_tasks_and_worktree_flag_lease_a_slot_at_creation() {
         )
         .await;
     assert_eq!(st, 201, "{r}");
-    assert!(r["slot_id"].is_string(), "{r}");
+    let r = e.wait_slot(r["id"].as_str().unwrap()).await;
     assert_ne!(r["slot_id"], t["slot_id"]);
 }
 

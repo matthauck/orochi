@@ -69,6 +69,10 @@ pub struct Store {
     subwork: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<orch_core::TaskId, orch_core::SubWorkTracker>>,
     >,
+    /// In-memory start phase per task still being started, served as `TaskView.starting`.
+    starting: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<orch_core::TaskId, orch_core::StartPhase>>,
+    >,
 }
 
 impl Store {
@@ -118,6 +122,25 @@ impl Store {
         g.get(task_id).map(|t| t.snapshot()).unwrap_or_default()
     }
 
+    /// Record (or with `None` clear) the start phase of a task.
+    pub fn set_starting(&self, task_id: &orch_core::TaskId, phase: Option<orch_core::StartPhase>) {
+        let mut g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        match phase {
+            Some(p) => {
+                g.insert(task_id.clone(), p);
+            }
+            None => {
+                g.remove(task_id);
+            }
+        }
+    }
+
+    /// The task's current start phase, if it is still starting.
+    pub fn starting_phase(&self, task_id: &orch_core::TaskId) -> Option<orch_core::StartPhase> {
+        let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(task_id).copied()
+    }
+
     pub(crate) fn settings_config(&self) -> Option<std::sync::Arc<orch_core::Config>> {
         self.settings_cfg.read().ok().and_then(|g| g.clone())
     }
@@ -141,6 +164,7 @@ impl Store {
             pool,
             settings_cfg: Default::default(),
             subwork: Default::default(),
+            starting: Default::default(),
         })
     }
 }

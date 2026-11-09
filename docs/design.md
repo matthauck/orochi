@@ -88,7 +88,7 @@ The root and layout are a template in config, so an existing structure can be ad
 ### Lease lifecycle
 
 0. **Start.** A plain task starts at the clone root with no slot; the agent reads `wt/main` and calls `EnterWorktree` when it wants to change something (a `WorktreeCreate` hook in each clone's `.claude/settings.local.json` routes that to orch, also for a plain `claude` run there). Review/PR tasks lease up front.
-1. **Lease.** Take the first free slot; if none is free the pool grows by one slot (never a queue), and extra slots beyond `pool_size` are trimmed when free. A dirty slot is only reused after I approve resetting it.
+1. **Lease.** Take the first free slot; if none is free the pool grows by one slot (never a queue), and free slots beyond `max(pool_size, 2 × leased slots)` are trimmed (so there is always room for new work; dirty slots never count and are never touched). Trimming moves the directory aside instantly and deletes it in the background, and is skipped while a task is waiting for a slot. A dirty slot is only reused after I approve resetting it.
 2. **Prepare.** `git fetch`, then `git switch -C <branch> origin/<default>` (or the PR head for reviews). Run the repo's `setup` hook (e.g. `cargo fetch`).
 3. **Work.** Sessions run with this slot as cwd. Turn snapshots are written to refs (see diffs).
 4. **Release.** On done: confirm nothing unpushed or unsaved, run `teardown`, `git switch --detach`, `git clean -fdx -e target -e node_modules` (exclusions configurable), mark free.

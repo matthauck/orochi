@@ -2446,6 +2446,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn badge_shows_starting_phase() {
+        use crate::model::{task_badge, Tone};
+        let mut v = task_json("T8", "t", "agent", None, 0);
+        v["starting"] = json!("worktree");
+        let t: TaskView = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(task_badge(&t), ("worktree…".into(), Tone::Agent));
+        v["starting"] = json!("agent");
+        let t: TaskView = serde_json::from_value(v).unwrap();
+        assert_eq!(task_badge(&t), ("starting".into(), Tone::Agent));
+    }
+
+    #[test]
     fn badge_shows_agent_status() {
         use crate::model::{task_badge, Tone};
         let mk = |state: &str, status: Option<&str>| -> TaskView {

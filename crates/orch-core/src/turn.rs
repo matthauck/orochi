@@ -13,6 +13,8 @@ pub struct TurnInputs {
     pub agent_state: Option<AgentState>,
     /// Waiting on others (CI running, reviewer not yet responded). M3.
     pub waiting_on_others: bool,
+    /// The task's first session is still being prepared (worktree / spawn).
+    pub starting: bool,
 }
 
 /// Derive whose move it is.
@@ -21,6 +23,7 @@ pub struct TurnInputs {
 /// - pending permission => Me
 /// - agent running => Agent
 /// - agent waiting/idle/errored/stopped (finished turn) => Me
+/// - starting (first session being prepared) => Agent
 /// - no session yet => Me (ready for a prompt); holding no worktree slot does not matter
 ///   (tasks start at the clone root and take worktrees on demand)
 /// - otherwise, if waiting on others (CI/review) => Others
@@ -30,6 +33,9 @@ pub fn derive_turn(i: &TurnInputs) -> Turn {
     }
     if i.pending_permission {
         return Turn::Me;
+    }
+    if i.starting && i.agent_state.is_none() {
+        return Turn::Agent;
     }
     match i.agent_state {
         Some(AgentState::Running) => Turn::Agent,
@@ -57,6 +63,15 @@ mod tests {
 
     fn base() -> TurnInputs {
         TurnInputs::default()
+    }
+
+    #[test]
+    fn starting_without_session_is_agent() {
+        let i = TurnInputs {
+            starting: true,
+            ..base()
+        };
+        assert_eq!(derive_turn(&i), Turn::Agent);
     }
 
     #[test]

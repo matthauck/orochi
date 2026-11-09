@@ -274,6 +274,17 @@ export function createMockApi(): Api {
     void reply(tid, texts.join('\n\n'));
   }
 
+  /** A task that needs a worktree: `starting` is `worktree` for ~1.5s, then `agent` for ~0.5s, then it runs. */
+  async function startSim(tid: string, prompt: string) {
+    setTask(tid, { starting: 'worktree', slot_id: null, slot_name: null, agent_state: null, turn: 'agent' });
+    push(tid, { type: 'system', level: 'info', text: 'getting a worktree…' });
+    await sleep(1500);
+    setTask(tid, { starting: 'agent', slot_id: `S-${tid}`, slot_name: '00' });
+    await sleep(500);
+    delete tasks[tid].starting;
+    await reply(tid, prompt);
+  }
+
   async function reply(tid: string, userText: string) {
     const gen = (gens[tid] = (gens[tid] ?? 0) + 1);
     const alive = () => gens[tid] === gen;
@@ -503,8 +514,9 @@ export function createMockApi(): Api {
       versions[tid] = { '0': {}, live: {} };
       emit({ type: 'task_updated', task: { ...tasks[tid] } });
       push(tid, { type: 'user_message', text: prompt, queued: false });
-      void reply(tid, prompt);
-      return { ...tasks[tid] };
+      void startSim(tid, prompt);
+      const t0 = { ...tasks[tid] };
+      return t0;
     },
   });
 
@@ -598,8 +610,17 @@ export function createMockApi(): Api {
       const settings = validateMockSettings(r);
       mkTask(tid, title, r.repo_id, `me/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`, 'agent', 'running', 0, { kind: r.kind ?? 'work', ...settings });
       versions[tid] = { '0': {}, live: {} };
-      emit({ type: 'task_updated', task: { ...tasks[tid] } });
       push(tid, { type: 'user_message', text: r.prompt, queued: false });
+      if (r.kind === 'review') {
+        tasks[tid].starting = 'worktree';
+        tasks[tid].agent_state = null;
+        tasks[tid].slot_id = null;
+        emit({ type: 'task_updated', task: { ...tasks[tid] } });
+        const first = { ...tasks[tid] };
+        void startSim(tid, r.prompt);
+        return first;
+      }
+      emit({ type: 'task_updated', task: { ...tasks[tid] } });
       void reply(tid, r.prompt);
       return { ...tasks[tid] };
     },

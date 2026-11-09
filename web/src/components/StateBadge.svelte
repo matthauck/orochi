@@ -1,7 +1,8 @@
 <script lang="ts">
-  import type { AgentState, AgentStatus, ShipState, TaskKind, Turn } from '../lib/types';
-  let { state = null, turn = null, question = false, status = null, reason = null, kind = null, ship = null }: {
-    state?: AgentState | null; turn?: Turn | null; question?: boolean; status?: AgentStatus | null; reason?: string | null; kind?: TaskKind | null; ship?: ShipState | null;
+  import type { AgentState, AgentStatus, ShipState, StartPhase, TaskKind, Turn } from '../lib/types';
+  import { startingLabel } from '../lib/prtasks';
+  let { state = null, turn = null, question = false, status = null, reason = null, kind = null, ship = null, starting = null }: {
+    state?: AgentState | null; turn?: Turn | null; question?: boolean; status?: AgentStatus | null; reason?: string | null; kind?: TaskKind | null; ship?: ShipState | null; starting?: StartPhase | null;
   } = $props();
   const statusLabel: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked', waiting: 'Waiting' };
   // A finished work task whose changes are not on GitHub yet is not ready for review.
@@ -19,9 +20,10 @@
   };
 </script>
 
-{#if state && verdict}<span class="b v-{verdict}" class:v-ship={shipWarn} class:v-wait={status === 'done' && kind !== 'review' && ship === 'in_review'} title={reason ?? ''}><i></i>{verdict === 'done' ? doneLabel : statusLabel[verdict]}{#if reason}<span class="why"> · {reason}</span>{/if}</span>
+{#if starting}<span class="b s-starting" role="status"><span class="spin" aria-hidden="true"></span>{startingLabel(starting)}</span>
+{:else if state && verdict}<span class="b v-{verdict}" class:v-ship={shipWarn} class:v-wait={status === 'done' && kind !== 'review' && ship === 'in_review'} title={reason ?? ''}><i></i>{verdict === 'done' ? doneLabel : statusLabel[verdict]}{#if reason}<span class="why"> · {reason}</span>{/if}</span>
 {:else if state}<span class="b s-{state}"><i></i>{state === 'waiting_permission' && question ? 'Has a question' : label[state]}</span>{/if}
-{#if turn === 'me'}<span class="b t-me">Your turn</span>{/if}
+{#if turn === 'me' && !starting}<span class="b t-me">Your turn</span>{/if}
 
 <style>
   .b {
@@ -50,5 +52,8 @@
   .v-waiting i { background: var(--fg-faint); }
   .why { font-weight: 400; overflow: hidden; text-overflow: ellipsis; max-width: 38ch; }
   .t-me { background: var(--accent); color: var(--accent-fg); }
+  .s-starting { background: var(--accent-soft); color: var(--accent); }
+  .spin { width: 10px; height: 10px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes pulse { 50% { opacity: 0.3; } }
 </style>

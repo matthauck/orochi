@@ -188,7 +188,11 @@ FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
 
-fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewRow> {
+fn view_from_row(
+    r: &SqliteRow,
+    cfg: Option<&orch_core::Config>,
+    starting: Option<orch_core::StartPhase>,
+) -> Result<ViewRow> {
     let task = task_from_row(r)?;
     let agent_state: Option<AgentState> = r
         .try_get::<Option<String>, _>("agent_state")?
@@ -200,6 +204,7 @@ fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewR
         pending_permission: pending > 0,
         agent_state,
         waiting_on_others: false,
+        starting: starting.is_some(),
     });
     let waiting_since = if turn == Turn::Me {
         let oldest = parse_ts_opt(r.try_get("oldest_pending")?)?;
@@ -239,6 +244,7 @@ fn view_from_row(r: &SqliteRow, cfg: Option<&orch_core::Config>) -> Result<ViewR
                 )
             }),
             activity: Default::default(),
+            starting,
             usage: TaskUsage::new(
                 &Usage {
                     input_tokens: r.try_get::<i64, _>("u_input")? as u64,
@@ -390,7 +396,10 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref()
-            .map(|r| view_from_row(r, self.settings_config().as_deref()))
+            .map(|r| {
+                let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
+                view_from_row(r, self.settings_config().as_deref(), starting)
+            })
             .transpose()?
             .map(|mut r| {
                 r.view.activity = self.subwork_activity(&r.view.task.id);
@@ -418,7 +427,8 @@ impl Store {
             .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {
-            let mut v = view_from_row(r, self.settings_config().as_deref())?;
+            let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
+            let mut v = view_from_row(r, self.settings_config().as_deref(), starting)?;
             v.view.activity = self.subwork_activity(&v.view.task.id);
             if filter.turn.map_or(true, |t| t == v.view.turn) {
                 out.push(v);
