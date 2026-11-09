@@ -25,6 +25,10 @@ Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `
 - Never panic in request paths; no `unwrap` outside tests.
 - Tests that touch git/sqlite must use `tempfile` and never the user's real `~/.config/orch` or data dir (set `ORCH_DATA_DIR`/`ORCH_CONFIG` or pass paths).
 
+## Git history
+
+`main` is linear: no merge commits. Rebase a branch (including agent worktree branches) onto `main` and land it with `git merge --ff-only` or `git cherry-pick`; never a plain `git merge` or `git pull` that creates a merge commit (use `git pull --rebase`). Squash fixup commits before landing; each commit on `main` should build and pass the checks below.
+
 ## Commands
 
 ```sh
