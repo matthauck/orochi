@@ -274,6 +274,10 @@
       e.preventDefault();
       e.stopPropagation();
       if (!e.isComposing) el?.blur();
+    } else if (e.key === 'ArrowLeft' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && el && el.selectionStart === 0 && el.selectionEnd === 0) {
+      // ← with the caret at the very start leaves the box (like `claude agents`); the draft stays.
+      e.preventDefault();
+      el.blur();
     } else if (e.key === 'c' && e.ctrlKey && !e.metaKey && !e.altKey && running && el && el.selectionStart === el.selectionEnd) {
       // ctrl-c with nothing selected interrupts (with a selection it stays a copy; cmd-c always copies)
       e.preventDefault();
@@ -367,9 +371,9 @@
     <div class="bar">
       <span class="hint">
         {#if running}
-          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
+          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
-          <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd> leave
+          <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd>/<kbd>←</kbd> leave
         {:else}
           <kbd>i</kbd> to type
         {/if}

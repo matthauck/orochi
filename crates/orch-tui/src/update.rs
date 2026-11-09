@@ -2005,6 +2005,16 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 }
                 m.overlay = Some(Overlay::Input(st));
             }
+            // ← in an empty message box leaves it (like `claude agents`; the box has no cursor).
+            KeyCode::Left
+                if matches!(st.kind, InputKind::Message(_))
+                    && st.buf.is_empty()
+                    && k.modifiers.is_empty() =>
+            {
+                if let InputKind::Message(t) = &st.kind {
+                    m.composers.remove(t);
+                }
+            }
             KeyCode::Esc => match &st.kind {
                 // Agent idle (or an interrupt already sent): Esc leaves the input, keeping the draft.
                 InputKind::Message(t) => {
@@ -2598,6 +2608,7 @@ pub(crate) mod tests {
                 "esc" => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
                 "backspace" => KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
                 "tab" => KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                "left" => KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
                 t if t.starts_with("ctrl-") => KeyEvent::new(
                     KeyCode::Char(t.chars().last().unwrap()),
                     KeyModifiers::CONTROL,
@@ -2960,6 +2971,21 @@ pub(crate) mod tests {
         assert!(
             matches!(&fx[..], [Effect::SendMessage { task, text, .. }] if task == "T1" && text == "also handle q")
         );
+        assert!(m.composers.is_empty());
+    }
+
+    #[test]
+    fn left_leaves_an_empty_message_input_only() {
+        let mut m = sample_model();
+        press(&mut m, "enter i");
+        type_text(&mut m, "x");
+        press(&mut m, "left");
+        assert!(
+            matches!(&m.overlay, Some(Overlay::Input(_))),
+            "a draft keeps the box open"
+        );
+        press(&mut m, "backspace left");
+        assert!(m.overlay.is_none());
         assert!(m.composers.is_empty());
     }
 
