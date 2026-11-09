@@ -1,10 +1,10 @@
 //! Live, read-only smoke test against github.com using the local `gh` login.
 //! Run with: cargo test -p orch-forge --test live -- --ignored --nocapture
 //!
-//! WARNING: see the "Hard rule: live GitHub" section of CLAUDE.md. Never run anything against
-//! the `example-org` org. This test always applies the default exclude list (`example-org`), which adds
-//! `-org:example-org -user:example-org` to every search and refuses example-org per-repo calls. Agents must not
-//! run it at all.
+//! It refuses to run unless `ORCH_LIVE_EXCLUDE_OWNERS` is set: a comma-separated list of
+//! owners/orgs it must never touch (`-` for none). They become `exclude_owners`, which adds
+//! `-org:`/`-user:` qualifiers to every search and refuses their per-repo calls. Agents must not
+//! run it at all (see CLAUDE.md).
 
 use orch_forge::*;
 
@@ -12,8 +12,14 @@ use orch_forge::*;
 #[ignore]
 async fn lists_my_involved_prs_read_only() {
     let mut cfg = GitHubConfig::new("github.com");
-    // Same default as `ForgeConfig::exclude_owners`; do not remove (CLAUDE.md hard rule).
-    cfg.exclude_owners = vec!["example-org".into()];
+    let excl = std::env::var("ORCH_LIVE_EXCLUDE_OWNERS")
+        .expect("set ORCH_LIVE_EXCLUDE_OWNERS (comma-separated owners to never touch, or -)");
+    cfg.exclude_owners = excl
+        .split(',')
+        .map(str::trim)
+        .filter(|o| !o.is_empty() && *o != "-")
+        .map(String::from)
+        .collect();
     let f = GitHubForge::from_config(&cfg).await.expect("gh auth token");
     let me = f.current_user().await.unwrap();
     let prs = f.search_prs(PrQuery::Author).await.unwrap();

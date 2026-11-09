@@ -211,8 +211,7 @@ pub struct ForgeConfig {
     pub enabled: bool,
     /// Owner/org logins (case-insensitive) that never reach this forge's API: searches add
     /// `-org:`/`-user:` qualifiers, results and notifications are dropped, per-repo calls are
-    /// refused, and the daemon purges stored data for them. Default `["example-org"]`; setting it
-    /// explicitly replaces the default (an empty list disables exclusion).
+    /// refused, and the daemon purges stored data for them. Empty by default.
     pub exclude_owners: Vec<String>,
 }
 
@@ -236,7 +235,7 @@ impl Default for ForgeConfig {
             token: None,
             poll_interval_secs: 0,
             enabled: true,
-            exclude_owners: vec!["example-org".into()],
+            exclude_owners: Vec::new(),
         }
     }
 }
@@ -390,7 +389,7 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 # kind = "github"
 # host = "github.com"
 # poll_interval_secs = 0
-# exclude_owners = ["example-org"]
+# exclude_owners = ["some-org"]    # orgs/users orch must never query
 
 ## ---- Push notifications via ntfy (off until you uncomment this) ----
 # [notifications]
@@ -547,9 +546,8 @@ ci_failed = false
         assert!(c.forges[0].enabled);
         assert_eq!(c.forges[0].kind, "github");
         assert!(!c.forges[1].enabled);
-        // Default exclude list applies when omitted.
-        assert_eq!(c.forges[0].exclude_owners, vec!["example-org".to_string()]);
-        assert!(c.forges[0].is_excluded("EXAMPLE-ORG"));
+        // Nothing is excluded unless configured.
+        assert!(c.forges[0].exclude_owners.is_empty());
         assert_eq!(c.notifications.backend, "ntfy");
         assert_eq!(c.notifications.ntfy_url, "https://ntfy.sh");
         assert!(!c.notifications.kinds.ci_failed);
@@ -605,12 +603,12 @@ ci_failed = false
     }
 
     #[test]
-    fn exclude_owners_explicit_replaces_default() {
+    fn exclude_owners_is_case_insensitive() {
         let c = Config::from_toml(
             "[[forge]]\nid = \"a\"\nexclude_owners = [\"Foo\"]\n[[forge]]\nid = \"b\"\nexclude_owners = []",
         )
         .unwrap();
-        assert!(c.forges[0].is_excluded("foo") && !c.forges[0].is_excluded("example-org"));
+        assert!(c.forges[0].is_excluded("FOO") && !c.forges[0].is_excluded("bar"));
         assert!(c.forges[1].exclude_owners.is_empty());
     }
     #[test]
@@ -629,7 +627,7 @@ ci_failed = false
             .join("\n");
         let c = Config::from_toml(&all).unwrap();
         assert_eq!(c.forges.len(), 1);
-        assert_eq!(c.forges[0].exclude_owners, vec!["example-org".to_string()]);
+        assert_eq!(c.forges[0].exclude_owners, vec!["some-org".to_string()]);
         assert_eq!(c.notifications.backend, "ntfy");
         assert_eq!(c.pool_size, 3);
         // Forge block only.

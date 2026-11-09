@@ -26,7 +26,7 @@ Test counts after the M5 polish and the tmux adapter: 234 Rust tests (clippy `-D
 - Rules don't fire on a forge's first sync. Rule firings skipped for lack of capacity aren't retried.
 - The agent token is defence in depth, not a sandbox: sessions run as your user.
 - The task header's PR link for a real task linked to a real PR is untested. Real PRs only map to a repo when that repo is registered with `orch repo add`.
-- `example-org` is excluded by default (`exclude_owners` per `[[forge]]`, default `["example-org"]`): searches add `-org:`/`-user:` qualifiers, results are dropped, per-repo forge calls fail with `Excluded` before any request, webhooks/`repo add` are refused, and stored data is purged at startup. Setting `exclude_owners` replaces the default. Only fakes/mock servers are used in tests.
+- Owners can be excluded (`exclude_owners` per `[[forge]]`, empty by default): searches add `-org:`/`-user:` qualifiers, results are dropped, per-repo forge calls fail with `Excluded` before any request, webhooks/`repo add` are refused, and stored data is purged at startup. Only fakes/mock servers are used in tests.
 - Web-side details: [integration-findings.md](integration-findings.md).
 
 ## Try it

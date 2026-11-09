@@ -36,4 +36,4 @@ cargo fmt --all
 
 ## Hard rule: live GitHub
 
-Never run anything against the `example-org` GitHub org: no polls, API calls, live tests (`--ignored`), clones or pushes touching example-org/* repos. `involves:@me` searches reach example-org PRs, so do not run the forge live test or a forge-enabled daemon against github.com unless it is scoped to exclude that org. When in doubt, skip the live check and use the fakes.
+Do not run anything against live GitHub: no polls, API calls, live tests (`--ignored`), clones or pushes against real repos. Use the fakes (`orch_forge::fake`, mock servers). A git-ignored `CLAUDE.local.md` may name orgs that must never be touched; it takes precedence. When in doubt, skip the live check.

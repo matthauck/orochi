@@ -163,7 +163,7 @@ async fn setup_with(fake_harness: FakeHarness) -> Env {
     );
     tokio::spawn(orch_daemon::serve_tcp(state.clone(), listener));
     let forge = FakeForge::new("me");
-    state.register_forge(ForgeConfig::default(), connector(forge.clone()));
+    state.register_forge(excluding_forge(), connector(forge.clone()));
     Env {
         _tmp: tmp,
         state,
@@ -1330,11 +1330,11 @@ async fn poll_never_fetches_or_mirrors_excluded_owner_and_webhook_is_ignored() {
         detail_owners: Arc::default(),
     };
     let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    // Default ForgeConfig excludes "example-org" (case-insensitive).
+    // `excluding_forge` excludes "example-org" (case-insensitive).
     let rt = e.state.register_forge(
         ForgeConfig {
             id: "spy".into(),
-            ..ForgeConfig::default()
+            ..excluding_forge()
         },
         spy_connector(spy.clone(), connects.clone()),
     );
@@ -1342,11 +1342,15 @@ async fn poll_never_fetches_or_mirrors_excluded_owner_and_webhook_is_ignored() {
     {
         let owners = spy.detail_owners.lock().unwrap();
         assert!(!owners.is_empty());
-        assert!(owners.iter().all(|o| !o.eq_ignore_ascii_case("example-org")));
+        assert!(owners
+            .iter()
+            .all(|o| !o.eq_ignore_ascii_case("example-org")));
     }
     let all = e.state.store.list_prs(&Default::default()).await.unwrap();
     assert!(all.iter().any(|p| p.forge == "spy" && p.owner == "acme"));
-    assert!(all.iter().all(|p| !p.owner.eq_ignore_ascii_case("example-org")));
+    assert!(all
+        .iter()
+        .all(|p| !p.owner.eq_ignore_ascii_case("example-org")));
 
     // A webhook for the excluded owner is dropped before any connect or re-poll.
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1408,7 +1412,7 @@ async fn repo_add_refuses_excluded_owner_for_configured_forge_host() {
     let config = Config {
         repos_root: tmp.path().join("src"),
         data_dir: Some(tmp.path().join("data")),
-        forges: vec![ForgeConfig::default()],
+        forges: vec![excluding_forge()],
         ..Config::default()
     };
     let store = Store::open_in_memory().await.unwrap();
@@ -1441,7 +1445,7 @@ async fn startup_purge_removes_excluded_owner_data() {
     let tmp = tempfile::tempdir().unwrap();
     let config = Config {
         data_dir: Some(tmp.path().join("data")),
-        forges: vec![ForgeConfig::default()],
+        forges: vec![excluding_forge()],
         ..Config::default()
     };
     let store = Store::open_in_memory().await.unwrap();
@@ -1867,4 +1871,12 @@ async fn remove_team_request_with_unknown_membership_allows_any_requested_team()
     let (st, v) = e.post(&rm_path(13), json!({"team": "notmine"})).await;
     assert_eq!(st, 200, "{v}");
     assert!(team_items(&e).await.is_empty());
+}
+
+/// The default forge config with `example-org` on its exclude list.
+fn excluding_forge() -> ForgeConfig {
+    ForgeConfig {
+        exclude_owners: vec!["example-org".into()],
+        ..ForgeConfig::default()
+    }
 }

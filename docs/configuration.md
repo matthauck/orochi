@@ -45,9 +45,9 @@ id = "github"
 kind = "github"
 host = "github.com"          # or a GHE host; optional api_url / graphql_url overrides
 poll_interval_secs = 0     # default: manual only (refresh button); 300 = every 5 minutes
-# Owners/orgs (case-insensitive) that never reach the forge API. Default ["example-org"] even if
-# omitted; setting it replaces the default, and [] disables exclusion.
-exclude_owners = ["example-org"]
+# Owners/orgs (case-insensitive) that never reach the forge API: searches exclude them, their
+# repos cannot be added, and stored data for them is purged at startup. Default: none.
+exclude_owners = ["some-org"]
 
 [notifications]
 backend = "ntfy"             # "none" (default) | "ntfy" | "macos"

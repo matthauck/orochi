@@ -237,7 +237,7 @@ host = "github.com"            # or a GHE host, e.g. "ghe.example.com"
 # token = "ghp_..."            # optional; else GH_TOKEN/GITHUB_TOKEN (GH_ENTERPRISE_TOKEN for GHE), else `gh auth token --hostname <host>`
 poll_interval_secs = 0         # default 0 = manual only; e.g. 300 = every 5 minutes
 enabled = true                 # default true; set false to keep the entry but not poll
-exclude_owners = ["example-org"]    # case-insensitive owner/org logins; default ["example-org"] when omitted.
+exclude_owners = ["some-org"]    # case-insensitive owner/org logins; default [] (none) when omitted.
                                # Setting it replaces the default; [] is allowed (no exclusion).
 ```
 
