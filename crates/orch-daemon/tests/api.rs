@@ -1,6 +1,6 @@
 //! Integration tests: real HTTP server on an ephemeral port, FakeHarness, tempdir git repos.
 
-use orch_core::{Config, TaskId};
+use orch_core::{AgentState, Config, TaskId, TranscriptKind};
 use orch_daemon::{AppState, DaemonInfo};
 use orch_harness::fake::FakeHarness;
 use orch_harness::HarnessEvent;
@@ -1183,6 +1183,64 @@ async fn restart_denies_stale_permissions() {
     let rec = e.store.get_permission(&perm.id).await.unwrap();
     assert_eq!(rec.decision, Some(orch_core::Decision::Deny));
     assert_eq!(rec.message.as_deref(), Some("daemon restarted"));
+}
+
+/// A turn cut off by a clean shutdown is continued on the next start; one cut off by a crash
+/// (no `shutdown_all`) is marked errored.
+#[tokio::test]
+async fn restart_mid_turn_continues_after_clean_shutdown_errors_after_crash() {
+    for clean in [true, false] {
+        let e = setup().await;
+        let repo = e.add_repo().await;
+        let t = e
+            .new_task(repo["repo"]["id"].as_str().unwrap(), "first")
+            .await;
+        let tid = t["id"].as_str().unwrap().to_string();
+        e.wait_turns(&tid, 1).await;
+        let task_id = TaskId(tid.clone());
+        if clean {
+            e.state.shutdown_all().await;
+        }
+        // The turn was still running when the daemon went away.
+        let session = e
+            .store
+            .latest_session_for_task(&task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        e.store
+            .update_session_state(&session.id, AgentState::Running)
+            .await
+            .unwrap();
+        let tmp = e._tmp.path().to_path_buf();
+        let state2 = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+        state2.recover().await.unwrap();
+        let notes: Vec<String> = e
+            .store
+            .list_transcript(&task_id, 0, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|x| match x.kind {
+                TranscriptKind::System { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        if clean {
+            assert!(
+                notes.iter().any(|n| n.contains("resuming the turn")),
+                "{notes:?}"
+            );
+            e.wait_turns(&tid, 2).await;
+        } else {
+            assert!(
+                notes.iter().any(|n| n.contains("unexpectedly")),
+                "{notes:?}"
+            );
+            assert_eq!(e.task(&tid).await["agent_state"], "errored");
+            assert_eq!(e.task(&tid).await["turn_count"], 1);
+        }
+    }
 }
 
 /// Minimal WebSocket client (no extra deps): handshake + unmasked server text frames.

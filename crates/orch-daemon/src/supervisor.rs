@@ -704,6 +704,15 @@ impl AppState {
     /// Graceful daemon shutdown: stop every process, leave DB state marked active.
     pub async fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        // Tells the next start that turns cut off now were stopped on purpose (resume them),
+        // not by a crash (mark them errored). Written first: a slow shutdown still counts.
+        let marker = self.clean_shutdown_marker();
+        if let Some(dir) = marker.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&marker, b"") {
+            tracing::warn!(error = %e, "could not write clean-shutdown marker");
+        }
         let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         futures::future::join_all(
             handles
@@ -716,9 +725,19 @@ impl AppState {
         }
     }
 
+    /// `<data_dir>/clean-shutdown`: present iff the previous daemon stopped via
+    /// [`shutdown_all`](Self::shutdown_all).
+    fn clean_shutdown_marker(&self) -> std::path::PathBuf {
+        self.info.data_dir.join("clean-shutdown")
+    }
+
     /// On startup: resolve stale permissions and bring active sessions back with `--resume`.
+    /// A turn that was running when the daemon stopped is continued after a clean shutdown
+    /// (restart / upgrade) and marked errored after a crash (it might be what crashed it).
     pub async fn recover(self: &Arc<Self>) -> ApiResult<()> {
+        let clean = std::fs::remove_file(self.clean_shutdown_marker()).is_ok();
         self.deny_stale_permissions().await;
+        let mut to_continue: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
         let mut latest: std::collections::HashMap<TaskId, Session> = Default::default();
         for s in self.store.list_active_sessions().await? {
             latest.insert(s.task_id.clone(), s);
@@ -734,14 +753,19 @@ impl AppState {
                 self.start_watcher(&task, slot).await;
             }
             if matches!(s.state, AgentState::Running | AgentState::WaitingPermission) {
-                self.system_note(
-                    &task.id,
-                    Some(&s.id),
-                    SystemLevel::Warning,
-                    "daemon restarted while a turn was in progress; the turn was interrupted",
-                )
-                .await;
-                // Messages queued behind that turn only lived in memory: hand them back.
+                let (level, note) = if clean {
+                    (
+                        SystemLevel::Warning,
+                        "daemon restarted while a turn was in progress; resuming the turn",
+                    )
+                } else {
+                    (
+                        SystemLevel::Error,
+                        "daemon stopped unexpectedly while a turn was in progress; the turn was interrupted",
+                    )
+                };
+                self.system_note(&task.id, Some(&s.id), level, note).await;
+                // Messages queued behind that turn only lived in memory.
                 let stale: Vec<(u64, String)> = self
                     .store
                     .list_transcript(&task.id, 0, None)
@@ -758,10 +782,16 @@ impl AppState {
                         _ => None,
                     })
                     .collect();
-                self.withdraw_entries(&task.id, stale, WithdrawReason::SessionEnded)
-                    .await;
-                self.set_agent_state(&s.id, &task.id, AgentState::Idle)
-                    .await;
+                if clean {
+                    // Continued below; the queued messages stay queued behind it.
+                    to_continue.push((task.id.clone(), stale));
+                } else {
+                    self.withdraw_entries(&task.id, stale, WithdrawReason::SessionEnded)
+                        .await;
+                    // The turn died unfinished: show it as an error (badge + inbox), not idle.
+                    self.set_agent_state(&s.id, &task.id, AgentState::Errored)
+                        .await;
+                }
             }
             let Some(hid) = s.harness_session_id.clone() else {
                 continue;
@@ -796,9 +826,46 @@ impl AppState {
                     .await;
             }
         }
+        for (task_id, stale) in to_continue {
+            match self
+                .send_message(&task_id, CONTINUE_AFTER_RESTART.into())
+                .await
+            {
+                Ok(_) => {
+                    // Still `queued` in the transcript: hold them again behind the new turn.
+                    if let Some(h) = self.session_handle(&task_id) {
+                        lock(&h.held).extend(stale);
+                        if !h.running() {
+                            let _ = h.tx.send(Cmd::DeliverHeld);
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(task = %task_id, error = %e, "continue after restart failed");
+                    self.withdraw_entries(&task_id, stale, WithdrawReason::SessionEnded)
+                        .await;
+                    if let Ok(Some(s)) = self.store.latest_session_for_task(&task_id).await {
+                        self.system_note(
+                            &task_id,
+                            Some(&s.id),
+                            SystemLevel::Error,
+                            format!("could not resume the interrupted turn: {e}"),
+                        )
+                        .await;
+                        self.set_agent_state(&s.id, &task_id, AgentState::Errored)
+                            .await;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
+
+/// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).
+const CONTINUE_AFTER_RESTART: &str = "The orch daemon restarted while you were working, which \
+    interrupted your turn. Continue where you left off; check the state of anything you were in \
+    the middle of (a command, a push) before redoing it.";
 
 struct Runner {
     state: Arc<AppState>,

@@ -65,7 +65,7 @@ The daemon runs on whatever host is always on (dev box, home server or laptop) a
 - **API.** JSON over HTTP for commands, a WebSocket for the live event stream, and the same over a Unix socket for local clients and hooks.
 - **Event bus.** Harness events, fs changes, forge events and rule firings flow through one in-process bus; state changes are persisted, then broadcast.
 - **Storage.** SQLite (WAL) for tasks, sessions, inbox, comments and PR mirror; git refs for snapshots; transcripts stay in the harness's own files, referenced by session id.
-- **Supervision.** Sessions survive client disconnects. On daemon restart, sessions marked active are resumed with `--resume`; idle sessions are reaped after a configurable time and resumed on the next message.
+- **Supervision.** Sessions survive client disconnects. On daemon restart, sessions marked active are resumed with `--resume` (a turn that was running when the daemon stopped is continued with a short "the daemon restarted, continue" message after a clean shutdown, with a warning note and any queued messages kept behind it; after a crash it is marked errored with an error note instead, since it might be what crashed the daemon. `shutdown_all` leaves `<data_dir>/clean-shutdown` for the next start to tell the two apart); idle sessions are reaped after a configurable time and resumed on the next message.
 - **Runs as** a user service (systemd user unit or launchd agent).
 
 ## Repo layout and the worktree pool
