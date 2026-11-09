@@ -711,6 +711,17 @@ export function createMockApi(): Api {
       held[tid] = list.filter((x) => x !== seq);
       return { restored: withdrawHeld(tid, [seq], 'withdraw') };
     },
+    async steerQueuedMessage(tid, seq) {
+      get(tid);
+      const list = held[tid] ?? [];
+      const e = transcripts[tid].find((x) => x.seq === seq);
+      if (!list.includes(seq) || !e || e.type !== 'user_message') throw new ApiError(409, 'conflict', 'message is not queued (already delivered or withdrawn)');
+      held[tid] = list.filter((x) => x !== seq);
+      e.queued = false;
+      e.steered = true;
+      emit({ type: 'transcript_appended', entry: { ...e } });
+      return { queued: false, entry: { ...e } };
+    },
     async archiveTask(tid) {
       const t = get(tid);
       if (!t.done_at) {

@@ -236,6 +236,17 @@ pub async fn withdraw_message(
     Ok(Json(json!({"restored": [r]})))
 }
 
+pub async fn steer_queued_message(
+    State(s): State<Arc<AppState>>,
+    Path((id, seq)): Path<(String, u64)>,
+) -> ApiResult<(axum::http::StatusCode, Json<Value>)> {
+    let entry = s.steer_queued_message(&TaskId(id), seq).await?;
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(json!({"queued": false, "entry": entry})),
+    ))
+}
+
 #[derive(Deserialize, Default)]
 struct DoneReq {
     #[serde(default)]

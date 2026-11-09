@@ -152,6 +152,8 @@ export interface Api {
   interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Take back one queued message (409 if it was already delivered). */
   withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
+  /** Write one queued (held) message to the agent now (409 if it is not held any more). */
+  steerQueuedMessage(id: string, seq: number): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   /** Finish (if not done) and hide; 409 on unsaved work unless `force`. */
   archiveTask(id: string, force?: boolean): Promise<TaskView>;
   unarchiveTask(id: string): Promise<TaskView>;
@@ -370,6 +372,7 @@ export function createHttpApi(): Api {
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
+    steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),
     archiveTask: (id, force = false) => req('POST', `/api/tasks/${id}/archive`, { force }),
     unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),
     deleteTask: (id, dryRun) => req('DELETE', `/api/tasks/${id}${qs({ dry_run: dryRun || undefined })}`),

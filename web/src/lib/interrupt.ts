@@ -22,6 +22,40 @@ export function appendRestored(current: string, texts: readonly string[]): strin
   return parts.join('\n\n');
 }
 
+/**
+ * The text of the last user prompt when an interrupt left the agent without having answered it
+ * (no assistant text after it), else null. Queued/withdrawn messages never count as "the last
+ * prompt": they were not delivered. The agent did receive the prompt; this only lets the user
+ * edit and resend it (Claude Code's "snap back").
+ */
+export function snapBackPrompt(entries: readonly TranscriptEntry[] | undefined): string | null {
+  const list = entries ?? [];
+  let last = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i];
+    if (e.type === 'user_message' && !e.queued && !e.withdrawn) {
+      last = i;
+      break;
+    }
+  }
+  if (last < 0) return null;
+  for (let i = last + 1; i < list.length; i++) {
+    const e = list[i];
+    // Any answer or action (a tool call may already have edited files) means it is too late to snap back.
+    if ((e.type === 'assistant_text' && e.text.trim()) || e.type === 'tool_use') return null;
+  }
+  const first = list[last];
+  if (first.type !== 'user_message' || !first.text.trim()) return null;
+  return first.text;
+}
+
+/** Restored (held) texts, then the snapped-back prompt unless the box already contains it. */
+export function restoreWithSnap(current: string, texts: readonly string[], snap: string | null): string {
+  const next = appendRestored(current, texts);
+  if (!snap || next.includes(snap.trim())) return next;
+  return appendRestored(next, [snap]);
+}
+
 /** Detects the same key pressed twice within `windowMs` (a third press starts a new pair). */
 export class DoubleKey {
   private last = 0;

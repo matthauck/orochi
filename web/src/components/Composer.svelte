@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { completionsFor, interrupt, sendMessage, store, ui, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
+  import { completionsFor, interrupt, sendMessage, store, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
   import { canSendMessage, imageCountLabel, imageFiles, imageItems, planAdd } from '../lib/attachments';
-  import { appendRestored, queuedOf } from '../lib/interrupt';
+  import { queuedOf, restoreWithSnap } from '../lib/interrupt';
   import { acceptSlash, filterSlash, moveSelection, slashTrigger } from '../lib/slash';
   import { splitCommentRefs } from '../lib/comments';
   import CommentChip from './CommentChip.svelte';
@@ -55,10 +55,10 @@
     seenRestore = r.tick;
     untrack(() => {
       if (r.taskId !== task.id) {
-        saveDraft(r.taskId, appendRestored(loadDraft(r.taskId), r.texts));
+        saveDraft(r.taskId, restoreWithSnap(loadDraft(r.taskId), r.texts, r.snap));
         return;
       }
-      text = appendRestored(text, r.texts);
+      text = restoreWithSnap(text, r.texts, r.snap);
       queueMicrotask(() => {
         autosize();
         el?.setSelectionRange(text.length, text.length);
@@ -66,7 +66,8 @@
     });
   });
 
-  // One Esc / ctrl-c interrupts while the agent works; the next Esc (or one after it stopped) leaves the box.
+  // While the agent works the first Esc (or ctrl-c) interrupts; the next Esc (or one after it stopped)
+  // leaves the box. Esc with the agent idle just leaves; ctrl-[ always leaves, never interrupts.
   let interruptSent = false;
   $effect(() => {
     if (!running) interruptSent = false;
@@ -262,10 +263,17 @@
       }
     }
     if (e.key === 'Escape') {
-      // Esc only leaves the box (back to normal mode); ctrl-c or esc esc from there interrupts.
+      // Running: the first Esc interrupts (held messages and, if the agent said nothing yet, the
+      // last prompt come back into the box); the next one, or Esc while idle, leaves the box.
       e.stopPropagation();
       if (e.isComposing) return;
-      el?.blur();
+      if (running && !interruptSent) interruptOnce();
+      else el?.blur();
+    } else if ((e.key === '[' || e.code === 'BracketLeft') && e.ctrlKey && !e.metaKey && !e.altKey) {
+      // ctrl-[ is vim's "leave insert mode": always leaves the box, never interrupts.
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.isComposing) el?.blur();
     } else if (e.key === 'c' && e.ctrlKey && !e.metaKey && !e.altKey && running && el && el.selectionStart === el.selectionEnd) {
       // ctrl-c with nothing selected interrupts (with a selection it stays a copy; cmd-c always copies)
       e.preventDefault();
@@ -273,7 +281,9 @@
     } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
       e.preventDefault();
       // While the agent works, ⌘/ctrl-enter writes to it right away; plain enter holds the message.
-      void send(e.metaKey || e.ctrlKey);
+      // In an empty box it steers every queued message instead.
+      if ((e.metaKey || e.ctrlKey) && running && queuedCount && !text.trim() && !pending.length) void steerAllQueued(task.id);
+      else void send(e.metaKey || e.ctrlKey);
     } else if (e.key === 'ArrowUp' && !text && queuedOf(store.transcripts[task.id]).length) {
       // pull the latest still-queued message back for editing (it has not been delivered yet)
       e.preventDefault();
@@ -297,6 +307,7 @@
       {#each queuedMsgs as q (q.seq)}
         <div class="qitem">
           <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if q.attachments?.length} <span class="qimgs">[{imageCountLabel(q.attachments.length)}]</span>{/if}</span>
+          {#if running}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Steer now: send this message to the agent immediately (it reads it at its next tool call; it can no longer be taken back)" aria-label="Steer queued message now">steer now</button>{/if}
           <button class="takeback" onclick={() => void withdrawMessage(task.id, q.seq)} title="Take this message back into the message box" aria-label="Withdraw queued message">x</button>
         </div>
       {/each}
@@ -356,7 +367,7 @@
     <div class="bar">
       <span class="hint">
         {#if running}
-          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue for next turn<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now<span class="sep">·</span><kbd>ctrl-c</kbd> interrupt<span class="sep">·</span><kbd>esc</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
+          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
           <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd> leave
         {:else}
@@ -365,7 +376,7 @@
       </span>
       <span class="actions">
         {#if running}
-          <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt: ctrl-c (also in the message box), or esc esc outside it. Queued messages come back into the box.">
+          <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt: esc or ctrl-c in the message box, esc esc outside it. Queued messages (or, if the agent has not answered yet, your last prompt) come back into the box.">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg>
             Interrupt
           </button>
@@ -400,6 +411,8 @@
   .qitem { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; }
   .qtext { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6em; overflow-y: auto; }
   .takeback { padding: 0 6px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim); cursor: pointer; flex: none; }
+  .steerq { padding: 0 8px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim); cursor: pointer; flex: none; }
+  .steerq:hover { color: var(--fg); border-color: var(--accent); }
   .takeback:hover { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--border-strong)); }
   .qimgs { color: var(--fg-dim); font-style: italic; }
   .anchor { position: relative; }

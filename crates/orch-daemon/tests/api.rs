@@ -3363,6 +3363,45 @@ async fn steer_now_writes_mid_turn_and_cannot_be_withdrawn() {
 }
 
 #[tokio::test]
+async fn steer_queued_message_writes_it_now_and_leaves_the_rest_held() {
+    let fake = FakeHarness::scripted(vec![working_turn(), working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let path = format!("/api/tasks/{tid}/messages");
+    let (_, a) = e.post(&path, json!({"text": "first"})).await;
+    let (_, b) = e.post(&path, json!({"text": "second"})).await;
+    assert_eq!(b["queued"], true);
+    let seq_a = a["entry"]["seq"].as_u64().unwrap();
+    let seq_b = b["entry"]["seq"].as_u64().unwrap();
+
+    let (st, m) = e.post(&format!("{path}/{seq_b}/steer"), json!({})).await;
+    assert_eq!(st, 202, "{m}");
+    assert_eq!(m["queued"], false);
+    assert_eq!(m["entry"]["seq"], seq_b);
+    assert_eq!(m["entry"]["steered"], true);
+    assert_eq!(m["entry"]["queued"], false);
+    assert_eq!(
+        fake.sent(),
+        vec!["long job".to_string(), "second".to_string()]
+    );
+
+    // Not held any more: steering again, or withdrawing it, is a 409; so is an unknown seq.
+    let (st, _) = e.post(&format!("{path}/{seq_b}/steer"), json!({})).await;
+    assert_eq!(st, 409);
+    let (st, _) = e.req("DELETE", &format!("{path}/{seq_b}"), None).await;
+    assert_eq!(st, 409);
+    let (st, _) = e.post(&format!("{path}/99999/steer"), json!({})).await;
+    assert_eq!(st, 409);
+
+    // The first one is still held and delivered when the turn ends.
+    fake.end_turns();
+    wait_for("held delivered", || async { fake.sent().len() == 3 }).await;
+    assert_eq!(fake.sent()[2], "first");
+    // Delivered messages cannot be steered.
+    let (st, _) = e.post(&format!("{path}/{seq_a}/steer"), json!({})).await;
+    assert_eq!(st, 409);
+}
+
+#[tokio::test]
 async fn interrupt_does_not_restore_steered_messages() {
     let fake = FakeHarness::scripted(vec![working_turn(), working_turn()]);
     let (e, tid) = running_task(fake.clone()).await;

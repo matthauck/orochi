@@ -148,6 +148,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             axum::routing::delete(tasks::withdraw_message),
         )
         .route(
+            "/api/tasks/{id}/messages/{seq}/steer",
+            post(tasks::steer_queued_message),
+        )
+        .route(
             "/api/tasks/{id}/attachments",
             post(tasks::upload_attachment).layer(axum::extract::DefaultBodyLimit::max(
                 crate::attachments::MAX_ATTACHMENT_BYTES + 1024,

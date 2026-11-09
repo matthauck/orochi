@@ -323,7 +323,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `n` | new task: repo picker, then prompt |
 | `enter` | open task |
 | `1` `2` | transcript · diff tab |
-| `i` … `esc` | write a message to the agent |
+| `i` … `esc` | write a message to the agent (`esc` interrupts while it runs, the next `esc` leaves; `ctrl-[` always leaves in the web client; `cmd/ctrl-enter` steers now, in an empty box it steers all queued messages) |
 | `y` · `x` | approve · deny the focused permission |
 | `ctrl-c` | interrupt the agent |
 | `[t` `]t` · `[f` `]f` · `[h` `]h` | previous/next turn · file · hunk |

@@ -2,12 +2,13 @@
 
 import {
   api, cancelEditor, currentTask, openRules, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
-  findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, openPalette, openPr,
+  findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
+import { queuedOf } from './interrupt';
 import { isLive } from './diffmodel';
 import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
@@ -193,6 +194,11 @@ export const COMMANDS: Command[] = [
     id: 'task.interrupt.esc', title: 'Interrupt the agent (esc esc)', category: 'Task', hidden: true,
     when: () => hasTask() && !currentTask()?.done_at && currentTask()?.agent_state === 'running',
     run: () => void interrupt(ui.taskId!),
+  },
+  {
+    id: 'message.steer_queued', title: 'Steer all queued messages now', category: 'Task',
+    when: () => hasTask() && !currentTask()?.done_at && currentTask()?.agent_state === 'running' && queuedOf(store.transcripts[ui.taskId!]).length > 0,
+    run: () => void steerAllQueued(ui.taskId!),
   },
   { id: 'task.rename', title: 'Rename task', category: 'Task', when: () => !!targetTask(), run: startRename },
   { id: 'task.set_mode', title: 'Task: set permission mode…', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },

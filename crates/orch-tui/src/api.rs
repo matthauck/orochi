@@ -259,11 +259,33 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                         .collect()
                 })
                 .unwrap_or_default();
-            if texts.is_empty() {
-                Ok(vec![])
-            } else {
-                Ok(vec![Msg::Restored { task, texts }])
+            // Always reported: with nothing held the reducer may snap the last prompt back.
+            Ok(vec![Msg::Restored { task, texts }])
+        }
+        Effect::SteerQueued { task, seqs } => {
+            let mut done = 0;
+            for seq in &seqs {
+                match env
+                    .send(
+                        "POST",
+                        &format!("/api/tasks/{task}/messages/{seq}/steer"),
+                        None,
+                    )
+                    .await
+                {
+                    Ok(_) => done += 1,
+                    Err(e) => {
+                        // Typically 409: the turn ended and the message was delivered as the next one.
+                        tracing::debug!(error = %e, "steer queued message failed");
+                        break;
+                    }
+                }
             }
+            note(if done == seqs.len() && done > 0 {
+                "queued messages sent mid-turn; the agent reads them at its next tool call"
+            } else {
+                "too late: some queued messages were no longer queued"
+            })
         }
         Effect::Archive { task, force } => {
             let (status, v) = env

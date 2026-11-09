@@ -552,6 +552,81 @@ impl AppState {
             .ok_or_else(|| ApiError::Internal("withdraw failed".into()))
     }
 
+    /// "Steer now" for a message that was queued (held) while the turn runs: take it out of the
+    /// held queue and write it to the agent right away, like a `steer: true` send. The
+    /// transcript entry flips to `queued: false, steered: true` (same seq). `409` when the
+    /// message is not held any more (delivered, withdrawn, or the turn ended and the run loop
+    /// already delivered it as the next turn).
+    pub async fn steer_queued_message(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        seq: u64,
+    ) -> ApiResult<TranscriptEntry> {
+        self.store.get_task(task_id).await?;
+        let not_held =
+            || ApiError::Conflict("message is not queued (already delivered or withdrawn)".into());
+        let handle = self.session_handle(task_id).ok_or_else(not_held)?;
+        let (_, text) = {
+            let mut held = lock(&handle.held);
+            let i = held
+                .iter()
+                .position(|(s, _)| *s == seq)
+                .ok_or_else(not_held)?;
+            held.remove(i)
+        };
+        let attachments = self.held_attachments(task_id, &[seq]).await;
+        let (reply, rx) = oneshot::channel();
+        let sent = handle
+            .tx
+            .send(Cmd::Send {
+                text: text.clone(),
+                attachments,
+                steer: true,
+                reply,
+            })
+            .is_ok();
+        let result = if sent {
+            match rx.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(msg)) => Err(ApiError::Internal(msg)),
+                Err(_) => Err(ApiError::Conflict("session ended".into())),
+            }
+        } else {
+            Err(ApiError::Conflict("session is shutting down".into()))
+        };
+        if let Err(e) = result {
+            // Never written: hand it back to the user rather than losing it.
+            self.withdraw_entries(task_id, vec![(seq, text)], WithdrawReason::Withdraw)
+                .await;
+            self.emit_task_updated_quiet(task_id).await;
+            return Err(e);
+        }
+        if !handle.running() {
+            // The turn ended just before the write: claude runs the message as a new turn.
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                .await;
+        }
+        let mut entry = self
+            .store
+            .get_transcript_entry(task_id, seq)
+            .await?
+            .ok_or_else(|| ApiError::Internal("queued message entry missing".into()))?;
+        if let TranscriptKind::UserMessage {
+            queued, steered, ..
+        } = &mut entry.kind
+        {
+            *queued = false;
+            *steered = true;
+        }
+        self.store.upsert_transcript(&entry).await?;
+        self.publish(Event::TranscriptAppended {
+            entry: entry.clone(),
+        });
+        self.emit_task_updated_quiet(task_id).await;
+        Ok(entry)
+    }
+
     /// Shut one session process down and wait for it.
     pub(crate) async fn shutdown_session(&self, handle: &Arc<SessionHandle>, mode: ExitMode) {
         let (reply, rx) = oneshot::channel();

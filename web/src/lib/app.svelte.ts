@@ -19,6 +19,7 @@ import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
+import { queuedOf, snapBackPrompt } from './interrupt';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
   AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, SnoozeBody, TaskDeleteSummary, TaskView,
@@ -102,7 +103,7 @@ export const ui = $state({
   options: FALLBACK_OPTIONS as Options,
   composerTick: 0,
   /** Texts handed back by an interrupt / withdraw; the open composer for `taskId` appends them (see Composer). */
-  restore: { taskId: '', texts: [] as string[], tick: 0 },
+  restore: { taskId: '', texts: [] as string[], snap: null as string | null, tick: 0 },
   /** Task whose title is being edited inline in the pane header. */
   renaming: null as string | null,
   layout: (lsGet('orch.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
@@ -993,11 +994,42 @@ export async function completionsFor(taskId: string): Promise<Completions | null
 
 /** Interrupt the agent. Queued messages it had not read come back into the message box. */
 export async function interrupt(taskId: string) {
+  // Snap back (like Claude Code): with nothing held and no assistant text since the last prompt,
+  // that prompt goes back into the box. The agent already received it; the daemon cannot unsend.
+  const snap = snapBackPrompt(store.transcripts[taskId]);
   const r = await guard(api.interrupt(taskId));
   if (!r) return;
   const n = r.restored?.length ?? 0;
-  if (n) restoreToComposer(taskId, r.restored.map((m) => m.text));
-  toast(n ? `Interrupted; ${n === 1 ? 'your queued message is' : `${n} queued messages are`} back in the message box` : 'Interrupted');
+  const snapped = n === 0 ? snap : null;
+  if (n || snapped) restoreToComposer(taskId, r.restored.map((m) => m.text), snapped);
+  toast(
+    n
+      ? `Interrupted; ${n === 1 ? 'your queued message is' : `${n} queued messages are`} back in the message box`
+      : snapped
+        ? 'Interrupted · prompt restored to the box (the agent saw it)'
+        : 'Interrupted',
+  );
+}
+
+/** "Steer now" for one queued message: the agent gets it at its next tool call. */
+export async function steerQueuedMessage(taskId: string, seq: number): Promise<boolean> {
+  try {
+    const r = await api.steerQueuedMessage(taskId, seq);
+    store.transcripts[taskId] ??= [];
+    upsertEntry(store.transcripts[taskId], r.entry);
+    return true;
+  } catch (e) {
+    const late = e instanceof ApiError && e.status === 409;
+    toast(late ? 'Too late: the message is no longer queued' : errMsg(e), late ? 'info' : 'error');
+    return false;
+  }
+}
+
+/** Steer every queued message of the task, in order. */
+export async function steerAllQueued(taskId: string) {
+  for (const q of queuedOf(store.transcripts[taskId])) {
+    if (!(await steerQueuedMessage(taskId, q.seq))) break;
+  }
 }
 
 /** Take back one queued message into the message box (it was not delivered yet). */
@@ -1013,8 +1045,8 @@ export async function withdrawMessage(taskId: string, seq: number): Promise<bool
 }
 
 /** Ask the composer of `taskId` to append these texts (blank-line separated, caret at the end). */
-export function restoreToComposer(taskId: string, texts: string[]) {
-  ui.restore = { taskId, texts, tick: ui.restore.tick + 1 };
+export function restoreToComposer(taskId: string, texts: string[], snap: string | null = null) {
+  ui.restore = { taskId, texts, snap, tick: ui.restore.tick + 1 };
 }
 
 /** Tasks whose archive request is in flight (stopping the agent and resetting the worktree takes a moment). */
