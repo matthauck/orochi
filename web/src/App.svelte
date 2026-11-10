@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
-  import { activeScopes, bindings, REGISTRY } from './lib/commands';
+  import { activeScopes, bindings, REGISTRY, shortLabel } from './lib/commands';
   import { nextKeys, normalizeKey, SequenceMatcher, type NextKey } from './lib/keymap';
   import { DoubleKey } from './lib/interrupt';
   import ListPanel from './components/ListPanel.svelte';
@@ -61,6 +61,13 @@
       else openPalette('all');
       return;
     }
+    // cmd-n / ctrl-n: new task, from anywhere (even text fields) unless a modal is up.
+    if (key === 'ctrl-n' && !modalOpen()) {
+      e.preventDefault();
+      cancelPending();
+      fire('task.new', e);
+      return;
+    }
     if (modalOpen()) {
       if (key === 'esc' || (key === '?' && ui.help && !isTyping(e.target))) {
         // modals handle their own esc; help closes here
@@ -97,7 +104,7 @@
       e.preventDefault();
       which = {
         keys: r.keys.join(' '),
-        items: nextKeys(r.keys, r.candidates, (id) => REGISTRY.get(id)?.title, (id) => REGISTRY.get(id)?.when?.() ?? true),
+        items: nextKeys(r.keys, r.candidates, (id) => shortLabel(id), (id) => REGISTRY.get(id)?.when?.() ?? true),
       };
       // Only a prefix that is itself a binding times out (and then fires it); any other waits for the next key (esc cancels).
       if (r.exact) {

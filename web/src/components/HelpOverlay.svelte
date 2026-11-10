@@ -32,7 +32,8 @@
       if (!c) continue;
       const sec = sectionOf(b);
       const m = out.get(sec) ?? new Map();
-      const row = m.get(b.command) ?? { title: c.title, keys: [], scope: b.scope };
+      const short = sec === 'go' || sec === 'space';
+      const row = m.get(b.command) ?? { title: short ? (c.label ?? c.title) : c.title, keys: [], scope: b.scope };
       if (!row.keys.includes(formatKeys(b.keys))) row.keys.push(formatKeys(b.keys));
       m.set(b.command, row);
       out.set(sec, m);

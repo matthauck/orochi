@@ -8,6 +8,19 @@ export interface FuzzyMatch {
 
 const isBoundary = (c: string) => /[\s/_\-.:>#@]/.test(c);
 
+/** First place `q` occurs contiguously at the start of a word of `t` (lowercased `text`); `whole` = that word ends there too. */
+function wordRun(q: string, t: string, text: string): { at: number; whole: boolean } | null {
+  let best: { at: number; whole: boolean } | null = null;
+  for (let i = t.indexOf(q); i >= 0; i = t.indexOf(q, i + 1)) {
+    if (i > 0 && !isBoundary(text[i - 1])) continue;
+    const end = i + q.length;
+    const whole = end >= t.length || isBoundary(text[end]);
+    if (!best || (whole && !best.whole)) best = { at: i, whole };
+    if (whole) break;
+  }
+  return best;
+}
+
 export function fuzzyMatch(query: string, text: string): FuzzyMatch | null {
   if (!query) return { score: 0, indices: [] };
   const q = query.toLowerCase();
@@ -33,6 +46,12 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatch | null {
   score -= text.length * 0.02 + indices[0] * 0.1;
   if (t === q) score += 20;
   else if (t.startsWith(q)) score += 8;
+  // A contiguous run at a word start beats a scattered match: whole word ("prs" in "Go to PRs") > word prefix.
+  const w = wordRun(q, t, text);
+  if (w) {
+    score += w.whole ? 30 : 15;
+    return { score, indices: Array.from({ length: q.length }, (_, i) => w.at + i) };
+  }
   return { score, indices };
 }
 

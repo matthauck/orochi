@@ -321,8 +321,9 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `space space` / `ctrl-k` | command palette |
 | `space f` · `space p` | **pick**: task finder · PR finder |
 | `space r` `m` `M` `e` | **act** on the current task: rename (inline in the web header, a one-line input in the TUI) · permission mode · model · effort (on the Diff and PR Files tabs `space e` toggles the file tree instead) |
-| `space a` `v` · `space c` `n` | act on the current PR: address feedback / review session · comment tray / note |
-| `n` | new task: repo picker, then prompt |
+| `space a` `v` · `space c` `n` | act on the current PR (only in PR contexts: a PR page, a task's PR tab, or the list cursor on a PR row): address feedback (my own PRs, or ones with a work session already) / review session · comment tray / note. On the Repos page `space a` = Add repo, `space d` = Discover repos |
+| `space A` | archive the task (unarchive if archived) |
+| `n` · `cmd-n` / `ctrl-n` | new task: repo picker, then prompt (`cmd-n` works from text fields too; browsers may keep it, the macOS app takes it) |
 | `enter` | open task |
 | `1` `2` | transcript · diff tab |
 | `i` … `esc` | write a message to the agent (`esc` interrupts while it runs, the next `esc` leaves; `ctrl-[` always leaves in the web client, and `←` with the caret at the start (TUI: in an empty box) leaves too; `cmd/ctrl-enter` steers now, in an empty box it steers all queued messages) |
@@ -338,7 +339,6 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `ctrl-enter` | send pending comments as steering |
 | `o` · `w` | open in Helix · open in web |
 | `s` · `u` | snooze · toggle seen / unread |
-| `A` | archive: stop the agent, release the slot, hide the task |
 | `:` | command line (`:push`, `:pr open`, `:rules`, `:slot reset`) |
 
 One rule per prefix: `g` goes somewhere, `space` picks or acts on what is in front of you, `[` / `]` step within the current view. The web client's which-key popup after a prefix lists only the continuations that apply right now (live scope and the command's `when`); a prefix with nothing live is not a prefix. Everything that lost a key (unarchive, delete, show archived, sort, poll, watch / mute, decline review, refresh a PR) is reachable from the palette, which shows each command's binding right-aligned.

@@ -9,12 +9,12 @@ export interface Binding {
    * `SequenceMatcher.feed`, and wins over an unscoped binding of the same keys. Scopes (see commands.ts
    * `activeScopes`): `list` (task list focused), `pane` (task pane focused), `diff` (Diff tab in the pane),
    * `select` (line-select mode), `comment` (a comment card has DOM focus), `pr` (a pull request is open in the pane),
-   * `files` (a PR's Files changed tab), `tree` (the diff file tree has keyboard focus), `find` (the in-app find bar is open).
+   * `files` (a PR's Files changed tab), `tree` (the diff file tree has keyboard focus), `find` (the in-app find bar is open), `repos` (the Repos page is open).
    */
   scope?: Scope;
 }
 
-export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'pr' | 'files' | 'tree' | 'find';
+export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'pr' | 'files' | 'tree' | 'find' | 'repos';
 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
@@ -33,11 +33,11 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'right', command: 'pr.openWork', scope: 'pr' },
   { keys: 'enter', command: 'task.open' },
   { keys: 'n', command: 'task.new' },
+  { keys: 'ctrl-n', command: 'task.new' }, // cmd-n too (normalizeKey folds meta into ctrl); handled in App.svelte so it works in text fields
   { keys: 'i', command: 'composer.focus' },
   { keys: 'y', command: 'permission.allow' },
   { keys: 'x', command: 'permission.deny' },
   { keys: 'ctrl-c', command: 'task.interrupt' },
-  { keys: 'A', command: 'task.archive' },
   { keys: 's', command: 'task.snooze', scope: 'list' },
   { keys: 's', command: 'task.snooze', scope: 'pane' },
   { keys: 'u', command: 'pr.toggleSeen' },
@@ -76,6 +76,9 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space t', command: 'diff.tree', scope: 'files' },
   { keys: 'space a', command: 'pr.address' },
   { keys: 'space v', command: 'pr.review' },
+  { keys: 'space A', command: 'task.archiveToggle' },
+  { keys: 'space a', command: 'repos.add', scope: 'repos' },
+  { keys: 'space d', command: 'repos.discover', scope: 'repos' },
   { keys: 'space c', command: 'comments.tray' },
   { keys: 'space n', command: 'comments.note' },
 
@@ -299,9 +302,9 @@ export function nextKeys(
   for (const b of candidates) {
     const toks = b.keys.trim().split(/\s+/);
     if (toks.length <= n || !pending.every((p, i) => toks[i] === p)) continue;
+    if (!available(b.command)) continue;
     if (seen.has(b.keys)) continue;
     seen.add(b.keys);
-    if (!available(b.command)) continue;
     const g = groups.get(toks[n]) ?? { leaf: null, more: 0 };
     if (toks.length === n + 1) g.leaf = g.leaf ?? b;
     else g.more++;

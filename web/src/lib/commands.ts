@@ -9,7 +9,7 @@ import {
 } from './app.svelte';
 import { openTarget } from './nav';
 import { workSessionOf } from './headmeta';
-import { tasksForPr } from './prtasks';
+import { canAddressPr, tasksForPr } from './prtasks';
 import { queuedOf } from './interrupt';
 import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
@@ -20,6 +20,8 @@ import type { ListMode } from './lists';
 export interface Command {
   id: string;
   title: string;
+  /** Short name (<= ~20 chars) for the which-key popup and the help overlay; defaults to `title`. */
+  label?: string;
   category: string;
   /** Hide from palette (still bindable). */
   hidden?: boolean;
@@ -30,15 +32,31 @@ export interface Command {
 const hasTask = () => !!ui.taskId;
 const canSet = () => !!ui.taskId && !store.tasks[ui.taskId]?.done_at;
 
-/** PR the PR commands act on: list cursor, else the open PR, else the open task's linked PR. */
-function currentPr() {
+/**
+ * PR the PR commands act on: the list cursor's PR row (list focus), else the PR page open in the pane, else the
+ * linked PR of the open task but only while its PR tab is showing (not on a task's transcript or diff).
+ */
+export function currentPr() {
   if (ui.focus === 'list') {
     const it = cursorItem();
     if (it?.pr) return prFor(it.pr);
   }
   if (ui.prRef) return prFor(ui.prRef);
-  if (ui.taskId) return prForTask(ui.taskId);
+  if (ui.taskId && ui.tab === 'pr') return prForTask(ui.taskId);
   return null;
+}
+/** The PR to open on the forge: `currentPr`, or the open task's linked PR from any tab. */
+const forgePr = () => currentPr() ?? (ui.taskId ? prForTask(ui.taskId) : null);
+/** Shown label for a command in which-key: its short `label`, else its title. */
+export function shortLabel(id: string): string | undefined {
+  const c = REGISTRY.get(id);
+  return c ? (c.label ?? c.title) : undefined;
+}
+/** Focus the Repos page's add-by-URL input (opening the page first). */
+function addRepoHere() {
+  ui.reposAdd = true;
+  ui.focus = 'pane';
+  if (!ui.reposOpen) openRepos();
 }
 /** A PR's own page, or the PR tab of a task pane. */
 const inPrView = () => !!ui.prRef || (!!ui.taskId && ui.tab === 'pr');
@@ -48,9 +66,9 @@ const inDiff = () => !!ui.taskId && ui.tab === 'diff';
 /** A PR's Files changed tab is mounted (standalone PR page or a task's PR tab). */
 const inPrFiles = () => inPrView() && ui.prTab === 'files' && !!prFilesCtl.nextFile;
 /** The Diff tab or the PR Files tab: the views that share file tree / collapse / find commands. */
-const inFileView = () => (inDiff() ? !!diffCtl.nextFile : inPrFiles());
+export const inFileView = () => (inDiff() ? !!diffCtl.nextFile : inPrFiles());
 /** The handlers of whichever files view is showing. */
-const fileCtl = () => (inDiff() ? diffCtl : inPrFiles() ? prFilesCtl : null);
+export const fileCtl = () => (inDiff() ? diffCtl : inPrFiles() ? prFilesCtl : null);
 const findActive = () => inFileView() && diffNav.find.open;
 
 /**
@@ -66,6 +84,7 @@ export function activeScopes(): Scope[] {
   if (ui.focus === 'pane' && findActive()) s.push('find');
   if (ui.focus === 'pane' && inPrFiles()) s.push('files');
   // `list` outranks `pr` so `right` in the list still focuses the pane (pr.openWork is for pane focus).
+  if (ui.reposOpen) s.push('repos');
   if (ui.focus === 'list') s.push('list');
   if (ui.prRef && !ui.taskId) s.push('pr');
   if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen)) {
@@ -127,14 +146,14 @@ const diffMode = (mode: 'whole' | 'unviewed' | 'commits') => () => {
 };
 
 export const COMMANDS: Command[] = [
-  { id: 'palette.open', title: 'Command palette', category: 'Global', hidden: true, run: () => openPalette('all') },
-  { id: 'palette.commands', title: 'Run command…', category: 'Global', run: () => openPalette('commands') },
-  { id: 'palette.tasks', title: 'Find task…', category: 'Global', run: () => openPalette('tasks') },
-  { id: 'palette.repos', title: 'Repo picker (new task in repo)…', category: 'Global', run: () => openPalette('repos') },
-  { id: 'palette.prs', title: 'Find PR…', category: 'Global', run: () => openPalette('prs') },
-  { id: 'palette.people', title: 'Find person (watch / mute / priority)…', category: 'Global', run: () => openPalette('people') },
+  { id: 'palette.open', title: 'Command palette', label: 'Palette', category: 'Global', hidden: true, run: () => openPalette('all') },
+  { id: 'palette.commands', title: 'Run command…', category: 'Global', hidden: true, run: () => openPalette('commands') },
+  { id: 'palette.tasks', title: 'Find task…', label: 'Find task', category: 'Global', run: () => openPalette('tasks') },
+  { id: 'palette.repos', title: 'New task in repo…', category: 'Global', run: () => openPalette('repos') },
+  { id: 'palette.prs', title: 'Find PR…', label: 'Find PR', category: 'Global', run: () => openPalette('prs') },
+  { id: 'palette.people', title: 'Find person…', category: 'Global', run: () => openPalette('people') },
   { id: 'cmdline.open', title: 'Command line', category: 'Global', hidden: true, run: () => openPalette('commands') },
-  { id: 'palette.files', title: 'Find file in current task…', category: 'Global', when: hasTask, run: () => openPalette('files') },
+  { id: 'palette.files', title: 'Find file in diff…', category: 'Global', when: inFileView, run: () => openPalette('files') },
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', run: () => (ui.help = !ui.help) },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 
@@ -143,10 +162,12 @@ export const COMMANDS: Command[] = [
       id: m === 'tasks' ? 'view.tasks' : `view.${m}`,
       title: {
         inbox: 'Go to Inbox', prs: 'Go to PRs', tasks: 'Go to Tasks',
-        ignoring: 'Ignoring report (review requests not opened)',
+        ignoring: 'Ignoring report',
       }[m],
+      label: { inbox: 'Inbox', prs: 'PRs list', tasks: 'Tasks list', ignoring: 'Ignoring report' }[m],
       category: 'View',
       run: () => {
+        if (ui.listHidden) setListHidden(false);
         setListMode(m);
         ui.focus = 'list';
         ui.mobilePane = false;
@@ -155,11 +176,11 @@ export const COMMANDS: Command[] = [
     }),
   ),
   { id: 'view.showSnoozed', title: 'Toggle: show snoozed and muted PRs', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
-  { id: 'prs.table', title: 'Toggle: PR table in the main pane (PRs view)', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
-  { id: 'inbox.toggle_group', title: 'Inbox: collapse/expand the team section under the cursor', category: 'View', when: () => ui.listMode === 'inbox', run: () => toggleCursorSection() },
-  { id: 'prs.toggleSection', title: 'Toggle: collapse/expand the section under the cursor (PRs, grouped Tasks)', category: 'View', run: () => { if (ui.listMode === 'prs' || ui.listMode === 'tasks') toggleCursorSection(); } },
+  { id: 'prs.table', title: 'Toggle: PR table in main pane', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
+  { id: 'inbox.toggle_group', title: 'Collapse / expand team section', category: 'View', when: () => ui.listMode === 'inbox', run: () => toggleCursorSection() },
+  { id: 'prs.toggleSection', title: 'Collapse / expand section', category: 'View', run: () => { if (ui.listMode === 'prs' || ui.listMode === 'tasks') toggleCursorSection(); } },
   { id: 'view.groupByRepo', title: 'Toggle: group by repo', category: 'View', when: () => ui.listMode === 'tasks' || ui.listMode === 'prs', run: toggleGroupByRepo },
-  { id: 'view.sort', title: 'Cycle PR order (smart / newest / oldest activity)', category: 'View', run: cyclePrSort },
+  { id: 'view.sort', title: 'Cycle PR order', category: 'View', run: cyclePrSort },
 
 
   { id: 'nav.down', title: 'Move down', category: 'Navigate', hidden: true, run: () => move(1) },
@@ -203,7 +224,7 @@ export const COMMANDS: Command[] = [
   {
     // Not bound in the keymap: App.svelte fires it when Esc is pressed twice within 500ms outside text
     // fields (the first Esc still acts at once, e.g. pane.back), and only if the open task is running.
-    id: 'task.interrupt.esc', title: 'Interrupt the agent (esc esc)', category: 'Task', hidden: true,
+    id: 'task.interrupt.esc', title: 'Interrupt the agent', category: 'Task', hidden: true,
     when: () => hasTask() && !currentTask()?.done_at && currentTask()?.agent_state === 'running',
     run: () => void interrupt(ui.taskId!),
   },
@@ -212,13 +233,15 @@ export const COMMANDS: Command[] = [
     when: () => hasTask() && !currentTask()?.done_at && currentTask()?.agent_state === 'running' && queuedOf(store.transcripts[ui.taskId!]).length > 0,
     run: () => void steerAllQueued(ui.taskId!),
   },
-  { id: 'task.rename', title: 'Rename task', category: 'Task', when: () => !!targetTask(), run: startRename },
-  { id: 'task.set_mode', title: 'Task: set permission mode…', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },
-  { id: 'task.set_model', title: 'Task: set model…', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
-  { id: 'task.set_effort', title: 'Task: set effort…', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
-  { id: 'task.archive', title: 'Archive task (stops the agent, frees the worktree; reversible)', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
-  { id: 'task.unarchive', title: 'Unarchive task', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
-  { id: 'task.delete', title: 'Delete task permanently… (done tasks only)', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },
+  { id: 'task.rename', title: 'Rename task', label: 'Rename', category: 'Task', when: () => !!targetTask(), run: startRename },
+  { id: 'task.set_mode', title: 'Task: set permission mode…', label: 'Mode', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },
+  { id: 'task.set_model', title: 'Task: set model…', label: 'Model', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
+  { id: 'task.set_effort', title: 'Task: set effort…', label: 'Effort', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
+  { id: 'task.archive', title: 'Archive task', label: 'Archive', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
+  // Bound to `space A`: archives, or unarchives an archived task (the two plain commands are for the palette).
+  { id: 'task.archiveToggle', title: 'Archive / unarchive task', label: 'Archive / unarchive', category: 'Task', hidden: true, when: () => !!targetTask(), run: () => { const t = targetTask(); if (t) void (t.archived_at ? unarchiveTask(t.id) : archiveTask(t.id)); } },
+  { id: 'task.unarchive', title: 'Unarchive task', label: 'Unarchive', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
+  { id: 'task.delete', title: 'Delete task permanently…', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },
   { id: 'view.showArchived', title: 'Toggle: show archived tasks', category: 'View', run: () => { toggleShowArchived(); toast(ui.showArchived ? 'Showing archived tasks' : 'Hiding archived tasks'); } },
   { id: 'theme.dark', title: 'Theme: dark', category: 'View', run: () => setTheme('dark') },
   { id: 'theme.light', title: 'Theme: light', category: 'View', run: () => setTheme('light') },
@@ -230,19 +253,19 @@ export const COMMANDS: Command[] = [
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },
   { id: 'author.priority', title: 'Toggle priority for PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'priority') },
   // ---- M4: rules ----
-  { id: 'view.repos', title: 'Go to Repos', category: 'Repos', run: openRepos },
-  { id: 'rules.open', title: 'Go to Rules', category: 'Rules', run: openRules },
+  { id: 'view.repos', title: 'Go to Repos', label: 'Repos', category: 'Repos', run: openRepos },
+  { id: 'rules.open', title: 'Go to Rules', label: 'Rules', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'config.reload', title: 'Reload config', category: 'Config', run: () => void reloadConfig() },
   { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },
-  { id: 'pr.review', title: 'PR: open its review session (starts one if none is running)', category: 'PR', when: () => !!currentPr(), run: () => void openOrStartPrTask(currentPr()!, 'review') },
+  { id: 'pr.review', title: 'PR: review (open or start session)', label: 'Review PR', category: 'PR', when: () => !!currentPr(), run: () => void openOrStartPrTask(currentPr()!, 'review') },
   { id: 'pr.review.new', title: 'PR: start another review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },
-  { id: 'pr.address', title: 'PR: address feedback (opens the running work task, else starts one on the PR branch)', category: 'PR', when: () => !!currentPr(), run: () => void openOrStartPrTask(currentPr()!, 'work') },
+  { id: 'pr.address', title: 'PR: address feedback', label: 'Address PR', category: 'PR', when: () => canAddressPr(currentPr(), store.tasks), run: () => void openOrStartPrTask(currentPr()!, 'work') },
   { id: 'pr.work', title: 'PR: start work task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'work') },
   { id: 'pr.seen', title: 'PR: mark seen', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, true) },
   { id: 'pr.unseen', title: 'PR: mark unread', category: 'PR', when: () => !!currentPr(), run: () => void setPrSeen(currentPr()!, false) },
   { id: 'pr.toggleSeen', title: 'PR: toggle seen / unread', category: 'PR', hidden: true, when: () => !!currentPr(), run: () => { const p = currentPr()!; void setPrSeen(p, p.unseen); } },
-  { id: 'pr.decline_review', title: 'PR: decline review (remove me)', category: 'PR', when: () => reviewRequestActions(currentPr()).decline, run: () => requestDeclineReview(currentPr()!) },
+  { id: 'pr.decline_review', title: 'PR: decline review', category: 'PR', when: () => reviewRequestActions(currentPr()).decline, run: () => requestDeclineReview(currentPr()!) },
   { id: 'pr.remove_team_request', title: 'PR: remove team review request', category: 'PR', when: () => reviewRequestActions(currentPr()).teams.length > 0, run: () => requestRemoveTeamRequest(currentPr()!) },
   {
     id: 'pr.openWork', title: "PR: open its work session", category: 'PR',
@@ -260,9 +283,11 @@ export const COMMANDS: Command[] = [
   { id: 'snooze.week', title: 'Snooze until next Monday', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('week') },
   { id: 'snooze.activity', title: 'Snooze until new activity', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('activity') },
   { id: 'snooze.clear', title: 'Wake: clear snooze', category: 'Inbox', when: () => !!snoozeTarget(), run: () => { const t = snoozeTarget(); if (t) void snoozeClear(t); } },
-  { id: 'pr.forge', title: 'PR: open on forge', category: 'PR', when: () => !!currentPr(), run: () => { window.open(currentPr()!.html_url, '_blank', 'noopener'); } },
+  { id: 'pr.forge', title: 'PR: open on forge', label: 'Open on forge', category: 'PR', when: () => !!forgePr(), run: () => { window.open(forgePr()!.html_url, '_blank', 'noopener'); } },
   { id: 'repo.discover', title: 'Discover repos', category: 'Repos', run: () => void discoverRepos() },
-  { id: 'repo.add', title: 'Add repo by URL…', category: 'Repos', run: () => startNewTask() },
+  { id: 'repo.add', title: 'Add repo…', category: 'Repos', run: addRepoHere },
+  { id: 'repos.add', title: 'Add repo', label: 'Add repo', category: 'Repos', hidden: true, when: () => ui.reposOpen, run: addRepoHere },
+  { id: 'repos.discover', title: 'Discover repos', label: 'Discover repos', category: 'Repos', hidden: true, when: () => ui.reposOpen, run: () => void discoverRepos() },
 
   { id: 'diff.prevTurn', title: 'Diff: previous turn', category: 'Diff', when: hasTask, run: () => turnStep(-1) },
   { id: 'diff.nextTurn', title: 'Diff: next turn', category: 'Diff', when: hasTask, run: () => turnStep(1) },
@@ -271,8 +296,8 @@ export const COMMANDS: Command[] = [
   { id: 'diff.toggleFile', title: 'Diff: collapse / expand current file', category: 'Diff', when: inFileView, run: () => fileCtl()?.toggleFile?.() },
   { id: 'diff.pageDown', title: 'Diff: half page down', category: 'Diff', hidden: true, when: inFileView, run: () => fileCtl()?.page?.(1) },
   { id: 'diff.pageUp', title: 'Diff: half page up', category: 'Diff', hidden: true, when: inFileView, run: () => fileCtl()?.page?.(-1) },
-  { id: 'diff.tree', title: 'Diff: toggle file tree', category: 'Diff', when: inFileView, run: () => fileCtl()?.toggleTree?.() },
-  { id: 'diff.tree.focus', title: 'Go to file tree', category: 'Diff', when: inFileView, run: () => fileCtl()?.focusTree?.() },
+  { id: 'diff.tree', title: 'Diff: toggle file tree', label: 'File tree', category: 'Diff', when: inFileView, run: () => fileCtl()?.toggleTree?.() },
+  { id: 'diff.tree.focus', title: 'Go to file tree', label: 'File tree focus', category: 'Diff', when: inFileView, run: () => fileCtl()?.focusTree?.() },
   { id: 'tree.next', title: 'File tree: next file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(1) },
   { id: 'tree.prev', title: 'File tree: previous file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(-1) },
   { id: 'tree.open', title: 'File tree: jump to file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeOpen?.() },
@@ -284,28 +309,28 @@ export const COMMANDS: Command[] = [
   { id: 'find.close', title: 'Find: close and clear highlights', category: 'Diff', hidden: true, when: findActive, run: closeFind },
   { id: 'diff.prevHunk', title: 'Diff: previous hunk', category: 'Diff', when: inDiff, run: () => diffCtl.prevHunk?.() },
   { id: 'diff.nextHunk', title: 'Diff: next hunk', category: 'Diff', when: inDiff, run: () => diffCtl.nextHunk?.() },
-  { id: 'diff.whole', title: 'Diff: whole change (base → live)', category: 'Diff', when: hasTask, run: diffMode('whole') },
-  { id: 'diff.unviewed', title: 'Diff: unviewed changes (new files, and what changed since you marked one viewed)', category: 'Diff', when: hasTask, run: diffMode('unviewed') },
+  { id: 'diff.whole', title: 'Diff: whole change', category: 'Diff', when: hasTask, run: diffMode('whole') },
+  { id: 'diff.unviewed', title: 'Diff: unviewed changes', category: 'Diff', when: hasTask, run: diffMode('unviewed') },
   { id: 'diff.commits', title: 'Diff: commits and uncommitted changes', category: 'Diff', when: hasTask, run: diffMode('commits') },
   { id: 'diff.freeze', title: 'Diff: freeze / unfreeze live updates', category: 'Diff', when: () => inDiff() && isLive(ui.diff) && !!diffCtl.freeze, run: () => diffCtl.freeze?.() },
   { id: 'diff.layout', title: 'Diff: toggle side-by-side / unified', category: 'Diff', run: toggleLayout },
   { id: 'diff.markSeen', title: 'Diff: mark as seen', category: 'Diff', when: hasTask, run: () => void api.markSeen(ui.taskId!).then(() => toast('Marked as seen')) },
 
   // ---- M2: line comments (scopes in keymap.ts; `when` only checks state so the palette can run them) ----
-  { id: 'diff.select', title: 'Diff: select lines (j/k extends)', category: 'Comments', when: () => inDiff() && !!diffCtl.select, run: () => diffCtl.select?.() },
-  { id: 'diff.comment', title: 'Diff: comment on selection / line (enter sends now, ctrl-enter batches)', category: 'Comments', when: () => inDiff() && !!diffCtl.comment, run: () => diffCtl.comment?.() },
+  { id: 'diff.select', title: 'Diff: select lines', category: 'Comments', when: () => inDiff() && !!diffCtl.select, run: () => diffCtl.select?.() },
+  { id: 'diff.comment', title: 'Diff: comment on selection / line', category: 'Comments', when: () => inDiff() && !!diffCtl.comment, run: () => diffCtl.comment?.() },
   { id: 'diff.cancel', title: 'Diff: cancel line selection', category: 'Comments', hidden: true, when: () => !!diffSel.select, run: () => { diffSel.select = null; cancelEditor(); } },
   { id: 'comment.prev', title: 'Comment: previous', category: 'Comments', when: inDiff, run: () => stepComment(-1) },
   { id: 'comment.next', title: 'Comment: next', category: 'Comments', when: inDiff, run: () => stepComment(1) },
-  { id: 'comment.send', title: 'Comment: send this one now (single steer)', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => void sendComments(ui.taskId!, [focusedCommentId()!]) },
-  { id: 'comment.edit', title: 'Comment: edit (pending)', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => editComment(focusedComment()!) },
-  { id: 'comment.delete', title: 'Comment: delete (pending)', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => void deleteComment(focusedComment()!) },
+  { id: 'comment.send', title: 'Comment: send now', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => void sendComments(ui.taskId!, [focusedCommentId()!]) },
+  { id: 'comment.edit', title: 'Comment: edit', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => editComment(focusedComment()!) },
+  { id: 'comment.delete', title: 'Comment: delete', label: 'Delete', category: 'Comments', when: () => focusedComment()?.status === 'pending', run: () => void deleteComment(focusedComment()!) },
   { id: 'comment.resolve', title: 'Comment: resolve / reopen', category: 'Comments', when: () => !!focusedComment(), run: () => { const c = focusedComment()!; if (c.status === 'resolved') void setCommentStatus(c, 'sent'); else void setCommentStatus(c, 'resolved'); } },
-  { id: 'comment.reply', title: 'Comment: reply (new comment)', category: 'Comments', when: () => !!focusedComment(), run: () => replyToComment(focusedComment()!) },
-  { id: 'comments.send', title: 'Comments: send the batch (all pending) as steering', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => void sendPending() },
-  { id: 'comments.tray', title: 'Comments: toggle batch tray (pending comments)', category: 'Comments', when: hasTask, run: () => (ui.tray.open = !ui.tray.open) },
-  { id: 'comments.resolved', title: 'Comments: show / hide resolved comments and threads', category: 'Comments', run: () => { toggleShowResolved(); toast(ui.showResolved ? 'Showing resolved comments' : 'Hiding resolved comments'); } },
-  { id: 'comments.note', title: 'Comments: write overall note', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => { ui.tray.open = true; queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-tray-note]')?.focus()); } },
+  { id: 'comment.reply', title: 'Comment: reply', category: 'Comments', when: () => !!focusedComment(), run: () => replyToComment(focusedComment()!) },
+  { id: 'comments.send', title: 'Comments: send batch', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => void sendPending() },
+  { id: 'comments.tray', title: 'Comments: toggle batch tray', label: 'Comment tray', category: 'Comments', when: hasTask, run: () => (ui.tray.open = !ui.tray.open) },
+  { id: 'comments.resolved', title: 'Comments: show / hide resolved', category: 'Comments', run: () => { toggleShowResolved(); toast(ui.showResolved ? 'Showing resolved comments' : 'Hiding resolved comments'); } },
+  { id: 'comments.note', title: 'Comments: write overall note', label: 'Note', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => { ui.tray.open = true; queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-tray-note]')?.focus()); } },
 ];
 
 export const REGISTRY = new Map(COMMANDS.map((c) => [c.id, c]));

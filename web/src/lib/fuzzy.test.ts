@@ -71,3 +71,17 @@ describe('highlightRuns', () => {
     expect(highlightRuns('', [])).toEqual([]);
   });
 });
+
+describe('word-aware ranking', () => {
+  it('ranks a whole-word match over a word prefix over a scattered one', () => {
+    const items = ['PR: start work task', 'Prune stale sessions', 'Go to PRs'];
+    const r = fuzzyFilter(items, 'prs', (x) => x).map((x) => x.item);
+    expect(r[0]).toBe('Go to PRs');
+    const w = fuzzyMatch('pr', 'Go to PRs')!;
+    expect(w.indices).toEqual([6, 7]);
+    expect(fuzzyMatch('pr', 'Go to PRs')!.score).toBeGreaterThan(fuzzyMatch('pr', 'Open sPaRk')!.score);
+  });
+  it('whole word beats a longer word with the same prefix', () => {
+    expect(fuzzyMatch('pr', 'Go to PR')!.score).toBeGreaterThan(fuzzyMatch('pr', 'Go to PRs')!.score);
+  });
+});

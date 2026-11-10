@@ -84,6 +84,8 @@ export const ui = $state({
   rulesOpen: false,
   /** The Repos page is open in the pane. */
   reposOpen: false,
+  /** Set by `repo.add`; the Repos page opens and focuses its add-by-URL input, then clears it. */
+  reposAdd: false,
   /** M3: show the "Snoozed" section in the inbox. */
   showSnoozed: lsGet('orch.showSnoozed') === '1',
   /** M3: snooze picker modal. */
@@ -202,7 +204,7 @@ export const diffNav = $state({
   /** The tree has keyboard focus (j/k move through files, enter jumps, esc leaves). */
   treeFocus: false,
   treeCursor: null as string | null,
-  find: { open: false, query: '', index: 0, count: 0, focusTick: 0 },
+  find: { open: false, query: '', index: 0, count: 0, capped: false, error: false, regex: false, focusTick: 0 },
 });
 export function setDiffTree(on: boolean) {
   diffNav.tree = on;
@@ -218,6 +220,8 @@ export function closeFind() {
   diffNav.find.query = '';
   diffNav.find.index = 0;
   diffNav.find.count = 0;
+  diffNav.find.capped = false;
+  diffNav.find.error = false;
 }
 
 export const diffCtl: FileCtl & {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activePrTask, prSessionBadge, prTaskLabel, startingLabel, tasksForPr, withTask } from './prtasks';
+import { activePrTask, canAddressPr, prSessionBadge, prTaskLabel, startingLabel, tasksForPr, withTask } from './prtasks';
 import type { PrView, TaskView } from './types';
 
 const t = (id: string, x: Partial<TaskView>) =>
@@ -52,5 +52,17 @@ describe('start labels', () => {
     expect(startingLabel('agent')).toBe('Starting agent…');
     expect(startingLabel('clone')).toBe('Waiting for clone…');
     expect(startingLabel(undefined)).toBeNull();
+  });
+});
+
+describe('canAddressPr', () => {
+  const tasks = { w: t('w', { kind: 'work' }), x: t('x', { kind: 'work', done_at: '2026-11-02T00:00:00Z' }) };
+  const p = (role: string, ids: string[]) => ({ my_role: role, task_ids: ids }) as unknown as PrView;
+  it('is for my own PRs, or ones with an unfinished work session', () => {
+    expect(canAddressPr(p('author', []), tasks)).toBe(true);
+    expect(canAddressPr(p('reviewer', []), tasks)).toBe(false);
+    expect(canAddressPr(p('reviewer', ['w']), tasks)).toBe(true);
+    expect(canAddressPr(p('reviewer', ['x']), tasks)).toBe(false);
+    expect(canAddressPr(null, tasks)).toBe(false);
   });
 });

@@ -47,3 +47,8 @@ export function withTask(p: PrView, taskId: string): PrView {
 export function startingLabel(phase: TaskView['starting']): string | null {
   return phase === 'clone' ? 'Waiting for clone…' : phase === 'worktree' ? 'Preparing worktree…' : phase === 'agent' ? 'Starting agent…' : null;
 }
+
+/** "Address feedback" only makes sense on my own PR, or when a work session on it is already open (then it just reopens it). */
+export function canAddressPr(p: PrView | null, tasks: Record<string, TaskView>): boolean {
+  return !!p && (p.my_role === 'author' || !!activePrTask(p, tasks, 'work'));
+}

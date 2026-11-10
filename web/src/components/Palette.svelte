@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { diffCtl, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui, setTab } from '../lib/app.svelte';
-  import { COMMANDS, keysFor, runCommand } from '../lib/commands';
+  import { items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui } from '../lib/app.svelte';
+  import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
   import { fuzzyFilterFields, highlightRuns } from '../lib/fuzzy';
   import { formatKeys } from '../lib/keymap';
   import type { PaletteScope } from '../lib/app.svelte';
 
   interface Entry {
+    id?: string;
     kind: 'command' | 'task' | 'repo' | 'file' | 'pr' | 'person' | 'action';
     label: string;
     detail: string;
@@ -31,7 +32,7 @@
   const commandEntries = $derived(
     COMMANDS.filter((c) => !c.hidden && (!c.when || c.when())).map(
       (c): Entry => ({
-        kind: 'command', label: c.title, detail: c.category,
+        id: c.id, kind: 'command', label: c.title, detail: c.category,
         keys: keysFor(c.id).map(formatKeys).join(' / ') || undefined,
         run: () => runCommand(c.id),
       }),
@@ -49,14 +50,23 @@
   const repoEntries = $derived(
     store.repos.map((r): Entry => ({ kind: 'repo', label: r.full_name ?? r.name, detail: 'new task in repo', run: () => startNewTask(r.id) })),
   );
+  // The files of whichever diff is showing (task Diff tab or PR Files tab; both publish them in `ui.diffFiles`).
   const fileEntries = $derived(
-    ui.taskId
+    inFileView()
       ? ui.diffFiles.map((p): Entry => ({
-          kind: 'file', label: p, detail: 'jump to diff', fields: [p],
-          run: () => { setTab('diff'); setTimeout(() => diffCtl.scrollToFile?.(p), 200); },
+          kind: 'file', label: p, detail: 'jump in diff', fields: [p],
+          run: () => fileCtl()?.scrollToFile?.(p),
         }))
       : [],
   );
+  /** Empty query, all-scope: pages and New task first, then whatever applies here, then the rest. */
+  const TOP = ['view.inbox', 'view.tasks', 'view.prs', 'view.repos', 'rules.open', 'task.new'];
+  const topCommands = $derived.by(() => {
+    const top = TOP.map((id) => commandEntries.find((e) => e.id === id)).filter((e): e is Entry => !!e);
+    const ctx = COMMANDS.filter((c) => c.when && !TOP.includes(c.id)).map((c) => commandEntries.find((e) => e.id === c.id)).filter((e): e is Entry => !!e);
+    const seen = new Set([...top, ...ctx]);
+    return [...top, ...ctx, ...commandEntries.filter((e) => !seen.has(e))];
+  });
 
   const prEntries = $derived(
     Object.values(store.prs)
@@ -104,7 +114,7 @@
       case 'people':
         return person ? plain(personActions) : rank(peopleEntries, q, 80);
       default: {
-        if (!q) return plain([...commandEntries.slice(0, 8), ...taskEntries.slice(0, 8), ...repoEntries.slice(0, 4)]);
+        if (!q) return plain([...topCommands.slice(0, 12), ...taskEntries.slice(0, 8), ...repoEntries.slice(0, 4)]);
         return rank([...commandEntries, ...taskEntries, ...repoEntries, ...prEntries], q, 60);
       }
     }
@@ -116,7 +126,7 @@
   });
 
   const scopeLabel: Record<PaletteScope, string> = {
-    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in task', prs: 'PRs', people: 'People',
+    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People',
   };
 
   function close() { ui.palette.open = false; }
@@ -133,7 +143,7 @@
   function oninput() {
     if (scope === 'all' && query.length > 0) {
       const m: Record<string, PaletteScope> = { '>': 'commands', '/': 'files', '#': 'prs', '@': 'people' };
-      if (m[query[0]]) {
+      if (m[query[0]] && (query[0] !== '/' || inFileView())) {
         scope = m[query[0]];
         query = query.slice(1).trimStart();
       }
@@ -159,7 +169,7 @@
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
       <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? 'Search commands, tasks, repos, PRs…   > commands  # PRs  @ people  / files' : person ? 'Choose an action (backspace to go back)' : 'Type to filter…'} spellcheck="false" autocomplete="off" />
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : 'Type to filter…'} spellcheck="false" autocomplete="off" />
     </div>
     <div class="list" bind:this={list} role="listbox">
       {#snippet hl(text: string, field: number, row: Row)}
@@ -178,7 +188,7 @@
           {#if r.keys}<kbd class="keys">{r.keys}</kbd>{/if}
         </div>
       {:else}
-        <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'files' && !ui.taskId ? 'Open a task first.' : 'No matches.'}</div>
+        <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'files' && !fileEntries.length ? 'Open the Diff tab or a PR\'s Files tab first.' : 'No matches.'}</div>
       {/each}
     </div>
   </div>

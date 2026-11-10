@@ -47,6 +47,13 @@
       api.listSlots(r.id).then((s) => (slots[r.id] = s)).catch(() => {});
     }
   });
+  // `repo.add` (space a on this page, or the palette) asks for the add input; also honoured when it was set before mounting.
+  $effect(() => {
+    if (ui.reposAdd) {
+      ui.reposAdd = false;
+      startAdd();
+    }
+  });
   onMount(() => void refreshRepos());
 </script>
 

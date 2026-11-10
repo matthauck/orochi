@@ -117,7 +117,7 @@ describe('scoped bindings', () => {
       // an unscoped binding must not be shadowed by a scoped one unless intended (esc;
       // 1 / 2 inside an open PR, where no task is open so the task meaning is moot; enter, n, / and
       // j / k / arrows while the diff file tree or the find bar has the keyboard)
-      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', 'enter', 'n', '/', 'j', 'k', 'down', 'up'], keys).toContain(keys);
+      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', 'enter', 'n', '/', 'j', 'k', 'down', 'up', 'space a'], keys).toContain(keys);
     }
   });
 });
@@ -182,10 +182,13 @@ describe('removed bindings stay removed', () => {
     for (const k of gone) expect(have.has(k), k).toBe(false);
     expect(DEFAULT_BINDINGS.some((b) => b.command === 'prs.table')).toBe(false);
   });
-  it('y / x stay permission keys, A archives', () => {
+  it('y / x stay permission keys, archive moved to space A', () => {
     expect(m().feed('y', ['list'])).toMatchObject({ kind: 'match', command: 'permission.allow' });
     expect(m().feed('x', ['pane'])).toMatchObject({ kind: 'match', command: 'permission.deny' });
-    expect(m().feed('A')).toMatchObject({ command: 'task.archive' });
+    expect(m().feed('A').kind).toBe('none');
+    const k = m();
+    k.feed('space');
+    expect(k.feed('A')).toMatchObject({ command: 'task.archiveToggle' });
   });
 });
 
