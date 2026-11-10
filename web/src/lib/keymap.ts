@@ -29,6 +29,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   // Arrow focus moves: left = list, right = the open pane (up / down are j / k above).
   { keys: 'left', command: 'focus.list', scope: 'pane' },
   { keys: 'right', command: 'focus.pane', scope: 'list' },
+  { keys: 'right', command: 'pr.openWork', scope: 'pr' },
   { keys: 'enter', command: 'task.open' },
   { keys: 'n', command: 'task.new' },
   { keys: 'i', command: 'composer.focus' },

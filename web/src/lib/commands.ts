@@ -8,6 +8,8 @@ import {
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
+import { workSessionOf } from './headmeta';
+import { tasksForPr } from './prtasks';
 import { queuedOf } from './interrupt';
 import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
@@ -39,6 +41,8 @@ function currentPr() {
 }
 /** A PR's own page, or the PR tab of a task pane. */
 const inPrView = () => !!ui.prRef || (!!ui.taskId && ui.tab === 'pr');
+/** The work session of the PR open in the pane (what its WORK row links to). */
+const openPrWork = () => (ui.prRef ? workSessionOf(tasksForPr(prFor(ui.prRef), store.tasks)) : null);
 const inDiff = () => !!ui.taskId && ui.tab === 'diff';
 
 /**
@@ -49,12 +53,13 @@ export function activeScopes(): Scope[] {
   const s: Scope[] = [];
   if (focusedCommentId()) s.push('comment');
   if (diffSel.select) s.push('select');
+  // `list` outranks `pr` so `right` in the list still focuses the pane (pr.openWork is for pane focus).
+  if (ui.focus === 'list') s.push('list');
   if (ui.prRef && !ui.taskId) s.push('pr');
   if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen)) {
     if (ui.taskId && ui.tab === 'diff') s.push('diff');
     s.push('pane');
   }
-  if (ui.focus === 'list') s.push('list');
   return s;
 }
 
@@ -231,6 +236,11 @@ export const COMMANDS: Command[] = [
   { id: 'pr.toggleSeen', title: 'PR: toggle seen / unread', category: 'PR', hidden: true, when: () => !!currentPr(), run: () => { const p = currentPr()!; void setPrSeen(p, p.unseen); } },
   { id: 'pr.decline_review', title: 'PR: decline review (remove me)', category: 'PR', when: () => reviewRequestActions(currentPr()).decline, run: () => requestDeclineReview(currentPr()!) },
   { id: 'pr.remove_team_request', title: 'PR: remove team review request', category: 'PR', when: () => reviewRequestActions(currentPr()).teams.length > 0, run: () => requestRemoveTeamRequest(currentPr()!) },
+  {
+    id: 'pr.openWork', title: "PR: open its work session", category: 'PR',
+    when: () => !!ui.prRef && !ui.taskId && ui.focus === 'pane' && !!openPrWork(),
+    run: () => { const t = openPrWork(); if (t) openTask(t.id); },
+  },
   { id: 'pr.refresh', title: 'PR: refresh this PR from the forge', category: 'PR', when: () => !!currentPr(), run: () => void refreshPr(currentPr()!) },
   { id: 'pr.tab.overview', title: 'PR: Overview tab', category: 'PR', when: () => inPrView(), run: () => { ui.prTab = 'overview'; } },
   { id: 'pr.file.next', title: 'PR: next file', category: 'PR', when: () => inPrView() && ui.prTab === 'files', run: () => stepPrFile(1) },

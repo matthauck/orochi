@@ -231,6 +231,15 @@ describe('task pane tab keys', () => {
   });
 });
 
+describe('right arrow', () => {
+  it('opens the work session on a focused PR page, focuses the pane from the list', () => {
+    expect(m().feed('right', ['pr', 'pane'])).toMatchObject({ command: 'pr.openWork' });
+    expect(m().feed('right', ['list', 'pr'])).toMatchObject({ command: 'focus.pane' });
+    expect(m().feed('right', ['list'])).toMatchObject({ command: 'focus.pane' });
+    expect(m().feed('right', ['pane'])).toMatchObject({ kind: 'none' });
+  });
+});
+
 describe('nextKeys', () => {
   const title = (c: string) => `T:${c}`;
   const b = (keys: string, command: string): Binding => ({ keys, command });

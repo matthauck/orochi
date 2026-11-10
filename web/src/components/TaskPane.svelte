@@ -2,7 +2,8 @@
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
-  import StateBadge from './StateBadge.svelte';
+  import OverflowMenu from './OverflowMenu.svelte';
+  import { taskHeadStatus } from '../lib/headmeta';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
@@ -68,6 +69,7 @@
     const ps = Object.values(store.permissions).filter((p) => p.task_id === task?.id);
     return !!task && ps.length > 0 && ps.every((p) => isQuestionTool(p.tool));
   });
+  const hs = $derived(task ? taskHeadStatus(task, onlyQuestions ? task.pending_permissions : 0) : null);
 </script>
 
 {#snippet head(title: string, sub: string, mono = false)}
@@ -94,7 +96,7 @@
   </div>
 {:else if ui.prRef}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
-    {@render head('Pull request', `${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`, true)}
+    <button class="ghost back prback" onclick={closePane} aria-label="Back to list">‹ Back</button>
     <div class="body">{#key `${ui.prRef.forge}/${ui.prRef.owner}/${ui.prRef.repo}#${ui.prRef.number}`}
       <svelte:boundary onerror={(e) => console.error('PR view failed to render', e)}>
         <PrDetail ref={ui.prRef} />
@@ -136,50 +138,49 @@
           {:else}
             <h1 class="title">{task.title}</h1>
           {/if}
-          <div class="actions">
-            {#if !task.done_at}
-              {#if task.agent_state === 'running'}
-                <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
-              {/if}
-              <button class="done" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => archiveTask(task.id)} title="Stop the agent, free the worktree and archive this task ({keyHint('task.archive')})">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Archiving…{:else}Archive{/if}</button>
-            {:else}
-              {#if task.archived_at}
-                <button onclick={() => unarchiveTask(task.id)} title="Unarchive">Unarchive</button>
-              {:else}
-                <button onclick={() => archiveTask(task.id)} title="Archive ({keyHint('task.archive')})">Archive</button>
-              {/if}
-              <button class="danger" onclick={() => requestDelete(task.id)} title="Delete permanently">Delete…</button>
+          <div class="cluster">
+            {#if linkedPr}
+              <a class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" href={linkedPr.html_url} target="_blank" rel="noopener"
+                title="{task.kind === 'review' ? 'Reviewing' : 'Working on'} {prLabel(linkedPr)}: {linkedPr.title}. Open on the forge.">
+                <i></i><span class="ref">{linkedPr.repo}#{linkedPr.number}</span><span class="go" aria-hidden="true">↗</span>
+              </a>
             {/if}
+            <UsageMeter usage={task.usage} />
+            <div class="actions">
+              {#if !task.done_at}
+                {#if task.agent_state === 'running'}
+                  <button class="danger sm" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
+                {/if}
+                <button class="done sm" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => archiveTask(task.id)} title="Stop the agent, free the worktree and archive this task ({keyHint('task.archive')})">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Archiving…{:else}Archive{/if}</button>
+              {:else}
+                {#if task.archived_at}
+                  <button class="sm" onclick={() => unarchiveTask(task.id)} title="Unarchive">Unarchive</button>
+                {:else}
+                  <button class="sm" onclick={() => archiveTask(task.id)} title="Archive ({keyHint('task.archive')})">Archive</button>
+                {/if}
+                <OverflowMenu items={[{ label: 'Delete permanently…', danger: true, run: () => requestDelete(task.id) }]} />
+              {/if}
+            </div>
           </div>
         </div>
-        <div class="r2">
-          <div class="status">{#if task.archived_at}<span class="donechip">Archived</span>{:else if task.done_at}<span class="donechip">Done</span>{:else}<StateBadge state={task.agent_state} turn={task.turn} question={onlyQuestions} status={task.agent_status} reason={task.agent_status_reason} kind={task.kind} ship={task.ship_state} starting={task.starting} />{/if}{#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}</div>
-          <div class="sub">
-            <span>{task.repo_name}</span>
-            {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}
-            {#if task.slot_name}<span>slot {task.slot_name}</span>{:else if !task.done_at}<span title="Working at the clone root; the agent takes a worktree (EnterWorktree) when it starts changing files">no worktree yet</span>{/if}
-            {#if !linkedPr && task.pr_number}<span>PR #{task.pr_number}</span>{/if}
-          </div>
-          {#if linkedPr}
-            <a class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" href={linkedPr.html_url} target="_blank" rel="noopener"
-              title="{task.kind === 'review' ? 'Reviewing' : 'Working on'} {prLabel(linkedPr)}: {linkedPr.title}. Open on the forge.">
-              <i></i><span class="verb">{task.kind === 'review' ? 'Reviewing' : 'PR'}</span>
-              <span class="ref">{linkedPr.repo}#{linkedPr.number}</span>
-              {#if task.kind === 'review'}<span class="ptitle">{linkedPr.title}</span>{/if}
-              <span class="go" aria-hidden="true">↗</span>
-            </a>
-          {/if}
-          <UsageMeter usage={task.usage} />
+        <div class="meta">
+          {#if hs}<span class="stat" title={hs.detail ?? hs.label}><i class="dot d-{hs.dot}" class:live={hs.live} aria-hidden="true"></i>{hs.label}</span>{/if}
+          {#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}
+          <span>{task.repo_name}</span>
+          {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}
+          {#if task.slot_name}<span>slot {task.slot_name}</span>{:else if !task.done_at}<span title="Working at the clone root; the agent takes a worktree (EnterWorktree) when it starts changing files">no worktree yet</span>{/if}
+          {#if !linkedPr && task.pr_number}<span>PR #{task.pr_number}</span>{/if}
           {#if eff}
-            <div class="settings" role="group" aria-label="Task settings (apply from the next turn)">
+            <span class="settings" role="group" aria-label="Task settings (apply from the next turn)">
               {#each chipFields as f}
                 {@const risk = f === 'permission_mode' ? modeRisk(eff[f].value, ui.options) : 'normal'}
                 <button class="chip" class:auto={risk === 'auto'} class:danger={risk === 'dangerous'} class:own={eff[f].source === 'task'}
                   disabled={!!task.done_at} title={chipTitle(f, eff[f])} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
               {/each}
-            </div>
+            </span>
           {/if}
         </div>
+        {#if hs?.detail}<div class="detail" title={hs.detail}>{hs.detail}</div>{/if}
       </div>
     </div>
     <div class="tabs" role="tablist">
@@ -222,32 +223,37 @@
 <style>
   .wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); box-shadow: inset 0 2px 0 transparent; }
   .wrap.focus { box-shadow: inset 0 2px 0 var(--accent); }
-  .head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-2); background: var(--bg-elev); }
-  .head.tall { align-items: flex-start; padding-bottom: var(--sp-3); }
+  .head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4) var(--sp-1); background: var(--bg-elev); }
+  .head.tall { align-items: flex-start; padding-bottom: var(--sp-2); }
   .back { display: none; font-size: 22px; padding: 0 var(--sp-2); line-height: 1; }
+  .back.prback { font-size: var(--fs-sm); padding: var(--sp-1) var(--sp-3); text-align: left; align-self: flex-start; }
   .titles, .main { flex: 1; min-width: 0; }
-  .r1 { display: flex; align-items: flex-start; gap: var(--sp-4); }
-  .title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-lg); line-height: var(--lh-tight); font-weight: 650; letter-spacing: -0.005em; overflow-wrap: anywhere; }
+  .r1 { display: flex; align-items: center; gap: var(--sp-4); }
+  .title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-md); line-height: var(--lh-tight); font-weight: 650; letter-spacing: -0.005em; overflow-wrap: anywhere; }
   .title.editing { margin: -3px 0 -4px; }
   .rename { width: 100%; font: inherit; letter-spacing: inherit; line-height: inherit; padding: 2px 8px; margin-left: -9px; border-radius: var(--r); border: 1px solid var(--accent); background: var(--bg); color: var(--fg); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
-  .r2 { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); margin-top: var(--sp-2); }
-  .status { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
-  .subchip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; line-height: 20px; padding: 0 9px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+  .cluster { flex: none; display: flex; align-items: center; gap: var(--sp-3); }
+  .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--sp-3); margin-top: 2px; color: var(--fg-dim); font-size: var(--fs-xs); min-width: 0; }
+  .meta > span:not(.settings), .meta > .subchip { white-space: nowrap; }
+  .meta > span + span::before, .meta > .subchip + span::before { content: '·'; margin-right: var(--sp-3); color: var(--fg-faint); }
+  .meta > span.mono { min-width: 4ch; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); }
+  .stat { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); font-weight: 600; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-faint); flex: none; }
+  .dot.live { animation: subpulse 1.2s ease-in-out infinite; }
+  .d-mine { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .d-warn { background: var(--warn); } .d-err { background: var(--err); } .d-ok { background: var(--ok); }
+  .d-info { background: var(--accent); } .d-merged { background: var(--merged); }
+  .detail { margin-top: 2px; font-size: var(--fs-xs); color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .subchip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); background: var(--accent-soft); color: var(--accent); }
   .subchip:hover { background: color-mix(in srgb, var(--accent) 18%, var(--bg-elev)); }
   .subchip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: subpulse 1.2s ease-in-out infinite; }
   @keyframes subpulse { 50% { opacity: 0.3; } }
-  @media (prefers-reduced-motion: reduce) { .subchip i { animation: none; } }
-  .sub { display: flex; align-items: center; gap: var(--sp-3); color: var(--fg-dim); font-size: var(--fs-sm); flex: 1 1 260px; min-width: 0; overflow: hidden; }
-  .sub span { white-space: nowrap; flex: none; }
-  /* the branch is the one piece that gives way: it truncates instead of wrapping the row into a column */
-  .sub span.mono { flex: 0 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; }
-  .sub span + span::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
+  @media (prefers-reduced-motion: reduce) { .subchip i, .dot.live { animation: none; } }
   .prchip {
-    display: inline-flex; align-items: center; gap: 6px; max-width: min(46ch, 100%); min-width: 0;
-    font: inherit; font-size: var(--fs-sm); color: var(--fg); background: var(--bg-sunk);
-    border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 10px; line-height: 22px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+    font-size: var(--fs-xs); background: var(--bg-sunk);
+    border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 8px; line-height: 20px; cursor: pointer; text-decoration: none; color: inherit;
   }
-  .prchip { text-decoration: none; color: inherit; }
   .done.busy { cursor: progress; opacity: 0.8; display: inline-flex; align-items: center; gap: 6px; }
   .spin { width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -256,24 +262,23 @@
   .prchip.st-draft i { background: var(--fg-faint); }
   .prchip.st-merged i { background: var(--merged); }
   .prchip.st-closed i { background: var(--err); }
-  .prchip .verb { color: var(--fg-dim); flex: none; }
   .prchip .ref { font-weight: 600; flex: none; }
-  .prchip .ptitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--fg-dim); }
   .prchip .go { color: var(--fg-dim); flex: none; }
-  .donechip { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-dim); background: var(--bg-sunk); border-radius: var(--r-pill); padding: 0 9px; line-height: 20px; }
-  /* settings: one joined control, quieter than actions */
-  .settings { flex: none; display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; background: var(--bg); }
-  .chip { border: 0; border-radius: 0; background: transparent; font-size: var(--fs-xs); padding: 2px 10px; color: var(--fg-dim); white-space: nowrap; }
-  .chip + .chip { border-left: 1px solid var(--border); }
-  .chip.own { color: var(--fg); font-weight: 600; }
-  .chip.auto { color: var(--accent-fg); background: var(--accent); font-weight: 600; }
-  .chip.danger { color: var(--bg-elev); background: var(--err); font-weight: 700; }
-  /* actions: real buttons, the finishing one tinted */
-  .actions { display: flex; gap: var(--sp-2); flex: none; flex-wrap: wrap; justify-content: flex-end; }
+  /* settings: quiet inline text; each opens its picker */
+  .settings { display: inline-flex; gap: var(--sp-2); }
+  .settings::before { content: '·'; margin-right: var(--sp-1); color: var(--fg-faint); }
+  .chip { border: 0; background: transparent; font: inherit; padding: 0 2px; border-radius: 3px; color: var(--fg-dim); white-space: nowrap; }
+  .chip:hover:not(:disabled) { color: var(--fg); background: var(--bg-hover); }
+  .chip:disabled { cursor: default; }
+  .chip + .chip::before { content: '/'; margin-right: var(--sp-2); color: var(--fg-faint); }
+  .chip.own { color: var(--fg); }
+  .chip.auto { color: var(--accent); font-weight: 600; }
+  .chip.danger { color: var(--err); font-weight: 700; }
+  .actions { display: flex; gap: var(--sp-2); align-items: center; }
   .actions button.done { border-color: color-mix(in srgb, var(--ok) 50%, var(--border-strong)); color: var(--ok); }
   .actions button.done:hover { background: var(--ok-soft); }
   .tabs { display: flex; gap: var(--sp-1); padding: 0 var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg-elev); }
-  .tabs button { border-radius: var(--r) var(--r) 0 0; padding: 7px 14px; color: var(--fg-dim); border-bottom: 2px solid transparent; font-weight: 500; }
+  .tabs button { border-radius: var(--r) var(--r) 0 0; padding: 3px 12px; font-size: var(--fs-sm); color: var(--fg-dim); border-bottom: 2px solid transparent; font-weight: 500; }
   .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 650; }
   .tabs kbd { opacity: 0.7; margin-left: 4px; }
   .badge { background: var(--warn); color: var(--bg); border-radius: var(--r-pill); padding: 0 7px; font-size: var(--fs-xs); font-weight: 700; }
@@ -288,10 +293,9 @@
   .placeholder { padding: var(--sp-5); color: var(--fg-dim); max-width: var(--measure); }
   @media (max-width: 800px) {
     .back { display: block; }
-    .r1 { flex-direction: column; gap: var(--sp-2); }
-    .actions { justify-content: flex-start; }
-    .settings { display: none; }
-    .sub { flex-basis: 100%; order: 3; gap: var(--sp-1) var(--sp-3); }
+    .back.prback { font-size: var(--fs-sm); }
+    .r1 { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
+    .cluster { flex-wrap: wrap; }
     .tabs kbd { display: none; }
     .tabs button { flex: 1; }
   }

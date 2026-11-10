@@ -3,8 +3,9 @@
   import {
     loadPr, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, requestDeclineReview, requestRemoveTeamRequest, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
   } from '../lib/app.svelte';
-  import { activePrTask, prTaskLabel, sessionKindLabel, tasksForPr } from '../lib/prtasks';
-  import StateBadge from './StateBadge.svelte';
+  import { activePrTask, prTaskLabel, tasksForPr } from '../lib/prtasks';
+  import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
+  import { prStatLine, taskHeadStatus } from '../lib/headmeta';
   import { relTime, renderMarkdown } from '../lib/format';
   import { prKey } from '../lib/reduce';
   import { isSnoozed } from '../lib/snooze';
@@ -87,6 +88,23 @@
   const author = $derived(view?.author ?? d?.author ?? '');
   const authorTags = $derived(tagsOf(author));
 
+  const statLine = $derived(prStatLine(d));
+  const menuItems = $derived.by((): MenuItem[] => {
+    const out: MenuItem[] = [];
+    if (view?.html_url) out.push({ label: `Open on ${ref.forge === 'github' ? 'GitHub' : ref.forge} ↗`, hint: keyHint('pr.forge'), run: () => { window.open(view.html_url, '_blank', 'noopener'); } });
+    if (!embedded && !mine && openReview) out.push({ label: 'Start another review', disabled: busy || noRepo, title: tip, run: () => void start('review', true) });
+    out.push({ label: 'Snooze…', hint: keyHint('task.snooze'), run: openSnoozePicker });
+    out.push({ label: view?.unseen ? 'Mark seen' : 'Mark unread', hint: keyHint('pr.toggleSeen'), run: () => { if (view) void setPrSeen(ref, !!view.unseen); } });
+    if (rrActions.decline) out.push({ label: 'Decline review', title: 'Remove me from the requested reviewers on GitHub', run: () => requestDeclineReview(ref) });
+    for (const t of rrActions.teams) out.push({ label: `Remove team/${t}`, title: `Remove team/${t} from the requested reviewers: it leaves your teammates' inboxes too`, run: () => requestRemoveTeamRequest(ref, t) });
+    out.push({ label: 'Refresh', disabled: busy, title: 'Re-fetch just this PR from the forge', run: () => void refresh() });
+    if (author) {
+      out.push({ label: `${authorTags.includes('watch') ? 'Unwatch' : 'Watch'} @${author}`, title: 'Watch this author: their PRs show up in the inbox (*)', run: () => void toggleTag(author, 'watch') });
+      out.push({ label: `${authorTags.includes('mute') ? 'Unmute' : 'Mute'} @${author}`, run: () => void toggleTag(author, 'mute') });
+    }
+    return out;
+  });
+
   const mergeChip = $derived.by((): { text: string; tone: string } | null => {
     if (!d || d.state !== 'open') return null;
     switch (d.mergeable_state) {
@@ -157,14 +175,14 @@
         <h2>{view?.title ?? d?.title}</h2>
       </div>
       <div class="meta">
-        <span class="mono">{ref.owner}/{ref.repo}#{ref.number}</span>
-        <span>by <strong>@{author}</strong> <PrTags tags={view?.author_tags} /></span>
-        {#if view}<span class="role" title="Your role on this PR">you: {view.my_role}</span>{/if}
+        {#if view?.html_url}<a class="mono ref" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge ({keyHint('pr.forge')})">{ref.owner}/{ref.repo}#{ref.number}</a>{:else}<span class="mono">{ref.owner}/{ref.repo}#{ref.number}</span>{/if}
+        <span><strong>@{author}</strong> <PrTags tags={view?.author_tags} /></span>
         {#if view}<span class="mono" title="base ← head">{view.base_ref} ← {view.head_ref}</span>{/if}
         {#if view}<span title={view.last_activity}>updated {relTime(view.last_activity, ui.now)} ago</span>{/if}
-        {#if d && (d.additions || d.deletions)}<span class="mono"><span class="a">+{d.additions}</span> <span class="del">−{d.deletions}</span> in {d.changed_files} file{d.changed_files === 1 ? '' : 's'}</span>{/if}
-        {#if mergeChip}<span class="badge {mergeChip.tone}">{mergeChip.text}</span>{/if}
-        {#if snoozed}<span class="badge warn">snoozed</span>{/if}
+        {#if statLine}<span class="mono">{statLine}</span>{/if}
+        {#if mergeChip}<span class="mstate {mergeChip.tone}">{mergeChip.text}</span>{/if}
+        {#if snoozed}<span class="mstate warn">snoozed</span>{/if}
+        {#if view}<span class="role" title="Your role on this PR">you: {view.my_role}</span>{/if}
       </div>
       {#if view}
         <div class="why"><ReasonChips pr={view} max={8} size="md" />
@@ -172,7 +190,6 @@
         </div>
       {/if}
       <div class="actions">
-        {#if view?.html_url}<a class="btn" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge ({keyHint('pr.forge')})">Open on {ref.forge === 'github' ? 'GitHub' : ref.forge} ↗</a>{/if}
         {#if embedded}
           <!-- the task this PR belongs to is already open: no review / work launchers here -->
         {:else if mine}
@@ -183,36 +200,20 @@
           {/if}
           <button disabled={busy || noRepo} title={openReview ? 'Open the running self-review' : tip} onclick={() => start('review')}>{label('review')}</button>
         {:else}
-          {#if openReview}
-            <button class="primary" onclick={() => start('review')} title="Open the running review session on this PR">Open review {#if keyHint('pr.review')}<kbd>{keyHint('pr.review')}</kbd>{/if}</button>
-            <button class="ghost" disabled={busy || noRepo} title={tip || 'Start a second review task'} onclick={() => start('review', true)}>New review</button>
-          {:else}
-            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>{label('review')} {#if keyHint('pr.review')}<kbd>{keyHint('pr.review')}</kbd>{/if}</button>
-          {/if}
+          <button class="primary" disabled={busy || noRepo} title={openReview ? 'Open the running review session on this PR' : tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>{label('review')} {#if keyHint('pr.review')}<kbd>{keyHint('pr.review')}</kbd>{/if}</button>
           <button disabled={busy || noRepo} title={openWork ? 'Open the running work session' : tip} onclick={() => start('work')}>{label('work')}</button>
         {/if}
-        <button class="ghost" onclick={openSnoozePicker} title="Snooze ({keyHint('task.snooze')})">Snooze… <kbd>{keyHint('task.snooze')}</kbd></button>
-        <button class="ghost" onclick={() => view && setPrSeen(ref, !!view.unseen)} title="Toggle seen ({keyHint('pr.toggleSeen')})">{view?.unseen ? 'Mark seen' : 'Mark unread'} <kbd>{keyHint('pr.toggleSeen')}</kbd></button>
-        {#if rrActions.decline}
-          <button class="ghost" onclick={() => requestDeclineReview(ref)} title="Remove me from the requested reviewers on GitHub">Decline review</button>
-        {/if}
-        {#each rrActions.teams as t (t)}
-          <button class="ghost" onclick={() => requestRemoveTeamRequest(ref, t)} title="Remove team/{t} from the requested reviewers: it leaves your teammates' inboxes too">Remove team/{t}</button>
-        {/each}
-        <button class="ghost" disabled={busy} onclick={refresh} title="Re-fetch just this PR from the forge">Refresh</button>
-        {#if author}
-          <button class="ghost" onclick={() => toggleTag(author, 'watch')} title="Watch this author: their PRs show up in the inbox (*)">{authorTags.includes('watch') ? 'Unwatch' : 'Watch'} @{author}</button>
-          <button class="ghost" onclick={() => toggleTag(author, 'mute')} title="Mute this author">{authorTags.includes('mute') ? 'Unmute' : 'Mute'}</button>
-        {/if}
+        <OverflowMenu items={menuItems} label="More actions for this PR" />
       </div>
       {#if sessions.length && !embedded}
         <ul class="sessions" aria-label="Sessions on this PR">
           {#each sessions as t (t.id)}
+            {@const hs = taskHeadStatus(t)}
             <li>
               <button class="sess" class:done={!!t.done_at} onclick={() => openTask(t.id)} title="Open this session">
-                <span class="kind k-{t.kind}">{sessionKindLabel(t)}</span>
+                <span class="kind k-{t.kind}">{t.kind === 'review' ? 'Review session' : 'Work session'}:</span>
                 <span class="stitle">{t.title}</span>
-                {#if t.done_at}<span class="dim">done</span>{:else}<StateBadge state={t.agent_state} starting={t.starting} turn={t.turn} status={t.agent_status} reason={t.agent_status_reason} kind={t.kind} ship={t.ship_state} />{/if}
+                {#if hs}<span class="stat"><i class="dot d-{hs.dot}" class:live={hs.live} aria-hidden="true"></i>{hs.label}</span>{/if}
                 <span class="dim age">{relTime(t.created_at, ui.now)}</span>
                 <span class="go" aria-hidden="true">→</span>
               </button>
@@ -347,22 +348,32 @@
   .t1 { display: flex; align-items: baseline; gap: 8px; }
   h2 { margin: 0; font-size: var(--fs-lg); line-height: var(--lh-tight); font-weight: 650; }
   h3 { margin: var(--sp-5) 0 var(--sp-2); font-size: var(--fs-base); font-weight: 650; color: var(--fg); display: flex; gap: var(--sp-2); align-items: center; }
-  .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--fg-dim); font-size: var(--fs-sm); margin: 6px 0 8px; align-items: center; }
+  .meta { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); color: var(--fg-dim); font-size: var(--fs-xs); margin: 2px 0 var(--sp-2); align-items: center; }
+  .meta > :global(*) + :global(*)::before { content: '·'; margin-right: var(--sp-3); color: var(--fg-faint); }
+  .meta .mono { font-size: var(--fs-xs); }
+  .meta a.ref { color: var(--fg-dim); text-decoration: none; }
+  .meta a.ref:hover { color: var(--accent); text-decoration: underline; }
+  .mstate { font-weight: 600; } .mstate.ok { color: var(--ok); } .mstate.warn { color: var(--warn); } .mstate.err { color: var(--err); }
+  .stat { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-dim); font-size: var(--fs-xs); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-faint); flex: none; }
+  .dot.live { animation: dotpulse 1.2s ease-in-out infinite; }
+  @keyframes dotpulse { 50% { opacity: 0.3; } }
+  .d-mine { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .d-warn { background: var(--warn); } .d-err { background: var(--err); } .d-ok { background: var(--ok); }
+  .d-info { background: var(--accent); } .d-merged { background: var(--merged); }
   .why { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; align-items: center; }
   .label { font-size: var(--fs-xs); border-radius: 9px; padding: 0 8px; background: var(--bg-sel); color: var(--fg-dim); line-height: 18px; }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .actions kbd { margin-left: 4px; opacity: 0.7; }
-  .btn { display: inline-block; padding: 4px 11px; border: 1px solid var(--border-strong); border-radius: var(--r); color: inherit; text-decoration: none; background: var(--bg-elev); }
-  .btn:hover { background: var(--bg-hover); }
-  .sessions { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .sessions { list-style: none; margin: var(--sp-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .sess {
     display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
-    padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elev, var(--bg));
+    padding: 3px 8px; border: 0; border-radius: var(--r); background: transparent;
     font: inherit; font-size: var(--fs-sm); color: var(--fg); cursor: pointer;
   }
-  .sess:hover { border-color: var(--accent); }
+  .sess:hover { background: var(--bg-hover); }
   .sess.done { opacity: 0.7; }
-  .sess .kind { font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-dim); min-width: 4.5em; }
+  .sess .kind { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-dim); flex: none; }
   .sess .k-review { color: var(--accent); }
   .sess .stitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sess .age { flex: none; }
