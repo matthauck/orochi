@@ -50,8 +50,8 @@ describe('buildSections archived', () => {
   it('hides archived tasks even when done tasks are shown', () => {
     const s = buildSections('tasks', all, [], [], '', true);
     expect(s[0].items.map((i) => i.taskId).sort()).toEqual(['a', 'b']);
-    expect(buildSections('board', all, [], [], '', true).flatMap((x) => x.items).map((i) => i.taskId)).not.toContain('c');
-    expect(buildSections('tree', all, [], [{ id: 'R', name: 'r' } as never], '', true).flatMap((x) => x.items).map((i) => i.taskId)).not.toContain('c');
+    const grouped = buildSections('tasks', all, [], [{ id: 'R', name: 'r' } as never], '', true, { groupByRepo: true });
+    expect(grouped.flatMap((x) => x.items).map((i) => i.taskId)).not.toContain('c');
   });
   it('lists archived tasks when showArchived is set', () => {
     const s = buildSections('tasks', all, [], [], '', false, { showArchived: true });
@@ -322,5 +322,29 @@ describe('team review request sections', () => {
     expect(parseCollapsed('nope')).toEqual([]);
     expect(parseCollapsed(null)).toEqual([]);
     expect(parseCollapsed('["a", 3]')).toEqual(['a']);
+  });
+});
+
+describe('group by repo', () => {
+  const repos = [{ id: 'A', name: 'a', full_name: 'o/zeta' }, { id: 'B', name: 'b', full_name: 'o/alpha' }] as never[];
+  const t = (id: string, repo_id: string) => ({ ...task(id, false), repo_id }) as TaskView;
+  it('tasks: one section per repo sorted by name, unknown repos last', () => {
+    const ts = { 1: t('1', 'A'), 2: t('2', 'B'), 3: t('3', 'A'), 4: t('4', 'X') };
+    const s = buildSections('tasks', ts, [], repos, '', false, { groupByRepo: true });
+    expect(s.map((x) => [x.id, x.label, x.items.map((i) => i.taskId).sort()])).toEqual([
+      ['repo:o/alpha', 'o/alpha', ['2']], ['repo:o/zeta', 'o/zeta', ['1', '3']], ['other', 'Other', ['4']],
+    ]);
+    expect(buildSections('tasks', ts, [], repos).map((x) => x.id)).toEqual(['all']);
+  });
+  it('tasks: filter drops emptied sections', () => {
+    const ts = { 1: t('1', 'A'), 2: t('2', 'B') };
+    expect(buildSections('tasks', ts, [], repos, '2', false, { groupByRepo: true }).map((x) => x.id)).toEqual(['repo:o/alpha']);
+  });
+  it('prs: sections per owner/repo, collapsible like role sections', () => {
+    const mk = (n: number, repo: string) => ({ ...full(n, { my_role: 'author' }), owner: 'o', repo }) as PrView;
+    const prs = { a: mk(1, 'beta'), b: mk(2, 'alpha'), c: mk(3, 'beta') };
+    const s = buildSections('prs', {}, [], [], '', false, { prs, groupByRepo: true });
+    expect(s.map((x) => [x.id, x.items.map((i) => i.pr?.number).sort()])).toEqual([['repo:o/alpha', [2]], ['repo:o/beta', [1, 3]]]);
+    expect(flatItems(applyCollapsed(s, ['repo:o/beta'])).map((i) => i.pr?.number)).toEqual([2]);
   });
 });

@@ -54,6 +54,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'g i', command: 'view.inbox' },
   { keys: 'g t', command: 'view.tasks' },
   { keys: 'g p', command: 'view.prs' },
+  { keys: 'g r', command: 'view.repos' },
   { keys: 'g u', command: 'rules.open' },
   { keys: 'g o', command: 'pr.forge' },
   { keys: 'g g', command: 'nav.top' },

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
-    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, isCollapsed, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleShowArchived, ui,
+    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
+    toggleGroupByRepo, toggleShowArchived, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
@@ -14,12 +14,11 @@
   import RefreshButton from './RefreshButton.svelte';
   import { isSnoozed } from '../lib/snooze';
 
-  // Primary navigation: four places. Board/Tree are views of Tasks; Ignoring and the snooze/done/archive
+  // Primary navigation: three lists. Ignoring, grouping by repo and the snooze/done/archive
   // filters live in the View menu (and the palette), not in the nav.
   type Primary = 'inbox' | 'prs' | 'tasks';
   const primary: Array<[Primary, string]> = [['inbox', 'Inbox'], ['prs', 'PRs'], ['tasks', 'Tasks']];
-  const groupOf = (m: ListMode): Primary => (m === 'ignoring' ? 'inbox' : m === 'board' || m === 'tree' ? 'tasks' : (m as Primary));
-  const taskViews: Array<[ListMode, string]> = [['tasks', 'List'], ['board', 'Board'], ['tree', 'By repo']];
+  const groupOf = (m: ListMode): Primary => (m === 'ignoring' ? 'inbox' : (m as Primary));
 
   const group = $derived(groupOf(ui.listMode));
   const counts = $derived.by(() => ({
@@ -41,8 +40,7 @@
   const cursorRowKey = $derived(cur >= 0 ? flat[cur].key : null);
 
   function goPrimary(p: Primary) {
-    if (p === 'tasks') setListMode(group === 'tasks' ? ui.listMode : ui.tasksMode);
-    else setListMode(p);
+    setListMode(p);
   }
 
   // Warm the caches for the row the cursor rests on (debounced), so opening it is instant.
@@ -146,7 +144,7 @@
     navigate(r);
   }
 
-  const teamSec = (id: string) => INBOX_COLLAPSIBLE.includes(id);
+  const teamSec = (id: string) => (ui.listMode === 'inbox' ? INBOX_COLLAPSIBLE.includes(id) : collapseActive() && id !== 'all');
   function metaOf(it: (typeof flat)[number]): string {
     const t = it.task, ib = it.inbox, p = it.prView;
     if (it.pr) {
@@ -207,6 +205,7 @@
             </div>
             {#if ui.listMode === 'prs'}
               <label class="mi"><input type="checkbox" checked={ui.prTable} onchange={() => setPrTable(!ui.prTable)} /> Table in the main pane</label>
+              <label class="mi"><input type="checkbox" checked={ui.groupRepo.prs} onchange={toggleGroupByRepo} /> Group by repo</label>
             {/if}
             {#if hosts.length > 1}
               <div class="grp" role="group" aria-label="Host"><span class="lbl">Host</span>
@@ -231,6 +230,9 @@
               <div class="sep"></div>
             {/if}
             <label class="mi"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> Show archived tasks</label>
+            {#if ui.listMode === 'tasks'}
+              <label class="mi"><input type="checkbox" checked={ui.groupRepo.tasks} onchange={toggleGroupByRepo} /> Group by repo</label>
+            {/if}
           {/if}
           <div class="sep"></div>
           <div class="tip">More views and toggles: <kbd>⌘K</kbd></div>
@@ -243,13 +245,7 @@
     <div class="syncbar"><RefreshButton /></div>
   {/if}
 
-  {#if group === 'tasks'}
-    <div class="seg" role="group" aria-label="Task view">
-      {#each taskViews as [m, label]}
-        <button class:active={ui.listMode === m} aria-pressed={ui.listMode === m} onclick={() => setListMode(m)}>{label}</button>
-      {/each}
-    </div>
-  {:else if ui.listMode === 'ignoring'}
+  {#if ui.listMode === 'ignoring'}
     <div class="crumb">Ignoring report <button class="link" onclick={() => setListMode('inbox')}>Back to inbox</button></div>
   {/if}
 
@@ -374,9 +370,6 @@
   .tip { padding: 4px 10px 6px; font-size: var(--fs-xs); color: var(--fg-faint); }
 
   .syncbar { padding: 0 var(--sp-2) var(--sp-2); }
-  .seg { display: flex; margin: 0 var(--sp-2) var(--sp-2); padding: 2px; background: var(--bg-sunk); border-radius: var(--r); gap: 2px; }
-  .seg button { flex: 1; border: 0; background: transparent; padding: 2px 6px; font-size: var(--fs-sm); color: var(--fg-dim); border-radius: var(--r-sm); }
-  .seg button.active { background: var(--bg-elev); color: var(--fg); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
   .crumb { display: flex; justify-content: space-between; padding: 0 var(--sp-3) var(--sp-2); color: var(--fg-dim); font-size: var(--fs-sm); }
   .link { background: none; border: 0; color: var(--accent); text-decoration: underline; cursor: pointer; padding: 0; font: inherit; }
 

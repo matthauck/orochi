@@ -36,6 +36,13 @@ function lsGet(k: string): string | null {
 function lsSet(k: string, v: string) {
   try { localStorage.setItem(k, v); } catch { /* ignore */ }
 }
+/** The Board and By-repo views are gone: a stored `tree` mode becomes the Tasks list grouped by repo. */
+function storedListMode(): ListMode {
+  const v = lsGet('orch.listMode');
+  if (v === 'tree') lsSet('orch.groupRepo.tasks', '1');
+  if (v === 'board' || v === 'tree') lsSet('orch.listMode', 'tasks');
+  return v === 'inbox' || v === 'prs' || v === 'tasks' || v === 'ignoring' ? v : v === 'board' || v === 'tree' ? 'tasks' : 'inbox';
+}
 
 import { asTab, type Tab } from './tabs';
 import { repoLabel } from './repoclone';
@@ -50,7 +57,7 @@ export const store: State = $state(emptyState());
 export const ui = $state({
   conn: 'connecting' as 'connecting' | 'open' | 'closed',
   unauthorized: false,
-  listMode: (lsGet('orch.listMode') as ListMode | null) ?? ('inbox' as ListMode),
+  listMode: storedListMode(),
   /** Stable key of the list row the cursor is on (never an index: live inserts must not move it). */
   cursorKey: null as string | null,
   /** Last known index of that row; used when its row disappears. */
@@ -60,8 +67,8 @@ export const ui = $state({
   loaded: false,
   /** Why the pane has nothing to show for the current route (replaces endless spinners and repeat toasts). */
   missing: null as null | { what: 'task' | 'pull request'; label: string; message: string },
-  /** Last list mode used inside the Tasks group (list / board / tree). */
-  tasksMode: ((): ListMode => { const v = lsGet('orch.tasksMode'); return v === 'board' || v === 'tree' ? v : 'tasks'; })(),
+  /** Per list: group its rows into collapsible per-repo sections (remembered per browser). */
+  groupRepo: { tasks: lsGet('orch.groupRepo.tasks') === '1', prs: lsGet('orch.groupRepo.prs') === '1' } as Record<'tasks' | 'prs', boolean>,
   /** List archived tasks too (fetches `archived=all`). */
   showArchived: lsGet('orch.showArchived') === '1',
   /** Delete confirm: the dry-run summary of what will be removed / kept. */
@@ -75,6 +82,8 @@ export const ui = $state({
   prRef: null as PrRef | null,
   /** M4: the Rules view is open in the pane. */
   rulesOpen: false,
+  /** The Repos page is open in the pane. */
+  reposOpen: false,
   /** M3: show the "Snoozed" section in the inbox. */
   showSnoozed: lsGet('orch.showSnoozed') === '1',
   /** M3: snooze picker modal. */
@@ -439,10 +448,23 @@ export function saveToken(t: string) {
 export function sections(mode: ListMode = ui.listMode): Section[] {
   return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, false, {
     prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
+    groupByRepo: isGrouped(mode),
   });
 }
-/** Collapsing applies in the PRs view with the table on, not while filtering or sorting by column. */
-export const collapseActive = (): boolean => ui.listMode === 'prs' && ui.prTable && !ui.filter.trim() && !ui.prColSort;
+/** Is this list (Tasks or PRs) currently grouped by repo? */
+export const isGrouped = (mode: ListMode = ui.listMode): boolean => (mode === 'tasks' || mode === 'prs') && ui.groupRepo[mode];
+/** Toggle grouping by repo for the list on screen (Tasks or PRs). */
+export function toggleGroupByRepo() {
+  const m = ui.listMode;
+  if (m !== 'tasks' && m !== 'prs') return toast('Group by repo applies to the Tasks and PRs lists');
+  ui.groupRepo[m] = !ui.groupRepo[m];
+  lsSet(`orch.groupRepo.${m}`, ui.groupRepo[m] ? '1' : '0');
+  resetCursor();
+  toast(ui.groupRepo[m] ? 'Grouped by repo' : 'Not grouped');
+}
+/** Collapsing applies to the PRs view with the table on (not while sorting by column), and to any list grouped by repo; never while filtering. */
+export const collapseActive = (): boolean =>
+  !ui.filter.trim() && ((ui.listMode === 'prs' && ((ui.prTable && !ui.prColSort) || ui.groupRepo.prs)) || (ui.listMode === 'tasks' && ui.groupRepo.tasks));
 export function visibleSections(): Section[] {
   const s = sections();
   if (inboxCollapseActive()) return applyCollapsed(s, ui.inboxCollapsed.filter((x) => INBOX_COLLAPSIBLE.includes(x)));
@@ -532,10 +554,6 @@ let listPickedByUser = false;
 
 export function setListMode(m: ListMode, opts: { auto?: boolean } = {}) {
   if (!opts.auto) listPickedByUser = true;
-  if (m === 'tasks' || m === 'board' || m === 'tree') {
-    ui.tasksMode = m;
-    lsSet('orch.tasksMode', m);
-  }
   if (ui.listMode === m) return;
   ui.listMode = m;
   resetCursor();
@@ -603,6 +621,7 @@ export async function refetchIgnoring() {
 /** What the pane shows right now, as a route. */
 export function currentRoute(): Route {
   if (ui.rulesOpen) return { kind: 'rules' };
+  if (ui.reposOpen) return { kind: 'repos' };
   if (ui.prRef) return { kind: 'pr', ref: ui.prRef };
   if (ui.taskId) return { kind: 'task', id: ui.taskId, tab: ui.tab };
   return { kind: 'none' };
@@ -634,7 +653,7 @@ export function applyRoute(r: Route) {
 
 /** Pick a list mode that actually contains the opened item (deep links, history). */
 function revealRoute(r: Route) {
-  if (r.kind === 'none' || r.kind === 'inbox' || r.kind === 'rules') return;
+  if (r.kind === 'none' || r.kind === 'inbox' || r.kind === 'rules' || r.kind === 'repos') return;
   if (indexForRoute(items(), r) >= 0) return;
   const candidates: ListMode[] = r.kind === 'task' ? ['inbox', 'tasks'] : ['inbox', 'prs'];
   for (const m of candidates) {
@@ -662,6 +681,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
   ui.taskId = null;
   ui.prRef = null;
   ui.rulesOpen = false;
+  ui.reposOpen = false;
   switch (r.kind) {
     case 'task':
       if (prev.kind !== 'task' || prev.id !== r.id) {
@@ -686,13 +706,17 @@ export function navigate(r: Route, opts: NavOpts = {}) {
       ui.rulesOpen = true;
       void refetchRules(true);
       break;
+    case 'repos':
+      ui.reposOpen = true;
+      void refreshRepos();
+      break;
     case 'inbox':
       setListMode('inbox');
       break;
     default:
       break;
   }
-  const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'rules';
+  const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'rules' || r.kind === 'repos';
   ui.mobilePane = pane;
   ui.focus = pane && (opts.focusPane ?? true) ? 'pane' : 'list';
   if (opts.reveal) revealRoute(r);
@@ -1295,6 +1319,14 @@ function onRepoFailed(repo: Repo) {
   toast(`Cloning ${repoLabel(repo)} failed: ${repo.clone?.error ?? 'unknown error'}`, 'error', {
     sticky: true, action: { label: 'Retry', run: () => void addRepo(repo.remote_url) },
   });
+}
+
+export const openRepos = () => navigate({ kind: 'repos' });
+/** Reload the repo list (the Repos page does this on open; live updates come over the socket). */
+export async function refreshRepos() {
+  try {
+    store.repos = await api.listRepos();
+  } catch { /* the next event or refetch catches up */ }
 }
 
 export async function discoverRepos() {

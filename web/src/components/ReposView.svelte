@@ -1,0 +1,120 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { addRepo, api, discoverRepos, refreshRepos, removeRepo, startNewTask, store, ui } from '../lib/app.svelte';
+  import { cloneText } from '../lib/repoclone';
+  import { repoRows, slotText } from '../lib/repos';
+  import type { Slot } from '../lib/types';
+  import CloneChip from './CloneChip.svelte';
+
+  const rows = $derived(repoRows(store.repos, Object.values(store.tasks), Object.values(store.prs)));
+
+  let adding = $state(false);
+  let url = $state('');
+  let busy = $state(false);
+  let urlInput: HTMLInputElement | undefined = $state();
+  let discovering = $state(false);
+
+  async function submit() {
+    const u = url.trim();
+    if (!u || busy) return;
+    busy = true;
+    const r = await addRepo(u);
+    busy = false;
+    if (r) {
+      url = '';
+      adding = false;
+    }
+  }
+  function startAdd() {
+    adding = true;
+    queueMicrotask(() => urlInput?.focus());
+  }
+  async function discover() {
+    discovering = true;
+    await discoverRepos();
+    discovering = false;
+  }
+
+  // Slots (leased / total) for repos that are ready; refetched when a task takes or gives up a slot.
+  let slots = $state<Record<string, Slot[]>>({});
+  const sig = $derived(
+    store.repos.filter((r) => !r.clone).map((r) => r.id).join(',') + '|' + Object.values(store.tasks).filter((t) => t.slot_id).length,
+  );
+  $effect(() => {
+    sig;
+    for (const r of store.repos) {
+      if (r.clone) continue;
+      api.listSlots(r.id).then((s) => (slots[r.id] = s)).catch(() => {});
+    }
+  });
+  onMount(() => void refreshRepos());
+</script>
+
+<div class="repos" data-scroll>
+  <header>
+    <h2>Repos</h2>
+    <span class="grow"></span>
+    <button class="ghost" disabled={discovering} onclick={() => void discover()} title="Import bare repos already on disk">Discover</button>
+    <button onclick={startAdd}>Add repo</button>
+  </header>
+  {#if adding}
+    <form class="add" onsubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <input bind:this={urlInput} bind:value={url} placeholder="git URL, e.g. git@github.com:owner/repo.git" spellcheck="false" autocomplete="off"
+        onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); adding = false; } }} />
+      <button type="submit" disabled={busy || !url.trim()}>Add</button>
+      <button type="button" class="ghost" onclick={() => (adding = false)}>Cancel</button>
+    </form>
+    <p class="dim">The daemon registers it at once and clones in the background.</p>
+  {/if}
+
+  {#each rows as r (r.repo.id)}
+    {@const failed = r.repo.clone?.state === 'failed'}
+    {@const cloning = r.repo.clone?.state === 'cloning'}
+    <div class="repo" class:failed>
+      <div class="main">
+        <button class="open" disabled={failed} onclick={() => startNewTask(r.repo.id)} title={failed ? 'The clone failed' : 'New task in this repo'}>
+          <strong>{r.label}</strong>
+        </button>
+        <span class="dim mono">{r.host}</span>
+        <span class="grow"></span>
+        {#if cloning}
+          <CloneChip repo={r.repo} />
+        {:else if failed}
+          <button class="ghost" onclick={() => void addRepo(r.repo.remote_url)}>Retry</button>
+          <button class="ghost danger" onclick={() => void removeRepo(r.repo.id)}>Remove</button>
+        {/if}
+      </div>
+      {#if failed}
+        <div class="err" role="alert">{cloneText(r.repo.clone)}: {r.repo.clone?.error ?? 'unknown error'}</div>
+      {:else}
+        <div class="stats dim">
+          <span>branch <span class="mono">{r.repo.default_branch}</span></span>
+          <span>slots {slotText(slots[r.repo.id]) ?? (cloning ? 'pending' : '…')}</span>
+          <span>{r.openTasks} open task{r.openTasks === 1 ? '' : 's'}</span>
+          <span>{r.openPrs} open PR{r.openPrs === 1 ? '' : 's'}</span>
+        </div>
+      {/if}
+    </div>
+  {:else}
+    <p class="dim">{ui.loaded ? 'No repos yet. Add one by URL, or Discover repos already on disk.' : 'Loading…'}</p>
+  {/each}
+</div>
+
+<style>
+  .repos { flex: 1; overflow-y: auto; padding: 14px 18px 40px; min-height: 0; }
+  header { display: flex; align-items: center; gap: 8px; }
+  h2 { margin: 0; font-size: var(--fs-md); }
+  .grow { flex: 1; }
+  .dim { color: var(--fg-faint); font-size: var(--fs-xs); }
+  .add { display: flex; gap: 8px; margin: 10px 0 4px; }
+  .add input { flex: 1; min-width: 0; }
+  .repo { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
+  .repo.failed { border-color: var(--err); }
+  .main { display: flex; align-items: center; gap: 10px; }
+  .open { background: none; border: 0; padding: 0; cursor: pointer; color: inherit; text-align: left; }
+  .open:disabled { cursor: default; }
+  .open:hover:not(:disabled) strong { text-decoration: underline; }
+  .stats { margin-top: 4px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .err { color: var(--err); font-size: var(--fs-sm); margin-top: 4px; }
+  .danger { color: var(--err); }
+</style>

@@ -47,3 +47,12 @@ describe('router M4', () => {
     expect(formatRoute({ kind: 'rules' })).toBe('#/rules');
   });
 });
+
+describe('router repos', () => {
+  it('parses and formats the repos page', () => {
+    expect(parseHash('#/repos')).toEqual({ kind: 'repos' });
+    expect(parseHash('#/repos/')).toEqual({ kind: 'repos' });
+    expect(parseHash('#/repos/x')).toEqual({ kind: 'none' });
+    expect(formatRoute({ kind: 'repos' })).toBe('#/repos');
+  });
+});

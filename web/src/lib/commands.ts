@@ -1,7 +1,7 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
 import {
-  api, cancelEditor, currentTask, openRules, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
+  api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
@@ -50,7 +50,7 @@ export function activeScopes(): Scope[] {
   if (focusedCommentId()) s.push('comment');
   if (diffSel.select) s.push('select');
   if (ui.prRef && !ui.taskId) s.push('pr');
-  if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen)) {
+  if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen)) {
     if (ui.taskId && ui.tab === 'diff') s.push('diff');
     s.push('pane');
   }
@@ -129,11 +129,11 @@ export const COMMANDS: Command[] = [
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', run: () => (ui.help = !ui.help) },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 
-  ...(['inbox', 'prs', 'tasks', 'board', 'tree', 'ignoring'] as ListMode[]).map(
+  ...(['inbox', 'prs', 'tasks', 'ignoring'] as ListMode[]).map(
     (m): Command => ({
       id: m === 'tasks' ? 'view.tasks' : `view.${m}`,
       title: {
-        inbox: 'Go to Inbox', prs: 'Go to PRs', tasks: 'Go to Tasks', board: 'Board (by turn)', tree: 'Tree (by repo)',
+        inbox: 'Go to Inbox', prs: 'Go to PRs', tasks: 'Go to Tasks',
         ignoring: 'Ignoring report (review requests not opened)',
       }[m],
       category: 'View',
@@ -148,7 +148,8 @@ export const COMMANDS: Command[] = [
   { id: 'view.showSnoozed', title: 'Toggle: show snoozed and muted PRs', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
   { id: 'prs.table', title: 'Toggle: PR table in the main pane (PRs view)', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
   { id: 'inbox.toggle_group', title: 'Inbox: collapse/expand the team section under the cursor', category: 'View', when: () => ui.listMode === 'inbox', run: () => toggleCursorSection() },
-  { id: 'prs.toggleSection', title: 'Toggle: collapse/expand the PR section under the cursor (PRs view)', category: 'View', run: () => { if (ui.listMode === 'prs') toggleCursorSection(); } },
+  { id: 'prs.toggleSection', title: 'Toggle: collapse/expand the section under the cursor (PRs, grouped Tasks)', category: 'View', run: () => { if (ui.listMode === 'prs' || ui.listMode === 'tasks') toggleCursorSection(); } },
+  { id: 'view.groupByRepo', title: 'Toggle: group by repo', category: 'View', when: () => ui.listMode === 'tasks' || ui.listMode === 'prs', run: toggleGroupByRepo },
   { id: 'view.sort', title: 'Cycle PR order (smart / newest / oldest activity)', category: 'View', run: cyclePrSort },
 
 
@@ -216,6 +217,7 @@ export const COMMANDS: Command[] = [
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },
   { id: 'author.priority', title: 'Toggle priority for PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'priority') },
   // ---- M4: rules ----
+  { id: 'view.repos', title: 'Go to Repos', category: 'Repos', run: openRepos },
   { id: 'rules.open', title: 'Go to Rules', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'config.reload', title: 'Reload config', category: 'Config', run: () => void reloadConfig() },

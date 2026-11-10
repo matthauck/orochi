@@ -49,7 +49,7 @@ enum Turn { Me, Agent, Others, Nobody }
 
 - **Agent state** comes from the harness event stream. `WaitingInput` is set at the end of a turn when the agent's final `orch-status:` line (or, lacking one, a trailing `?`) says it is waiting on the user; the line is also exposed as the task's `agent_status` (`needs_input`, `done`, `blocked`, `waiting`) and reason (see `docs/api.md`).
 - **Turn** is derived: a pending permission or finished agent turn means `Me` (whether or not the task holds a worktree slot); CI running or a reviewer not yet responded means `Others`; merged, closed or archived means `Nobody`.
-- **Needs me** = `turn == Me`, sorted by how long it has waited. `Me` also covers idle, stopped and not-yet-started tasks (the task list and board show them under "Your turn"), but the **inbox** is narrower: only things I must act on (a pending permission, an agent waiting for input, an errored session, a review request).
+- **Needs me** = `turn == Me`, sorted by how long it has waited. `Me` also covers idle, stopped and not-yet-started tasks (the task list shows them), but the **inbox** is narrower: only things I must act on (a pending permission, an agent waiting for input, an errored session, a review request).
 - **Done** is explicit: merged, closed or archived by me. An agent going quiet is `Idle`, not done.
 
 A task can exist without a session (a review request not yet acted on) and without a slot (a task waiting for a free worktree).
@@ -246,7 +246,7 @@ The inbox holds only things I must act on, grouped and aged:
 | Review requests | requested of me, sorted by author priority then age |
 | Team review requests | requested of one of my teams but not of me personally; two collapsible sections, "From your teammates" (the author shares a team with me) then "Team requests", each sorted by author priority then age. Team membership comes from the forge (hourly); when it cannot be read every requested team counts and nobody is a teammate |
 
-Not in the inbox: idle, stopped or not-yet-started tasks (they stay on the task list and board), my own PRs (I have a task per PR; if the agent needs me, that shows up through the task, otherwise it is just waiting on review) and watched PRs. Those PRs remain visible, grouped, in the PRs view.
+Not in the inbox: idle, stopped or not-yet-started tasks (they stay on the task list), my own PRs (I have a task per PR; if the agent needs me, that shows up through the task, otherwise it is just waiting on review) and watched PRs. Those PRs remain visible, grouped, in the PRs view.
 
 - **Author tags.** `watch` raises priority and shows activity even when I'm not requested; `mute` hides from Watching; `priority` sorts first.
 - **Ignoring report.** A view of review requests I haven't opened, by age, so neglect is visible rather than felt.
@@ -337,7 +337,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `A` | archive: stop the agent, release the slot, hide the task |
 | `:` | command line (`:push`, `:pr open`, `:rules`, `:slot reset`) |
 
-One rule per prefix: `g` goes somewhere, `space` picks or acts on what is in front of you, `[` / `]` step within the current view. The web client's which-key popup after a prefix lists only the continuations that apply right now (live scope and the command's `when`); a prefix with nothing live is not a prefix. Everything that lost a key (unarchive, delete, show archived, sort, poll, watch / mute, decline review, refresh a PR, board, tree) is reachable from the palette, which shows each command's binding right-aligned. The web client has been simplified first; `orch tui` still carries the older table until it is synced.
+One rule per prefix: `g` goes somewhere, `space` picks or acts on what is in front of you, `[` / `]` step within the current view. The web client's which-key popup after a prefix lists only the continuations that apply right now (live scope and the command's `when`); a prefix with nothing live is not a prefix. Everything that lost a key (unarchive, delete, show archived, sort, poll, watch / mute, decline review, refresh a PR) is reachable from the palette, which shows each command's binding right-aligned. The web client has been simplified first; `orch tui` still carries the older table until it is synced.
 
 Keybindings are configurable in `keys.toml`, mapping keys to command ids.
 

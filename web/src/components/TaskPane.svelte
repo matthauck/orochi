@@ -10,6 +10,7 @@
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
   import NotFound from './NotFound.svelte';
+  import ReposView from './ReposView.svelte';
   import RulesView from './RulesView.svelte';
   import PrTable from './PrTable.svelte';
   import { tick } from 'svelte';
@@ -85,6 +86,11 @@
   <div class="wrap" class:focus={ui.focus === 'pane'}>
     {@render head('Rules', 'rules.toml')}
     <div class="body"><RulesView /></div>
+  </div>
+{:else if ui.reposOpen}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    {@render head('Repos', 'configured repositories')}
+    <div class="body"><ReposView /></div>
   </div>
 {:else if ui.prRef}
   <div class="wrap" class:focus={ui.focus === 'pane'}>

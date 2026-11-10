@@ -1,10 +1,10 @@
-// Builds the left-hand list (inbox / tasks / board / tree) as flat navigable items grouped in sections.
+// Builds the left-hand list (inbox / prs / tasks) as flat navigable items grouped in sections.
 
 import { prKey } from './reduce';
 import { isSnoozed } from './snooze';
-import type { IgnoringEntry, InboxGroup, InboxItem, PersonTag, PrRef, PrView, Repo, TaskView, Turn } from './types';
+import type { IgnoringEntry, InboxGroup, InboxItem, PersonTag, PrRef, PrView, Repo, TaskView } from './types';
 
-export type ListMode = 'inbox' | 'prs' | 'tasks' | 'board' | 'tree' | 'ignoring';
+export type ListMode = 'inbox' | 'prs' | 'tasks' | 'ignoring';
 
 /** Order of PR rows: the daemon's inbox order, newest forge activity first, or oldest first. */
 export type PrSort = 'default' | 'newest' | 'oldest';
@@ -66,14 +66,6 @@ export function compareInbox(group: InboxGroup, a: InboxItem, b: InboxItem): num
   return a.since < b.since ? -1 : a.since > b.since ? 1 : 0;
 }
 
-const TURN_LABEL: Record<Turn, string> = {
-  me: 'My turn',
-  agent: 'Agent working',
-  others: 'Waiting on others',
-  nobody: 'Quiet',
-};
-const TURN_ORDER: Turn[] = ['me', 'agent', 'others', 'nobody'];
-
 const byUpdated = (a: TaskView, b: TaskView) => (a.updated_at < b.updated_at ? 1 : -1);
 
 function taskItem(t: TaskView): ListItem {
@@ -94,7 +86,14 @@ export interface ListExtras {
   sort?: PrSort;
   /** PRs view only: order by a table column instead of the role sections (one flat section). */
   colSort?: PrColSort | null;
+  /** Tasks and PRs lists: one section per repo instead of the default sections. */
+  groupByRepo?: boolean;
 }
+
+/** Lists that can be grouped by repo. */
+export const GROUPABLE: readonly ListMode[] = ['tasks', 'prs'];
+export const repoSectionId = (fullName: string) => `repo:${fullName.toLowerCase()}`;
+export const isRepoSection = (id: string) => id.startsWith('repo:');
 
 /** Sortable columns of the PR table (`updated` is the existing PrSort, see app.svelte `sortTableBy`). */
 export type PrCol = 'title' | 'repo' | 'author' | 'role' | 'size';
@@ -344,28 +343,10 @@ export function buildSections(
         items: (extra.ignoring ?? []).map((e) => rowOf(prAsInboxItem(e.pr, e.requested_since))),
       },
     ];
-  } else if (mode === 'tasks') {
-    sections = [{ id: 'all', label: 'Tasks', items: all.sort(byUpdated).map(taskItem) }];
-  } else if (mode === 'board') {
-    sections = TURN_ORDER.map((turn) => ({
-      id: turn,
-      label: TURN_LABEL[turn],
-      items: all
-        .filter((t) => t.turn === turn)
-        .sort(turn === 'me' ? (a, b) => ((a.waiting_since ?? '') < (b.waiting_since ?? '') ? -1 : 1) : byUpdated)
-        .map(taskItem),
-    }));
   } else {
-    const ids = new Set(all.map((t) => t.repo_id));
-    const known = repos.filter((r) => ids.has(r.id));
-    sections = known.map((r) => ({
-      id: r.id,
-      label: r.full_name ?? r.name,
-      items: all.filter((t) => t.repo_id === r.id).sort(byUpdated).map(taskItem),
-    }));
-    const orphans = all.filter((t) => !known.some((r) => r.id === t.repo_id));
-    if (orphans.length) sections.push({ id: 'other', label: 'Other', items: orphans.map(taskItem) });
+    sections = [{ id: 'all', label: 'Tasks', items: all.sort(byUpdated).map(taskItem) }];
   }
+  if (extra.groupByRepo && GROUPABLE.includes(mode)) sections = groupRows(mode, sections, repos);
   const repoHost = new Map(repos.map((r) => [r.id, remoteHost(r.remote_url)]));
   // Tasks only carry a host (via their repo's remote); other term kinds never match a task (unless negated).
   const taskMatches = (t: TaskView) =>
@@ -387,6 +368,31 @@ export function buildSections(
     }));
   }
   return sections.filter((s) => s.items.length > 0);
+}
+
+/** Regroup the rows of `sections` (order kept) into one section per repo, sorted by name; tasks of unknown repos go last in "Other". */
+function groupRows(mode: ListMode, sections: Section[], repos: Repo[]): Section[] {
+  const rows = sections.flatMap((s) => s.items);
+  const label = new Map<string, string>();
+  const groups = new Map<string, ListItem[]>();
+  const add = (id: string, name: string, row: ListItem) => {
+    label.set(id, name);
+    groups.set(id, [...(groups.get(id) ?? []), row]);
+  };
+  for (const row of rows) {
+    if (mode === 'prs') {
+      const p = row.prView ?? row.pr;
+      if (p) add(repoSectionId(`${p.owner}/${p.repo}`), `${p.owner}/${p.repo}`, row);
+      else add('other', 'Other', row);
+    } else {
+      const r = repos.find((x) => x.id === row.task?.repo_id);
+      if (r) add(repoSectionId(r.full_name ?? r.name), r.full_name ?? r.name, row);
+      else add('other', 'Other', row);
+    }
+  }
+  const ids = [...groups.keys()].filter((id) => id !== 'other').sort((a, b) => (label.get(a)! < label.get(b)! ? -1 : 1));
+  if (groups.has('other')) ids.push('other');
+  return ids.map((id) => ({ id, label: label.get(id)!, items: groups.get(id)! }));
 }
 
 /** Collapsible inbox sections: team review requests split by whether the PR author is on one of my teams. */

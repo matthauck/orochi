@@ -30,7 +30,7 @@ export function routeEquals(a: Route | null, b: Route | null): boolean {
 
 /** Is this row the one the pane currently shows? Only the row that *opens* the route counts. */
 export function isOpenRow(it: Pick<ListItem, 'pr' | 'taskId'> & { inbox?: { group?: string } | null }, route: Route): boolean {
-  if (route.kind === 'none' || route.kind === 'inbox' || route.kind === 'rules') return false;
+  if (route.kind === 'none' || route.kind === 'inbox' || route.kind === 'rules' || route.kind === 'repos') return false;
   return routeEquals(openTarget(it), route);
 }
 
