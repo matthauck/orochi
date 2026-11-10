@@ -92,7 +92,7 @@ pub fn compute_signals(pr: &PullRequest, detail: Option<&PrDetail>, me: Option<&
             .count() as u32;
     }
 
-    let conflicts = s.mergeable == Some(false) || s.mergeable_state.as_deref() == Some("dirty");
+    let conflicts = orch_core::pr::pr_has_conflicts(s.mergeable, s.mergeable_state.as_deref());
     let approved = pr.review_state == ReviewDecision::Approved;
     let mut r = Vec::new();
     if pr.review_state == ReviewDecision::ChangesRequested {

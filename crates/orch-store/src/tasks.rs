@@ -191,11 +191,14 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
      LIMIT 1) AS pr_review,
-  (SELECT (json_extract(p.detail, '$.mergeable') = 0
-          OR json_extract(p.detail, '$.mergeable_state') = 'dirty') FROM prs p
+  (SELECT json_extract(p.detail, '$.mergeable') FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
-     LIMIT 1) AS pr_conflict,
+     LIMIT 1) AS pr_mergeable,
+  (SELECT json_extract(p.detail, '$.mergeable_state') FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_mergeable_state,
   (SELECT p.ci_state FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
@@ -250,7 +253,11 @@ fn view_from_row(
                 // Waiting on review: merge conflicts come first, then failing CI, then
                 // requested changes, then an approval.
                 Some(orch_core::ShipState::InReview)
-                    if r.try_get::<Option<i64>, _>("pr_conflict")?.unwrap_or(0) != 0 =>
+                    if orch_core::pr::pr_has_conflicts(
+                        r.try_get::<Option<i64>, _>("pr_mergeable")?.map(|v| v != 0),
+                        r.try_get::<Option<String>, _>("pr_mergeable_state")?
+                            .as_deref(),
+                    ) =>
                 {
                     Some(orch_core::ShipState::Conflicts)
                 }

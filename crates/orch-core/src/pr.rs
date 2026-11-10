@@ -283,6 +283,13 @@ impl PullRequest {
     }
 }
 
+/// Whether GitHub reports the PR as conflicting with its base: `mergeable` false or
+/// `mergeable_state` "dirty". The one rule behind the PR view's `conflicts` reason and the task
+/// status `ship_state: conflicts`.
+pub fn pr_has_conflicts(mergeable: Option<bool>, mergeable_state: Option<&str>) -> bool {
+    mergeable == Some(false) || mergeable_state == Some("dirty")
+}
+
 /// Why a PR wants (or deserves) a look, shown as chips on inbox rows. Order = priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
