@@ -55,6 +55,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var loading = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // Messages to agents are code-ish: no automatic spelling correction ("w/" -> "with/"),
+        // smart quotes or smart dashes by default. Registered defaults only, so toggling them in
+        // Edit > Spelling and Substitutions sticks. Spell-check underlines and the user's own text
+        // replacements stay on.
+        UserDefaults.standard.register(defaults: [
+            "WebAutomaticSpellingCorrectionEnabled": false,
+            "WebAutomaticQuoteSubstitutionEnabled": false,
+            "WebAutomaticDashSubstitutionEnabled": false,
+        ])
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         let uc = WKUserContentController()
@@ -328,6 +337,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return i
     }
 
+    /// Standard text-checking toggles; WKWebView answers them (and shows their checkmarks).
+    func spellingMenu() -> NSMenuItem {
+        let top = NSMenuItem(title: "Spelling and Substitutions", action: nil, keyEquivalent: "")
+        let m = NSMenu(title: "Spelling and Substitutions")
+        for (title, sel) in [
+            ("Check Spelling While Typing", "toggleContinuousSpellChecking:"),
+            ("Correct Spelling Automatically", "toggleAutomaticSpellingCorrection:"),
+            ("Smart Quotes", "toggleAutomaticQuoteSubstitution:"),
+            ("Smart Dashes", "toggleAutomaticDashSubstitution:"),
+            ("Text Replacement", "toggleAutomaticTextReplacement:"),
+        ] {
+            m.addItem(NSMenuItem(title: title, action: Selector((sel)), keyEquivalent: ""))
+        }
+        top.submenu = m
+        return top
+    }
+
     func buildMenu() {
         let main = NSMenu()
         func add(_ title: String, _ items: [NSMenuItem]) {
@@ -355,6 +381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            spellingMenu(),
         ])
         add("View", [
             item("Reload", #selector(reload), "r"),
