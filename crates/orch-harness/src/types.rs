@@ -149,6 +149,13 @@ pub enum HarnessEvent {
         /// The subset of `slash_commands` that are skills (init's `skills`; names only).
         skills: Vec<String>,
     },
+    /// The reasoning-effort level claude actually runs this session with (`low`..`max`), when
+    /// the harness can see it. The stream-json `init` carries none; the interactive
+    /// transcript stamps it on assistant entries, so the tmux backend reports it once, from
+    /// the first one. The daemon pins a default effort to it.
+    Effort {
+        level: String,
+    },
     /// Incremental assistant text (a full block when partial messages are off).
     AssistantText {
         delta: String,

@@ -99,6 +99,8 @@ pub struct TranscriptParser {
     /// Last `(message id, tokens)` reported as context.
     last_ctx: Option<(String, u64)>,
     error_seen: bool,
+    /// An `Effort` event was already produced.
+    effort_reported: bool,
     /// Sub-work started by a tool_use: id -> (kind, backgrounded). Needed to tell what its
     /// tool_result means (a foreground subagent's result ends it; a background launch's does not).
     subwork: HashMap<String, (SubWorkKind, bool)>,
@@ -213,6 +215,14 @@ impl TranscriptParser {
                 },
             });
             return;
+        }
+        if !self.effort_reported {
+            if let Some(level) = v["effort"].as_str().filter(|l| !l.is_empty()) {
+                self.effort_reported = true;
+                out.push(HarnessEvent::Effort {
+                    level: level.to_string(),
+                });
+            }
         }
         if let Some(id) = msg["id"].as_str() {
             let u = &msg["usage"];

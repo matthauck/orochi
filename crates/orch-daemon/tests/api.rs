@@ -3036,6 +3036,76 @@ async fn task_settings_create_validate_and_effective() {
 }
 
 #[tokio::test]
+async fn default_effort_is_pinned_from_the_reported_level() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+
+    // Default effort: pinned to what the harness reports, once.
+    let t = e.new_task(&rid, "plain").await;
+    assert_eq!(t["effective"]["effort"]["source"], "default");
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    e.fake.emit(HarnessEvent::Effort {
+        level: "high".into(),
+    });
+    wait_for("effort pinned", || async {
+        e.task(&id).await["effort"] == "high"
+    })
+    .await;
+    let got = e.task(&id).await;
+    assert_eq!(got["effective"]["effort"]["source"], "task");
+    assert_eq!(got["effective"]["effort"]["value"], "high");
+
+    // A second report does not overwrite the pin.
+    e.fake.emit(HarnessEvent::Effort {
+        level: "low".into(),
+    });
+    // An unknown level is ignored, not stored.
+    e.fake.emit(HarnessEvent::Effort {
+        level: "turbo".into(),
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(e.task(&id).await["effort"], "high");
+
+    // Clearing it re-pins at the next report.
+    let (st, v) = patch_task(&e, &id, json!({"effort": null})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(e.task(&id).await.get("effort").is_none());
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&id, 2).await;
+    e.fake.emit(HarnessEvent::Effort {
+        level: "max".into(),
+    });
+    wait_for("effort re-pinned", || async {
+        e.task(&id).await["effort"] == "max"
+    })
+    .await;
+
+    // An effort set on the task is never overwritten.
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "effort": "low"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let id2 = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id2, 1).await;
+    e.fake.emit(HarnessEvent::Effort {
+        level: "high".into(),
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(e.task(&id2).await["effort"], "low");
+}
+
+#[tokio::test]
 async fn bypass_permissions_needs_config_opt_in() {
     let e = setup().await;
     let (_, opts) = e.get("/api/options").await;

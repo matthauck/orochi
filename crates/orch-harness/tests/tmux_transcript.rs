@@ -25,7 +25,12 @@ fn run(name: &str) -> Vec<HarnessEvent> {
 
 fn run_no_ctx(name: &str) -> Vec<HarnessEvent> {
     let mut ev = run(name);
-    ev.retain(|e| !matches!(e, HarnessEvent::Context { .. }));
+    ev.retain(|e| {
+        !matches!(
+            e,
+            HarnessEvent::Context { .. } | HarnessEvent::Effort { .. }
+        )
+    });
     ev
 }
 
@@ -251,4 +256,20 @@ fn subagent_and_background_bash() {
             ..
         }
     )));
+}
+
+#[test]
+fn effort_is_reported_once_from_the_first_assistant_entry() {
+    let ev = run("tmux_tool_turn.jsonl");
+    let levels: Vec<&str> = ev
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Effort { level } => Some(level.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(levels, ["medium"], "{ev:?}");
+    // Subwork fixture carries no effort field: nothing is guessed.
+    let ev = run("tmux_subwork.jsonl");
+    assert!(!ev.iter().any(|e| matches!(e, HarnessEvent::Effort { .. })));
 }

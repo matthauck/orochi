@@ -1111,6 +1111,9 @@ impl Runner {
                     .system_note(self.tid(), Some(self.sid()), SystemLevel::Info, text)
                     .await;
             }
+            HarnessEvent::Effort { level } => {
+                self.state.pin_default_effort(self.tid(), &level).await;
+            }
             HarnessEvent::Thinking { delta } => {
                 self.resume_unprompted_turn().await;
                 if matches!(
