@@ -217,7 +217,7 @@
   .gap { background: var(--hunk-bg); color: var(--fg-faint); font: var(--fs-xs) var(--mono); padding: 3px 12px; }
   .hh { background: var(--hunk-bg); color: var(--fg-faint); padding: 3px 12px; font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Off-screen hunks skip layout and paint until scrolled near: opening a very long diff stays cheap. */
-  .hunk { overflow-x: auto; content-visibility: auto; contain-intrinsic-size: auto 240px; }
+  .hunk { overflow-x: auto; }
   table.lines { border-collapse: collapse; width: 100%; font: 12.5px/1.65 var(--mono); table-layout: fixed; }
   table.split td.code { width: calc(50% - 46px); }
   table.unified td.code { width: auto; }
