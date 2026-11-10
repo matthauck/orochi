@@ -80,9 +80,19 @@
   let scroller: HTMLElement | undefined = $state();
   let stick = true;
 
+  // Follow only while the user stays at the bottom: any scroll up releases it at once (no
+  // 80px slack that yanks you back on the next streamed chunk); reaching the bottom re-arms it.
+  let lastTop = 0;
   function onScroll() {
     if (!scroller) return;
-    stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    const top = scroller.scrollTop;
+    const gap = scroller.scrollHeight - top - scroller.clientHeight;
+    if (top < lastTop - 1) stick = gap < 4;
+    else if (gap < 24) stick = true;
+    lastTop = top;
+  }
+  function release(e: WheelEvent) {
+    if (e.deltaY < 0) stick = false;
   }
   // Follow the stream while the user is at the bottom.
   $effect(() => {
@@ -90,7 +100,11 @@
     activity.kind;
     const last = entries[entries.length - 1];
     if (last && 'text' in last) last.text;
-    if (stick) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
+    if (stick) tick().then(() => {
+      if (!scroller || !stick) return;
+      scroller.scrollTop = scroller.scrollHeight;
+      lastTop = scroller.scrollTop;
+    });
   });
 
   const pendingIds = $derived(new Set(Object.keys(store.permissions)));
@@ -100,7 +114,7 @@
 </script>
 
 <div class="wrap">
-  <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll}>
+  <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll} onwheel={release}>
     <div class="col">
       {#if entries.length === 0}<div class="empty">No messages yet. The agent's first reply will appear here.</div>{/if}
       {#each blocks as b, bi (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
@@ -326,7 +340,6 @@
 
   /* tool calls: collapsed, one line each, chained into a single rail */
   /* Long transcripts: off-screen entries skip style/layout/paint. Not the live ones (running tools flash, permission/question rings overflow the box). */
-  .user, .asst, .think, .sys, .tool:not(.run) { content-visibility: auto; contain-intrinsic-size: auto 44px; }
   .tool { border: 1px solid transparent; border-radius: var(--r); background: var(--bg-elev); }
   .tool.chain { margin-top: calc(3px - var(--sp-4)); } /* consecutive calls sit close together */
   .tool.err { border-color: color-mix(in srgb, var(--err) 50%, var(--border)); background: color-mix(in srgb, var(--err) 5%, var(--bg-elev)); }
