@@ -1402,8 +1402,39 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         }
         "view.inbox" => set_view(m, ListView::Inbox),
         "view.tasks" => set_view(m, ListView::Tasks),
-        "view.board" => set_view(m, ListView::Board),
-        "view.tree" => set_view(m, ListView::Tree),
+        "view.prs" => set_view(m, ListView::Prs),
+        "view.repos" => set_view(m, ListView::Repos),
+        "view.groupByRepo" => {
+            m.list.group_by_repo = !m.list.group_by_repo;
+            m.list.cursor = 0;
+            m.clamp_cursor();
+            m.set_toast(
+                if m.list.group_by_repo {
+                    "grouped by repo"
+                } else {
+                    "not grouped"
+                },
+                false,
+            );
+        }
+        "focus.pane" => {
+            // `right` on a PR opens its work session; anywhere else it opens the row.
+            if let Some(Target::Pr(k)) = &focus {
+                if let Some(t) = active_pr_task(m, k, orch_core::TaskKind::Work) {
+                    open_task(m, &t, fx);
+                    return;
+                }
+            }
+            open_cursor(m, fx);
+        }
+        "pr.openWork" => {
+            if let Some(k) = m.pr_target() {
+                match active_pr_task(m, &k, orch_core::TaskKind::Work) {
+                    Some(t) => open_task(m, &t, fx),
+                    None => m.set_toast("no work session on this PR (space a starts one)", false),
+                }
+            }
+        }
         "rules.open" => {
             set_view(m, ListView::Rules);
             fx.push(Effect::LoadRules);
@@ -1684,8 +1715,9 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         }
         "forge.poll" => fx.push(Effect::PollForge),
         "repo.discover" => fx.push(Effect::Discover),
-        "pr.review" | "pr.work" => {
-            if let Some(Target::Pr(k)) = focus {
+        "pr.review" | "pr.work" | "pr.address" => {
+            if let Some(k) = m.pr_target() {
+                let id = if id == "pr.address" { "pr.work" } else { id };
                 pr_action(m, &k, id, fx);
             }
         }
@@ -2243,9 +2275,18 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
         Overlay::Pr(key) => match is_char(&k) {
             _ if k.code == KeyCode::Esc => {}
             Some('q') => {}
-            Some('r') => pr_action(m, &key, "pr.review", fx),
-            Some('p') => pr_action(m, &key, "pr.work", fx),
-            Some('f') => pr_action(m, &key, "pr.forge", fx),
+            _ if k.code == KeyCode::Right => {
+                match active_pr_task(m, &key, orch_core::TaskKind::Work) {
+                    Some(t) => open_task(m, &t, fx),
+                    None => {
+                        m.set_toast("no work session on this PR (a starts one)", false);
+                        m.overlay = Some(Overlay::Pr(key));
+                    }
+                }
+            }
+            Some('v' | 'r') => pr_action(m, &key, "pr.review", fx),
+            Some('a' | 'p') => pr_action(m, &key, "pr.work", fx),
+            Some('o' | 'f') => pr_action(m, &key, "pr.forge", fx),
             Some('w') => fx.push(Effect::OpenUrl(m.web_url(&Target::Pr(key)))),
             Some('s') => m.overlay = Some(Overlay::Snooze(Target::Pr(key))),
             _ => m.overlay = Some(Overlay::Pr(key)),
@@ -2659,6 +2700,12 @@ pub(crate) mod tests {
         m
     }
 
+    pub fn cmd(m: &mut Model, id: &str) -> Vec<Effect> {
+        let mut fx = vec![];
+        run_command(m, id, &mut fx);
+        fx
+    }
+
     pub fn press(m: &mut Model, keys: &str) -> Vec<Effect> {
         let mut all = vec![];
         for tok in keys.split_whitespace() {
@@ -2884,7 +2931,7 @@ pub(crate) mod tests {
             Some(Target::Pr(PrKey::new("github", "acme", "widgets", 50)))
         );
         // The command expands it again (cursor must be on a header).
-        press(&mut m, "k z a");
+        press(&mut m, "k enter");
         assert_eq!(m.cursor_section(), Some("others"));
         press(&mut m, "k enter");
         assert_eq!(m.cursor_section(), Some("teammates"));
@@ -2894,19 +2941,17 @@ pub(crate) mod tests {
     #[test]
     fn view_switching() {
         let mut m = sample_model();
-        press(&mut m, "space b");
-        assert_eq!(m.list.view, ListView::Board);
-        let titles: Vec<_> = m
-            .rows()
-            .iter()
-            .filter(|r| r.header)
-            .map(|r| r.title.clone())
-            .collect();
-        assert_eq!(titles, vec!["Your turn (2)", "Agent working (1)"]);
-        press(&mut m, "space t");
-        assert_eq!(m.rows()[0].title, "orch (3)");
-        assert!(m.rows()[1].indent == 1);
-        press(&mut m, "space i");
+        press(&mut m, "g t");
+        assert_eq!(m.list.view, ListView::Tasks);
+        let flat = m.rows().len();
+        run_command(&mut m, "view.groupByRepo", &mut vec![]);
+        assert!(m.rows().iter().any(|r| r.header));
+        assert!(m.rows().len() > flat);
+        press(&mut m, "g p");
+        assert_eq!(m.list.view, ListView::Prs);
+        press(&mut m, "g r");
+        assert_eq!(m.list.view, ListView::Repos);
+        press(&mut m, "g i");
         assert_eq!(m.list.view, ListView::Inbox);
     }
 
@@ -3269,7 +3314,7 @@ pub(crate) mod tests {
         type_text(&mut m, "uploader");
         press(&mut m, "enter");
         assert!(m.rows().is_empty(), "inbox has no uploader task");
-        press(&mut m, "space b");
+        press(&mut m, "g t");
         assert_eq!(
             m.rows().iter().filter(|r| !r.header).count(),
             1,
@@ -3290,11 +3335,11 @@ pub(crate) mod tests {
         let mut m = sample_model();
         press(&mut m, "space space");
         assert!(matches!(m.overlay, Some(Overlay::Palette(_))));
-        type_text(&mut m, ">board");
-        let items = m.palette_items(PaletteMode::All, ">board");
-        assert_eq!(items[0].action, PaletteAction::Command("view.board".into()));
+        type_text(&mut m, ">repos");
+        let items = m.palette_items(PaletteMode::All, ">repos");
+        assert_eq!(items[0].action, PaletteAction::Command("view.repos".into()));
         press(&mut m, "enter");
-        assert_eq!(m.list.view, ListView::Board);
+        assert_eq!(m.list.view, ListView::Repos);
         // tasks by fuzzy title
         press(&mut m, "space space");
         type_text(&mut m, "retry");
@@ -3358,11 +3403,11 @@ pub(crate) mod tests {
     fn snooze_menu_and_author_tags() {
         let mut m = sample_model();
         press(&mut m, "g e");
-        let fx = press(&mut m, "m");
+        let fx = cmd(&mut m, "author.mute");
         assert!(
             matches!(&fx[..], [Effect::SetTags { login, tags }] if login == "alice" && tags.len() == 2)
         );
-        let fx = press(&mut m, "*");
+        let fx = cmd(&mut m, "author.watch");
         assert!(
             matches!(&fx[..], [Effect::SetTags { tags, .. }] if tags.is_empty()),
             "watch toggled off"
@@ -3452,7 +3497,7 @@ pub(crate) mod tests {
         assert!(m.overlay.is_none());
         assert_eq!(m.task(&tid).unwrap().task.title, old);
         // ctrl-r: ctrl-r inside the rename input does nothing; empty is refused and stays open.
-        press(&mut m, "ctrl-r");
+        press(&mut m, "space r");
         assert!(matches!(&m.overlay, Some(Overlay::Input(_))));
         press(&mut m, "ctrl-r");
         assert!(matches!(
@@ -3486,7 +3531,7 @@ pub(crate) mod tests {
         );
         assert_eq!(m.task(&tid).unwrap().task.title, old);
         // Unchanged title: nothing to send.
-        press(&mut m, "ctrl-r");
+        press(&mut m, "space r");
         assert!(press(&mut m, "enter").is_empty());
         assert!(m.overlay.is_none());
         // From the composer, ctrl-r keeps the draft and switches to rename.
@@ -3503,7 +3548,7 @@ pub(crate) mod tests {
         assert_eq!(m.composers.get(&tid).map(String::as_str), Some("draft msg"));
         // space R is the repo finder now.
         press(&mut m, "esc");
-        press(&mut m, "space R");
+        press(&mut m, "n");
         assert!(matches!(
             &m.overlay,
             Some(Overlay::Palette(PaletteState {
@@ -3559,7 +3604,7 @@ pub(crate) mod tests {
     fn delete_refuses_active_tasks_but_archive_finishes_them() {
         let mut m = sample_model();
         press(&mut m, "enter");
-        let fx = press(&mut m, "X");
+        let fx = cmd(&mut m, "task.delete");
         assert!(fx.is_empty(), "delete is not offered while active: {fx:?}");
         let fx = press(&mut m, "A");
         assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
@@ -3572,10 +3617,10 @@ pub(crate) mod tests {
         press(&mut m, "enter");
         let fx = press(&mut m, "A");
         assert!(matches!(&fx[..], [Effect::Archive { task: t, force: false }] if t == "T1"));
-        let fx = press(&mut m, "X");
+        let fx = cmd(&mut m, "task.delete");
         assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));
         finish(&mut m, "T1", true);
-        let fx = press(&mut m, "U");
+        let fx = cmd(&mut m, "task.unarchive");
         assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));
         // archived tasks are not offered "archive" again
         assert!(!crate::commands::enabled(&m, "task.archive"));
@@ -3645,13 +3690,13 @@ pub(crate) mod tests {
         let mut m = sample_model();
         finish(&mut m, "T3", true);
         finish(&mut m, "T2", false);
-        press(&mut m, "space l");
+        press(&mut m, "g t");
         let titles = |m: &Model| m.rows().iter().map(|r| r.title.clone()).collect::<Vec<_>>();
         assert!(!titles(&m).iter().any(|t| t.contains("Refactor config")));
-        let fx = press(&mut m, "g a");
+        let fx = cmd(&mut m, "view.showArchived");
         assert!(matches!(&fx[..], [Effect::Refresh { archived: true, .. }]));
         assert!(titles(&m).iter().any(|t| t.contains("Refactor config")));
-        let fx = press(&mut m, "g a");
+        let fx = cmd(&mut m, "view.showArchived");
         assert!(matches!(
             &fx[..],
             [Effect::Refresh {
@@ -4242,12 +4287,12 @@ pub(crate) mod tests {
                 ),
             );
         }
-        assert!(press(&mut m, "space s").len() == 1); // sends without opening the tray
+        assert!(cmd(&mut m, "comments.send").len() == 1); // sends without opening the tray
         press(&mut m, "space n");
         type_text(&mut m, "also add a test");
         press(&mut m, "enter");
         assert_eq!(m.comment_notes.get("T1").unwrap(), "also add a test");
-        let fx = press(&mut m, "space s");
+        let fx = cmd(&mut m, "comments.send");
         assert!(
             matches!(&fx[..], [Effect::SendComments { ids: None, note, task }] if note == "also add a test" && task == "T1")
         );
@@ -4281,7 +4326,7 @@ pub(crate) mod tests {
     #[test]
     fn nothing_pending_means_send_and_note_do_nothing() {
         let mut m = diff_model();
-        assert!(press(&mut m, "space s").is_empty());
+        assert!(cmd(&mut m, "comments.send").is_empty());
         press(&mut m, "space n");
         assert!(m.overlay.is_none());
         press(&mut m, "space c");
@@ -4434,7 +4479,7 @@ pub(crate) mod tests {
 
     fn rules_model() -> Model {
         let mut m = sample_model();
-        let fx = press(&mut m, "space u");
+        let fx = press(&mut m, "g u");
         assert!(matches!(&fx[..], [Effect::LoadRules]));
         update(
             &mut m,
@@ -4537,7 +4582,7 @@ pub(crate) mod tests {
     #[test]
     fn empty_rules_view_and_status_error() {
         let mut m = sample_model();
-        press(&mut m, "space u");
+        press(&mut m, "g u");
         assert!(m.rows().is_empty());
         update(
             &mut m,
@@ -4556,7 +4601,7 @@ pub(crate) mod tests {
     #[test]
     fn rules_keys_do_not_leak_into_other_views() {
         let mut m = rules_model();
-        press(&mut m, "space i");
+        press(&mut m, "g i");
         assert!(press(&mut m, "e").is_empty());
         assert!(press(&mut m, "R").is_empty());
     }

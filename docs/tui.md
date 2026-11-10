@@ -4,7 +4,7 @@
 orch tui                         # needs a running daemon (`orch daemon`)
 orch tui --theme light           # auto (default) | dark | light | mono
 orch tui --no-mouse              # keep the terminal's own text selection
-orch tui --dump --keys "space b" # render one frame as text and exit (debugging / scripts)
+orch tui --dump --keys "g p" # render one frame as text and exit (debugging / scripts)
 ```
 
 Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), reads the token from the data dir and keeps state live from the `/api/events` WebSocket (reconnects on its own).
@@ -12,7 +12,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
 ## Screen
 
 ```
- orch  Inbox 3  Board  Tree  Tasks  Rules              ⠋ 1 running   synced 2m ago   $5.09   ● live   top bar
+ orch  Inbox 3  Tasks  PRs  Repos  Rules             ⠋ 1 running   synced 2m ago   $5.09   ● live   top bar
  Agent needs me  3                │  Fix flaky retry test in the scheduler       ● your turn
 ▎ Fix flaky retry test in the…12m │  widgets · fix-flaky-retry-test · 2 turns          $0.02   detail:
   widgets             ● your turn │  Transcript   Diff · base → live              manual       task header
@@ -22,7 +22,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
  enter open   n new task   …                          space space palette   ? help   status line
 ```
 
-- **Top bar**: views (counts in the warn colour), a spinner with the number of running agents, forge sync (`syncing`, `synced 3m ago`, `not synced (g R)`, or `sync failed (host): ...` in red; hidden without forges), what the loaded tasks have cost so far (`$5.09`, like the web status bar), the connection.
+- **Top bar**: views (counts in the warn colour), a spinner with the number of running agents, forge sync (`syncing`, `synced 3m ago`, `not synced`, or `sync failed (host): ...` in red; hidden without forges), what the loaded tasks have cost so far (`$5.09`, like the web status bar), the connection.
 - **List** (left) and **detail** (right) are separated by a single divider; no boxes. At 100+ columns both show: the detail is the open task, or a read-only preview of the item under the cursor (task header and transcript tail, rule, PR). Below 100 columns one pane shows at a time (the list, or the open task).
 - **Rows** take two lines: title and age, then quiet meta (repo, branch, author) and one coloured status word at the right. The row under the cursor has a full-width background bar and an accent `▎`; the open task keeps its `▎` while you read it.
 - **Status line** shows the keys that apply to the focused pane (list, transcript, diff, line mode) plus `space space` palette and `?` help; it also shows the filter and toasts (which fade). **Which-key popup**: after the first key(s) of a multi-key sequence (`g`, `space`, `[`) a bordered box appears at the bottom-right, above the status line, listing each possible next key and what it does (`+N more…` where it leads to further keys; only commands available right now). It updates as you type, and goes away when the sequence completes or breaks, or on `esc` (which cancels only the sequence). A prefix that is not itself a binding waits indefinitely; a prefix that is (so it could fire on its own) still fires after 1 s.
@@ -54,9 +54,34 @@ A sticky bar at the top of the diff shows the file under the first visible line 
 
 One accent (selection, links, the open item), three status colours (`ok` green, `warn` amber, `err` red), dim for meta, a violet for subagents and `auto` mode. The palette follows the terminal: `--theme auto` (default) reads `COLORFGBG` (dark unless it says the background is light), `--theme dark|light` forces it, `--theme mono` or `NO_COLOR=1` drops colour completely (selection becomes reverse video, meta is dim, nothing else changes). Order of precedence: `--theme`, `ORCH_TUI_THEME`, `tui_theme` in `config.toml`, then auto. 24-bit colour is used where the terminal supports it (`COLORTERM`), else the nearest xterm-256 colour.
 
-Views: Inbox (agent needs me / my PRs / review requests / watching), Board (by turn), Tree (repo, task), Tasks, Rules (`space u`). Open a task for the transcript tail (collapsed tool calls, `e` expands), pending permissions (`y` allow, `Y` allow and remember, `x` deny), and a diff pager on tab `2` (built-in colored unified rendering; if `delta` is on PATH each file is piped through it).
+Views: Inbox (agent needs me / my PRs / review requests / watching), Tasks, PRs, Repos, Rules. `g i/t/p/r/u` go to them; `view.groupByRepo` (palette) groups Tasks and PRs by repo. Open a task for the transcript tail (collapsed tool calls, `e` expands), pending permissions (`y` allow, `Y` allow and remember, `x` deny), and a diff pager on tab `2` (built-in colored unified rendering; if `delta` is on PATH each file is piped through it).
 
-Keys are Helix-flavored and use the same command ids as the web client (`web/src/lib/commands.ts`): `j`/`k`, `gg`/`ge`/`G`, `/` filter, `space space` or `ctrl-k` palette (`>` commands, `#` PRs, tasks and repos fuzzy), `space i/b/t/l` views, `space f/R/p` task/repo/PR finders, `ctrl-r` or `space r` rename the task (one-line input prefilled with the title; `enter` saves, `esc` cancels; inside the message box `ctrl-r` keeps the draft and renames), `n` new task, `enter` open, `i` message the agent (`enter` sends or queues; `alt-enter` steers now, and on an empty draft steers every queued message, also the `message.steer_queued` command; while the agent runs the first `esc` interrupts: queued messages it had not read come back into the input after your draft with a blank line, or, when nothing was queued and the agent had not answered yet, your last prompt does (the agent already saw it); a second `esc`, or `esc` when idle, leaves the input and keeps the draft; `ctrl-c` in the input also interrupts; `←` in an empty input leaves it too; there is no `ctrl-[` because terminals send it as `esc`), `y`/`x` approve/deny (permission), `ctrl-c` interrupt (also inside the message input; queued messages are restored there), `A` archive (finishes the task: stops the agent and frees the worktree; asks to force on a 409) / `U` unarchive, `X` delete an archived task (a confirm overlay shows the dry-run summary: what is removed, which branch is kept and why; only `y` confirms), `g a` toggle archived tasks in the lists, `s` snooze, `g d` decline a review requested of you (remove you from the PR's reviewers on GitHub; confirm with `y`), `g x` remove one of your requested teams from the PR (same ids as the web client: `pr.decline_review`, `pr.remove_team_request`; with several teams a digit picks which), `*`/`m` watch/mute author, `[t ]t [f ]f [h ]h` diff navigation, `o` open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI), `w` open in the web client, `?` help, `q` or `ctrl-q` quit (`ctrl-c` never quits).
+Keys are Helix-flavored and use the same command ids and the same scheme as the web client (`web/src/lib/keymap.ts`): `g` goes somewhere, `space` picks or acts on the thing in front of you, `[` / `]` step within the view.
+
+| Keys | Action |
+|---|---|
+| `j`/`k`, `gg`/`ge`/`G`, `/` | move, top / bottom, filter |
+| `g i` `g t` `g p` `g r` `g u` | go to Inbox, Tasks, PRs, Repos, Rules |
+| `g o` | open the focused (or the task's linked) PR on the forge |
+| `space space`, `ctrl-k` | palette (`>` commands, `#` PRs; tasks and repos fuzzy) |
+| `space f` / `space p` | task finder / PR finder |
+| `space r` `m` `M` `e` | rename the task (one-line input; `enter` saves; inside the message box `ctrl-r` keeps the draft and renames), permission mode, model, effort |
+| `space a` / `space v` | PR: address feedback (opens the running work session, else starts one) / review session |
+| `space c` / `space n` | pending comment tray / overall note |
+| `right` | on a PR: open its work session (in the PR card too); `left` goes back |
+| `n` | new task (repo picker, then prompt) |
+| `enter` | open; on a collapsible inbox section header, collapse / expand it |
+| `i` | message the agent (`enter` sends or queues; `alt-enter` steers now, on an empty draft it steers every queued message; while the agent runs the first `esc` interrupts: queued messages come back into the input after your draft, or, with nothing queued and no answer yet, your last prompt does; a second `esc` leaves and keeps the draft; `ctrl-c` also interrupts; `←` in an empty input leaves it) |
+| `y` `Y` `x` | approve, approve and remember, deny the permission |
+| `ctrl-c` | interrupt (never quits) |
+| `A` | archive (stops the agent, frees the worktree; asks to force on a 409) |
+| `s` | snooze |
+| `[t ]t [f ]f [h ]h` | diff turn / file / hunk navigation |
+| `o` / `w` | open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI) / open in the web client |
+| `ctrl-b` | hide / show the list (tmux eats it: use the palette) |
+| `?`, `q` / `ctrl-q` | help, quit |
+
+Rare actions are palette-only, as in the web client: unarchive (`task.unarchive`), delete an archived task (`task.delete`, confirm overlay with the dry-run summary, only `y` confirms), show archived (`view.showArchived`), poll forges, watch / mute / priority the PR author (`author.*`), decline a review requested of you and remove a team request (`pr.decline_review`, `pr.remove_team_request`; confirm with `y`, with several teams a digit picks which), group by repo, collapse a section (`inbox.toggle_group`). Not ported (web-only): theme, in-app find, the diff file tree (`space t`, `g f`), PR sort, seen toggle (`u`), `-` collapse file.
 
 The task header line ends with the context fill and the cost, e.g. `ctx 42%  $0.42` (`ctx 84.1k` while the window is unknown, `ctx ~42%` when the window is assumed; yellow above 80%, red above 95%). The cost is omitted until something has been spent. Values come from `TaskView.usage` (docs/api.md) and update live.
 
@@ -93,7 +118,7 @@ Line mode (and any task with comments) uses the built-in renderer even when `del
 
 ## Rules view
 
-`space u` (command `rules.open`, also in the palette) opens the rules list from `GET /api/rules`: each rule with its state (`on`, `off`, `invalid`; `*` = overridden in the UI, `rules.toml` is never rewritten), event, firings in the last hour against `max_per_hour` and the last firing; below it the detail of the rule under the cursor (`when`, `do`, validation error, warnings). Under "Recent firings" come the last 50 from `GET /api/rules/firings` (kept live by `rule_fired` events); `enter` on a firing opens its task when it has one.
+`g u` (command `rules.open`, also in the palette) opens the rules list from `GET /api/rules`: each rule with its state (`on`, `off`, `invalid`; `*` = overridden in the UI, `rules.toml` is never rewritten), event, firings in the last hour against `max_per_hour` and the last firing; below it the detail of the rule under the cursor (`when`, `do`, validation error, warnings). Under "Recent firings" come the last 50 from `GET /api/rules/firings` (kept live by `rule_fired` events); `enter` on a firing opens its task when it has one.
 
 | Key | Command id | Action |
 |---|---|---|

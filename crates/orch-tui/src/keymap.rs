@@ -49,25 +49,10 @@ pub fn default_bindings() -> Vec<Binding> {
     use Scope::*;
     vec![
         b("ctrl-k", "palette.open"),
-        b("space space", "palette.open"),
-        b("space i", "view.inbox"),
-        b("space b", "view.board"),
-        b("space t", "view.tree"),
-        b("space l", "view.tasks"),
-        b("space f", "palette.tasks"),
-        b("space R", "palette.repos"),
-        b("space r", "task.rename"),
-        b("ctrl-r", "task.rename"),
-        b("space p", "palette.prs"),
-        b("space u", "rules.open"),
-        bs("e", "rules.toggle", Rules),
-        bs("R", "rules.reload", Rules),
         b("j", "nav.down"),
         b("k", "nav.up"),
         b("down", "nav.down"),
         b("up", "nav.up"),
-        b("g g", "nav.top"),
-        b("g e", "nav.bottom"),
         b("G", "nav.bottom"),
         b("ctrl-d", "nav.pageDown"),
         b("ctrl-u", "nav.pageUp"),
@@ -76,7 +61,8 @@ pub fn default_bindings() -> Vec<Binding> {
         b("home", "nav.top"),
         b("end", "nav.bottom"),
         bs("enter", "task.open", List),
-        b("z a", "inbox.toggle_group"),
+        bs("right", "focus.pane", List),
+        bs("left", "pane.back", Pane),
         b("n", "task.new"),
         b("/", "list.filter"),
         b("1", "tab.transcript"),
@@ -86,50 +72,57 @@ pub fn default_bindings() -> Vec<Binding> {
         b("x", "permission.deny"),
         b("Y", "permission.allowAlways"),
         b("ctrl-c", "task.interrupt"),
+        b("A", "task.archive"),
+        bs("s", "task.snooze", List),
+        bs("s", "task.snooze", Pane),
+        b(":", "cmdline.open"),
+        b("esc", "pane.back"),
+        b("?", "help.toggle"),
+        b("ctrl-b", "view.toggleList"),
+        // ---- g = go somewhere ----
+        b("g i", "view.inbox"),
+        b("g t", "view.tasks"),
+        b("g p", "view.prs"),
+        b("g r", "view.repos"),
+        b("g u", "rules.open"),
+        b("g o", "pr.forge"),
+        b("g g", "nav.top"),
+        b("g e", "nav.bottom"),
+        // ---- space = pickers, plus actions on the thing in front of you ----
+        b("space space", "palette.open"),
+        b("space f", "palette.tasks"),
+        b("space p", "palette.prs"),
+        b("space r", "task.rename"),
+        b("space m", "task.set_mode"),
+        b("space M", "task.set_model"),
+        b("space e", "task.set_effort"),
+        b("space a", "pr.address"),
+        b("space v", "pr.review"),
+        b("space c", "comments.tray"),
+        b("space n", "comments.note"),
+        bs("e", "rules.toggle", Rules),
+        bs("R", "rules.reload", Rules),
+        // ---- [ / ] = previous / next within the current view ----
         b("[ t", "diff.prevTurn"),
         b("] t", "diff.nextTurn"),
         b("[ f", "diff.prevFile"),
         b("] f", "diff.nextFile"),
         b("[ h", "diff.prevHunk"),
         b("] h", "diff.nextHunk"),
-        // M2 line comments (ids and keys as in the web client; `esc` leaves line mode).
+        bs("[ c", "comment.prev", Diff),
+        bs("] c", "comment.next", Diff),
+        // ---- diff line mode and comments ----
         bs("v", "diff.select", Diff),
         bs("c", "diff.comment", Diff),
         bs("f", "diff.freeze", Diff),
         bs("esc", "diff.cancel", Select),
-        bs("[ c", "comment.prev", Diff),
-        bs("] c", "comment.next", Diff),
         bs("s", "comment.send", Comment),
         bs("e", "comment.edit", Comment),
         bs("d d", "comment.delete", Comment),
         bs("r", "comment.resolve", Comment),
         bs("R", "comment.reply", Comment),
         bs("ctrl-enter", "comments.send", Pane),
-        b("space s", "comments.send"),
-        b("space c", "comments.tray"),
-        b("space n", "comments.note"),
-        b("space m", "task.set_mode"),
-        b("space M", "task.set_model"),
-        b("space e", "task.set_effort"),
-        b("A", "task.archive"),
-        b("U", "task.unarchive"),
-        b("X", "task.delete"),
-        b("g a", "view.showArchived"),
-        // Drop a review request on the forge (same ids and keys as the web client).
-        b("g d", "pr.decline_review"),
-        b("g x", "pr.remove_team_request"),
-        bs("s", "task.snooze", List),
-        bs("s", "task.snooze", Pane),
-        b("*", "author.watch"),
-        b("m", "author.mute"),
-        b(":", "cmdline.open"),
-        b("esc", "pane.back"),
-        b("?", "help.toggle"),
-        // Split layout: ctrl-b hides the list (same id and key as the web client).
-        b("ctrl-b", "view.toggleList"),
-        // tmux eats ctrl-b (its default prefix), so `g b` does the same everywhere.
-        b("g b", "view.toggleList"),
-        // TUI-only.
+        // ---- TUI-only ----
         b("<", "view.listNarrower"),
         b(">", "view.listWider"),
         b("q", "app.quit"),
@@ -556,12 +549,12 @@ mod tests {
         let r = m.feed("space", &[Scope::List]);
         assert!(matches!(r, MatchResult::Pending { exact: None, .. }));
         assert_eq!(m.pending(), ["space"]);
-        let r = m.feed("b", &[Scope::List]);
+        let r = m.feed("f", &[Scope::List]);
         assert_eq!(
             r,
             MatchResult::Match {
-                command: "view.board".into(),
-                keys: vec!["space".into(), "b".into()]
+                command: "palette.tasks".into(),
+                keys: vec!["space".into(), "f".into()]
             }
         );
         assert!(m.pending().is_empty());
@@ -657,7 +650,7 @@ mod tests {
         assert_eq!(cmd(&["e"], &[Rules, List]), "rules.toggle");
         assert_eq!(cmd(&["R"], &[Rules, List]), "rules.reload");
         assert_eq!(cmd(&["R"], &[List]), "None");
-        assert_eq!(cmd(&["space", "u"], &[List]), "rules.open");
+        assert_eq!(cmd(&["g", "u"], &[List]), "rules.open");
         assert_eq!(cmd(&["space", "c"], &[Pane]), "comments.tray");
         assert_eq!(cmd(&["ctrl-enter"], &[Pane]), "comments.send");
         let ce = parse_key("ctrl-enter").unwrap();

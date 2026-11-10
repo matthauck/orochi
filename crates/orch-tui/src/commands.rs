@@ -37,10 +37,22 @@ pub static COMMANDS: &[Command] = &[
     h("cmdline.open", "Command line", "Global"),
     c("help.toggle", "Show keybindings", "Global"),
     c("list.filter", "Filter list", "List"),
-    c("view.inbox", "Inbox", "View"),
-    c("view.tasks", "All tasks", "View"),
-    c("view.board", "Board (by turn)", "View"),
-    c("view.tree", "Tree (by repo)", "View"),
+    c("view.inbox", "Go to Inbox", "View"),
+    c("view.tasks", "Go to Tasks", "View"),
+    c("view.prs", "Go to PRs", "View"),
+    c("view.repos", "Go to Repos", "View"),
+    c("view.groupByRepo", "Toggle: group by repo", "View"),
+    h(
+        "focus.pane",
+        "Open the row (a PR: its work session)",
+        "Navigate",
+    ),
+    c("pr.openWork", "PR: open its work session", "PR"),
+    c(
+        "pr.address",
+        "PR: address feedback (opens the running work task, else starts one)",
+        "PR",
+    ),
     c("view.toggleList", "Hide / show the list", "View"),
     c("view.listNarrower", "Narrower list pane", "View"),
     c("view.listWider", "Wider list pane", "View"),
@@ -240,8 +252,13 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         }
         "task.snooze" => matches!(m.focus_target(), Some(Target::Task(_) | Target::Pr(_))),
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
-        "pr.review" | "pr.work" => matches!(m.focus_target(), Some(Target::Pr(_))),
-        "pr.forge" => m.pr_target().is_some(),
+        "pr.review" | "pr.work" | "pr.address" | "pr.openWork" | "pr.forge" => {
+            m.pr_target().is_some()
+        }
+        "view.groupByRepo" => matches!(
+            m.list.view,
+            crate::model::ListView::Tasks | crate::model::ListView::Prs
+        ),
         "pr.decline_review" => m
             .pr_for_review_removal()
             .is_some_and(|p| p.pr.review_requested),

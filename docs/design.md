@@ -341,7 +341,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `A` | archive: stop the agent, release the slot, hide the task |
 | `:` | command line (`:push`, `:pr open`, `:rules`, `:slot reset`) |
 
-One rule per prefix: `g` goes somewhere, `space` picks or acts on what is in front of you, `[` / `]` step within the current view. The web client's which-key popup after a prefix lists only the continuations that apply right now (live scope and the command's `when`); a prefix with nothing live is not a prefix. Everything that lost a key (unarchive, delete, show archived, sort, poll, watch / mute, decline review, refresh a PR) is reachable from the palette, which shows each command's binding right-aligned. The web client has been simplified first; `orch tui` still carries the older table until it is synced.
+One rule per prefix: `g` goes somewhere, `space` picks or acts on what is in front of you, `[` / `]` step within the current view. The web client's which-key popup after a prefix lists only the continuations that apply right now (live scope and the command's `when`); a prefix with nothing live is not a prefix. Everything that lost a key (unarchive, delete, show archived, sort, poll, watch / mute, decline review, refresh a PR) is reachable from the palette, which shows each command's binding right-aligned.
 
 Keybindings are configurable in `keys.toml`, mapping keys to command ids.
 

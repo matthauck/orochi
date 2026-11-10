@@ -12,26 +12,26 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListView {
     Inbox,
-    Board,
-    Tree,
     Tasks,
+    Prs,
+    Repos,
     Rules,
 }
 
 impl ListView {
     pub const ALL: [ListView; 5] = [
         ListView::Inbox,
-        ListView::Board,
-        ListView::Tree,
         ListView::Tasks,
+        ListView::Prs,
+        ListView::Repos,
         ListView::Rules,
     ];
     pub fn title(self) -> &'static str {
         match self {
             ListView::Inbox => "Inbox",
-            ListView::Board => "Board",
-            ListView::Tree => "Tree",
             ListView::Tasks => "Tasks",
+            ListView::Prs => "PRs",
+            ListView::Repos => "Repos",
             ListView::Rules => "Rules",
         }
     }
@@ -382,6 +382,8 @@ pub struct ListState {
     pub filter: String,
     /// List archived tasks too (fetches `archived=all`).
     pub show_archived: bool,
+    /// Group the Tasks and PRs views by repo (`view.groupByRepo`).
+    pub group_by_repo: bool,
     /// Collapsed inbox sections (`teammates`, `others`); in memory only.
     pub collapsed: std::collections::HashSet<&'static str>,
 }
@@ -488,6 +490,7 @@ impl Model {
                 cursor: 0,
                 filter: String::new(),
                 show_archived: false,
+                group_by_repo: false,
                 collapsed: Default::default(),
             },
             ui: UiState::default(),
@@ -749,9 +752,9 @@ impl Model {
     pub fn rows(&self) -> Vec<Row> {
         let mut groups = match self.list.view {
             ListView::Inbox => self.inbox_groups(),
-            ListView::Board => self.board_groups(),
-            ListView::Tree => self.tree_groups(),
             ListView::Tasks => self.task_groups(),
+            ListView::Prs => self.pr_groups(),
+            ListView::Repos => self.repo_groups(),
             ListView::Rules => self.rule_groups(),
         };
         if !self.list.filter.is_empty() {
@@ -943,54 +946,110 @@ impl Model {
         }
     }
 
-    fn board_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
-        let mut out = vec![];
-        for (turn, title) in [
-            (Turn::Me, "Your turn"),
-            (Turn::Agent, "Agent working"),
-            (Turn::Others, "Waiting on others"),
-            (Turn::Nobody, "Idle / done"),
-        ] {
-            let rows: Vec<Row> = self
-                .visible_tasks()
-                .into_iter()
-                .filter(|t| t.turn == turn)
-                .map(|t| self.task_row(t, 0))
-                .collect();
-            out.push((Some(format!("{title} ({})", rows.len())), rows));
+    fn task_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let tasks = self.visible_tasks();
+        if !self.list.group_by_repo {
+            return vec![(
+                None,
+                tasks.into_iter().map(|t| self.task_row(t, 0)).collect(),
+            )];
         }
-        out.retain(|(_, r)| !r.is_empty());
-        out
+        let mut repos: Vec<&Repo> = self.repos.iter().collect();
+        repos.sort_by(|a, b| a.name.cmp(&b.name));
+        repos
+            .into_iter()
+            .map(|r| {
+                let rows: Vec<Row> = tasks
+                    .iter()
+                    .filter(|t| t.task.repo_id == r.id)
+                    .map(|t| self.task_row(t, 1))
+                    .collect();
+                (Some(format!("{} ({})", r.name, rows.len())), rows)
+            })
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect()
     }
 
-    fn tree_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+    fn pr_row(&self, p: &PrView, grouped: bool) -> Row {
+        let (badge, tone) = match p.pr.state {
+            orch_core::PrState::Open if p.pr.draft => ("draft".to_string(), Tone::Dim),
+            orch_core::PrState::Open if p.pr.review_requested => ("review".into(), Tone::Me),
+            orch_core::PrState::Open => ("open".into(), Tone::Plain),
+            orch_core::PrState::Merged => ("merged".into(), Tone::Merged),
+            _ => ("closed".into(), Tone::Dim),
+        };
+        let mut meta = vec![];
+        if !grouped {
+            meta.push(format!("{}/{}#{}", p.pr.owner, p.pr.repo, p.pr.number));
+        } else {
+            meta.push(format!("#{}", p.pr.number));
+        }
+        meta.push(format!("@{}", p.pr.author));
+        Row {
+            header: false,
+            section: None,
+            target: Some(Target::Pr(pr_key(p))),
+            title: p.pr.title.clone(),
+            meta: meta.join(" · "),
+            age: self.age(p.pr.last_activity),
+            badge,
+            tone,
+            indent: u8::from(grouped),
+        }
+    }
+
+    fn pr_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
+        let mut prs: Vec<&PrView> = self
+            .prs
+            .iter()
+            .filter(|p| !p.snoozed && p.pr.state == orch_core::PrState::Open)
+            .collect();
+        prs.sort_by(|a, b| b.pr.last_activity.cmp(&a.pr.last_activity));
+        if !self.list.group_by_repo {
+            return vec![(
+                None,
+                prs.into_iter().map(|p| self.pr_row(p, false)).collect(),
+            )];
+        }
+        let mut names: Vec<String> = prs
+            .iter()
+            .map(|p| format!("{}/{}", p.pr.owner, p.pr.repo))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+            .into_iter()
+            .map(|n| {
+                let rows: Vec<Row> = prs
+                    .iter()
+                    .filter(|p| format!("{}/{}", p.pr.owner, p.pr.repo) == n)
+                    .map(|p| self.pr_row(p, true))
+                    .collect();
+                (Some(format!("{n} ({})", rows.len())), rows)
+            })
+            .collect()
+    }
+
+    fn repo_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
         let mut repos: Vec<&Repo> = self.repos.iter().collect();
         repos.sort_by(|a, b| a.name.cmp(&b.name));
         let tasks = self.visible_tasks();
-        let mut out = vec![];
-        for r in repos {
-            let rows: Vec<Row> = tasks
-                .iter()
-                .filter(|t| t.task.repo_id == r.id)
-                .map(|t| self.task_row(t, 1))
-                .collect();
-            let status = clone_label(r)
-                .map(|c| format!(" [{c}]"))
-                .unwrap_or_default();
-            out.push((Some(format!("{} ({}){status}", r.name, rows.len())), rows));
-        }
-        // Repo headers stay visible even when empty (unless filtering).
-        if self.list.filter.is_empty() {
-            return out;
-        }
-        out
-    }
-
-    fn task_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
-        let rows: Vec<Row> = self
-            .visible_tasks()
+        let rows = repos
             .into_iter()
-            .map(|t| self.task_row(t, 0))
+            .map(|r| {
+                let n = tasks.iter().filter(|t| t.task.repo_id == r.id).count();
+                Row {
+                    header: false,
+                    section: None,
+                    target: None,
+                    title: r.name.clone(),
+                    meta: format!("{n} task{}", if n == 1 { "" } else { "s" }),
+                    age: String::new(),
+                    badge: clone_label(r).unwrap_or_default(),
+                    tone: Tone::Warn,
+                    indent: 0,
+                }
+            })
             .collect();
         vec![(None, rows)]
     }
@@ -1436,7 +1495,7 @@ pub fn sync_label(forges: &[ForgeStatus], now: Timestamp) -> Option<(String, boo
             format!("synced {} ago", human_age((now - at).num_seconds())),
             false,
         )),
-        None => Some(("not synced (g R)".into(), false)),
+        None => Some(("not synced".into(), false)),
     }
 }
 
@@ -1464,7 +1523,7 @@ mod topbar_tests {
         );
         assert_eq!(
             sync_label(&[forge(serde_json::json!({}))], now),
-            Some(("not synced (g R)".into(), false))
+            Some(("not synced".into(), false))
         );
         let ok = forge(
             serde_json::json!({"last_poll_at": "2026-11-05T11:57:00Z", "last_poll_ok": true}),

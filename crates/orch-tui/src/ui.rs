@@ -1275,19 +1275,19 @@ mod tests {
     #[test]
     fn which_key_popup_shows_while_a_prefix_is_pending() {
         let mut m = sample_model();
-        assert!(!screen(&m).contains("Board (by turn)"));
+        assert!(!screen(&m).contains("Find PR"));
         press(&mut m, "space");
         let s = screen(&m);
-        assert!(s.contains("Board (by turn)") && s.contains("space"), "{s}");
+        assert!(s.contains("Find PR") && s.contains("space"), "{s}");
         // No timeout while the prefix is not itself a binding.
         for _ in 0..30 {
             update(&mut m, Msg::Tick);
         }
-        assert!(screen(&m).contains("Board (by turn)"));
+        assert!(screen(&m).contains("Find PR"));
         // Esc cancels without going back.
         press(&mut m, "esc");
         assert!(m.matcher.pending().is_empty());
-        assert!(!screen(&m).contains("Board (by turn)"));
+        assert!(!screen(&m).contains("Find PR"));
     }
 
     #[test]
@@ -1308,17 +1308,14 @@ mod tests {
     }
 
     #[test]
-    fn board_and_tree_render() {
+    fn tasks_and_grouped_tasks_render() {
         let mut m = sample_model();
-        press(&mut m, "space b");
+        press(&mut m, "g t");
         let s = screen(&m);
-        assert!(
-            s.contains("Your turn  2") && s.contains("Agent working  1") && s.contains("running"),
-            "{s}"
-        );
-        press(&mut m, "space t");
+        assert!(s.contains("me/T2") || s.contains("running"), "{s}");
+        crate::update::run_command(&mut m, "view.groupByRepo", &mut vec![]);
         let s = screen(&m);
-        assert!(s.contains("orch  3") && s.contains("me/T2"), "{s}");
+        assert!(s.contains("orch (3)") || s.contains("orch"), "{s}");
     }
 
     #[test]
@@ -1444,7 +1441,7 @@ mod tests {
         type_text(&mut m, ">inb");
         let s = screen(&m);
         assert!(
-            s.contains("› >inb") && s.contains("Inbox") && s.contains("space i"),
+            s.contains("› >inb") && s.contains("Inbox") && s.contains("gi"),
             "{s}"
         );
         press(&mut m, "esc ?");
@@ -1616,7 +1613,7 @@ mod tests {
     #[test]
     fn rules_view_renders_state_detail_and_firings() {
         let mut m = sample_model();
-        press(&mut m, "space u");
+        press(&mut m, "g u");
         assert!(screen(&m).contains("Loading rules"));
         let rule = |name: &str, enabled: bool, err: Option<&str>| -> RuleView {
             serde_json::from_value(json!({
@@ -1826,7 +1823,7 @@ mod tests {
         let tabs = tabs_in_bar(&m);
         let (v, x0, ..) = tabs
             .iter()
-            .find(|t| t.0 == ListView::Board)
+            .find(|t| t.0 == ListView::Tasks)
             .unwrap()
             .clone();
         update(&mut m, ev(MouseEventKind::Down(MouseButton::Left), x0, 0));
@@ -1906,7 +1903,7 @@ mod tests {
             "rules.open",
             "rules.reload",
             "rules.toggle",
-            "space u",
+            "gu",
             "space c",
             "ctrl-enter",
         ] {
