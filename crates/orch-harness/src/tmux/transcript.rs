@@ -43,6 +43,28 @@ pub fn transcript_path(config_dir: &Path, cwd: &Path, claude_session_id: &str) -
         .join(format!("{claude_session_id}.jsonl"))
 }
 
+/// The effort claude stamped on the LAST main-thread assistant entry of a session's transcript
+/// (the current one on a resumed session; best effort: `None` when the file or the field is absent). Blocking file IO.
+pub fn read_effort(config_dir: &Path, cwd: &Path, claude_session_id: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let path = Some(transcript_path(config_dir, cwd, claude_session_id))
+        .filter(|p| p.is_file())
+        .or_else(|| find_transcript(config_dir, claude_session_id))?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut found = None;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["type"] == "assistant" && !v["isSidechain"].as_bool().unwrap_or(false) {
+            if let Some(l) = v["effort"].as_str().filter(|l| !l.is_empty()) {
+                found = Some(l.to_string());
+            }
+        }
+    }
+    found
+}
+
 /// Fallback when the slug rule misses (very long paths are truncated + hashed by claude): scan
 /// `<config>/projects/*/<id>.jsonl`.
 pub fn find_transcript(config_dir: &Path, claude_session_id: &str) -> Option<PathBuf> {

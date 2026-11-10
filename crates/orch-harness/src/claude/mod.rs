@@ -49,6 +49,9 @@ pub struct ClaudeConfig {
     pub runtime_dir: PathBuf,
     /// How long `shutdown` waits for a clean exit before killing the process group.
     pub shutdown_timeout: Duration,
+    /// Claude config dir used to find the session transcript for the effort lookup (default
+    /// `$CLAUDE_CONFIG_DIR` / the session env, else `~/.claude`). Tests inject a temp dir.
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 impl ClaudeConfig {
@@ -66,6 +69,7 @@ impl ClaudeConfig {
             token_file: token_file.into(),
             runtime_dir: std::env::temp_dir().join("orch-harness"),
             shutdown_timeout: Duration::from_secs(5),
+            claude_config_dir: None,
         }
     }
 }
@@ -246,6 +250,14 @@ impl ClaudeAdapter {
             harness_id.clone(),
             stderr_tail,
             shutting_down.clone(),
+            EffortLookup {
+                config_dir: self
+                    .cfg
+                    .claude_config_dir
+                    .clone()
+                    .unwrap_or_else(|| crate::tmux::transcript::claude_config_dir(&spec.env)),
+                cwd: spec.cwd.clone(),
+            },
         ));
 
         let mut session = ClaudeSession {
@@ -295,6 +307,14 @@ pub async fn claude_version(binary: &std::path::Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Where to find the session transcript for the effort lookup.
+#[derive(Clone)]
+struct EffortLookup {
+    config_dir: PathBuf,
+    cwd: PathBuf,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn monitor(
     mut child: Child,
     stdout: Option<tokio::process::ChildStdout>,
@@ -303,7 +323,9 @@ async fn monitor(
     harness_id: Arc<OnceLock<String>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     shutting_down: Arc<AtomicBool>,
+    effort: EffortLookup,
 ) {
+    let mut effort_done = false;
     if let Some(out) = stdout {
         let mut lines = BufReader::new(out).lines();
         loop {
@@ -312,6 +334,23 @@ async fn monitor(
                     for ev in parser.parse_line(&line) {
                         if let HarnessEvent::Init { harness_id: id, .. } = &ev {
                             let _ = harness_id.set(id.clone());
+                        }
+                        // The stream carries no effort level; claude's own session transcript
+                        // does. Look once per process, after the first turn is on disk.
+                        if !effort_done && matches!(ev, HarnessEvent::TurnEnd { .. }) {
+                            effort_done = true;
+                            if let Some(id) = harness_id.get().cloned() {
+                                let (tx, lookup) = (tx.clone(), effort.clone());
+                                tokio::task::spawn_blocking(move || {
+                                    if let Some(level) = crate::tmux::transcript::read_effort(
+                                        &lookup.config_dir,
+                                        &lookup.cwd,
+                                        &id,
+                                    ) {
+                                        let _ = tx.send(HarnessEvent::Effort { level });
+                                    }
+                                });
+                            }
                         }
                         let _ = tx.send(ev);
                     }
