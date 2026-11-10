@@ -209,6 +209,33 @@ impl Store {
         rows.iter().map(pr_from_row).collect()
     }
 
+    /// Open PRs whose stored detail says they conflict with their base
+    /// ([`orch_core::pr::pr_has_conflicts`]).
+    pub async fn conflicting_prs(&self) -> Result<std::collections::HashSet<PrKey>> {
+        let rows = sqlx::query(
+            "SELECT forge, owner, repo, number,
+                    json_extract(detail, '$.mergeable') AS m,
+                    json_extract(detail, '$.mergeable_state') AS ms
+             FROM prs WHERE state = 'open'",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = std::collections::HashSet::new();
+        for r in rows {
+            let m = r.try_get::<Option<i64>, _>("m")?.map(|v| v != 0);
+            let ms: Option<String> = r.try_get("ms")?;
+            if orch_core::pr::pr_has_conflicts(m, ms.as_deref()) {
+                out.insert(PrKey::new(
+                    &r.try_get::<String, _>("forge")?,
+                    &r.try_get::<String, _>("owner")?,
+                    &r.try_get::<String, _>("repo")?,
+                    r.try_get::<i64, _>("number")? as u64,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     /// Stored forge detail JSON by PR: every mirrored PR, or just `only`.
     pub async fn pr_details(
         &self,

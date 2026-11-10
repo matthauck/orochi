@@ -1290,13 +1290,14 @@ pub fn inbox_badge(it: &InboxItem) -> (String, Tone) {
         InboxKind::Permission => ("approve".into(), Tone::Warn),
         InboxKind::TurnFinished => ("your turn".into(), Tone::Me),
         InboxKind::Error => ("error".into(), Tone::Err),
-        InboxKind::PrActivity => (
-            it.reason
-                .clone()
-                .unwrap_or_else(|| "activity".into())
-                .replace('_', " "),
-            Tone::Me,
-        ),
+        // My PR needs me: merge conflict / CI failed / changes requested / approved.
+        InboxKind::PrActivity => match it.reason.as_deref() {
+            Some("conflicts") => ("conflict".into(), Tone::Err),
+            Some("ci_failed") => ("CI failed".into(), Tone::Err),
+            Some("changes_requested") => ("changes".into(), Tone::Warn),
+            Some("approved") => ("approved".into(), Tone::Ok),
+            r => (r.unwrap_or("activity").replace('_', " "), Tone::Me),
+        },
         InboxKind::ReviewRequest => ("review".into(), Tone::Me),
         InboxKind::Watching => ("watching".into(), Tone::Dim),
     }

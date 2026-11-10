@@ -20,7 +20,7 @@ export interface Signal {
 }
 
 /** Most urgent first. */
-const PR_ORDER: PrReason[] = ['changes_requested', 'ci_failed', 'conflicts', 'review_requested', 'new_comments', 'ready_to_merge', 'approved', 'ci_pending'];
+const PR_ORDER: PrReason[] = ['conflicts', 'ci_failed', 'changes_requested', 'review_requested', 'new_comments', 'ready_to_merge', 'approved', 'ci_pending'];
 const PR_TONE: Record<PrReason, Tone> = {
   changes_requested: 'err', ci_failed: 'err', conflicts: 'err', review_requested: 'warn', new_comments: 'info',
   ready_to_merge: 'ok', approved: 'ok', ci_pending: 'dim',
@@ -39,7 +39,7 @@ function prReasonText(r: PrReason, p: PrView): string {
   }
 }
 const INBOX_REASON: Record<string, [string, Tone]> = {
-  changes_requested: ['changes requested', 'err'], ci_failed: ['CI failed', 'err'], approved: ['approved', 'ok'],
+  changes_requested: ['changes requested', 'err'], ci_failed: ['CI failed', 'err'], approved: ['approved', 'ok'], conflicts: ['merge conflict', 'err'],
   activity: ['new activity', 'info'], new_activity: ['new activity', 'info'], review_requested: ['review requested', 'warn'],
   team_review_requested: ['team review requested', 'info'],
 };
@@ -48,6 +48,11 @@ export function prSignal(p: PrView | null, ib: InboxItem | null): Signal | null 
   const reasons = p?.signals?.reasons ?? [];
   if (p && reasons.length) {
     const sorted = [...reasons].sort((a, b) => PR_ORDER.indexOf(a) - PR_ORDER.indexOf(b));
+    // An inbox row leads with why it is in the inbox (e.g. "approved" over "1 new comment").
+    // ("approved" shows as "ready to merge" when that is what the PR's chips say.)
+    let why = ib?.reason as PrReason | undefined;
+    if (why === 'approved' && !sorted.includes(why) && sorted.includes('ready_to_merge')) why = 'ready_to_merge';
+    if (why && sorted.includes(why)) sorted.splice(0, sorted.length, why, ...sorted.filter((r) => r !== why));
     const first = sorted[0];
     const rest = sorted.slice(1);
     return {

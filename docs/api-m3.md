@@ -110,36 +110,37 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 
 Draft PRs are never inbox items (they stay on the PRs view until marked ready).
 
-1. By group: `agent_needs_me`, `review_requests`, `team_review_requests`.
+1. By group: `agent_needs_me`, `my_prs`, `review_requests`, `team_review_requests`.
 2. Within a group:
-   - `agent_needs_me`: `since` ascending (waited longest first).
+   - `agent_needs_me` and `my_prs`: `since` ascending (waited longest first).
    - `review_requests` and `team_review_requests`: author rank first (`priority` tag = 0, `watch` tag = 1, otherwise 2), then `since` ascending (oldest first). In `team_review_requests`, items with `from_teammate` come first ("From your teammates"), then the rest ("Team requests"); each part keeps that order.
 
 Task items (`agent_needs_me`) are: one `permission` item per pending permission; otherwise one item for a task whose `agent_state` is `waiting_input` (`kind` `turn_finished`) or `errored` (`kind` `error`). Idle, stopped and not-yet-started tasks (even with `turn == me`) are not inbox items; they stay on the task list. Clients that ignore `group` keep working.
 
 ### Inbox semantics (PR items)
 
-Only `open` PRs. `snoozed` PRs/tasks are excluded. Only the `review_requests` and `team_review_requests` groups are in the inbox; `PrView.group` still reports `my_prs` and `watching` for the PRs view, but those PRs are not inbox items (my own PRs surface through their task, or are just waiting on review).
+Only `open` PRs. `snoozed` PRs/tasks are excluded. The inbox holds `my_prs` items (my PRs that need me, by state; see the table) and the `review_requests` and `team_review_requests` groups. `watching` PRs are not inbox items. `PrView.group` keeps its own rule (below) for the PRs view.
 
 | Group | A PR is in it when | `since` | `kind` |
 |---|---|---|---|
 | `review_requests` | `review_requested == true` (stays until I submit a review or the request is removed, even after I open it) | `attention_since` (when requested) | `review_request` |
 | `team_review_requests` | not mine (`my_role != author`), `review_requested == false` (a personal request wins: the PR is in `review_requests` only), and at least one requested team is one of mine (see below) | `attention_since` | `review_request` (`reason: team_review_requested`) |
-| `my_prs` (PRs view only) | `my_role == author` and `attention_since` is set and (`last_seen` is null or `< attention_since`) | n/a | n/a |
+| `my_prs` (inbox) | `my_role == author`, not a draft, and it needs me: merge conflicts (stored detail `mergeable: false` or `mergeable_state: "dirty"`), `ci_state == failure`, `review_state == changes_requested`, or `review_state == approved` (ready to merge). `reason` is the first that applies, in that order: `conflicts`, `ci_failed`, `changes_requested`, `approved`. Stays while the state holds, seen or not. | `attention_since`, else `last_activity` | `pr_activity` |
+| `my_prs` (`PrView.group`, PRs view) | `my_role == author` and `attention_since` is set and (`last_seen` is null or `< attention_since`) | n/a | n/a |
 | `watching` (PRs view only) | not mine, not review-requested, author has tag `watch` and not `mute`, and (`last_seen` null or `< last_activity`) | n/a | n/a |
 
 `attention_since` is bumped to the poll time when, for a PR I authored: a review is submitted by someone else, a comment is added by someone else, or checks complete with a failure. For other PRs: a review is requested of me, a push, a review, or a comment. On first sight of a PR it is initialised from the PR state (author PR with `changes_requested` or `ci_state == failure`; review requested of me) using the forge `updated_at`. My own activity never counts. Opening the PR in the UI calls `POST .../seen`, which clears `my_prs`/`watching` items until new attention arrives.
 
 **Teams.** Once at connect and then at most hourly the daemon asks the forge for my teams (GitHub `GET /user/teams`, paginated; org + slug) and, for each team, its members (`GET /orgs/{org}/teams/{slug}/members`, paginated). It keeps the team list and, per team, the lowercased logins of its members (excluding me) in the store (`forge_teams`; an older stored shape without per-team members is read as "no members" until the next refresh rewrites it). A team with more than 200 members, or whose members cannot be read, has no members recorded (an org-wide team would make everyone a teammate), so its PRs are never "from teammates". `requested_teams` holds bare slugs (the PR's `owner` is the org; an `org/slug` entry is accepted too), matched case-insensitively against my teams of that org. A PR is a team request when at least one requested team is mine; `teams` lists those; `from_teammate` is true when the PR author is a member of one of the requested teams that I am also in (the teams `teams` lists) - sharing some other team with me does not count. If the memberships cannot be fetched (e.g. the token lacks `read:org`) the daemon logs it once and falls back: every requested team counts as mine and nobody is a teammate, so every team request lands in "Team requests". A previously fetched list is kept across failures. `PrView.group` applies the same rule. Team requests push a notification only if `[notifications.kinds] team_review_requested` is on (default off); that notification fires when a team request on a PR first becomes mine.
 
-**Dedupe against tasks.** A PR is *linked* to a task when the task is not done/archived, its repo's `full_name` equals `owner/repo` (case-insensitive; a repo with a `forge_id` must match the PR's forge) and `task.pr_number == number`; with several, the most recently updated task. For `review_requests` and `team_review_requests` PR items (the folded task item gets the PR item's reason, `review_requested` or `team_review_requested`):
+**Dedupe against tasks.** A PR is *linked* to a task when the task is not done/archived, its repo's `full_name` equals `owner/repo` (case-insensitive; a repo with a `forge_id` must match the PR's forge) and `task.pr_number == number`; with several, the most recently updated task. For `my_prs`, `review_requests` and `team_review_requests` PR items (the folded task item gets the PR item's reason, e.g. `ci_failed` or `review_requested`):
 
 - No linked task: unchanged (`task_id: null`).
 - Linked task, but the task has no inbox item of its own: the PR row stays, with `task_id` set to the task (clients open the task, not the PR).
 - Linked task that also has item(s) in the inbox (pending permission, needs input, error): the PR row is dropped. The task's item(s) stay in `agent_needs_me` and gain `pr` (the key) and `reason: "review_requested"`; their `kind`, `id`, `since`, `title` and `group` are unchanged. A task item with `pr` set is still a task item (`task_id` set).
 - Snooze: a snoozed PR contributes nothing (the task item then has `pr: null`). A snoozed task hides its own item, so the PR row shows with `task_id` set.
 
-Other groups (`my_prs`, `watching`) are not deduped and keep `task_id: null`.
+`watching` is not an inbox group.
 
 Snooze (PRs and tasks): `snoozed_until` (a time) and/or `snooze_until_activity`. Active when `snooze_until_activity` is true and (`snoozed_until` is null or still in the future), or when only `snoozed_until` is set and in the future. So `{until, until_activity:true}` ends at whichever comes first: the time, or new activity. **Activity** for a PR = any normalized event for it from a poll (this clears both fields); for a task = the agent's state changing (it starts running, asks for permission, finishes...), which also clears both.
 

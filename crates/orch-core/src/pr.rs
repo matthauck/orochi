@@ -240,6 +240,26 @@ impl PullRequest {
         snooze_active(self.snoozed_until, self.snooze_until_activity, at)
     }
 
+    /// Why my own open, non-draft PR needs me, most urgent first (the inbox `reason` of a
+    /// `my_prs` item): `conflicts` (see [`pr_has_conflicts`]), `ci_failed`, `changes_requested`,
+    /// `approved` (ready to merge). `None` when it is just waiting on review, or not mine.
+    pub fn author_attention(&self, conflicts: bool) -> Option<&'static str> {
+        if self.my_role != PrRole::Author || self.state != PrState::Open || self.draft {
+            return None;
+        }
+        if conflicts {
+            Some("conflicts")
+        } else if self.ci_state == CiState::Failure {
+            Some("ci_failed")
+        } else if self.review_state == ReviewDecision::ChangesRequested {
+            Some("changes_requested")
+        } else if self.review_state == ReviewDecision::Approved {
+            Some("approved")
+        } else {
+            None
+        }
+    }
+
     /// The inbox group this PR belongs to right now (ignoring snooze), given the author's tags.
     pub fn group(&self, author_tags: &[PersonTag]) -> Option<InboxGroup> {
         if self.state != PrState::Open {

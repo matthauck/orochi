@@ -376,16 +376,21 @@ async fn poll_populates_prs_inbox_groups_and_detail() {
     assert_eq!(rr[0]["group"], "review_requests");
     assert_eq!(e.get("/api/prs?group=bogus").await.0, 400);
 
-    // Inbox groups and order (agent group first would be tasks; none here).
-    // Only review requests reach the inbox; my own PR (with attention) does not.
+    // Inbox groups and order (agent group first would be tasks; none here). My own PR is in
+    // (failing CI wins over the requested changes), then the review request.
     assert_eq!(
         e.inbox_prs().await,
-        vec![("review_requests".to_string(), 2)]
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
     );
     let inbox = e.inbox().await;
-    assert_eq!(inbox.len(), 1);
-    assert_eq!(inbox[0]["kind"], "review_request");
-    assert_eq!(inbox[0]["author"], "carol");
+    assert_eq!(inbox.len(), 2);
+    assert_eq!(inbox[0]["kind"], "pr_activity");
+    assert_eq!(inbox[0]["reason"], "ci_failed");
+    assert_eq!(inbox[1]["kind"], "review_request");
+    assert_eq!(inbox[1]["author"], "carol");
 
     // Detail: reviews, threads, checks and the event log.
     let (st, d) = e.get("/api/prs/github/acme/widgets/1").await;
@@ -490,9 +495,10 @@ async fn seen_snooze_and_wake_on_activity() {
     let e = setup().await;
     seed_forge(&e.forge);
     e.poll().await;
-    assert_eq!(e.inbox_prs().await.len(), 1);
+    assert_eq!(e.inbox_prs().await.len(), 2);
 
-    // seen clears my_prs (never in the inbox), keeps the review request.
+    // seen clears the PRs view's my_prs group, but my PR stays in the inbox while it needs me
+    // (failing CI); the review request stays too.
     let (st, v) = e
         .post("/api/prs/github/acme/widgets/1/seen", json!({}))
         .await;
@@ -501,7 +507,10 @@ async fn seen_snooze_and_wake_on_activity() {
     assert_eq!(v["unseen"], false);
     assert_eq!(
         e.inbox_prs().await,
-        vec![("review_requests".to_string(), 2)]
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
     );
 
     // New comment from bob on my PR -> attention again, even though seen before.
@@ -517,7 +526,10 @@ async fn seen_snooze_and_wake_on_activity() {
     e.poll().await;
     assert_eq!(
         e.inbox_prs().await,
-        vec![("review_requests".to_string(), 2)]
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
     );
     let (_, mine) = e.get("/api/prs?group=my_prs").await;
     assert_eq!(mine[0]["number"], 1, "attention again, on the PRs view");
@@ -1663,14 +1675,17 @@ async fn a_pr_whose_repo_is_deleted_leaves_the_inbox() {
     e.poll().await;
     assert_eq!(
         e.inbox_prs().await,
-        vec![("review_requests".to_string(), 2)]
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
     );
     // The repo is deleted: the review request falls out of the searches and its fetch 404s.
     e.forge
         .remove_pr(&orch_forge::PrRef::new("acme", "widgets", 2));
     let st = e.poll().await;
     assert_eq!(st[0]["last_poll_ok"], true, "{st}");
-    assert!(e.inbox_prs().await.is_empty());
+    assert_eq!(e.inbox_prs().await, vec![("my_prs".to_string(), 1)]);
     assert_eq!(e.get("/api/prs/github/acme/widgets/2").await.0, 404);
     // And it stays gone (no error on the next cycle).
     let st = e.poll().await;

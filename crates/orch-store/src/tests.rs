@@ -896,14 +896,16 @@ async fn inbox_pr_groups_order_and_snooze() {
         got,
         vec![
             (InboxGroup::AgentNeedsMe, None),
+            (InboxGroup::MyPrs, Some(3)), // changes requested on my PR
             (InboxGroup::ReviewRequests, Some(2)), // priority author first despite being newer
             (InboxGroup::ReviewRequests, Some(1)),
         ]
     );
-    // My own PR with attention (#3) and watched PRs (#4) are not inbox items, but still
-    // belong to their groups on the PRs list.
-    assert_eq!(inbox[1].author_tags, vec![PersonTag::Priority]);
-    assert!(inbox.iter().all(|i| i.kind != InboxKind::PrActivity));
+    // My own PR that needs me (#3) is an inbox item; watched PRs (#4) are not, but still
+    // belong to their group on the PRs list.
+    assert_eq!(inbox[2].author_tags, vec![PersonTag::Priority]);
+    assert_eq!(inbox[1].kind, InboxKind::PrActivity);
+    assert_eq!(inbox[1].reason.as_deref(), Some("changes_requested"));
     let k = |n| PrKey::new("github", "o", "r", n);
     assert_eq!(
         s.get_pr(&k(3)).await.unwrap().group(&[]),
@@ -913,9 +915,9 @@ async fn inbox_pr_groups_order_and_snooze() {
     s.set_pr_snooze(&k(2), Some(now() + chrono::Duration::hours(1)), false)
         .await
         .unwrap();
-    assert_eq!(s.inbox().await.unwrap().len(), 2);
-    s.set_pr_snooze(&k(2), None, false).await.unwrap();
     assert_eq!(s.inbox().await.unwrap().len(), 3);
+    s.set_pr_snooze(&k(2), None, false).await.unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 4);
     // Task snooze until activity, then wake.
     s.update_task(
         &task.id,
@@ -926,7 +928,7 @@ async fn inbox_pr_groups_order_and_snooze() {
     )
     .await
     .unwrap();
-    assert_eq!(s.inbox().await.unwrap().len(), 2);
+    assert_eq!(s.inbox().await.unwrap().len(), 3);
     assert!(
         s.get_task_view(&task.id)
             .await
@@ -935,7 +937,7 @@ async fn inbox_pr_groups_order_and_snooze() {
     );
     assert!(s.wake_task_snooze(&task.id).await.unwrap());
     assert!(!s.wake_task_snooze(&task.id).await.unwrap());
-    assert_eq!(s.inbox().await.unwrap().len(), 3);
+    assert_eq!(s.inbox().await.unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -1144,6 +1146,60 @@ async fn mk_pr_task(s: &Store, repo: &Repo, slot: &Slot, n: u64, state: AgentSta
     let sess = s.create_session(&t.id, "claude").await.unwrap();
     s.update_session_state(&sess.id, state).await.unwrap();
     t
+}
+
+#[tokio::test]
+async fn inbox_lists_my_prs_that_need_me() {
+    let (s, _) = setup().await;
+    let put = |p: PullRequest, detail: serde_json::Value| {
+        let s = s.clone();
+        async move {
+            s.upsert_pr_from_poll(&PrRow { pr: p, detail }, false)
+                .await
+                .unwrap();
+        }
+    };
+    // Just waiting on review, and a draft with failing CI: not inbox items.
+    put(mk_pr("o", "a", 1, "me", PrRole::Author), json!(null)).await;
+    let mut draft = mk_pr("o", "a", 2, "me", PrRole::Author);
+    draft.draft = true;
+    draft.ci_state = CiState::Failure;
+    put(draft, json!(null)).await;
+    let mut ci = mk_pr("o", "a", 3, "me", PrRole::Author);
+    ci.ci_state = CiState::Failure;
+    ci.review_state = ReviewDecision::Approved;
+    put(ci, json!(null)).await;
+    let mut ok = mk_pr("o", "a", 4, "me", PrRole::Author);
+    ok.review_state = ReviewDecision::Approved;
+    put(ok, json!(null)).await;
+    let mut cr = mk_pr("o", "a", 5, "me", PrRole::Author);
+    cr.review_state = ReviewDecision::ChangesRequested;
+    put(cr, json!(null)).await;
+    put(
+        mk_pr("o", "a", 6, "me", PrRole::Author),
+        json!({"mergeable": false, "mergeable_state": "dirty"}),
+    )
+    .await;
+    let inbox = s.inbox().await.unwrap();
+    let mut got: Vec<(u64, String)> = inbox
+        .iter()
+        .filter(|i| i.group == InboxGroup::MyPrs)
+        .map(|i| (i.pr.as_ref().unwrap().number, i.reason.clone().unwrap()))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            (3, "ci_failed".into()),
+            (4, "approved".into()),
+            (5, "changes_requested".into()),
+            (6, "conflicts".into()),
+        ]
+    );
+    assert!(inbox
+        .iter()
+        .filter(|i| i.group == InboxGroup::MyPrs)
+        .all(|i| i.kind == InboxKind::PrActivity));
 }
 
 #[tokio::test]

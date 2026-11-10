@@ -170,6 +170,7 @@ export type InboxGroup = 'agent_needs_me' | 'my_prs' | 'review_requests' | 'team
 export type InboxReason =
   | 'changes_requested'
   | 'ci_failed'
+  | 'conflicts'
   | 'approved'
   | 'activity'
   | 'review_requested'
