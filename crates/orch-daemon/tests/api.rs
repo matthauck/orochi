@@ -4485,3 +4485,145 @@ async fn restart_recovery_restarts_an_interrupted_clone() {
     let (_, slots) = e.get(&format!("/api/repos/{id}/slots")).await;
     assert_eq!(slots.as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn turn_records_prompt_and_stats() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "Fix it\nmore").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    std::fs::write(slot.join("a.txt"), "1\n2\n").unwrap();
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "  go on please  \nsecond line"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&tid, 2).await;
+    let (_, turns) = e.get(&format!("/api/tasks/{tid}/turns")).await;
+    assert_eq!(turns[0]["prompt"], "Fix it");
+    assert_eq!(
+        turns[0]["stats"],
+        json!({"files":0,"additions":0,"deletions":0})
+    );
+    assert_eq!(turns[1]["prompt"], "go on please");
+    assert_eq!(
+        turns[1]["stats"],
+        json!({"files":1,"additions":2,"deletions":0})
+    );
+}
+
+#[tokio::test]
+async fn diff_head_commit_path_and_commits_endpoint() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "Do a thing").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    let base = v["base_commit"].as_str().unwrap().to_string();
+
+    std::fs::write(slot.join("one.txt"), "a\nb\n").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "first commit\n\nbody"]);
+    let c1 = git_out(&slot, &["rev-parse", "HEAD"]);
+    std::fs::write(slot.join("two.txt"), "c\n").unwrap();
+    std::fs::write(slot.join("one.txt"), "a\n").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "second commit"]);
+    let c2 = git_out(&slot, &["rev-parse", "HEAD"]);
+    // uncommitted: one tracked edit + one untracked file
+    std::fs::write(slot.join("two.txt"), "c\nd\ne\n").unwrap();
+    std::fs::write(slot.join("new.txt"), "n\n").unwrap();
+
+    let (st, c) = e.get(&format!("/api/tasks/{tid}/commits")).await;
+    assert_eq!(st, 200, "{c}");
+    assert_eq!(c["base_commit"], base.as_str());
+    assert_eq!(c["head_commit"], c2.as_str());
+    let cs = c["commits"].as_array().unwrap();
+    assert_eq!(cs.len(), 2, "{c}");
+    assert_eq!(cs[0]["sha"], c1.as_str());
+    assert_eq!(cs[0]["short"], &c1[..7]);
+    assert_eq!(cs[0]["parent"], base.as_str());
+    assert_eq!(cs[0]["subject"], "first commit");
+    assert_eq!(cs[0]["author"], "t");
+    assert!(cs[0]["committed_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        cs[0]["stats"],
+        json!({"files":1,"additions":2,"deletions":0})
+    );
+    assert_eq!(cs[1]["sha"], c2.as_str());
+    assert_eq!(cs[1]["parent"], c1.as_str());
+    assert_eq!(
+        cs[1]["stats"],
+        json!({"files":2,"additions":1,"deletions":1})
+    );
+    assert_eq!(
+        c["uncommitted"],
+        json!({"files":2,"additions":3,"deletions":0})
+    );
+
+    // uncommitted diff
+    let (st, d) = e
+        .get(&format!("/api/tasks/{tid}/diff?from=head&to=live"))
+        .await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(d["from"], "head");
+    assert_eq!(d["from_commit"], c2.as_str());
+    let mut p = diff_paths(&d);
+    p.sort();
+    assert_eq!(p, vec!["new.txt".to_string(), "two.txt".to_string()]);
+    // path filter: stats cover only the included files
+    let (_, d) = e
+        .get(&format!(
+            "/api/tasks/{tid}/diff?from=head&to=live&path=two.txt&path=nope.txt"
+        ))
+        .await;
+    assert_eq!(diff_paths(&d), vec!["two.txt".to_string()]);
+    assert_eq!(d["stats"], json!({"files":1,"additions":2,"deletions":0}));
+    // one commit, the second by abbreviated sha
+    let (st, d) = e
+        .get(&format!(
+            "/api/tasks/{tid}/diff?from=commit:{c1}&to=commit:{}",
+            &c2[..10]
+        ))
+        .await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(d["to_commit"], c2.as_str());
+    assert_eq!(d["stats"]["files"], 2);
+    // bad refs
+    let (st, _) = e
+        .get(&format!("/api/tasks/{tid}/diff?from=commit:zzzzzzz"))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .get(&format!("/api/tasks/{tid}/diff?from=commit:abc"))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .get(&format!(
+            "/api/tasks/{tid}/diff?from=commit:{}",
+            "1".repeat(40)
+        ))
+        .await;
+    assert_eq!(st, 404);
+
+    // file at head / at a commit
+    let (st, f) = e
+        .get(&format!("/api/tasks/{tid}/file?path=two.txt&rev=head"))
+        .await;
+    assert_eq!(st, 200, "{f}");
+    assert_eq!(f["lines"], json!(["c"]));
+    let (st, f) = e
+        .get(&format!(
+            "/api/tasks/{tid}/file?path=one.txt&rev=commit:{c1}"
+        ))
+        .await;
+    assert_eq!(st, 200, "{f}");
+    assert_eq!(f["lines"], json!(["a", "b"]));
+}

@@ -1040,10 +1040,24 @@ fn draw_diff(f: &mut Frame, area: Rect, p: &TaskPane) {
                         th.faint,
                     ));
                 }
-                None => left.push(Span::styled(
-                    format!("{} file(s)", data.files.len()),
-                    th.dim,
-                )),
+                None => {
+                    let n = data.to.strip_prefix("turn:");
+                    let label = match (n, data.turn_info.as_deref()) {
+                        (Some(n), Some(info)) => {
+                            let (prompt, stats) = (&info.prompt, info.stats);
+                            let mut t = format!("turn {n}");
+                            if let Some(p) = prompt {
+                                t.push_str(&format!(": {p}"));
+                            }
+                            if let Some((f, a, d)) = stats {
+                                t.push_str(&format!("  ({f} file(s) +{a} -{d})"));
+                            }
+                            fit(&t, (bar_area.width as usize).saturating_sub(34))
+                        }
+                        _ => format!("{} file(s)", data.files.len()),
+                    };
+                    left.push(Span::styled(label, th.dim));
+                }
             }
             let mut right = vec![];
             if let Some(mode) = mode {

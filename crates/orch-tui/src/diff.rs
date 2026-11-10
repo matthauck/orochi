@@ -26,6 +26,16 @@ pub struct DiffData {
     /// The task works at the clone root and has not entered a worktree yet.
     #[serde(default)]
     pub no_worktree: bool,
+    /// Turn views: the turn's prompt and stats (from `/turns`; filled in by the API layer).
+    #[serde(skip)]
+    pub turn_info: Option<Box<TurnInfo>>,
+}
+
+/// A turn's prompt and `(files, additions, deletions)` stats, for the diff bar.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnInfo {
+    pub prompt: Option<String>,
+    pub stats: Option<(u32, u32, u32)>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]

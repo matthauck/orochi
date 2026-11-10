@@ -192,6 +192,27 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                     .map_or(format!("HTTP {status}"), str::to_string)),
                 Err(e) => Err(format!("{e:#}")),
             };
+            let mut r = r;
+            if let (DiffMode::Turn(n), Ok(data)) = (mode, &mut r) {
+                // Best effort: label the turn with its prompt and stats.
+                if let Ok((200, Value::Array(turns))) = env
+                    .client
+                    .request("GET", &format!("/api/tasks/{task}/turns"), None, None)
+                    .await
+                {
+                    if let Some(t) = turns.iter().find(|t| t["n"].as_u64() == Some(u64::from(n))) {
+                        let k = |f: &str| t["stats"][f].as_u64().map(|v| v as u32);
+                        let stats = k("files")
+                            .zip(k("additions"))
+                            .zip(k("deletions"))
+                            .map(|((f, a), d)| (f, a, d));
+                        data.turn_info = Some(Box::new(diff::TurnInfo {
+                            prompt: t["prompt"].as_str().map(str::to_string),
+                            stats,
+                        }));
+                    }
+                }
+            }
             Ok(vec![Msg::Diff {
                 task,
                 mode,

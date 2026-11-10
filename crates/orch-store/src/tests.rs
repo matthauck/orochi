@@ -354,6 +354,12 @@ async fn turns_record_and_list() {
                 ..Default::default()
             },
             created_at: now(),
+            prompt: (n == 2).then(|| "fix the bug".to_string()),
+            stats: (n == 2).then_some(orch_core::DiffStats {
+                files: 2,
+                additions: 10,
+                deletions: 3,
+            }),
         })
         .await
         .unwrap();
@@ -364,6 +370,17 @@ async fn turns_record_and_list() {
     assert_eq!(ts[1].files_touched, vec!["src/a.rs", "b2.rs"]);
     assert_eq!(ts[1].snapshot_ref.as_deref(), Some("sha2"));
     assert_eq!(s.latest_turn(&t.id).await.unwrap().unwrap().n, 2);
+    assert_eq!(ts[0].prompt, None);
+    assert_eq!(ts[0].stats, None);
+    assert_eq!(ts[1].prompt.as_deref(), Some("fix the bug"));
+    assert_eq!(
+        ts[1].stats,
+        Some(orch_core::DiffStats {
+            files: 2,
+            additions: 10,
+            deletions: 3
+        })
+    );
     assert!(s.get_turn(&t.id, 9).await.unwrap().is_none());
     assert_eq!(s.get_task_view(&t.id).await.unwrap().turn_count, 2);
 }

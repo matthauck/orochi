@@ -181,7 +181,9 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 { "n": 3, "task_id": "...", "session_id": "...|null", "snapshot_ref": "<commit sha>|null",
   "summary": "...|null", "files_touched": ["src/a.rs"],
   "usage": { "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0 },
-  "created_at": "..." }
+  "created_at": "...",
+  "prompt": "first line of the user message that started the turn|omitted",
+  "stats": { "files": 2, "additions": 10, "deletions": 3 } }   // omitted for turns recorded before this field existed
 ```
 
 ## Config reload
@@ -372,17 +374,33 @@ Only things I must act on: one item per pending permission, one per task whose `
 ## Snapshots and diffs
 
 ### `GET /api/tasks/:id/file?path=<p>&rev=<ref>&start=<n>&end=<n>`
-Lines of one file on a diff side, used by the web diff's "expand context" rows. `path` is repo-relative (absolute paths and `..` are `400`); `rev` is `live` (default; working tree, or the latest snapshot for a task without a slot) | `base` | `seen` | `turn:N`; `start`/`end` are 1-based inclusive and optional (default whole file, clamped). A file missing on that side reads as empty. `404` when the task has no worktree yet.
+Lines of one file on a diff side, used by the web diff's "expand context" rows. `path` is repo-relative (absolute paths and `..` are `400`); `rev` is `live` (default; working tree, or the latest snapshot for a task without a slot) | `base` | `seen` | `turn:N` | `head` (the worktree's current HEAD commit; `404` without a worktree) | `commit:<sha>` (7-40 hex chars naming a commit in the repo: `400` if malformed, `404` if unknown); `start`/`end` are 1-based inclusive and optional (default whole file, clamped). A file missing on that side reads as empty. `404` when the task has no worktree yet.
 
 `200`: `{ "lines": ["..."], "total": 120 }` (`total` = number of lines in the file).
 
 ### `GET /api/tasks/:id/turns`
 `200` -> `TurnRecord[]` ascending by `n` (turn 0 = base is implicit and not listed).
 
-### `GET /api/tasks/:id/diff?from=<ref>&to=<ref>`
+`prompt` is the first non-empty line of the first user message (not withdrawn) sent since the previous turn was recorded, trimmed, at most 200 characters (cut on a character boundary, `…` appended when cut); omitted when there is none (e.g. a turn the agent started itself). `stats` is the diff `turn:n-1` -> `turn:n` (same shape as the diff response's `stats`), computed when the snapshot is taken; omitted when it could not be computed and for older turns. Both are also in the `turn_snapshotted` event.
+
+### `GET /api/tasks/:id/commits`
+Commits of the task's worktree for the diff view's commit picker.
+```json
+{ "base_commit": "abc...", "head_commit": "def...|null",
+  "commits": [ { "sha": "full", "short": "7chars", "parent": "full sha of first parent|null",
+                 "subject": "first line", "author": "name", "committed_at": "RFC3339 UTC",
+                 "stats": { "files": 2, "additions": 10, "deletions": 3 } } ],
+  "uncommitted": { "files": 1, "additions": 4, "deletions": 0 } }
+```
+`commits` is `git log --first-parent base..HEAD` in the worktree, **oldest first** (merge commits included, with stats against the first parent), capped at the **newest 200**. `base_commit` is the same base the diff endpoint uses. `uncommitted` is the stats of HEAD -> working tree (including untracked non-ignored files, like `to=live`), `null` when clean. For a task without a worktree (done/slotless) the task's branch in the shared repo is used if it still exists (`head_commit` = its tip, `uncommitted: null`); otherwise `commits: []`, `head_commit: null`. A task that never entered a worktree returns `base_commit: ""`, no commits.
+
+### `GET /api/tasks/:id/diff?from=<ref>&to=<ref>[&path=<p>]...`
 `from` and `to` are refs:
-- `from`: `base` (default) | `turn N` as `turn:N` (snapshot N; `turn:0` == base) | `seen` (snapshot at last `POST /seen`, or base if never)
-- `to`: `live` (default; working tree including untracked non-ignored files) | `turn:N`
+- `from`: `base` (default) | `turn N` as `turn:N` (snapshot N; `turn:0` == base) | `seen` (snapshot at last `POST /seen`, or base if never) | `head` | `commit:<sha>`
+- `to`: `live` (default; working tree including untracked non-ignored files) | `turn:N` | `head` | `commit:<sha>`
+- `head`: the worktree's current HEAD commit (`404` for a task without a worktree). `commit:<sha>`: 7-40 hex chars that must resolve to a commit in the repo (`400` if malformed, `404` if unknown).
+- So "uncommitted changes" is `from=head&to=live`, and one commit is `from=commit:<parent>&to=commit:<sha>`.
+- `path` (optional, repeatable, repo-relative): only those files are returned and `stats` is computed over the returned files. Unknown paths yield no file.
 
 `base` is the merge-base of the worktree's current HEAD with the default branch (the newer of `origin/<default>` and the local `<default>`), recomputed on each request (and when a turn snapshot is taken); the task's `base_commit` is updated when it moves, so merging or rebasing onto newer main, or switching branches, never pulls unrelated commits into the diff. If it cannot be computed (detached HEAD, unrelated history) the stored `base_commit` is used. Review tasks also use the repo default branch, not the PR's base branch.
 

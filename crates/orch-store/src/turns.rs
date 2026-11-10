@@ -1,10 +1,23 @@
 use crate::util::*;
 use crate::{Result, Store};
-use orch_core::{SessionId, TaskId, TurnRecord};
+use orch_core::{DiffStats, SessionId, TaskId, TurnRecord};
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
 fn turn_from_row(r: &SqliteRow) -> Result<TurnRecord> {
+    let stat = |c: &str| r.try_get::<Option<i64>, _>(c);
+    let stats = match (
+        stat("stat_files")?,
+        stat("stat_additions")?,
+        stat("stat_deletions")?,
+    ) {
+        (Some(f), Some(a), Some(d)) => Some(DiffStats {
+            files: f as u32,
+            additions: a as u32,
+            deletions: d as u32,
+        }),
+        _ => None,
+    };
     Ok(TurnRecord {
         n: r.try_get::<i64, _>("n")? as u32,
         task_id: TaskId(r.try_get("task_id")?),
@@ -14,6 +27,8 @@ fn turn_from_row(r: &SqliteRow) -> Result<TurnRecord> {
         files_touched: parse_json(&r.try_get::<String, _>("files_touched")?)?,
         usage: usage_from_row(r)?,
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+        prompt: r.try_get("prompt")?,
+        stats,
     })
 }
 
@@ -33,8 +48,9 @@ impl Store {
         sqlx::query(
             "INSERT OR REPLACE INTO turns
              (task_id,n,session_id,snapshot_ref,summary,files_touched,
-              input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cost_usd,created_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+              input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cost_usd,created_at,
+              prompt,stat_files,stat_additions,stat_deletions)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(t.task_id.as_str())
         .bind(t.n as i64)
@@ -48,6 +64,10 @@ impl Store {
         .bind(t.usage.cache_creation_tokens as i64)
         .bind(t.usage.cost_usd)
         .bind(ts(&t.created_at))
+        .bind(&t.prompt)
+        .bind(t.stats.as_ref().map(|s| i64::from(s.files)))
+        .bind(t.stats.as_ref().map(|s| i64::from(s.additions)))
+        .bind(t.stats.as_ref().map(|s| i64::from(s.deletions)))
         .execute(&self.pool)
         .await?;
         self.touch_task(&t.task_id).await

@@ -194,6 +194,20 @@ pub struct TurnRecord {
     pub files_touched: Vec<String>,
     pub usage: Usage,
     pub created_at: Timestamp,
+    /// First line of the first user message that started this turn (max 200 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Diff stats of `turn:n-1` -> `turn:n`, computed when the snapshot was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<DiffStats>,
+}
+
+/// File/line counts of a diff (`stats` of the diff response).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffStats {
+    pub files: u32,
+    pub additions: u32,
+    pub deletions: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

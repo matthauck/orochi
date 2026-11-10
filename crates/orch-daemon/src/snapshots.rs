@@ -2,7 +2,7 @@
 
 use crate::error::ApiResult;
 use crate::state::{lock, AppState};
-use orch_core::{now, Event, SessionId, Slot, Task, TaskId, TurnRecord, Usage};
+use orch_core::{now, Event, SessionId, Slot, Task, TaskId, TranscriptKind, TurnRecord, Usage};
 use orch_git::DiffSide;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +30,7 @@ impl AppState {
                 return Ok(None);
             }
             let n = self.store.next_turn_number(task_id).await?;
+            let prompt = self.turn_prompt(task_id).await;
             let rec = TurnRecord {
                 n,
                 task_id: task_id.clone(),
@@ -39,6 +40,8 @@ impl AppState {
                 files_touched: vec![],
                 usage,
                 created_at: now(),
+                prompt,
+                stats: None,
             };
             self.store.record_turn(&rec).await?;
             self.publish(Event::TurnSnapshotted {
@@ -64,6 +67,7 @@ impl AppState {
         } else {
             orch_git::snapshot(&slot.path, task_id.as_str(), n, &parent).await?
         };
+        let mut stats = None;
         let files_touched = match orch_git::diff(
             &slot.path,
             &DiffSide::commit(parent.clone()),
@@ -71,12 +75,16 @@ impl AppState {
         )
         .await
         {
-            Ok(d) => d.files.into_iter().map(|f| f.path).collect(),
+            Ok(d) => {
+                stats = Some(d.stats.clone());
+                d.files.into_iter().map(|f| f.path).collect()
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "diff for files_touched failed");
                 vec![]
             }
         };
+        let prompt = self.turn_prompt(task_id).await;
         let rec = TurnRecord {
             n,
             task_id: task_id.clone(),
@@ -86,6 +94,8 @@ impl AppState {
             files_touched,
             usage,
             created_at: now(),
+            prompt,
+            stats,
         };
         // Re-anchor comments first so they are consistent as soon as the turn is visible.
         self.reevaluate_comments(
@@ -103,6 +113,36 @@ impl AppState {
         self.emit_task_updated_quiet(task_id).await;
         self.publish(Event::InboxChanged);
         Ok(Some(rec))
+    }
+
+    /// First line of the first non-withdrawn user message sent since the previous turn.
+    async fn turn_prompt(&self, task_id: &TaskId) -> Option<String> {
+        let after = match self.store.latest_turn(task_id).await {
+            Ok(t) => t.map(|t| t.created_at),
+            Err(e) => {
+                tracing::warn!(task = %task_id, error = %e, "turn prompt lookup failed");
+                return None;
+            }
+        };
+        let msgs = match self
+            .store
+            .user_messages_after(task_id, after.as_ref())
+            .await
+        {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(task = %task_id, error = %e, "turn prompt lookup failed");
+                return None;
+            }
+        };
+        msgs.into_iter().find_map(|e| match e.kind {
+            TranscriptKind::UserMessage {
+                text,
+                withdrawn: false,
+                ..
+            } => prompt_label(&text),
+            _ => None,
+        })
     }
 
     /// The agent may have switched branches in the slot: make `task.branch` follow what is
@@ -203,5 +243,35 @@ impl AppState {
         if let Some(h) = lock(&self.watchers).remove(task_id) {
             h.abort();
         }
+    }
+}
+
+/// First non-empty line of `text`, trimmed, at most 200 chars (`…` appended when cut).
+pub(crate) fn prompt_label(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if line.chars().count() <= 200 {
+        return Some(line.to_string());
+    }
+    let mut out: String = line.chars().take(200).collect();
+    out.push('…');
+    Some(out)
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::prompt_label;
+
+    #[test]
+    fn first_line_trimmed_and_cut() {
+        assert_eq!(
+            prompt_label("  hi there \nmore").as_deref(),
+            Some("hi there")
+        );
+        assert_eq!(prompt_label("\n\n  x"), Some("x".into()));
+        assert_eq!(prompt_label("  \n "), None);
+        let long = "é".repeat(250);
+        let l = prompt_label(&long).unwrap();
+        assert_eq!(l.chars().count(), 201);
+        assert!(l.ends_with('…'));
     }
 }

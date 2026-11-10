@@ -1,6 +1,6 @@
 use crate::util::*;
 use crate::{Result, Store};
-use orch_core::{now, PermissionId, SessionId, TaskId, TranscriptEntry, TranscriptKind};
+use orch_core::{now, PermissionId, SessionId, TaskId, Timestamp, TranscriptEntry, TranscriptKind};
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
@@ -75,6 +75,23 @@ impl Store {
                 .bind(limit.map_or(-1, i64::from))
                 .fetch_all(&self.pool)
                 .await?;
+        rows.iter().map(entry_from_row).collect()
+    }
+
+    /// User messages with `ts > after` (RFC3339 text compare), ascending by seq.
+    pub async fn user_messages_after(
+        &self,
+        task_id: &TaskId,
+        after: Option<&Timestamp>,
+    ) -> Result<Vec<TranscriptEntry>> {
+        let after = after.map(ts).unwrap_or_default();
+        let rows = sqlx::query(
+            "SELECT * FROM transcript WHERE task_id=? AND ts>? AND kind LIKE '%\"user_message\"%' ORDER BY seq",
+        )
+        .bind(task_id.as_str())
+        .bind(after)
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter().map(entry_from_row).collect()
     }
 

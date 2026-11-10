@@ -75,12 +75,7 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiffStats {
-    pub files: u32,
-    pub additions: u32,
-    pub deletions: u32,
-}
+pub use orch_core::DiffStats;
 
 /// `from_commit`/`to_commit`/`stats`/`files` of the api.md diff response; the daemon adds
 /// `task_id` and the symbolic `from`/`to` labels.
