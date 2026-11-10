@@ -37,7 +37,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
-  "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts",                // optional: only with agent_status done on a work task (see "Agent status")
+  "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts|merged",         // optional: only with agent_status done on a work task, or `merged` (see "Agent status")
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "starting": "worktree|agent",    // omitted unless the first session is being prepared (see below)
@@ -83,9 +83,11 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // one): `conflicts` "Merge conflict" (error tone) when the PR's stored detail has `mergeable: false` or
 // `mergeable_state: "dirty"`, else `ci_failed` "CI failed" (error tone) when the PR's `ci_state` is `failure`, else `changes_requested` "Changes
 // requested" (warn tone) when its `review_state` is `changes_requested`, else `approved` "Approved" (ok tone) when it is
-// `approved`. A PR poll update re-emits `task_updated` for the linked task. "Review
+// `approved`. `merged` "Merged" (purple) is derived whenever the task's linked PR (any state in the mirror) is merged,
+// whatever is stored and whatever the agent status (also on review tasks); clients show it unless the agent is running or
+// waiting on a permission, and it wins over every other label. A PR poll update re-emits `task_updated` for the linked task. "Review
 // submitted" uses the neutral tone (nothing left to do). The TUI badges are `push` / `no PR` / `in review` /
-// `approved` / `CI failed` / `changes` / `conflict` / `ready`, and `reviewed` (neutral). The
+// `approved` / `CI failed` / `changes` / `conflict` / `ready`, `merged` (violet), and `reviewed` (neutral). The
 // built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
 // checks of its PR finish.
 // Enforcement: orch installs a Claude `Stop` hook (`orch hook-stop-status`, in each clone's

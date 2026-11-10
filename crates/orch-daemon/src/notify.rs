@@ -842,6 +842,7 @@ fn status_body(
         Done if ship == Some(ShipState::CiFailed) => "CI failed",
         Done if ship == Some(ShipState::ChangesRequested) => "changes requested",
         Done if ship == Some(ShipState::Conflicts) => "merge conflict",
+        Done if ship == Some(ShipState::Merged) => "merged",
         Done => "ready for review",
         Blocked => "blocked",
         Waiting => "waiting",

@@ -40,6 +40,7 @@ fn tone_style(t: Tone) -> Style {
         Tone::Warn => th.warn,
         Tone::Err => th.err,
         Tone::Dim => th.faint,
+        Tone::Merged => th.violet,
     }
 }
 

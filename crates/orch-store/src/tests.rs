@@ -1354,6 +1354,17 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
         s.get_task_view(&t.id).await.unwrap().ship_state,
         Some(ShipState::CiFailed)
     );
+    // A merged PR wins over everything, whatever the agent's status or stored state.
+    let mut p5 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p5.state = orch_core::PrState::Merged;
+    p5.ci_state = CiState::Failure;
+    put(p5).await;
+    s.set_agent_status(&t.id, Some((orch_core::AgentStatus::NeedsInput, None)))
+        .await
+        .unwrap();
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.ship_state, Some(ShipState::Merged));
+    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "merged");
 }
 
 #[tokio::test]

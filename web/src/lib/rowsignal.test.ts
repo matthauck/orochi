@@ -41,6 +41,8 @@ describe('taskSignal', () => {
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'unpushed' }))).toMatchObject({ text: 'ready to push', tone: 'warn' });
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'no_pr' }))).toMatchObject({ text: 'ready for PR', tone: 'warn' });
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'in_review' }))).toMatchObject({ text: 'waiting on review', tone: 'dim' });
+    expect(taskSignal(t({ agent_status: 'needs_input', agent_state: 'idle', ship_state: 'merged' }))).toMatchObject({ text: 'merged', tone: 'merged' });
+    expect(taskSignal(t({ agent_state: 'running', ship_state: 'merged' }))?.text).toBe('running');
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'approved' }))).toMatchObject({ text: 'approved', tone: 'ok' });
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'ci_failed' }))).toMatchObject({ text: 'CI failed', tone: 'err' });
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'conflicts' }))).toMatchObject({ text: 'merge conflict', tone: 'err' });

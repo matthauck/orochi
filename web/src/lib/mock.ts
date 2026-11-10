@@ -483,6 +483,14 @@ export function createMockApi(): Api {
   put('T12', { type: 'assistant_text', message_id: 'm12', text: "The failure is a race between release and the next lease. I'd add a failing test first, then fix the release path.\n\nSay go and I'll start with the failing tests.", partial: false }, ago(205));
   versions['T12'] = { '0': {}, '1': {}, live: {} };
 
+  // L: finished work whose PR was merged (ship_state is derived as `merged`)
+  mkTask('T13', 'Cache the forge token', 'R1', 'mhauck/forge-token', 'nobody', 'idle', 9000, {
+    pr_number: 455, turn_count: 2, seen_turn: 2, agent_status: 'done', ship_state: 'merged',
+  });
+  put('T13', { type: 'user_message', text: 'Cache the forge token between polls.', queued: false }, ago(9600));
+  put('T13', { type: 'assistant_text', message_id: 'm13', text: 'Done: the token is cached and refreshed on 401. The PR is open for review.', partial: false }, ago(9100));
+  versions['T13'] = { '0': {}, '1': {}, live: {} };
+
   // K: the agent asks a multiple-choice question (AskUserQuestion)
   mkTask('T11', 'Review my branch', 'R1', 'mhauck/review-branch', 'me', 'waiting_permission', 60, { pending_permissions: 1, turn_count: 0, seen_turn: 0 });
   put('T11', { type: 'user_message', text: '/review-pr', queued: false }, ago(90));

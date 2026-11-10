@@ -21,6 +21,7 @@
 </script>
 
 {#if starting}<span class="b s-starting" role="status"><span class="spin" aria-hidden="true"></span>{startingLabel(starting)}</span>
+{:else if ship === 'merged' && state !== 'running' && state !== 'waiting_permission'}<span class="b v-merged"><i></i>Merged</span>
 {:else if state && verdict}<span class="b v-{verdict}" class:v-ship={shipWarn} class:v-wait={status === 'done' && (kind === 'review' || ship === 'in_review')} class:v-fail={status === 'done' && kind !== 'review' && (ship === 'ci_failed' || ship === 'conflicts')} title={reason ?? ''}><i></i>{verdict === 'done' ? doneLabel : statusLabel[verdict]}{#if reason}<span class="why"> · {reason}</span>{/if}</span>
 {:else if state}<span class="b s-{state}"><i></i>{state === 'waiting_permission' && question ? 'Has a question' : label[state]}</span>{/if}
 {#if turn === 'me' && !starting}<span class="b t-me">Your turn</span>{/if}
@@ -49,6 +50,8 @@
   .v-done.v-wait i { background: var(--fg-faint); }
   .v-done.v-fail { background: var(--err-soft); color: var(--err); }
   .v-done.v-fail i { background: var(--err); }
+  .v-merged { background: color-mix(in srgb, var(--merged) 14%, transparent); color: var(--merged); }
+  .v-merged i { background: var(--merged); }
   .v-blocked { background: var(--err-soft); color: var(--err); }
   .v-blocked i { background: var(--err); }
   .v-waiting i { background: var(--fg-faint); }

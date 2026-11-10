@@ -421,13 +421,13 @@
   .subw i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
   .sig .more { font-weight: 500; color: var(--fg-faint); margin-left: 1px; }
   .sig.err { color: var(--err); } .sig.warn { color: var(--warn); } .sig.ok { color: var(--ok); }
-  .sig.info { color: var(--accent); } .sig.dim { color: var(--fg-faint); font-weight: 500; }
+  .sig.info { color: var(--accent); } .sig.dim { color: var(--fg-faint); font-weight: 500; } .sig.merged { color: var(--merged); }
   /* a session open on a PR row: a quiet pill next to the PR's own signal */
   .sess { flex: none; max-width: 40%; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     padding: 0 6px; border-radius: var(--r-pill); background: var(--bg-sunk); color: var(--fg-dim); line-height: 16px; }
   .sess i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
   .sess i.live { animation: pulse 1.2s ease-in-out infinite; }
-  .sess.info { color: var(--accent); } .sess.warn { color: var(--warn); } .sess.err { color: var(--err); }
+  .sess.info { color: var(--accent); } .sess.warn { color: var(--warn); } .sess.err { color: var(--err); } .sess.merged { color: var(--merged); }
   @keyframes pulse { 50% { opacity: 0.3; } }
 
   .empty { padding: var(--sp-5) var(--sp-4); color: var(--fg-dim); }

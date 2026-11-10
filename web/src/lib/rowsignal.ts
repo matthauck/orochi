@@ -3,7 +3,7 @@
 import { subworkShort, subworkSummary } from './subwork';
 import type { AgentState, AgentStatus, InboxItem, PrReason, PrView, TaskView } from './types';
 
-export type Tone = 'err' | 'warn' | 'ok' | 'info' | 'dim';
+export type Tone = 'err' | 'warn' | 'ok' | 'info' | 'dim' | 'merged';
 export interface Signal {
   text: string;
   tone: Tone;
@@ -94,6 +94,8 @@ export function taskSignal(t: TaskView, questions = 0): Signal | null {
   if (t.starting) return { text: t.starting === 'clone' ? 'waiting for clone' : t.starting === 'worktree' ? 'preparing worktree' : 'starting agent', tone: 'info', live: true };
   if (t.pending_permissions > 0 && questions >= t.pending_permissions) return { text: 'has a question', tone: 'warn' };
   if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
+  // A merged PR is the end of the line, whatever the agent last said (unless it is working again).
+  if (t.ship_state === 'merged' && t.agent_state !== 'running') return { text: 'merged', tone: 'merged' };
   // A review task posts its review itself, so `done` there means it was submitted.
   const st = t.agent_status && t.agent_state !== 'running'
     ? (t.agent_status === 'done' ? doneSignal(t) : STATUS_SIGNAL[t.agent_status])

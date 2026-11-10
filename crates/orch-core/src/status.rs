@@ -40,6 +40,9 @@ pub enum ShipState {
     /// Like `in_review`, and the PR has merge conflicts with its base (GitHub `mergeable`
     /// false / `mergeable_state` "dirty"). Derived like `approved`; takes precedence over all.
     Conflicts,
+    /// The task's linked PR is merged. Derived like `approved`, whatever the stored state or the
+    /// agent's status: it is the end of the line.
+    Merged,
 }
 
 impl ShipState {
@@ -52,6 +55,7 @@ impl ShipState {
             "ci_failed" => Some(Self::CiFailed),
             "changes_requested" => Some(Self::ChangesRequested),
             "conflicts" => Some(Self::Conflicts),
+            "merged" => Some(Self::Merged),
             _ => None,
         }
     }
@@ -65,6 +69,7 @@ impl ShipState {
             Self::CiFailed => "ci_failed",
             Self::ChangesRequested => "changes_requested",
             Self::Conflicts => "conflicts",
+            Self::Merged => "merged",
         }
     }
 }

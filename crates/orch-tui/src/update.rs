@@ -2509,6 +2509,9 @@ pub(crate) mod tests {
         assert_eq!(task_badge(&unpushed), ("changes".into(), Tone::Warn));
         unpushed.ship_state = Some(orch_core::ShipState::Conflicts);
         assert_eq!(task_badge(&unpushed), ("conflict".into(), Tone::Err));
+        unpushed.ship_state = Some(orch_core::ShipState::Merged);
+        assert_eq!(task_badge(&unpushed), ("merged".into(), Tone::Merged));
+        unpushed.ship_state = Some(orch_core::ShipState::InReview);
         unpushed.task.kind = orch_core::TaskKind::Review;
         assert_eq!(task_badge(&unpushed), ("reviewed".into(), Tone::Dim));
         assert_eq!(task_badge(&mk("idle", None)).0, "your turn");

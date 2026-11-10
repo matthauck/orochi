@@ -199,6 +199,10 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
      LIMIT 1) AS pr_mergeable_state,
+  (SELECT p.state FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_state,
   (SELECT p.ci_state FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
@@ -250,6 +254,10 @@ fn view_from_row(
                 .try_get::<Option<String>, _>("ship_state")?
                 .and_then(|s| orch_core::ShipState::parse(&s))
             {
+                // A merged PR ends the task's story, whatever was stored.
+                _ if r.try_get::<Option<String>, _>("pr_state")?.as_deref() == Some("merged") => {
+                    Some(orch_core::ShipState::Merged)
+                }
                 // Waiting on review: merge conflicts come first, then failing CI, then
                 // requested changes, then an approval.
                 Some(orch_core::ShipState::InReview)

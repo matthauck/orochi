@@ -61,6 +61,8 @@ pub enum Tone {
     Warn,
     Err,
     Dim,
+    /// A merged PR (purple, as on GitHub).
+    Merged,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1318,6 +1320,14 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
     if t.pending_permissions > 0 {
         return ("approve".into(), Tone::Warn);
     }
+    if t.ship_state == Some(ShipState::Merged)
+        && !matches!(
+            t.agent_state,
+            Some(AgentState::Running) | Some(AgentState::WaitingPermission)
+        )
+    {
+        return ("merged".into(), Tone::Merged);
+    }
     if !matches!(
         t.agent_state,
         Some(AgentState::Running) | Some(AgentState::WaitingPermission)
@@ -1336,6 +1346,7 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
                 Some(ShipState::CiFailed) => return ("CI failed".into(), Tone::Err),
                 Some(ShipState::ChangesRequested) => return ("changes".into(), Tone::Warn),
                 Some(ShipState::Conflicts) => return ("conflict".into(), Tone::Err),
+                Some(ShipState::Merged) => return ("merged".into(), Tone::Merged),
                 None => return ("ready".into(), Tone::Ok),
             },
             Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),
