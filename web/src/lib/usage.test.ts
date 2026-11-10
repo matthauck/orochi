@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contextLabel, contextLevel, contextTitle, costTitle, formatCost, formatTokens, totalCost } from './usage';
+import { contextLabel, contextLevel, contextTitle, costTitle, formatCost, formatTokens } from './usage';
 import type { TaskUsage } from './types';
 
 const u = (over: Partial<TaskUsage> = {}): TaskUsage => ({
@@ -48,8 +48,5 @@ describe('formatting', () => {
     expect(contextTitle(u({ context_window_assumed: true }))).toContain('assumed');
     expect(costTitle(u())).toContain('$0.42');
     expect(costTitle(u())).toContain('150k cache read');
-  });
-  it('totals cost, ignoring tasks without usage', () => {
-    expect(totalCost([{ usage: u() }, { usage: u({ cost_usd: 1 }) }, {}])).toBeCloseTo(1.42);
   });
 });

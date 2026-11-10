@@ -51,8 +51,3 @@ export function costTitle(u: TaskUsage): string {
     `${formatTokens(u.input_tokens)} input, ${formatTokens(u.output_tokens)} output, ${formatTokens(u.cache_read_tokens)} cache read, ${formatTokens(u.cache_write_tokens)} cache write tokens.`,
   ].join(' ');
 }
-
-/** Sum of task costs (e.g. the visible tasks), for the status bar. */
-export function totalCost(tasks: Pick<TaskView, 'usage'>[]): number {
-  return tasks.reduce((s, t) => s + (t.usage?.cost_usd ?? 0), 0);
-}

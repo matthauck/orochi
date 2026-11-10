@@ -1440,11 +1440,6 @@ pub fn sync_label(forges: &[ForgeStatus], now: Timestamp) -> Option<(String, boo
     }
 }
 
-/// What the loaded tasks have cost so far (the web status bar shows the same sum).
-pub fn total_spend(m: &Model) -> f64 {
-    m.tasks.values().map(|t| t.usage.cost_usd).sum()
-}
-
 #[cfg(test)]
 mod topbar_tests {
     use super::*;

@@ -18,7 +18,6 @@
   import CloneChip from './components/CloneChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
   import WhichKey from './components/WhichKey.svelte';
-  import { formatCost, totalCost } from './lib/usage';
 
   const matcher = new SequenceMatcher(bindings);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -32,8 +31,6 @@
     matcher.reset();
     which = null;
   }
-  const spendTasks = $derived(Object.values(store.tasks));
-  const spendTotal = $derived(totalCost(spendTasks));
 
   const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.confirmReviewRemoval || ui.snooze.open;
 
@@ -195,7 +192,6 @@
   <footer class="status">
     <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>^R</kbd> rename <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>
     <span class="spacer"></span>
-    {#if spendTotal > 0}<span class="spend" title="Total cost of the {spendTasks.length} tasks loaded in the list">spent {formatCost(spendTotal)}</span>{/if}
     <ForgeChip full />
   </footer>
 </div>
@@ -277,7 +273,6 @@
   .status kbd { margin-right: 2px; }
   .status .dim kbd:not(:first-child) { margin-left: var(--sp-2); }
   .dim { color: var(--fg-faint); }
-  .spend { color: var(--fg-dim); font-variant-numeric: tabular-nums; cursor: default; }
   .chip { font-size: var(--fs-xs); font-weight: 600; padding: 0 8px; line-height: 18px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); color: var(--fg-dim); }
   .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: var(--warn-soft); }
 
