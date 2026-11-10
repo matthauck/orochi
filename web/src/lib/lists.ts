@@ -339,7 +339,7 @@ export function buildSections(
     sections = [
       {
         id: 'ignoring',
-        label: 'Review requests not opened',
+        label: 'Unopened review requests',
         items: (extra.ignoring ?? []).map((e) => rowOf(prAsInboxItem(e.pr, e.requested_since))),
       },
     ];

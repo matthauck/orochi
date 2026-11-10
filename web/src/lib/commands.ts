@@ -15,7 +15,7 @@ import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
 import { setTheme, toggleTheme } from './themestate.svelte';
 import { DEFAULT_BINDINGS, formatKeys, type Binding, type Scope } from './keymap';
-import type { ListMode } from './lists';
+import { setTerm, type ListMode } from './lists';
 
 export interface Command {
   id: string;
@@ -162,9 +162,9 @@ export const COMMANDS: Command[] = [
       id: m === 'tasks' ? 'view.tasks' : `view.${m}`,
       title: {
         inbox: 'Go to Inbox', prs: 'Go to PRs', tasks: 'Go to Tasks',
-        ignoring: 'Ignoring report',
+        ignoring: 'Go to unopened review requests',
       }[m],
-      label: { inbox: 'Inbox', prs: 'PRs list', tasks: 'Tasks list', ignoring: 'Ignoring report' }[m],
+      label: { inbox: 'Inbox', prs: 'PRs list', tasks: 'Tasks list', ignoring: 'Unopened reviews' }[m],
       category: 'View',
       run: () => {
         if (ui.listHidden) setListHidden(false);
@@ -175,18 +175,22 @@ export const COMMANDS: Command[] = [
       },
     }),
   ),
-  { id: 'view.showSnoozed', title: 'Toggle: show snoozed and muted PRs', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
-  { id: 'prs.table', title: 'Toggle: PR table in main pane', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
-  { id: 'inbox.toggle_group', title: 'Collapse / expand team section', category: 'View', when: () => ui.listMode === 'inbox', run: () => toggleCursorSection() },
-  { id: 'prs.toggleSection', title: 'Collapse / expand section', category: 'View', run: () => { if (ui.listMode === 'prs' || ui.listMode === 'tasks') toggleCursorSection(); } },
-  { id: 'view.groupByRepo', title: 'Toggle: group by repo', category: 'View', when: () => ui.listMode === 'tasks' || ui.listMode === 'prs', run: toggleGroupByRepo },
-  { id: 'view.sort', title: 'Cycle PR order', category: 'View', run: cyclePrSort },
+  { id: 'view.showSnoozed', title: 'View: show snoozed and muted', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
+  { id: 'prs.table', title: 'View: PR table', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
+  { id: 'inbox.toggle_group', title: 'View: collapse / expand team section', category: 'View', when: () => ui.listMode === 'inbox', run: () => toggleCursorSection() },
+  { id: 'prs.toggleSection', title: 'View: collapse / expand section', category: 'View', run: () => { if (ui.listMode === 'prs' || ui.listMode === 'tasks') toggleCursorSection(); } },
+  { id: 'view.groupByRepo', title: 'View: group by repo', category: 'View', when: () => ui.listMode === 'tasks' || ui.listMode === 'prs', run: toggleGroupByRepo },
+  ...(['show', 'hide', 'only'] as const).map((m): Command => ({
+    id: `view.drafts.${m}`, title: `View: drafts ${m}`, category: 'View', when: () => ui.listMode === 'inbox' || ui.listMode === 'prs',
+    run: () => { ui.filter = setTerm(ui.filter, 'is', 'draft', m === 'only' ? 'pos' : m === 'hide' ? 'neg' : null); toast(`Drafts: ${m}`); },
+  })),
+  { id: 'view.sort', title: 'View: sort PRs (cycle order)', category: 'View', run: cyclePrSort },
 
 
   { id: 'nav.down', title: 'Move down', category: 'Navigate', hidden: true, run: () => move(1) },
   { id: 'nav.up', title: 'Move up', category: 'Navigate', hidden: true, run: () => move(-1) },
   { id: 'focus.list', title: 'Focus the list', category: 'Navigate', hidden: true, when: () => ui.focus === 'pane', run: () => { if (ui.listHidden) setListHidden(false); ui.focus = 'list'; ui.mobilePane = false; } },
-  { id: 'view.toggleList', title: 'Hide / show the list', category: 'View', run: () => setListHidden(!ui.listHidden) },
+  { id: 'view.toggleList', title: 'View: hide / show the list', category: 'View', run: () => setListHidden(!ui.listHidden) },
   { id: 'focus.pane', title: 'Focus the open pane', category: 'Navigate', hidden: true, when: () => ui.focus === 'list' && paneOpen(), run: () => { ui.focus = 'pane'; ui.mobilePane = true; } },
   { id: 'nav.top', title: 'Go to top', category: 'Navigate', run: () => jump(false) },
   { id: 'nav.bottom', title: 'Go to bottom', category: 'Navigate', run: () => jump(true) },
@@ -242,12 +246,12 @@ export const COMMANDS: Command[] = [
   { id: 'task.archiveToggle', title: 'Archive / unarchive task', label: 'Archive / unarchive', category: 'Task', hidden: true, when: () => !!targetTask(), run: () => { const t = targetTask(); if (t) void (t.archived_at ? unarchiveTask(t.id) : archiveTask(t.id)); } },
   { id: 'task.unarchive', title: 'Unarchive task', label: 'Unarchive', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
   { id: 'task.delete', title: 'Delete task permanently…', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },
-  { id: 'view.showArchived', title: 'Toggle: show archived tasks', category: 'View', run: () => { toggleShowArchived(); toast(ui.showArchived ? 'Showing archived tasks' : 'Hiding archived tasks'); } },
-  { id: 'theme.dark', title: 'Theme: dark', category: 'View', run: () => setTheme('dark') },
-  { id: 'theme.light', title: 'Theme: light', category: 'View', run: () => setTheme('light') },
-  { id: 'theme.system', title: 'Theme: follow system', category: 'View', run: () => setTheme('system') },
-  { id: 'theme.toggle', title: 'Toggle light / dark', category: 'View', run: toggleTheme },
-  { id: 'notify.desktop', title: 'Toggle desktop notifications', category: 'View', run: () => void toggleDesktopNotify() },
+  { id: 'view.showArchived', title: 'View: show archived tasks', category: 'View', run: () => { toggleShowArchived(); toast(ui.showArchived ? 'Showing archived tasks' : 'Hiding archived tasks'); } },
+  { id: 'theme.dark', title: 'View: theme dark', category: 'View', run: () => setTheme('dark') },
+  { id: 'theme.light', title: 'View: theme light', category: 'View', run: () => setTheme('light') },
+  { id: 'theme.system', title: 'View: theme follow system', category: 'View', run: () => setTheme('system') },
+  { id: 'theme.toggle', title: 'View: toggle light / dark', category: 'View', run: toggleTheme },
+  { id: 'notify.desktop', title: 'View: desktop notifications', category: 'View', run: () => void toggleDesktopNotify() },
   { id: 'task.snooze', title: 'Snooze…', label: 'Snooze', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
   { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },

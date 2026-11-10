@@ -1,12 +1,13 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import {
-    currentRoute, cursorIndex, cyclePrSort, items, navigate, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
+    currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
     toggleGroupByRepo, toggleShowArchived, ui,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
-  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, parseFilter, setTerm, type ListMode } from '../lib/lists';
+  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, parseFilter, setTerm, type ListMode } from '../lib/lists';
+  import { applySuggestion, suggestData, suggestFilter, type Suggestion } from '../lib/filtersuggest';
   import { indexForKey, isOpenRow, openTarget } from '../lib/nav';
   import { isQuestionTool } from '../lib/questions';
   import { prSignal, taskSignal, type Signal } from '../lib/rowsignal';
@@ -18,9 +19,8 @@
   // filters live in the View menu (and the palette), not in the nav.
   type Primary = 'inbox' | 'prs' | 'tasks';
   const primary: Array<[Primary, string]> = [['inbox', 'Inbox'], ['prs', 'PRs'], ['tasks', 'Tasks']];
-  const groupOf = (m: ListMode): Primary => (m === 'ignoring' ? 'inbox' : (m as Primary));
-
-  const group = $derived(groupOf(ui.listMode));
+  /** The unopened-review-requests report belongs to no tab. */
+  const group = $derived<Primary | null>(ui.listMode === 'ignoring' ? null : (ui.listMode as Primary));
   const counts = $derived.by(() => ({
     inbox: store.inbox.filter((i) => !i.snoozed_until).length,
     prs: Object.values(store.prs).filter((p) => p.state === 'open' && !(p.snoozed || isSnoozed(p, ui.now))).length,
@@ -33,6 +33,7 @@
   const filtering = $derived(!!ui.filter.trim());
   const hasTerms = $derived(parseFilter(ui.filter).terms.length > 0);
   const prMode = $derived(ui.listMode === 'inbox' || ui.listMode === 'prs');
+  const report = $derived(ui.listMode === 'ignoring');
   const secs = $derived(sections());
   const flat = $derived(items());
   const route = $derived(currentRoute());
@@ -111,6 +112,45 @@
     });
   });
 
+  // ---- filter autocomplete ----
+  let filterEl: HTMLInputElement | undefined = $state();
+  let caret = $state(0);
+  let acOff = $state(false); // Esc closes the dropdown until the next edit
+  let acSel = $state(0);
+  let acFocus = $state(false);
+  const acData = $derived({
+    ...suggestData(store.prs, store.repos, store.forge.filter((f) => f.enabled).map((f) => f.host)),
+    keys: prMode || report ? undefined : ['host'],
+  });
+  const ac = $derived(acFocus && !acOff ? suggestFilter(ui.filter, caret, acData) : null);
+  $effect(() => {
+    ac;
+    acSel = 0;
+  });
+  function syncCaret() {
+    caret = filterEl?.selectionStart ?? ui.filter.length;
+  }
+  function acAccept(pick: Suggestion | undefined) {
+    if (!ac || !pick) return;
+    const r = applySuggestion(ui.filter, ac, pick);
+    ui.filter = r.text;
+    caret = r.caret;
+    acOff = false;
+    void tick().then(() => filterEl?.setSelectionRange(r.caret, r.caret));
+  }
+  function filterKey(e: KeyboardEvent) {
+    const el = e.target as HTMLElement;
+    if (ac) {
+      const n = ac.items.length;
+      if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); acSel = (acSel + 1) % n; return; }
+      if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); acSel = (acSel + n - 1) % n; return; }
+      if ((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') { e.preventDefault(); acAccept(ac.items[acSel]); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); acOff = true; return; }
+    }
+    if (e.key === 'Escape') { ui.filter = ''; el.blur(); e.stopPropagation(); }
+    if (e.key === 'Enter') el.blur();
+  }
+
   // ---- view menu ----
   let menuOpen = $state(false);
   let menuBtn: HTMLButtonElement | undefined = $state();
@@ -124,7 +164,12 @@
     const rest = ui.filter.trim().split(/\s+/).filter((w) => w && !/^-?host:/i.test(w)).join(' ');
     ui.filter = h ? `${rest} host:${h}`.trim() : rest;
   }
+  const SORT_SHORT: Record<string, string> = { default: 'Smart', newest: 'Newest', oldest: 'Oldest' };
   const menuDirty = $derived(prMode ? ui.showSnoozed || ui.prSort !== 'default' : ui.showArchived);
+  function moreInPalette() {
+    closeMenu();
+    openPalette('all', 'view:');
+  }
   function closeMenu(refocus = false) {
     menuOpen = false;
     if (refocus) menuBtn?.focus();
@@ -182,9 +227,26 @@
   </nav>
 
   <div class="tools">
-    <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? 'Filter…  is:failing -is:draft host:ghe' : 'Filter…  host:github.com'} bind:value={ui.filter}
-      title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:, host:. Prefix with - to negate (-is:draft hides drafts).' : '/ to focus. host: filters by the repo remote host (host:github.com).'}
-      onkeydown={(e) => { if (e.key === 'Escape') { ui.filter = ''; (e.target as HTMLElement).blur(); e.stopPropagation(); } if (e.key === 'Enter') (e.target as HTMLElement).blur(); }} />
+    <div class="fwrap">
+      <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? 'Filter…  is:failing -is:draft host:ghe' : 'Filter…  host:github.com'} bind:value={ui.filter} bind:this={filterEl}
+        role="combobox" aria-expanded={!!ac} aria-controls="filter-ac" aria-autocomplete="list" aria-activedescendant={ac ? `filter-ac-${acSel}` : undefined} autocomplete="off" spellcheck="false"
+        title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:, host:. Prefix with - to negate (-is:draft hides drafts). Tab completes.' : '/ to focus. host: filters by the repo remote host (host:github.com).'}
+        oninput={() => { acOff = false; syncCaret(); }} onkeyup={syncCaret} onclick={syncCaret}
+        onfocus={() => { acFocus = true; syncCaret(); }} onblur={() => (acFocus = false)}
+        onkeydown={filterKey} />
+      {#if ac}
+        <div class="ac" id="filter-ac" role="listbox" aria-label="Filter suggestions">
+          {#each ac.items as it, i}
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <div class="aci" id="filter-ac-{i}" role="option" tabindex="-1" aria-selected={i === acSel} class:sel={i === acSel}
+              onmousedown={(e) => { e.preventDefault(); acAccept(it); }} onmousemove={() => (acSel = i)}>
+              <span class="acl">{it.label}</span>{#if it.hint}<span class="ach">{it.hint}</span>{/if}
+            </div>
+          {/each}
+          <div class="acf"><kbd>tab</kbd> accept <kbd>↑↓</kbd> move <kbd>esc</kbd></div>
+        </div>
+      {/if}
+    </div>
     <div class="menuwrap">
       <button class="menu-btn" class:dirty={menuDirty} bind:this={menuBtn} aria-haspopup="menu" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)} title="View options">
         View<span class="caret" aria-hidden="true">▾</span>
@@ -194,48 +256,64 @@
         <div class="scrim" onmousedown={() => closeMenu()}></div>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div class="menu" role="group" aria-label="View options" onkeydown={onMenuKey}>
-          {#if prMode}
-            <label class="mi"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> Show snoozed and muted</label>
-            <button class="mi" onclick={cyclePrSort}>Order: <strong>{PR_SORT_LABEL[ui.prSort]}</strong></button>
-            <div class="sep"></div>
-            <div class="grp" role="group" aria-label="Draft PRs"><span class="lbl">Drafts</span>
-              {#each [['show', 'Show'], ['hide', 'Hide'], ['only', 'Only']] as [m, l]}
-                <button class="chipb" class:on={dMode === m} aria-pressed={dMode === m} onclick={() => setDrafts(m as 'show' | 'hide' | 'only')}>{l}</button>
-              {/each}
+          {#snippet hostRow()}
+            {#if hosts.length > 1}
+              <div class="opt" role="group" aria-label="Host"><span class="olbl">Host</span>
+                <span class="seg">
+                  <button class="sb" class:on={!curHost} aria-pressed={!curHost} onclick={() => setHost(null)}>Any</button>
+                  {#each hosts as h}
+                    <button class="sb" class:on={curHost === h} aria-pressed={curHost === h} onclick={() => setHost(h)}>{h}</button>
+                  {/each}
+                </span>
+              </div>
+            {/if}
+          {/snippet}
+          {#snippet draftsRow()}
+            <div class="opt" role="group" aria-label="Draft PRs"><span class="olbl">Drafts</span>
+              <span class="seg">
+                {#each [['show', 'Show'], ['hide', 'Hide'], ['only', 'Only']] as [m, l]}
+                  <button class="sb" class:on={dMode === m} aria-pressed={dMode === m} onclick={() => setDrafts(m as 'show' | 'hide' | 'only')}>{l}</button>
+                {/each}
+              </span>
             </div>
+          {/snippet}
+          {#if report}
+            <div class="note">Open review requests of yours that you have not looked at since they were requested, oldest first.</div>
+            <div class="sep"></div>
+            {@render draftsRow()}
+            {@render hostRow()}
+            <div class="sep"></div>
+            <button class="mi on" onclick={() => { setListMode('inbox'); closeMenu(); }}>Back to inbox</button>
+          {:else if prMode}
+            <label class="mi"><input type="checkbox" checked={ui.showSnoozed} onchange={() => setShowSnoozed(!ui.showSnoozed)} /> Show snoozed and muted</label>
             {#if ui.listMode === 'prs'}
-              <label class="mi"><input type="checkbox" checked={ui.prTable} onchange={() => setPrTable(!ui.prTable)} /> Table in the main pane</label>
+              <label class="mi"><input type="checkbox" checked={ui.prTable} onchange={() => setPrTable(!ui.prTable)} /> PR table in the main pane</label>
               <label class="mi"><input type="checkbox" checked={ui.groupRepo.prs} onchange={toggleGroupByRepo} /> Group by repo</label>
             {/if}
-            {#if hosts.length > 1}
-              <div class="grp" role="group" aria-label="Host"><span class="lbl">Host</span>
-                <button class="chipb" class:on={!curHost} aria-pressed={!curHost} onclick={() => setHost(null)}>Any</button>
-                {#each hosts as h}
-                  <button class="chipb" class:on={curHost === h} aria-pressed={curHost === h} onclick={() => setHost(h)}>{h}</button>
-                {/each}
-              </div>
-            {/if}
             <div class="sep"></div>
-            <button class="mi" class:on={ui.listMode === 'ignoring'} onclick={() => { setListMode(ui.listMode === 'ignoring' ? 'inbox' : 'ignoring'); closeMenu(); }}>
-              {ui.listMode === 'ignoring' ? 'Back to inbox' : 'Ignoring report'}<span class="sub">review requests you never opened</span>
+            <div class="opt" role="group" aria-label="Order"><span class="olbl">Order</span>
+              <span class="seg">
+                {#each PR_SORTS as o}
+                  <button class="sb" class:on={ui.prSort === o} aria-pressed={ui.prSort === o} title={PR_SORT_LABEL[o]} onclick={() => setPrSort(o)}>{SORT_SHORT[o]}</button>
+                {/each}
+              </span>
+            </div>
+            {@render draftsRow()}
+            {@render hostRow()}
+            <div class="sep"></div>
+            <button class="mi" onclick={() => { setListMode('ignoring'); closeMenu(); }}>
+              Unopened review requests<span class="sub">review requests of yours you have not looked at</span>
             </button>
           {:else}
-            {#if hosts.length > 1}
-              <div class="grp" role="group" aria-label="Host"><span class="lbl">Host</span>
-                <button class="chipb" class:on={!curHost} aria-pressed={!curHost} onclick={() => setHost(null)}>Any</button>
-                {#each hosts as h}
-                  <button class="chipb" class:on={curHost === h} aria-pressed={curHost === h} onclick={() => setHost(h)}>{h}</button>
-                {/each}
-              </div>
-              <div class="sep"></div>
-            {/if}
+            {@render hostRow()}
+            {#if hosts.length > 1}<div class="sep"></div>{/if}
             <label class="mi"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> Show archived tasks</label>
             {#if ui.listMode === 'tasks'}
               <label class="mi"><input type="checkbox" checked={ui.groupRepo.tasks} onchange={toggleGroupByRepo} /> Group by repo</label>
             {/if}
           {/if}
           <div class="sep"></div>
-          <div class="tip">More views and toggles: <kbd>⌘K</kbd></div>
+          <button class="tip" onclick={moreInPalette}>More in <kbd>⌘K</kbd>: type “view:”</button>
         </div>
       {/if}
     </div>
@@ -246,7 +324,7 @@
   {/if}
 
   {#if ui.listMode === 'ignoring'}
-    <div class="crumb">Ignoring report <button class="link" onclick={() => setListMode('inbox')}>Back to inbox</button></div>
+    <div class="crumb"><span>Oldest request first</span> <button class="link" onclick={() => setListMode('inbox')}>Back to inbox</button></div>
   {/if}
 
   <div class="scroll" bind:this={scroller} onscroll={onScroll} onmouseleave={() => (hoverKey = null)} role="presentation">
@@ -282,7 +360,7 @@
           <p class="lead">No open pull requests mirrored yet.</p>
           <p class="hint">{store.forge.length ? 'Press Refresh to sync from the forge.' : 'No forge is configured; see the README.'}</p>
         {:else if ui.listMode === 'ignoring'}
-          <p class="lead">Nothing ignored.</p><p class="hint">Every review request has been opened.</p>
+          <p class="lead">No unopened review requests.</p><p class="hint">You have looked at every review request of yours.</p>
         {:else}
           <p class="lead">No tasks.</p><p class="hint">Press <kbd>n</kbd> to start one.</p>
         {/if}
@@ -346,14 +424,21 @@
   .cnt.urgent { background: var(--accent-soft); color: var(--accent); border-radius: var(--r-pill); padding: 0 7px; font-weight: 650; }
 
   .tools { display: flex; gap: var(--sp-2); padding: var(--sp-2); align-items: center; }
-  .tools input { flex: 1; min-width: 0; }
+  .fwrap { flex: 1; min-width: 0; position: relative; }
+  .fwrap input { width: 100%; }
+  .ac { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 21; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--sp-1); }
+  .aci { display: flex; align-items: baseline; gap: var(--sp-2); padding: 4px 10px; border-radius: var(--r); cursor: pointer; }
+  .aci.sel { background: var(--bg-sel); box-shadow: inset 2px 0 0 var(--accent); }
+  .acl { font-family: var(--mono, monospace); font-size: var(--fs-sm); color: var(--fg-title); }
+  .ach { font-size: var(--fs-xs); color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acf { padding: 4px 10px 2px; font-size: var(--fs-xs); color: var(--fg-faint); border-top: 1px solid var(--border); margin-top: 2px; white-space: nowrap; }
   .menuwrap { position: relative; }
   .menu-btn { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-dim); white-space: nowrap; }
   .menu-btn.dirty { color: var(--accent); background: var(--accent-soft); }
   .caret { font-size: 10px; }
   .scrim { position: fixed; inset: 0; z-index: 19; }
   .menu {
-    position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 260px;
+    position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 320px; max-width: min(380px, 90vw);
     background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow);
     padding: var(--sp-1);
   }
@@ -362,13 +447,18 @@
   .mi:hover { background: var(--bg-hover); }
   .mi .sub { font-size: var(--fs-xs); color: var(--fg-faint); }
   .mi.on { color: var(--accent); }
-  .grp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px; }
-  .grp .lbl { font-size: var(--fs-sm); color: var(--fg-dim); margin-right: 4px; min-width: 44px; }
-  .chipb { font-size: var(--fs-xs); padding: 1px 9px; border-radius: var(--r-pill); background: transparent; color: var(--fg-dim); }
-  .chipb.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  /* a labelled option: label on the left, a segmented control on the right */
+  .opt { display: flex; align-items: center; gap: var(--sp-2); padding: 4px 10px; }
+  .olbl { flex: none; width: 52px; font-size: var(--fs-base); color: var(--fg); }
+  .seg { display: inline-flex; flex-wrap: wrap; background: var(--ctl); border-radius: var(--r); padding: 2px; gap: 2px; }
+  .sb { white-space: nowrap; font-size: var(--fs-sm); padding: 2px 10px; border: 0; border-radius: calc(var(--r) - 2px); background: transparent; color: var(--fg-dim); }
+  .sb:hover { color: var(--fg-title); }
+  .sb.on { background: var(--bg-elev); color: var(--accent); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .note { padding: 6px 10px; max-width: 260px; font-size: var(--fs-sm); color: var(--fg-dim); }
   .draftb { flex: none; font-size: 11px; font-weight: 600; color: var(--fg-faint); border: 0; background: var(--ctl); border-radius: var(--r-pill); padding: 0 6px; line-height: 15px; }
   .sep { height: 1px; background: var(--border); margin: var(--sp-1) 0; }
-  .tip { padding: 4px 10px 6px; font-size: var(--fs-xs); color: var(--fg-faint); }
+  .tip { display: block; width: 100%; text-align: left; background: transparent; border: 0; border-radius: var(--r); padding: 6px 10px; font-size: var(--fs-xs); color: var(--fg-faint); cursor: pointer; }
+  .tip:hover { background: var(--bg-hover); color: var(--fg-dim); }
 
   .syncbar { padding: 0 var(--sp-2) var(--sp-2); }
   .crumb { display: flex; justify-content: space-between; padding: 0 var(--sp-3) var(--sp-2); color: var(--fg-dim); font-size: var(--fs-sm); }

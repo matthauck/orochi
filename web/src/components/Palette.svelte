@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui } from '../lib/app.svelte';
   import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
+  import { collectPeople } from '../lib/people';
   import { fuzzyFilterFields, highlightRuns } from '../lib/fuzzy';
   import { formatKeys } from '../lib/keymap';
   import type { PaletteScope } from '../lib/app.svelte';
@@ -21,7 +22,7 @@
     run: () => void;
   }
 
-  let query = $state('');
+  let query = $state(ui.palette.query ?? '');
   let scope: PaletteScope = $state(ui.palette.scope);
   let sel = $state(0);
   /** `@` scope, second step: the person whose tags are being edited. */
@@ -80,14 +81,13 @@
         run: () => openPr(p),
       })),
   );
-  const peopleEntries = $derived.by((): Entry[] => {
-    const logins = new Set<string>(store.people.map((p) => p.login));
-    for (const p of Object.values(store.prs)) logins.add(p.author.toLowerCase());
-    return [...logins].sort().map((l): Entry => ({
-      kind: 'person', label: `@${l}`, fields: [`@${l}`], detail: tagsOf(l).join(', ') || 'no tags',
-      keepOpen: true, run: () => { person = l; query = ''; },
-    }));
-  });
+  const peopleEntries = $derived(
+    collectPeople(store.prs, store.prDetail, store.people, ui.now || Date.now()).map((r): Entry => ({
+      kind: 'person', label: `@${r.login}`, fields: [`@${r.login}`],
+      detail: [r.tags.join(', '), r.roles.join(', ')].filter(Boolean).join(' · ') || 'no tags',
+      keepOpen: true, run: () => { person = r.login; query = ''; },
+    })),
+  );
   const personActions = $derived.by((): Entry[] => {
     if (!person) return [];
     const login = person;

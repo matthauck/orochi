@@ -111,7 +111,7 @@ export const ui = $state({
   tab: 'transcript' as Tab,
   focus: 'list' as 'list' | 'pane',
   mobilePane: false,
-  palette: { open: false, scope: 'all' as PaletteScope },
+  palette: { open: false, scope: 'all' as PaletteScope, query: '' },
   help: false,
   newTask: { open: false, repoId: null as string | null },
   /** Picker for a task's permission mode / model / effort (header chips and task.set_* commands). */
@@ -1538,8 +1538,8 @@ export function jumpToComment(c: Comment) {
   diffSel.jumpTo = c.id;
 }
 
-export function openPalette(scope: PaletteScope = 'all') {
-  ui.palette = { open: true, scope };
+export function openPalette(scope: PaletteScope = 'all', query = '') {
+  ui.palette = { open: true, scope, query };
 }
 export function startNewTask(repoId: string | null = null) {
   ui.newTask = { open: true, repoId };
