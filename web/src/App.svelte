@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { activeScopes, bindings, REGISTRY, shortLabel } from './lib/commands';
+  import { isTextFieldCtrlKey } from './lib/lineedit';
   import { nextKeys, normalizeKey, SequenceMatcher, type NextKey } from './lib/keymap';
   import { DoubleKey } from './lib/interrupt';
   import ListPanel from './components/ListPanel.svelte';
@@ -53,6 +54,10 @@
   function onKeydown(e: KeyboardEvent) {
     const key = normalizeKey(e);
     if (!key) return;
+    // Real Control (not Cmd) over a text field is line editing (ctrl-w/u/k/y/a/e/...): see lib/lineedit.ts.
+    // Cmd-K / Cmd-N below still work from text fields.
+    const lineEditKey = isTyping(e.target) && isTextFieldCtrlKey(e);
+    if (lineEditKey) return;
     // ctrl-k / cmd-k works everywhere, including inside text fields and modals.
     if (key === 'ctrl-k') {
       e.preventDefault();

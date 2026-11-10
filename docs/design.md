@@ -290,6 +290,7 @@ The web client is primary because it does rich diffs and line comments well; the
 - Layout: inbox / task list on the left, task pane on the right with tabs for **Transcript**, **Diff**, **PR**.
 - Transcript streams live: assistant text, collapsed tool calls with expandable input/output, pending permission prompts inline with approve / deny.
 - Diff view as described above, with line comments and a pending-comment tray.
+- Text fields (composer, comment editor, palette, filters, find bar, rename, new task; opt out with `data-no-lineedit`) behave like a readline line editor (`web/src/lib/lineedit.ts`, one document-level handler). On the real Control key only (Cmd is never captured, so Cmd-K / Cmd-N still work from text fields): `ctrl-w` delete word back (whitespace-delimited), `ctrl-u` delete to line start, `ctrl-k` delete to line end (joins the next line at end of line), `ctrl-y` yank, with one kill buffer shared by w/u/k/alt-d; `alt-b` / `alt-f` word motion, `alt-d` delete word forward. On macOS the Cocoa-native `ctrl-a/e/b/f/d/h/p/n` and option-arrows/option-backspace are left to WebKit; elsewhere we implement `ctrl-a/e/b/f/d/h` (and `ctrl-p/n` in textareas). `ctrl-p/n` in single-line inputs keep their list-navigation meaning.
 - Fully keyboard-driven; the mouse is optional. Mobile-width layout for approvals and quick reads.
 - Stack: a small SPA (Svelte or Solid) talking JSON over HTTP plus a WebSocket event stream. Leptos is an option for an all-Rust build; not required.
 
