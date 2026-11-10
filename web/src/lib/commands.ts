@@ -1,7 +1,7 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
 import {
-  api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, prFilesCtl, closeFind, openFind, editComment,
+  api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
@@ -70,7 +70,20 @@ const inPrFiles = () => inPrView() && ui.prTab === 'files' && !!prFilesCtl.nextF
 export const inFileView = () => (inDiff() ? !!diffCtl.nextFile : inPrFiles());
 /** The handlers of whichever files view is showing. */
 export const fileCtl = () => (inDiff() ? diffCtl : inPrFiles() ? prFilesCtl : null);
-const findActive = () => inFileView() && diffNav.find.open;
+/**
+ * A pane with fully rendered content is open and is not a diff view: ctrl-f / cmd-f searches its DOM text (PaneFind).
+ * Decided from the tab state, not from the diff handlers, so it is stable while a diff view is still mounting.
+ */
+export const inDomFindView = () => {
+  if (!(ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen)) return false;
+  if (inDiff()) return false;
+  if (inPrView() && ui.prTab === 'files') return false;
+  return true;
+};
+/** Any in-app find applies here: the diff find on the file views, the DOM find elsewhere in an open pane. */
+export const canFind = () => inFileView() || inDomFindView();
+const findActive = () => canFind() && diffNav.find.open;
+const findStep = (dir: 1 | -1) => (inDomFindView() ? paneFindCtl.step : fileCtl()?.findStep)?.(dir);
 
 /**
  * Scopes live right now, most specific first (see keymap.ts `Binding.scope`):
@@ -331,9 +344,9 @@ export const COMMANDS: Command[] = [
   { id: 'tree.bottom', title: 'File tree: last file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(1e9) },
   { id: 'tree.open', title: 'File tree: jump to file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeOpen?.() },
   { id: 'tree.cancel', title: 'File tree: back to the diff', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => { diffNav.treeFocus = false; } },
-  { id: 'find.open', title: 'Find in changes', category: 'Diff', when: inFileView, run: () => openFind() },
-  { id: 'find.next', title: 'Find: next match', category: 'Diff', hidden: true, when: findActive, run: () => fileCtl()?.findStep?.(1) },
-  { id: 'find.prev', title: 'Find: previous match', category: 'Diff', hidden: true, when: findActive, run: () => fileCtl()?.findStep?.(-1) },
+  { id: 'find.open', title: 'Find in page', category: 'Diff', when: canFind, run: () => openFind() },
+  { id: 'find.next', title: 'Find: next match', category: 'Diff', hidden: true, when: findActive, run: () => findStep(1) },
+  { id: 'find.prev', title: 'Find: previous match', category: 'Diff', hidden: true, when: findActive, run: () => findStep(-1) },
   { id: 'find.focus', title: 'Find: edit the query', category: 'Diff', hidden: true, when: findActive, run: () => openFind() },
   { id: 'find.close', title: 'Find: close and clear highlights', category: 'Diff', hidden: true, when: findActive, run: closeFind },
   { id: 'diff.prevHunk', title: 'Diff: previous hunk', category: 'Diff', when: inDiff, run: () => diffCtl.prevHunk?.() },

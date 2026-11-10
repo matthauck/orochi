@@ -210,6 +210,8 @@ export function setDiffTree(on: boolean) {
   diffNav.tree = on;
   lsSet('orch.diffTree', on ? '1' : '0');
 }
+/** Handlers of the DOM-text find (task transcript, PR overview, Rules, Repos), registered by PaneFind while it is mounted. */
+export const paneFindCtl: { step?: (dir: 1 | -1) => void } = {};
 export function openFind() {
   diffNav.find.open = true;
   diffNav.find.focusTick++;

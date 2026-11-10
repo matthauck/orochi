@@ -335,7 +335,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `j` `k` · `ctrl-d` `ctrl-u` (or `pagedown` `pageup`) | diff: move the line cursor (header rows included; a collapsed file is one row) · half a page. On a PR's Files tab they scroll |
 | `-` | diff / PR files: collapse or expand the current file (clicking a file header does the same) |
 | `space e` · `g f` | diff / PR files: toggle the file tree (remembered) · focus it (opening it first if hidden): `j` `k` move, `enter` jumps to the file, `esc` returns |
-| `ctrl-f` / `cmd-f` | diff / PR files: in-app find bar (smart-case; `enter` / `shift-enter`, then `n` `N` step; `esc` closes). Native find runs everywhere else |
+| `ctrl-f` / `cmd-f` | in-app find bar in every open pane (web; works from text fields too with `cmd`, real `ctrl-f` stays "forward char" there): diff / PR files search the changes, the transcript, PR overview, Rules and Repos search the page text (smart-case, `.*` / `alt-r` regex; `enter` / `shift-enter`, then `n` `N` step; `/` refocuses; `esc` closes; leaving the view closes it). Text inside collapsed tool blocks is not searched. The TUI has no find yet |
 | `v` then `c` | select lines, comment (from the line cursor) |
 | `f` | freeze / unfreeze live diff updates (also automatic while a comment editor is open) |
 | `ctrl-enter` | send pending comments as steering |

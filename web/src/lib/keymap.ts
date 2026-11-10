@@ -107,7 +107,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'ctrl-u', command: 'diff.pageUp', scope: 'files' },
   { keys: 'pagedown', command: 'diff.pageDown', scope: 'files' },
   { keys: 'pageup', command: 'diff.pageUp', scope: 'files' },
-  // ctrl-f (cmd-f) opens the in-app find on the diff / PR files views; elsewhere the command is unavailable and the browser's find runs.
+  // ctrl-f (cmd-f) opens the in-app find: diff find on the diff / PR files views, DOM-text find in any other open pane (transcript, PR overview, Rules, Repos).
   { keys: 'ctrl-f', command: 'find.open' },
   { keys: 'n', command: 'find.next', scope: 'find' },
   { keys: 'N', command: 'find.prev', scope: 'find' },

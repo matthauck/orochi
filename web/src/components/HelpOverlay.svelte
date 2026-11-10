@@ -8,7 +8,7 @@
     { id: 'space', title: 'Pick & act (space)', blurb: 'space opens pickers, and acts on the thing in front of you. Actions only show up (in the key hint popup) when they apply.' },
     { id: 'step', title: 'Prev/next ([ ])', blurb: '[ and ] step back and forward within the current view.' },
     { id: 'all', title: 'Everywhere', blurb: '' },
-    { id: 'diff', title: 'Diff', blurb: 'On the Diff tab and a PR\'s Files changed tab: file tree (g f), find (ctrl-f), line cursor.' },
+    { id: 'diff', title: 'Diff', blurb: 'On the Diff tab and a PR\'s Files changed tab: file tree (g f), line cursor. Find (ctrl-f) also works in the transcript, PR overview, Rules and Repos.' },
     { id: 'comments', title: 'Comments', blurb: 'On a focused comment card.' },
   ] as const;
 

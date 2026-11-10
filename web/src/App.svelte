@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
-  import { activeScopes, bindings, REGISTRY, shortLabel } from './lib/commands';
+  import { onMount, untrack } from 'svelte';
+  import { closeFind, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { activeScopes, bindings, inDomFindView, REGISTRY, shortLabel } from './lib/commands';
   import { isTextFieldCtrlKey } from './lib/lineedit';
   import { nextKeys, normalizeKey, SequenceMatcher, type NextKey } from './lib/keymap';
   import { DoubleKey } from './lib/interrupt';
+  import PaneFind from './components/PaneFind.svelte';
   import ListPanel from './components/ListPanel.svelte';
   import TaskPane from './components/TaskPane.svelte';
   import Palette from './components/Palette.svelte';
@@ -20,6 +21,17 @@
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
   import ThemeButton from './components/ThemeButton.svelte';
   import WhichKey from './components/WhichKey.svelte';
+
+  // The in-app find belongs to one view: leaving it (another task, tab, PR, Rules, Repos) closes the bar and clears the highlights.
+  let lastView = '';
+  $effect(() => {
+    const p = ui.prRef;
+    const v = [ui.taskId, ui.tab, p ? `${p.forge}/${p.owner}/${p.repo}#${p.number}` : '', ui.prTab, ui.rulesOpen, ui.reposOpen].join('|');
+    untrack(() => {
+      if (v !== lastView && diffNav.find.open) closeFind();
+      lastView = v;
+    });
+  });
 
   const matcher = new SequenceMatcher(bindings);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -71,6 +83,13 @@
       e.preventDefault();
       cancelPending();
       fire('task.new', e);
+      return;
+    }
+    // cmd-f in a text field (composer, comment editor, ...) opens the in-app find too. Real ctrl-f is line editing
+    // there (handled above); a find bar already focused handles its own cmd-f (select-all) and prevents default.
+    if (key === 'ctrl-f' && e.metaKey && isTyping(e.target) && !e.defaultPrevented && !modalOpen()) {
+      cancelPending();
+      fire('find.open', e);
       return;
     }
     if (modalOpen()) {
@@ -193,6 +212,7 @@
       ondblclick={() => setListW(null)} onkeydown={resizeKey}></div>
   </aside>
   <main class="pane"><TaskPane /></main>
+  {#if diffNav.find.open && inDomFindView()}<PaneFind />{/if}
 
   <footer class="status">
     <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>g</kbd> go <kbd>space</kbd> actions <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>

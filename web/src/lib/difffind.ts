@@ -73,6 +73,56 @@ export function compileRegex(q: string): RegExp | null {
   }
 }
 
+/** Longest line a regex is run on: bounds the damage of a backtracking pattern on minified code. */
+const REGEX_LINE_MAX = 2000;
+
+/** A compiled query: `scan` reports every occurrence in one text (`lower` = text.toLowerCase(), used when case-insensitive). */
+export interface Finder {
+  /** Calls `push(start, end)` per non-empty occurrence; stops and returns false as soon as `push` returns false. */
+  scan(text: string, lower: string, push: (start: number, end: number) => boolean): boolean;
+}
+
+/**
+ * Compile a query once (smart case; `regex` selects the regex mode with its backtracking guard). 'empty' = blank
+ * query (matches nothing), 'error' = invalid or backtrack-prone regex. Shared by the diff and DOM finds.
+ */
+export function compileFinder(q: string, regex: boolean): Finder | 'empty' | 'error' {
+  if (regex) {
+    if (q.trim().length === 0) return 'empty';
+    const re = compileRegex(q);
+    if (!re) return 'error';
+    return {
+      scan(text, _lower, push) {
+        const t = text.length > REGEX_LINE_MAX ? text.slice(0, REGEX_LINE_MAX) : text;
+        re.lastIndex = 0;
+        for (let m = re.exec(t); m; m = re.exec(t)) {
+          if (m[0].length === 0) {
+            re.lastIndex++;
+            if (re.lastIndex > t.length) break;
+            continue;
+          }
+          if (!push(m.index, m.index + m[0].length)) return false;
+        }
+        return true;
+      },
+    };
+  }
+  const pq = parseQuery(q);
+  if (!pq) return 'empty';
+  return {
+    scan(text, lower, push) {
+      const hay = pq.cs ? text : lower;
+      for (let from = 0; ; ) {
+        const at = hay.indexOf(pq.needle, from);
+        if (at < 0) break;
+        if (!push(at, at + pq.needle.length)) return false;
+        from = at + pq.needle.length;
+      }
+      return true;
+    },
+  };
+}
+
 /** One file's searchable text, built once per DiffFile object (not per keystroke). */
 interface FileIndex {
   path: string;
@@ -98,9 +148,6 @@ function indexOf(f: DiffFile): FileIndex {
   return ix;
 }
 
-/** Longest line a regex is run on: bounds the damage of a backtracking pattern on minified code. */
-const REGEX_LINE_MAX = 2000;
-
 /**
  * Every occurrence in the file paths and in the changed / context lines of `files`, in display order
  * (file: path first, then hunk lines). Path matches have `line: 0` (the header row). Capped and time-budgeted.
@@ -108,53 +155,24 @@ const REGEX_LINE_MAX = 2000;
 export function searchFiles(files: DiffFile[], q: string, o: FindOpts = {}): FindResult {
   const limit = o.limit ?? FIND_LIMIT;
   const budget = o.budgetMs ?? 200;
-  let re: RegExp | null = null;
-  let pq: { needle: string; cs: boolean } | null = null;
-  if (o.regex) {
-    if (q.trim().length === 0) return EMPTY;
-    re = compileRegex(q);
-    if (!re) return { ...EMPTY, error: true };
-  } else {
-    pq = parseQuery(q);
-    if (!pq) return EMPTY;
-  }
+  const finder = compileFinder(q, !!o.regex);
+  if (finder === 'empty') return EMPTY;
+  if (finder === 'error') return { ...EMPTY, error: true };
   const out: FindMatch[] = [];
   const t0 = performance.now();
   let capped = false;
   let truncated = false;
 
   // Push every occurrence in one text; returns false when the cap is reached.
-  const scan = (path: string, side: 'old' | 'new', line: number, text: string, lower: string): boolean => {
-    if (re) {
-      const t = text.length > REGEX_LINE_MAX ? text.slice(0, REGEX_LINE_MAX) : text;
-      re.lastIndex = 0;
-      for (let m = re.exec(t); m; m = re.exec(t)) {
-        if (m[0].length === 0) {
-          re.lastIndex++;
-          if (re.lastIndex > t.length) break;
-          continue;
-        }
-        out.push({ path, side, line, start: m.index, end: m.index + m[0].length });
-        if (out.length >= limit) return false;
-      }
-      return true;
-    }
-    const pqq = pq!;
-    const hay = pqq.cs ? text : lower;
-    for (let from = 0; ; ) {
-      const at = hay.indexOf(pqq.needle, from);
-      if (at < 0) break;
-      out.push({ path, side, line, start: at, end: at + pqq.needle.length });
-      if (out.length >= limit) return false;
-      from = at + pqq.needle.length;
-    }
-    return true;
-  };
+  const scan = (path: string, side: 'old' | 'new', line: number, text: string, lower: string): boolean =>
+    finder.scan(text, lower, (start, end) => {
+      out.push({ path, side, line, start, end });
+      return out.length < limit;
+    });
 
   outer: for (const f of files) {
     const ix = indexOf(f);
-    const csPath = re ? regexIsCaseSensitive(q) : pq!.cs;
-    if (!scan(ix.path, 'new', 0, ix.title, csPath ? ix.title : ix.titleLower)) {
+    if (!scan(ix.path, 'new', 0, ix.title, ix.titleLower)) {
       capped = true;
       break;
     }
@@ -203,6 +221,15 @@ export function findLabel(query: string, index: number, count: number, o: { capp
 
 type HighlightRegistry = { set(name: string, h: unknown): void; delete(name: string): void };
 const registry = (): HighlightRegistry | null => (globalThis as unknown as { CSS?: { highlights?: HighlightRegistry } }).CSS?.highlights ?? null;
+
+/** Replace the painted highlights: every match, and the current one distinctly. */
+export function setFindPaint(all: Range[], cur: Range[]) {
+  const reg = registry();
+  const HL = (globalThis as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+  if (!reg || !HL) return;
+  reg.set('find', new HL(...all));
+  reg.set('find-cur', new HL(...cur));
+}
 
 export function clearFindPaint() {
   const r = registry();
@@ -280,6 +307,5 @@ export function paintMatches(root: ParentNode, byFile: Map<string, FindMatch[]>,
       }
     }
   }
-  reg.set('find', new HL(...all));
-  reg.set('find-cur', new HL(...cur));
+  setFindPaint(all, cur);
 }
