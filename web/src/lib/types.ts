@@ -388,7 +388,7 @@ export interface Team {
 export type OctobotCause = 'config' | 'unreachable' | 'ended';
 
 export interface OctobotStatus {
-  state: 'connecting' | 'connected' | 'disconnected';
+  state: 'disabled' | 'connecting' | 'connected' | 'disconnected';
   endpoint: string;
   since: string | null;
   last_error: string | null;

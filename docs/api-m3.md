@@ -97,8 +97,8 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "rate_limit": { "limit": 5000, "remaining": 4890, "reset": "...|null" },   // null if unknown
   "pr_count": 12,                       // open PRs mirrored
   "poll_errors": [ { "pr": "acme/widgets#42", "message": "..." } ],           // per-PR failures of the last poll (the cycle still succeeded, e.g. a 403 from org SAML enforcement); at most 20, messages truncated to 300 chars
-  "octobot": {                          // present only when the forge has an enabled [forge.octobot]; omitted otherwise
-    "state": "connecting|connected|disconnected",
+  "octobot": {                          // present only when the forge has a [forge.octobot] table; omitted otherwise
+    "state": "disabled|connecting|connected|disconnected",   // "disabled" = `enabled = false` (no stream; plain polling)
     "endpoint": "https://octobot.example.com",
     "since": "...|null",                // when `state` last changed
     "last_error": null,                 // why the stream is down (while disconnected); null otherwise

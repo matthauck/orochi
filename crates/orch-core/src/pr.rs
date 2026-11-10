@@ -419,10 +419,12 @@ pub struct ForgeStatus {
     pub octobot: Option<OctobotStatus>,
 }
 
-/// `connecting` | `connected` | `disconnected`.
+/// `disabled` | `connecting` | `connected` | `disconnected`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OctobotState {
+    /// `[forge.octobot]` is configured with `enabled = false`: no stream, plain polling.
+    Disabled,
     Connecting,
     Connected,
     Disconnected,

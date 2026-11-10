@@ -373,9 +373,16 @@ async fn status_reports_cause_error_and_retry() {
 }
 
 #[tokio::test]
-async fn forge_without_octobot_has_no_octobot_status() {
+async fn disabled_octobot_reports_disabled_and_absent_has_no_status() {
     let mut cfg = octobot_cfg(0, 3600, &[]);
     cfg.octobot.as_mut().unwrap().enabled = false;
+    let e = setup(cfg, false, Duration::from_secs(30)).await;
+    assert_eq!(e.octobot().state, orch_core::OctobotState::Disabled);
+    let json = serde_json::to_value(e.rt.status()).unwrap();
+    assert_eq!(json["octobot"]["state"], "disabled");
+
+    let mut cfg = octobot_cfg(0, 3600, &[]);
+    cfg.octobot = None;
     let e = setup(cfg, false, Duration::from_secs(30)).await;
     assert!(e.rt.status().octobot.is_none());
     let json = serde_json::to_value(e.rt.status()).unwrap();

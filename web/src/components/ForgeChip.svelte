@@ -19,9 +19,10 @@
   const rate = $derived(rateInfo(forges));
   function octobotTip(f: (typeof forges)[number]): string {
     const o = f.octobot;
-    if (!o) return '';
-    if (o.state === 'connected') return `octobot: live (${o.changes_received} change hints; polling every ${f.interval_secs}s as a safety net)`;
-    if (o.state === 'connecting') return 'octobot: connecting';
+    if (!o) return 'octobot: not configured (no [forge.octobot])';
+    if (o.state === 'disabled') return `octobot: disabled (enabled = false; ${o.endpoint})`;
+    if (o.state === 'connected') return `octobot: live via ${o.endpoint} (${o.changes_received} change hints; polling every ${f.interval_secs}s as a safety net)`;
+    if (o.state === 'connecting') return `octobot: connecting to ${o.endpoint}`;
     const why = o.last_error ? `: ${o.last_error}` : '';
     if (o.last_cause === 'config') return `octobot: needs fixing${why} (check [forge.octobot] and the key on your GitHub account; polling normally)`;
     return `octobot: reconnecting${why}${o.retry_at ? `, retry ${new Date(o.retry_at).toLocaleTimeString()}` : ''}; polling normally`;

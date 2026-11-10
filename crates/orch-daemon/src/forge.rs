@@ -449,20 +449,20 @@ impl AppState {
             rate_limit: None,
             pr_count: 0,
             poll_errors: vec![],
-            octobot: cfg
-                .octobot
-                .as_ref()
-                .filter(|o| o.enabled)
-                .map(|o| OctobotStatus {
-                    state: OctobotState::Connecting,
-                    endpoint: o.endpoint.clone(),
-                    since: Some(now()),
-                    last_error: None,
-                    last_cause: None,
-                    retry_at: None,
-                    last_change_at: None,
-                    changes_received: 0,
-                }),
+            octobot: cfg.octobot.as_ref().map(|o| OctobotStatus {
+                state: if o.enabled {
+                    OctobotState::Connecting
+                } else {
+                    OctobotState::Disabled
+                },
+                endpoint: o.endpoint.clone(),
+                since: Some(now()),
+                last_error: None,
+                last_cause: None,
+                retry_at: None,
+                last_change_at: None,
+                changes_received: 0,
+            }),
         };
         // Whatever client the connector builds is wrapped so excluded owners never reach it.
         let owners = cfg.exclude_owners.clone();
