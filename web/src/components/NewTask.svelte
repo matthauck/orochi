@@ -24,6 +24,7 @@
   const isUrl = $derived(/^(git@|https?:\/\/|ssh:\/\/)\S+/.test(query.trim()));
   const repos = $derived(fuzzyFilter(store.repos, query.trim(), (r) => `${r.full_name ?? ''} ${r.name}`));
   const repo = $derived(store.repos.find((r) => r.id === repoId));
+  const cloningQuery = $derived(ui.cloning.includes(query.trim()));
 
   $effect(() => {
     repos;
@@ -35,10 +36,9 @@
 
   async function pick(i: number) {
     if (isUrl && i === repos.length) {
-      busy = true;
-      const r = await addRepo(query.trim());
-      busy = false;
-      if (r) toPrompt(r.id);
+      // Cloning can take minutes: run it in the background and get out of the way.
+      if (!cloningQuery) void addRepo(query.trim());
+      close();
       return;
     }
     const r = repos[i]?.item;
@@ -89,9 +89,12 @@
         {/each}
         {#if isUrl}
           <div class="item" role="option" tabindex="-1" aria-selected={sel === repos.length} onmousemove={() => (sel = repos.length)} onclick={() => pick(repos.length)} onkeydown={() => {}}>
-            <span class="label">Add repo {query.trim()}</span><span class="detail">{busy ? 'cloning…' : 'clone + create pool'}</span>
+            <span class="label">Add repo {query.trim()}</span><span class="detail">{cloningQuery ? 'already cloning…' : 'clone in the background'}</span>
           </div>
         {/if}
+        {#each ui.cloning.filter((u) => u !== query.trim()) as u}
+          <div class="item cloning"><span class="label">{u}</span><span class="detail">cloning…</span></div>
+        {/each}
         {#if repos.length === 0 && !isUrl}
           <div class="none">{store.repos.length === 0 ? 'No repos registered. Paste a remote URL to add one.' : 'No matching repos.'}</div>
         {/if}
@@ -137,6 +140,7 @@
   .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-base); }
   .list { overflow-y: auto; padding: 4px; }
   .item { display: flex; gap: 10px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+  .item.cloning { cursor: default; opacity: 0.6; }
   .item[aria-selected='true'] { background: var(--bg-sel); }
   .label { flex: 1; } .detail { color: var(--fg-faint); font-size: var(--fs-xs); }
   .none { padding: 18px; color: var(--fg-faint); text-align: center; }

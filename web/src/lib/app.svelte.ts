@@ -102,6 +102,8 @@ export const ui = $state({
   palette: { open: false, scope: 'all' as PaletteScope },
   help: false,
   newTask: { open: false, repoId: null as string | null },
+  /** Remote URLs being cloned in the background (POST /api/repos still in flight). */
+  cloning: [] as string[],
   /** Picker for a task's permission mode / model / effort (header chips and task.set_* commands). */
   picker: { open: false, field: 'permission_mode' as SettingField, taskId: null as string | null },
   /** GET /api/options (allowed values + defaults); fallback until loaded. */
@@ -1256,13 +1258,21 @@ export async function createTask(
   return t;
 }
 
+/** Clone in the background: callers need not wait (the request lasts as long as the clone). */
 export async function addRepo(url: string) {
-  const r = await guard(api.addRepo(url));
-  if (r) {
-    if (!store.repos.some((x) => x.id === r.repo.id)) store.repos.push(r.repo);
-    toast(`Added ${r.repo.name}`);
+  if (ui.cloning.includes(url)) return undefined;
+  ui.cloning.push(url);
+  toast(`Cloning ${url}…`);
+  try {
+    const r = await guard(api.addRepo(url));
+    if (r) {
+      if (!store.repos.some((x) => x.id === r.repo.id)) store.repos.push(r.repo);
+      toast(`Added ${r.repo.full_name ?? r.repo.name}, ready for tasks`);
+    }
+    return r?.repo;
+  } finally {
+    ui.cloning = ui.cloning.filter((u) => u !== url);
   }
-  return r?.repo;
 }
 
 export async function discoverRepos() {

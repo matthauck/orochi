@@ -587,6 +587,7 @@ export function createMockApi(): Api {
     async health() { return { ok: true, version: 'mock' }; },
     async listRepos() { return repos.map((r) => ({ ...r })); },
     async addRepo(url) {
+      await new Promise((res) => setTimeout(res, 3000)); // a clone takes a while
       const name = url.replace(/\.git$/, '').split(/[/:]/).pop() ?? 'repo';
       const r = mkRepo(id('R'), name, `you/${name}`);
       r.remote_url = url;
