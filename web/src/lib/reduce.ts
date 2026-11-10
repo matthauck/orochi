@@ -207,9 +207,14 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
       // Side effect only (desktop notification); see app.svelte.ts.
       return {};
     case 'comment_created':
-    case 'comment_updated':
+    case 'comment_updated': {
+      // A comment is never unsent: a late `comment_created` (pending) must not undo the optimistic or
+      // already-applied "sent" state of a comment sent right after it was created.
+      const cur = s.comments[ev.comment.task_id]?.find((c) => c.id === ev.comment.id);
+      if (cur?.status === 'sent' && ev.comment.status === 'pending') return {};
       upsertComment(s, ev.comment);
       return {};
+    }
     case 'comment_deleted': {
       const list = s.comments[ev.task_id];
       if (list) s.comments[ev.task_id] = list.filter((c) => c.id !== ev.comment_id);

@@ -1307,7 +1307,14 @@ export async function discoverRepos() {
 
 // ---------- M2: line comments ----------
 export const commentsFor = (taskId: string): Comment[] => store.comments[taskId] ?? [];
-export const pendingComments = (taskId: string): Comment[] => commentsFor(taskId).filter((c) => c.status === 'pending');
+/** Comments being created to be sent at once (keyed by `sendNowKey`): the server announces them as pending
+ * (`comment_created`) before the create call returns and they are sent, so they are not "pending" here. */
+const sendingNow = $state<Record<string, number>>({});
+const sendNowKey = (taskId: string, a: CommentAnchor, body: string) => `${taskId}\0${a.path}\0${a.side}\0${a.start_line}\0${a.end_line}\0${body}`;
+/** A comment's status as shown: one being sent right as it is created already reads as sent. */
+export const shownStatus = (c: Comment): Comment['status'] =>
+  c.status === 'pending' && sendingNow[sendNowKey(c.task_id, c.anchor, c.body)] ? 'sent' : c.status;
+export const pendingComments = (taskId: string): Comment[] => commentsFor(taskId).filter((c) => shownStatus(c) === 'pending');
 export const findComment = (id: string | null): Comment | undefined =>
   id && ui.taskId ? commentsFor(ui.taskId).find((c) => c.id === id) : undefined;
 
@@ -1341,17 +1348,23 @@ export async function saveEditor(opts: { batch?: boolean } = {}): Promise<boolea
     return !!c;
   }
   if (!ed.anchor || !ed.quote) return false;
-  const c = await guard(api.createComment(taskId, { anchor: ed.anchor, quote: ed.quote, body, reply_to: ed.replyTo ?? null }));
-  if (!c) return false;
-  putComment(c);
-  diffSel.editor = null;
-  diffSel.select = null;
-  if (opts.batch) {
-    toast(`Added to batch (${pendingComments(taskId).length} pending)`);
-    return true;
+  const key = opts.batch ? null : sendNowKey(taskId, ed.anchor, body);
+  if (key) sendingNow[key] = (sendingNow[key] ?? 0) + 1;
+  try {
+    const c = await guard(api.createComment(taskId, { anchor: ed.anchor, quote: ed.quote, body, reply_to: ed.replyTo ?? null }));
+    if (!c) return false;
+    diffSel.editor = null;
+    diffSel.select = null;
+    if (opts.batch) {
+      putComment(c);
+      toast(`Added to batch (${pendingComments(taskId).length} pending)`);
+      return true;
+    }
+    // Shown as sent at once; if sending fails it becomes pending (rolled back) and the toast says so.
+    return await sendComments(taskId, [c.id], undefined, c);
+  } finally {
+    if (key && !--sendingNow[key]) delete sendingNow[key];
   }
-  // The comment exists as pending; if sending fails it stays pending (rolled back) and the toast says so.
-  return sendComments(taskId, [c.id]);
 }
 
 export function cancelEditor() {
@@ -1391,7 +1404,8 @@ export async function setCommentStatus(c: Comment, status: 'resolved' | 'sent') 
 }
 
 /** Send pending comments (all, or `ids`) as ONE message. Returns true on success. */
-export async function sendComments(taskId: string, ids?: string[], note?: string): Promise<boolean> {
+/** `fresh`: a just-created comment, possibly not in the store yet; it shows as sent (pending if the send fails). */
+export async function sendComments(taskId: string, ids?: string[], note?: string, fresh?: Comment): Promise<boolean> {
   const n = ids?.length ?? pendingComments(taskId).length;
   if (n === 0) {
     toast('No pending comments');
@@ -1400,6 +1414,7 @@ export async function sendComments(taskId: string, ids?: string[], note?: string
   // Optimistic: show the comments as sent at once; roll back to pending if the request fails.
   const sentIds = new Set(ids ?? pendingComments(taskId).map((c) => c.id));
   const before = commentsFor(taskId).filter((c) => sentIds.has(c.id)).map((c) => ({ ...c }));
+  if (fresh && !before.some((c) => c.id === fresh.id)) before.push({ ...fresh });
   const stamp = new Date().toISOString();
   const turns = store.tasks[taskId]?.turn_count ?? 0;
   for (const c of before) putComment({ ...c, status: 'sent', sent_at: stamp, sent_in_turn: turns + 1 });

@@ -135,6 +135,14 @@ describe('comment events', () => {
     applyEvent(s, { type: 'comment_deleted', task_id: 'T1', comment_id: 'C1' });
     expect(s.comments.T1.map((x) => x.id)).toEqual(['C2']);
   });
+  it('a late pending event does not unsend a sent comment', () => {
+    const s = emptyState();
+    s.comments.T1 = [c({ status: 'sent' })];
+    applyEvent(s, { type: 'comment_created', comment: c() });
+    expect(s.comments.T1[0].status).toBe('sent');
+    applyEvent(s, { type: 'comment_updated', comment: c({ status: 'sent', outdated: true }) });
+    expect(s.comments.T1[0].outdated).toBe(true);
+  });
   it('comments_sent upserts every returned comment; task_removed drops them', () => {
     const s = emptyState();
     applyEvent(s, { type: 'comment_created', comment: c() });

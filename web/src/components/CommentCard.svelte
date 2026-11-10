@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    deleteComment, diffSel, editComment, replyToComment, sendComments, setCommentStatus, ui,
+    deleteComment, diffSel, editComment, replyToComment, sendComments, setCommentStatus, shownStatus, ui,
   } from '../lib/app.svelte';
   import { hasMoved, rangeLabel, type ViewSnapshot } from '../lib/comments';
   import type { Comment } from '../lib/types';
@@ -9,6 +9,7 @@
   let { c, view, showQuote = false }: { c: Comment; view: ViewSnapshot; showQuote?: boolean } = $props();
   const editing = $derived(diffSel.editor?.mode === 'edit' && diffSel.editor.commentId === c.id);
   const moved = $derived(hasMoved(c));
+  const status = $derived(shownStatus(c));
   const label = $derived(`${c.anchor.path}:${rangeLabel(c.anchor)}${c.anchor.side === 'old' ? ' (old)' : ''}`);
   const here = $derived(
     c.anchor.side === 'new' && view.latest && c.current_start_line !== null
@@ -19,14 +20,14 @@
    *  selection made by dragging is left alone. Keyboard users have R / e. */
   function openFromBody() {
     if (window.getSelection()?.toString()) return;
-    if (c.status === 'pending') editComment(c);
+    if (status === 'pending') editComment(c);
     else replyToComment(c);
   }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div
-  class="card {c.status}"
+  class="card {status}"
   class:agent={c.author === 'agent'}
   class:warn={c.lines_changed_since_sent}
   class:gone={c.outdated && !c.lines_changed_since_sent}
@@ -38,20 +39,20 @@
 >
   <div class="meta">
     {#if c.author === 'agent'}<span class="who" title="Written by the agent with the comment_reply tool">Claude</span>{/if}
-    <span class="pill {c.status}">{c.status}</span>
+    <span class="pill {status}">{status}</span>
     <span class="mono rng">{label}</span>
     {#if c.reply_to && c.author !== 'agent'}<span class="tag">reply</span>{/if}
     {#if moved && here}<span class="tag" title="Re-anchored by quote search">moved to L{here}</span>{/if}
     {#if c.lines_changed_since_sent}<span class="tag warn" title="The quoted lines differ in the latest snapshot">lines changed</span>{/if}
     {#if c.outdated && !c.lines_changed_since_sent}<span class="tag err" title="The quoted lines no longer exist">lines gone</span>{/if}
     <span class="sp"></span>
-    {#if c.status === 'pending'}
+    {#if status === 'pending'}
       <button class="ghost" onclick={() => editComment(c)} title="Edit (e)">Edit</button>
       <button class="ghost" onclick={() => deleteComment(c)} title="Delete (dd)">Delete</button>
       <button onclick={() => sendComments(c.task_id, [c.id])} title="Send just this comment as a steer (s)">Send <kbd>s</kbd></button>
     {:else}
       {#if !c.reply_to}
-        <button class="ghost" onclick={() => setCommentStatus(c, c.status === 'resolved' ? 'sent' : 'resolved')} title="Resolve / reopen the whole thread (r)">{c.status === 'resolved' ? 'Unresolve' : 'Resolve'}</button>
+        <button class="ghost" onclick={() => setCommentStatus(c, status === 'resolved' ? 'sent' : 'resolved')} title="Resolve / reopen the whole thread (r)">{status === 'resolved' ? 'Unresolve' : 'Resolve'}</button>
       {/if}
       <button class="ghost" onclick={() => replyToComment(c)} title="Reply as a new comment (R)">Reply</button>
     {/if}
@@ -61,7 +62,7 @@
     <CommentEditor {label} flush />
   {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="body" onclick={openFromBody} title={c.status === 'pending' ? 'Click to edit' : 'Click to reply'}>{c.body}</div>
+    <div class="body" onclick={openFromBody} title={status === 'pending' ? 'Click to edit' : 'Click to reply'}>{c.body}</div>
   {/if}
 </div>
 
