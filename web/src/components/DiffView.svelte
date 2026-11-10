@@ -495,7 +495,7 @@
   // ---- find ----
   async function revealMatch(m: FindMatch) {
     const f = ordered.find((x) => x.path === m.path);
-    if (f && isCollapsed(f)) folded[m.path] = false;
+    if (f && m.line > 0 && isCollapsed(f)) folded[m.path] = false;
     diffSel.cursor = { path: m.path, side: m.side, line: m.line };
     ui.focus = 'pane';
     await tick();

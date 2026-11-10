@@ -138,12 +138,18 @@
 
   // ---- find ----
   async function revealMatch(m: FindMatch) {
-    if (folded[m.path] ?? isViewed(ordered.find((f) => f.path === m.path) ?? ({} as DiffFile))) folded[m.path] = false;
+    if (m.line > 0 && (folded[m.path] ?? isViewed(ordered.find((f) => f.path === m.path) ?? ({} as DiffFile)))) folded[m.path] = false;
     await tick();
+    if (m.line === 0) return void (secOf(m.path)?.scrollIntoView({ block: 'start' }));
     const key = `${m.path}:${m.side}:${m.line}`;
     const cell = [...(secOf(m.path)?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])].find((e) => e.dataset.anchor === key);
     cell?.scrollIntoView({ block: 'center' });
   }
+  // Publish the file list for the palette's "Find file in diff" (the task Diff tab does the same).
+  $effect(() => {
+    ui.diffFiles = ordered.map((f) => f.path);
+    return () => { ui.diffFiles = []; };
+  });
   const find = createFindHost({ files: () => ordered, root: () => root, reveal: revealMatch });
 
   onMount(() => {
