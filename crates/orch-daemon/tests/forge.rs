@@ -1743,7 +1743,7 @@ async fn a_pr_whose_repo_is_deleted_leaves_the_inbox() {
     // And it stays gone (no error on the next cycle).
     let st = e.poll().await;
     assert!(
-        st[0]["errors"].as_array().map_or(true, |a| a.is_empty()),
+        st[0]["errors"].as_array().is_none_or(|a| a.is_empty()),
         "{st}"
     );
 }

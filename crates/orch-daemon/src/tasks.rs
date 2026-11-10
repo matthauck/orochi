@@ -610,7 +610,7 @@ impl AppState {
         };
         let mut n = 0;
         for t in tasks {
-            if !t.done_at.is_some_and(|d| d <= cutoff) {
+            if t.done_at.is_none_or(|d| d > cutoff) {
                 continue;
             }
             if let Ok(repo) = self.store.get_repo(&t.repo_id).await {

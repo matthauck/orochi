@@ -67,13 +67,13 @@ pub async fn list(
         .await?;
     let mut views = s.pr_views(prs).await?;
     views.retain(|v| {
-        group.map_or(true, |g| v.group == Some(g))
-            && role.map_or(true, |r| v.pr.my_role == r)
-            && snoozed.map_or(true, |only| v.snoozed == only)
+        group.is_none_or(|g| v.group == Some(g))
+            && role.is_none_or(|r| v.pr.my_role == r)
+            && snoozed.is_none_or(|only| v.snoozed == only)
             && repo_id
                 .as_ref()
-                .map_or(true, |r| v.repo_id.as_ref() == Some(r))
-            && author.map_or(true, |a| v.pr.author.eq_ignore_ascii_case(a))
+                .is_none_or(|r| v.repo_id.as_ref() == Some(r))
+            && author.is_none_or(|a| v.pr.author.eq_ignore_ascii_case(a))
     });
     Ok(Json(views))
 }
@@ -390,7 +390,7 @@ pub async fn ignoring(State(s): State<Arc<AppState>>) -> ApiResult<Json<Vec<Valu
         .into_iter()
         .filter(|v| v.pr.review_requested)
         .map(|v| (v.pr.attention_since.unwrap_or(v.pr.last_activity), v))
-        .filter(|(since, v)| v.pr.last_seen.map_or(true, |seen| seen < *since))
+        .filter(|(since, v)| v.pr.last_seen.is_none_or(|seen| seen < *since))
         .collect();
     entries.sort_by_key(|(since, v)| (*since, v.pr.number));
     Ok(Json(

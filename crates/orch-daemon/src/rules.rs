@@ -377,7 +377,7 @@ fn event_actor(ev: &ForgeEvent) -> Option<&str> {
 
 fn any_eq(a: &Option<Any>, got: &str) -> bool {
     a.as_ref()
-        .map_or(true, |a| a.0.iter().any(|x| x.eq_ignore_ascii_case(got)))
+        .is_none_or(|a| a.0.iter().any(|x| x.eq_ignore_ascii_case(got)))
 }
 
 impl Matchers {

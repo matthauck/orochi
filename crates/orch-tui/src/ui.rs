@@ -923,7 +923,7 @@ pub fn transcript_content(m: &Model, id: &str, expand: bool, pane_w: u16) -> Vec
         m.comments_of(id),
     );
     if let Some(l) = activity_line(entries, running, m.now, &sub) {
-        if !lines.last().is_some_and(|l| l.width() == 0) {
+        if lines.last().is_none_or(|l| l.width() != 0) {
             lines.push(Line::raw(""));
         }
         lines.push(l);

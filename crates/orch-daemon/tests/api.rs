@@ -4380,7 +4380,7 @@ async fn done_turn_records_ship_state_from_the_slot() {
         .unwrap();
     let v = next(5, "go").await;
     assert_eq!(v["ship_state"], "no_pr", "{v}");
-    assert!(v.get("pr_number").map_or(true, |p| p.is_null()), "{v}");
+    assert!(v.get("pr_number").is_none_or(|p| p.is_null()), "{v}");
 
     // The agent opened the PR itself: found in its tool output, linked, "waiting on review".
     let full = repo["repo"]["full_name"].as_str().unwrap().to_string();

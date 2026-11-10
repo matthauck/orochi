@@ -917,7 +917,7 @@ impl AppState {
                 && !my_teams(&pr.owner, &pr.requested_teams).is_empty()
                 && prev
                     .as_ref()
-                    .map_or(true, |p| my_teams(&p.owner, &p.requested_teams).is_empty())
+                    .is_none_or(|p| my_teams(&p.owner, &p.requested_teams).is_empty())
             {
                 if let Some(hub) = &hub {
                     hub.submit(Candidate {
@@ -1037,7 +1037,7 @@ impl AppState {
             !matches!(
                 t.kind,
                 orch_core::TaskKind::Review | orch_core::TaskKind::Triage
-            ) && t.pr_number.map_or(true, |n| n == pr.number)
+            ) && t.pr_number.is_none_or(|n| n == pr.number)
         };
         let mut tasks: Vec<_> = all
             .iter()

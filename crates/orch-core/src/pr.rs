@@ -127,7 +127,7 @@ pub struct PullRequest {
 /// Is a snooze (time and/or until-activity) currently hiding the item?
 pub fn snooze_active(until: Option<Timestamp>, until_activity: bool, at: Timestamp) -> bool {
     if until_activity {
-        until.map_or(true, |u| u > at)
+        until.is_none_or(|u| u > at)
     } else {
         until.is_some_and(|u| u > at)
     }
@@ -208,7 +208,7 @@ pub fn matching_teams(owner: &str, requested: &[String], mine: Option<&[TeamRef]
             if slug.is_empty() {
                 return None;
             }
-            let is_mine = mine.map_or(true, |m| {
+            let is_mine = mine.is_none_or(|m| {
                 m.iter()
                     .any(|t| t.org.eq_ignore_ascii_case(org) && t.slug.eq_ignore_ascii_case(slug))
             });
@@ -238,13 +238,13 @@ impl PullRequest {
 
     /// Never opened, or forge activity since the last time I opened it.
     pub fn unseen(&self) -> bool {
-        self.last_seen.map_or(true, |s| s < self.last_activity)
+        self.last_seen.is_none_or(|s| s < self.last_activity)
     }
 
     /// `attention_since` is set and I have not opened the PR since.
     pub fn attention_unseen(&self) -> bool {
         self.attention_since
-            .is_some_and(|a| self.last_seen.map_or(true, |s| s < a))
+            .is_some_and(|a| self.last_seen.is_none_or(|s| s < a))
     }
 
     pub fn snoozed(&self, at: Timestamp) -> bool {

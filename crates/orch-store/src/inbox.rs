@@ -18,7 +18,7 @@ struct PrTaskLink {
 fn link_matches(l: &PrTaskLink, key: &PrKey) -> bool {
     l.number == key.number
         && l.full_name == format!("{}/{}", key.owner, key.repo).to_ascii_lowercase()
-        && l.forge_id.as_deref().map_or(true, |f| f == key.forge)
+        && l.forge_id.as_deref().is_none_or(|f| f == key.forge)
 }
 
 impl Store {

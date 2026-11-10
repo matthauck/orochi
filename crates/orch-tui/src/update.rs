@@ -424,14 +424,11 @@ fn validate_cursor(d: &mut DiffPane) {
         d.select = None;
         return;
     };
-    let cursor_ok = d
-        .cursor
-        .as_ref()
-        .map_or(true, |c| render.row_of(c).is_some());
+    let cursor_ok = d.cursor.as_ref().is_none_or(|c| render.row_of(c).is_some());
     let select_ok = d
         .select
         .as_ref()
-        .map_or(true, |a| render.row_of(&Stop::Line(a.clone())).is_some());
+        .is_none_or(|a| render.row_of(&Stop::Line(a.clone())).is_some());
     if !cursor_ok {
         d.cursor = None;
     }

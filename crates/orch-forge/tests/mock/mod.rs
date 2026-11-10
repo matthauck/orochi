@@ -143,7 +143,7 @@ async fn handle(State(m): State<Arc<Mock>>, req: Request<Body>) -> Response<Body
             .find(|r| {
                 r.query_has
                     .as_ref()
-                    .map_or(true, |q| query.contains(q.as_str()))
+                    .is_none_or(|q| query.contains(q.as_str()))
             })
             .cloned()
     };

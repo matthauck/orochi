@@ -972,7 +972,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                 };
                 body[key] = serde_json::Value::Null;
             }
-            if body.as_object().map_or(true, |o| o.is_empty()) {
+            if body.as_object().is_none_or(|o| o.is_empty()) {
                 bail!("nothing to change: pass --mode, --model, --effort or --clear");
             }
             let v = client

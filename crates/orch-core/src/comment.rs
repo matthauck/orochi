@@ -201,7 +201,7 @@ pub fn reanchor<S: AsRef<str>>(
         }
         let start = (i + 1) as u32;
         let dist = |s: u32| (i64::from(s) - i64::from(orig_start)).abs();
-        if best.map_or(true, |b| dist(start) < dist(b)) {
+        if best.is_none_or(|b| dist(start) < dist(b)) {
             best = Some(start);
         }
     }

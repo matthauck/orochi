@@ -32,7 +32,7 @@ fn validate_answers(input: &Value, answers: &serde_json::Map<String, Value>) -> 
         if !asked.contains(&q.as_str()) {
             return Err(format!("no such question: {q:?}"));
         }
-        if !a.as_str().is_some_and(|a| !a.trim().is_empty()) {
+        if a.as_str().is_none_or(|a| a.trim().is_empty()) {
             return Err(format!("answer to {q:?} must be a non-empty string"));
         }
     }

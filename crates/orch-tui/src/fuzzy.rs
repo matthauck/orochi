@@ -41,7 +41,7 @@ pub fn fuzzy(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
             break; // later starts can only be worse (fewer chars remain)
         }
         let s = score(&idx, &t);
-        if best.as_ref().map_or(true, |(b, _)| s > *b) {
+        if best.as_ref().is_none_or(|(b, _)| s > *b) {
             best = Some((s, idx));
         }
     }

@@ -500,7 +500,7 @@ impl Store {
             let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
             let mut v = view_from_row(r, self.settings_config().as_deref(), starting)?;
             v.view.activity = self.subwork_activity(&v.view.task.id);
-            if filter.turn.map_or(true, |t| t == v.view.turn) {
+            if filter.turn.is_none_or(|t| t == v.view.turn) {
                 out.push(v);
             }
         }
