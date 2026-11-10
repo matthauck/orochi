@@ -216,6 +216,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/prs/{forge}/{owner}/{repo}/{number}/task",
             post(prs::open_task),
         )
+        .route("/api/teams", get(prs::teams))
         .route("/api/people", get(prs::people))
         .route("/api/people/{login}", put(prs::put_person))
         .route("/api/reports/ignoring", get(prs::ignoring))

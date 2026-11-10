@@ -437,6 +437,13 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       emitPr(p);
       return t;
     },
+    async teams() {
+      return [
+        { forge: 'github', org: 'acme', slug: 'platform-core', members: ['alice', 'bob', 'carol', 'frank', 'gina'] },
+        { forge: 'github', org: 'acme', slug: 'webapp', members: ['carol', 'dave', 'hugo'] },
+        { forge: 'ghe', org: 'corp', slug: 'infra', members: [] },
+      ];
+    },
     async listPeople() {
       return [...people.entries()].filter(([, t]) => t.length).map(([login, tags]) => ({ login, tags: [...tags] })).sort((a, b) => (a.login < b.login ? -1 : 1));
     },

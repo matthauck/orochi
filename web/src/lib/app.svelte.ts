@@ -960,6 +960,19 @@ export async function snoozeNow(id: 'hour' | 'tonight' | 'tomorrow' | 'week' | '
 export const snoozeClear = (target: NonNullable<typeof ui.snooze.target>) => snooze(target, null);
 
 // ---------- M3: people ----------
+const TEAMS_TTL_MS = 10 * 60_000;
+let teamsAt = 0;
+/** Load my teams for the people palette; at most every 10 minutes (the daemon refreshes hourly). */
+export async function ensureTeams(now = Date.now()) {
+  if (teamsAt && now - teamsAt < TEAMS_TTL_MS) return;
+  teamsAt = now;
+  try {
+    store.teams = await api.teams();
+  } catch {
+    teamsAt = 0; // retry on the next open
+  }
+}
+
 export const tagsOf = (login: string): PersonTag[] =>
   store.people.find((p) => p.login === login.toLowerCase())?.tags ?? [];
 

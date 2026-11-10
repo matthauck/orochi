@@ -190,6 +190,11 @@ Request: `{ "tags": ["watch", "priority"] }` — replaces the tag set (deduplica
 `200 -> Person`. Emits `inbox_changed` and a `pr_updated` for each mirrored PR by that author (their `author_tags`/`group` changed).
 Notes: `watch` makes the author's open PRs appear in `watching` on new activity and makes the poller search `author:<login>` so PRs I am not otherwise involved in are discovered; `mute` hides from `watching` (a review request from a muted author still shows in `review_requests`); `priority` sorts first.
 
+## Teams
+
+### `GET /api/teams`
+`200 -> TeamView[]`: `{ "forge": "github", "org": "acme", "slug": "core", "members": ["tina", ...] }` for every team I am in on each configured forge, sorted by (forge, org, slug). `members` are the lowercased logins stored by the hourly team refresh (see **Teams** under the inbox rules above), excluding me; empty when the team is over the size cap or its members could not be read. Teams of `exclude_owners` orgs are never listed (nor are their members fetched). `[]` when no team info has been fetched successfully yet. Used by the web client's "Find people" palette.
+
 ## Task snooze
 
 ### `POST /api/tasks/:id/snooze`

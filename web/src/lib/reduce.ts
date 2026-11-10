@@ -6,6 +6,7 @@ import type {
   InboxItem,
   OrchEvent,
   Person,
+  Team,
   PendingPermission,
   PrDetailView,
   PrRef,
@@ -36,6 +37,8 @@ export interface State {
   prDetail: Record<string, PrDetailView>;
   forge: ForgeStatus[];
   people: Person[];
+  /** My teams and their members; loaded lazily by the people palette. */
+  teams: Team[];
   rules: RuleView[];
   /** M4: recent rule firings, newest first. */
   firings: RuleFiring[];
@@ -61,6 +64,7 @@ export function emptyState(): State {
     prDetail: {},
     forge: [],
     people: [],
+    teams: [],
     rules: [],
     firings: [],
   };

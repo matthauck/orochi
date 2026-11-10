@@ -527,7 +527,7 @@ See `docs/api-m2.md` for the comments endpoints (`/api/tasks/:id/comments*`), th
 
 ## M3: PR inbox
 
-See `docs/api-m3.md` for `/api/prs*`, `/api/people*`, `/api/reports/ignoring`, `/api/forge/*`, task snooze, the extended `GET /api/inbox` (`group` etc.), the `pr_updated` / `forge_status` WebSocket events, the `[[forge]]` / `[notifications]` config and push notifications.
+See `docs/api-m3.md` for `/api/prs*`, `/api/people*`, `/api/teams`, `/api/reports/ignoring`, `/api/forge/*`, task snooze, the extended `GET /api/inbox` (`group` etc.), the `pr_updated` / `forge_status` WebSocket events, the `[[forge]]` / `[notifications]` config and push notifications.
 
 
 ## M4: rules

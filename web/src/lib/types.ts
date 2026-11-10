@@ -376,6 +376,15 @@ export interface Person {
   tags: PersonTag[];
 }
 
+/** One of my teams with its members (`GET /api/teams`; docs/api-m3.md). */
+export interface Team {
+  forge: string;
+  org: string;
+  slug: string;
+  /** Lowercased logins, excluding me; empty when unknown or the team is huge. */
+  members: string[];
+}
+
 export interface ForgeStatus {
   id: string;
   kind: string;

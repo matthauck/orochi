@@ -712,6 +712,11 @@ impl AppState {
                 return;
             }
         };
+        // Excluded owners are never contacted (no member fetch) and never listed.
+        let teams: Vec<_> = teams
+            .into_iter()
+            .filter(|t| !rt.cfg.is_excluded(&t.org))
+            .collect();
         let me = c.me.to_ascii_lowercase();
         let mut members = Vec::new();
         for t in &teams {

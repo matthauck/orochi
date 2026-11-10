@@ -1830,6 +1830,41 @@ async fn team_requests_split_into_teammates_and_others() {
 }
 
 #[tokio::test]
+async fn teams_endpoint_lists_my_teams_with_members() {
+    let e = setup().await;
+    let (st, v) = e.get("/api/teams").await;
+    assert_eq!((st, v), (200, json!([])), "empty before any fetch");
+    let other = orch_core::TeamRef {
+        org: "example-org".into(),
+        slug: "secret".into(),
+    };
+    e.forge
+        .set_teams(Some(vec![team("ops"), team("core"), team("huge"), other]));
+    e.forge
+        .set_team_members("acme", "core", vec!["Tina".into(), "me".into()]);
+    e.forge
+        .set_team_members("acme", "ops", vec!["olga".into(), "tina".into()]);
+    e.forge.set_team_members(
+        "acme",
+        "huge",
+        (0..201).map(|i| format!("user{i}")).collect(),
+    );
+    e.forge
+        .set_team_members("example-org", "secret", vec!["spy".into()]);
+    e.poll().await;
+    let (st, v) = e.get("/api/teams").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        v,
+        json!([
+            {"forge": "github", "org": "acme", "slug": "core", "members": ["tina"]},
+            {"forge": "github", "org": "acme", "slug": "huge", "members": []},
+            {"forge": "github", "org": "acme", "slug": "ops", "members": ["olga", "tina"]},
+        ])
+    );
+}
+
+#[tokio::test]
 async fn team_requests_fall_back_to_everything_without_membership() {
     let e = setup().await;
     team_pr(&e.forge, 10, "tina", &["core"]);

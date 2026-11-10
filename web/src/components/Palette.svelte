@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui } from '../lib/app.svelte';
+  import { ensureTeams, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui } from '../lib/app.svelte';
   import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
-  import { collectPeople } from '../lib/people';
+  import { collectPeople, personDetail } from '../lib/people';
   import { fuzzyFilterFields, highlightRuns } from '../lib/fuzzy';
   import { formatKeys } from '../lib/keymap';
   import type { PaletteScope } from '../lib/app.svelte';
@@ -82,9 +82,9 @@
       })),
   );
   const peopleEntries = $derived(
-    collectPeople(store.prs, store.prDetail, store.people, ui.now || Date.now()).map((r): Entry => ({
+    collectPeople(store.prs, store.prDetail, store.people, ui.now || Date.now(), store.teams).map((r): Entry => ({
       kind: 'person', label: `@${r.login}`, fields: [`@${r.login}`],
-      detail: [r.tags.join(', '), r.roles.join(', ')].filter(Boolean).join(' · ') || 'no tags',
+      detail: personDetail(r),
       keepOpen: true, run: () => { person = r.login; query = ''; },
     })),
   );
@@ -162,6 +162,7 @@
     list?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }
   onMount(() => input?.focus());
+  $effect(() => { if (scope === 'people') void ensureTeams(); });
   void items;
 </script>
 

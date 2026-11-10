@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use orch_core::{
     now, snooze_active, ForgeStatus, InboxGroup, Person, PersonTag, PrKey, PrRole, PrState, PrView,
-    RepoId, TaskKind, Timestamp,
+    RepoId, TaskKind, TeamView, Timestamp,
 };
 use orch_store::{PrFilter, StoreError};
 use serde::de::DeserializeOwned;
@@ -405,6 +405,40 @@ pub async fn ignoring(State(s): State<Arc<AppState>>) -> ApiResult<Json<Vec<Valu
             })
             .collect(),
     ))
+}
+
+// ---- teams ----
+
+/// `GET /api/teams`: my teams (and their members) on every forge, minus excluded owners.
+pub async fn teams(State(s): State<Arc<AppState>>) -> ApiResult<Json<Vec<TeamView>>> {
+    let all = s.store.all_forge_team_info().await?;
+    let mut out = Vec::new();
+    for f in s.forge_runtimes() {
+        let Some(info) = all.get(&f.cfg.id) else {
+            continue;
+        };
+        for t in &info.teams {
+            if f.cfg.is_excluded(&t.org) {
+                continue;
+            }
+            let members = info
+                .members
+                .iter()
+                .find(|m| {
+                    m.org.eq_ignore_ascii_case(&t.org) && m.slug.eq_ignore_ascii_case(&t.slug)
+                })
+                .map(|m| m.logins.clone())
+                .unwrap_or_default();
+            out.push(TeamView {
+                forge: f.cfg.id.clone(),
+                org: t.org.clone(),
+                slug: t.slug.clone(),
+                members,
+            });
+        }
+    }
+    out.sort_by(|a, b| (&a.forge, &a.org, &a.slug).cmp(&(&b.forge, &b.org, &b.slug)));
+    Ok(Json(out))
 }
 
 // ---- forge ----

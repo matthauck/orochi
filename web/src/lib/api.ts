@@ -13,6 +13,7 @@ import type {
   IgnoringEntry,
   InboxItem,
   Person,
+  Team,
   PersonTag,
   PrDetailView,
   PrDiffResponse,
@@ -211,6 +212,8 @@ export interface Api {
   prUnsnooze(ref: PrRef): Promise<PrView>;
   prTask(ref: PrRef, req: { kind: 'review' | 'work'; prompt?: string }): Promise<TaskView>;
   listPeople(): Promise<Person[]>;
+  /** My teams and their members (cached by the daemon; refreshed hourly). */
+  teams(): Promise<Team[]>;
   setPerson(login: string, tags: PersonTag[]): Promise<Person>;
   snoozeTask(id: string, body: SnoozeBody): Promise<TaskView>;
   unsnoozeTask(id: string): Promise<TaskView>;
@@ -417,6 +420,7 @@ export function createHttpApi(): Api {
     prUnsnooze: (r) => req('DELETE', `${prPath(r)}/snooze`),
     prTask: (r, b) => req('POST', `${prPath(r)}/task`, b),
     listPeople: () => req('GET', '/api/people'),
+    teams: () => req('GET', '/api/teams'),
     setPerson: (login, tags) => req('PUT', `/api/people/${encodeURIComponent(login)}`, { tags }),
     snoozeTask: (id, b) => req('POST', `/api/tasks/${id}/snooze`, b),
     unsnoozeTask: (id) => req('DELETE', `/api/tasks/${id}/snooze`),

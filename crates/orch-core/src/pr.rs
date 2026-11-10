@@ -141,6 +141,17 @@ pub struct TeamRef {
     pub slug: String,
 }
 
+/// One of my teams and its members, as listed by `GET /api/teams`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamView {
+    /// Forge id (`[[forge]] id`).
+    pub forge: String,
+    pub org: String,
+    pub slug: String,
+    /// Lowercased logins (excluding me); empty when unknown or over the size cap.
+    pub members: Vec<String>,
+}
+
 /// The members of one of my teams.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamMembers {
