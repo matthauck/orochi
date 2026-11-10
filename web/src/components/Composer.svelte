@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { completionsFor, interrupt, sendMessage, store, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
   import { canSendMessage, imageCountLabel, imageFiles, imageItems, planAdd } from '../lib/attachments';
-  import { queuedOf, restoreWithSnap } from '../lib/interrupt';
+  import { appendRestored, queuedOf, restoreWithSnap } from '../lib/interrupt';
   import { acceptSlash, filterSlash, moveSelection, slashTrigger } from '../lib/slash';
   import { splitCommentRefs } from '../lib/comments';
   import CommentChip from './CommentChip.svelte';
@@ -198,12 +198,22 @@
     addFiles(imgs, all.length > imgs.length ? 'Only image files can be attached' : undefined);
   }
 
+  let alive = true;
+  $effect(() => () => {
+    alive = false;
+  });
   async function send(steer = false) {
     if (!canSend) return;
     sending = true;
     const msg = text;
+    const id = task.id;
     const batch = [...pending];
     let ok = false;
+    // The box empties now, not when the daemon answers: typing on meanwhile (or switching tasks,
+    // which saves the draft) must not keep or lose text. A failed send gives the text back.
+    text = '';
+    saveDraft(id, '');
+    queueMicrotask(autosize);
     try {
       let failed = false;
       for (const p of batch) {
@@ -221,16 +231,21 @@
     } finally {
       sending = false;
     }
-    if (ok) {
-      lastSent[task.id] = msg;
-      text = '';
-      const sent = new Set(batch.map((p) => p.key));
-      for (const p of pending) if (sent.has(p.key)) URL.revokeObjectURL(p.url);
-      pending = pending.filter((p) => !sent.has(p.key));
-      showAttachError(null);
-      queueMicrotask(autosize);
-      el?.focus();
+    if (!ok) {
+      if (alive && task.id === id) {
+        text = appendRestored(msg, [text]);
+        queueMicrotask(autosize);
+      } else {
+        saveDraft(id, appendRestored(msg, [loadDraft(id)]));
+      }
+      return;
     }
+    lastSent[id] = msg;
+    const sent = new Set(batch.map((p) => p.key));
+    for (const p of pending) if (sent.has(p.key)) URL.revokeObjectURL(p.url);
+    pending = pending.filter((p) => !sent.has(p.key));
+    showAttachError(null);
+    if (alive) el?.focus();
   }
   function autosize() {
     if (!el) return;

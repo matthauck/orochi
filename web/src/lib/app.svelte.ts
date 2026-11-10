@@ -20,7 +20,7 @@ import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from '
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { reviewRequestActions } from './reviewrequest';
-import { queuedOf, snapBackPrompt } from './interrupt';
+import { queuedOf, refreshAfter, snapBackPrompt } from './interrupt';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
   AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, SnoozeBody, TaskDeleteSummary, TaskView,
@@ -394,7 +394,7 @@ async function fetchTask(id: string) {
   try {
     store.transcripts[id] ??= [];
     const list = store.transcripts[id];
-    const after = transcriptLoaded.has(id) ? Math.max(0, (list[list.length - 1]?.seq ?? 1) - 1) : 0;
+    const after = transcriptLoaded.has(id) ? refreshAfter(list) : 0;
     const [entries, turns, comments] = await Promise.all([
       fetchAllEntries((a, l) => api.transcript(id, a, l), after), api.turns(id), api.listComments(id),
     ]);
@@ -1061,11 +1061,11 @@ export async function completionsFor(taskId: string): Promise<Completions | null
 export async function interrupt(taskId: string) {
   // Snap back (like Claude Code): with nothing held and no assistant text since the last prompt,
   // that prompt goes back into the box. The agent already received it; the daemon cannot unsend.
-  const snap = snapBackPrompt(store.transcripts[taskId]);
   const r = await guard(api.interrupt(taskId));
   if (!r) return;
   const n = r.restored?.length ?? 0;
-  const snapped = n === 0 ? snap : null;
+  // Decided after the interrupt landed: an answer that arrived meanwhile means it is too late.
+  const snapped = n === 0 ? snapBackPrompt(store.transcripts[taskId]) : null;
   if (n || snapped) restoreToComposer(taskId, r.restored.map((m) => m.text), snapped);
   toast(
     n

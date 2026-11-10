@@ -16,6 +16,22 @@ export function queuedOf(entries: readonly TranscriptEntry[] | undefined): Resto
   return out;
 }
 
+/**
+ * `after` for an incremental transcript refresh: normally just before the last entry we have, but
+ * from before the oldest message still shown as queued. Delivery and withdrawal update that older
+ * entry in place, so a missed event (a dropped event stream) would otherwise leave it queued.
+ */
+export function refreshAfter(entries: readonly TranscriptEntry[]): number {
+  let after = Math.max(0, (entries[entries.length - 1]?.seq ?? 1) - 1);
+  for (const e of entries) {
+    if (e.type === 'user_message' && e.queued && !e.withdrawn) {
+      after = Math.min(after, Math.max(0, e.seq - 1));
+      break;
+    }
+  }
+  return after;
+}
+
 /** Put restored texts after what is already in the box, separated by a blank line. */
 export function appendRestored(current: string, texts: readonly string[]): string {
   const parts = [current.trimEnd(), ...texts.map((t) => t.trimEnd())].filter((p) => p.length > 0);

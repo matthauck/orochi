@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendRestored, DoubleKey, queuedOf, restoreWithSnap, snapBackPrompt } from './interrupt';
+import { appendRestored, DoubleKey, queuedOf, refreshAfter, restoreWithSnap, snapBackPrompt } from './interrupt';
 import type { TranscriptEntry } from './types';
 
 const um = (seq: number, text: string, queued: boolean, withdrawn?: boolean) =>
@@ -61,5 +61,19 @@ describe('restoreWithSnap', () => {
     expect(restoreWithSnap('draft', [], 'prompt')).toBe('draft\n\nprompt');
     expect(restoreWithSnap('my prompt here', [], 'prompt')).toBe('my prompt here');
     expect(restoreWithSnap('x', ['y'], null)).toBe('x\n\ny');
+  });
+});
+
+describe('refreshAfter', () => {
+  const um = (seq: number, queued = false, withdrawn = false) => ({ seq, type: 'user_message', text: 'x', queued, withdrawn }) as never;
+  const at = (seq: number) => ({ seq, type: 'assistant_text', message_id: 'm', text: 'y', partial: false }) as never;
+  it('resumes just before the last entry', () => {
+    expect(refreshAfter([])).toBe(0);
+    expect(refreshAfter([um(1), at(2), at(3)])).toBe(2);
+  });
+  it('re-reads from the oldest message still shown as queued', () => {
+    expect(refreshAfter([um(1), at(2), um(3, true), at(4), um(5, true), at(6)])).toBe(2);
+    // Withdrawn or delivered ones are settled.
+    expect(refreshAfter([um(1), um(3, false, true), at(6)])).toBe(5);
   });
 });
