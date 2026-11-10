@@ -157,7 +157,7 @@
 
 <svelte:window onkeydown={onKeydown} onpointerdown={() => which && cancelPending()} />
 
-<div class="app" class:show-pane={ui.mobilePane} class:list-hidden={ui.listHidden} class:dragging data-focus={ui.focus}
+<div class="app" class:show-pane={ui.mobilePane} class:list-hidden={ui.listHidden} class:dragging
   style:--list-w={ui.listW ? `min(${ui.listW}px, 60vw)` : undefined}>
   <header class="topbar">
     <button class="ghost sidebar-toggle" class:on={!ui.listHidden} onclick={() => setListHidden(!ui.listHidden)}
@@ -179,7 +179,7 @@
     <button class="ghost" onclick={() => (ui.help = true)} title="Keybindings (?)" aria-label="Keybindings">?</button>
   </header>
 
-  <aside class="list" aria-label="Work list" bind:this={listEl}>
+  <aside class="list" class:focused={ui.focus === 'list'} aria-label="Work list" bind:this={listEl}>
     <ListPanel />
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
     <div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize list (arrow keys; shift for larger steps; double-click resets)"
@@ -254,7 +254,7 @@
   .conn.ok { background: var(--ok); }
   .spacer { flex: 1; }
   .list { grid-area: list; border-right: 1px solid var(--border); overflow: hidden; min-height: 0; background: var(--bg-panel); position: relative; box-shadow: inset 0 2px 0 transparent; }
-  [data-focus='list'] .list { box-shadow: inset 0 2px 0 var(--accent); }
+  .list.focused { box-shadow: inset 0 2px 0 var(--accent); }
   .resizer {
     position: absolute; top: 0; bottom: 0; right: 0; width: 7px; cursor: col-resize; z-index: 6; touch-action: none;
     background: transparent; transition: background-color var(--ease);

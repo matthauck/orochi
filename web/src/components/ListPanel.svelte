@@ -484,7 +484,8 @@
   .row {
     display: flex; flex-direction: column; justify-content: center; gap: 1px; width: 100%; height: 56px; text-align: left;
     background: transparent; border: 0; border-radius: 0;
-    padding: 0 var(--sp-3) 0 14px; cursor: pointer; transition: background-color var(--ease); color: inherit; position: relative; contain: layout style;
+    padding: 0 var(--sp-3) 0 14px; cursor: pointer; transition: background-color var(--ease); color: inherit; position: relative;
+    content-visibility: auto; contain-intrinsic-size: auto 56px; /* off-screen rows skip style/layout/paint */
   }
   .row::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: transparent; }
   .row:hover { background: var(--ctl); }

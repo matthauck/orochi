@@ -325,6 +325,8 @@
   @keyframes blink { 50% { opacity: 0; } }
 
   /* tool calls: collapsed, one line each, chained into a single rail */
+  /* Long transcripts: off-screen entries skip style/layout/paint. Not the live ones (running tools flash, permission/question rings overflow the box). */
+  .user, .asst, .think, .sys, .tool:not(.run) { content-visibility: auto; contain-intrinsic-size: auto 44px; }
   .tool { border: 1px solid transparent; border-radius: var(--r); background: var(--bg-elev); }
   .tool.chain { margin-top: calc(3px - var(--sp-4)); } /* consecutive calls sit close together */
   .tool.err { border-color: color-mix(in srgb, var(--err) 50%, var(--border)); background: color-mix(in srgb, var(--err) 5%, var(--bg-elev)); }

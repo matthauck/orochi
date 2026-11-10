@@ -211,7 +211,16 @@
     const base = scroller.getBoundingClientRect().top;
     return [...scroller.querySelectorAll<HTMLElement>(sel)].map((el) => ({ el, top: el.getBoundingClientRect().top - base }));
   }
+  // One pass per frame: the pass reads every file's rect (twice), which is wasted work on a burst of scroll events.
+  let scrollRaf = 0;
   function onScroll() {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      scrollPass();
+    });
+  }
+  function scrollPass() {
     const o = offsets('[data-file]');
     let cur: string | null = o[0]?.el.dataset.file ?? null;
     for (const x of o) if (x.top <= 40) cur = x.el.dataset.file ?? cur;
