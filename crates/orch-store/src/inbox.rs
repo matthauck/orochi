@@ -181,8 +181,13 @@ impl Store {
         let links = self.pr_task_links().await?;
         let team_info = self.all_forge_team_info().await?;
         let conflicting = self.conflicting_prs().await?;
+        let archived = self.archived_repo_prs().await?;
         let mut items = Vec::new();
         for p in prs {
+            // A read-only (archived) repo: nothing to do about its PRs.
+            if archived.contains(&p.key()) {
+                continue;
+            }
             let tags = people
                 .get(&p.author.to_ascii_lowercase())
                 .cloned()

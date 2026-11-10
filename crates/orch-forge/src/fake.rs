@@ -151,6 +151,8 @@ impl Forge for FakeForge {
             .prs
             .values()
             .filter(|d| d.state == PrState::Open)
+            // Like GitHub's `archived:false` in every search.
+            .filter(|d| !d.repo_archived)
             .filter(|d| match q {
                 PrQuery::Author => d.author.eq_ignore_ascii_case(&me),
                 // Team requests aren't modelled per-user in the fake: any requested team counts.

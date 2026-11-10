@@ -317,6 +317,10 @@ pub struct PrDetail {
     pub deletions: u32,
     #[serde(default)]
     pub changed_files: u32,
+    /// The PR's repo is archived (read-only): nothing can change on it any more. Searches skip
+    /// archived repos, so such a PR is no longer tracked; clients keep it out of the inbox.
+    #[serde(default)]
+    pub repo_archived: bool,
     pub reviews: Vec<Review>,
     pub threads: Vec<ReviewThread>,
     pub comments: Vec<IssueComment>,

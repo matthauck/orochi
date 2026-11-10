@@ -790,18 +790,25 @@ impl AppState {
     ) -> ApiResult<()> {
         let forge_id = rt.cfg.id.clone();
         let mut removed = false;
+        let mut res = res;
+        let mut kept = Vec::new();
         for pr in &res.dropped {
             let key = PrKey::new(&forge_id, &pr.owner, &pr.repo, pr.number);
             let Some(row) = self.store.find_pr(&key).await? else {
                 continue;
             };
-            // Keep it when a task is attached to it.
+            // Keep it when a task is attached to it, updated to its last state (it is not
+            // polled any more, so a stale "CI failed" would otherwise stay forever).
             if self.pr_has_task(&row).await {
+                if let Some(d) = res.dropped_details.iter().find(|d| &d.pr == pr) {
+                    kept.push(d.clone());
+                }
                 continue;
             }
             self.store.delete_pr(&key).await?;
             removed = true;
         }
+        res.updated.extend(kept);
         // The PR or its whole repo no longer exists: forget it, task or not (there is nothing
         // left to show or poll).
         for pr in &res.gone {

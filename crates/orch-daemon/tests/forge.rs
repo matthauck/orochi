@@ -986,6 +986,34 @@ async fn task_notifications_and_task_snooze() {
 }
 
 #[tokio::test]
+async fn an_archived_repo_pr_leaves_the_inbox_even_with_a_task() {
+    let e = setup().await;
+    // My PR #1 of origin/proj (the local repo registered below), with changes requested.
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now());
+    d.reviews = vec![review(10, "bob", ReviewState::ChangesRequested)];
+    e.forge.set_pr(d.clone());
+    e.poll().await;
+    assert_eq!(e.inbox_prs().await, vec![("my_prs".to_string(), 1)]);
+    e.add_repo().await;
+    let (st, t) = e
+        .post(
+            "/api/prs/github/origin/proj/1/task",
+            json!({"kind": "review"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+
+    // The repo is archived (read-only): searches skip it, the PR is kept for its task but
+    // stored with its last state, and leaves the inbox.
+    d.repo_archived = true;
+    e.forge.set_pr(d);
+    e.poll().await;
+    assert_eq!(e.inbox_prs().await, vec![]);
+    let (st, pr) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(st, 200, "kept for the task: {pr}");
+}
+
+#[tokio::test]
 async fn open_review_task_checks_out_pr_head() {
     let e = setup().await;
     // PR #1 of origin/proj (the local repo registered below, full_name "origin/proj").

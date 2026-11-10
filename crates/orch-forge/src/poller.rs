@@ -48,6 +48,9 @@ pub struct PollResult {
     /// requested / not watched). They were removed from the poller state; the consumer should
     /// stop showing them (unless something else, e.g. a task, still references them).
     pub dropped: Vec<PrRef>,
+    /// The fresh detail of each `dropped` PR, so a consumer that keeps one (a task uses it)
+    /// stores its last state (e.g. `repo_archived`) instead of a stale one.
+    pub dropped_details: Vec<PrDetail>,
     /// Tracked PRs that no search matches any more and whose fetch says not found (the PR or
     /// its whole repo was deleted, or access was lost). Removed from the poller state; the
     /// consumer should forget them.
@@ -192,9 +195,14 @@ impl Poller {
         for (pr, r) in fetched {
             match r {
                 Ok(detail) => {
-                    if detail.state == PrState::Open && !matched.contains(&pr) {
+                    // Still open but no search matches it (archived repos are excluded from
+                    // searches; an archived repo's PR is dropped even while the index lags).
+                    if detail.state == PrState::Open
+                        && (!matched.contains(&pr) || detail.repo_archived)
+                    {
                         self.state.seen.remove(&pr);
                         result.dropped.push(pr);
+                        result.dropped_details.push(detail);
                         continue;
                     }
                     result.events.extend(diff_to_events(

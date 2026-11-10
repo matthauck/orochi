@@ -855,6 +855,14 @@ struct RawBranch {
     sha: String,
     #[serde(rename = "ref")]
     ref_: String,
+    #[serde(default)]
+    repo: Option<RawRepoMeta>,
+}
+
+#[derive(Deserialize)]
+struct RawRepoMeta {
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Deserialize)]
@@ -908,6 +916,7 @@ impl RawPull {
             mergeable_state: self.mergeable_state,
             head_sha: self.head.sha,
             head_ref: self.head.ref_,
+            repo_archived: self.base.repo.as_ref().is_some_and(|r| r.archived),
             base_ref: self.base.ref_,
             updated_at: self.updated_at,
             html_url: self.html_url,

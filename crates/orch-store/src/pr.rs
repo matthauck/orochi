@@ -236,6 +236,27 @@ impl Store {
         Ok(out)
     }
 
+    /// Open PRs whose repo is archived (stored detail `repo_archived`): read-only, so nothing
+    /// about them can be acted on; they stay out of the inbox.
+    pub async fn archived_repo_prs(&self) -> Result<std::collections::HashSet<PrKey>> {
+        let rows = sqlx::query(
+            "SELECT forge, owner, repo, number FROM prs
+             WHERE state = 'open' AND json_extract(detail, '$.repo_archived') = 1",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = std::collections::HashSet::new();
+        for r in rows {
+            out.insert(PrKey::new(
+                &r.try_get::<String, _>("forge")?,
+                &r.try_get::<String, _>("owner")?,
+                &r.try_get::<String, _>("repo")?,
+                r.try_get::<i64, _>("number")? as u64,
+            ));
+        }
+        Ok(out)
+    }
+
     /// Stored forge detail JSON by PR: every mirrored PR, or just `only`.
     pub async fn pr_details(
         &self,

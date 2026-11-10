@@ -18,5 +18,5 @@
   "requested_reviewers": [{"login": "mattmine", "id": 2}],
   "requested_teams": [{"slug": "platform", "name": "Platform"}],
   "head": {"label": "acme:retry", "ref": "retry", "sha": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"},
-  "base": {"label": "acme:main", "ref": "main", "sha": "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"}
+  "base": {"label": "acme:main", "ref": "main", "sha": "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222", "repo": {"full_name": "acme/widgets", "archived": false}}
 }

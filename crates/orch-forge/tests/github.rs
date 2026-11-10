@@ -131,6 +131,22 @@ async fn etag_cache_survives_export_import() {
 }
 
 #[tokio::test]
+async fn pr_detail_reads_the_repo_archived_flag() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    m.on(
+        "GET",
+        "/repos/acme/widgets/pulls/42",
+        Reply::json(&fx("pull.json").replace("\"archived\": false", "\"archived\": true")),
+    );
+    let d = forge(&m)
+        .pr_detail(&PrRef::new("acme", "widgets", 42))
+        .await
+        .unwrap();
+    assert!(d.repo_archived);
+}
+
+#[tokio::test]
 async fn pr_detail_parses_everything() {
     let m = Mock::start().await;
     register_detail(&m);
@@ -147,6 +163,7 @@ async fn pr_detail_parses_everything() {
     assert_eq!(d.head_sha, "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111");
     assert_eq!(d.head_ref, "retry");
     assert_eq!(d.base_ref, "main");
+    assert!(!d.repo_archived);
     assert_eq!(d.updated_at.to_rfc3339(), "2026-11-03T12:00:00+00:00");
     assert_eq!(d.requested_reviewers, vec!["mattmine"]);
     assert_eq!(d.requested_teams, vec!["platform"]);

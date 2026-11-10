@@ -137,6 +137,7 @@ Only `open` PRs. `snoozed` PRs/tasks are excluded. The inbox holds `my_prs` item
 
 - No linked task: unchanged (`task_id: null`).
 - Linked task, but the task has no inbox item of its own: the PR row stays, with `task_id` set to the task (clients open the task, not the PR).
+- PRs of an archived (read-only) repo are never inbox items (`PrDetail.repo_archived`, from the REST pull's `base.repo.archived`). Searches already skip archived repos (`archived:false`), so such a PR falls out of the poll; one a task still uses is kept with its last fetched state instead of the stale one. A repo locked for migration is not archived and has no flag for it: snooze its PRs "until new activity".
 - Linked task that also has item(s) in the inbox (pending permission, needs input, error): the PR row is dropped. The task's item(s) stay in `agent_needs_me` and gain `pr` (the key) and `reason: "review_requested"`; their `kind`, `id`, `since`, `title` and `group` are unchanged. A task item with `pr` set is still a task item (`task_id` set).
 - Snooze: a snoozed PR contributes nothing (the task item then has `pr: null`). A snoozed task hides its own item, so the PR row shows with `task_id` set.
 
