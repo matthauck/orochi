@@ -33,9 +33,10 @@ pub use push::{
     PushSummary,
 };
 pub use repo::{
-    add_repo, branch_in_other_worktree, checked_out_branches, current_branch,
-    detect_default_branch, discover, ensure_pool, list_slots, Hooks, RepoConfig, RepoInfo,
-    SlotInfo, REFSPEC,
+    add_repo, add_repo_with_progress, branch_in_other_worktree, checked_out_branches,
+    cleanup_partial, current_branch, detect_default_branch, discover, ensure_pool,
+    ensure_pool_with_progress, is_complete_layout, list_slots, parse_progress_line, plan_repo,
+    CloneProgress, CloneStep, Hooks, RepoConfig, RepoInfo, RepoLayout, SlotInfo, REFSPEC,
 };
 pub use slot::{
     fetch, fetch_pr_head, live_base, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr,

@@ -753,18 +753,27 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
             }
             let v = client.call("POST", "/api/repos", Some(body)).await?;
             println!(
-                "added {} ({}) with {} slots at {}",
+                "added {} ({}), cloning in the background to {} (see `orch repo list`)",
                 v["repo"]["name"].as_str().unwrap_or("?"),
                 v["repo"]["id"].as_str().unwrap_or("?"),
-                v["slots"].as_array().map_or(0, Vec::len),
                 v["repo"]["root_path"].as_str().unwrap_or("?"),
             );
         }
         RepoCommand::List => {
             let v = client.call("GET", "/api/repos", None).await?;
             for r in v.as_array().into_iter().flatten() {
+                let status = match r["clone"]["state"].as_str() {
+                    Some("cloning") => format!(
+                        " [cloning {}]",
+                        r["clone"]["percent"]
+                            .as_u64()
+                            .map_or(String::new(), |p| format!("{p}%"))
+                    ),
+                    Some(_) => " [clone failed]".to_string(),
+                    None => String::new(),
+                };
                 println!(
-                    "{}  {:<20} {:<12} {}",
+                    "{}  {:<20} {:<12} {}{status}",
                     r["id"].as_str().unwrap_or(""),
                     r["name"].as_str().unwrap_or(""),
                     r["default_branch"].as_str().unwrap_or(""),

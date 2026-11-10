@@ -194,8 +194,21 @@ impl Env {
                 json!({"remote_url": self.remote.display().to_string()}),
             )
             .await;
-        assert_eq!(st, 201, "{v}");
-        v["repo"]["id"].as_str().unwrap().to_string()
+        assert_eq!(st, 202, "{v}");
+        let id = v["repo"]["id"].as_str().unwrap().to_string();
+        for _ in 0..400 {
+            let (_, list) = self.get("/api/repos").await;
+            let ready = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == id.as_str() && r.get("clone").is_none());
+            if ready {
+                return id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for the clone");
     }
 
     async fn firings(&self) -> Vec<Value> {

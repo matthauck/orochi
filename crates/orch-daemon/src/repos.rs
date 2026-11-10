@@ -1,10 +1,27 @@
-//! Repo registration and discovery.
+//! Repo registration, background cloning and discovery.
+//!
+//! `POST /api/repos` registers the repo at once (`Repo.clone = cloning`) and clones it in a
+//! detached task, so a client disconnect cannot cancel the clone. Live progress is kept in
+//! memory (`AppState.clones`); the database only records `cloning` / `failed` (+ error), which
+//! is what a restart sees: repos still `cloning` get their clone restarted ([`resume_clones`]).
 
 use crate::error::{ApiError, ApiResult};
-use crate::state::AppState;
-use orch_core::{now, Event, Repo, RepoId, Slot, SlotId, SlotState};
-use orch_git::RepoInfo;
+use crate::state::{lock, AppState};
+use orch_core::{
+    now, CloneState, Event, Repo, RepoClone, RepoId, Slot, SlotId, SlotState, StartPhase,
+};
+use orch_git::{CloneProgress, CloneStep, RepoInfo};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+
+/// Most `repo_clone_progress` events per repo are published at this interval (phase changes
+/// are always published).
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Placeholder `default_branch` while a repo is cloning: empty until git reports the real one.
+pub const PENDING_DEFAULT_BRANCH: &str = "";
 
 /// Expand a leading `~/` using $HOME.
 pub fn expand_home(p: &Path) -> PathBuf {
@@ -14,6 +31,28 @@ pub fn expand_home(p: &Path) -> PathBuf {
         }
     }
     p.to_path_buf()
+}
+
+/// A repo being cloned: its live progress and the signal tasks wait on.
+pub(crate) struct CloneEntry {
+    pub clone: RepoClone,
+    /// `None` while running; `Some(Ok)` when the repo is ready, `Some(Err(text))` on failure.
+    pub done: watch::Sender<Option<Result<(), String>>>,
+}
+
+fn slots_of(repo_id: &RepoId, info: &RepoInfo) -> Vec<Slot> {
+    info.slots
+        .iter()
+        .map(|s| Slot {
+            id: SlotId::new(),
+            repo_id: repo_id.clone(),
+            name: s.name.clone(),
+            path: s.path.clone(),
+            state: SlotState::Free,
+            leased_task: None,
+            last_reset: None,
+        })
+        .collect()
 }
 
 fn to_model(info: &RepoInfo, pool_size: u32) -> (Repo, Vec<Slot>) {
@@ -28,26 +67,42 @@ fn to_model(info: &RepoInfo, pool_size: u32) -> (Repo, Vec<Slot>) {
         forge_id: None,
         pool_size,
         created_at: now(),
+        clone: None,
     };
-    let slots = info
-        .slots
-        .iter()
-        .map(|s| Slot {
-            id: SlotId::new(),
-            repo_id: repo.id.clone(),
-            name: s.name.clone(),
-            path: s.path.clone(),
-            state: SlotState::Free,
-            leased_task: None,
-            last_reset: None,
-        })
-        .collect();
+    let slots = slots_of(&repo.id, info);
     (repo, slots)
+}
+
+fn phase_of(step: CloneStep) -> orch_core::ClonePhase {
+    match step {
+        CloneStep::Clone => orch_core::ClonePhase::Clone,
+        CloneStep::Fetch => orch_core::ClonePhase::Fetch,
+        CloneStep::Worktrees => orch_core::ClonePhase::Worktrees,
+    }
 }
 
 impl AppState {
     fn repos_root(&self) -> PathBuf {
         expand_home(&self.config().repos_root)
+    }
+
+    /// The repo as clients see it: the stored row plus live clone progress.
+    pub(crate) fn overlay_clone(&self, mut repo: Repo) -> Repo {
+        if let Some(e) = lock(&self.clones).get(&repo.id) {
+            repo.clone = Some(e.clone.clone());
+        }
+        repo
+    }
+
+    /// `GET /api/repos`.
+    pub async fn list_repos_view(&self) -> ApiResult<Vec<Repo>> {
+        Ok(self
+            .store
+            .list_repos()
+            .await?
+            .into_iter()
+            .map(|r| self.overlay_clone(r))
+            .collect())
     }
 
     async fn persist_repo(&self, info: &RepoInfo, pool_size: u32) -> ApiResult<(Repo, Vec<Slot>)> {
@@ -56,13 +111,17 @@ impl AppState {
         for s in &slots {
             self.store.insert_slot(s).await?;
         }
-        // WorktreeCreate/Remove hooks right away, so a plain `claude` run there uses the pool.
-        self.install_clone_hooks(&repo, &repo.root_path);
-        for s in slots.iter().filter(|s| s.path.exists()) {
-            self.install_clone_hooks(&repo, &s.path);
-        }
+        self.install_repo_hooks(&repo, &slots);
         self.publish(Event::RepoUpdated { repo: repo.clone() });
         Ok((repo, slots))
+    }
+
+    /// WorktreeCreate/Remove hooks right away, so a plain `claude` run there uses the pool.
+    fn install_repo_hooks(&self, repo: &Repo, slots: &[Slot]) {
+        self.install_clone_hooks(repo, &repo.root_path);
+        for s in slots.iter().filter(|s| s.path.exists()) {
+            self.install_clone_hooks(repo, &s.path);
+        }
     }
 
     /// Refuse a remote whose host is a configured forge and whose owner is on its exclude list.
@@ -84,9 +143,10 @@ impl AppState {
         Ok(())
     }
 
-    /// Bare-clone `remote_url`, create the slot pool and register it.
+    /// Register `remote_url` and start cloning it in the background; returns at once with the
+    /// repo (`clone.state = cloning`) and no slots. A URL whose earlier clone failed is retried.
     pub async fn add_repo(
-        &self,
+        self: &Arc<Self>,
         remote_url: &str,
         pool_size: Option<u32>,
     ) -> ApiResult<(Repo, Vec<Slot>)> {
@@ -94,24 +154,361 @@ impl AppState {
         if remote_url.is_empty() {
             return Err(ApiError::BadRequest("remote_url must not be empty".into()));
         }
-        if self.store.find_repo_by_remote(remote_url).await?.is_some() {
+        self.check_remote_not_excluded(remote_url)?;
+        let layout = orch_git::plan_repo(remote_url, &self.repos_root())?;
+        if let Some(existing) = self.store.find_repo_by_remote(remote_url).await? {
+            let failed = existing.clone.as_ref().map(|c| c.state) == Some(CloneState::Failed);
+            if !failed || lock(&self.clones).contains_key(&existing.id) {
+                return Err(ApiError::Conflict(format!(
+                    "repo {remote_url} already registered"
+                )));
+            }
+            // Retry: reset to cloning and clone again (leftovers are cleaned by the clone).
+            if let Some(p) = pool_size {
+                self.store
+                    .set_repo_pool_size(&existing.id, p.max(1))
+                    .await?;
+            }
+            let c = fresh_clone();
+            self.store.set_repo_clone(&existing.id, Some(&c)).await?;
+            let repo = self.store.get_repo(&existing.id).await?;
+            self.publish(Event::RepoUpdated {
+                repo: Repo {
+                    clone: Some(c),
+                    ..repo.clone()
+                },
+            });
+            self.begin_clone(&repo);
+            return Ok((self.overlay_clone(repo), vec![]));
+        }
+        let known = self.store.list_repos().await?;
+        if let Some(r) = known.iter().find(|r| r.root_path == layout.root_path) {
             return Err(ApiError::Conflict(format!(
-                "repo {remote_url} already registered"
+                "{} is already registered as {}",
+                layout.root_path.display(),
+                r.remote_url
             )));
         }
-        self.check_remote_not_excluded(remote_url)?;
+        // A leftover of an interrupted orch clone (no `.orch/repo.toml`) is cleaned by the clone
+        // itself; a complete layout without a row belongs to `discover`.
+        if layout.bare_path.exists() && orch_git::is_complete_layout(&layout.root_path) {
+            return Err(ApiError::Conflict(format!(
+                "{} already exists on disk; use repo discover to import it",
+                layout.root_path.display()
+            )));
+        }
         let pool = pool_size.unwrap_or(self.config().pool_size).max(1);
-        let mut info = orch_git::add_repo(remote_url, &self.repos_root(), pool).await?;
-        // Keep the URL the user typed as the identity (git may normalise it).
-        info.remote_url = remote_url.to_string();
-        let out = self.persist_repo(&info, pool).await?;
+        let repo = Repo {
+            id: RepoId::new(),
+            name: layout.name.clone(),
+            full_name: Some(layout.full_name.clone()),
+            root_path: layout.root_path.clone(),
+            bare_path: layout.bare_path.clone(),
+            // The URL the user typed is the identity (git may normalise it).
+            remote_url: remote_url.to_string(),
+            default_branch: PENDING_DEFAULT_BRANCH.to_string(),
+            forge_id: None,
+            pool_size: pool,
+            created_at: now(),
+            clone: Some(fresh_clone()),
+        };
+        self.store.insert_repo(&repo).await?;
+        self.begin_clone(&repo);
+        let repo = self.overlay_clone(repo);
+        self.publish(Event::RepoUpdated { repo: repo.clone() });
+        Ok((repo, vec![]))
+    }
+
+    /// Register the clone's in-memory state and run it in a detached task.
+    fn begin_clone(self: &Arc<Self>, repo: &Repo) {
+        let (tx, _rx) = watch::channel(None);
+        lock(&self.clones).insert(
+            repo.id.clone(),
+            CloneEntry {
+                clone: fresh_clone(),
+                done: tx,
+            },
+        );
+        let this = self.clone();
+        let repo = repo.clone();
+        tokio::spawn(async move { this.run_clone(repo).await });
+    }
+
+    /// Daemon start: restart the clone of every repo still marked `cloning`.
+    pub async fn resume_clones(self: &Arc<Self>) {
+        let repos = match self.store.list_repos().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "list repos failed");
+                return;
+            }
+        };
+        for repo in repos {
+            let cloning = repo.clone.as_ref().map(|c| c.state) == Some(CloneState::Cloning);
+            if cloning && !lock(&self.clones).contains_key(&repo.id) {
+                tracing::info!(repo = %repo.name, "restarting interrupted clone");
+                self.begin_clone(&repo);
+            }
+        }
+    }
+
+    async fn run_clone(self: Arc<Self>, repo: Repo) {
+        match self.do_clone(&repo).await {
+            Ok(info) => self.finish_clone_ok(&repo, &info).await,
+            Err(msg) => self.finish_clone_failed(&repo, msg).await,
+        }
+    }
+
+    /// The git work: clean a partial directory, then clone with progress (or adopt a layout
+    /// that was completed just before a crash).
+    async fn do_clone(self: &Arc<Self>, repo: &Repo) -> Result<RepoInfo, String> {
+        let gate = lock(&self.clone_gate).clone();
+        if let Some(g) = gate {
+            if let Ok(p) = g.acquire().await {
+                p.forget();
+            }
+        }
+        let root = self.repos_root();
+        let layout = orch_git::plan_repo(&repo.remote_url, &root).map_err(|e| e.to_string())?;
+        if layout.root_path != repo.root_path {
+            return Err(format!(
+                "repos_root changed since the repo was added ({} is not {})",
+                repo.root_path.display(),
+                layout.root_path.display()
+            ));
+        }
+        let pool = repo.pool_size.max(1);
+        if orch_git::is_complete_layout(&layout.root_path) && layout.bare_path.is_dir() {
+            let spec = orch_git::parse_remote_url(&repo.remote_url).map_err(|e| e.to_string())?;
+            let mut info = RepoInfo::load(&layout.root_path, &spec)
+                .await
+                .map_err(|e| e.to_string())?;
+            info.slots = orch_git::ensure_pool(&info, pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(info);
+        }
+        orch_git::cleanup_partial(&layout.root_path);
+        let this = self.clone();
+        let id = repo.id.clone();
+        let last: std::sync::Mutex<(Option<Instant>, Option<orch_core::ClonePhase>)> =
+            std::sync::Mutex::new((None, None));
+        orch_git::add_repo_with_progress(&repo.remote_url, &root, pool, move |p| {
+            this.on_clone_progress(&id, p, &last)
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    fn on_clone_progress(
+        &self,
+        id: &RepoId,
+        p: CloneProgress,
+        last: &std::sync::Mutex<(Option<Instant>, Option<orch_core::ClonePhase>)>,
+    ) {
+        let phase = phase_of(p.step);
+        let snapshot = {
+            let mut m = lock(&self.clones);
+            let Some(e) = m.get_mut(id) else { return };
+            e.clone.phase = Some(phase);
+            e.clone.message = p.message;
+            e.clone.percent = p.percent;
+            e.clone.clone()
+        };
+        let mut l = lock(last);
+        let phase_changed = l.1 != Some(phase);
+        if phase_changed
+            || l.0
+                .map(|t| t.elapsed() >= PROGRESS_INTERVAL)
+                .unwrap_or(true)
+        {
+            *l = (Some(Instant::now()), Some(phase));
+            drop(l);
+            self.publish(Event::RepoCloneProgress {
+                repo_id: id.clone(),
+                clone: snapshot,
+            });
+        }
+    }
+
+    async fn finish_clone_ok(&self, repo: &Repo, info: &RepoInfo) {
+        let slots = slots_of(&repo.id, info);
+        let res: ApiResult<Repo> = async {
+            // A restart may find slots a previous attempt already registered.
+            let have = self.store.list_slots(&repo.id).await?;
+            for s in slots
+                .iter()
+                .filter(|s| !have.iter().any(|h| h.name == s.name))
+            {
+                self.store.insert_slot(s).await?;
+            }
+            self.store
+                .finish_repo_clone(&repo.id, &info.default_branch)
+                .await?;
+            Ok(self.store.get_repo(&repo.id).await?)
+        }
+        .await;
+        let ready = match res {
+            Ok(r) => r,
+            Err(e) => {
+                self.finish_clone_failed(repo, format!("registering the clone failed: {e}"))
+                    .await;
+                return;
+            }
+        };
+        self.install_repo_hooks(&ready, &slots);
+        let done = lock(&self.clones).remove(&repo.id).map(|e| e.done);
+        self.publish(Event::RepoUpdated {
+            repo: ready.clone(),
+        });
         self.audit(
             "repo_added",
-            Some(out.0.id.as_str()),
-            serde_json::json!({"remote_url": remote_url}),
+            Some(repo.id.as_str()),
+            serde_json::json!({"remote_url": repo.remote_url}),
         )
         .await;
-        Ok(out)
+        let name = ready.full_name.clone().unwrap_or(ready.name.clone());
+        self.publish(Event::Notification {
+            kind: "repo_ready".into(),
+            title: format!("Repo ready: {name}"),
+            body: format!("{name} is cloned; start a task there."),
+            route: "#/inbox".into(),
+            priority: 3,
+        });
+        if let Some(d) = done {
+            d.send_replace(Some(Ok(())));
+        }
+    }
+
+    async fn finish_clone_failed(&self, repo: &Repo, msg: String) {
+        tracing::warn!(repo = %repo.name, error = %msg, "clone failed");
+        let (started_at, done) = match lock(&self.clones).remove(&repo.id) {
+            Some(e) => (e.clone.started_at, Some(e.done)),
+            None => (now(), None),
+        };
+        let failed = RepoClone {
+            state: CloneState::Failed,
+            phase: None,
+            message: None,
+            percent: None,
+            error: Some(msg.clone()),
+            started_at,
+        };
+        if let Err(e) = self.store.set_repo_clone(&repo.id, Some(&failed)).await {
+            tracing::warn!(error = %e, "recording the clone failure failed");
+        }
+        self.publish(Event::RepoUpdated {
+            repo: Repo {
+                clone: Some(failed),
+                ..repo.clone()
+            },
+        });
+        let name = repo.full_name.clone().unwrap_or(repo.name.clone());
+        self.publish(Event::Notification {
+            kind: "repo_clone_failed".into(),
+            title: format!("Repo clone failed: {name}"),
+            body: msg.clone(),
+            route: "#/inbox".into(),
+            priority: 4,
+        });
+        if let Some(d) = done {
+            d.send_replace(Some(Err(msg)));
+        }
+    }
+
+    /// `DELETE /api/repos/:id`: forget a repo whose clone failed and clean its partial dir.
+    pub async fn remove_failed_repo(&self, id: &RepoId) -> ApiResult<()> {
+        let repo = self.store.get_repo(id).await?;
+        let failed = repo.clone.as_ref().map(|c| c.state) == Some(CloneState::Failed);
+        if !failed || lock(&self.clones).contains_key(id) {
+            return Err(ApiError::Conflict(
+                "only a failed clone can be removed".into(),
+            ));
+        }
+        if self.store.repo_has_tasks(id).await? {
+            return Err(ApiError::Conflict(
+                "the repo has tasks; they must be removed first".into(),
+            ));
+        }
+        // Only a partial layout is ever deleted, and only inside the repo's own root.
+        if !orch_git::is_complete_layout(&repo.root_path) {
+            orch_git::cleanup_partial(&repo.root_path);
+        }
+        self.store.delete_repo(id).await?;
+        self.publish(Event::RepoRemoved {
+            repo_id: id.clone(),
+        });
+        self.audit(
+            "repo_removed",
+            Some(id.as_str()),
+            serde_json::json!({"remote_url": repo.remote_url}),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// The `starting` phase of a task created now on `repo_id`.
+    pub(crate) async fn initial_start_phase(&self, repo_id: &RepoId) -> StartPhase {
+        match self.store.find_repo(repo_id).await {
+            Ok(Some(r)) if r.clone.is_some() => StartPhase::Clone,
+            _ => StartPhase::Worktree,
+        }
+    }
+
+    /// Wait until the task's repo has finished cloning. False (after recording the start
+    /// failure) when the clone failed or the repo is gone.
+    pub(crate) async fn await_repo_ready(self: &Arc<Self>, task: &orch_core::Task) -> bool {
+        loop {
+            let repo = match self.store.find_repo(&task.repo_id).await {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    self.set_start_phase(&task.id, None).await;
+                    self.fail_start(task, "the repo was removed".into()).await;
+                    return false;
+                }
+                Err(e) => {
+                    self.set_start_phase(&task.id, None).await;
+                    self.fail_start(task, e.to_string()).await;
+                    return false;
+                }
+            };
+            let Some(clone) = repo.clone else {
+                self.set_start_phase(&task.id, Some(StartPhase::Worktree))
+                    .await;
+                return true;
+            };
+            if clone.state == CloneState::Failed {
+                self.set_start_phase(&task.id, None).await;
+                let why = clone.error.unwrap_or_else(|| "unknown error".into());
+                self.fail_start(task, format!("cloning the repo failed: {why}"))
+                    .await;
+                return false;
+            }
+            self.set_start_phase(&task.id, Some(StartPhase::Clone))
+                .await;
+            let rx = lock(&self.clones).get(&repo.id).map(|e| e.done.subscribe());
+            match rx {
+                Some(mut rx) => {
+                    let outcome = loop {
+                        if let Some(o) = rx.borrow_and_update().clone() {
+                            break Some(o);
+                        }
+                        if rx.changed().await.is_err() {
+                            break None;
+                        }
+                    };
+                    if let Some(Err(msg)) = outcome {
+                        self.set_start_phase(&task.id, None).await;
+                        self.fail_start(task, format!("cloning the repo failed: {msg}"))
+                            .await;
+                        return false;
+                    }
+                    // Ready (or the sender vanished): re-read the row.
+                }
+                // Marked cloning but not running (yet): look again shortly.
+                None => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
     }
 
     /// Import bare layouts found under `path` (default: repos_root).
@@ -124,6 +521,7 @@ impl AppState {
         let mut imported = Vec::new();
         let mut already = 0;
         for info in found {
+            // Roots of repos still cloning (or failed) are theirs, whatever is on disk yet.
             let dup = known
                 .iter()
                 .chain(imported.iter())
@@ -137,5 +535,16 @@ impl AppState {
             imported.push(repo);
         }
         Ok((imported, already))
+    }
+}
+
+fn fresh_clone() -> RepoClone {
+    RepoClone {
+        state: CloneState::Cloning,
+        phase: None,
+        message: None,
+        percent: None,
+        error: None,
+        started_at: now(),
     }
 }

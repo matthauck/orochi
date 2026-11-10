@@ -128,6 +128,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     let protected = Router::new()
         // repos
         .route("/api/repos", get(repos::list).post(repos::add))
+        .route("/api/repos/{id}", axum::routing::delete(repos::remove))
         .route("/api/repos/discover", post(repos::discover))
         .route("/api/repos/{id}/slots", get(repos::slots))
         // tasks

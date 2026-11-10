@@ -21,6 +21,7 @@ async fn mk_repo(s: &Store, name: &str, url: &str) -> Repo {
         forge_id: None,
         pool_size: 3,
         created_at: now(),
+        clone: None,
     };
     s.insert_repo(&repo).await.unwrap();
     repo
@@ -70,6 +71,32 @@ async fn repos_crud_and_conflict() {
     ));
     s.set_repo_pool_size(&repo.id, 5).await.unwrap();
     assert_eq!(s.get_repo(&repo.id).await.unwrap().pool_size, 5);
+
+    // clone state: set, read back, finish, delete
+    let failed = orch_core::RepoClone {
+        state: orch_core::CloneState::Failed,
+        phase: None,
+        message: None,
+        percent: None,
+        error: Some("boom".into()),
+        started_at: now(),
+    };
+    s.set_repo_clone(&repo.id, Some(&failed)).await.unwrap();
+    let got = s.get_repo(&repo.id).await.unwrap().clone.unwrap();
+    assert_eq!(got.state, orch_core::CloneState::Failed);
+    assert_eq!(got.error.as_deref(), Some("boom"));
+    s.finish_repo_clone(&repo.id, "trunk").await.unwrap();
+    let got = s.get_repo(&repo.id).await.unwrap();
+    assert!(got.clone.is_none());
+    assert_eq!(got.default_branch, "trunk");
+    assert!(!s.repo_has_tasks(&repo.id).await.unwrap());
+    s.delete_repo(&repo.id).await.unwrap();
+    assert!(s.find_repo(&repo.id).await.unwrap().is_none());
+    assert!(matches!(
+        s.delete_repo(&repo.id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    s.insert_repo(&repo).await.unwrap();
     assert!(matches!(
         s.get_repo(&RepoId::new()).await,
         Err(StoreError::NotFound(_))

@@ -90,7 +90,13 @@ impl AppState {
         if req.prompt.trim().is_empty() {
             return Err(ApiError::BadRequest("prompt must not be empty".into()));
         }
-        self.store.get_repo(&req.repo_id).await?;
+        let repo = self.store.get_repo(&req.repo_id).await?;
+        if repo.clone.as_ref().map(|c| c.state) == Some(orch_core::CloneState::Failed) {
+            return Err(ApiError::BadRequest(format!(
+                "cloning {} failed; retry adding the repo or remove it first",
+                repo.full_name.as_deref().unwrap_or(&repo.name)
+            )));
+        }
         if let Some(h) = &req.harness {
             if valid_harness(h).is_none() {
                 return Err(ApiError::BadRequest(format!(
@@ -123,8 +129,8 @@ impl AppState {
         let task = self.store.create_task(&new).await?;
         // Held from here (the task becomes visible below) until its session has been spawned.
         let activation = self.begin_activation(&task.id);
-        self.store
-            .set_starting(&task.id, Some(orch_core::StartPhase::Worktree));
+        let phase = self.initial_start_phase(&task.repo_id).await;
+        self.store.set_starting(&task.id, Some(phase));
         let entry = self
             .store
             .append_transcript(

@@ -20,7 +20,7 @@ orch doctor       # in another terminal (or ./target/debug/orch doctor): checks 
 `make run` stays in the foreground; Ctrl-C (or `make stop` / `orch stop` from another terminal) stops the daemon. Then add a repo and start a task (use `./target/debug/orch` or put `target/debug` on your PATH):
 
 ```sh
-orch repo add git@github.com:you/project.git     # bare clone + 3 worktree slots
+orch repo add git@github.com:you/project.git     # bare clone (in the background) + 3 worktree slots
 orch task new --repo project "Fix the flaky test in tests/net.rs"
 ```
 

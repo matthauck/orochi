@@ -618,6 +618,12 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             Some(r) => *r = repo,
             None => m.repos.push(repo),
         },
+        Event::RepoCloneProgress { repo_id, clone } => {
+            if let Some(r) = m.repos.iter_mut().find(|r| r.id == repo_id) {
+                r.clone = Some(clone);
+            }
+        }
+        Event::RepoRemoved { repo_id } => m.repos.retain(|r| r.id != repo_id),
         Event::PrUpdated { pr } => {
             let k = pr_key(&pr);
             match m.prs.iter_mut().find(|p| pr_key(p) == k) {
@@ -2465,6 +2471,49 @@ pub(crate) mod tests {
         v["starting"] = json!("agent");
         let t: TaskView = serde_json::from_value(v).unwrap();
         assert_eq!(task_badge(&t), ("starting".into(), Tone::Agent));
+        let mut v = task_json("T9", "t", "agent", None, 0);
+        v["starting"] = json!("clone");
+        let t: TaskView = serde_json::from_value(v).unwrap();
+        assert_eq!(task_badge(&t), ("waiting for clone".into(), Tone::Agent));
+    }
+
+    #[test]
+    fn clone_progress_events_update_repos() {
+        use crate::model::clone_label;
+        let repo: orch_core::Repo = serde_json::from_value(json!({
+            "id": "R1", "name": "orch", "full_name": "o/orch", "root_path": "/r", "bare_path": "/r/.bare",
+            "remote_url": "u", "default_branch": "", "forge_id": null, "pool_size": 2,
+            "created_at": "2026-11-05T10:00:00Z",
+            "clone": {"state": "cloning", "started_at": "2026-11-05T10:00:00Z"}
+        }))
+        .unwrap();
+        let mut m = sample_model();
+        m.repos.clear();
+        m.repos.push(repo.clone());
+        assert_eq!(clone_label(&m.repos[0]).as_deref(), Some("cloning"));
+        let clone: orch_core::RepoClone = serde_json::from_value(json!({
+            "state": "cloning", "phase": "clone", "message": "Receiving objects", "percent": 43,
+            "started_at": "2026-11-05T10:00:00Z"
+        }))
+        .unwrap();
+        update(
+            &mut m,
+            Msg::Server(Event::RepoCloneProgress {
+                repo_id: repo.id.clone(),
+                clone,
+            }),
+        );
+        assert_eq!(
+            clone_label(&m.repos[0]).as_deref(),
+            Some("cloning 43% Receiving objects")
+        );
+        update(
+            &mut m,
+            Msg::Server(Event::RepoRemoved {
+                repo_id: repo.id.clone(),
+            }),
+        );
+        assert!(m.repos.is_empty());
     }
 
     #[test]

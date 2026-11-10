@@ -236,8 +236,33 @@ impl Env {
                 json!({"remote_url": self.remote.display().to_string()}),
             )
             .await;
-        assert_eq!(st, 201, "{v}");
-        v
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["repo"]["clone"]["state"], "cloning");
+        self.wait_repo_ready(v["repo"]["id"].as_str().unwrap())
+            .await
+    }
+
+    /// Wait for the background clone of `id` to finish; the repo and its slots.
+    async fn wait_repo_ready(&self, id: &str) -> Value {
+        for _ in 0..400 {
+            let (_, list) = self.get("/api/repos").await;
+            let repo = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+                .clone();
+            match repo["clone"]["state"].as_str() {
+                None => {
+                    let (_, slots) = self.get(&format!("/api/repos/{id}/slots")).await;
+                    return json!({"repo": repo, "slots": slots});
+                }
+                Some("failed") => panic!("clone failed: {repo}"),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        panic!("timed out waiting for the clone of {id}");
     }
 }
 

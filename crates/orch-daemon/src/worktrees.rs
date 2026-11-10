@@ -82,6 +82,10 @@ impl AppState {
                 p.forget();
             }
         }
+        // A repo that is still being cloned: wait for it (`starting = clone`).
+        if !self.await_repo_ready(&task).await {
+            return;
+        }
         if !want_slot {
             self.launch_in_main(task, activation).await;
             return;
@@ -104,7 +108,7 @@ impl AppState {
     }
 
     /// Record a start failure: a session in `errored` state plus a transcript note.
-    async fn fail_start(self: &Arc<Self>, task: &Task, msg: String) {
+    pub(crate) async fn fail_start(self: &Arc<Self>, task: &Task, msg: String) {
         let harness = self.harness_name_for(task).await;
         let Ok(session) = self.store.create_session(&task.id, &harness).await else {
             return;
@@ -126,7 +130,7 @@ impl AppState {
         // Leftovers of an interrupted slot deletion.
         if let Ok(repos) = self.store.list_repos().await {
             tokio::spawn(async move {
-                for r in repos {
+                for r in repos.into_iter().filter(|r| r.clone.is_none()) {
                     if let Err(e) =
                         orch_git::purge_all_trash(&r.bare_path, &r.root_path.join("wt")).await
                     {
@@ -150,8 +154,8 @@ impl AppState {
                 Ok(None) => {
                     let want = task.kind == TaskKind::Review || task.pr_number.is_some();
                     let activation = self.begin_activation(&task.id);
-                    self.store
-                        .set_starting(&task.id, Some(orch_core::StartPhase::Worktree));
+                    let phase = self.initial_start_phase(&task.repo_id).await;
+                    self.store.set_starting(&task.id, Some(phase));
                     let this = self.clone();
                     tokio::spawn(async move {
                         this.start_task(task, want, activation).await;
@@ -1045,6 +1049,9 @@ impl AppState {
             return;
         };
         for repo in repos {
+            if repo.clone.is_some() {
+                continue; // still cloning (or failed): nothing to hook yet
+            }
             if repo.root_path.is_dir() {
                 self.install_clone_hooks(&repo, &repo.root_path);
             }

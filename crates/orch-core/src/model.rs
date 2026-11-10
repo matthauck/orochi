@@ -43,6 +43,42 @@ pub struct Repo {
     pub forge_id: Option<String>,
     pub pool_size: u32,
     pub created_at: Timestamp,
+    /// Background clone status; `None` once the repo is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<RepoClone>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloneState {
+    Cloning,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClonePhase {
+    Clone,
+    Fetch,
+    Worktrees,
+}
+
+/// Progress of a repo that is still being cloned (or whose clone failed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoClone {
+    pub state: CloneState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<ClonePhase>,
+    /// git's progress label, e.g. "Receiving objects", "Resolving deltas", or "worktree 01".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 0..=100 within the current step when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    /// Failed: git stderr / error text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

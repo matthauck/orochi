@@ -168,8 +168,102 @@ pub async fn detect_default_branch(bare: &Path) -> Result<String> {
     Ok(head)
 }
 
+/// Which step of [`add_repo_with_progress`] is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloneStep {
+    Clone,
+    Fetch,
+    Worktrees,
+}
+
+/// One progress update from [`add_repo_with_progress`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneProgress {
+    pub step: CloneStep,
+    /// git's label (`Receiving objects`) or `worktree 01`; `None` at the start of a step.
+    pub message: Option<String>,
+    /// 0..=100 within the step, when known.
+    pub percent: Option<u8>,
+}
+
+/// Where a remote's repo lives under a repos root, computed without touching the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoLayout {
+    pub root_path: PathBuf,
+    pub bare_path: PathBuf,
+    pub host: String,
+    pub owner: String,
+    pub name: String,
+    pub full_name: String,
+}
+
+/// The layout [`add_repo`] would create for `remote_url` under `root`.
+pub fn plan_repo(remote_url: &str, root: &Path) -> Result<RepoLayout> {
+    let spec = parse_remote_url(remote_url)?;
+    let root_path = root.join(spec.rel_path());
+    Ok(RepoLayout {
+        bare_path: root_path.join(".bare"),
+        root_path,
+        full_name: spec.full_name(),
+        host: spec.host,
+        owner: spec.owner,
+        name: spec.repo,
+    })
+}
+
+/// True when `repo_root` holds a complete orch layout (`add_repo` writes `.orch/repo.toml`
+/// last, so a clone interrupted before that has none).
+pub fn is_complete_layout(repo_root: &Path) -> bool {
+    RepoConfig::path_for(repo_root).is_file()
+}
+
+/// Remove the leftovers of an interrupted [`add_repo`] (`.bare`, `wt`, `.orch`, `.git`) and the
+/// directory itself when that leaves it empty. Only ever touches those names inside `repo_root`.
+pub fn cleanup_partial(repo_root: &Path) {
+    let _ = std::fs::remove_dir_all(repo_root.join(".bare"));
+    let _ = std::fs::remove_dir_all(repo_root.join("wt"));
+    let _ = std::fs::remove_dir_all(repo_root.join(".orch"));
+    let _ = std::fs::remove_file(repo_root.join(".git"));
+    let _ = std::fs::remove_dir(repo_root);
+}
+
+/// Parse one git progress segment such as `remote: Counting objects:  50% (1/2)` or
+/// `Receiving objects:  43% (123/456), 1.2 MiB | 3 MiB/s` into `(label, percent)`. Returns
+/// `None` for anything else (`Cloning into ...`, `fatal: ...`).
+pub fn parse_progress_line(line: &str) -> Option<(String, Option<u8>)> {
+    let line = line.trim();
+    let line = line.strip_prefix("remote:").unwrap_or(line).trim();
+    let (label, rest) = line.split_once(':')?;
+    let label = label.trim();
+    if label.is_empty() || label.len() > 40 || !label.chars().all(|c| c.is_alphabetic() || c == ' ')
+    {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let percent = if rest[digits.len()..].starts_with('%') {
+        digits.parse::<u32>().ok().map(|p| p.min(100) as u8)
+    } else {
+        None
+    };
+    Some((label.to_string(), percent))
+}
+
 /// Clone `remote_url` bare under `root`, wire up fetch refspec, create pool slots.
 pub async fn add_repo(remote_url: &str, root: &Path, pool_size: u32) -> Result<RepoInfo> {
+    add_repo_with_progress(remote_url, root, pool_size, |_| {}).await
+}
+
+/// [`add_repo`], reporting progress of the clone, the fetch and each pool worktree to `on`.
+pub async fn add_repo_with_progress(
+    remote_url: &str,
+    root: &Path,
+    pool_size: u32,
+    on: impl Fn(CloneProgress) + Send + Sync,
+) -> Result<RepoInfo> {
     let spec = parse_remote_url(remote_url)?;
     let repo_root = root.join(spec.rel_path());
     let bare = repo_root.join(".bare");
@@ -178,7 +272,7 @@ pub async fn add_repo(remote_url: &str, root: &Path, pool_size: u32) -> Result<R
     }
     let existed = repo_root.exists();
     std::fs::create_dir_all(&repo_root)?;
-    match add_repo_inner(remote_url, &repo_root, &bare, &spec, pool_size).await {
+    match add_repo_inner(remote_url, &repo_root, &bare, &spec, pool_size, &on).await {
         Ok(info) => Ok(info),
         Err(e) => {
             // Don't leave a half-cloned repo behind.
@@ -194,18 +288,59 @@ pub async fn add_repo(remote_url: &str, root: &Path, pool_size: u32) -> Result<R
     }
 }
 
+/// `git <args>` in `dir`, reporting its progress lines as `step` updates.
+async fn run_with_progress(
+    dir: &Path,
+    args: &[&str],
+    step: CloneStep,
+    on: &(dyn Fn(CloneProgress) + Send + Sync),
+) -> Result<()> {
+    on(CloneProgress {
+        step,
+        message: None,
+        percent: None,
+    });
+    let mut last: Option<(String, Option<u8>)> = None;
+    crate::cmd::run_streaming(dir, args, &mut |line| {
+        if let Some((label, percent)) = parse_progress_line(line) {
+            if last.as_ref() != Some(&(label.clone(), percent)) {
+                last = Some((label.clone(), percent));
+                on(CloneProgress {
+                    step,
+                    message: Some(label),
+                    percent,
+                });
+            }
+        }
+    })
+    .await
+}
+
 async fn add_repo_inner(
     remote_url: &str,
     repo_root: &Path,
     bare: &Path,
     spec: &RemoteSpec,
     pool_size: u32,
+    on: &(dyn Fn(CloneProgress) + Send + Sync),
 ) -> Result<RepoInfo> {
-    run(repo_root, &["clone", "--bare", remote_url, ".bare"]).await?;
+    run_with_progress(
+        repo_root,
+        &["clone", "--bare", "--progress", remote_url, ".bare"],
+        CloneStep::Clone,
+        on,
+    )
+    .await?;
     run(bare, &["config", "remote.origin.fetch", REFSPEC]).await?;
     // HEAD of a fresh bare clone is the remote's default branch.
     let default_branch = run(bare, &["symbolic-ref", "--short", "HEAD"]).await?;
-    run(bare, &["fetch", "origin", "--prune"]).await?;
+    run_with_progress(
+        bare,
+        &["fetch", "--progress", "origin", "--prune"],
+        CloneStep::Fetch,
+        on,
+    )
+    .await?;
     let origin_default = format!("refs/remotes/origin/{default_branch}");
     run(
         bare,
@@ -214,13 +349,22 @@ async fn add_repo_inner(
     .await?;
     std::fs::write(repo_root.join(".git"), "gitdir: ./.bare\n")?;
     std::fs::create_dir_all(repo_root.join("wt"))?;
+    let mut info = RepoInfo::load(repo_root, spec).await?;
+    info.slots = ensure_pool_with_progress(&info, pool_size, &|name, percent| {
+        on(CloneProgress {
+            step: CloneStep::Worktrees,
+            message: Some(format!("worktree {name}")),
+            percent: Some(percent),
+        })
+    })
+    .await?;
+    // Written last: its presence marks the layout as complete (see `is_complete_layout`).
     let config = RepoConfig {
         pool_size,
         ..RepoConfig::default()
     };
     config.save(repo_root)?;
-    let mut info = RepoInfo::load(repo_root, spec).await?;
-    info.slots = ensure_pool(&info, pool_size).await?;
+    info.config = config;
     Ok(info)
 }
 
@@ -382,6 +526,15 @@ pub async fn list_slots(repo: &RepoInfo) -> Result<Vec<SlotInfo>> {
 
 /// Create any missing `wt/00..pool_size` slots as detached worktrees at `origin/<default>`.
 pub async fn ensure_pool(repo: &RepoInfo, pool_size: u32) -> Result<Vec<SlotInfo>> {
+    ensure_pool_with_progress(repo, pool_size, &|_, _| {}).await
+}
+
+/// [`ensure_pool`], calling `on(slot_name, percent)` before each slot it creates.
+pub async fn ensure_pool_with_progress(
+    repo: &RepoInfo,
+    pool_size: u32,
+    on: &(dyn Fn(&str, u8) + Send + Sync),
+) -> Result<Vec<SlotInfo>> {
     run(&repo.bare_path, &["worktree", "prune"]).await?;
     let existing = list_slots(repo).await?;
     std::fs::create_dir_all(repo.wt_dir())?;
@@ -391,6 +544,7 @@ pub async fn ensure_pool(repo: &RepoInfo, pool_size: u32) -> Result<Vec<SlotInfo
         if existing.iter().any(|s| s.name == name) {
             continue;
         }
+        on(&name, (i * 100 / pool_size.max(1)) as u8);
         let path = repo.slot_path(&name);
         if path.exists() && std::fs::read_dir(&path)?.next().is_some() {
             return Err(GitError::Layout(format!(
@@ -420,6 +574,45 @@ mod tests {
         assert!(v[0].bare);
         assert_eq!(v[1].branch, None);
         assert_eq!(v[2].branch.as_deref(), Some("me/x"));
+    }
+
+    #[test]
+    fn progress_lines() {
+        assert_eq!(
+            parse_progress_line("Receiving objects:  43% (123/456), 1.2 MiB | 3 MiB/s"),
+            Some(("Receiving objects".into(), Some(43)))
+        );
+        assert_eq!(
+            parse_progress_line("remote: Counting objects: 100% (5/5), done."),
+            Some(("Counting objects".into(), Some(100)))
+        );
+        assert_eq!(
+            parse_progress_line("Resolving deltas:   7% (1/14)"),
+            Some(("Resolving deltas".into(), Some(7)))
+        );
+        assert_eq!(
+            parse_progress_line("remote: Enumerating objects: 321, done."),
+            Some(("Enumerating objects".into(), None))
+        );
+        assert_eq!(
+            parse_progress_line("Cloning into bare repository '.bare'..."),
+            None
+        );
+        assert_eq!(parse_progress_line("fatal: repository 'x' not found"), None);
+        assert_eq!(parse_progress_line(""), None);
+    }
+
+    #[test]
+    fn plan_and_cleanup() {
+        let d = tempfile::tempdir().unwrap();
+        let l = plan_repo("git@github.com:o/r.git", d.path()).unwrap();
+        assert_eq!(l.root_path, d.path().join("github.com/o/r"));
+        assert_eq!(l.full_name, "o/r");
+        std::fs::create_dir_all(l.root_path.join(".bare")).unwrap();
+        std::fs::create_dir_all(l.root_path.join("wt/00")).unwrap();
+        assert!(!is_complete_layout(&l.root_path));
+        cleanup_partial(&l.root_path);
+        assert!(!l.root_path.exists());
     }
 
     #[test]

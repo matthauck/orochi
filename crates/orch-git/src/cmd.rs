@@ -49,6 +49,67 @@ pub(crate) async fn succeeds(dir: &Path, args: &[&str]) -> Result<bool> {
     Ok(out.status.success())
 }
 
+/// Run git, feeding each stderr update to `on_line` as it arrives. git separates progress
+/// updates with `\r` and ordinary lines with `\n`; both end a segment. Non-zero exit becomes
+/// `GitError::Command` whose `stderr` is the tail of the segments that were not progress.
+pub(crate) async fn run_streaming(
+    dir: &Path,
+    args: &[&str],
+    on_line: &mut (dyn FnMut(&str) + Send),
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut c = git_cmd(dir, args, &[]);
+    c.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = c.spawn()?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| std::io::Error::other("git stderr not captured"))?;
+    let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut seg: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut flush = |seg: &mut Vec<u8>, on_line: &mut (dyn FnMut(&str) + Send)| {
+        if seg.is_empty() {
+            return;
+        }
+        let s = String::from_utf8_lossy(seg).trim().to_string();
+        seg.clear();
+        if s.is_empty() {
+            return;
+        }
+        on_line(&s);
+        if crate::repo::parse_progress_line(&s).is_none() {
+            tail.push_back(s);
+            if tail.len() > 20 {
+                tail.pop_front();
+            }
+        }
+    };
+    loop {
+        let n = stderr.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if b == b'\r' || b == b'\n' {
+                flush(&mut seg, on_line);
+            } else {
+                seg.push(b);
+            }
+        }
+    }
+    flush(&mut seg, on_line);
+    let status = child.wait().await?;
+    if !status.success() {
+        return Err(GitError::Command {
+            args: args.join(" "),
+            code: status.code(),
+            stderr: tail.into_iter().collect::<Vec<_>>().join("\n"),
+        });
+    }
+    Ok(())
+}
+
 /// Run a shell hook in `dir`.
 pub(crate) async fn run_hook(
     name: &str,

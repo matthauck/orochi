@@ -143,8 +143,33 @@ impl Env {
                 json!({"remote_url": self.remote.display().to_string()}),
             )
             .await;
-        assert_eq!(st, 201, "{v}");
-        v
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["repo"]["clone"]["state"], "cloning");
+        self.wait_repo_ready(v["repo"]["id"].as_str().unwrap())
+            .await
+    }
+
+    /// Wait for the background clone of `id` to finish; the repo and its slots.
+    async fn wait_repo_ready(&self, id: &str) -> Value {
+        for _ in 0..400 {
+            let (_, list) = self.get("/api/repos").await;
+            let repo = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+                .clone();
+            match repo["clone"]["state"].as_str() {
+                None => {
+                    let (_, slots) = self.get(&format!("/api/repos/{id}/slots")).await;
+                    return json!({"repo": repo, "slots": slots});
+                }
+                Some("failed") => panic!("clone failed: {repo}"),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        panic!("timed out waiting for the clone of {id}");
     }
 
     async fn new_task(&self, repo_id: &str, prompt: &str) -> Value {
@@ -4197,4 +4222,266 @@ async fn done_turn_detects_a_synced_pr_by_branch() {
     let v = e.wait_turns(&tid, 2).await;
     assert_eq!(v["pr_number"], 55, "{v}");
     assert_eq!(v["ship_state"], "in_review", "{v}");
+}
+
+// ---- background repo clone ----
+
+async fn repo_json(e: &Env, id: &str) -> Option<Value> {
+    let (_, list) = e.get("/api/repos").await;
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .cloned()
+}
+
+async fn wait_clone_state(e: &Env, id: &str, want: Option<&str>) -> Value {
+    for _ in 0..300 {
+        if let Some(r) = repo_json(e, id).await {
+            if r["clone"]["state"].as_str() == want {
+                return r;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for clone state {want:?} of {id}");
+}
+
+#[tokio::test]
+async fn repo_add_clones_in_the_background() {
+    let e = setup().await;
+    let mut rx = e.state.bus.subscribe();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.clone_gate.lock().unwrap() = Some(gate.clone());
+    let (st, v) = e
+        .post(
+            "/api/repos",
+            json!({"remote_url": e.remote.display().to_string()}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["repo"]["clone"]["state"], "cloning");
+    assert_eq!(v["slots"].as_array().unwrap().len(), 0);
+    let id = v["repo"]["id"].as_str().unwrap().to_string();
+    // Still cloning: listed with its state, and a second add conflicts.
+    let r = repo_json(&e, &id).await.unwrap();
+    assert_eq!(r["clone"]["state"], "cloning");
+    let (st, _) = e
+        .post(
+            "/api/repos",
+            json!({"remote_url": e.remote.display().to_string()}),
+        )
+        .await;
+    assert_eq!(st, 409);
+    gate.add_permits(1);
+
+    let mut cloning_updated = false;
+    let mut progress = false;
+    let ready = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .expect("clone events")
+            .unwrap();
+        match ev {
+            orch_core::Event::RepoUpdated { repo } if repo.clone.is_some() => {
+                cloning_updated = true
+            }
+            orch_core::Event::RepoCloneProgress { clone, .. } => {
+                assert_eq!(clone.state, orch_core::CloneState::Cloning);
+                progress = true;
+            }
+            orch_core::Event::RepoUpdated { repo } => break repo,
+            _ => {}
+        }
+    };
+    assert!(cloning_updated || progress);
+    assert!(progress, "no repo_clone_progress event");
+    assert_eq!(ready.default_branch, "main");
+    assert!(ready.clone.is_none());
+    let (_, slots) = e.get(&format!("/api/repos/{id}/slots")).await;
+    assert_eq!(slots.as_array().unwrap().len(), 2);
+    let r = repo_json(&e, &id).await.unwrap();
+    assert!(r.get("clone").is_none(), "{r}");
+    // The "Repo ready" notification follows the final repo_updated.
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("repo ready notification")
+            .unwrap();
+        if let orch_core::Event::Notification { title, .. } = ev {
+            assert!(title.starts_with("Repo ready: "), "{title}");
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_clone_can_be_retried_and_removed() {
+    let e = setup().await;
+    let bad = e._tmp.path().join("bogus").join("proj");
+    let url = bad.display().to_string();
+    let (st, v) = e.post("/api/repos", json!({"remote_url": url})).await;
+    assert_eq!(st, 202, "{v}");
+    let id = v["repo"]["id"].as_str().unwrap().to_string();
+    let r = wait_clone_state(&e, &id, Some("failed")).await;
+    assert!(r["clone"]["error"].as_str().unwrap().contains("git"), "{r}");
+    let root = PathBuf::from(r["root_path"].as_str().unwrap());
+    assert!(!root.join(".bare").exists());
+
+    // A task cannot be created on a failed repo.
+    let (st, v) = e
+        .post("/api/tasks", json!({"repo_id": id, "prompt": "hello"}))
+        .await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v["error"]["message"].as_str().unwrap().contains("failed"));
+
+    // Retry once the remote exists: same repo id, clones, becomes ready.
+    std::fs::create_dir_all(&bad).unwrap();
+    git(&bad, &["init", "-q", "-b", "main"]);
+    std::fs::write(bad.join("f"), "x").unwrap();
+    git(&bad, &["add", "-A"]);
+    git(&bad, &["commit", "-q", "-m", "init"]);
+    let (st, v) = e.post("/api/repos", json!({"remote_url": url})).await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["repo"]["id"], id.as_str());
+    assert_eq!(v["repo"]["clone"]["state"], "cloning");
+    wait_clone_state(&e, &id, None).await;
+    let (_, slots) = e.get(&format!("/api/repos/{id}/slots")).await;
+    assert_eq!(slots.as_array().unwrap().len(), 2);
+
+    // Only a failed clone can be removed.
+    let (st, v) = e.req("DELETE", &format!("/api/repos/{id}"), None).await;
+    assert_eq!(st, 409, "{v}");
+
+    // A failed one can (and its partial dir goes away).
+    let bad2 = e._tmp.path().join("bogus2").join("proj");
+    let (_, v) = e
+        .post(
+            "/api/repos",
+            json!({"remote_url": bad2.display().to_string()}),
+        )
+        .await;
+    let id2 = v["repo"]["id"].as_str().unwrap().to_string();
+    let r2 = wait_clone_state(&e, &id2, Some("failed")).await;
+    let mut rx = e.state.bus.subscribe();
+    let (st, _) = e.req("DELETE", &format!("/api/repos/{id2}"), None).await;
+    assert_eq!(st, 204);
+    assert!(repo_json(&e, &id2).await.is_none());
+    assert!(!PathBuf::from(r2["root_path"].as_str().unwrap()).exists());
+    let mut removed = false;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, orch_core::Event::RepoRemoved { ref repo_id } if repo_id.0 == id2) {
+            removed = true;
+        }
+    }
+    assert!(removed, "no repo_removed event");
+    let (st, _) = e.req("DELETE", &format!("/api/repos/{id2}"), None).await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn task_on_cloning_repo_waits_for_the_clone() {
+    let e = setup().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.clone_gate.lock().unwrap() = Some(gate.clone());
+    let (_, v) = e
+        .post(
+            "/api/repos",
+            json!({"remote_url": e.remote.display().to_string()}),
+        )
+        .await;
+    let rid = v["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": rid, "prompt": "go"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    assert_eq!(t["starting"], "clone");
+    let tid = t["id"].as_str().unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_, t) = e.get(&format!("/api/tasks/{tid}")).await;
+    assert_eq!(t["starting"], "clone");
+    assert!(t["agent_state"].is_null());
+
+    gate.add_permits(1);
+    wait_for("task to start after the clone", || async {
+        let (_, t) = e.get(&format!("/api/tasks/{tid}")).await;
+        t.get("starting").is_none() && !t["agent_state"].is_null()
+    })
+    .await;
+    let (_, t) = e.get(&format!("/api/tasks/{tid}")).await;
+    assert_ne!(t["agent_state"], "errored", "{t}");
+}
+
+#[tokio::test]
+async fn task_waiting_on_a_failed_clone_errors() {
+    let e = setup().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.clone_gate.lock().unwrap() = Some(gate.clone());
+    let bad = e._tmp.path().join("bogus").join("proj");
+    let (_, v) = e
+        .post(
+            "/api/repos",
+            json!({"remote_url": bad.display().to_string()}),
+        )
+        .await;
+    let rid = v["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": rid, "prompt": "go"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    gate.add_permits(1);
+    wait_for("task to error", || async {
+        let (_, t) = e.get(&format!("/api/tasks/{tid}")).await;
+        t["agent_state"] == "errored"
+    })
+    .await;
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert!(tr.to_string().contains("cloning the repo failed"), "{tr}");
+}
+
+#[tokio::test]
+async fn restart_recovery_restarts_an_interrupted_clone() {
+    let e = setup().await;
+    let layout =
+        orch_git::plan_repo(&e.remote.display().to_string(), &e.config.repos_root).unwrap();
+    // A row left `cloning` by a previous daemon, with a partial directory on disk.
+    let repo = orch_core::Repo {
+        id: orch_core::RepoId::new(),
+        name: layout.name.clone(),
+        full_name: Some(layout.full_name.clone()),
+        root_path: layout.root_path.clone(),
+        bare_path: layout.bare_path.clone(),
+        remote_url: e.remote.display().to_string(),
+        default_branch: String::new(),
+        forge_id: None,
+        pool_size: 2,
+        created_at: orch_core::now(),
+        clone: Some(orch_core::RepoClone {
+            state: orch_core::CloneState::Cloning,
+            phase: None,
+            message: None,
+            percent: None,
+            error: None,
+            started_at: orch_core::now(),
+        }),
+    };
+    e.store.insert_repo(&repo).await.unwrap();
+    std::fs::create_dir_all(layout.bare_path.join("objects")).unwrap();
+    std::fs::write(layout.bare_path.join("junk"), "partial").unwrap();
+    std::fs::create_dir_all(layout.root_path.join("wt/00")).unwrap();
+    let id = repo.id.0.clone();
+
+    // It shows as cloning from the database alone, and discover leaves its root alone.
+    let r = repo_json(&e, &id).await.unwrap();
+    assert_eq!(r["clone"]["state"], "cloning");
+    let (_, d) = e.post("/api/repos/discover", json!({})).await;
+    assert_eq!(d["imported"].as_array().unwrap().len(), 0);
+
+    e.state.resume_clones().await;
+    let r = wait_clone_state(&e, &id, None).await;
+    assert_eq!(r["default_branch"], "main");
+    assert!(!layout.bare_path.join("junk").exists());
+    let (_, slots) = e.get(&format!("/api/repos/{id}/slots")).await;
+    assert_eq!(slots.as_array().unwrap().len(), 2);
 }

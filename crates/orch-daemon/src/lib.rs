@@ -270,6 +270,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
     state.recover().await.context("recovering sessions")?;
     state.install_all_clone_hooks().await;
+    // Before tasks start, so tasks of a repo still cloning find its clone and wait for it.
+    state.resume_clones().await;
     state.start_unstarted_tasks().await;
     spawn_maintenance(state.clone());
     config_reload::spawn_sighup(state.clone());

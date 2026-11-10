@@ -974,7 +974,10 @@ impl Model {
                 .filter(|t| t.task.repo_id == r.id)
                 .map(|t| self.task_row(t, 1))
                 .collect();
-            out.push((Some(format!("{} ({})", r.name, rows.len())), rows));
+            let status = clone_label(r)
+                .map(|c| format!(" [{c}]"))
+                .unwrap_or_default();
+            out.push((Some(format!("{} ({}){status}", r.name, rows.len())), rows));
         }
         // Repo headers stay visible even when empty (unless filtering).
         if self.list.filter.is_empty() {
@@ -1194,7 +1197,13 @@ impl Model {
                     .collect();
                 out.push(PaletteItem {
                     label: format!("New task in {}", r.name),
-                    detail: r.full_name.clone().unwrap_or_else(|| r.remote_url.clone()),
+                    detail: match clone_label(r) {
+                        Some(c) => format!(
+                            "{} · {c}",
+                            r.full_name.clone().unwrap_or_else(|| r.remote_url.clone())
+                        ),
+                        None => r.full_name.clone().unwrap_or_else(|| r.remote_url.clone()),
+                    },
                     source: "repo",
                     action: PaletteAction::Repo(r.id.0.clone()),
                     hl: if query.is_empty() {
@@ -1305,6 +1314,26 @@ pub fn inbox_badge(it: &InboxItem) -> (String, Tone) {
     }
 }
 
+/// A repo's clone status for lists and pickers (`cloning 43% Receiving objects`,
+/// `clone failed`); `None` for a ready repo.
+pub fn clone_label(r: &Repo) -> Option<String> {
+    let c = r.clone.as_ref()?;
+    Some(match c.state {
+        orch_core::CloneState::Failed => "clone failed".to_string(),
+        orch_core::CloneState::Cloning => {
+            let mut s = "cloning".to_string();
+            if let Some(p) = c.percent {
+                s.push_str(&format!(" {p}%"));
+            }
+            if let Some(m) = &c.message {
+                s.push(' ');
+                s.push_str(m);
+            }
+            s
+        }
+    })
+}
+
 pub fn task_badge(t: &TaskView) -> (String, Tone) {
     if t.task.archived_at.is_some() {
         return ("archived".into(), Tone::Dim);
@@ -1313,6 +1342,7 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
         return ("done".into(), Tone::Dim);
     }
     match t.starting {
+        Some(orch_core::StartPhase::Clone) => return ("waiting for clone".into(), Tone::Agent),
         Some(orch_core::StartPhase::Worktree) => return ("worktree…".into(), Tone::Agent),
         Some(orch_core::StartPhase::Agent) => return ("starting".into(), Tone::Agent),
         None => {}

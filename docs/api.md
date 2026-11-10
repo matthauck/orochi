@@ -24,7 +24,18 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // Repo
 { "id": "01J...", "name": "orch", "full_name": "mhauck/orch", "root_path": "/Users/me/src/github.com/mhauck/orch",
   "bare_path": ".../.bare", "remote_url": "git@github.com:mhauck/orch.git", "default_branch": "main",
-  "forge_id": null, "pool_size": 3, "created_at": "..." }
+  "forge_id": null, "pool_size": 3, "created_at": "...",
+  "clone": RepoClone }          // optional: present only while the repo is cloning or its clone failed (absent = ready)
+
+// RepoClone (additive). A repo is registered at once and cloned in the background (`POST /api/repos`).
+// `default_branch` is "" until the clone finishes. While `state` is `cloning`, `phase`/`message`/`percent` carry live
+// progress (in memory; after a daemon restart `GET /api/repos` only knows `state`).
+{ "state": "cloning|failed",
+  "phase": "clone|fetch|worktrees",     // optional
+  "message": "Receiving objects",       // optional: git's progress label, or "worktree 01" in the worktrees phase
+  "percent": 43,                        // optional: 0..=100 within the current phase
+  "error": "git clone ... failed: ...", // optional: failed only (git stderr / error text)
+  "started_at": "..." }
 
 // Slot
 { "id": "01J...", "repo_id": "01J...", "name": "00", "path": ".../wt/00", "state": "leased",
@@ -40,12 +51,14 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts|merged",         // optional: only with agent_status done on a work task, or `merged` (see "Agent status")
   "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
-  "starting": "worktree|agent",    // omitted unless the first session is being prepared (see below)
+  "starting": "clone|worktree|agent",    // omitted unless the first session is being prepared (see below)
   "usage": TaskUsage }
 
 // Starting (additive). `POST /api/tasks` (and `POST /api/prs/.../task`) return at once, with the task row and its first
-// message; the worktree lease / PR head checkout and the agent spawn run in the background. `starting` is `worktree`
-// while a slot is leased or created and the branch (the PR head) is checked out, then `agent` while the session is
+// message; the worktree lease / PR head checkout and the agent spawn run in the background. `starting` is `clone`
+// while the task's repo is still cloning (the start waits for it; if the clone fails the task ends errored with a
+// "could not start task: cloning the repo failed: ..." note; creating a task on a repo whose clone already failed is
+// `400`), then `worktree` while a slot is leased or created and the branch (the PR head) is checked out, then `agent` while the session is
 // spawned; it is omitted otherwise. In memory only (a restart starts unstarted tasks again). Every change publishes
 // `task_updated`. While `starting` is set and the task has no session, `turn` is `agent`. Progress notes
 // ("getting a worktree…", "creating a new worktree…") land in the transcript; a failure ends as an errored session with
@@ -186,12 +199,16 @@ Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_d
 ## Repos
 
 ### `GET /api/repos`
-`200` -> `Repo[]`
+`200` -> `Repo[]`; a repo still cloning (or whose clone failed) carries `clone` (progress from memory, just `state` + `error` after a daemon restart).
 
-### `POST /api/repos`  -- add by remote URL (bare clone + pool)
+### `POST /api/repos`  -- add by remote URL (bare clone + pool, in the background)
 Request: `{ "remote_url": "git@github.com:owner/repo.git", "pool_size": 3 }` (`pool_size` optional; default from config).
-Daemon clones bare into `<repos_root>/<host>/<owner>/<repo>/.bare`, writes the `.git` pointer file, creates `pool_size` worktree slots under `wt/00..`. Long-running: responds when finished.
-`201` -> `{ "repo": Repo, "slots": Slot[] }`. `409` if the remote is already registered. `400` on unparseable URL; `500` with git stderr in `message` on clone failure.
+Validates, inserts the repo row at once and returns; the daemon then clones bare into `<repos_root>/<host>/<owner>/<repo>/.bare`, writes the `.git` pointer file and creates `pool_size` worktree slots under `wt/00..` in a detached task (a client disconnect does not cancel it; a daemon restart restarts it). Progress arrives as `repo_clone_progress`; the end as `repo_updated` (ready: `clone` absent, real `default_branch`, slots exist; or failed: `clone.state = failed` with `clone.error`) plus a `notification` ("Repo ready: <full_name>" / "Repo clone failed: ..."; route `#/inbox`). Tasks may be created meanwhile and wait (`starting = clone`).
+`202` -> `{ "repo": Repo, "slots": [] }` with `repo.clone.state = "cloning"`. `409` if the remote is already registered and not failed. If it is registered with a *failed* clone, the clone is retried (same repo id, `clone` reset to cloning) and the answer is `202` with that repo. `400` on unparseable URL.
+A partial directory (no `.orch/repo.toml`) left by an interrupted clone is removed before cloning; a complete layout on disk without a row is `409` (use discover).
+
+### `DELETE /api/repos/:id`  -- remove a failed clone
+Only allowed while the repo's clone is `failed` (else `409` "only a failed clone can be removed"); `409` too when any task references the repo. Removes the row and the partial directory, publishes `repo_removed`. `204`. `404` for an unknown id.
 
 ### `POST /api/repos/discover`
 Scan `repos_root` for existing bare layouts (`.bare/` or bare repos), import them and adopt slots via `git worktree list`.
@@ -434,7 +451,9 @@ Event types (`type`) and payloads:
 | `turn_snapshotted` | `{ "task_id", "turn": TurnRecord }` |
 | `diff_changed` | `{ "task_id" }` (live diff changed; debounced ~500ms; refetch) |
 | `inbox_changed` | `{}` |
-| `repo_updated` | `{ "repo": Repo }` |
+| `repo_updated` | `{ "repo": Repo }` (also when a clone starts (`repo.clone.state = cloning`), finishes (`clone` absent, real `default_branch`, slots exist) and fails (`clone.state = failed`, `clone.error`)) |
+| `repo_clone_progress` | `{ "repo_id", "clone": RepoClone }` (live clone progress; at most ~2/s per repo, always on a phase change) |
+| `repo_removed` | `{ "repo_id" }` (a failed clone was removed) |
 | `pr_updated`, `forge_status`, `notification` | M3, see `docs/api-m3.md` |
 | `rule_fired` | M4, see `docs/api-m4.md` |
 

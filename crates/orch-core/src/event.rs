@@ -61,6 +61,15 @@ pub enum Event {
     RepoUpdated {
         repo: Repo,
     },
+    /// Live progress of a repo's background clone (throttled); see `Repo.clone`.
+    RepoCloneProgress {
+        repo_id: RepoId,
+        clone: RepoClone,
+    },
+    /// A failed clone was removed (`DELETE /api/repos/:id`).
+    RepoRemoved {
+        repo_id: RepoId,
+    },
     /// M2 line comments (docs/api-m2.md). Clients upsert by `id`.
     CommentCreated {
         comment: crate::Comment,
@@ -153,6 +162,8 @@ pub struct TaskView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartPhase {
+    /// The repo is still being cloned; the start continues when it is ready.
+    Clone,
     /// A worktree is being leased / created and its branch (the PR head) checked out.
     Worktree,
     /// The agent session is being spawned.

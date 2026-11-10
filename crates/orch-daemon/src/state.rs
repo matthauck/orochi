@@ -76,12 +76,17 @@ pub struct AppState {
     /// Test hook: when set, a task's start waits for a permit of this semaphore before it begins
     /// (so tests can observe the `starting` phase deterministically). Never set in production.
     pub start_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Test hook: when set, a background clone waits for a permit of this semaphore before it
+    /// does any git work (so tests can observe the `cloning` state). Never set in production.
+    pub clone_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Test hook: when set, deleting a trimmed slot's directory waits for a permit of this
     /// semaphore. Never set in production.
     pub purge_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Repos with a slot acquisition in progress (count); trimming skips them so it never
     /// removes a slot a starting task is about to take.
     pub(crate) acquiring: Mutex<HashMap<orch_core::RepoId, usize>>,
+    /// Repos being cloned in the background: live progress and a completion signal.
+    pub(crate) clones: Mutex<HashMap<orch_core::RepoId, crate::repos::CloneEntry>>,
     /// Serializes `POST /comments/send` so a comment is never sent twice.
     pub(crate) comment_send_lock: tokio::sync::Mutex<()>,
     /// Enabled forges (M3).
@@ -141,8 +146,10 @@ impl AppState {
             spawn_lock: tokio::sync::Mutex::new(()),
             activating: Mutex::new(HashMap::new()),
             start_gate: Mutex::new(None),
+            clone_gate: Mutex::new(None),
             purge_gate: Mutex::new(None),
             acquiring: Mutex::new(HashMap::new()),
+            clones: Mutex::new(HashMap::new()),
             comment_send_lock: tokio::sync::Mutex::new(()),
             forges: Mutex::new(Vec::new()),
             notify: Mutex::new(None),

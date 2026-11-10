@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub async fn list(State(s): State<Arc<AppState>>) -> ApiResult<Json<Vec<Repo>>> {
-    Ok(Json(s.store.list_repos().await?))
+    Ok(Json(s.list_repos_view().await?))
 }
 
 #[derive(Deserialize)]
@@ -26,11 +26,20 @@ pub async fn add(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: AddReq = parse_body(&body)?;
+    // The clone runs in the background (see `AppState::add_repo`): no slots yet.
     let (repo, slots) = s.add_repo(&req.remote_url, req.pool_size).await?;
     Ok((
-        StatusCode::CREATED,
+        StatusCode::ACCEPTED,
         Json(json!({"repo": repo, "slots": slots})),
     ))
+}
+
+pub async fn remove(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    s.remove_failed_repo(&RepoId(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, Default)]

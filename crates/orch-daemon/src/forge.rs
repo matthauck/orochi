@@ -1537,6 +1537,7 @@ mod tests {
             forge_id: None,
             pool_size: 1,
             created_at: now(),
+            clone: None,
         };
         let repos = vec![
             mk("ghe", "git@ghe.example.com:Acme/w.git"),
