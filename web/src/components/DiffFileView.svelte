@@ -14,6 +14,7 @@
     hasExtras,
     lineClass,
     expand,
+    badge,
   }: {
     file: DiffFile;
     layout: 'split' | 'unified';
@@ -30,6 +31,8 @@
     lineClass?: (key: string) => string;
     /** Fetch new-side lines [start, end] of this file; enables the expand-context rows. */
     expand?: (path: string, start: number, end: number) => Promise<{ lines: string[]; total: number }>;
+    /** Extra header content after the stats (e.g. "changed since viewed · show full"). */
+    badge?: Snippet<[DiffFile]>;
   } = $props();
   const lc = (key: string | undefined) => (key && lineClass ? lineClass(key) : '');
   const has = (a: LineAnchor | null) => !!a && !!lineExtras && (!hasExtras || hasExtras(a));
@@ -101,6 +104,7 @@
     <span class="st st-{file.status}">{status[file.status]}</span>
     <span class="path mono">{#if file.old_path}{file.old_path} → {/if}{file.path}</span>
     <span class="stat"><span class="a">+{file.additions}</span> <span class="d">−{file.deletions}</span></span>
+    {#if badge}{@render badge(file)}{/if}
     <label class="v"><input type="checkbox" checked={viewed} onchange={onToggleViewed} /> viewed</label>
   </header>
 

@@ -217,6 +217,24 @@ export function createMockApi(): Api {
     }
   }
 
+  /** Diff of two file maps (mock git). */
+  function diffOf(a: Files, b: Files, only?: string[]): DiffFile[] {
+    const want = only?.length ? new Set(only) : null;
+    const paths = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((p) => !want || want.has(p)).sort();
+    return paths.map((p) => diffFile(p, a[p], b[p], langOf(p))).filter((f): f is DiffFile => !!f);
+  }
+  const statsOf = (files: DiffFile[]) => ({ files: files.length, additions: files.reduce((s, f) => s + f.additions, 0), deletions: files.reduce((s, f) => s + f.deletions, 0) });
+  /** The message that started the latest turn: first line of the last delivered user message. */
+  function lastPrompt(tid: string): string | null {
+    const u = [...(transcripts[tid] ?? [])].reverse().find((e) => e.type === 'user_message' && !e.queued && !e.withdrawn);
+    return u && u.type === 'user_message' ? (u.text.split('\n')[0].trim().slice(0, 200) || null) : null;
+  }
+  // Mock git history: every turn but the latest was committed (commit k = snapshot k); the rest is uncommitted.
+  const BASE_SHA = 'ba5e000000000000000000000000000000000000';
+  const commitSha = (tid: string, k: number) => `c${k}${tid.toLowerCase().replace(/[^0-9a-f]/g, '')}`.padEnd(40, 'e').slice(0, 40);
+  const headTurn = (tid: string) => Math.max(0, (tasks[tid]?.turn_count ?? 0) - 1);
+  const COMMIT_SUBJECTS = ['Extract the config loader module', 'Return Result from load and update main', 'Add loader tests', 'Polish', 'More polish'];
+
   async function finishTurn(tid: string, state: AgentState = 'idle') {
     const t = tasks[tid];
     const n = t.turn_count + 1;
@@ -226,6 +244,8 @@ export function createMockApi(): Api {
       files_touched: Object.keys(versions[tid]?.live ?? {}).slice(0, 2),
       usage: { input_tokens: 1200, output_tokens: 340, cache_read_tokens: 9000, cache_creation_tokens: 0, cost_usd: 0.04 },
       created_at: now(),
+      prompt: lastPrompt(tid),
+      stats: versions[tid] ? statsOf(diffOf(resolveVersion(tid, `turn:${n - 1}`), versions[tid].live)) : null,
     };
     turns[tid].push(rec);
     if (versions[tid]) versions[tid][String(n)] = { ...versions[tid].live };
@@ -370,6 +390,8 @@ export function createMockApi(): Api {
     summary: ['Extract loader module', 'Return Result, update main', 'Tests and README'][n - 1],
     files_touched: Object.keys(versions['T3'][String(n)]),
     usage: { input_tokens: 4000, output_tokens: 900, cache_read_tokens: 30000, cache_creation_tokens: 0, cost_usd: 0.04 },
+    prompt: ['Split the config loader out of config.rs into its own module.', 'Make load() return a Result and handle it in main.', 'Add tests for the loader and document the format in the README.'][n - 1],
+    stats: statsOf(diffOf(versions['T3'][String(n - 1)], versions['T3'][String(n)])),
   }));
   // A sent review comment on T3 and the agent's `comment_reply` answer (shows chips + agent replies in the mock).
   {
@@ -585,7 +607,17 @@ export function createMockApi(): Api {
     else if (ref === 'live') key = 'live';
     else if (ref === 'seen') key = String(t.seen_turn ?? 0);
     else if (ref.startsWith('turn:')) key = ref.slice(5);
-    else throw new ApiError(400, 'bad_request', `bad ref ${ref}`);
+    else if (ref === 'head') key = String(headTurn(tid));
+    else if (ref.startsWith('commit:')) {
+      const sha = ref.slice(7);
+      if (!/^[0-9a-f]{7,40}$/.test(sha)) throw new ApiError(400, 'bad_request', `bad ref ${ref}`);
+      if (BASE_SHA.startsWith(sha)) key = '0';
+      else {
+        const k = Array.from({ length: headTurn(tid) }, (_, i) => i + 1).find((i) => commitSha(tid, i).startsWith(sha));
+        if (k === undefined) throw new ApiError(404, 'not_found', `commit ${sha} not found`);
+        key = String(k);
+      }
+    } else throw new ApiError(400, 'bad_request', `bad ref ${ref}`);
     if (key === 'live') return v.live;
     let n = Number(key);
     if (!Number.isInteger(n) || n < 0) throw new ApiError(400, 'bad_request', `bad ref ${ref}`);
@@ -884,8 +916,7 @@ export function createMockApi(): Api {
       const to = q.to ?? 'live';
       const a = resolveVersion(tid, from);
       const b = resolveVersion(tid, to);
-      const paths = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
-      const files = paths.map((p) => diffFile(p, a[p], b[p], langOf(p))).filter((f): f is DiffFile => !!f);
+      const files = diffOf(a, b, q.paths);
       const res: DiffResponse = {
         task_id: t.id, from, to, from_commit: 'a1b2c3d', to_commit: to === 'live' ? null : (to.startsWith('turn:') ? (turns[tid][Number(to.slice(5)) - 1]?.snapshot_ref ?? 'e4f5a6b') : 'e4f5a6b'),
         stats: { files: files.length, additions: files.reduce((s, f) => s + f.additions, 0), deletions: files.reduce((s, f) => s + f.deletions, 0) },
@@ -893,6 +924,23 @@ export function createMockApi(): Api {
       };
       await sleep(80);
       return res;
+    },
+    async commits(tid) {
+      const t = get(tid);
+      const v = versions[tid];
+      const n = v ? headTurn(tid) : 0;
+      const ts = turns[tid] ?? [];
+      const commits = Array.from({ length: n }, (_, i) => {
+        const k = i + 1;
+        return {
+          sha: commitSha(tid, k), short: commitSha(tid, k).slice(0, 7), parent: k === 1 ? BASE_SHA : commitSha(tid, k - 1),
+          subject: COMMIT_SUBJECTS[i] ?? `Commit ${k}`, author: 'claude', committed_at: ts[i]?.created_at ?? t.updated_at,
+          stats: statsOf(diffOf(resolveVersion(tid, `turn:${k - 1}`), resolveVersion(tid, `turn:${k}`))),
+        };
+      });
+      const unc = v ? statsOf(diffOf(resolveVersion(tid, 'head'), v.live)) : null;
+      await sleep(60);
+      return { base_commit: BASE_SHA, head_commit: n ? commitSha(tid, n) : BASE_SHA, commits, uncommitted: unc && unc.files ? unc : null };
     },
     async fileLines(tid, q) {
       get(tid);

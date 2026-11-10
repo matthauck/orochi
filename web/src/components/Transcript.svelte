@@ -3,7 +3,7 @@
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
   import { nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
   import AttachmentImg from './AttachmentImg.svelte';
-  import { decide, store, ui } from '../lib/app.svelte';
+  import { decide, setTab, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
   import Composer from './Composer.svelte';
@@ -12,6 +12,7 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
+  import { statsText, turnEnds } from '../lib/turnlabel';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
     const i = (input ?? {}) as Record<string, unknown>;
@@ -50,6 +51,15 @@
     }
     return out;
   });
+
+  // Where each turn ends (its snapshot time), for a "Turn N · 4 files +30 −5" link to that turn's diff.
+  const turnList = $derived(store.turns[task.id] ?? []);
+  const turnByN = $derived(new Map(turnList.map((t) => [t.n, t])));
+  const turnEndsAt = $derived(turnEnds(blocks.map((b) => (b.kind === 'tool' ? (b.result?.ts ?? b.use.ts) : b.e.ts)), turnList));
+  function openTurnDiff(n: number) {
+    ui.diff = { ...ui.diff, mode: 'turn', turn: n };
+    setTab('diff');
+  }
 
   // Live indicator: "Thinking…" / "Running <tool>…" with an elapsed counter, ticking once a second.
   const activity = $derived(activityOf(task.agent_state, entries, task.activity));
@@ -227,6 +237,14 @@
             <pre class="code orphan">{e.summary}</pre>
           {/if}
         {/if}
+        {#each turnEndsAt.get(bi) ?? [] as n (n)}
+          {@const t = turnByN.get(n)}
+          <div class="turnend">
+            <button class="ghost" onclick={() => openTurnDiff(n)} title="Show what turn {n} changed in the Diff tab">
+              <span class="tn">Turn {n}</span>{#if t?.stats}<span class="ts">{statsText(t.stats)}</span>{:else}<span class="ts">diff</span>{/if}
+            </button>
+          </div>
+        {/each}
       {/each}
       {#if task.starting}
         <div class="activity" role="status" aria-live="polite" data-activity="starting">
@@ -353,4 +371,9 @@
     .pbtns button { flex: 1; padding: 10px; font-size: var(--fs-base); }
     .pbtns kbd { display: none; }
   }
+  .turnend { display: flex; justify-content: flex-end; margin: 2px 0 10px; }
+  .turnend button { display: inline-flex; gap: 6px; align-items: baseline; font-size: var(--fs-xs); color: var(--fg-faint); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+  .turnend button:hover { color: var(--accent); border-color: var(--accent); }
+  .tn { font-weight: 600; }
+  .ts { font-family: var(--mono); }
 </style>

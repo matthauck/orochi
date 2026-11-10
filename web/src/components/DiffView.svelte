@@ -9,10 +9,13 @@
   import { api, commentsFor, diffCacheKey, diffCache, diffCtl, diffSel, errMsg, loadDiff, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
   import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
   import {
-    anchorKey, fileSig, fileTree, heldVersion, isLive, isStale, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor,
-    sameLine, stepCursor, stepHead, type LineAnchor,
+    anchorKey, fileSig, fileTree, groupBySince, heldVersion, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed, pickCommit, pickTurn,
+    rangeKeys, rangeOf, reachHead, refsFor, sameLine, stepCursor, stepHead, sumStats, turnsShown, unviewedPlan, viewedKey, type LineAnchor, type ViewedMark,
   } from '../lib/diffmodel';
-  import type { Comment, DiffResponse, TaskView } from '../lib/types';
+  import { relTime } from '../lib/format';
+  import { statsText, turnTitle } from '../lib/turnlabel';
+  import type { Comment, CommitsResponse, DiffFile, DiffResponse, TaskView } from '../lib/types';
+  import RevMenu, { type RevRow } from './RevMenu.svelte';
   import CommentCard from './CommentCard.svelte';
   import CommentEditor from './CommentEditor.svelte';
   import DiffFileView from './DiffFileView.svelte';
@@ -24,6 +27,7 @@
 
   // Seed from the cache so a revisit renders on the first frame (the effect below revalidates).
   const seed = ((): DiffResponse | null => {
+    if (ui.diff.mode === 'unviewed') return null;
     const r = refsFor(ui.diff);
     return diffCache.peek(diffCacheKey(task.id, r.from, r.to)) ?? null;
   })();
@@ -35,30 +39,73 @@
   let narrow = $state(false);
   let showTree = $state(true);
 
-  // ---- viewed state, persisted per task; invalidated when a file's change signature differs ----
-  const vkey = () => `orch.viewed.${task.id}`;
-  let viewed = $state<Record<string, string>>(load());
-  function load(): Record<string, string> {
-    try { return JSON.parse(localStorage.getItem(`orch.viewed.${task.id}`) ?? '{}'); } catch { return {}; }
-  }
-  function toggleViewed(path: string, sig: string, from: 'header' | 'tree' = 'tree') {
-    const marking = viewed[path] !== sig;
+  // ---- viewed marks, persisted per task (diffmodel `viewedKey`): the whole change shares one set, other views keep their own ----
+  const lsRead = (k: string) => {
+    try { return parseViewed(localStorage.getItem(k)); } catch { return {}; }
+  };
+  const vkey = $derived(viewedKey(task.id, refsFor(ui.diff).from, refsFor(ui.diff).to));
+  let marks = $state<Record<string, ViewedMark>>(untrack(() => lsRead(vkey)));
+  $effect.pre(() => {
+    const k = vkey;
+    untrack(() => (marks = lsRead(k)));
+  });
+  /** A file's signature in the change its mark belongs to (unviewed mode may show an incremental diff of it). */
+  const sigOf = (f: DiffFile) => uv?.wholeSig.get(f.path) ?? fileSig(f);
+  const isViewed = (f: DiffFile) => marks[f.path]?.sig === sigOf(f);
+  function toggleViewed(f: DiffFile, from: 'header' | 'tree' = 'tree') {
+    const path = f.path;
+    const marking = !isViewed(f);
     // Marking the file you are reading collapses it: continue at the next file. Anything else
     // (e.g. ticking another file in the tree) keeps what is on screen where it is.
     const advance = marking && (from === 'header' || path === activePath);
     const keep = advance ? null : anchorAt();
-    if (marking) viewed[path] = sig;
-    else delete viewed[path];
-    try { localStorage.setItem(vkey(), JSON.stringify(viewed)); } catch { /* ignore */ }
+    if (marking) marks[path] = { sig: sigOf(f), turn: task.turn_count };
+    else delete marks[path];
+    try { localStorage.setItem(vkey, JSON.stringify(marks)); } catch { /* ignore */ }
     void tick().then(() => {
       if (advance) {
-        const i = ordered.findIndex((f) => f.path === path);
-        const next = ordered.slice(i + 1).find((f) => !isViewed(f.path, fileSig(f)));
+        const i = ordered.findIndex((x) => x.path === path);
+        const next = ordered.slice(i + 1).find((x) => !isViewed(x));
         scrollToFile(next?.path ?? path, false);
       } else if (keep) restoreAnchor(keep);
     });
   }
-  const isViewed = (path: string, sig: string) => viewed[path] === sig;
+
+  // ---- "unviewed" mode: the whole change minus files viewed and unchanged since; a file changed
+  // after it was viewed shows only what changed since (turn it was viewed at -> live), with "show full" ----
+  interface Uv { whole: DiffResponse; wholeSig: Map<string, string>; since: Map<string, number>; inc: Map<string, DiffFile>; hidden: Set<string> }
+  let uv = $state.raw<Uv | null>(null);
+  let showFull = $state<Record<string, boolean>>({});
+  function compose(u: Uv): DiffResponse {
+    // The hidden set is fixed when the view loads, so ticking files while reading does not make them vanish.
+    const files = u.whole.files.filter((f) => !u.hidden.has(f.path)).map((f) => (!showFull[f.path] && u.inc.get(f.path)) || f);
+    return { ...u.whole, files, stats: sumStats(files) };
+  }
+  async function loadUnviewed(id: string, fresh: boolean): Promise<Uv> {
+    const whole = await loadDiff(id, 'base', 'live', fresh);
+    const m = untrack(() => ({ ...marks }));
+    const plan = unviewedPlan(whole.files, m);
+    const since = new Map<string, number>();
+    const inc = new Map<string, DiffFile>();
+    await Promise.all(
+      [...groupBySince(plan.changed)].map(async ([t, paths]) => {
+        if (t === null) return;
+        try {
+          const r = await api.diff(id, { from: `turn:${t}`, to: 'live', paths });
+          for (const f of r.files) if (paths.includes(f.path)) { inc.set(f.path, f); since.set(f.path, t); }
+        } catch { /* snapshot gone: show those files in full */ }
+      }),
+    );
+    for (const p of plan.changed.keys()) if (!since.has(p)) since.set(p, -1);
+    return { whole, wholeSig: new Map(whole.files.map((f) => [f.path, fileSig(f)])), since, inc, hidden: new Set(plan.hidden.map((f) => f.path)) };
+  }
+  function toggleFull(path: string) {
+    showFull[path] = !showFull[path];
+    if (uv) data = compose(uv);
+  }
+
+  // ---- commits mode: the task branch's commits + the uncommitted changes ----
+  let commits = $state.raw<CommitsResponse | null>(null);
 
   // ---- fetching ----
   const refs = $derived(refsFor(ui.diff));
@@ -89,16 +136,17 @@
 
   $effect(() => {
     const { from, to } = refs;
+    const unviewed = ui.diff.mode === 'unviewed';
     version; // refetch on DiffChanged / turn_snapshotted while live
     const id = task.id;
     // Dedupe: a re-run with the same request (e.g. ui.diff and the live version changing together) is a no-op.
-    const key = `${id}|${from}|${to}|${version}`;
+    const key = `${id}|${from}|${to}|${unviewed}|${version}`;
     if (key === lastKey) return;
     lastKey = key;
     const my = ++reqSeq;
     // Stale-while-revalidate: show a cached diff at once, then refresh it. Snapshot-to-snapshot views never change.
-    const hit = diffCache.peek(diffCacheKey(id, from, to));
-    const immutable = from !== 'seen' && to !== 'live';
+    const hit = unviewed ? null : diffCache.peek(diffCacheKey(id, from, to));
+    const immutable = isImmutable(from, to);
     const apply = (d: DiffResponse) => {
       data = d;
       error = null;
@@ -106,6 +154,7 @@
       ui.diffFiles = d.files.map((f) => f.path);
     };
     untrack(() => {
+      if (!unviewed) uv = null;
       if (hit) apply(hit);
       else loading = true;
     });
@@ -113,11 +162,17 @@
     // A version bump means the data changed: don't join a request that started before it.
     const changed = prevVersion !== -1 && prevVersion !== version;
     prevVersion = version;
-    loadDiff(id, from, to, changed).then(
+    const load: Promise<DiffResponse> = unviewed
+      ? loadUnviewed(id, changed).then((u) => {
+          if (my === reqSeq) uv = u;
+          return compose(u);
+        })
+      : loadDiff(id, from, to, changed);
+    load.then(
       (d) => {
         if (my !== reqSeq) return;
         apply(d);
-        if (from === 'base' && to === 'live') wholeLoaded = true;
+        if (from === 'base' && to === 'live' && !unviewed) wholeLoaded = true;
       },
       (e) => {
         if (my !== reqSeq) return;
@@ -131,7 +186,7 @@
     );
   });
 
-  // Mark seen when leaving the whole-change view (so "since I looked" shows what changed after).
+  // Mark seen when leaving the whole-change view (the daemon's `seen_turn`, used for "new turns" elsewhere).
   $effect(() => {
     if (ui.diff.mode !== 'whole') return;
     const id = task.id;
@@ -193,7 +248,7 @@
   }
 
   // Restore the saved position once per task + view, as soon as that view's diff is rendered.
-  const posKey = $derived(`${task.id}|${refs.from}|${refs.to}`);
+  const posKey = $derived(`${task.id}|${refs.from}|${refs.to}|${ui.diff.mode === 'unviewed'}`);
   let restoredKey = '';
   $effect(() => {
     const key = posKey;
@@ -209,7 +264,7 @@
   });
 
   // ---- M2: line cursor, selection, comments ----
-  const visibleFiles = $derived((data ? fileTree(data.files).flatMap((r) => (r.file ? [r.file] : [])) : []).filter((f) => !isViewed(f.path, fileSig(f))));
+  const visibleFiles = $derived((data ? fileTree(data.files).flatMap((r) => (r.file ? [r.file] : [])) : []).filter((f) => !isViewed(f)));
   const items = $derived(navItems(visibleFiles));
   const turnOf = $derived(data?.to.startsWith('turn:') ? Number(data.to.slice(5)) : null);
   const view: ViewSnapshot = $derived({
@@ -417,22 +472,83 @@
   // Render files in tree order so scrolling / [f ]f / tree highlight all agree.
   const ordered = $derived(tree.flatMap((r) => (r.file ? [r.file] : [])));
   const nTurns = $derived(task.turn_count);
-  const turnInfo = $derived(store.turns[task.id]?.find((t) => t.n === ui.diff.turn));
-  const viewedCount = $derived(data ? data.files.filter((f) => isViewed(f.path, fileSig(f))).length : 0);
+  const turns = $derived(store.turns[task.id] ?? []);
+  const turnInfo = $derived(turns.find((t) => t.n === ui.diff.turn));
+  const viewedCount = $derived(data ? data.files.filter((f) => isViewed(f)).length : 0);
+  const ago = (ts: string) => {
+    const r = relTime(ts, ui.now);
+    return r === 'now' || !r ? r : `${r} ago`;
+  };
 
-  function setMode(m: 'whole' | 'turn' | 'seen' | 'range') {
+  function setMode(m: 'whole' | 'turn' | 'unviewed' | 'commits') {
     if (m === 'turn') {
+      if (ui.diff.mode === 'turn' || ui.diff.mode === 'range') return;
+      // Start at the latest turn: usually the one you want to look at.
       ui.diff.mode = 'turn';
-      ui.diff.turn = Math.max(1, Math.min(nTurns, ui.diff.turn || nTurns));
-    } else if (m === 'range') {
-      ui.diff.mode = 'range';
-      ui.diff.rangeFrom = Math.min(ui.diff.rangeFrom, Math.max(0, nTurns - 1));
+      ui.diff.turn = Math.max(1, nTurns);
     } else ui.diff.mode = m;
   }
-  const step = (d: number) => (ui.diff.turn = Math.max(1, Math.min(nTurns, ui.diff.turn + d)));
+  const step = (d: number) => {
+    const from = ui.diff.mode === 'range' ? (d < 0 ? ui.diff.rangeFrom + 1 : ui.diff.rangeTo || nTurns) : ui.diff.turn;
+    ui.diff.mode = 'turn';
+    ui.diff.turn = Math.max(1, Math.min(nTurns, from + d));
+  };
+
+  // ---- turns picker: each turn by what it was about (the message that started it) and what it changed ----
+  const shown = $derived(turnsShown(ui.diff, nTurns));
+  const turnRows = $derived<RevRow[]>(
+    Array.from({ length: nTurns }, (_, i) => {
+      const n = i + 1;
+      const t = turns.find((x) => x.n === n);
+      return { key: String(n), tag: String(n), title: turnTitle(t) ?? `Turn ${n}`, stats: statsText(t?.stats), meta: t ? ago(t.created_at) : null, on: !!shown && n >= shown[0] && n <= shown[1] };
+    }),
+  );
+  const turnLabel = $derived(
+    ui.diff.mode === 'range' && shown
+      ? `Turns ${shown[0]}–${shown[1]}${ui.diff.rangeTo === 0 ? ' + live' : ''}`
+      : `Turn ${ui.diff.turn}${turnTitle(turnInfo) ? ` · ${turnTitle(turnInfo)}` : ''}`,
+  );
+
+  // ---- commits picker ----
+  $effect(() => {
+    if (ui.diff.mode !== 'commits') return;
+    const id = task.id;
+    liveVersion; // the branch moves as the agent commits
+    api.commits(id).then(
+      (c) => { if (task.id === id) commits = c; },
+      (e) => toast(errMsg(e), 'error'),
+    );
+  });
+  const commitRows = $derived.by<RevRow[]>(() => {
+    if (!commits) return [];
+    const sel = ui.diff.commit;
+    const rows: RevRow[] = commits.commits.map((c) => ({
+      key: c.sha, tag: c.short, title: c.subject, stats: statsText(c.stats), meta: `${c.author} · ${ago(c.committed_at)}`, on: !!sel && sel.shas.includes(c.sha),
+    }));
+    rows.push({ key: 'uncommitted', tag: '•', title: 'Uncommitted changes', stats: commits.uncommitted ? statsText(commits.uncommitted) : 'clean', meta: null, on: !sel || sel.uncommitted });
+    return rows;
+  });
+  const commitLabel = $derived.by(() => {
+    const sel = ui.diff.commit;
+    if (!sel || (sel.uncommitted && sel.shas.length === 0)) return 'Uncommitted changes';
+    const c = commits?.commits.find((x) => x.sha === sel.shas[0]);
+    if (sel.shas.length === 1 && !sel.uncommitted) return c ? `${c.short} ${c.subject}` : sel.shas[0].slice(0, 7);
+    return `${sel.shas.length} commit${sel.shas.length === 1 ? '' : 's'}${sel.uncommitted ? ' + uncommitted' : ''}`;
+  });
+  function onPickCommit(i: number, shift: boolean) {
+    if (commits) ui.diff.commit = pickCommit(commits.commits, ui.diff.commit, i, shift);
+  }
 </script>
 
 <svelte:window onmouseup={() => (dragFrom = null)} />
+
+{#snippet sinceBadge(f: DiffFile)}
+  {@const t = uv?.since.get(f.path)}
+  {#if t !== undefined}
+    <span class="since" title={t >= 0 ? `Viewed at turn ${t}; ${showFull[f.path] ? 'showing the whole change' : 'showing only what changed since'}` : 'Viewed earlier; changed since'}>changed since viewed</span>
+    {#if t >= 0}<button class="link small" onclick={() => toggleFull(f.path)}>{showFull[f.path] ? 'only new' : 'show full'}</button>{/if}
+  {/if}
+{/snippet}
 
 {#snippet extras(a: LineAnchor)}
   {@const k = anchorKey(a)}
@@ -452,29 +568,24 @@
   <div class="bar">
     <div class="seg" role="group" aria-label="Diff view">
       <button class:on={ui.diff.mode === 'whole'} onclick={() => setMode('whole')} title={task.done_at ? 'base → final snapshot' : 'base → live working tree'}>Whole change</button>
-      <button class:on={ui.diff.mode === 'turn'} disabled={nTurns === 0} onclick={() => setMode('turn')} title="One turn: [t / ]t">Per turn</button>
-      <button class:on={ui.diff.mode === 'seen'} onclick={() => setMode('seen')} title="Changes since you last looked">Since I looked</button>
-      <button class:on={ui.diff.mode === 'range'} disabled={nTurns === 0} onclick={() => setMode('range')} title="Any two snapshots">Range</button>
+      <button class:on={ui.diff.mode === 'unviewed'} onclick={() => setMode('unviewed')} title="Files you have not marked viewed, and what changed in a viewed file since you marked it">Unviewed</button>
+      <button class:on={ui.diff.mode === 'turn' || ui.diff.mode === 'range'} disabled={nTurns === 0} onclick={() => setMode('turn')} title="What each turn changed: [t / ]t">Turns</button>
+      <button class:on={ui.diff.mode === 'commits'} onclick={() => setMode('commits')} title="The branch's commits, and what is not committed yet">Commits</button>
     </div>
 
-    {#if ui.diff.mode === 'turn' && nTurns > 0}
+    {#if (ui.diff.mode === 'turn' || ui.diff.mode === 'range') && nTurns > 0}
       <div class="stepper">
-        <button class="ghost" onclick={() => step(-1)} disabled={ui.diff.turn <= 1} aria-label="Previous turn">‹</button>
-        <span>turn {ui.diff.turn} / {nTurns}</span>
-        <button class="ghost" onclick={() => step(1)} disabled={ui.diff.turn >= nTurns} aria-label="Next turn">›</button>
-        {#if turnInfo?.summary}<span class="dim sum">{turnInfo.summary}</span>{/if}
+        <button class="ghost" onclick={() => step(-1)} disabled={(shown?.[0] ?? 1) <= 1} aria-label="Previous turn">‹</button>
+        <RevMenu label={turnLabel} rows={turnRows} onPick={(i, shift) => (ui.diff = pickTurn(ui.diff, i + 1, shift))} hint="Click a turn · shift-click to select a range" />
+        <button class="ghost" onclick={() => step(1)} disabled={(shown?.[1] ?? nTurns) >= nTurns} aria-label="Next turn">›</button>
+        {#if ui.diff.mode === 'turn' && turnInfo?.stats}<span class="dim">{statsText(turnInfo.stats)}</span>{/if}
       </div>
-    {:else if ui.diff.mode === 'range'}
+    {:else if ui.diff.mode === 'commits'}
       <div class="stepper">
-        <select bind:value={ui.diff.rangeFrom} aria-label="From">
-          {#each Array.from({ length: nTurns }, (_, i) => i) as n}<option value={n}>{n === 0 ? 'base' : `turn ${n}`}</option>{/each}
-        </select>
-        →
-        <select bind:value={ui.diff.rangeTo} aria-label="To">
-          <option value={0}>{task.done_at ? 'latest' : 'live'}</option>
-          {#each Array.from({ length: nTurns }, (_, i) => i + 1) as n}<option value={n}>{`turn ${n}`}</option>{/each}
-        </select>
+        <RevMenu label={commitLabel} rows={commitRows} onPick={onPickCommit} hint="Click a commit · shift-click to select a range" empty="Loading commits…" />
       </div>
+    {:else if ui.diff.mode === 'unviewed' && uv}
+      <span class="dim uvnote">{uv.hidden.size ? `${uv.hidden.size} viewed file${uv.hidden.size === 1 ? '' : 's'} hidden` : 'Nothing marked viewed yet'}{uv.since.size ? ` · ${uv.since.size} changed since viewed` : ''}</span>
     {/if}
 
     <span class="spacer"></span>
@@ -509,8 +620,8 @@
           {:else if r.file}
             {@const f = r.file}
             <div class="tf" class:active={activePath === f.path} style="padding-left:{8 + r.depth * 12}px">
-              <input type="checkbox" checked={isViewed(f.path, fileSig(f))} onchange={() => toggleViewed(f.path, fileSig(f))} aria-label="Viewed {f.path}" />
-              <button class="ghost name mono" class:done={isViewed(f.path, fileSig(f))} onclick={() => scrollToFile(f.path)} title={f.path}>{r.name}</button>
+              <input type="checkbox" checked={isViewed(f)} onchange={() => toggleViewed(f)} aria-label="Viewed {f.path}" />
+              <button class="ghost name mono" class:done={isViewed(f)} onclick={() => scrollToFile(f.path)} title={f.path}>{r.name}</button>
               <span class="st st-{f.status}">{f.status[0].toUpperCase()}</span>
             </div>
           {/if}
@@ -526,6 +637,8 @@
         <div class="msg">Loading diff…</div>
       {:else if data.files.length === 0 && data.no_worktree}
         <div class="msg">No worktree yet. The agent is reading at the clone root and takes a worktree (EnterWorktree) when it starts changing files.</div>
+      {:else if data.files.length === 0 && ui.diff.mode === 'unviewed' && uv?.hidden.size}
+        <div class="msg">Nothing unviewed: every changed file is marked viewed and unchanged since.</div>
       {:else if data.files.length === 0}
         <div class="msg">No changes in this view.</div>
       {:else}
@@ -536,7 +649,7 @@
           </div>
         {/if}
         {#each ordered as f (f.path)}
-          <DiffFileView file={f} {layout} viewed={isViewed(f.path, fileSig(f))} onToggleViewed={() => toggleViewed(f.path, fileSig(f), 'header')} lineExtras={extras} {hasExtras} {lineClass} {expand} />
+          <DiffFileView file={f} {layout} viewed={isViewed(f)} onToggleViewed={() => toggleViewed(f, 'header')} lineExtras={extras} {hasExtras} {lineClass} {expand} badge={uv?.since.size ? sinceBadge : undefined} />
         {/each}
       {/if}
     </div>
@@ -551,7 +664,9 @@
   .seg button + button { border-left: 1px solid var(--border-strong); }
   .seg button.on { background: var(--accent); color: var(--accent-fg); }
   .stepper { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); }
-  .sum { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .uvnote { font-size: var(--fs-sm); }
+  .since { font-size: var(--fs-xs); color: var(--warn); border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; white-space: nowrap; }
+  .link.small { border: 0; background: transparent; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font-size: var(--fs-xs); white-space: nowrap; }
   .spacer { flex: 1; }
   .dim { color: var(--fg-faint); }
   .stats { font-size: var(--fs-xs); } .a { color: var(--ok); } .d { color: var(--err); }

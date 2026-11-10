@@ -112,7 +112,7 @@ function turnStep(dir: 1 | -1) {
   ui.diff.turn = Math.max(1, Math.min(t.turn_count, ui.diff.turn + dir));
 }
 
-const diffMode = (mode: 'whole' | 'seen') => () => {
+const diffMode = (mode: 'whole' | 'unviewed' | 'commits') => () => {
   setTab('diff');
   ui.diff.mode = mode;
 };
@@ -251,7 +251,8 @@ export const COMMANDS: Command[] = [
   { id: 'diff.prevHunk', title: 'Diff: previous hunk', category: 'Diff', when: inDiff, run: () => diffCtl.prevHunk?.() },
   { id: 'diff.nextHunk', title: 'Diff: next hunk', category: 'Diff', when: inDiff, run: () => diffCtl.nextHunk?.() },
   { id: 'diff.whole', title: 'Diff: whole change (base → live)', category: 'Diff', when: hasTask, run: diffMode('whole') },
-  { id: 'diff.seen', title: 'Diff: since I looked', category: 'Diff', when: hasTask, run: diffMode('seen') },
+  { id: 'diff.unviewed', title: 'Diff: unviewed changes (new files, and what changed since you marked one viewed)', category: 'Diff', when: hasTask, run: diffMode('unviewed') },
+  { id: 'diff.commits', title: 'Diff: commits and uncommitted changes', category: 'Diff', when: hasTask, run: diffMode('commits') },
   { id: 'diff.freeze', title: 'Diff: freeze / unfreeze live updates', category: 'Diff', when: () => inDiff() && isLive(ui.diff) && !!diffCtl.freeze, run: () => diffCtl.freeze?.() },
   { id: 'diff.layout', title: 'Diff: toggle side-by-side / unified', category: 'Diff', run: toggleLayout },
   { id: 'diff.markSeen', title: 'Diff: mark as seen', category: 'Diff', when: hasTask, run: () => void api.markSeen(ui.taskId!).then(() => toast('Marked as seen')) },

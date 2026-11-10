@@ -7,6 +7,7 @@ import type {
   CommentStatus,
   Completions,
   Decision,
+  CommitsResponse,
   DiffResponse,
   ForgeStatus,
   IgnoringEntry,
@@ -120,6 +121,8 @@ export interface FileLinesQuery {
 export interface DiffQuery {
   from?: string;
   to?: string;
+  /** Only these files (repeated `path=`). */
+  paths?: string[];
 }
 
 export interface Api {
@@ -175,6 +178,7 @@ export interface Api {
   inbox(): Promise<InboxItem[]>;
   turns(id: string): Promise<TurnRecord[]>;
   diff(id: string, q?: DiffQuery): Promise<DiffResponse>;
+  commits(id: string): Promise<CommitsResponse>;
   /** Lines of one file on a diff side (expand context). */
   fileLines(id: string, q: FileLinesQuery): Promise<{ lines: string[]; total: number }>;
   usage(): Promise<UsageResponse>;
@@ -390,7 +394,12 @@ export function createHttpApi(): Api {
     inbox: () => req('GET', '/api/inbox'),
     turns: (id) => req('GET', `/api/tasks/${id}/turns`),
     fileLines: (id, q) => req('GET', `/api/tasks/${id}/file${qs({ path: q.path, rev: q.rev, start: q.start, end: q.end })}`),
-    diff: (id, q = {}) => req('GET', `/api/tasks/${id}/diff${qs({ from: q.from, to: q.to })}`),
+    diff: (id, q = {}) => {
+      const extra = (q.paths ?? []).map((p) => `&path=${encodeURIComponent(p)}`).join('');
+      const base = qs({ from: q.from, to: q.to });
+      return req('GET', `/api/tasks/${id}/diff${base || (extra ? '?' : '')}${base ? extra : extra.slice(1)}`);
+    },
+    commits: (id) => req('GET', `/api/tasks/${id}/commits`),
     usage: () => req('GET', '/api/usage'),
     listComments: (id, status) => req('GET', `/api/tasks/${id}/comments${qs({ status })}`),
     createComment: (id, c) => req('POST', `/api/tasks/${id}/comments`, c),

@@ -1431,7 +1431,8 @@ export function jumpToComment(c: Comment) {
   ui.focus = 'pane';
   const d = ui.diff;
   const showsTurn = d.mode === 'turn' && d.turn === c.anchor.turn;
-  const live = d.mode === 'whole' || d.mode === 'seen' || (d.mode === 'range' && d.rangeTo === 0);
+  // A comment on the live tree is shown by the views that end at it (not the commits view: its old side differs).
+  const live = d.mode === 'whole' || d.mode === 'unviewed' || (d.mode === 'range' && d.rangeTo === 0);
   if (!live && !showsTurn) {
     ui.diff = c.anchor.turn != null ? { mode: 'turn', turn: c.anchor.turn, rangeFrom: 0, rangeTo: 0 } : { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 };
   }

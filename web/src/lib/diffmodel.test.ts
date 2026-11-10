@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anchorKey, expandGap, fileTree, gapAt, gapLines, heldVersion, hiddenBefore, isStale, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
-  stepCursor, stepHead,
+  stepCursor, stepHead, fileSig, groupBySince, isImmutable, isLive, parseViewed, pickCommit, pickTurn, sumStats, turnsShown, unviewedPlan, viewedKey,
 } from './diffmodel';
 import type { DiffFile } from './types';
 import { diffFile } from './mockdiff';
@@ -25,7 +25,9 @@ describe('diff model', () => {
   it('refsFor maps views to API refs', () => {
     expect(refsFor({ mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 })).toEqual({ from: 'base', to: 'live' });
     expect(refsFor({ mode: 'turn', turn: 3, rangeFrom: 0, rangeTo: 0 })).toEqual({ from: 'turn:2', to: 'turn:3' });
-    expect(refsFor({ mode: 'seen', turn: 1, rangeFrom: 0, rangeTo: 0 })).toEqual({ from: 'seen', to: 'live' });
+    expect(refsFor({ mode: 'unviewed', turn: 1, rangeFrom: 0, rangeTo: 0 })).toEqual({ from: 'base', to: 'live' });
+    expect(refsFor({ mode: 'commits', turn: 1, rangeFrom: 0, rangeTo: 0 })).toEqual({ from: 'head', to: 'live' });
+    expect(refsFor({ mode: 'commits', turn: 1, rangeFrom: 0, rangeTo: 0, commit: { from: 'commit:a', to: 'commit:b', shas: ['b'], uncommitted: false } })).toEqual({ from: 'commit:a', to: 'commit:b' });
     expect(refsFor({ mode: 'range', turn: 1, rangeFrom: 1, rangeTo: 0 })).toEqual({ from: 'turn:1', to: 'live' });
   });
   it('fileTree groups by directory', () => {
@@ -113,5 +115,64 @@ describe('freeze helpers', () => {
     expect(isStale(null, 7)).toBe(false);
     expect(isStale(4, 4)).toBe(false);
     expect(isStale(4, 7)).toBe(true);
+  });
+});
+
+describe('turns / commits pickers', () => {
+  const v = { mode: 'whole' as const, turn: 1, rangeFrom: 0, rangeTo: 0 };
+  it('click picks one turn, shift-click extends to a range', () => {
+    const one = pickTurn(v, 3, false);
+    expect(one).toMatchObject({ mode: 'turn', turn: 3 });
+    const r = pickTurn(one, 5, true);
+    expect(r).toMatchObject({ mode: 'range', rangeFrom: 2, rangeTo: 5 });
+    expect(refsFor(r)).toEqual({ from: 'turn:2', to: 'turn:5' });
+    expect(turnsShown(r, 6)).toEqual([3, 5]);
+    expect(pickTurn(r, 1, true)).toMatchObject({ mode: 'range', rangeFrom: 0, rangeTo: 5 });
+    expect(pickTurn(r, 4, false)).toMatchObject({ mode: 'turn', turn: 4 });
+    expect(pickTurn(one, 3, true)).toMatchObject({ mode: 'turn', turn: 3 });
+  });
+  it('commits: one commit, a range, and the uncommitted row', () => {
+    const cs = [{ sha: 'a', parent: 'p' }, { sha: 'b', parent: 'a' }, { sha: 'c', parent: 'b' }];
+    const one = pickCommit(cs, null, 1, false);
+    expect(one).toEqual({ from: 'commit:a', to: 'commit:b', shas: ['b'], uncommitted: false });
+    expect(pickCommit(cs, one, 2, true)).toEqual({ from: 'commit:a', to: 'commit:c', shas: ['b', 'c'], uncommitted: false });
+    expect(pickCommit(cs, one, 3, false)).toEqual({ from: 'head', to: 'live', shas: [], uncommitted: true });
+    expect(pickCommit(cs, one, 3, true)).toEqual({ from: 'commit:a', to: 'live', shas: ['b', 'c'], uncommitted: true });
+    // Shift-click from the uncommitted row back to the first commit.
+    expect(pickCommit(cs, null, 0, true)).toEqual({ from: 'commit:p', to: 'live', shas: ['a', 'b', 'c'], uncommitted: true });
+    expect(pickCommit([{ sha: 'r', parent: null }], null, 0, false).from).toBe('base');
+  });
+  it('immutability and liveness', () => {
+    expect(isImmutable('commit:a', 'commit:b')).toBe(true);
+    expect(isImmutable('turn:1', 'turn:2')).toBe(true);
+    expect(isImmutable('head', 'live')).toBe(false);
+    expect(isLive({ ...v, mode: 'commits' })).toBe(true);
+    expect(isLive({ ...v, mode: 'turn' })).toBe(false);
+  });
+});
+
+describe('viewed marks and the unviewed view', () => {
+  const file = (path: string, additions: number) => ({ path, status: 'modified', additions, deletions: 0, hunks: [], binary: false, language: null }) as never as DiffFile;
+  it('keys the whole change apart from other views', () => {
+    expect(viewedKey('T', 'base', 'live')).toBe('orch.viewed.T');
+    expect(viewedKey('T', 'turn:1', 'turn:2')).toBe('orch.viewed.T|turn:1|turn:2');
+  });
+  it('migrates old string marks', () => {
+    expect(parseViewed('{"a":"sig","b":{"sig":"s2","turn":3}}')).toEqual({ a: { sig: 'sig', turn: null }, b: { sig: 's2', turn: 3 } });
+    expect(parseViewed('not json')).toEqual({});
+    expect(parseViewed(null)).toEqual({});
+  });
+  it('splits files into fresh, changed since viewed, and hidden', () => {
+    const a = file('a', 1), b = file('b', 2), c = file('c', 3), d = file('d', 4);
+    const plan = unviewedPlan([a, b, c, d], {
+      b: { sig: fileSig(b), turn: 2 },
+      c: { sig: 'old', turn: 2 },
+      d: { sig: 'old', turn: null },
+    });
+    expect(plan.fresh.map((f) => f.path)).toEqual(['a']);
+    expect(plan.hidden.map((f) => f.path)).toEqual(['b']);
+    expect([...plan.changed]).toEqual([['c', 2], ['d', null]]);
+    expect([...groupBySince(plan.changed)]).toEqual([[2, ['c']], [null, ['d']]]);
+    expect(sumStats([a, c])).toEqual({ files: 2, additions: 4, deletions: 0 });
   });
 });

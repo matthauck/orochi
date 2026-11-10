@@ -101,27 +101,143 @@ export function fileTree(files: DiffFile[]): TreeRow[] {
 /** Signature used to decide whether a "viewed" mark is still valid after the file changed. */
 export const fileSig = (f: DiffFile) => `${f.status}:${f.additions}:${f.deletions}:${f.hunks.length}`;
 
+/** A commits-mode selection: refs plus what it covers (for the label). */
+export interface CommitSel {
+  from: string;
+  to: string;
+  /** Selected commit shas (oldest first); `uncommitted` when the working tree is included. */
+  shas: string[];
+  uncommitted: boolean;
+}
+
 /** Diff refs for the API from the view state. */
 export interface DiffView {
-  mode: 'whole' | 'turn' | 'seen' | 'range';
+  mode: 'whole' | 'turn' | 'range' | 'unviewed' | 'commits';
   turn: number;
   rangeFrom: number;
   /** 0 = live */
   rangeTo: number;
+  /** Commits mode; null/absent = the uncommitted changes. */
+  commit?: CommitSel | null;
 }
 export function refsFor(v: DiffView): { from: string; to: string } {
   switch (v.mode) {
     case 'whole':
+    case 'unviewed':
       return { from: 'base', to: 'live' };
-    case 'seen':
-      return { from: 'seen', to: 'live' };
     case 'turn':
       return { from: `turn:${v.turn - 1}`, to: `turn:${v.turn}` };
     case 'range':
       return { from: `turn:${v.rangeFrom}`, to: v.rangeTo === 0 ? 'live' : `turn:${v.rangeTo}` };
+    case 'commits':
+      return v.commit ? { from: v.commit.from, to: v.commit.to } : { from: 'head', to: 'live' };
   }
 }
-export const isLive = (v: DiffView) => v.mode === 'whole' || v.mode === 'seen' || (v.mode === 'range' && v.rangeTo === 0);
+export const isLive = (v: DiffView) => {
+  const r = refsFor(v);
+  return r.to === 'live' || r.to === 'head' || r.from === 'head';
+};
+/** Snapshot/commit-to-snapshot/commit views never change, so a cached copy needs no revalidation. */
+export const isImmutable = (from: string, to: string) =>
+  ![from, to].some((r) => r === 'live' || r === 'head' || r === 'seen');
+
+// ---------- turns / commits pickers (pure) ----------
+
+/**
+ * Click on turn `n` in the turn list (shift = extend from the current single turn or range).
+ * One turn is `turn` mode; several are a `range` from the snapshot before the first to the last.
+ */
+export function pickTurn(v: DiffView, n: number, shift: boolean): DiffView {
+  if (!shift || (v.mode !== 'turn' && v.mode !== 'range')) return { ...v, mode: 'turn', turn: n };
+  const [lo, hi] = v.mode === 'turn' ? [v.turn, v.turn] : [v.rangeFrom + 1, v.rangeTo || Infinity];
+  const a = Math.min(lo, n);
+  const b = Math.max(hi === Infinity ? n : hi, n);
+  if (a === b) return { ...v, mode: 'turn', turn: a };
+  return { ...v, mode: 'range', rangeFrom: a - 1, rangeTo: b };
+}
+/** Turns covered by the view (1-based, inclusive), for highlighting the list. */
+export function turnsShown(v: DiffView, nTurns: number): [number, number] | null {
+  if (v.mode === 'turn') return [v.turn, v.turn];
+  if (v.mode === 'range') return [v.rangeFrom + 1, v.rangeTo === 0 ? nTurns : v.rangeTo];
+  return null;
+}
+
+export interface CommitRow { sha: string; parent: string | null }
+/**
+ * Click on commit `i` of `commits` (oldest first; `i === commits.length` is the uncommitted row);
+ * shift extends the current selection. `base` is the from-ref of the first commit with no parent.
+ */
+export function pickCommit(commits: CommitRow[], cur: CommitSel | null | undefined, i: number, shift: boolean): CommitSel {
+  const idxOf = (sel: CommitSel): [number, number] => {
+    const first = sel.shas.length ? commits.findIndex((c) => c.sha === sel.shas[0]) : commits.length;
+    const last = sel.uncommitted ? commits.length : commits.findIndex((c) => c.sha === sel.shas[sel.shas.length - 1]);
+    return [first, last];
+  };
+  let [a, b] = [i, i];
+  if (shift) {
+    const [f, l] = cur ? idxOf(cur) : [commits.length, commits.length];
+    if (f >= 0 && l >= 0) [a, b] = [Math.min(f, i), Math.max(l, i)];
+  }
+  const shas = commits.slice(a, Math.min(b + 1, commits.length)).map((c) => c.sha);
+  const uncommitted = b >= commits.length;
+  const from = a >= commits.length ? 'head' : commits[a].parent ? `commit:${commits[a].parent}` : 'base';
+  const to = uncommitted ? 'live' : `commit:${commits[b].sha}`;
+  return { from, to, shas, uncommitted };
+}
+
+// ---------- viewed marks + "unviewed" mode (pure) ----------
+
+/** A file marked viewed: its change signature then, and the turn count then (live views). */
+export interface ViewedMark { sig: string; turn: number | null }
+/** Marks of the whole change (base -> live) live under one key; any other view keeps its own. */
+export const viewedKey = (taskId: string, from: string, to: string) =>
+  from === 'base' && to === 'live' ? `orch.viewed.${taskId}` : `orch.viewed.${taskId}|${from}|${to}`;
+/** Parse stored marks; older builds stored just the signature string. */
+export function parseViewed(raw: string | null): Record<string, ViewedMark> {
+  let o: unknown;
+  try { o = JSON.parse(raw ?? '{}'); } catch { return {}; }
+  if (!o || typeof o !== 'object') return {};
+  const out: Record<string, ViewedMark> = {};
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
+    if (typeof v === 'string') out[k] = { sig: v, turn: null };
+    else if (v && typeof v === 'object' && typeof (v as ViewedMark).sig === 'string') {
+      const t = (v as ViewedMark).turn;
+      out[k] = { sig: (v as ViewedMark).sig, turn: typeof t === 'number' ? t : null };
+    }
+  }
+  return out;
+}
+
+export interface UnviewedPlan {
+  /** Never viewed: shown in full. */
+  fresh: DiffFile[];
+  /** Viewed, then changed: path -> the turn it was viewed at (diff `turn:<n>` -> live for it), or null (unknown: full). */
+  changed: Map<string, number | null>;
+  /** Viewed and unchanged: hidden. */
+  hidden: DiffFile[];
+}
+/** Split the whole change by the viewed marks. */
+export function unviewedPlan(files: DiffFile[], marks: Record<string, ViewedMark>): UnviewedPlan {
+  const plan: UnviewedPlan = { fresh: [], changed: new Map(), hidden: [] };
+  for (const f of files) {
+    const m = marks[f.path];
+    if (!m) plan.fresh.push(f);
+    else if (m.sig === fileSig(f)) plan.hidden.push(f);
+    else plan.changed.set(f.path, m.turn);
+  }
+  return plan;
+}
+/** Group changed files by the turn to diff from (null = no usable turn). */
+export function groupBySince(changed: Map<string, number | null>): Map<number | null, string[]> {
+  const g = new Map<number | null, string[]>();
+  for (const [p, t] of changed) g.set(t, [...(g.get(t) ?? []), p]);
+  return g;
+}
+export const sumStats = (files: DiffFile[]) => ({
+  files: files.length,
+  additions: files.reduce((s, f) => s + f.additions, 0),
+  deletions: files.reduce((s, f) => s + f.deletions, 0),
+});
 
 /**
  * Freeze: the live version a frozen diff holds. While `hold` (manual freeze or an open comment editor) the version

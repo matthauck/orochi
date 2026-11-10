@@ -425,6 +425,31 @@ export interface TurnRecord {
   files_touched: string[];
   usage: Usage;
   created_at: string;
+  /** First line of the user message that started the turn (≤200 chars); absent when the agent started it. */
+  prompt?: string | null;
+  /** Diff stats of `turn:n-1` -> `turn:n`; absent for turns recorded before this existed. */
+  stats?: DiffStats | null;
+}
+
+export interface DiffStats { files: number; additions: number; deletions: number }
+
+/** `GET /api/tasks/:id/commits`: the task branch's commits (base..HEAD, oldest first). */
+export interface CommitInfo {
+  sha: string;
+  short: string;
+  /** First parent; null for a root commit. */
+  parent: string | null;
+  subject: string;
+  author: string;
+  committed_at: string;
+  stats: DiffStats;
+}
+export interface CommitsResponse {
+  base_commit: string;
+  head_commit: string | null;
+  commits: CommitInfo[];
+  /** HEAD -> working tree, null when clean. */
+  uncommitted: DiffStats | null;
 }
 
 export type FileStatus = 'added' | 'modified' | 'deleted' | 'renamed';
@@ -460,7 +485,7 @@ export interface DiffResponse {
   to: string;
   from_commit: string;
   to_commit: string | null;
-  stats: { files: number; additions: number; deletions: number };
+  stats: DiffStats;
   files: DiffFile[];
   /** The task works at the clone root and has not entered a worktree yet. */
   no_worktree?: boolean;
