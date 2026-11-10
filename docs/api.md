@@ -64,8 +64,20 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // ("getting a worktree…", "creating a new worktree…") land in the transcript; a failure ends as an errored session with
 // a "could not start task" note. Messages sent meanwhile wait for the start and are delivered after it.
 //
-// Agent status (additive). orch appends an instruction to the agent's system prompt: as the very last line of the
-// final reply of every turn, write `orch-status: <status> — <short reason>` with status `needs_input` (asked a
+// Agent status (additive). The agent reports its end-of-turn verdict with the `set_status {status, reason}` MCP tool
+// (Claude sees `mcp__orch__set_status`; pre-allowed like `comment_reply`, never a permission prompt), called right
+// before its final message of the turn; if it keeps working it calls it again (the last call wins). The tool POSTs
+// `/internal/status` {session_id, status, reason} (agent or user token): 400 for an unknown status or blank reason,
+// 404 for a session that is not live; the daemon holds the verdict in memory for the turn and clears it when a new turn
+// begins or a steered message is written mid-turn. At turn end precedence is: tool call > `orch-status:` line > the
+// trailing-`?` heuristic. A tool verdict still has any `orch-status:` line stripped from the final text; everything
+// downstream (ship state, notifications, rules, `agent_status`) behaves the same whichever source set it.
+// Transcript entries for the tool are ordinary `tool_use` / `tool_result` entries named `mcp__orch__set_status`
+// (input {status, reason}); clients render the call as a status chip (web: a small chip; TUI: one quiet
+// `◦ status: done — <reason>` line) and hide its result. The `hook-stop-status` Stop hook blocks once when the turn
+// has neither a `set_status` call nor a status line. Fallback, when the tool is unavailable: orch's system prompt asks
+// the agent to write, as the very last line of the
+// final reply of the turn, `orch-status: <status> — <short reason>` with status `needs_input` (asked a
 // question / wants a go-ahead), `done` (work finished, ready for review), `blocked` (cannot continue without
 // something outside its control) or `waiting` (it did its part and is waiting on something external that will finish
 // by itself: CI running, a reviewer, a deploy; not the user's turn, not broken). The daemon parses it at turn end (orch_core::status::parse_status_line): the line
@@ -479,7 +491,7 @@ Example: `{"type":"diff_changed","task_id":"01J..."}`
 
 ## Internal endpoints (not for the web client)
 
-Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task.
+Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task. `POST /internal/status` (`set_status` tool, see "Agent status") records the agent's end-of-turn verdict.
 
 ### `POST /internal/permissions`  -- long-poll from `orch mcp-approve`
 Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orch__approve`):

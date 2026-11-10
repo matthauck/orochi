@@ -27,9 +27,9 @@ pub const MIN_CLAUDE_VERSION: (u32, u32, u32) = (2, 1, 0);
 pub const APPROVE_TOOL: &str = "mcp__orch__approve";
 
 /// `orch` MCP tools that are pre-allowed: `comment_reply` answers a diff line comment and
-/// writes only to orch's own state, so it never raises a permission prompt, even in the
-/// read-only review/triage permission modes.
-pub const PREALLOWED_TOOLS: [&str; 1] = ["mcp__orch__comment_reply"];
+/// `set_status` reports the end-of-turn verdict; both write only to orch's own state, so they
+/// never raise a permission prompt, even in the read-only review/triage permission modes.
+pub const PREALLOWED_TOOLS: [&str; 2] = ["mcp__orch__comment_reply", "mcp__orch__set_status"];
 
 #[derive(Debug, Clone)]
 pub struct ClaudeConfig {

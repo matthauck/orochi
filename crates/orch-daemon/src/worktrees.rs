@@ -1231,18 +1231,21 @@ pub(crate) const COMMENT_HELP: &str = "The user may send diff line comments in a
      change; a question, a discussion or anything you only answered stays open so the user can \
      read your answer and follow up.";
 
-/// Add-on asking for the end-of-turn `orch-status:` line (parsed by `orch_core::status`).
+/// Add-on asking for the end-of-turn verdict via the `set_status` tool (fallback: the
+/// `orch-status:` line, parsed by `orch_core::status`).
 pub(crate) fn status_prompt() -> String {
-    "At the very end of every final reply of a turn (the reply after which you stop and wait), \
-     add one last line, exactly: `orch-status: <status> — <short reason>`. <status> is one of: \
-     `needs_input` (you asked the user a question, offered options, or want a go-ahead before \
-     continuing), `done` (the requested work is finished and ready for the user to review), \
-     `blocked` (you cannot continue without something outside your control: missing access, a \
-     broken environment, a failing external service), `waiting` (you did your part and are \
-     waiting on something external that will finish on its own: CI running, a reviewer, a \
-     deploy; say what in the reason; orch may wake you when CI finishes on your PR). Keep the reason under 80 characters. \
-     orch reads this line and hides it from the user, so do not mention it or refer to it \
-     elsewhere in the reply."
+    "Before the final reply of every turn (the reply after which you stop and wait), call the \
+     orch `set_status` tool with a `status` and a short `reason` (under 80 characters), then \
+     write that final reply normally; if you keep working afterwards, call it again before you \
+     stop. `status` is one of: `needs_input` (you asked the user a question, offered options, \
+     or want a go-ahead before continuing), `done` (the requested work is finished and ready \
+     for the user to review), `blocked` (you cannot continue without something outside your \
+     control: missing access, a broken environment, a failing external service), `waiting` \
+     (you did your part and are waiting on something external that will finish on its own: CI \
+     running, a reviewer, a deploy; say what in the reason; orch may wake you when CI finishes \
+     on your PR). Do not mention the status or the tool in your reply. If the tool is not \
+     available, end the final reply with one last line, exactly: \
+     `orch-status: <status> — <short reason>` (orch hides that line from the user)."
         .to_string()
 }
 

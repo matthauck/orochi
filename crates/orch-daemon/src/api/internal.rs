@@ -1,11 +1,11 @@
 use super::parse_body;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use orch_core::{CommentId, Decision, SessionId, TaskId};
+use orch_core::{AgentStatus, CommentId, Decision, SessionId, TaskId};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -75,6 +75,36 @@ pub async fn comment_reply(
             "message": "Reply added to the comment thread.",
         })),
     ))
+}
+
+#[derive(Deserialize)]
+struct StatusReq {
+    session_id: String,
+    status: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// `POST /internal/status` (`set_status` MCP tool): the agent reports the end-of-turn verdict.
+/// `400` for an unknown status or a blank reason, `404` for a session that is not live.
+pub async fn status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: StatusReq = parse_body(&body)?;
+    let status = AgentStatus::parse(req.status.trim()).ok_or_else(|| {
+        ApiError::BadRequest(format!(
+            "unknown status {:?} (needs_input, done, blocked or waiting)",
+            req.status
+        ))
+    })?;
+    let reason: String = req.reason.trim().chars().take(200).collect();
+    if reason.is_empty() {
+        return Err(ApiError::BadRequest("reason must not be blank".into()));
+    }
+    s.record_tool_status(&SessionId(req.session_id), status, reason)
+        .await?;
+    Ok(Json(json!({
+        "status": status,
+        "message": format!("status recorded: {}", status.as_str()),
+    })))
 }
 
 #[derive(Deserialize)]

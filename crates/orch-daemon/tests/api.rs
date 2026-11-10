@@ -3342,6 +3342,135 @@ async fn status_line_sets_waiting_input_and_new_message_clears_it() {
     assert!(v.get("agent_status_reason").is_none());
 }
 
+#[tokio::test]
+async fn set_status_tool_beats_the_line_and_a_new_turn_clears_it() {
+    use orch_core::Usage;
+    let second = vec![
+        HarnessEvent::AssistantText {
+            delta: "second\norch-status: blocked \u{2014} from the line\n".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ];
+    let fake = FakeHarness::scripted(vec![working_turn(), second]);
+    let probe = fake.clone();
+    let (e, tid) = running_task(fake).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Bad input: unknown status and unknown session are 4xx.
+    let (st, _) = e
+        .post(
+            "/internal/status",
+            json!({"session_id": session.id, "status": "maybe", "reason": "x"}),
+        )
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .post(
+            "/internal/status",
+            json!({"session_id": session.id, "status": "done", "reason": " "}),
+        )
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .post(
+            "/internal/status",
+            json!({"session_id": "nope", "status": "done", "reason": "x"}),
+        )
+        .await;
+    assert_eq!(st, 404);
+
+    // The tool call wins over a contradictory line; the line is still stripped.
+    let (st, v) = e
+        .post(
+            "/internal/status",
+            json!({"session_id": session.id, "status": "needs_input", "reason": "x"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["message"], "status recorded: needs_input");
+    probe.emit(HarnessEvent::AssistantText {
+        delta: "\n\nAll finished.\norch-status: done \u{2014} from the line\n".into(),
+    });
+    probe.end_turns();
+    wait_for("tool status applied", || async {
+        let v = e.task(&tid).await;
+        v["agent_state"] == "waiting_input" && v["turn_count"] == 1
+    })
+    .await;
+    let v = e.task(&tid).await;
+    assert_eq!(v["agent_status"], "needs_input");
+    assert_eq!(v["agent_status_reason"], "x");
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let texts: Vec<&str> = tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] == "assistant_text")
+        .map(|x| x["text"].as_str().unwrap())
+        .collect();
+    assert!(
+        texts.iter().all(|t| !t.contains("orch-status")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("All finished.")),
+        "{texts:?}"
+    );
+
+    // A new turn without a tool call falls back to the line: the old verdict is gone.
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/messages"), json!({"text": "go"}))
+        .await;
+    assert_eq!(st, 202);
+    wait_for("line status applied", || async {
+        let v = e.task(&tid).await;
+        v["turn_count"] == 2 && v["agent_status"] == "blocked"
+    })
+    .await;
+    assert_eq!(e.task(&tid).await["agent_status_reason"], "from the line");
+}
+
+#[tokio::test]
+async fn set_status_pending_is_cleared_by_a_steered_message() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let probe = fake.clone();
+    let (e, tid) = running_task(fake).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let (st, _) = e
+        .post(
+            "/internal/status",
+            json!({"session_id": session.id, "status": "done", "reason": "stale"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "also this", "steer": true}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    probe.end_turns();
+    wait_for("turn settled", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    assert!(e.task(&tid).await.get("agent_status").is_none());
+}
+
 fn working_turn() -> Vec<HarnessEvent> {
     // Streams some text and never ends on its own: the turn stays "running" until the test
     // calls `fake.end_turns()` or interrupts.

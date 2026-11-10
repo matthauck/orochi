@@ -59,9 +59,27 @@ pub struct SessionHandle {
     /// written to claude (its stdin queue cannot be taken back, and survives an interrupt, see
     /// PROTOCOL.md), so interrupt / withdraw can return them. Delivered when the turn ends.
     held: Mutex<Vec<(u64, String)>>,
+    /// Verdict the agent reported this turn with the `set_status` MCP tool (last call wins).
+    /// Takes precedence over the `orch-status:` line when the turn ends; cleared when a new
+    /// turn begins or a steered message is written mid-turn.
+    tool_status: Mutex<Option<(AgentStatus, String)>>,
 }
 
 impl SessionHandle {
+    /// Remember the `set_status` tool's verdict for the current turn.
+    pub(crate) fn set_tool_status(&self, status: AgentStatus, reason: String) {
+        *lock(&self.tool_status) = Some((status, reason));
+    }
+
+    /// Forget the pending tool verdict (a new turn began, or a steered message made it stale).
+    pub(crate) fn clear_tool_status(&self) {
+        *lock(&self.tool_status) = None;
+    }
+
+    fn take_tool_status(&self) -> Option<(AgentStatus, String)> {
+        lock(&self.tool_status).take()
+    }
+
     pub fn running(&self) -> bool {
         self.pending_turns.load(Ordering::SeqCst) > 0
     }
@@ -80,6 +98,7 @@ impl SessionHandle {
     }
 
     fn begin_turn(&self) {
+        self.clear_tool_status();
         self.pending_turns.fetch_add(1, Ordering::SeqCst);
         self.touch();
     }
@@ -118,6 +137,23 @@ fn summarize(text: &str) -> Option<String> {
 }
 
 impl AppState {
+    /// `set_status` MCP tool: remember the verdict of `session_id`'s current turn. `404` when
+    /// the session is not live (no running process to report for).
+    pub async fn record_tool_status(
+        &self,
+        session_id: &SessionId,
+        status: AgentStatus,
+        reason: String,
+    ) -> ApiResult<()> {
+        let session = self.store.get_session(session_id).await?;
+        let handle = self
+            .session_handle(&session.task_id)
+            .filter(|h| h.session_id == *session_id)
+            .ok_or_else(|| ApiError::NotFound("session is not live".into()))?;
+        handle.set_tool_status(status, reason);
+        Ok(())
+    }
+
     /// Persist and broadcast an agent state change for a session.
     pub async fn set_agent_state(&self, session_id: &SessionId, task_id: &TaskId, st: AgentState) {
         if let Err(e) = self.store.update_session_state(session_id, st).await {
@@ -208,6 +244,7 @@ impl AppState {
             exit_mode: Mutex::new(None),
             restart_pending: AtomicBool::new(false),
             held: Mutex::new(Vec::new()),
+            tool_status: Mutex::new(None),
         });
         lock(&self.sessions).insert(task.id.clone(), handle.clone());
         let runner = Runner {
@@ -352,6 +389,10 @@ impl AppState {
             handle.begin_turn();
             self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
                 .await;
+        }
+        if steered {
+            // The agent may change course: a verdict reported so far could be stale.
+            handle.clear_tool_status();
         }
         let (reply, rx) = oneshot::channel();
         if handle
@@ -575,6 +616,7 @@ impl AppState {
             held.remove(i)
         };
         let attachments = self.held_attachments(task_id, &[seq]).await;
+        handle.clear_tool_status();
         let (reply, rx) = oneshot::channel();
         let sent = handle
             .tx
@@ -1338,8 +1380,9 @@ impl Runner {
             AgentState::Idle
         };
         let final_text = self.last_final.take();
+        let tool_status = self.handle.take_tool_status();
         if st == AgentState::Idle {
-            if let Some(status) = self.apply_status_line(&tid, final_text).await {
+            if let Some(status) = self.apply_status(&tid, final_text, tool_status).await {
                 // `waiting` (on CI, a reviewer...) is not the user's turn: the session stays Idle.
                 if status == AgentStatus::NeedsInput {
                     st = AgentState::WaitingInput;
@@ -1486,6 +1529,30 @@ impl Runner {
             }
             _ => None,
         })
+    }
+
+    /// End-of-turn verdict: the `set_status` tool's call if there was one (the final text is
+    /// then only stripped of any `orch-status:` line), else [`Self::apply_status_line`].
+    async fn apply_status(
+        &self,
+        tid: &TaskId,
+        entry: Option<TranscriptEntry>,
+        tool_status: Option<(AgentStatus, String)>,
+    ) -> Option<AgentStatus> {
+        let Some((status, reason)) = tool_status else {
+            return self.apply_status_line(tid, entry).await;
+        };
+        self.strip_status_line(entry).await;
+        let reason = Some(reason.trim()).filter(|r| !r.is_empty());
+        if let Err(e) = self
+            .state
+            .store
+            .set_agent_status(tid, Some((status, reason)))
+            .await
+        {
+            tracing::warn!(%tid, error = %e, "store agent status failed");
+        }
+        Some(status)
     }
 
     /// Read the turn's final assistant text for the `orch-status:` line (else the trailing-`?`

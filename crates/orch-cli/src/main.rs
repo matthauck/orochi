@@ -111,7 +111,8 @@ enum Command {
         token_file: PathBuf,
     },
     /// `Stop` hook (installed in each clone's `.claude/settings.local.json`): asks the agent to
-    /// end its reply with an `orch-status:` line when it forgot. No-op outside orch sessions.
+    /// report its end-of-turn status (the `set_status` tool, or a trailing `orch-status:` line)
+    /// when it forgot. No-op outside orch sessions.
     HookStopStatus,
     /// `WorktreeCreate` / `WorktreeRemove` hook (installed in each clone's
     /// `.claude/settings.local.json`): `create` prints the path of a pooled worktree for the

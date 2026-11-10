@@ -407,6 +407,24 @@ pub fn transcript_lines_with(
                 }
                 last_blank = false;
             }
+            // The end-of-turn verdict: one quiet line; its result is hidden (the call is `used`).
+            TranscriptKind::ToolUse { name, input, .. }
+                if name == "set_status" || name == "mcp__orch__set_status" =>
+            {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let status = input.get("status").and_then(Value::as_str).unwrap_or("?");
+                let reason = input.get("reason").and_then(Value::as_str).unwrap_or("");
+                let line = if reason.trim().is_empty() {
+                    format!("◦ status: {status}")
+                } else {
+                    format!("◦ status: {status} — {}", reason.replace('\n', " "))
+                };
+                out.push(Line::styled(truncate(&line, width.max(10)), faint));
+                last_blank = false;
+            }
             TranscriptKind::ToolUse {
                 tool_use_id,
                 name,
@@ -757,6 +775,39 @@ mod tests {
             out.contains("Replied to 💬 comment (resolved): Done."),
             "{out}"
         );
+    }
+
+    #[test]
+    fn set_status_renders_one_quiet_line_and_hides_its_result() {
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "t1".into(),
+                    name: "mcp__orch__set_status".into(),
+                    input: json!({"status": "done", "reason": "all green"}),
+                    parent_tool_use_id: None,
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::ToolResult {
+                    tool_use_id: "t1".into(),
+                    ok: true,
+                    summary: "status recorded: done".into(),
+                    parent_tool_use_id: None,
+                },
+            ),
+        ];
+        let out = text(&transcript_lines(
+            &entries,
+            100,
+            false,
+            &none(),
+            orch_core::now(),
+        ));
+        assert!(out.contains("◦ status: done — all green"), "{out}");
+        assert!(!out.contains("recorded"), "{out}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! returns the daemon's JSON verbatim as a text content block.
 //! `comment_reply` answers a diff line comment of the session's own task
 //! (`POST /internal/comment-reply`); it writes only to orch's own state.
+//! `set_status` reports the end-of-turn verdict (`POST /internal/status`).
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -19,10 +20,15 @@ pub trait Approver: Send + Sync {
     async fn approve(&self, args: Value) -> Result<Value, String>;
     /// Reply to a diff line comment: `args` = `{comment_id, body, resolve?}`.
     async fn comment_reply(&self, args: Value) -> Result<Value, String>;
+    /// Report the end-of-turn verdict: `args` = `{status, reason}`.
+    async fn set_status(&self, args: Value) -> Result<Value, String>;
 }
 
 /// MCP tool name for answering a diff line comment (pre-allowed).
 pub const COMMENT_REPLY_TOOL: &str = "comment_reply";
+
+/// MCP tool name for the end-of-turn verdict (pre-allowed).
+pub const SET_STATUS_TOOL: &str = "set_status";
 
 fn deny(message: impl Into<String>) -> Value {
     json!({"behavior": "deny", "message": message.into()})
@@ -60,6 +66,17 @@ fn comment_reply_schema() -> Value {
     })
 }
 
+fn set_status_schema() -> Value {
+    json!({
+        "name": SET_STATUS_TOOL,
+        "description": "Report what the user should do next, as of the end of this turn. Call it right before your final message of the turn (the reply after which you stop and wait), then write that final message normally. If you keep working after calling it, call it again before you stop (the last call wins). Do not mention the status in your reply. Statuses: `needs_input` = you asked a question, offered options or want a go-ahead; `done` = the requested work is finished and ready for review; `blocked` = you cannot continue without something outside your control (missing access, broken environment, failing external service); `waiting` = you did your part and are waiting on something external that finishes on its own (CI, a reviewer, a deploy).",
+        "inputSchema": {"type": "object", "properties": {
+            "status": {"type": "string", "enum": ["needs_input", "done", "blocked", "waiting"]},
+            "reason": {"type": "string", "description": "Short reason, under 80 characters"}
+        }, "required": ["status", "reason"]}
+    })
+}
+
 /// Handle one JSON-RPC message. `None` for notifications (and anything without an id).
 pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Value> {
     let id = msg.get("id").cloned();
@@ -86,6 +103,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
         "tools/list" => {
             let mut tools = vec![tool_schema()];
             tools.push(comment_reply_schema());
+            tools.push(set_status_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -99,6 +117,24 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("reply not created: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == SET_STATUS_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = match approver.set_status(args).await {
+                    Ok(v) => {
+                        let text = v
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| v.to_string(), str::to_string);
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("status not recorded: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -189,6 +225,24 @@ impl Approver for HttpApprover {
         };
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/comment-reply", Value::Object(body))
+            .await
+    }
+
+    async fn set_status(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        // Fail early with a message the model can act on (the daemon checks again).
+        let ok = body
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| orch_core::AgentStatus::parse(s.trim()).is_some());
+        if !ok {
+            return Err("status must be one of needs_input, done, blocked, waiting".into());
+        }
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/status", Value::Object(body))
             .await
     }
 }
@@ -546,6 +600,10 @@ mod tests {
             self.0.lock().unwrap().push(json!({"comment_reply": args}));
             self.1.clone()
         }
+        async fn set_status(&self, args: Value) -> Result<Value, String> {
+            self.0.lock().unwrap().push(json!({"set_status": args}));
+            self.1.clone()
+        }
     }
 
     fn mock(r: Result<Value, String>) -> Mock {
@@ -614,7 +672,11 @@ mod tests {
             .unwrap();
         let tools = r["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["approve", "comment_reply"]);
+        assert_eq!(names, ["approve", "comment_reply", "set_status"]);
+        assert_eq!(
+            tools[2]["inputSchema"]["required"],
+            json!(["status", "reason"])
+        );
         assert_eq!(tools[0]["name"], "approve");
         assert_eq!(
             tools[0]["inputSchema"]["required"],
@@ -691,6 +753,54 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(r["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn set_status_forwards_args_and_surfaces_errors() {
+        let m = mock(Ok(json!({"message": "status recorded: done"})));
+        let r = handle_message(
+            &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
+                "name": "set_status",
+                "arguments": {"status": "done", "reason": "all green"}}}),
+            &m,
+        )
+        .await
+        .unwrap();
+        assert!(r["result"]["isError"].is_null());
+        assert_eq!(r["result"]["content"][0]["text"], "status recorded: done");
+        {
+            let seen = m.0.lock().unwrap();
+            assert_eq!(seen[0]["set_status"]["status"], "done");
+            assert_eq!(seen[0]["set_status"]["reason"], "all green");
+        }
+        let m = mock(Err("400: unknown status \"maybe\"".into()));
+        let r = handle_message(
+            &json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
+                "name": "set_status", "arguments": {"status": "maybe", "reason": "y"}}}),
+            &m,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown status"));
+    }
+
+    #[tokio::test]
+    async fn http_set_status_rejects_unknown_status_locally() {
+        let a = HttpApprover::new("http://127.0.0.1:1", "t".into(), "s".into());
+        let e = a
+            .set_status(json!({"status": "maybe", "reason": "x"}))
+            .await
+            .unwrap_err();
+        assert!(e.contains("needs_input"));
+    }
+
+    #[test]
+    fn set_status_is_pre_allowed() {
+        assert!(orch_harness::claude::PREALLOWED_TOOLS.contains(&"mcp__orch__set_status"));
     }
 
     #[test]

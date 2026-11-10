@@ -1,14 +1,19 @@
-//! `orch hook-stop-status`: a Claude Code `Stop` hook that enforces the `orch-status:` line.
+//! `orch hook-stop-status`: a Claude Code `Stop` hook that enforces the end-of-turn verdict.
 //!
-//! If the agent's final reply carries no status (see [`orch_core::classify_final_text`]), the hook
-//! answers `{"decision":"block","reason":...}`; Claude then continues the same turn and writes the
-//! line. Everything here is silent and fail-open: any problem means "allow".
+//! The agent reports it by calling the `mcp__orch__set_status` MCP tool before its final reply;
+//! the fallback is a trailing `orch-status:` line (see [`orch_core::classify_final_text`]). If
+//! the current turn has neither, the hook answers `{"decision":"block","reason":...}`; Claude
+//! then continues the same turn and calls the tool. Everything here is silent and fail-open:
+//! any problem means "allow".
 //!
-//! Choices: any of the four statuses (`needs_input`, `done`, `blocked`, `waiting`) satisfies the
-//! hook. A final line ending in `?` already classifies as `needs_input`, so it is allowed
-//! without a nudge. A payload with no assistant text at all (interrupted or tool-only turn) is
-//! allowed too: there is nothing to classify. `stop_hook_active` (Claude is already continuing
-//! because of a Stop hook) always allows, so the nudge happens at most once per turn.
+//! Choices: the current turn is the transcript after the last real user message (tool results
+//! are `user` entries too, but carry only `tool_result` blocks); a `set_status` `tool_use` in it
+//! allows, so the transcript tail is read even when the payload has `last_assistant_message`
+//! (unreadable: fall back to checking that message alone). Any of the four statuses satisfies
+//! the line fallback. A final line ending in `?` already classifies as `needs_input`, so it is
+//! allowed without a nudge. A payload with no assistant text at all (interrupted or tool-only
+//! turn) is allowed too: there is nothing to classify. `stop_hook_active` (Claude is already
+//! continuing because of a Stop hook) always allows, so the nudge happens at most once per turn.
 
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
@@ -19,11 +24,14 @@ pub const SESSION_ENV: &str = "ORCH_SESSION_ID";
 /// Marker in the hook command, used to recognise orch's own entry in a settings file.
 pub const HOOK_MARKER: &str = "hook-stop-status";
 
-const NUDGE: &str = "Your final reply must end with exactly one last line: \
-`orch-status: <needs_input|done|blocked|waiting> — <short reason>` (needs_input = you asked a \
-question or want a go-ahead, done = work finished and ready for review, blocked = cannot continue \
-without something outside your control, waiting = you did your part and are waiting on something \
-external that finishes on its own, such as CI, a reviewer or a deploy). Reply with only that line; do not repeat your answer.";
+/// Full name of the MCP tool the agent reports its verdict with.
+pub const SET_STATUS_TOOL: &str = "mcp__orch__set_status";
+
+const NUDGE: &str = "Call the `mcp__orch__set_status` tool now with your status \
+(needs_input = you asked a question or want a go-ahead, done = work finished and ready for \
+review, blocked = cannot continue without something outside your control, waiting = you did \
+your part and are waiting on something external that finishes on its own, such as CI, a \
+reviewer or a deploy) and a short reason, then end your turn without repeating your answer.";
 
 /// Most of a transcript file we look at (its tail).
 const TAIL_BYTES: u64 = 1 << 20;
@@ -49,9 +57,44 @@ pub fn last_assistant_text(jsonl: &str) -> Option<String> {
     })
 }
 
+/// Whether a `user` transcript entry is a real user message (text), not a tool result or an
+/// injected meta message.
+fn is_real_user_message(v: &Value) -> bool {
+    if v["type"] != "user" || v["isMeta"].as_bool() == Some(true) {
+        return false;
+    }
+    match &v["message"]["content"] {
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(blocks) => blocks.iter().any(|b| b["type"] != "tool_result"),
+        _ => false,
+    }
+}
+
+/// Whether the current turn (after the last real user message) of a transcript JSONL string
+/// contains an assistant call of the `set_status` tool.
+pub fn turn_has_set_status(jsonl: &str) -> bool {
+    for line in jsonl.lines().rev() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if is_real_user_message(&v) {
+            return false;
+        }
+        if v["type"] == "assistant"
+            && v["message"]["content"].as_array().is_some_and(|bs| {
+                bs.iter()
+                    .any(|b| b["type"] == "tool_use" && b["name"] == SET_STATUS_TOOL)
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The hook's stdout for `payload` (the Stop hook JSON), or `None` to allow silently.
 /// `in_orch` is whether this is an orch-managed session; `read_transcript` loads the tail of
-/// the transcript file when the payload has no `last_assistant_message`.
+/// the transcript file.
 pub fn decide(
     payload: &str,
     in_orch: bool,
@@ -64,12 +107,15 @@ pub fn decide(
     if v["stop_hook_active"].as_bool() == Some(true) {
         return None;
     }
+    let jsonl = v["transcript_path"]
+        .as_str()
+        .and_then(|p| read_transcript(Path::new(p)));
+    if jsonl.as_deref().is_some_and(turn_has_set_status) {
+        return None;
+    }
     let text = match v["last_assistant_message"].as_str() {
         Some(s) if !s.trim().is_empty() => s.to_string(),
-        _ => {
-            let path = v["transcript_path"].as_str()?;
-            last_assistant_text(&read_transcript(Path::new(path))?)?
-        }
+        _ => last_assistant_text(&jsonl?)?,
     };
     if orch_core::classify_final_text(&text).is_some() {
         return None;
@@ -115,7 +161,11 @@ mod tests {
     fn is_block(out: Option<String>) -> bool {
         let Some(out) = out else { return false };
         let v: Value = serde_json::from_str(&out).unwrap();
-        v["decision"] == "block" && v["reason"].as_str().unwrap().contains("orch-status:")
+        v["decision"] == "block"
+            && v["reason"]
+                .as_str()
+                .unwrap()
+                .contains("mcp__orch__set_status")
     }
     fn msg(m: &str) -> String {
         json!({"last_assistant_message": m}).to_string()
@@ -166,6 +216,73 @@ mod tests {
         assert!(is_block(decide(&p, true, |_| Some(jsonl.clone()))));
         let ok = format!("{jsonl}\n{}", assistant("Q?"));
         assert!(decide(&p, true, |_| Some(ok.clone())).is_none());
+    }
+
+    fn tool_use(name: &str) -> String {
+        json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":name,"input":{}}]}})
+            .to_string()
+    }
+    fn tool_result() -> String {
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}})
+            .to_string()
+    }
+    fn user(text: &str) -> String {
+        json!({"type":"user","message":{"content":text}}).to_string()
+    }
+
+    #[test]
+    fn set_status_tool_call_in_current_turn_allows() {
+        let p = json!({"transcript_path": "/t.jsonl", "last_assistant_message": "All finished."})
+            .to_string();
+        let jsonl = [
+            user("go"),
+            tool_use("Bash"),
+            tool_result(),
+            tool_use(SET_STATUS_TOOL),
+            tool_result(),
+            assistant("All finished."),
+        ]
+        .join("\n");
+        assert!(decide(&p, true, |_| Some(jsonl.clone())).is_none());
+    }
+
+    #[test]
+    fn set_status_in_a_previous_turn_blocks() {
+        let p = json!({"transcript_path": "/t.jsonl", "last_assistant_message": "Finished."})
+            .to_string();
+        let jsonl = [
+            user("first"),
+            tool_use(SET_STATUS_TOOL),
+            tool_result(),
+            assistant("Done."),
+            user("second"),
+            tool_use("Bash"),
+            tool_result(),
+            assistant("Finished."),
+        ]
+        .join("\n");
+        assert!(is_block(decide(&p, true, |_| Some(jsonl.clone()))));
+        // A user message made of text blocks is a real one too.
+        let blocks =
+            json!({"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}).to_string();
+        let j2 = [tool_use(SET_STATUS_TOOL), blocks, assistant("Finished.")].join("\n");
+        assert!(is_block(decide(&p, true, |_| Some(j2.clone()))));
+    }
+
+    #[test]
+    fn line_still_allows_with_a_transcript_without_the_tool() {
+        let p = json!({"transcript_path": "/t.jsonl",
+            "last_assistant_message": "Did it.\norch-status: done — ok"})
+        .to_string();
+        let jsonl = [user("go"), assistant("Did it.\norch-status: done — ok")].join("\n");
+        assert!(decide(&p, true, |_| Some(jsonl.clone())).is_none());
+    }
+
+    #[test]
+    fn unreadable_transcript_falls_back_to_the_message() {
+        let p = json!({"transcript_path": "/t.jsonl", "last_assistant_message": "Finished."})
+            .to_string();
+        assert!(is_block(decide(&p, true, none)));
     }
 
     #[test]
