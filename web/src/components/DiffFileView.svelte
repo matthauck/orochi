@@ -220,12 +220,12 @@
   table.lines { border-collapse: collapse; width: 100%; font: 12.5px/1.65 var(--mono); table-layout: fixed; }
   table.split td.code { width: calc(50% - 46px); }
   table.unified td.code { width: auto; }
-  td.no { width: 46px; min-width: 46px; text-align: right; padding: 0 8px 0 4px; color: var(--fg-ghost); user-select: none; vertical-align: top; font-size: var(--fs-xs); }
+  td.no { width: 46px; min-width: 46px; text-align: right; padding: 0 8px 0 4px; color: var(--diff-no); user-select: none; vertical-align: top; font-size: var(--fs-xs); }
   td.code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 12px; vertical-align: top; }
   .sg { display: inline-block; width: 1.2ch; color: var(--fg-faint); user-select: none; }
   /* Soft, translucent tints so the diff reads as text first (the base colours are the global --add-bg / --del-bg). */
-  tr.add td, td.add { background: color-mix(in srgb, var(--add-bg) 62%, transparent); }
-  tr.del td, td.del { background: color-mix(in srgb, var(--del-bg) 62%, transparent); }
+  tr.add td, td.add { background: var(--add-bg); }
+  tr.del td, td.del { background: var(--del-bg); }
   td.empty { background: color-mix(in srgb, var(--bg-sunk) 70%, transparent); }
   table.split td.code + td.no { border-left: 1px solid var(--border); }
   tr.extras td { padding: 0; vertical-align: top; }
