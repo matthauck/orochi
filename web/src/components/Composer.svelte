@@ -78,7 +78,6 @@
   }
 
   // `/skill` autocomplete: SlashComplete listens to the textarea (and takes Esc first while open).
-  const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
   const loadCompletions = () => completionsFor(task.id);
 
   type Pending = { key: number; file: File; url: string; ref?: AttachmentRef };
@@ -306,7 +305,7 @@
     <div class="bar">
       <span class="hint">
         {#if running}
-          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue<span class="sep">·</span><kbd>{mod}⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
+          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue<span class="sep">·</span><kbd>ctrl⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
           <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd>/<kbd>←</kbd> leave
         {:else}
@@ -321,7 +320,7 @@
           </button>
         {/if}
         {#if running}
-          <button class="steer" disabled={!canSend} onclick={() => send(true)} title={`Steer now (${mod}+enter): sent to the agent immediately, it reads it at its next tool call`}>Steer now</button>
+          <button class="steer" disabled={!canSend} onclick={() => send(true)} title={`Steer now (ctrl+enter): sent to the agent immediately, it reads it at its next tool call`}>Steer now</button>
         {/if}
         <button class="send" class:ready={canSend} disabled={!canSend} onclick={() => send(false)} title={running ? 'Queue (enter): sent when the agent finishes' : 'Send (enter)'} aria-label={running ? 'Queue message' : 'Send'}>
           {#if sending}

@@ -328,7 +328,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `n` · `cmd-n` / `ctrl-n` | new task: repo picker, then prompt (`cmd-n` works from text fields too; browsers may keep it, the macOS app takes it) |
 | `enter` | open task |
 | `1` `2` | transcript · diff tab |
-| `i` … `esc` | write a message to the agent (`esc` interrupts while it runs, the next `esc` leaves; `ctrl-[` always leaves in the web client, and `←` with the caret at the start (TUI: in an empty box) leaves too; `cmd/ctrl-enter` steers now, in an empty box it steers all queued messages) |
+| `i` … `esc` | write a message to the agent (`esc` interrupts while it runs, the next `esc` leaves; `ctrl-[` always leaves in the web client, and `←` with the caret at the start (TUI: in an empty box) leaves too; `ctrl-enter` steers now (cmd-enter works too, but macOS often takes it), in an empty box it steers all queued messages) |
 | `y` · `x` | approve · deny the focused permission |
 | `ctrl-c` | interrupt the agent |
 | `[t` `]t` · `[f` `]f` · `[h` `]h` | previous/next turn · file · hunk (files and hunks move the line cursor; `[f` `]f` also on a PR's Files changed tab) |
