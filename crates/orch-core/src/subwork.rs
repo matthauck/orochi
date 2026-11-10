@@ -114,6 +114,12 @@ pub enum SubWorkEvent {
         id: String,
         status: SubWorkStatus,
     },
+    /// The harness's own handle for the entry (claude's `task_id`), needed to stop it later.
+    /// Internal: never on the wire.
+    TaskRef {
+        id: String,
+        task_ref: String,
+    },
 }
 
 /// Finished entries kept per kind (oldest dropped first).
@@ -123,6 +129,8 @@ const KEEP_FINISHED: usize = 5;
 pub struct SubWorkTracker {
     subagents: Vec<SubWork>,
     background: Vec<SubWork>,
+    /// Harness handle (claude `task_id`) by `tool_use` id; internal, for `stop_task`.
+    task_refs: std::collections::HashMap<String, String>,
     /// Anything was ever tracked in this session (used to recognise unprompted turns that
     /// follow a background-task notification).
     seen: bool,
@@ -135,6 +143,30 @@ impl SubWorkTracker {
 
     pub fn seen_any(&self) -> bool {
         self.seen
+    }
+
+    /// The harness handle of an entry, when it reported one.
+    pub fn task_ref(&self, id: &str) -> Option<&str> {
+        self.task_refs.get(id).map(String::as_str)
+    }
+
+    /// Is the entry for this `tool_use` id running?
+    pub fn is_running(&self, id: &str) -> bool {
+        self.subagents
+            .iter()
+            .chain(self.background.iter())
+            .any(|w| w.id == id && w.is_running())
+    }
+
+    /// `(tool_use id, harness task handle)` of every running backgrounded entry that has a
+    /// handle: what an interrupt stops.
+    pub fn running_background_refs(&self) -> Vec<(String, String)> {
+        self.subagents
+            .iter()
+            .chain(self.background.iter())
+            .filter(|w| w.is_running() && w.backgrounded)
+            .filter_map(|w| Some((w.id.clone(), self.task_refs.get(&w.id)?.clone())))
+            .collect()
     }
 
     fn list_mut(&mut self, kind: SubWorkKind) -> &mut Vec<SubWork> {
@@ -214,6 +246,10 @@ impl SubWorkTracker {
                 }
                 changed
             }
+            SubWorkEvent::TaskRef { id, task_ref } => {
+                self.task_refs.insert(id, task_ref);
+                false
+            }
             SubWorkEvent::Ended { id, status } => {
                 let Some(w) = self.find_mut(&id) else {
                     return false;
@@ -237,6 +273,7 @@ impl SubWorkTracker {
         for w in self
             .subagents
             .iter_mut()
+            .chain(self.background.iter_mut())
             .filter(|w| w.is_running() && !w.backgrounded)
         {
             w.status = SubWorkStatus::Stopped;
@@ -284,6 +321,7 @@ impl SubWorkTracker {
             list.retain(|w| {
                 if drop > 0 && !w.is_running() {
                     drop -= 1;
+                    self.task_refs.remove(&w.id);
                     false
                 } else {
                     true
@@ -385,6 +423,43 @@ mod tests {
         }
         assert_eq!(t.snapshot().background.len(), KEEP_FINISHED);
         assert_eq!(t.snapshot().background.last().unwrap().id, "x9");
+    }
+
+    #[test]
+    fn task_refs_are_internal_and_only_running_background_ones_are_stoppable() {
+        let mut t = SubWorkTracker::new();
+        t.apply(start("fg", SubWorkKind::Subagent, false), now());
+        t.apply(start("bg", SubWorkKind::Background, true), now());
+        t.apply(start("bg2", SubWorkKind::Background, true), now());
+        for id in ["fg", "bg", "bg2"] {
+            assert!(!t.apply(
+                SubWorkEvent::TaskRef {
+                    id: id.into(),
+                    task_ref: format!("t_{id}")
+                },
+                now()
+            ));
+        }
+        assert_eq!(t.task_ref("bg"), Some("t_bg"));
+        assert!(t.is_running("fg"));
+        let mut refs = t.running_background_refs();
+        refs.sort();
+        assert_eq!(
+            refs,
+            vec![("bg".into(), "t_bg".into()), ("bg2".into(), "t_bg2".into())]
+        );
+        t.apply(
+            SubWorkEvent::Ended {
+                id: "bg".into(),
+                status: SubWorkStatus::Stopped,
+            },
+            now(),
+        );
+        assert!(!t.is_running("bg"));
+        assert_eq!(t.running_background_refs().len(), 1);
+        assert!(!serde_json::to_string(&t.snapshot())
+            .unwrap()
+            .contains("t_bg"));
     }
 
     #[test]

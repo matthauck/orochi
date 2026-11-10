@@ -3,7 +3,7 @@
 import { stepTargets } from './comments';
 import {
   api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
-  findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
+  findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
@@ -13,6 +13,7 @@ import { pageRows } from './paging';
 import { workSessionOf } from './headmeta';
 import { canAddressPr, tasksForPr } from './prtasks';
 import { queuedOf } from './interrupt';
+import { runningBackgroundWork } from './subwork';
 import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
 import { setTheme, toggleTheme } from './themestate.svelte';
@@ -267,6 +268,11 @@ export const COMMANDS: Command[] = [
     id: 'task.interrupt.esc', title: 'Interrupt the agent', category: 'Task', hidden: true,
     when: () => hasTask() && !currentTask()?.done_at && currentTask()?.agent_state === 'running',
     run: () => void interrupt(ui.taskId!),
+  },
+  {
+    id: 'task.stop_background', title: 'Stop background jobs', category: 'Task',
+    when: () => hasTask() && !currentTask()?.done_at && runningBackgroundWork(currentTask()?.activity).length > 0,
+    run: () => void stopBackground(ui.taskId!),
   },
   {
     id: 'message.steer_queued', title: 'Steer all queued messages now', category: 'Task',

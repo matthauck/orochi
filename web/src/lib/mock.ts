@@ -826,6 +826,15 @@ export function createMockApi(): Api {
       }
       return { ok: true, restored };
     },
+    async stopActivity(tid, subworkId) {
+      const t = get(tid);
+      const w = [...(t.activity?.subagents ?? []), ...(t.activity?.background ?? [])].find((x) => x.id === subworkId && x.status === 'running');
+      if (!w) throw new Error('not found');
+      w.status = 'stopped';
+      w.ended_at = new Date().toISOString();
+      setTask(tid, { activity: t.activity });
+      return { ok: true };
+    },
     async withdrawMessage(tid, seq) {
       get(tid);
       const list = held[tid] ?? [];

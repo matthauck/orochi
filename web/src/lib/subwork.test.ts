@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nestedByParent, parentOf, subKindOf, subState, subStatusText, subTitle, subworkSummary } from './subwork';
+import { isInterruptedResult, nestedByParent, parentOf, runningBackgroundWork, subKindOf, subState, subStatusText, subTitle, subworkSummary } from './subwork';
 import type { SubWorkActivity, TranscriptEntry } from './types';
 
 type Use = Extract<TranscriptEntry, { type: 'tool_use' }>;
@@ -67,5 +67,25 @@ describe('subState / subStatusText', () => {
     const r = subState(use('a', 'Agent'), null, { subagents: [], background: [] });
     expect(r.status).toBe('running');
     expect(subStatusText(r, t0)).toBe('running 42s');
+  });
+});
+
+describe('interrupted turns and stopping', () => {
+  it('a synthetic interrupted result reads as stopped, not failed', () => {
+    const u = use('a', 'Agent');
+    const r = { ...res('a', false), summary: 'interrupted' } as Res;
+    expect(isInterruptedResult(r)).toBe(true);
+    expect(isInterruptedResult({ ok: true, summary: 'interrupted' })).toBe(false);
+    expect(isInterruptedResult({ ok: false, summary: 'boom' })).toBe(false);
+    expect(subState(u, r, null).status).toBe('stopped');
+    expect(subState(u, res('a', false), null).status).toBe('failed');
+  });
+  it('lists only running backgrounded entries for "Stop background jobs"', () => {
+    const a: SubWorkActivity = {
+      subagents: [{ ...w('fg', 'running'), backgrounded: false }, w('bgagent', 'running'), w('old', 'done', '2026-01-01T00:02:00Z')],
+      background: [w('sleep', 'running'), w('gone', 'stopped', '2026-01-01T00:02:00Z')],
+    };
+    expect(runningBackgroundWork(a).map((x) => x.id)).toEqual(['bgagent', 'sleep']);
+    expect(runningBackgroundWork(null)).toEqual([]);
   });
 });

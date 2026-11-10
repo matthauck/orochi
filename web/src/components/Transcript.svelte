@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
-  import { nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
+  import { isInterruptedResult, nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
   import AttachmentImg from './AttachmentImg.svelte';
-  import { decide, setTab, store, ui } from '../lib/app.svelte';
+  import { decide, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
   import Composer from './Composer.svelte';
@@ -131,6 +131,9 @@
               <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
               <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
             </button>
+            {#if st.status === 'running'}
+              <button class="stopbtn" onclick={() => stopActivity(task.id, u.tool_use_id)} title="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}" aria-label="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}">×</button>
+            {/if}
             {#if open[u.seq]}
               <div class="tbody">
                 {#if b.sub === 'subagent'}
@@ -180,12 +183,12 @@
           </div>
         {:else if b.kind === 'tool'}
           {@const u = b.use}
-          <div class="tool" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
+          <div class="tool" class:err={b.result && !b.result.ok && !isInterruptedResult(b.result)} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
             <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
               <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
               <span class="tname">{u.name}</span>
               <span class="tsum mono">{summarizeInput(u.name, u.input)}</span>
-              <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else}✗ failed{/if}</span>
+              <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else if isInterruptedResult(b.result)}■ interrupted{:else}✗ failed{/if}</span>
             </button>
             {#if open[u.seq]}
               <div class="tbody">
@@ -352,7 +355,10 @@
   .tstat { color: var(--ok); font-size: var(--fs-xs); font-weight: 600; }
   .tool.err .tstat { color: var(--err); }
   /* subagents and background tasks: a distinct block with an accent rail while running */
-  .tool.subw { border-left: 3px solid var(--border-strong); }
+  .tool.subw { border-left: 3px solid var(--border-strong); position: relative; }
+  .tool.subw.run .thead { padding-right: 30px; }
+  .stopbtn { position: absolute; top: 2px; right: 4px; width: 22px; height: 22px; line-height: 1; padding: 0; border: 0; border-radius: var(--r); background: none; color: var(--fg-dim); font-size: 16px; }
+  .stopbtn:hover { background: var(--ctl); color: var(--err); }
   .tool.subw.run { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev)); }
   .tool.subw[data-subwork='done'] { border-left-color: color-mix(in srgb, var(--ok) 60%, var(--border)); }
   .tool.subw.err { border-left-color: var(--err); }

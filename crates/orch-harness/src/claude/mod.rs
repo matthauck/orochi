@@ -224,6 +224,7 @@ impl ClaudeAdapter {
         }
         let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
         let shutting_down = Arc::new(AtomicBool::new(false));
+        let stop_unsupported = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::unbounded_channel();
 
         if let Some(err) = stderr {
@@ -245,7 +246,8 @@ impl ClaudeAdapter {
         let monitor = tokio::spawn(monitor(
             child,
             stdout,
-            StreamParser::new(self.cfg.partial_messages),
+            StreamParser::new(self.cfg.partial_messages)
+                .with_stop_unsupported_flag(stop_unsupported.clone()),
             tx,
             harness_id.clone(),
             stderr_tail,
@@ -268,6 +270,7 @@ impl ClaudeAdapter {
             monitor: Some(monitor),
             shutting_down,
             next_request: AtomicU64::new(1),
+            stop_unsupported,
             shutdown_timeout: self.cfg.shutdown_timeout,
         };
         if let Some(p) = spec.initial_prompt {
@@ -386,6 +389,8 @@ struct ClaudeSession {
     monitor: Option<JoinHandle<()>>,
     shutting_down: Arc<AtomicBool>,
     next_request: AtomicU64,
+    /// claude answered `stop_task` with an unsupported-subtype error (see the parser).
+    stop_unsupported: Arc<AtomicBool>,
     shutdown_timeout: Duration,
 }
 
@@ -438,6 +443,21 @@ impl HarnessSession for ClaudeSession {
             self.signal_group("INT").await;
         }
         Ok(())
+    }
+
+    async fn stop_task(&mut self, task_id: &str) -> Result<()> {
+        if self.stop_unsupported.load(Ordering::SeqCst) {
+            return Err(HarnessError::Unsupported(
+                "this claude version does not support stop_task".into(),
+            ));
+        }
+        let id = self.next_request.fetch_add(1, Ordering::SeqCst);
+        self.write_line(&json!({
+            "type": "control_request",
+            "request_id": format!("orch_stop_{id}"),
+            "request": {"subtype": "stop_task", "task_id": task_id},
+        }))
+        .await
     }
 
     fn events(&mut self) -> BoxStream<'static, HarnessEvent> {

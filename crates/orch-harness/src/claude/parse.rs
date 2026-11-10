@@ -5,6 +5,8 @@ use crate::types::HarnessEvent;
 use orch_core::{SubWorkEvent, SubWorkKind, SubWorkStatus, Usage};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 const SUMMARY_MAX: usize = 500;
 
@@ -22,6 +24,9 @@ pub struct StreamParser {
     /// Commands of `run_in_background` Bash calls by tool_use id (the `task_started` line only
     /// carries the description).
     bg_commands: HashMap<String, String>,
+    /// Set when claude rejects `stop_task` as an unknown control subtype (old CLI).
+    stop_unsupported: Option<Arc<AtomicBool>>,
+    stop_warned: bool,
 }
 
 impl StreamParser {
@@ -36,7 +41,15 @@ impl StreamParser {
             model: None,
             last_ctx: None,
             bg_commands: HashMap::new(),
+            stop_unsupported: None,
+            stop_warned: false,
         }
+    }
+
+    /// Flag raised when claude answers a `stop_task` request with an unsupported-subtype error.
+    pub fn with_stop_unsupported_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.stop_unsupported = Some(flag);
+        self
     }
 
     /// True once an `Error` event was produced (used to avoid double-reporting on exit).
@@ -70,7 +83,11 @@ impl StreamParser {
             Some("assistant") => self.assistant(v),
             Some("user") => self.user(v),
             Some("result") => self.result(v),
-            Some("control_response") | Some("rate_limit_event") => {
+            Some("control_response") => {
+                self.control_response(v);
+                Vec::new()
+            }
+            Some("rate_limit_event") => {
                 tracing::debug!(r#type = ?v.get("type"), "claude control/rate-limit event");
                 Vec::new()
             }
@@ -78,6 +95,30 @@ impl StreamParser {
                 tracing::debug!(r#type = ?other, "skipping unknown claude event type");
                 Vec::new()
             }
+        }
+    }
+
+    /// Answers to our control requests are mostly ignored; an error for a `stop_task` request
+    /// (`orch_stop_*`) is logged once, and an unsupported-subtype one flags the old CLI.
+    fn control_response(&mut self, v: &Value) {
+        let r = &v["response"];
+        if r["subtype"] != "error"
+            || !r["request_id"]
+                .as_str()
+                .is_some_and(|i| i.starts_with("orch_stop_"))
+        {
+            return;
+        }
+        let msg = r["error"].as_str().unwrap_or_default();
+        let lower = msg.to_lowercase();
+        if lower.contains("unsupported") || lower.contains("unknown") {
+            if let Some(f) = &self.stop_unsupported {
+                f.store(true, Ordering::SeqCst);
+            }
+        }
+        if !self.stop_warned {
+            self.stop_warned = true;
+            tracing::warn!(error = %msg, "claude rejected stop_task (old CLI?); background jobs are not stopped by orch");
         }
     }
 
@@ -171,6 +212,10 @@ impl StreamParser {
         let Some(id) = v["tool_use_id"].as_str() else {
             return Vec::new();
         };
+        let task_ref = v["task_id"].as_str().map(|t| SubWorkEvent::TaskRef {
+            id: id.to_string(),
+            task_ref: t.to_string(),
+        });
         let backgrounded = v["is_backgrounded"].as_bool().unwrap_or(false);
         let label = v["description"].as_str().unwrap_or_default().to_string();
         let ev = if v["task_type"] == "local_agent" {
@@ -192,7 +237,9 @@ impl StreamParser {
         } else {
             return Vec::new();
         };
-        vec![HarnessEvent::SubWork(ev)]
+        let mut out = vec![HarnessEvent::SubWork(ev)];
+        out.extend(task_ref.map(HarnessEvent::SubWork));
+        out
     }
 
     fn stream_event(&mut self, v: &Value) -> Vec<HarnessEvent> {

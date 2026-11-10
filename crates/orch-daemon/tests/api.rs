@@ -3788,6 +3788,9 @@ async fn interrupt_does_not_restore_steered_messages() {
 async fn completions_come_from_init() {
     let fake = FakeHarness::scripted(vec![working_turn()]);
     let (e, tid) = running_task(fake.clone()).await;
+    // Never scan the real ~/.claude.
+    let cfg = tempfile::tempdir().unwrap();
+    e.state.set_claude_config_dir(cfg.path().to_path_buf());
     wait_for("init recorded", || async {
         e.get(&format!("/api/tasks/{tid}/completions")).await.1["source"] == "session"
     })
@@ -4890,4 +4893,203 @@ async fn diff_head_commit_path_and_commits_endpoint() {
         .await;
     assert_eq!(st, 200, "{f}");
     assert_eq!(f["lines"], json!(["a", "b"]));
+}
+
+/// A turn that is mid-flight with: a foreground Bash call and a foreground subagent that never
+/// got a result, plus a background Bash job whose call already returned its launch ack.
+fn busy_turn() -> Vec<HarnessEvent> {
+    use orch_core::{SubWorkEvent as W, SubWorkKind};
+    vec![
+        HarnessEvent::ToolUse {
+            id: "toolu_fg".into(),
+            name: "Bash".into(),
+            input: json!({"command": "./slow.sh"}),
+            parent: None,
+        },
+        HarnessEvent::ToolUse {
+            id: "toolu_agent".into(),
+            name: "Agent".into(),
+            input: json!({"description": "dig"}),
+            parent: None,
+        },
+        HarnessEvent::SubWork(W::Started {
+            id: "toolu_agent".into(),
+            kind: SubWorkKind::Subagent,
+            label: "dig".into(),
+            detail: None,
+            backgrounded: false,
+        }),
+        HarnessEvent::SubWork(W::TaskRef {
+            id: "toolu_agent".into(),
+            task_ref: "task_agent".into(),
+        }),
+        HarnessEvent::ToolUse {
+            id: "toolu_bg".into(),
+            name: "Bash".into(),
+            input: json!({"command": "sleep 99", "run_in_background": true}),
+            parent: None,
+        },
+        HarnessEvent::ToolResult {
+            id: "toolu_bg".into(),
+            ok: true,
+            summary: "started in background".into(),
+            parent: None,
+        },
+        HarnessEvent::SubWork(W::Started {
+            id: "toolu_bg".into(),
+            kind: SubWorkKind::Background,
+            label: "sleep".into(),
+            detail: Some("sleep 99".into()),
+            backgrounded: true,
+        }),
+        HarnessEvent::SubWork(W::TaskRef {
+            id: "toolu_bg".into(),
+            task_ref: "task_bg".into(),
+        }),
+    ]
+}
+
+async fn tool_results(e: &Env, tid: &str) -> Vec<Value> {
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] == "tool_result")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn interrupt_closes_open_tool_calls_and_stops_background_jobs() {
+    let fake = FakeHarness::scripted(vec![busy_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    wait_for("bg job tracked", || async {
+        e.task(&tid).await["activity"]["background"][0]["status"] == "running"
+    })
+    .await;
+    assert_eq!(
+        e.task(&tid).await["activity"]["subagents"][0]["status"],
+        "running"
+    );
+
+    let (st, i) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{i}");
+    wait_for("idle after interrupt", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+
+    // The calls that never got a result are closed; the bg launch ack stays as it was.
+    let results = tool_results(&e, &tid).await;
+    let closed: Vec<(&str, bool, &str)> = results
+        .iter()
+        .map(|r| {
+            (
+                r["tool_use_id"].as_str().unwrap(),
+                r["ok"].as_bool().unwrap(),
+                r["summary"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        closed.contains(&("toolu_fg", false, "interrupted")),
+        "{closed:?}"
+    );
+    assert!(
+        closed.contains(&("toolu_agent", false, "interrupted")),
+        "{closed:?}"
+    );
+    assert!(
+        closed.contains(&("toolu_bg", true, "started in background")),
+        "{closed:?}"
+    );
+    assert_eq!(closed.len(), 3, "{closed:?}");
+
+    // Foreground subagent stopped; the background job got stop_task and (until claude reports
+    // the end) is still listed as running. The internal task id never reaches the wire.
+    let a = e.task(&tid).await["activity"].clone();
+    assert_eq!(a["subagents"][0]["status"], "stopped");
+    assert!(a["subagents"][0]["ended_at"].is_string());
+    assert_eq!(a["background"][0]["status"], "running");
+    assert!(!a.to_string().contains("task_bg"));
+    wait_for("stop_task sent", || async {
+        fake.stopped_tasks() == vec!["task_bg".to_string()]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stop_activity_endpoint() {
+    let fake = FakeHarness::scripted(vec![busy_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    wait_for("bg job tracked", || async {
+        e.task(&tid).await["activity"]["background"][0]["status"] == "running"
+    })
+    .await;
+    fake.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+
+    let url = |id: &str| format!("/api/tasks/{tid}/activity/{id}/stop");
+    let (st, _) = e.post(&url("nope"), json!({})).await;
+    assert_eq!(st, 404);
+    let (st, _) = e
+        .post("/api/tasks/nope/activity/toolu_bg/stop", json!({}))
+        .await;
+    assert_eq!(st, 404);
+    // The foreground subagent already ended with the turn.
+    let (st, _) = e.post(&url("toolu_agent"), json!({})).await;
+    assert_eq!(st, 404);
+
+    fake.set_stop_unsupported(true);
+    let (st, b) = e.post(&url("toolu_bg"), json!({})).await;
+    assert_eq!(st, 409, "{b}");
+    assert!(fake.stopped_tasks().is_empty());
+
+    fake.set_stop_unsupported(false);
+    let (st, b) = e.post(&url("toolu_bg"), json!({})).await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(fake.stopped_tasks(), vec!["task_bg".to_string()]);
+
+    // Once claude reports the end, it is no longer running.
+    fake.emit(HarnessEvent::SubWork(orch_core::SubWorkEvent::Ended {
+        id: "toolu_bg".into(),
+        status: orch_core::SubWorkStatus::Stopped,
+    }));
+    wait_for("bg stopped", || async {
+        e.task(&tid).await["activity"]["background"][0]["status"] == "stopped"
+    })
+    .await;
+    let (st, _) = e.post(&url("toolu_bg"), json!({})).await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn interrupting_an_idle_task_still_stops_background_jobs() {
+    let fake = FakeHarness::scripted(vec![busy_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    wait_for("bg job tracked", || async {
+        e.task(&tid).await["activity"]["background"][0]["status"] == "running"
+    })
+    .await;
+    fake.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert_eq!(st, 200);
+    wait_for("stop_task sent", || async {
+        fake.stopped_tasks() == vec!["task_bg".to_string()]
+    })
+    .await;
+    // No turn was running: no control interrupt sent.
+    assert_eq!(fake.interrupts(), 0);
 }

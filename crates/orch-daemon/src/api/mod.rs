@@ -165,6 +165,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(tasks::get_attachment),
         )
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
+        .route(
+            "/api/tasks/{id}/activity/{subwork_id}/stop",
+            post(tasks::stop_activity),
+        )
         .route("/api/tasks/{id}/completions", get(tasks::completions))
         .route("/api/tasks/{id}/attach", get(tasks::attach))
         .route("/api/tasks/{id}/done", post(tasks::done))

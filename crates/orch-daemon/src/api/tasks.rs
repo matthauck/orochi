@@ -228,6 +228,15 @@ pub async fn interrupt(
     Ok(Json(json!({"ok": true, "restored": restored})))
 }
 
+/// `POST /api/tasks/:id/activity/:subwork_id/stop`: stop one running subagent / background job.
+pub async fn stop_activity(
+    State(s): State<Arc<AppState>>,
+    Path((id, subwork_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    s.stop_activity(&TaskId(id), &subwork_id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 pub async fn withdraw_message(
     State(s): State<Arc<AppState>>,
     Path((id, seq)): Path<(String, u64)>,

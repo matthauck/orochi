@@ -289,12 +289,31 @@ fn recorded_empty_thinking_yields_only_a_marker() {
 fn subagent_and_background_task() {
     use orch_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus};
     let evs = parse("subagent_background.jsonl", false);
-    let subs: Vec<&W> = evs
+    let all: Vec<&W> = evs
         .iter()
         .filter_map(|e| match e {
             HarnessEvent::SubWork(w) => Some(w),
             _ => None,
         })
+        .collect();
+    // claude's own task ids ride along (internal handle for stop_task).
+    let refs: Vec<(&str, &str)> = all
+        .iter()
+        .filter_map(|w| match w {
+            W::TaskRef { id, task_ref } => Some((id.as_str(), task_ref.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refs,
+        vec![
+            ("toolu_017JBy8hSBXofZw5B6Y72HuJ", "a5e0fe6797d59f055"),
+            ("toolu_01DUGmxNvBbMd3XYh6Wq5TeE", "bb694d3i3")
+        ]
+    );
+    let subs: Vec<&W> = all
+        .into_iter()
+        .filter(|w| !matches!(w, W::TaskRef { .. }))
         .collect();
     assert_eq!(subs.len(), 5, "{subs:?}");
     assert!(

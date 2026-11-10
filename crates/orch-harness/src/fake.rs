@@ -29,6 +29,10 @@ struct Shared {
     sent: Mutex<Vec<String>>,
     sent_attachments: Mutex<Vec<Vec<Attachment>>>,
     interrupts: AtomicUsize,
+    /// Task ids passed to `stop_task`.
+    stops: Mutex<Vec<String>>,
+    /// `stop_task` fails with `Unsupported` (an old CLI / tmux).
+    stop_unsupported: std::sync::atomic::AtomicBool,
     started: AtomicUsize,
     resumed: Mutex<Vec<String>>,
     specs: Mutex<Vec<SessionSpec>>,
@@ -84,6 +88,20 @@ impl FakeHarness {
 
     pub fn interrupts(&self) -> usize {
         self.shared.interrupts.load(Ordering::SeqCst)
+    }
+
+    /// Task ids passed to `stop_task`, in order.
+    pub fn stopped_tasks(&self) -> Vec<String> {
+        self.shared
+            .stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Make `stop_task` fail like a harness that cannot stop tasks.
+    pub fn set_stop_unsupported(&self, on: bool) {
+        self.shared.stop_unsupported.store(on, Ordering::SeqCst);
     }
 
     /// Emit a normal `TurnEnd` on every opened session (for turns scripted without one).
@@ -266,6 +284,18 @@ impl HarnessSession for FakeSession {
                 usage: Usage::default(),
             });
         }
+        Ok(())
+    }
+
+    async fn stop_task(&mut self, task_id: &str) -> Result<()> {
+        if self.shared.stop_unsupported.load(Ordering::SeqCst) {
+            return Err(HarnessError::Unsupported("fake: stop_task".into()));
+        }
+        self.shared
+            .stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(task_id.to_string());
         Ok(())
     }
 

@@ -30,6 +30,16 @@ export function allSubWork(a: SubWorkActivity | null | undefined): SubWork[] {
   return a ? [...a.subagents, ...a.background] : [];
 }
 
+/** The synthetic result the daemon appends for a call whose turn was interrupted (docs/api.md, Transcript). */
+export function isInterruptedResult(r: Pick<ToolResult, 'ok' | 'summary'> | null | undefined): boolean {
+  return !!r && !r.ok && r.summary === 'interrupted';
+}
+
+/** Running backgrounded entries (what "Stop background jobs" stops). */
+export function runningBackgroundWork(a: SubWorkActivity | null | undefined): SubWork[] {
+  return allSubWork(a).filter((w) => w.status === 'running' && w.backgrounded);
+}
+
 export function runningSubWork(a: SubWorkActivity | null | undefined): SubWork[] {
   return allSubWork(a).filter((w) => w.status === 'running');
 }
@@ -67,6 +77,7 @@ export interface SubState {
 export function subState(use: ToolUse, result: ToolResult | null, a: SubWorkActivity | null | undefined): SubState {
   const w = allSubWork(a).find((x) => x.id === use.tool_use_id);
   if (w) return { status: w.status, startedAt: w.started_at, endedAt: w.ended_at ?? null, toolUses: w.tool_uses, currentTool: w.current_tool ?? null };
+  if (isInterruptedResult(result)) return { status: 'stopped', startedAt: use.ts, endedAt: result!.ts, toolUses: null, currentTool: null };
   if (result) return { status: result.ok ? 'done' : 'failed', startedAt: use.ts, endedAt: result.ts, toolUses: null, currentTool: null };
   return { status: 'running', startedAt: use.ts, endedAt: null, toolUses: null, currentTool: null };
 }

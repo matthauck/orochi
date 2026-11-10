@@ -24,6 +24,9 @@ pub enum HarnessError {
     Json(#[from] serde_json::Error),
     #[error("unsupported harness version: {0}")]
     Version(String),
+    /// The harness (or this version of it) cannot do what was asked.
+    #[error("unsupported: {0}")]
+    Unsupported(String),
     #[error("harness error: {0}")]
     Other(String),
 }
@@ -229,6 +232,14 @@ pub trait HarnessSession: Send {
     async fn send(&mut self, msg: UserMessage) -> Result<()>;
     /// Abort the current turn; the process stays alive for the next `send`.
     async fn interrupt(&mut self) -> Result<()>;
+    /// Stop one running task (subagent / background job) by the harness's own task id (see
+    /// `SubWorkEvent::TaskRef`). The end is reported through the event stream. `Unsupported`
+    /// when the harness cannot (claude-tmux, an old CLI).
+    async fn stop_task(&mut self, _task_id: &str) -> Result<()> {
+        Err(HarnessError::Unsupported(
+            "this harness cannot stop background tasks".into(),
+        ))
+    }
     /// Take the event stream. Can be taken once; later calls return an empty stream.
     fn events(&mut self) -> BoxStream<'static, HarnessEvent>;
     /// Close stdin, wait briefly, then kill the process group.

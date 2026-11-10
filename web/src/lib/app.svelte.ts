@@ -20,6 +20,7 @@ import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from '
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { reviewRequestActions } from './reviewrequest';
+import { runningBackgroundWork } from './subwork';
 import { queuedOf, refreshAfter, snapBackPrompt } from './interrupt';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
@@ -1176,6 +1177,31 @@ export async function interrupt(taskId: string) {
         ? 'Interrupted · prompt restored to the box (the agent saw it)'
         : 'Interrupted',
   );
+}
+
+/** Stop one running subagent / background job (no confirmation; errors become a toast). */
+export async function stopActivity(taskId: string, subworkId: string): Promise<boolean> {
+  try {
+    await api.stopActivity(taskId, subworkId);
+    return true;
+  } catch (e) {
+    const gone = e instanceof ApiError && e.status === 404;
+    const cannot = e instanceof ApiError && e.status === 409;
+    toast(gone ? 'Already finished' : cannot ? `Cannot stop it: ${errMsg(e)}` : errMsg(e), gone ? 'info' : 'error');
+    return false;
+  }
+}
+
+/** Stop every running background job of the task. */
+export async function stopBackground(taskId: string) {
+  const jobs = runningBackgroundWork(store.tasks[taskId]?.activity);
+  if (!jobs.length) {
+    toast('No background jobs running');
+    return;
+  }
+  let n = 0;
+  for (const w of jobs) if (await stopActivity(taskId, w.id)) n++;
+  if (n) toast(`Stopping ${n} background job${n === 1 ? '' : 's'}`);
 }
 
 /** "Steer now" for one queued message: the agent gets it at its next tool call. */

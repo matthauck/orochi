@@ -156,6 +156,10 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "started_at": "...", "ended_at": "...",   // ended_at omitted while running
   "tool_uses": 3,                   // subagents: tool calls so far (headless harness only; 0 for claude-tmux)
   "current_tool": "Read" }          // subagents: tool it is on now (omitted when unknown)
+// An interrupt (`POST /api/tasks/:id/interrupt`) stops the sub-work too: non-backgrounded entries go `stopped`
+// when the turn ends, and a `stop_task` control request is sent for every running backgrounded entry (stream-json
+// harness; claude reports the end, which flips the entry to `stopped`). claude-tmux and a claude without
+// `stop_task` leave background jobs running. One entry can be stopped with `POST /api/tasks/:id/activity/:id/stop`.
 
 // TranscriptEntry (flat; the daemon also writes `system` entries such as "session started (model ...)", "turn interrupted"; `type` discriminates). seq is per-task, starts at 1.
 { "seq": 1, "task_id": "...", "session_id": "...|null", "ts": "...", "type": "user_message", "text": "...", "queued": false }
@@ -164,6 +168,10 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 { "seq": 2, ..., "type": "thinking", "text": "...", "partial": false, "duration_ms": 12400 }   // extended thinking; additive
 { "seq": 3, ..., "type": "tool_use", "tool_use_id": "toolu_1", "name": "Bash", "input": { "command": "ls" } }
 { "seq": 4, ..., "type": "tool_result", "tool_use_id": "toolu_1", "ok": true, "summary": "..." }
+// A turn that ends by interrupt closes its open calls: every top-level `tool_use` of the turn that has no
+// `tool_result` gets a synthetic `{ "type": "tool_result", "ok": false, "summary": "interrupted" }` (appended, so it
+// arrives via `transcript_appended`), and clients stop showing the call as running. Backgrounded calls already
+// have their launch ack; their state is `TaskView.activity`.
 // A subagent's own calls carry `"parent_tool_use_id": "<tool_use_id of the Agent/Task call>"` (omitted on top-level
 // calls); clients group them under that call and must not treat them as the agent's own current tool. Subagent
 // prose is not stored (it returns as the Agent call's tool_result). For a background subagent/Bash the call's
@@ -304,8 +312,11 @@ Names the message box offers after a `/` at the start of a line (or after whites
 ### `GET /api/repos/:id/completions` and `GET /api/completions`
 The same `Completions` shape for the New task dialog's prompt box, where no task exists yet. `GET /api/repos/:id/completions`: `source: "repo"` (the latest session `init` of any task in that repo) when the daemon has one, else `"scan"` of `~/.claude` (or `$CLAUDE_CONFIG_DIR`) plus the `.claude` of one of the repo's checkouts (slots), if it has any yet; `404` unknown repo. `GET /api/completions` (no repo picked yet): always `"scan"` of the user's Claude config dir only. Both are read-only like the task endpoint.
 
+### `POST /api/tasks/:id/activity/:subwork_id/stop`
+Stop one running subagent or background job (`subwork_id` = its `tool_use` id, as in `TaskView.activity`) by sending claude a `stop_task` control request. `200` -> `{ "ok": true }`: the request was sent; the entry flips to `stopped` when claude reports the end (`task_updated`). `404` unknown task, or the entry is unknown / not running. `409` when the harness cannot: claude-tmux, no live session, claude did not report a task id for it, or a claude version that rejected `stop_task` earlier.
+
 ### `POST /api/tasks/:id/interrupt`
-Interrupt the running turn and withdraw every queued message that has not been delivered (they are never sent). `200` -> `{ "ok": true, "restored": [ { "seq": 12, "text": "...", "attachments": [ AttachmentRef ] } ] }` in send order (`attachments` omitted when empty); `restored` is empty when nothing was queued; interrupting an idle task is otherwise a no-op. Clients put the restored texts back in the message box. "Snap back" (client side, like Claude Code): when nothing was held and the transcript has no non-empty `assistant_text` after the last delivered user message, clients also put that last prompt's text back into the box (unless it is already there). The agent did receive that prompt; the daemon cannot unsend it, so the UI says so.
+Interrupt the running turn (its unfinished tool calls are closed with a synthetic `tool_result`, see Transcript; running subagents are marked `stopped`) and also stop the task's running background jobs (`stop_task`, stream-json harness only; skipped for claude-tmux). With a task that is idle but has background jobs the jobs are still stopped. It also withdraws every queued message that has not been delivered (they are never sent). `200` -> `{ "ok": true, "restored": [ { "seq": 12, "text": "...", "attachments": [ AttachmentRef ] } ] }` in send order (`attachments` omitted when empty); `restored` is empty when nothing was queued; interrupting an idle task is otherwise a no-op. Clients put the restored texts back in the message box. "Snap back" (client side, like Claude Code): when nothing was held and the transcript has no non-empty `assistant_text` after the last delivered user message, clients also put that last prompt's text back into the box (unless it is already there). The agent did receive that prompt; the daemon cannot unsend it, so the UI says so.
 
 ### `GET /api/tasks/:id/attach`
 Where a human can attach to the task's interactive session. Only `claude-tmux` sessions have one.

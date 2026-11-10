@@ -159,6 +159,8 @@ export interface Api {
   repoCompletions(repoId: string | null): Promise<Completions>;
   /** Interrupts the turn; queued (undelivered) messages are withdrawn and returned. */
   interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
+  /** Stop one running subagent / background job by its tool_use id (404 not running, 409 the harness cannot). */
+  stopActivity(id: string, subworkId: string): Promise<{ ok: boolean }>;
   /** Take back one queued message (409 if it was already delivered). */
   withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Write one queued (held) message to the agent now (409 if it is not held any more). */
@@ -387,6 +389,7 @@ export function createHttpApi(): Api {
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
+    stopActivity: (id, subworkId) => req('POST', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/stop`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
     steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),
     archiveTask: (id, force = false) => req('POST', `/api/tasks/${id}/archive`, { force }),

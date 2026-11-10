@@ -35,6 +35,11 @@ pub(crate) enum Cmd {
         reply: oneshot::Sender<Result<(), String>>,
     },
     Interrupt,
+    /// Stop one running sub-work entry (`tool_use` id) via the harness (`stop_task`).
+    StopTask {
+        subwork_id: String,
+        reply: oneshot::Sender<ApiResult<()>>,
+    },
     /// Deliver held messages now if no turn is running (closes the race where a message was
     /// held just as the turn ended).
     DeliverHeld,
@@ -258,6 +263,8 @@ impl AppState {
             last_final: None,
             deliver_held: false,
             ordered_stream: session.harness != orch_harness::tmux::HARNESS_NAME,
+            open_tools: Vec::new(),
+            interrupted: false,
         };
         tokio::spawn(runner.run(hs, rx));
         Ok(handle)
@@ -566,10 +573,40 @@ impl AppState {
         let restored = self
             .withdraw_entries(task_id, h.take_held(), WithdrawReason::Interrupt)
             .await;
-        if h.running() {
+        // Also when idle: background jobs outlive the turn and an interrupt stops them.
+        let bg = self
+            .store
+            .with_subwork(task_id, |t| !t.running_background_refs().is_empty());
+        if h.running() || bg {
             let _ = h.tx.send(Cmd::Interrupt);
         }
         Ok(restored)
+    }
+
+    /// Stop one running subagent / background job (`id` = its `tool_use` id). `404` when the
+    /// task or entry is unknown or no longer running; `409` when the harness cannot stop it
+    /// (claude-tmux, no live session, a claude without `stop_task`).
+    pub async fn stop_activity(&self, task_id: &TaskId, subwork_id: &str) -> ApiResult<()> {
+        self.store.get_task(task_id).await?;
+        if !self
+            .store
+            .with_subwork(task_id, |t| t.is_running(subwork_id))
+        {
+            return Err(ApiError::NotFound(format!(
+                "no running activity {subwork_id}"
+            )));
+        }
+        let h = self
+            .session_handle(task_id)
+            .ok_or_else(|| ApiError::Conflict("the task has no live session".into()))?;
+        let (reply, rx) = oneshot::channel();
+        h.tx.send(Cmd::StopTask {
+            subwork_id: subwork_id.to_string(),
+            reply,
+        })
+        .map_err(|_| ApiError::Conflict("the task has no live session".into()))?;
+        rx.await
+            .map_err(|_| ApiError::Conflict("the session ended".into()))?
     }
 
     /// Take back one queued message that has not been delivered yet.
@@ -929,6 +966,10 @@ struct Runner {
     /// `result` is certainly new activity. False for `claude-tmux`, whose transcript tail also
     /// sees turns the human typed in the pane, which are intentionally not shown as running.
     ordered_stream: bool,
+    /// Top-level `tool_use` ids of the current turn that have no `tool_result` yet.
+    open_tools: Vec<String>,
+    /// An interrupt was sent for the running turn.
+    interrupted: bool,
 }
 
 impl Runner {
@@ -969,10 +1010,18 @@ impl Runner {
                             }
                         }
                         Cmd::Interrupt => {
-                            if let Err(e) = session.interrupt().await {
-                                self.state.system_note(self.tid(), Some(self.sid()), SystemLevel::Warning,
-                                    format!("interrupt failed: {e}")).await;
+                            if self.handle.running() {
+                                self.interrupted = true;
+                                if let Err(e) = session.interrupt().await {
+                                    self.state.system_note(self.tid(), Some(self.sid()), SystemLevel::Warning,
+                                        format!("interrupt failed: {e}")).await;
+                                }
                             }
+                            self.stop_background(session.as_mut()).await;
+                        }
+                        Cmd::StopTask { subwork_id, reply } => {
+                            let r = self.stop_one(session.as_mut(), &subwork_id).await;
+                            let _ = reply.send(r);
                         }
                         Cmd::Shutdown { mode, reply } => {
                             *lock(&self.handle.exit_mode) = Some(mode);
@@ -1207,6 +1256,7 @@ impl Runner {
                     // More work follows: not the final reply, but hide a premature status line.
                     let e = self.last_final.take();
                     self.strip_status_line(e).await;
+                    self.open_tools.push(id.clone());
                 }
                 self.append(TranscriptKind::ToolUse {
                     tool_use_id: id,
@@ -1224,6 +1274,7 @@ impl Runner {
             } => {
                 if parent.is_none() {
                     self.flush(true).await;
+                    self.open_tools.retain(|t| *t != id);
                 }
                 self.append(TranscriptKind::ToolResult {
                     tool_use_id: id,
@@ -1321,15 +1372,77 @@ impl Runner {
             .await;
     }
 
+    /// Stop every running backgrounded sub-work entry that has a harness task id. Failures are
+    /// logged, not surfaced: an unsupported harness (tmux, old claude) just leaves them running.
+    async fn stop_background(&self, session: &mut dyn HarnessSession) {
+        let refs = self
+            .state
+            .store
+            .with_subwork(self.tid(), |t| t.running_background_refs());
+        for (id, task_ref) in refs {
+            match session.stop_task(&task_ref).await {
+                Ok(()) => tracing::debug!(%id, "stop_task sent"),
+                Err(orch_harness::HarnessError::Unsupported(m)) => {
+                    tracing::debug!(%id, "stop_task unsupported: {m}");
+                    break;
+                }
+                Err(e) => tracing::warn!(%id, error = %e, "stop_task failed"),
+            }
+        }
+    }
+
+    async fn stop_one(&self, session: &mut dyn HarnessSession, subwork_id: &str) -> ApiResult<()> {
+        let task_ref = self
+            .state
+            .store
+            .with_subwork(self.tid(), |t| {
+                t.is_running(subwork_id)
+                    .then(|| t.task_ref(subwork_id).map(str::to_string))
+            })
+            .ok_or_else(|| ApiError::NotFound(format!("no running activity {subwork_id}")))?
+            .ok_or_else(|| ApiError::Conflict("the harness reported no task id for it".into()))?;
+        session.stop_task(&task_ref).await.map_err(|e| match e {
+            orch_harness::HarnessError::Unsupported(m) => ApiError::Conflict(m),
+            e => ApiError::Internal(e.to_string()),
+        })
+    }
+
+    /// The turn ended by interrupt: give every top-level tool call that never got a result a
+    /// synthetic failed `tool_result` ("interrupted") so clients stop showing it as running.
+    /// Backgrounded sub-work (its call already returned a launch ack) is left alone.
+    async fn close_open_tools(&mut self) {
+        let open = std::mem::take(&mut self.open_tools);
+        for id in open {
+            self.append(TranscriptKind::ToolResult {
+                tool_use_id: id,
+                ok: false,
+                summary: "interrupted".into(),
+                parent_tool_use_id: None,
+            })
+            .await;
+        }
+    }
+
     async fn turn_end(&mut self, stop_reason: String, usage: Usage) {
         self.flush(true).await;
+        let interrupted =
+            std::mem::take(&mut self.interrupted) || stop_reason == "aborted_streaming";
+        if interrupted {
+            self.close_open_tools().await;
+        } else {
+            self.open_tools.clear();
+        }
         let remaining = self.handle.end_turn();
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
         // Foreground subagents cannot outlive their turn (an interrupt ends them without a
         // notification); background work keeps going.
-        self.state
+        if self
+            .state
             .store
-            .with_subwork(&tid, |t| t.end_foreground(orch_core::now()));
+            .with_subwork(&tid, |t| t.end_foreground(orch_core::now()))
+        {
+            self.state.emit_task_updated_quiet(&tid).await;
+        }
         if let Err(e) = self.state.store.add_session_usage(&sid, &usage).await {
             tracing::warn!(error = %e, "add usage failed");
         }
