@@ -44,7 +44,7 @@ Off by default. Add a forge (uses `GH_TOKEN`/`GITHUB_TOKEN` or your `gh auth log
 id = "github"
 kind = "github"
 host = "github.com"          # or a GHE host; optional api_url / graphql_url overrides
-poll_interval_secs = 0     # default: manual only (refresh button); 300 = every 5 minutes
+poll_interval_secs = 900   # default: every 15 minutes; 0 = manual only (refresh button)
 # Owners/orgs (case-insensitive) that never reach the forge API: searches exclude them, their
 # repos cannot be added, and stored data for them is purged at startup. Default: none.
 exclude_owners = ["some-org"]

@@ -7,7 +7,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 ## Concepts
 
 - A **forge** is a configured connection (`[[forge]]` in config; M3 supports `kind = "github"`, github.com and GHE). Each has an `id` (e.g. `"github"`) used in URLs.
-- The daemon **polls** each enabled forge on `POST /api/forge/poll` (the web refresh button), and every `poll_interval_secs` when that is above 0 (default 0: manual only), mirrors PRs into SQLite, turns changes into normalized events (`ReviewRequested`, `ReviewSubmitted`, `CommentAdded`, `ChecksCompleted`, `PushedToPr`, `PrMerged`, `PrClosed`), appends them to a `forge_events` log, recomputes the inbox and emits WS events.
+- The daemon **polls** each enabled forge on `POST /api/forge/poll` (the web refresh button), and every `poll_interval_secs` (default 900, 15 minutes; 0 = manual only), mirrors PRs into SQLite, turns changes into normalized events (`ReviewRequested`, `ReviewSubmitted`, `CommentAdded`, `ChecksCompleted`, `PushedToPr`, `PrMerged`, `PrClosed`), appends them to a `forge_events` log, recomputes the inbox and emits WS events.
 - A PR is identified by `(forge, owner, repo, number)`. In URLs: `/api/prs/:forge/:owner/:repo/:number` (owner/repo matched case-insensitively).
 - **My role** on a PR: `author` | `reviewer` (requested or already reviewed) | `mentioned` | `watching` (anything else: involved some other way, or discovered via a watched author).
 - **Repo association**: `repo_id` is set when `owner/repo` equals the `full_name` of a registered repo (case-insensitive; if several match, the one whose remote host equals the forge host wins). Otherwise `null`; such PRs still appear everywhere, but "open task for PR" returns `409`.
@@ -237,7 +237,7 @@ host = "github.com"            # or a GHE host, e.g. "ghe.example.com"
 # api_url = "https://ghe.example.com/api/v3"        # REST override (default derived from host)
 # graphql_url = "https://ghe.example.com/api/graphql"
 # token = "ghp_..."            # optional; else GH_TOKEN/GITHUB_TOKEN (GH_ENTERPRISE_TOKEN for GHE), else `gh auth token --hostname <host>`
-poll_interval_secs = 0         # default 0 = manual only; e.g. 300 = every 5 minutes
+poll_interval_secs = 900       # default 900 (15 minutes); 0 = manual only
 enabled = true                 # default true; set false to keep the entry but not poll
 exclude_owners = ["some-org"]    # case-insensitive owner/org logins; default [] (none) when omitted.
                                # Setting it replaces the default; [] is allowed (no exclusion).
