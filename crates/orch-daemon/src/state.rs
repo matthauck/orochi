@@ -108,6 +108,8 @@ pub struct AppState {
     /// have no session yet). In memory; a restart falls back to a scan of `.claude` dirs.
     pub(crate) task_commands: Mutex<HashMap<TaskId, orch_core::InitCommands>>,
     pub(crate) repo_commands: Mutex<HashMap<orch_core::RepoId, orch_core::InitCommands>>,
+    /// Claude config dir override for the completions scan (default `$CLAUDE_CONFIG_DIR` / `~/.claude`).
+    pub(crate) claude_config_dir: Mutex<Option<std::path::PathBuf>>,
     /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
     /// so an agent cannot call `/api/*` (approve its own permissions, ...).
     pub agent_token: String,
@@ -158,6 +160,7 @@ impl AppState {
             rule_pending: Mutex::new(Default::default()),
             webhook_pending: Mutex::new(Default::default()),
             task_commands: Mutex::new(HashMap::new()),
+            claude_config_dir: Mutex::new(None),
             repo_commands: Mutex::new(HashMap::new()),
             agent_token: crate::auth::random_token(),
             shutting_down: AtomicBool::new(false),

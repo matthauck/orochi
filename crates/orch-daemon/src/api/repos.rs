@@ -63,3 +63,16 @@ pub async fn slots(
     s.store.get_repo(&id).await?;
     Ok(Json(s.store.list_slots(&id).await?))
 }
+
+/// `GET /api/repos/:id/completions`: skill / slash-command names for a task not created yet.
+pub async fn completions(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<orch_core::Completions>> {
+    Ok(Json(s.repo_completions(&RepoId(id)).await?))
+}
+
+/// `GET /api/completions`: the same with no repo chosen (user config dir only).
+pub async fn global_completions(State(s): State<Arc<AppState>>) -> Json<orch_core::Completions> {
+    Json(s.global_completions().await)
+}

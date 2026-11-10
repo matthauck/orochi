@@ -3809,6 +3809,71 @@ async fn completions_come_from_init() {
 }
 
 #[tokio::test]
+async fn completions_for_a_repo_and_globally_scan_claude_dirs() {
+    let e = setup().await;
+    let cfg = tempfile::tempdir().unwrap();
+    let sk = cfg.path().join("skills/userskill");
+    std::fs::create_dir_all(&sk).unwrap();
+    std::fs::write(
+        sk.join("SKILL.md"),
+        "---\nname: userskill\ndescription: From the user dir\n---\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(cfg.path().join("commands")).unwrap();
+    std::fs::write(cfg.path().join("commands/usercmd.md"), "hi").unwrap();
+    e.state.set_claude_config_dir(cfg.path().to_path_buf());
+    let names = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // No repo: only the user's config dir.
+    let (st, c) = e.get("/api/completions").await;
+    assert_eq!(st, 200, "{c}");
+    assert_eq!(c["source"], "scan");
+    assert_eq!(names(&c["skills"]), vec!["userskill"]);
+    assert_eq!(c["skills"][0]["description"], "From the user dir");
+    assert_eq!(names(&c["commands"]), vec!["usercmd"]);
+
+    let (st, _) = e.get("/api/repos/nope/completions").await;
+    assert_eq!(st, 404);
+
+    // A repo without a checkout yet: same as global.
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, c) = e.get(&format!("/api/repos/{rid}/completions")).await;
+    assert_eq!(st, 200, "{c}");
+    assert_eq!(c["source"], "scan");
+    assert_eq!(names(&c["skills"]), vec!["userskill"]);
+
+    // With a checkout the project's `.claude` is scanned too.
+    e.new_task(&rid, "make a slot").await;
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    let path = slots[0]["path"].as_str().unwrap().to_string();
+    let psk = std::path::Path::new(&path).join(".claude/skills/projskill");
+    std::fs::create_dir_all(&psk).unwrap();
+    std::fs::write(psk.join("SKILL.md"), "---\ndescription: Project one\n---\n").unwrap();
+    let (st, c) = e.get(&format!("/api/repos/{rid}/completions")).await;
+    assert_eq!(st, 200, "{c}");
+    assert_eq!(names(&c["skills"]), vec!["userskill", "projskill"]);
+
+    // A session's init in the repo takes over (source repo).
+    wait_for("repo cache filled", || async {
+        e.get(&format!("/api/repos/{rid}/completions")).await.1["source"] == "repo"
+    })
+    .await;
+    let (_, c) = e.get(&format!("/api/repos/{rid}/completions")).await;
+    assert!(names(&c["skills"]).contains(&"fake-skill".to_string()));
+    assert!(names(&c["commands"]).contains(&"fake-cmd".to_string()));
+    // The global list ignores it.
+    let (_, c) = e.get("/api/completions").await;
+    assert_eq!(c["source"], "scan");
+}
+
+#[tokio::test]
 async fn enter_worktree_uses_the_branch_name_the_agent_asked_for() {
     let e = setup_with(FakeHarness::new(), 1).await;
     let repo = e.add_repo().await;

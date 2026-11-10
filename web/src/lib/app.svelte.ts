@@ -1137,13 +1137,22 @@ const completionCache: Record<string, { at: number; value: Completions }> = {};
  * Skill / slash-command names for the message box. Cached per task; a list that came from a scan
  * (no session yet) is refreshed sooner because the real one appears once the session starts.
  */
-export async function completionsFor(taskId: string): Promise<Completions | null> {
-  const c = completionCache[taskId];
+export function completionsFor(taskId: string): Promise<Completions | null> {
+  return cachedCompletions(`task:${taskId}`, () => api.completions(taskId));
+}
+
+/** Same for the New task dialog: a repo's names, or the user's own when no repo is picked. */
+export function completionsForRepo(repoId: string | null): Promise<Completions | null> {
+  return cachedCompletions(repoId ? `repo:${repoId}` : 'global', () => api.repoCompletions(repoId));
+}
+
+async function cachedCompletions(key: string, fetch: () => Promise<Completions>): Promise<Completions | null> {
+  const c = completionCache[key];
   const ttl = c?.value.source === 'session' ? 5 * 60_000 : 10_000;
   if (c && Date.now() - c.at < ttl) return c.value;
   try {
-    const value = await api.completions(taskId);
-    completionCache[taskId] = { at: Date.now(), value };
+    const value = await fetch();
+    completionCache[key] = { at: Date.now(), value };
     return value;
   } catch {
     return c?.value ?? null;

@@ -155,6 +155,8 @@ export interface Api {
   /** The stored bytes of an attachment (fetched with the auth header; shown through a blob URL). */
   fetchAttachment(id: string, attId: string): Promise<Blob>;
   completions(id: string): Promise<Completions>;
+  /** For the New task dialog: a repo's names (repo cache, else a scan), or the user's own with no repo. */
+  repoCompletions(repoId: string | null): Promise<Completions>;
   /** Interrupts the turn; queued (undelivered) messages are withdrawn and returned. */
   interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Take back one queued message (409 if it was already delivered). */
@@ -383,6 +385,7 @@ export function createHttpApi(): Api {
     uploadAttachment: (id, file) => reqRaw<AttachmentRef>('POST', `/api/tasks/${id}/attachments`, file).then((r) => r.json()),
     fetchAttachment: (id, attId) => reqRaw('GET', `/api/tasks/${id}/attachments/${encodeURIComponent(attId)}`).then((r) => r.blob()),
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
+    repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
     steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),

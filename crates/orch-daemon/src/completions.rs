@@ -1,4 +1,5 @@
-//! Skill / slash-command names for the message box (`GET /api/tasks/:id/completions`).
+//! Skill / slash-command names for the message box (`GET /api/tasks/:id/completions`) and the
+//! New task dialog (`GET /api/repos/:id/completions`, `GET /api/completions`).
 //!
 //! Source of truth is the `system/init` message of a session (`slash_commands`, `skills`; names
 //! only). Descriptions are not in `init`, so they are read from the `SKILL.md` / command files in
@@ -122,7 +123,7 @@ fn scan_commands(dir: &Path, prefix: &str, depth: u8, out: &mut Vec<Found>) {
 }
 
 /// `$CLAUDE_CONFIG_DIR` or `~/.claude`.
-fn user_claude_dir() -> Option<PathBuf> {
+fn env_claude_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return Some(PathBuf::from(d));
     }
@@ -200,6 +201,37 @@ impl AppState {
         lock(&self.task_commands).insert(task_id.clone(), init);
     }
 
+    /// The user's Claude config dir: the override set with [`AppState::set_claude_config_dir`]
+    /// (tests), else `$CLAUDE_CONFIG_DIR` or `~/.claude`.
+    fn user_claude_dir(&self) -> Option<PathBuf> {
+        lock(&self.claude_config_dir)
+            .clone()
+            .or_else(env_claude_dir)
+    }
+
+    /// Override the Claude config dir that is scanned (tests must not read the real `~/.claude`).
+    pub fn set_claude_config_dir(&self, dir: PathBuf) {
+        *lock(&self.claude_config_dir) = Some(dir);
+    }
+
+    /// Read-only scan of the user's Claude config dir and, if given, a checkout's `.claude`
+    /// (project entries come last and win).
+    async fn scan(&self, project: Option<PathBuf>) -> Vec<Found> {
+        let user = self.user_claude_dir();
+        tokio::task::spawn_blocking(move || {
+            let mut found = Vec::new();
+            if let Some(d) = user {
+                found.extend(scan_claude_dir(&d));
+            }
+            if let Some(p) = project {
+                found.extend(scan_claude_dir(&p.join(".claude")));
+            }
+            found
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     /// `GET /api/tasks/:id/completions`.
     pub async fn completions(&self, task_id: &TaskId) -> ApiResult<Completions> {
         let task = self.store.get_task(task_id).await?;
@@ -210,27 +242,33 @@ impl AppState {
             (None, Some(i)) => Some((i.clone(), CompletionSource::Repo)),
             _ => None,
         };
-        let project = self.project_dir(task_id, &task.repo_id).await;
-        let found = tokio::task::spawn_blocking(move || {
-            let mut found = Vec::new();
-            if let Some(d) = user_claude_dir() {
-                found.extend(scan_claude_dir(&d));
-            }
-            if let Some(p) = project {
-                found.extend(scan_claude_dir(&p.join(".claude")));
-            }
-            found
-        })
-        .await
-        .unwrap_or_default();
+        let project = match self.store.slot_for_task(task_id).await {
+            Ok(Some(slot)) => Some(slot.path),
+            _ => self.repo_checkout(&task.repo_id).await,
+        };
+        let found = self.scan(project).await;
         Ok(assemble(init.as_ref().map(|(i, s)| (i, *s)), &found))
     }
 
-    /// The task's checkout, or any slot of its repo while it has none.
-    async fn project_dir(&self, task_id: &TaskId, repo_id: &RepoId) -> Option<PathBuf> {
-        if let Ok(Some(slot)) = self.store.slot_for_task(task_id).await {
-            return Some(slot.path);
-        }
+    /// `GET /api/repos/:id/completions`: for a task not created yet. The repo cache (the latest
+    /// session `init` of any task in the repo), else the scan with a checkout of the repo.
+    pub async fn repo_completions(&self, repo_id: &RepoId) -> ApiResult<Completions> {
+        self.store.get_repo(repo_id).await?;
+        let repo = lock(&self.repo_commands).get(repo_id).cloned();
+        let init = repo.map(|i| (i, CompletionSource::Repo));
+        let project = self.repo_checkout(repo_id).await;
+        let found = self.scan(project).await;
+        Ok(assemble(init.as_ref().map(|(i, s)| (i, *s)), &found))
+    }
+
+    /// `GET /api/completions`: no repo chosen yet; only the user's Claude config dir is scanned.
+    pub async fn global_completions(&self) -> Completions {
+        let found = self.scan(None).await;
+        assemble(None, &found)
+    }
+
+    /// Any slot of the repo (there is no checkout of its own).
+    async fn repo_checkout(&self, repo_id: &RepoId) -> Option<PathBuf> {
         self.store
             .list_slots(repo_id)
             .await

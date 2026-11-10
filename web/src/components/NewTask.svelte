@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { addRepo, createTask, removeRepo, store, ui } from '../lib/app.svelte';
+  import { addRepo, completionsForRepo, createTask, removeRepo, store, ui } from '../lib/app.svelte';
+  import SlashComplete from './SlashComplete.svelte';
   import { cloneText } from '../lib/repoclone';
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
@@ -32,6 +33,9 @@
     sel = 0;
   });
   onMount(() => (step === 'repo' ? qInput : pInput)?.focus());
+
+  // `/skill` autocomplete for the prompt: the picked repo's names (the user's own without a repo).
+  const loadCompletions = () => completionsForRepo(repoId);
 
   const close = () => (ui.newTask.open = false);
 
@@ -137,7 +141,10 @@
         </div>
         {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
         {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orch's approval flow.</div>{/if}
-        <textarea bind:this={pInput} bind:value={prompt} onkeydown={promptKey} rows="7" placeholder="What should the agent do?"></textarea>
+        <div class="pwrap">
+          <SlashComplete el={pInput} bind:value={prompt} load={loadCompletions} />
+          <textarea bind:this={pInput} bind:value={prompt} onkeydown={promptKey} rows="7" placeholder="What should the agent do?"></textarea>
+        </div>
         <div class="row end">
           <span class="hint"><kbd>esc</kbd> back · <kbd>⌃enter</kbd> create</span>
           <button onclick={close}>Cancel</button>
@@ -161,6 +168,7 @@
   .label { flex: 1; } .detail { color: var(--fg-faint); font-size: var(--fs-xs); }
   .none { padding: 18px; color: var(--fg-faint); text-align: center; }
   .form { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .pwrap { position: relative; display: flex; flex-direction: column; }
   textarea { resize: vertical; min-height: 120px; }
   .hint { flex: 1; color: var(--fg-faint); font-size: var(--fs-xs); }
   .row.end { margin-top: 0; }

@@ -3,10 +3,10 @@
   import { completionsFor, interrupt, sendMessage, store, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
   import { canSendMessage, imageCountLabel, imageFiles, imageItems, planAdd } from '../lib/attachments';
   import { appendRestored, queuedOf, restoreWithSnap } from '../lib/interrupt';
-  import { acceptSlash, filterSlash, moveSelection, slashTrigger } from '../lib/slash';
   import { splitCommentRefs } from '../lib/comments';
+  import SlashComplete from './SlashComplete.svelte';
   import CommentChip from './CommentChip.svelte';
-  import type { AttachmentRef, Completions, TaskView } from '../lib/types';
+  import type { AttachmentRef, TaskView } from '../lib/types';
 
   let { task }: { task: TaskView } = $props();
   let el: HTMLTextAreaElement | undefined = $state();
@@ -77,49 +77,9 @@
     void interrupt(task.id);
   }
 
-  // `/skill` autocomplete. The popup only takes keys while it is open (esc closes it first).
+  // `/skill` autocomplete: SlashComplete listens to the textarea (and takes Esc first while open).
   const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
-  let caret = $state(0);
-  let completions: Completions | null = $state(null);
-  let sel = $state(0);
-  let dismissed: number | null = $state(null);
-  const trigger = $derived(focused ? slashTrigger(text, caret) : null);
-  const items = $derived(trigger && dismissed !== trigger.start ? filterSlash(completions, trigger.query) : []);
-  const popupOpen = $derived(items.length > 0);
-  $effect(() => {
-    if (!trigger) {
-      dismissed = null;
-      return;
-    }
-    const id = untrack(() => task.id);
-    void completionsFor(id).then((c) => {
-      if (c) completions = c;
-    });
-  });
-  $effect(() => {
-    void trigger?.query;
-    sel = 0;
-  });
-  $effect(() => {
-    void sel;
-    void popupOpen;
-    queueMicrotask(() => document.getElementById(`slash-opt-${sel}`)?.scrollIntoView({ block: 'nearest' }));
-  });
-  function syncCaret() {
-    caret = el?.selectionStart ?? 0;
-  }
-  function accept(i: number) {
-    const it = items[i];
-    if (!trigger || !it) return;
-    const r = acceptSlash(text, trigger, it.name);
-    text = r.text;
-    caret = r.caret;
-    queueMicrotask(() => {
-      autosize();
-      el?.focus();
-      el?.setSelectionRange(r.caret, r.caret);
-    });
-  }
+  const loadCompletions = () => completionsFor(task.id);
 
   type Pending = { key: number; file: File; url: string; ref?: AttachmentRef };
   let pending: Pending[] = $state([]);
@@ -257,26 +217,6 @@
     autosize();
   });
   function onKey(e: KeyboardEvent) {
-    if (popupOpen && !e.isComposing) {
-      const plain = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        sel = moveSelection(sel, e.key === 'ArrowDown' ? 1 : -1, items.length);
-        return;
-      }
-      if ((e.key === 'Tab' || e.key === 'Enter') && plain) {
-        e.preventDefault();
-        accept(sel);
-        return;
-      }
-      if (e.key === 'Escape') {
-        // Closes the popup only: no interrupt, the box keeps focus.
-        e.preventDefault();
-        e.stopPropagation();
-        dismissed = trigger?.start ?? null;
-        return;
-      }
-    }
     if (e.key === 'Escape') {
       // Running: the first Esc interrupts (held messages and, if the agent said nothing yet, the
       // last prompt come back into the box); the next one, or Esc while idle, leaves the box.
@@ -333,20 +273,7 @@
     </div>
   {/if}
   <div class="anchor">
-  {#if popupOpen}
-    <ul class="slash" id="slash-list" role="listbox" aria-label="Skills and commands">
-      {#each items as it, i (it.kind + it.name)}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <li id={`slash-opt-${i}`} role="option" aria-selected={i === sel} class:sel={i === sel}
-          onmousedown={(e) => e.preventDefault()} onclick={() => accept(i)} onmousemove={() => (sel = i)}>
-          <span class="nm">/{#each [...it.name] as ch, ci}{#if it.indices.includes(ci)}<b>{ch}</b>{:else}{ch}{/if}{/each}</span>
-          <span class="kind">{it.kind}</span>
-          {#if it.description}<span class="desc">{it.description}</span>{/if}
-        </li>
-      {/each}
-      <li class="foot" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>tab</kbd> insert <kbd>esc</kbd> close</li>
-    </ul>
-  {/if}
+  <SlashComplete {el} bind:value={text} load={loadCompletions} onaccept={autosize} />
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="card" class:focused class:running class:dragging
     ondragenter={onDragEnter} ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}
@@ -367,18 +294,11 @@
       bind:this={el}
       bind:value={text}
       rows="1"
-      oninput={() => { autosize(); syncCaret(); }}
+      oninput={autosize}
       onkeydown={onKey}
       onpaste={onPaste}
-      onkeyup={(e) => { if (!popupOpen || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) syncCaret(); }}
-      onclick={syncCaret}
-      onfocus={() => { focused = true; syncCaret(); }}
+      onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
-      role="combobox"
-      aria-expanded={popupOpen}
-      aria-controls="slash-list"
-      aria-autocomplete="list"
-      aria-activedescendant={popupOpen ? `slash-opt-${sel}` : undefined}
       aria-label={running ? 'Queue a message for the agent' : 'Message the agent'}
       placeholder={running ? 'Queue a message (sent when the agent finishes)…' : 'Message the agent…'}
       spellcheck="true"
@@ -445,20 +365,6 @@
   .thumb .rm:hover:not(:disabled) { color: var(--err); border-color: var(--err); }
   .thumb .rm:disabled { opacity: 0.5; cursor: default; }
   .attachErr { margin: 8px 12px 0; padding: 4px 8px; font-size: var(--fs-xs); color: var(--err); background: var(--err-soft); border-radius: var(--r); }
-  .slash {
-    position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20;
-    margin: 0; padding: 4px; list-style: none; max-height: 320px; overflow-y: auto;
-    background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg);
-    box-shadow: 0 10px 30px -12px var(--shadow), 0 2px 6px color-mix(in srgb, black 10%, transparent);
-  }
-  .slash li { display: flex; align-items: baseline; gap: var(--sp-2); padding: 5px 10px; border-radius: var(--r); cursor: pointer; min-width: 0; }
-  .slash li.sel { background: color-mix(in srgb, var(--accent) 16%, transparent); }
-  .slash .nm { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); flex: none; }
-  .slash .nm b { color: var(--accent); font-weight: 700; }
-  .slash .kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-faint); flex: none; }
-  .slash .desc { color: var(--fg-dim); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .slash .foot { cursor: default; color: var(--fg-faint); font-size: var(--fs-xs); gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); margin-top: 2px; }
-  .slash .foot kbd { font-size: 10px; padding: 0 4px; }
   .steer {
     height: 30px; padding: 0 10px; border-radius: var(--r-pill); font-size: var(--fs-sm);
     border: 1px solid var(--border); background: var(--bg-sunk); color: var(--fg-dim);

@@ -131,6 +131,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/repos/{id}", axum::routing::delete(repos::remove))
         .route("/api/repos/discover", post(repos::discover))
         .route("/api/repos/{id}/slots", get(repos::slots))
+        .route("/api/repos/{id}/completions", get(repos::completions))
+        .route("/api/completions", get(repos::global_completions))
         // tasks
         .route("/api/tasks", get(tasks::list).post(tasks::create))
         .route("/api/options", get(tasks::options))

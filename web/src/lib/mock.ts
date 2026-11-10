@@ -11,6 +11,7 @@ import { isSnoozed } from './snooze';
 import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
+  Completions,
   AgentState,
   AttachmentRef,
   Comment,
@@ -50,6 +51,30 @@ const langOf = (p: string) => LANG[p.split('.').pop() ?? ''] ?? null;
 type Files = Record<string, string>;
 /** Versions: key '0' = base, '1'..'N' = snapshots, 'live' = working tree. */
 type Versions = Record<string, Files>;
+
+/** Skill / command names the mock offers after a `/`; `userOnly` drops the project command. */
+function mockCompletions(source: 'session' | 'repo' | 'scan', userOnly = false): Completions {
+  return {
+    source,
+    skills: [
+      { name: 'code-review', description: 'Review the current diff or a PR for correctness bugs' },
+      { name: 'simplify', description: 'Review changed code for reuse, simplification and efficiency, then apply fixes' },
+      { name: 'security-review', description: 'Complete a security review of the pending changes on the current branch' },
+      { name: 'frontend-design:frontend-design', description: 'Guidance for distinctive, intentional visual design' },
+      { name: 'design:ux-copy', description: 'Write or review UX copy: microcopy, error messages, empty states' },
+      { name: 'claude-api', description: 'Reference for the Claude API / Anthropic SDK' },
+      { name: 'run', description: "Launch and drive this project's app to see a change working" },
+      { name: 'no-mistakes' },
+    ],
+    commands: [
+      { name: 'compact', description: 'Summarize the conversation to free up context' },
+      { name: 'context' },
+      { name: 'init' },
+      { name: 'model' },
+      ...(userOnly ? [] : [{ name: 'review-pr', description: 'Review a pull request (project command)' }]),
+    ],
+  };
+}
 
 export function createMockApi(): Api {
   const handlers = new Set<EventHandlers>();
@@ -779,26 +804,11 @@ export function createMockApi(): Api {
     },
     async completions(tid) {
       get(tid);
-      return {
-        source: 'session',
-        skills: [
-          { name: 'code-review', description: 'Review the current diff or a PR for correctness bugs' },
-          { name: 'simplify', description: 'Review changed code for reuse, simplification and efficiency, then apply fixes' },
-          { name: 'security-review', description: 'Complete a security review of the pending changes on the current branch' },
-          { name: 'frontend-design:frontend-design', description: 'Guidance for distinctive, intentional visual design' },
-          { name: 'design:ux-copy', description: 'Write or review UX copy: microcopy, error messages, empty states' },
-          { name: 'claude-api', description: 'Reference for the Claude API / Anthropic SDK' },
-          { name: 'run', description: "Launch and drive this project's app to see a change working" },
-          { name: 'no-mistakes' },
-        ],
-        commands: [
-          { name: 'compact', description: 'Summarize the conversation to free up context' },
-          { name: 'context' },
-          { name: 'init' },
-          { name: 'model' },
-          { name: 'review-pr', description: 'Review a pull request (project command)' },
-        ],
-      };
+      return mockCompletions('session');
+    },
+    async repoCompletions(repoId) {
+      if (repoId && !repos.some((r) => r.id === repoId)) throw new Error('not found');
+      return mockCompletions(repoId ? 'repo' : 'scan', !repoId);
     },
     async interrupt(tid) {
       const t = get(tid);
