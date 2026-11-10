@@ -93,6 +93,8 @@
     const out: MenuItem[] = [];
     if (view?.html_url) out.push({ label: `Open on ${ref.forge === 'github' ? 'GitHub' : ref.forge} ↗`, hint: keyHint('pr.forge'), run: () => { window.open(view.html_url, '_blank', 'noopener'); } });
     if (!embedded && !mine && openReview) out.push({ label: 'Start another review', disabled: busy || noRepo, title: tip, run: () => void start('review', true) });
+    // Pushing to someone else's branch is rare: no primary button for it, just this.
+    if (!embedded && !mine && !openWork) out.push({ label: 'Start a work task on their branch', disabled: busy || noRepo, title: tip || 'Work task on the PR branch (commits to the author\'s branch)', run: () => void start('work') });
     out.push({ label: 'Snooze…', hint: keyHint('task.snooze'), run: openSnoozePicker });
     out.push({ label: view?.unseen ? 'Mark seen' : 'Mark unread', hint: keyHint('pr.toggleSeen'), run: () => { if (view) void setPrSeen(ref, !!view.unseen); } });
     if (rrActions.decline) out.push({ label: 'Decline review', title: 'Remove me from the requested reviewers on GitHub', run: () => requestDeclineReview(ref) });
@@ -201,7 +203,7 @@
           <button disabled={busy || noRepo} title={openReview ? 'Open the running self-review' : tip} onclick={() => start('review')}>{label('review')}</button>
         {:else}
           <button class="primary" disabled={busy || noRepo} title={openReview ? 'Open the running review session on this PR' : tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>{label('review')} {#if keyHint('pr.review')}<kbd>{keyHint('pr.review')}</kbd>{/if}</button>
-          <button disabled={busy || noRepo} title={openWork ? 'Open the running work session' : tip} onclick={() => start('work')}>{label('work')}</button>
+          {#if openWork}<button disabled={busy} title="Open the running work session" onclick={() => start('work')}>{label('work')}</button>{/if}
         {/if}
         <OverflowMenu items={menuItems} label="More actions for this PR" />
       </div>
