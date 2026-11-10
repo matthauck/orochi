@@ -4,11 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <script>
+      // Apply the stored light/dark/system preference before first paint (mirror of lib/theme.ts).
+      (function () {
+        var p = 'system';
+        try { p = localStorage.getItem('orch.theme') || 'system'; } catch (e) {}
+        var dark = true;
+        try { dark = matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) {}
+        var t = p === 'light' || p === 'dark' ? p : dark ? 'dark' : 'light';
+        var r = document.documentElement;
+        r.dataset.theme = t;
+        r.dataset.themePref = p;
+      })();
+    </script>
     <title>orch</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#1e2f86" />
+    <meta name="theme-color" content="#21252b" />
     <meta name="apple-mobile-web-app-title" content="orch" />
     <meta name="mobile-web-app-capable" content="yes" />
   </head>

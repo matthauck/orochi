@@ -15,7 +15,7 @@
 {/if}
 
 <style>
-  .chip { display: inline; padding: 0 6px; margin: 0 1px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--bg-sunk); color: var(--accent); font: var(--fs-xs)/1.5 var(--mono); cursor: pointer; white-space: nowrap; }
+  .chip { display: inline; padding: 0 6px; margin: 0 1px; border: 0; border-radius: 9px; background: var(--ctl); color: var(--accent); font: var(--fs-xs)/1.5 var(--mono); cursor: pointer; white-space: nowrap; }
   .chip:hover { border-color: var(--accent); }
   .chip.unknown { color: var(--fg-dim); cursor: default; }
 </style>

@@ -66,12 +66,12 @@
 
 <style>
   .rm { position: relative; min-width: 0; }
-  .cur { display: inline-flex; align-items: center; gap: 6px; max-width: 420px; font-size: var(--fs-sm); border: 1px solid var(--border-strong); padding: 2px 8px; }
+  .cur { display: inline-flex; align-items: center; gap: 6px; max-width: 420px; font-size: var(--fs-sm); border: 1px solid var(--border); padding: 2px 8px; }
   .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .car { color: var(--fg-faint); font-size: var(--fs-xs); }
   .pop {
     position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; width: min(560px, 90vw); max-height: 60vh; overflow-y: auto;
-    background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 4px;
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); padding: 4px;
   }
   .pop.right { left: auto; right: 0; }
   .hint { color: var(--fg-faint); font-size: var(--fs-xs); padding: 4px 8px; }

@@ -79,11 +79,11 @@
   .trig { font-size: var(--fs-md); line-height: 1; padding: 2px 8px; letter-spacing: 1px; }
   .pop {
     position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 220px; padding: 4px;
-    display: flex; flex-direction: column; background: var(--bg-elev); border: 1px solid var(--border-strong);
-    border-radius: var(--r); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+    display: flex; flex-direction: column; background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: var(--r-lg); box-shadow: var(--shadow);
   }
   .item { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-4); width: 100%; text-align: left; border: 0; background: transparent; padding: 5px 10px; border-radius: 4px; font-size: var(--fs-sm); color: var(--fg); }
-  .item:hover:not(:disabled), .item:focus-visible { background: var(--bg-hover); outline: none; }
+  .item:hover:not(:disabled), .item:focus-visible { background: var(--ctl-hover); outline: none; }
   .item:disabled { color: var(--fg-faint); }
   .item.danger { color: var(--err); }
   .item kbd { opacity: 0.7; }

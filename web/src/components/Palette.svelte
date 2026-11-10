@@ -186,18 +186,19 @@
 
 <style>
   .modal { width: min(680px, 100%); }
-  .top { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3); border-bottom: 1px solid var(--border); }
+  .top { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3); box-shadow: 0 1px 0 var(--border); }
   .scope { font-size: var(--fs-xs); font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-pill); padding: 0 var(--sp-2); line-height: 20px; white-space: nowrap; }
   input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-md); padding: var(--sp-1); }
   .list { overflow-y: auto; padding: var(--sp-1); }
   .item { display: flex; align-items: center; gap: var(--sp-3); padding: 6px var(--sp-3); border-radius: var(--r); cursor: pointer; }
-  .item[aria-selected='true'] { background: var(--bg-sel); box-shadow: inset 3px 0 0 var(--accent); }
+  .item { transition: background-color var(--ease); }
+  .item[aria-selected='true'] { background: var(--bg-sel); box-shadow: inset 2px 0 0 var(--accent); }
   .kind { font-size: var(--fs-xs); width: 64px; color: var(--fg-faint); flex-shrink: 0; }
   .k-pr { color: var(--merged); } .k-person, .k-action { color: var(--accent); }
-  .k-command { color: var(--accent); } .k-task { color: var(--ok); } .k-repo { color: var(--warn); }
+  .k-command { color: var(--accent); } .k-task { color: var(--ok); } .k-repo { color: var(--orange); }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { color: var(--fg-faint); font-size: var(--fs-xs); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  mark { background: transparent; color: var(--accent); font-weight: 700; }
+  mark { background: transparent; color: var(--accent); font-weight: 600; }
   .keys { margin-left: auto; flex-shrink: 0; }
   .none { padding: var(--sp-5); color: var(--fg-faint); text-align: center; }
 </style>

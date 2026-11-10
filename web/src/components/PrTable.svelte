@@ -117,22 +117,22 @@
 </div>
 
 <style>
-  .wrap { height: 100%; overflow: auto; background: var(--bg-elev); }
+  .wrap { height: 100%; overflow: auto; background: var(--bg); }
   table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-sm); }
-  .bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); font-size: var(--fs-xs); color: var(--fg-dim); }
+  .bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--bg-panel); font-size: var(--fs-xs); color: var(--fg-dim); }
   .grow { flex: 1; }
   th {
-    position: sticky; top: 41px; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--border-strong);
+    position: sticky; top: 41px; z-index: 2; background: var(--bg-panel); box-shadow: 0 1px 0 var(--border);
     text-align: left; font-size: var(--fs-xs); font-weight: 650; color: var(--fg-dim); padding: 0; white-space: nowrap;
   }
   th.num, td.num { text-align: right; }
   .h { display: inline-flex; align-items: center; gap: 4px; width: 100%; padding: 8px 12px; background: transparent; border: 0; border-radius: 0; font: inherit; color: inherit; cursor: pointer; }
   th.num .h { justify-content: flex-end; }
   span.h { cursor: default; }
-  button.h:hover { background: var(--bg-hover); color: var(--fg); }
+  button.h:hover { background: var(--ctl); color: var(--fg-title); }
   .h.on { color: var(--accent); }
   .arr { font-size: 9px; width: 9px; }
-  td { padding: 0 12px; height: 40px; border-bottom: 1px solid var(--border); white-space: nowrap; position: relative; }
+  td { padding: 0 12px; height: 40px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); white-space: nowrap; position: relative; }
   td.ttl { width: 100%; max-width: 0; min-width: 240px; overflow: hidden; text-overflow: ellipsis; }
   .tc { display: flex; align-items: center; min-width: 0; }
   .tc .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -142,20 +142,20 @@
   td.num { font-variant-numeric: tabular-nums; }
   td.dim { color: var(--fg-dim); }
   tbody tr { cursor: pointer; }
-  tr.sec td { padding: 0; height: auto; background: var(--bg-sunk); border-top: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); }
-  tbody tr.sec:not(:first-child) td { box-shadow: 0 -8px 0 var(--bg-elev); border-top: 1px solid var(--border-strong); }
-  tbody tr.sec:hover td { background: var(--bg-sunk); }
+  tr.sec td { padding: 0; height: auto; background: var(--bg-panel); border: 0; }
+  tbody tr.sec:not(:first-child) td { box-shadow: 0 -8px 0 var(--bg); }
+  tbody tr.sec:hover td { background: var(--bg-panel); }
   .sech { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 12px; background: transparent; border: 0; border-radius: 0; font: inherit; font-size: var(--fs-xs); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg); cursor: pointer; text-align: left; }
-  .sech:hover { background: var(--bg-hover); }
+  .sech:hover { background: var(--ctl); }
   .sech:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .chev { width: 10px; color: var(--fg-dim); font-size: 10px; }
-  .sech .n { min-width: 20px; padding: 0 7px; text-align: center; line-height: 17px; border-radius: var(--r-pill); background: var(--bg-elev); border: 1px solid var(--border-strong); color: var(--fg-dim); font-size: 11px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  .sech .n { min-width: 20px; padding: 0 7px; text-align: center; line-height: 17px; border-radius: var(--r-pill); background: var(--ctl); border: 0; color: var(--fg-dim); font-size: 11px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
   .sech .un { color: var(--accent); font-size: 11px; letter-spacing: 0; text-transform: none; font-weight: 650; }
   tbody tr:not(.sec):hover td { background: var(--bg-hover); }
   tbody tr:not(.sec).cursor td { background: var(--bg-sel); }
   tbody tr.cursor td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
-  .draft { margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--fg-faint); border: 1px solid var(--border-strong); border-radius: var(--r-pill); padding: 0 7px; line-height: 16px; }
+  .draft { margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--fg-faint); border: 0; background: var(--ctl); border-radius: var(--r-pill); padding: 0 7px; line-height: 16px; }
   .host { margin-left: 8px; font-size: 11px; color: var(--fg-faint); }
   .add { color: var(--ok); } .del { color: var(--err); }
   .sig { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 600; }

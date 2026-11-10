@@ -13,6 +13,7 @@ import { tasksForPr } from './prtasks';
 import { queuedOf } from './interrupt';
 import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
+import { setTheme, toggleTheme } from './themestate.svelte';
 import { DEFAULT_BINDINGS, formatKeys, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
 
@@ -219,6 +220,10 @@ export const COMMANDS: Command[] = [
   { id: 'task.unarchive', title: 'Unarchive task', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
   { id: 'task.delete', title: 'Delete task permanently… (done tasks only)', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },
   { id: 'view.showArchived', title: 'Toggle: show archived tasks', category: 'View', run: () => { toggleShowArchived(); toast(ui.showArchived ? 'Showing archived tasks' : 'Hiding archived tasks'); } },
+  { id: 'theme.dark', title: 'Theme: dark', category: 'View', run: () => setTheme('dark') },
+  { id: 'theme.light', title: 'Theme: light', category: 'View', run: () => setTheme('light') },
+  { id: 'theme.system', title: 'Theme: follow system', category: 'View', run: () => setTheme('system') },
+  { id: 'theme.toggle', title: 'Toggle light / dark', category: 'View', run: toggleTheme },
   { id: 'notify.desktop', title: 'Toggle desktop notifications', category: 'View', run: () => void toggleDesktopNotify() },
   { id: 'task.snooze', title: 'Snooze…', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
   { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },

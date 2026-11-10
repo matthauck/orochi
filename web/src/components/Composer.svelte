@@ -429,8 +429,8 @@
   .qhead { color: var(--warn); font-weight: 600; font-size: var(--fs-xs); margin-bottom: 3px; }
   .qitem { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; }
   .qtext { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6em; overflow-y: auto; }
-  .takeback { padding: 0 6px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim); cursor: pointer; flex: none; }
-  .steerq { padding: 0 8px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim); cursor: pointer; flex: none; }
+  .takeback { padding: 0 6px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 0; background: var(--ctl); color: var(--fg-dim); cursor: pointer; flex: none; }
+  .steerq { padding: 0 8px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 0; background: var(--ctl); color: var(--fg-dim); cursor: pointer; flex: none; }
   .steerq:hover { color: var(--fg); border-color: var(--accent); }
   .takeback:hover { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--border-strong)); }
   .qimgs { color: var(--fg-dim); font-style: italic; }
@@ -439,16 +439,16 @@
   .card.dragging { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev)); }
   .dropHint { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; pointer-events: none; border-radius: 14px; font-size: var(--fs-sm); color: var(--accent); background: color-mix(in srgb, var(--bg-elev) 70%, transparent); border: 2px dashed var(--accent); }
   .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 10px 12px 0; list-style: none; }
-  .thumb { position: relative; width: 64px; height: 64px; border-radius: var(--r); border: 1px solid var(--border-strong); background: var(--bg-sunk); }
+  .thumb { position: relative; width: 64px; height: 64px; border-radius: var(--r); border: 1px solid var(--border); background: var(--bg-sunk); }
   .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
-  .thumb .rm { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0; line-height: 1; font-size: 11px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
+  .thumb .rm { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0; line-height: 1; font-size: 11px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
   .thumb .rm:hover:not(:disabled) { color: var(--err); border-color: var(--err); }
   .thumb .rm:disabled { opacity: 0.5; cursor: default; }
   .attachErr { margin: 8px 12px 0; padding: 4px 8px; font-size: var(--fs-xs); color: var(--err); background: var(--err-soft); border-radius: var(--r); }
   .slash {
     position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20;
     margin: 0; padding: 4px; list-style: none; max-height: 320px; overflow-y: auto;
-    background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: var(--r-lg);
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg);
     box-shadow: 0 10px 30px -12px var(--shadow), 0 2px 6px color-mix(in srgb, black 10%, transparent);
   }
   .slash li { display: flex; align-items: baseline; gap: var(--sp-2); padding: 5px 10px; border-radius: var(--r); cursor: pointer; min-width: 0; }
@@ -461,7 +461,7 @@
   .slash .foot kbd { font-size: 10px; padding: 0 4px; }
   .steer {
     height: 30px; padding: 0 10px; border-radius: var(--r-pill); font-size: var(--fs-sm);
-    border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-dim);
+    border: 1px solid var(--border); background: var(--bg-sunk); color: var(--fg-dim);
   }
   .steer:not(:disabled):hover { color: var(--fg); border-color: var(--accent); }
   .steer:disabled { opacity: 0.5; cursor: default; }
@@ -469,17 +469,17 @@
   .card {
     display: flex; flex-direction: column;
     background: var(--bg-elev);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border);
     border-radius: 14px;
-    box-shadow: 0 1px 2px color-mix(in srgb, black 8%, transparent), 0 6px 20px -10px var(--shadow);
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+    box-shadow: var(--shadow-sm);
+    transition: border-color var(--ease), box-shadow var(--ease);
     cursor: text;
   }
   .card.focused {
-    border-color: color-mix(in srgb, var(--accent) 70%, var(--border-strong));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent), 0 10px 28px -12px var(--shadow);
+    border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent), var(--shadow-sm);
   }
-  .card.running:not(.focused) { border-color: color-mix(in srgb, var(--accent) 35%, var(--border-strong)); }
+  .card.running:not(.focused) { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
 
   textarea,
   textarea:focus {
@@ -504,7 +504,7 @@
     display: inline-flex; align-items: center; gap: 5px;
     height: 30px; padding: 0 10px; border-radius: var(--r-pill);
     font-size: var(--fs-sm); color: var(--err);
-    background: var(--err-soft); border: 1px solid color-mix(in srgb, var(--err) 30%, transparent);
+    background: var(--err-soft); border: 0;
   }
   .stop svg { width: 12px; height: 12px; fill: currentColor; }
   .stop:hover { background: color-mix(in srgb, var(--err) 18%, transparent); }
@@ -512,8 +512,8 @@
   .send {
     width: 32px; height: 32px; padding: 0; border-radius: 50%;
     display: grid; place-items: center;
-    border: 1px solid var(--border-strong); background: var(--bg-sunk); color: var(--fg-faint);
-    transition: background 120ms ease, color 120ms ease, transform 120ms ease, border-color 120ms ease;
+    border: 0; background: var(--ctl); color: var(--fg-faint);
+    transition: background-color var(--ease), color var(--ease), transform var(--ease);
   }
   .send svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .send.ready { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); cursor: pointer; }

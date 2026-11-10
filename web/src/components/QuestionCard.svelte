@@ -108,7 +108,7 @@
 </div>
 
 <style>
-  .q { border: 1px solid var(--border-strong); border-radius: var(--r-lg); padding: var(--sp-3); background: var(--bg-elev); }
+  .q { border: 1px solid var(--border); border-radius: var(--r-lg); padding: var(--sp-3); background: var(--bg-elev); }
   .q.live { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev)); }
   .q.focus, .q:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
   .qhead { display: flex; gap: var(--sp-2); align-items: baseline; margin-bottom: var(--sp-2); }

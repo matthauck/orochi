@@ -80,7 +80,7 @@
 </div>
 
 <style>
-  .card { margin: 4px 8px 6px 56px; padding: 6px 10px; border: 1px solid var(--border-strong); border-left: 3px solid var(--fg-faint); border-radius: 8px; background: var(--bg-elev); font: var(--fs-sm)/1.45 var(--sans); white-space: normal; text-align: left; }
+  .card { margin: 4px 8px 6px 56px; padding: 6px 10px; border: 1px solid var(--border); border-left: 3px solid var(--fg-faint); border-radius: 8px; background: var(--bg-elev); font: var(--fs-sm)/1.45 var(--sans); white-space: normal; text-align: left; }
   .card.agent { margin-left: 76px; background: color-mix(in srgb, var(--accent) 7%, var(--bg-elev)); }
   .who { font-weight: 650; color: var(--accent); }
   .card.pending { border-left-color: var(--warn); }
@@ -92,7 +92,7 @@
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-xs); }
   .sp { flex: 1; }
   .rng { color: var(--fg-dim); }
-  .pill { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.05em; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border-strong); color: var(--fg-dim); }
+  .pill { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.05em; padding: 0 6px; border-radius: 9px; border: 0; background: var(--ctl); color: var(--fg-dim); }
   .pill.pending { color: var(--warn); border-color: var(--warn); }
   .pill.sent { color: var(--accent); border-color: var(--accent); }
   .pill.resolved { color: var(--ok); border-color: var(--ok); }

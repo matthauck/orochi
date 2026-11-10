@@ -148,7 +148,7 @@
 
 <style>
   .top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-  .scope { font-size: var(--fs-xs); color: var(--accent); border: 1px solid var(--accent); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
+  .scope { font-size: var(--fs-xs); color: var(--accent); border: 0; background: var(--accent-soft); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
   .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-base); }
   .list { overflow-y: auto; padding: 4px; }
   .item { display: flex; gap: 10px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }

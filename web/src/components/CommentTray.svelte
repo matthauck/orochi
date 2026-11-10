@@ -53,7 +53,7 @@
 <style>
   .tray { border-top: 1px solid var(--border-strong); background: var(--bg-elev); max-height: 45%; display: flex; flex-direction: column; min-height: 0; }
   .head { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border-radius: 0; padding: 5px 12px; }
-  .badge { background: var(--warn); color: var(--bg); border-radius: 9px; padding: 0 7px; font-size: var(--fs-xs); font-weight: 700; }
+  .badge { background: var(--warn-soft); color: var(--warn); border-radius: 9px; padding: 0 7px; font-size: var(--fs-xs); font-weight: 700; }
   .hint { color: var(--fg-faint); font-size: var(--fs-xs); }
   .list { overflow-y: auto; padding: 0 12px; min-height: 0; }
   .item { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; border-top: 1px solid var(--border); }

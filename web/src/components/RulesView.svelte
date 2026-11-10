@@ -74,14 +74,14 @@
   h2 { margin: 0; font-size: var(--fs-md); }
   h3 { margin: 22px 0 6px; font-size: var(--fs-sm); }
   .dim { color: var(--fg-faint); font-size: var(--fs-xs); }
-  .rule { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
+  .rule { border: 1px solid transparent; border-radius: var(--r-lg); padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
   .rule.off { opacity: 0.7; }
-  .rule.invalid { border-color: var(--err); }
+  .rule.invalid { border-color: color-mix(in srgb, var(--err) 50%, transparent); }
   .r1 { display: flex; align-items: center; gap: 8px; }
   .toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .grow { flex: 1; }
   .r2 { margin-top: 4px; font-size: var(--fs-xs); display: flex; gap: 12px; flex-wrap: wrap; }
-  .chip { font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: 9px; padding: 0 6px; color: var(--fg-dim); }
+  .chip { font-size: var(--fs-xs); border: 0; background: var(--ctl); border-radius: 9px; padding: 0 6px; color: var(--fg-dim); }
   .err { color: var(--err); font-size: var(--fs-sm); margin: 6px 0; }
   .warn { color: var(--warn); font-size: var(--fs-xs); margin-top: 3px; }
   table { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); }

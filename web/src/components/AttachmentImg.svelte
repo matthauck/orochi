@@ -40,7 +40,7 @@
 {/if}
 
 <style>
-  .att { display: inline-block; width: 120px; height: 90px; border-radius: var(--r); border: 1px solid var(--border-strong); background: var(--bg-sunk); overflow: hidden; vertical-align: top; }
+  .att { display: inline-block; width: 120px; height: 90px; border-radius: var(--r); border: 1px solid var(--border); background: var(--bg-sunk); overflow: hidden; vertical-align: top; }
   .att img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .att:hover { border-color: var(--accent); }
   .ph { display: inline-grid; place-items: center; font-size: var(--fs-xs); color: var(--fg-faint); }

@@ -84,7 +84,7 @@
 
 <style>
   .help { width: min(820px, 100%); }
-  .hd { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: baseline; }
+  .hd { padding: 10px 14px; box-shadow: 0 1px 0 var(--border); display: flex; gap: 12px; align-items: baseline; }
   .dim { color: var(--fg-faint); font-size: var(--fs-sm); }
   .body { overflow-y: auto; padding: 8px 14px 14px; columns: 2 300px; column-gap: 28px; }
   section { break-inside: avoid; margin-bottom: 12px; }

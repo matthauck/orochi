@@ -1,6 +1,7 @@
 .overlay {
   position: fixed; inset: 0; z-index: 50;
   background: var(--scrim);
+  backdrop-filter: blur(2px);
   display: flex; align-items: flex-start; justify-content: center;
   padding: 10vh 12px 12px;
 }
@@ -8,7 +9,7 @@
   width: min(640px, 100%);
   max-height: 80vh;
   background: var(--bg-elev);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow);
   display: flex; flex-direction: column;
@@ -21,11 +22,12 @@
 .toasts { position: fixed; bottom: calc(var(--status-h) + 12px); right: 16px; display: flex; flex-direction: column; gap: var(--sp-2); z-index: 60; align-items: flex-end; }
 .toast {
   display: flex; align-items: flex-start; gap: var(--sp-3);
-  background: var(--fg); color: var(--bg);
-  padding: 8px 8px 8px 14px; border-radius: var(--r); font-size: var(--fs-sm);
+  background: var(--bg-elev); color: var(--fg-title); border: 1px solid var(--border-strong);
+  padding: 8px 8px 8px 14px; border-radius: var(--r-lg); font-size: var(--fs-sm);
   box-shadow: var(--shadow); max-width: min(420px, calc(100vw - 32px));
 }
-.toast.error { background: var(--err); color: var(--bg-elev); }
-.toast button { background: transparent; border: 0; color: inherit; opacity: 0.7; padding: 0 6px; font-size: var(--fs-base); line-height: 1.4; }
-.toast button:hover { opacity: 1; background: transparent; }
-.toast button.act { opacity: 1; font-weight: 600; text-decoration: underline; font-size: var(--fs-sm); }
+.toast.error { border-color: color-mix(in srgb, var(--err) 45%, transparent); background: color-mix(in srgb, var(--err) 14%, var(--bg-elev)); }
+.toast.error > span { color: var(--err); }
+.toast button { background: transparent; border: 0; color: var(--fg-dim); opacity: 1; padding: 0 6px; font-size: var(--fs-base); line-height: 1.4; }
+.toast button:hover { color: var(--fg-title); background: transparent; }
+.toast button.act { color: var(--accent); font-weight: 600; font-size: var(--fs-sm); }

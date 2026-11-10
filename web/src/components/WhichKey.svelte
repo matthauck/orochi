@@ -27,8 +27,8 @@
   .whichkey {
     position: fixed; right: 16px; bottom: calc(var(--status-h) + 12px); z-index: 55; pointer-events: none;
     max-width: calc(100vw - 32px); max-height: calc(100vh - var(--status-h) - 72px); overflow: hidden;
-    background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 8px;
-    box-shadow: var(--shadow); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-xs);
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg);
+    box-shadow: var(--shadow); padding: var(--sp-2) var(--sp-3); background: color-mix(in srgb, var(--bg-elev) 94%, transparent); backdrop-filter: blur(6px); font-size: var(--fs-xs);
   }
   .title { color: var(--fg-dim); margin-bottom: var(--sp-1); }
   .cols { display: flex; gap: var(--sp-4); }

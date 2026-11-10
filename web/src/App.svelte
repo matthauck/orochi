@@ -17,6 +17,7 @@
   import ForgeChip from './components/ForgeChip.svelte';
   import CloneChip from './components/CloneChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
+  import ThemeButton from './components/ThemeButton.svelte';
   import WhichKey from './components/WhichKey.svelte';
 
   const matcher = new SequenceMatcher(bindings);
@@ -167,6 +168,7 @@
       <span class="hide-sm">Search</span> <kbd>⌘K</kbd>
     </button>
     <button class="primary" onclick={() => startNewTask()} title="New task (n)">+ <span class="hide-sm">New task</span></button>
+    <ThemeButton />
     <button class="ghost" onclick={() => (ui.help = true)} title="Keybindings (?)" aria-label="Keybindings">?</button>
   </header>
 
@@ -230,24 +232,25 @@
     grid-area: top;
     display: flex; align-items: center; gap: var(--sp-2);
     padding: 0 var(--sp-3);
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-elev);
+    background: var(--bg-panel);
+    box-shadow: 0 1px 0 var(--border);
+    position: relative; z-index: 5;
   }
   .app.list-hidden { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'pane' 'status'; }
   .app.list-hidden .list { display: none; }
   .sidebar-toggle { padding: 4px 6px; margin-left: -4px; color: var(--fg-dim); display: inline-grid; place-items: center; }
   .sidebar-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
   .sidebar-toggle svg .fill { fill: currentColor; stroke: none; opacity: 0.35; }
-  .sidebar-toggle:hover { color: var(--fg); }
-  .logo { font-weight: 750; font-size: var(--fs-md); letter-spacing: 0.01em; margin-right: var(--sp-1); }
-  .conn { width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
+  .sidebar-toggle:hover { color: var(--fg-title); }
+  .logo { font-weight: 650; font-size: var(--fs-md); letter-spacing: 0.02em; color: var(--fg-title); margin-right: var(--sp-1); }
+  .conn { width: 7px; height: 7px; border-radius: 50%; background: var(--err); }
   .conn.ok { background: var(--ok); }
   .spacer { flex: 1; }
-  .list { grid-area: list; border-right: 1px solid var(--border); overflow: hidden; min-height: 0; background: var(--bg); position: relative; box-shadow: inset 0 2px 0 transparent; }
+  .list { grid-area: list; border-right: 1px solid var(--border); overflow: hidden; min-height: 0; background: var(--bg-panel); position: relative; box-shadow: inset 0 2px 0 transparent; }
   [data-focus='list'] .list { box-shadow: inset 0 2px 0 var(--accent); }
   .resizer {
     position: absolute; top: 0; bottom: 0; right: 0; width: 7px; cursor: col-resize; z-index: 6; touch-action: none;
-    background: transparent; transition: background 0.12s;
+    background: transparent; transition: background-color var(--ease);
   }
   .resizer:hover, .resizer:focus-visible, .dragging .resizer { background: color-mix(in srgb, var(--accent) 55%, transparent); }
   .resizer:focus-visible { outline: none; }
@@ -255,17 +258,18 @@
   .pane { grid-area: pane; overflow: hidden; min-width: 0; min-height: 0; }
   .status {
     grid-area: status;
-    border-top: 1px solid var(--border);
-    background: var(--bg-elev);
+    background: var(--bg-panel);
+    box-shadow: 0 -1px 0 var(--border);
     padding: 0 var(--sp-3);
     display: flex; align-items: center; gap: var(--sp-2);
     font-size: var(--fs-xs); white-space: nowrap; overflow: hidden;
   }
   .status kbd { margin-right: 2px; }
   .status .dim kbd:not(:first-child) { margin-left: var(--sp-2); }
-  .dim { color: var(--fg-faint); }
-  .chip { font-size: var(--fs-xs); font-weight: 600; padding: 0 8px; line-height: 18px; border-radius: var(--r-pill); border: 1px solid var(--border-strong); color: var(--fg-dim); }
-  .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: var(--warn-soft); }
+  .dim { color: var(--fg-ghost); }
+  .status kbd { background: transparent; color: var(--fg-faint); padding: 0 3px; }
+  .chip { font-size: var(--fs-xs); font-weight: 600; padding: 0 8px; line-height: 18px; border-radius: var(--r-pill); color: var(--fg-dim); background: var(--ctl); }
+  .chip.warn { color: var(--warn); background: var(--warn-soft); }
 
   @media (max-width: 800px) {
     .app { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'list' 'status'; grid-template-rows: var(--bar-h) minmax(0, 1fr) 0; }

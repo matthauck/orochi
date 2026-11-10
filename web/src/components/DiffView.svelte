@@ -810,11 +810,10 @@
 
 <style>
   .wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  .bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--bg-elev); flex-wrap: wrap; }
-  .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
-  .seg button { border: 0; border-radius: 0; background: transparent; padding: 3px 10px; color: var(--fg-dim); }
-  .seg button + button { border-left: 1px solid var(--border-strong); }
-  .seg button.on { background: var(--accent); color: var(--accent-fg); }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; box-shadow: 0 1px 0 var(--border); background: var(--bg-elev); flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--ctl); border-radius: var(--r); overflow: hidden; padding: 2px; gap: 2px; }
+  .seg button { border: 0; border-radius: var(--r-sm); background: transparent; padding: 3px 10px; color: var(--fg-dim); }
+  .seg button.on { background: var(--bg-elev); color: var(--fg-title); box-shadow: var(--shadow-sm); }
   .stepper { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); }
   .uvnote { font-size: var(--fs-sm); }
   .since { font-size: var(--fs-xs); color: var(--warn); border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; white-space: nowrap; }
@@ -822,13 +821,13 @@
   .spacer { flex: 1; }
   .dim { color: var(--fg-faint); }
   .stats { font-size: var(--fs-xs); } .a { color: var(--ok); } .d { color: var(--err); }
-  .stale { font-size: var(--fs-xs); color: var(--warn, var(--fg-dim)); border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; }
+  .stale { font-size: var(--fs-xs); color: var(--warn, var(--fg-dim)); border: 0; background: var(--ctl); border-radius: 999px; padding: 1px 8px; }
   .stale .link { border: 0; background: transparent; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
   .livebadge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--ok); }
   .livebadge i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: p 1.6s ease-in-out infinite; }
   @keyframes p { 50% { opacity: 0.25; } }
   .main { flex: 1; display: flex; min-height: 0; }
-  .bar > button.on { background: var(--bg-sel); }
+  .bar > button.on { background: var(--accent-soft); color: var(--accent); }
   .rstub { display: block; margin: 1px 8px 2px 56px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-faint); font: var(--fs-xs) var(--sans); cursor: pointer; text-align: left; }
   .rstub:hover { color: var(--ok); }
   .selbar { display: inline-flex; gap: 6px; }

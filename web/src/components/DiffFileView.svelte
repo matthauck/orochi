@@ -197,30 +197,30 @@
 
 <style>
   /* overflow: clip (not hidden) keeps the rounded corners without breaking the sticky header */
-  .file { border: 1px solid var(--border); border-radius: 10px; margin: 0 0 18px; background: var(--bg-elev); overflow: clip; }
-  header { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 34px; box-sizing: border-box; background: var(--bg-sunk); border-bottom: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); position: sticky; top: var(--diff-sticky-top, 0px); z-index: 10; cursor: pointer; }
-  header:hover { background: color-mix(in srgb, var(--bg-sunk) 85%, var(--bg-hover)); }
+  .file { border: 1px solid var(--border); border-radius: var(--r-lg); margin: 0 0 18px; background: var(--bg-elev); overflow: clip; }
+  header { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 34px; box-sizing: border-box; background: var(--bg-panel); box-shadow: 0 1px 0 var(--border); transition: background-color var(--ease); position: sticky; top: var(--diff-sticky-top, 0px); z-index: 10; cursor: pointer; }
+  header:hover { background: color-mix(in srgb, var(--bg-panel) 80%, var(--bg-hover)); }
   header:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  header.cur { background-image: linear-gradient(var(--sel-tint), var(--sel-tint)); box-shadow: inset 3px 0 0 var(--accent), 0 1px 2px rgba(0, 0, 0, 0.08); }
+  header.cur { background-image: linear-gradient(var(--sel-tint), var(--sel-tint)); box-shadow: inset 3px 0 0 var(--accent), 0 1px 0 var(--border); }
   /* Keep programmatic scrolls (scrollIntoView, focus) from landing under the sticky header. */
   .file :global([data-comment]), .file [data-anchor], .hh { scroll-margin-top: 44px; }
   .file.viewed header { color: var(--fg-dim); }
   .fold { padding: 0 6px; }
-  .st { font: 700 var(--fs-xs) var(--mono); width: 16px; height: 16px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); }
+  .st { font: 700 var(--fs-xs) var(--mono); width: 16px; height: 16px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); font-weight: 600; }
   .st-added { background: var(--ok); } .st-deleted { background: var(--err); } .st-modified { background: var(--accent); }
   .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
   .stat { font: var(--fs-xs) var(--mono); } .a { color: var(--ok); } .d { color: var(--err); }
   .v { font-size: var(--fs-xs); color: var(--fg-dim); display: flex; gap: 4px; align-items: center; cursor: pointer; white-space: nowrap; }
   .note { padding: 10px 14px; color: var(--fg-dim); } .note.dim { color: var(--fg-faint); font-size: var(--fs-sm); padding: 6px 14px; }
   .gap button { font: var(--fs-xs) var(--mono); color: var(--accent); padding: 0 8px; }
-  .gap { background: var(--hunk-bg); color: var(--fg-faint); font: var(--fs-xs) var(--mono); padding: 3px 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-  .hh { background: var(--hunk-bg); color: var(--fg-faint); padding: 3px 12px; font-size: var(--fs-xs); border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gap { background: var(--hunk-bg); color: var(--fg-faint); font: var(--fs-xs) var(--mono); padding: 3px 12px; }
+  .hh { background: var(--hunk-bg); color: var(--fg-faint); padding: 3px 12px; font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Off-screen hunks skip layout and paint until scrolled near: opening a very long diff stays cheap. */
   .hunk { overflow-x: auto; content-visibility: auto; contain-intrinsic-size: auto 240px; }
   table.lines { border-collapse: collapse; width: 100%; font: 12.5px/1.65 var(--mono); table-layout: fixed; }
   table.split td.code { width: calc(50% - 46px); }
   table.unified td.code { width: auto; }
-  td.no { width: 46px; min-width: 46px; text-align: right; padding: 0 8px 0 4px; color: var(--fg-faint); opacity: 0.7; user-select: none; vertical-align: top; font-size: var(--fs-xs); }
+  td.no { width: 46px; min-width: 46px; text-align: right; padding: 0 8px 0 4px; color: var(--fg-ghost); user-select: none; vertical-align: top; font-size: var(--fs-xs); }
   td.code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 12px; vertical-align: top; }
   .sg { display: inline-block; width: 1.2ch; color: var(--fg-faint); user-select: none; }
   /* Soft, translucent tints so the diff reads as text first (the base colours are the global --add-bg / --del-bg). */

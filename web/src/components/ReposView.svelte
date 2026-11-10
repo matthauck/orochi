@@ -108,8 +108,8 @@
   .dim { color: var(--fg-faint); font-size: var(--fs-xs); }
   .add { display: flex; gap: 8px; margin: 10px 0 4px; }
   .add input { flex: 1; min-width: 0; }
-  .repo { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
-  .repo.failed { border-color: var(--err); }
+  .repo { border: 1px solid transparent; border-radius: var(--r-lg); padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
+  .repo.failed { border-color: color-mix(in srgb, var(--err) 50%, transparent); }
   .main { display: flex; align-items: center; gap: 10px; }
   .open { background: none; border: 0; padding: 0; cursor: pointer; color: inherit; text-align: left; }
   .open:disabled { cursor: default; }
