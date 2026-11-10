@@ -77,10 +77,12 @@ describe('SequenceMatcher', () => {
 });
 
 describe('scoped bindings', () => {
-  it('`s` snoozes in the list but sends a comment on a focused comment', () => {
-    expect(m().feed('s', ['list'])).toMatchObject({ kind: 'match', command: 'task.snooze' });
+  it('snooze lives at `space s`; bare `s` only sends a focused comment', () => {
+    const x = m(); x.feed('space', ['list']);
+    expect(x.feed('s', ['list'])).toMatchObject({ kind: 'match', command: 'task.snooze' });
     expect(m().feed('s', ['comment', 'diff', 'pane'])).toMatchObject({ kind: 'match', command: 'comment.send' });
-    expect(m().feed('s', ['pane'])).toMatchObject({ kind: 'match', command: 'task.snooze' });
+    expect(m().feed('s', ['list'])).toMatchObject({ kind: 'none' });
+    expect(m().feed('s', ['pane'])).toMatchObject({ kind: 'none' });
     expect(m().feed('s', ['diff'])).toMatchObject({ kind: 'none' });
     expect(m().feed('s', [])).toMatchObject({ kind: 'none' });
   });

@@ -248,7 +248,7 @@ export const COMMANDS: Command[] = [
   { id: 'theme.system', title: 'Theme: follow system', category: 'View', run: () => setTheme('system') },
   { id: 'theme.toggle', title: 'Toggle light / dark', category: 'View', run: toggleTheme },
   { id: 'notify.desktop', title: 'Toggle desktop notifications', category: 'View', run: () => void toggleDesktopNotify() },
-  { id: 'task.snooze', title: 'Snooze…', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
+  { id: 'task.snooze', title: 'Snooze…', label: 'Snooze', category: 'Inbox', when: () => !!snoozeTarget(), run: openSnoozePicker },
   { id: 'author.watch', title: 'Watch / unwatch PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'watch') },
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },
   { id: 'author.priority', title: 'Toggle priority for PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'priority') },

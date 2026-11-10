@@ -190,7 +190,7 @@
   <main class="pane"><TaskPane /></main>
 
   <footer class="status">
-    <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>g</kbd> go <kbd>space</kbd> pick/act <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>
+    <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>g</kbd> go <kbd>space</kbd> actions <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>
     <span class="spacer"></span>
     <ForgeChip full />
   </footer>

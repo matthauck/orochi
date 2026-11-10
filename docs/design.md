@@ -338,7 +338,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `f` | freeze / unfreeze live diff updates (also automatic while a comment editor is open) |
 | `ctrl-enter` | send pending comments as steering |
 | `o` · `w` | open in Helix · open in web |
-| `s` · `u` | snooze · toggle seen / unread |
+| `space s` · `u` | snooze · toggle seen / unread |
 | `:` | command line (`:push`, `:pr open`, `:rules`, `:slot reset`) |
 
 One rule per prefix: `g` goes somewhere, `space` picks or acts on what is in front of you, `[` / `]` step within the current view. The web client's which-key popup after a prefix lists only the continuations that apply right now (live scope and the command's `when`); a prefix with nothing live is not a prefix. Everything that lost a key (unarchive, delete, show archived, sort, poll, watch / mute, decline review, refresh a PR) is reachable from the palette, which shows each command's binding right-aligned.
