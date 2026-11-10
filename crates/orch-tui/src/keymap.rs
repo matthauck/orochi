@@ -90,12 +90,12 @@ pub fn default_bindings() -> Vec<Binding> {
         b("g e", "nav.bottom"),
         // ---- space = pickers, plus actions on the thing in front of you ----
         b("space space", "palette.open"),
-        b("space f", "palette.tasks"),
+        b("space t", "palette.tasks"),
         b("space p", "palette.prs"),
         b("space r", "task.rename"),
         b("space m", "task.set_mode"),
         b("space M", "task.set_model"),
-        b("space e", "task.set_effort"),
+        b("space E", "task.set_effort"),
         b("space a", "pr.address"),
         b("space v", "pr.review"),
         b("space A", "task.archiveToggle"),
@@ -553,12 +553,12 @@ mod tests {
         let r = m.feed("space", &[Scope::List]);
         assert!(matches!(r, MatchResult::Pending { exact: None, .. }));
         assert_eq!(m.pending(), ["space"]);
-        let r = m.feed("f", &[Scope::List]);
+        let r = m.feed("t", &[Scope::List]);
         assert_eq!(
             r,
             MatchResult::Match {
                 command: "palette.tasks".into(),
-                keys: vec!["space".into(), "f".into()]
+                keys: vec!["space".into(), "t".into()]
             }
         );
         assert!(m.pending().is_empty());

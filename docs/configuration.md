@@ -19,7 +19,7 @@ review = "plan"                 # e.g. keep reviews read-only
 review = "medium"
 ```
 
-Each task can override all three at creation (`orch task new --mode/--model/--effort`, the web dialog) and change them later (`orch task set`, header chips in the web client, `space m` / `space M` / `space e`). Resolution is task, then the per-kind table, then the global key, then claude's default; the task JSON reports the winner and its source. `default` is accepted as an alias of `manual` (claude treats them the same). Invalid values make the config fail to load.
+Each task can override all three at creation (`orch task new --mode/--model/--effort`, the web dialog) and change them later (`orch task set`, header chips in the web client, `space m` / `space M` / `space E`). Resolution is task, then the per-kind table, then the global key, then claude's default; the task JSON reports the winner and its source. `default` is accepted as an alias of `manual` (claude treats them the same). Invalid values make the config fail to load.
 
 `auto` lets Claude's classifier approve or block actions itself; orch's approval inbox is mostly bypassed (see `crates/orch-harness/PROTOCOL.md`). `bypassPermissions` disables all checks including orch's, so it is refused (config load and API) unless `allow_bypass_permissions = true`.
 

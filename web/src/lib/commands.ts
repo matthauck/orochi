@@ -153,7 +153,7 @@ export const COMMANDS: Command[] = [
   { id: 'palette.prs', title: 'Find PR…', label: 'Find PR', category: 'Global', run: () => openPalette('prs') },
   { id: 'palette.people', title: 'Find person…', category: 'Global', run: () => openPalette('people') },
   { id: 'cmdline.open', title: 'Command line', category: 'Global', hidden: true, run: () => openPalette('commands') },
-  { id: 'palette.files', title: 'Find file in diff…', category: 'Global', when: inFileView, run: () => openPalette('files') },
+  { id: 'palette.files', title: 'Find file in diff…', label: 'Find file', category: 'Global', when: inFileView, run: () => openPalette('files') },
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', run: () => (ui.help = !ui.help) },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 

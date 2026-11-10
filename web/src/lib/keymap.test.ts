@@ -24,7 +24,7 @@ describe('SequenceMatcher', () => {
   it('matches multi-key sequences', () => {
     const k = m();
     expect(k.feed('space').kind).toBe('pending');
-    expect(k.feed('f')).toMatchObject({ kind: 'match', command: 'palette.tasks' });
+    expect(k.feed('t')).toMatchObject({ kind: 'match', command: 'palette.tasks' });
     expect(k.feed('g').kind).toBe('pending');
     expect(k.feed('g')).toMatchObject({ kind: 'match', command: 'nav.top' });
     expect(k.feed(']').kind).toBe('pending');
@@ -134,8 +134,8 @@ describe('formatKeys', () => {
 });
 
 describe('task settings commands', () => {
-  it('space m / M / e open the mode, model and effort pickers', () => {
-    for (const [key, command] of [['m', 'task.set_mode'], ['M', 'task.set_model'], ['e', 'task.set_effort']] as const) {
+  it('space m / M / E open the mode, model and effort pickers', () => {
+    for (const [key, command] of [['m', 'task.set_mode'], ['M', 'task.set_model'], ['E', 'task.set_effort']] as const) {
       const k = m();
       k.feed('space', ['list']);
       expect(k.feed(key, ['list'])).toMatchObject({ kind: 'match', command });
@@ -170,8 +170,8 @@ describe('g = go', () => {
 describe('space = pickers and actions', () => {
   it('pickers and the actions on the thing in front of you', () => {
     const want: Record<string, string> = {
-      space: 'palette.open', f: 'palette.tasks', p: 'palette.prs', r: 'task.rename', m: 'task.set_mode', M: 'task.set_model',
-      e: 'task.set_effort', a: 'pr.address', v: 'pr.review', c: 'comments.tray', n: 'comments.note',
+      space: 'palette.open', t: 'palette.tasks', p: 'palette.prs', r: 'task.rename', m: 'task.set_mode', M: 'task.set_model',
+      E: 'task.set_effort', a: 'pr.address', v: 'pr.review', c: 'comments.tray', n: 'comments.note',
     };
     for (const [key, command] of Object.entries(want)) expect(feedSeq(['list'], 'space', key), key).toMatchObject({ command });
   });
@@ -221,7 +221,8 @@ describe('availability-filtered prefixes', () => {
     expect(r.kind).toBe('pending');
     if (r.kind !== 'pending') return;
     const keys = nextKeys(r.keys, r.candidates, (c) => c, noTask).map((x) => x.key);
-    expect(keys).toContain('f');
+    expect(keys).toContain('t');
+    expect(keys).not.toContain('f');
     expect(keys).not.toContain('r');
     expect(keys).not.toContain('m');
   });
@@ -272,11 +273,16 @@ describe('nextKeys', () => {
 });
 
 describe('diff file keys', () => {
-  it('space t toggles the file tree on the diff and PR files tabs; space e stays set effort', () => {
+  it('space e toggles the file tree and space f finds a file on the diff and PR files tabs; space E stays set effort', () => {
     const k = (key: string, scopes: string[]) => { const x = m(); x.feed('space', scopes); return x.feed(key, scopes); };
-    expect(k('t', ['diff', 'pane'])).toMatchObject({ command: 'diff.tree' });
-    expect(k('t', ['files', 'pr', 'pane'])).toMatchObject({ command: 'diff.tree' });
-    expect(k('e', ['diff', 'pane'])).toMatchObject({ command: 'task.set_effort' });
+    expect(k('e', ['diff', 'pane'])).toMatchObject({ command: 'diff.tree' });
+    expect(k('e', ['files', 'pr', 'pane'])).toMatchObject({ command: 'diff.tree' });
+    expect(k('f', ['diff', 'pane'])).toMatchObject({ command: 'palette.files' });
+    expect(k('f', ['files', 'pr', 'pane'])).toMatchObject({ command: 'palette.files' });
+    expect(k('E', ['diff', 'pane'])).toMatchObject({ command: 'task.set_effort' });
+    expect(k('t', ['diff', 'pane'])).toMatchObject({ command: 'palette.tasks' });
+    expect(k('f', ['list']).kind).toBe('none');
+    expect(k('e', ['list']).kind).toBe('none');
   });
   it('g f focuses the tree; - folds a file; ctrl-d / ctrl-u / paging move half a page', () => {
     for (const sc of ['diff', 'files']) {

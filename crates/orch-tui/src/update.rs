@@ -3543,7 +3543,7 @@ pub(crate) mod tests {
         ));
         assert!(m.overlay.is_none());
         // The default row clears.
-        press(&mut m, "space e");
+        press(&mut m, "space E");
         let fx = press(&mut m, "0");
         assert!(matches!(
             &fx[..],

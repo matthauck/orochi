@@ -319,8 +319,8 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `←` · `→` | web: focus the list · focus the open pane |
 | `g` + `i` `t` `p` `u` `o` | **go** (navigation only): inbox · tasks · PRs · rules · open the current PR on the forge |
 | `space space` / `ctrl-k` | command palette |
-| `space f` · `space p` | **pick**: task finder · PR finder |
-| `space r` `m` `M` `e` | **act** on the current task: rename (inline in the web header, a one-line input in the TUI) · permission mode · model · effort (on the Diff and PR Files tabs `space e` toggles the file tree instead) |
+| `space t` · `space p` | **pick**: task finder · PR finder (on the Diff and PR Files tabs `space f` finds a file) |
+| `space r` `m` `M` `E` | **act** on the current task: rename (inline in the web header, a one-line input in the TUI) · permission mode · model · effort  |
 | `space a` `v` · `space c` `n` | act on the current PR (only in PR contexts: a PR page, a task's PR tab, or the list cursor on a PR row): address feedback (my own PRs, or ones with a work session already) / review session · comment tray / note. On the Repos page `space a` = Add repo, `space d` = Discover repos |
 | `space A` | archive the task (unarchive if archived) |
 | `n` · `cmd-n` / `ctrl-n` | new task: repo picker, then prompt (`cmd-n` works from text fields too; browsers may keep it, the macOS app takes it) |
@@ -332,7 +332,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `[t` `]t` · `[f` `]f` · `[h` `]h` | previous/next turn · file · hunk (files and hunks move the line cursor; `[f` `]f` also on a PR's Files changed tab) |
 | `j` `k` · `ctrl-d` `ctrl-u` (or `pagedown` `pageup`) | diff: move the line cursor (header rows included; a collapsed file is one row) · half a page. On a PR's Files tab they scroll |
 | `-` | diff / PR files: collapse or expand the current file (clicking a file header does the same) |
-| `space t` · `g f` | diff / PR files: toggle the file tree (remembered) · focus it: `j` `k` move, `enter` jumps to the file, `esc` returns |
+| `space e` · `g f` | diff / PR files: toggle the file tree (remembered) · focus it (opening it first if hidden): `j` `k` move, `enter` jumps to the file, `esc` returns |
 | `ctrl-f` / `cmd-f` | diff / PR files: in-app find bar (smart-case; `enter` / `shift-enter`, then `n` `N` step; `esc` closes). Native find runs everywhere else |
 | `v` then `c` | select lines, comment (from the line cursor) |
 | `f` | freeze / unfreeze live diff updates (also automatic while a comment editor is open) |

@@ -64,7 +64,7 @@ Keys are Helix-flavored and use the same command ids and the same scheme as the 
 | `g i` `g t` `g p` `g r` `g u` | go to Inbox, Tasks, PRs, Repos, Rules (`g i` / `g t` / `g p` also reopen a hidden list) |
 | `g o` | open the focused (or the task's linked) PR on the forge |
 | `space space`, `ctrl-k` | palette (`>` commands, `#` PRs; tasks and repos fuzzy) |
-| `space f` / `space p` | task finder / PR finder |
+| `space t` / `space p` | task finder / PR finder |
 | `space r` `m` `M` `e` | rename the task (one-line input; `enter` saves; inside the message box `ctrl-r` keeps the draft and renames), permission mode, model, effort |
 | `space a` / `space v` | PR contexts only (the list cursor on a PR row; an open task's linked PR does not count): address feedback (opens the running work session, else starts one; offered only on my own PR or one that already has a running work task) / review session |
 | `space a` / `space d` | Repos view: add a repo (one-line remote URL input, `POST /api/repos`) / discover repos |
@@ -82,7 +82,7 @@ Keys are Helix-flavored and use the same command ids and the same scheme as the 
 | `ctrl-b` | hide / show the list (tmux eats it: use the palette) |
 | `?`, `q` / `ctrl-q` | help, quit |
 
-Rare actions are palette-only, as in the web client: unarchive without toggling (`task.unarchive`), delete an archived task (`task.delete`, confirm overlay with the dry-run summary, only `y` confirms), show archived (`view.showArchived`), poll forges, watch / mute / priority the PR author (`author.*`), decline a review requested of you and remove a team request (`pr.decline_review`, `pr.remove_team_request`; confirm with `y`, with several teams a digit picks which), group by repo, collapse a section (`inbox.toggle_group`). Not ported (web-only): theme, in-app find and the find-file palette (`palette.files`, offered only in diff views on the web), the "Unopened review requests" report (`view.ignoring`, the web's renamed "ignoring" list), the diff file tree (`space t`, `g f`), PR sort, seen toggle (`u`), `-` collapse file.
+Rare actions are palette-only, as in the web client: unarchive without toggling (`task.unarchive`), delete an archived task (`task.delete`, confirm overlay with the dry-run summary, only `y` confirms), show archived (`view.showArchived`), poll forges, watch / mute / priority the PR author (`author.*`), decline a review requested of you and remove a team request (`pr.decline_review`, `pr.remove_team_request`; confirm with `y`, with several teams a digit picks which), group by repo, collapse a section (`inbox.toggle_group`). Not ported (web-only): theme, in-app find and the find-file palette (`palette.files`, `space f`, offered only in diff views on the web), the "Unopened review requests" report (`view.ignoring`, the web's renamed "ignoring" list), the diff file tree (`space e`, `g f`), PR sort, seen toggle (`u`), `-` collapse file.
 
 The task header line ends with the context fill and the cost, e.g. `ctx 42%  $0.42` (`ctx 84.1k` while the window is unknown, `ctx ~42%` when the window is assumed; yellow above 80%, red above 95%). The cost is omitted until something has been spent. Values come from `TaskView.usage` (docs/api.md) and update live.
 
@@ -110,7 +110,7 @@ On the diff tab (`2`) `v` or `c` starts **line mode**: a cursor (`▌`) on diff 
 | `R` | `comment.reply` | reply: a new comment on the same lines |
 | `space c` | `comments.tray` | pending tray: `j/k`, `enter` jump to it in the diff, `e` edit, `d` delete, `n` note, `p` preview of the exact message, `S` send all |
 | `space n` | `comments.note` | write the overall note (`## Overall`) that goes with the next send |
-| `space m` / `space M` / `space e` | `task.set_mode` / `task.set_model` / `task.set_effort` | picker for the open (or selected) task's permission mode, model, effort: `j/k` or `0-9`, `enter` (row 0 = back to the default; `Other…` lets you type a model name). The task header shows `[mode · model · effort]` (`*` = set on the task; magenta = `auto`, red = `bypassPermissions`). Applies from the next turn |
+| `space m` / `space M` / `space E` | `task.set_mode` / `task.set_model` / `task.set_effort` | picker for the open (or selected) task's permission mode, model, effort: `j/k` or `0-9`, `enter` (row 0 = back to the default; `Other…` lets you type a model name). The task header shows `[mode · model · effort]` (`*` = set on the task; magenta = `auto`, red = `bypassPermissions`). Applies from the next turn |
 | `ctrl-enter` | `comments.send` | send all pending comments (plus the note) as one steer |
 
 Cards render under their line: status (`pending` / `sent` / `resolved`), the range, and the server's re-anchoring result: `moved to 18-19` when later turns shifted the quoted code, `outdated` / `code changed since sent` when it is gone. Latest views (`base → live`, newest turn) place a card under `current_end_line`; an older turn shows only the comments made on exactly that snapshot, at their original lines. Latest-view comments whose lines are not part of the diff are listed first under "unplaced comments". A `●` in the gutter marks commented lines and the task header shows the pending count. New comments record the snapshot and turn of the view they were made in.
