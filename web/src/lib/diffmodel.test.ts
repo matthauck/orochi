@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anchorKey, expandGap, fileTree, gapAt, gapLines, heldVersion, hiddenBefore, isStale, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
-  stepCursor, stepHead, fileSig, groupBySince, isImmutable, isLive, parseViewed, pickCommit, pickTurn, sumStats, turnsShown, unviewedPlan, viewedKey,
+  cursorRows, headerAnchor, isHeaderAnchor, snapToRows, stepFile, stepCursor, stepHead, fileSig, groupBySince, isImmutable, isLive, parseViewed, pickCommit, pickTurn, sumStats, turnsShown, unviewedPlan, viewedKey,
 } from './diffmodel';
 import type { DiffFile } from './types';
 import { diffFile } from './mockdiff';
@@ -174,5 +174,57 @@ describe('viewed marks and the unviewed view', () => {
     expect([...plan.changed]).toEqual([['c', 2], ['d', null]]);
     expect([...groupBySince(plan.changed)]).toEqual([[2, ['c']], [null, ['d']]]);
     expect(sumStats([a, c])).toEqual({ files: 2, additions: 4, deletions: 0 });
+  });
+});
+
+describe('cursor rows and file stepping', () => {
+  const old = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n');
+  const fa = diffFile('a.ts', old, old.replace('line 5', 'LINE 5'), 'typescript')!;
+  const fb = diffFile('b.ts', old, old.replace('line 7', 'LINE 7'), 'typescript')!;
+  const fc = diffFile('c.ts', old, old.replace('line 9', 'LINE 9'), 'typescript')!;
+  const none = () => false;
+
+  it('one header row per file, then its lines', () => {
+    const rows = cursorRows([fa, fb], none);
+    expect(rows.filter((r) => r.header).map((r) => r.path)).toEqual(['a.ts', 'b.ts']);
+    expect(rows[0]).toMatchObject({ path: 'a.ts', line: 0, header: true });
+    expect(rows[1].header).toBe(false);
+    expect(rows.length).toBe(2 + navItems([fa, fb]).length);
+  });
+  it('a collapsed file is a single row that j / k step over', () => {
+    const rows = cursorRows([fa, fb, fc], (f) => f.path === 'b.ts');
+    expect(rows.filter((r) => r.path === 'b.ts')).toHaveLength(1);
+    const lastA = rows.filter((r) => r.path === 'a.ts').at(-1)!;
+    const hb = stepCursor(rows, lastA, 1)!;
+    expect(hb).toMatchObject({ path: 'b.ts', header: true });
+    const hc = stepCursor(rows, hb, 1)!;
+    expect(hc).toMatchObject({ path: 'c.ts', header: true });
+    expect(stepCursor(rows, hc, -1)).toMatchObject({ path: 'b.ts', header: true });
+    expect(stepCursor(rows, rows[0], -1)).toBe(rows[0]);
+    expect(stepCursor(rows, rows.at(-1)!, 1)).toBe(rows.at(-1));
+  });
+  it('a cursor on a line of a file that just collapsed snaps to its header', () => {
+    const open = cursorRows([fa, fb], none);
+    const line = open.find((r) => r.path === 'b.ts' && !r.header)!;
+    const rows = cursorRows([fa, fb], (f) => f.path === 'b.ts');
+    expect(snapToRows(rows, line)).toMatchObject({ path: 'b.ts', header: true });
+    expect(snapToRows(rows, { path: 'gone.ts', side: 'new', line: 3 })).toBeNull();
+    expect(snapToRows(rows, null)).toBeNull();
+  });
+  it('header anchors are line 0', () => {
+    expect(isHeaderAnchor(headerAnchor('x'))).toBe(true);
+    expect(isHeaderAnchor({ path: 'x', side: 'new', line: 4 })).toBe(false);
+    expect(navItems([fa]).some((i) => i.line === 0)).toBe(false);
+  });
+  it('stepFile goes next / previous; back from mid-file lands on the file itself first', () => {
+    const p = ['a', 'b', 'c'];
+    expect(stepFile(p, 'b', 1)).toBe('c');
+    expect(stepFile(p, 'b', -1)).toBe('a');
+    expect(stepFile(p, 'b', -1, false)).toBe('b');
+    expect(stepFile(p, 'c', 1)).toBe('c');
+    expect(stepFile(p, 'a', -1)).toBe('a');
+    expect(stepFile(p, null, 1)).toBe('a');
+    expect(stepFile(p, null, -1)).toBe('c');
+    expect(stepFile([], 'a', 1)).toBeNull();
   });
 });

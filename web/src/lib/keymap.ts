@@ -8,12 +8,13 @@ export interface Binding {
    * Optional context. A scoped binding is only live while its scope is in the active scope list passed to
    * `SequenceMatcher.feed`, and wins over an unscoped binding of the same keys. Scopes (see commands.ts
    * `activeScopes`): `list` (task list focused), `pane` (task pane focused), `diff` (Diff tab in the pane),
-   * `select` (line-select mode), `comment` (a comment card has DOM focus), `pr` (a pull request is open in the pane).
+   * `select` (line-select mode), `comment` (a comment card has DOM focus), `pr` (a pull request is open in the pane),
+   * `files` (a PR's Files changed tab), `tree` (the diff file tree has keyboard focus), `find` (the in-app find bar is open).
    */
   scope?: Scope;
 }
 
-export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'pr';
+export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'pr' | 'files' | 'tree' | 'find';
 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
@@ -60,6 +61,8 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'g o', command: 'pr.forge' },
   { keys: 'g g', command: 'nav.top' },
   { keys: 'g e', command: 'nav.bottom' },
+  { keys: 'g f', command: 'diff.tree.focus', scope: 'diff' },
+  { keys: 'g f', command: 'diff.tree.focus', scope: 'files' },
 
   // ---- space = pickers, plus actions on the thing in front of you (offered only when they apply) ----
   { keys: 'space space', command: 'palette.open' },
@@ -69,14 +72,14 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space m', command: 'task.set_mode' },
   { keys: 'space M', command: 'task.set_model' },
   { keys: 'space e', command: 'task.set_effort' },
+  { keys: 'space t', command: 'diff.tree', scope: 'diff' },
+  { keys: 'space t', command: 'diff.tree', scope: 'files' },
   { keys: 'space a', command: 'pr.address' },
   { keys: 'space v', command: 'pr.review' },
   { keys: 'space c', command: 'comments.tray' },
   { keys: 'space n', command: 'comments.note' },
 
   // ---- [ / ] = previous / next within the current view ----
-  { keys: '[ f', command: 'pr.file.prev', scope: 'pr' },
-  { keys: '] f', command: 'pr.file.next', scope: 'pr' },
   { keys: '[ t', command: 'diff.prevTurn' },
   { keys: '] t', command: 'diff.nextTurn' },
   { keys: '[ f', command: 'diff.prevFile' },
@@ -87,6 +90,32 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: '] c', command: 'comment.next', scope: 'diff' },
 
   // ---- Diff + line comments (scoped; `s` above is snooze in the list, send-comment on a focused comment) ----
+  // The same file keys on a PR's Files changed tab (`files` scope); there is no line cursor there, so j / k scroll.
+  { keys: '-', command: 'diff.toggleFile', scope: 'diff' },
+  { keys: '-', command: 'diff.toggleFile', scope: 'files' },
+  { keys: 'ctrl-d', command: 'diff.pageDown', scope: 'diff' },
+  { keys: 'ctrl-u', command: 'diff.pageUp', scope: 'diff' },
+  { keys: 'pagedown', command: 'diff.pageDown', scope: 'diff' },
+  { keys: 'pageup', command: 'diff.pageUp', scope: 'diff' },
+  { keys: 'ctrl-d', command: 'diff.pageDown', scope: 'files' },
+  { keys: 'ctrl-u', command: 'diff.pageUp', scope: 'files' },
+  { keys: 'pagedown', command: 'diff.pageDown', scope: 'files' },
+  { keys: 'pageup', command: 'diff.pageUp', scope: 'files' },
+  // ctrl-f (cmd-f) opens the in-app find on the diff / PR files views; elsewhere the command is unavailable and the browser's find runs.
+  { keys: 'ctrl-f', command: 'find.open' },
+  { keys: 'n', command: 'find.next', scope: 'find' },
+  { keys: 'N', command: 'find.prev', scope: 'find' },
+  { keys: 'enter', command: 'find.next', scope: 'find' },
+  { keys: 'shift-enter', command: 'find.prev', scope: 'find' },
+  { keys: '/', command: 'find.focus', scope: 'find' },
+  { keys: 'esc', command: 'find.close', scope: 'find' },
+  // File tree focused (`g f`).
+  { keys: 'j', command: 'tree.next', scope: 'tree' },
+  { keys: 'k', command: 'tree.prev', scope: 'tree' },
+  { keys: 'down', command: 'tree.next', scope: 'tree' },
+  { keys: 'up', command: 'tree.prev', scope: 'tree' },
+  { keys: 'enter', command: 'tree.open', scope: 'tree' },
+  { keys: 'esc', command: 'tree.cancel', scope: 'tree' },
   { keys: 'v', command: 'diff.select', scope: 'diff' },
   { keys: 'c', command: 'diff.comment', scope: 'diff' },
   { keys: 'f', command: 'diff.freeze', scope: 'diff' },

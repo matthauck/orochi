@@ -8,7 +8,7 @@
     { id: 'space', title: 'Pick & act (space)', blurb: 'space opens pickers, and acts on the thing in front of you. Actions only show up (in the key hint popup) when they apply.' },
     { id: 'step', title: 'Prev/next ([ ])', blurb: '[ and ] step back and forward within the current view.' },
     { id: 'all', title: 'Everywhere', blurb: '' },
-    { id: 'diff', title: 'Diff', blurb: 'On the Diff tab.' },
+    { id: 'diff', title: 'Diff', blurb: 'On the Diff tab and a PR\'s Files changed tab: file tree (g f), find (ctrl-f), line cursor.' },
     { id: 'comments', title: 'Comments', blurb: 'On a focused comment card.' },
   ] as const;
 
@@ -20,7 +20,7 @@
       if (first[0] === '[' || first[0] === ']') return b.scope === 'diff' && b.command.startsWith('comment') ? 'comments' : 'step';
     }
     if (b.scope === 'comment') return 'comments';
-    if (b.scope === 'diff' || b.scope === 'select') return 'diff';
+    if (b.scope === 'diff' || b.scope === 'select' || b.scope === 'files' || b.scope === 'tree' || b.scope === 'find') return 'diff';
     return 'all';
   }
 

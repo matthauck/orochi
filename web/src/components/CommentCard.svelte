@@ -6,7 +6,18 @@
   import type { Comment } from '../lib/types';
   import CommentEditor from './CommentEditor.svelte';
 
-  let { c, view, showQuote = false }: { c: Comment; view: ViewSnapshot; showQuote?: boolean } = $props();
+  let { c, view, showQuote = false, onToggle }: { c: Comment; view: ViewSnapshot; showQuote?: boolean; onToggle?: () => void } = $props();
+  /** Clicking the card's header row (not its buttons) folds a resolved thread back to its one-line stub. */
+  function onMetaClick(e: MouseEvent) {
+    if (!onToggle || (e.target as HTMLElement | null)?.closest('button, a, input')) return;
+    onToggle();
+  }
+  function onCardKey(e: KeyboardEvent) {
+    if (onToggle && e.target === e.currentTarget && e.key === 'Enter') {
+      e.preventDefault();
+      onToggle();
+    }
+  }
   const editing = $derived(diffSel.editor?.mode === 'edit' && diffSel.editor.commentId === c.id);
   const moved = $derived(hasMoved(c));
   const status = $derived(shownStatus(c));
@@ -25,7 +36,7 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   class="card {status}"
   class:agent={c.author === 'agent'}
@@ -36,8 +47,10 @@
   aria-label="Comment on {label}"
   data-comment={c.id}
   onfocus={() => (ui.focus = 'pane')}
+  onkeydown={onCardKey}
 >
-  <div class="meta">
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="meta" class:fold={!!onToggle} onclick={onMetaClick} title={onToggle ? 'Click to collapse' : undefined}>
     {#if c.author === 'agent'}<span class="who" title="Written by the agent with the comment_reply tool">Claude</span>{/if}
     <span class="pill {status}">{status}</span>
     <span class="mono rng">{label}</span>
@@ -86,6 +99,7 @@
   .tag { font-size: var(--fs-xs); padding: 0 6px; border-radius: 4px; background: var(--bg-sunk); color: var(--fg-dim); }
   .tag.warn { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); font-weight: 600; }
   .tag.err { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); font-weight: 600; }
+  .meta.fold { cursor: pointer; }
   .meta button { padding: 0 7px; font-size: var(--fs-xs); }
   .body { white-space: pre-wrap; margin-top: 3px; overflow-wrap: anywhere; cursor: text; }
   .q { margin: 4px 0 0; padding: 4px 8px; background: var(--bg-sunk); border-radius: 5px; font: var(--fs-xs)/1.4 var(--mono); overflow-x: auto; }

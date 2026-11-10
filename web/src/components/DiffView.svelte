@@ -6,12 +6,16 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { api, commentsFor, diffCacheKey, diffCache, diffCtl, diffSel, errMsg, loadDiff, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
+  import { api, closeFind, commentsFor, diffCacheKey, diffCache, diffCtl, diffNav, diffSel, errMsg, loadDiff, setDiffTree, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
   import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
   import {
-    anchorKey, fileSig, fileTree, groupBySince, heldVersion, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed, pickCommit, pickTurn,
-    rangeKeys, rangeOf, reachHead, refsFor, sameLine, stepCursor, stepHead, sumStats, turnsShown, unviewedPlan, viewedKey, type LineAnchor, type ViewedMark,
+    anchorKey, cursorRows, fileSig, fileTree, groupBySince, headerAnchor, heldVersion, isHeaderAnchor, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed,
+    pickCommit, pickTurn, rangeKeys, rangeOf, reachHead, refsFor, sameLine, snapToRows, stepCursor, stepFile, stepHead, sumStats, turnsShown, unviewedPlan, viewedKey,
+    type LineAnchor, type ViewedMark,
   } from '../lib/diffmodel';
+  import type { FindMatch } from '../lib/difffind';
+  import { createFindHost } from '../lib/findhost.svelte';
+  import { keyHint } from '../lib/commands';
   import { relTime } from '../lib/format';
   import { statsText, turnTitle } from '../lib/turnlabel';
   import type { Comment, CommitsResponse, DiffFile, DiffResponse, TaskView } from '../lib/types';
@@ -19,6 +23,8 @@
   import CommentCard from './CommentCard.svelte';
   import CommentEditor from './CommentEditor.svelte';
   import DiffFileView from './DiffFileView.svelte';
+  import DiffFind from './DiffFind.svelte';
+  import FileTree from './FileTree.svelte';
 
   let { task }: { task: TaskView } = $props();
   // Hidden unchanged lines come from the new side of the current view.
@@ -37,7 +43,8 @@
   let activePath = $state<string | null>(null);
   let scroller: HTMLElement | undefined = $state();
   let narrow = $state(false);
-  let showTree = $state(true);
+  /** Files folded by hand (true) or opened by hand (false); absent = follows the viewed mark. */
+  let folded = $state<Record<string, boolean>>({});
 
   // ---- viewed marks, persisted per task (diffmodel `viewedKey`): the whole change shares one set, other views keep their own ----
   const lsRead = (k: string) => {
@@ -52,6 +59,7 @@
   /** A file's signature in the change its mark belongs to (unviewed mode may show an incremental diff of it). */
   const sigOf = (f: DiffFile) => uv?.wholeSig.get(f.path) ?? fileSig(f);
   const isViewed = (f: DiffFile) => marks[f.path]?.sig === sigOf(f);
+  const isCollapsed = (f: DiffFile) => folded[f.path] ?? isViewed(f);
   function toggleViewed(f: DiffFile, from: 'header' | 'tree' = 'tree') {
     const path = f.path;
     const marking = !isViewed(f);
@@ -61,6 +69,7 @@
     const keep = advance ? null : anchorAt();
     if (marking) marks[path] = { sig: sigOf(f), turn: task.turn_count };
     else delete marks[path];
+    delete folded[path]; // the viewed mark decides again: viewed files fold away, unviewing reopens
     try { localStorage.setItem(vkey, JSON.stringify(marks)); } catch { /* ignore */ }
     void tick().then(() => {
       if (advance) {
@@ -202,16 +211,6 @@
     const base = scroller.getBoundingClientRect().top;
     return [...scroller.querySelectorAll<HTMLElement>(sel)].map((el) => ({ el, top: el.getBoundingClientRect().top - base }));
   }
-  function go(sel: string, dir: 1 | -1) {
-    const o = offsets(sel);
-    if (!o.length || !scroller) return;
-    // Non-file targets (hunks) must land just below the sticky file header, not under it.
-    const off = sel === '[data-file]' ? 0 : (scroller.querySelector<HTMLElement>('.file header')?.offsetHeight ?? 0);
-    let t: { top: number } | undefined;
-    if (dir === 1) t = o.find((x) => x.top > off + 8);
-    else t = [...o].reverse().find((x) => x.top < off - 8) ?? o[0];
-    if (t) scroller.scrollBy({ top: t.top - off - 2, behavior: 'smooth' });
-  }
   function onScroll() {
     const o = offsets('[data-file]');
     let cur: string | null = o[0]?.el.dataset.file ?? null;
@@ -222,6 +221,8 @@
       if (a) scrollPos.set(posKey, a);
     }
   }
+  /** Height of the sticky file header (what a revealed row must clear). */
+  const stickyH = () => scroller?.querySelector<HTMLElement>('.file header')?.offsetHeight ?? 0;
   const fileEl = (path: string) =>
     [...(scroller?.querySelectorAll<HTMLElement>('[data-file]') ?? [])].find((e) => e.dataset.file === path);
   function scrollToFile(path: string, smooth = true) {
@@ -264,8 +265,13 @@
   });
 
   // ---- M2: line cursor, selection, comments ----
-  const visibleFiles = $derived((data ? fileTree(data.files).flatMap((r) => (r.file ? [r.file] : [])) : []).filter((f) => !isViewed(f)));
-  const items = $derived(navItems(visibleFiles));
+  const tree = $derived(data ? fileTree(data.files) : []);
+  // Render files in tree order so scrolling / [f ]f / tree highlight all agree.
+  const ordered = $derived(tree.flatMap((r) => (r.file ? [r.file] : [])));
+  /** Commentable lines of the files that are open. */
+  const items = $derived(navItems(ordered.filter((f) => !isCollapsed(f))));
+  /** Everything j / k visits: a header row per file, plus the lines of open files. */
+  const rows = $derived(cursorRows(ordered, isCollapsed));
   const turnOf = $derived(data?.to.startsWith('turn:') ? Number(data.to.slice(5)) : null);
   const view: ViewSnapshot = $derived({
     snapshot: data?.to_commit ?? 'live',
@@ -310,14 +316,37 @@
 
   const cellFor = (key: string) =>
     [...(scroller?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])].find((e) => e.dataset.anchor === key);
-  function reveal(a: LineAnchor) {
-    const el = cellFor(anchorKey(a));
+  /** The element of a cursor row: a file's header, or a line's cell / row. */
+  const rowEl = (a: LineAnchor): HTMLElement | undefined =>
+    isHeaderAnchor(a) ? (fileEl(a.path)?.querySelector('header') as HTMLElement | null) ?? undefined : cellFor(anchorKey(a));
+  /** Scroll so the cursor row is on screen with about three lines of margin; `center` recentres a far-away row (find). */
+  function reveal(a: LineAnchor, center = false) {
+    const el = rowEl(a);
     if (!el || !scroller) return;
     const sr = scroller.getBoundingClientRect();
+    if (isHeaderAnchor(a)) {
+      // The header is sticky, so measure its file's section instead.
+      const top = (el.parentElement ?? el).getBoundingClientRect().top;
+      if (top < sr.top + 4) scroller.scrollBy({ top: top - sr.top - 8 });
+      else if (top > sr.bottom - 80) scroller.scrollBy({ top: top - sr.bottom + 140 });
+      return;
+    }
+    const hh = stickyH();
     const r = el.getBoundingClientRect();
-    const hh = scroller.querySelector<HTMLElement>('.file header')?.offsetHeight ?? 0;
-    if (r.top < sr.top + hh + 44) scroller.scrollBy({ top: r.top - sr.top - hh - 60 });
-    else if (r.bottom > sr.bottom - 24) scroller.scrollBy({ top: r.bottom - sr.bottom + 60 });
+    const margin = 64;
+    if (center) {
+      if (r.top < sr.top + hh + 40 || r.bottom > sr.bottom - 40) el.scrollIntoView({ block: 'center' });
+      return;
+    }
+    if (r.top < sr.top + hh + margin) scroller.scrollBy({ top: r.top - sr.top - hh - margin });
+    else if (r.bottom > sr.bottom - margin) scroller.scrollBy({ top: r.bottom - sr.bottom + margin });
+  }
+  function cursorVisible(): boolean {
+    const el = diffSel.cursor ? rowEl(diffSel.cursor) : undefined;
+    if (!el || !scroller) return false;
+    const sr = scroller.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return r.bottom > sr.top && r.top < sr.bottom;
   }
   function firstVisible(): LineAnchor | null {
     if (!scroller) return null;
@@ -331,41 +360,167 @@
     return items[0] ?? null;
   }
   let hover: LineAnchor | null = null;
+  /** The cursor, placed on a row if it was not (hovered line, else the first visible line). A header cursor stays. */
   function ensureCursor(): LineAnchor | null {
-    if (diffSel.cursor && items.some((x) => sameLine(x, diffSel.cursor))) return diffSel.cursor;
+    const s = snapToRows(rows, diffSel.cursor);
+    if (s) {
+      if (!sameLine(s, diffSel.cursor)) diffSel.cursor = { path: s.path, side: s.side, line: s.line };
+      return diffSel.cursor;
+    }
     const c = hover && items.some((x) => sameLine(x, hover)) ? hover : firstVisible();
     diffSel.cursor = c;
     return c;
   }
+  /** A real line for select / comment: a cursor on a file header means the first line of that file. */
+  function ensureLine(): LineAnchor | null {
+    const c = ensureCursor();
+    if (c && !isHeaderAnchor(c)) return c;
+    const first = c ? items.find((x) => x.path === c.path) : items[0];
+    if (!first) return null;
+    diffSel.cursor = { path: first.path, side: first.side, line: first.line };
+    return diffSel.cursor;
+  }
   function moveCursor(delta: number) {
-    if (!items.length) return;
+    if (!rows.length) return;
     if (diffSel.select) {
-      const head = stepHead(items, diffSel.select.anchor, diffSel.select.head, delta);
+      let head = diffSel.select.head;
+      for (let i = 0; i < Math.abs(delta); i++) head = stepHead(items, diffSel.select.anchor, head, delta);
       diffSel.select.head = head;
       diffSel.cursor = head;
       reveal(head);
       return;
     }
-    const placed = diffSel.cursor && items.some((x) => sameLine(x, diffSel.cursor));
-    const n = placed ? stepCursor(items, diffSel.cursor, delta) : ensureCursor();
+    const cur = snapToRows(rows, diffSel.cursor);
+    const n = cur ? stepCursor(rows, cur, delta) : ensureCursor();
     if (n) {
       diffSel.cursor = { path: n.path, side: n.side, line: n.line };
       reveal(diffSel.cursor);
     }
   }
+  /** Half a page of rows (the cursor keeps its place relative to the screen). */
+  function page(dir: 1 | -1) {
+    moveCursor(dir * Math.max(3, Math.floor((scroller?.clientHeight ?? 420) / 2 / 21)));
+  }
+  function edge(end: boolean) {
+    const r = end ? rows[rows.length - 1] : rows[0];
+    if (!r || !scroller) return;
+    diffSel.cursor = { path: r.path, side: r.side, line: r.line };
+    ui.focus = 'pane';
+    if (end) scroller.scrollTop = scroller.scrollHeight;
+    else scroller.scrollTop = 0;
+  }
+
+  // ---- files: folding, jumping, stepping ----
+  function toggleFolded(path: string) {
+    const f = ordered.find((x) => x.path === path);
+    if (!f) return;
+    const collapse = !isCollapsed(f);
+    folded[path] = collapse;
+    if (collapse) {
+      if (diffSel.select?.anchor.path === path) diffSel.select = null;
+      if (diffSel.cursor?.path === path) diffSel.cursor = headerAnchor(path);
+      void tick().then(() => diffSel.cursor && reveal(diffSel.cursor));
+    }
+  }
+  /** Header click / chevron: fold the file and put the cursor on its header. */
+  function onHeaderToggle(path: string) {
+    diffSel.cursor = headerAnchor(path);
+    ui.focus = 'pane';
+    toggleFolded(path);
+  }
+  /** `-`: fold the file under the cursor (else the one in view). */
+  function toggleCurrentFile() {
+    const path = diffSel.cursor?.path ?? activePath;
+    if (path) toggleFolded(path);
+  }
+  function jumpToFile(path: string) {
+    diffSel.cursor = headerAnchor(path);
+    ui.focus = 'pane';
+    scrollToFile(path);
+  }
+  function fileStep(dir: 1 | -1) {
+    const c = diffSel.cursor && cursorVisible() ? diffSel.cursor : null;
+    const next = stepFile(ordered.map((f) => f.path), c?.path ?? activePath, dir, c ? isHeaderAnchor(c) : false);
+    if (next) jumpToFile(next);
+  }
+  /** `]h` / `[h`: the cursor goes to the first line of the next / previous hunk. */
+  function hunkStep(dir: 1 | -1) {
+    if (!scroller) return;
+    const firstOf = (h: HTMLElement) => h.querySelector<HTMLElement>('[data-anchor]');
+    const hunks = [...scroller.querySelectorAll<HTMLElement>('[data-hunk]')].filter((h) => firstOf(h));
+    if (!hunks.length) return;
+    const hh = stickyH();
+    const base = scroller.getBoundingClientRect().top;
+    const curEl = diffSel.cursor && cursorVisible() ? rowEl(diffSel.cursor) : undefined;
+    let target: HTMLElement | undefined;
+    if (curEl) {
+      const pos = (h: HTMLElement) => curEl.compareDocumentPosition(firstOf(h)!);
+      target = dir === 1 ? hunks.find((h) => pos(h) & Node.DOCUMENT_POSITION_FOLLOWING) : [...hunks].reverse().find((h) => pos(h) & Node.DOCUMENT_POSITION_PRECEDING);
+    } else {
+      const tops = hunks.map((h) => ({ h, top: h.getBoundingClientRect().top - base }));
+      target = dir === 1 ? tops.find((x) => x.top > hh + 8)?.h : ([...tops].reverse().find((x) => x.top < hh - 8) ?? tops[0]).h;
+    }
+    if (!target) return;
+    const a = parseAnchorKey(firstOf(target)?.dataset.anchor ?? '');
+    if (a) {
+      diffSel.cursor = a;
+      ui.focus = 'pane';
+    }
+    scroller.scrollBy({ top: target.getBoundingClientRect().top - base - hh - 2, behavior: 'smooth' });
+  }
+
+  // ---- file tree ----
+  const treeOn = $derived(diffNav.tree ?? !narrow);
+  function toggleTree() {
+    setDiffTree(!treeOn);
+    diffNav.treeFocus = false;
+  }
+  function focusTree() {
+    if (!ordered.length) return;
+    if (!treeOn) setDiffTree(true);
+    diffNav.treeCursor = (diffSel.cursor && cursorVisible() ? diffSel.cursor.path : null) ?? activePath ?? ordered[0].path;
+    diffNav.treeFocus = true;
+    ui.focus = 'pane';
+  }
+  function treeMove(delta: number) {
+    const next = stepFile(ordered.map((f) => f.path), diffNav.treeCursor, delta > 0 ? 1 : -1);
+    if (next) diffNav.treeCursor = next;
+  }
+  function treeOpen() {
+    const p = diffNav.treeCursor;
+    diffNav.treeFocus = false;
+    if (p) jumpToFile(p);
+  }
+
+  // ---- find ----
+  async function revealMatch(m: FindMatch) {
+    const f = ordered.find((x) => x.path === m.path);
+    if (f && isCollapsed(f)) folded[m.path] = false;
+    diffSel.cursor = { path: m.path, side: m.side, line: m.line };
+    ui.focus = 'pane';
+    await tick();
+    reveal(diffSel.cursor, true);
+  }
+  const find = createFindHost({ files: () => ordered, root: () => scroller, reveal: revealMatch });
+  // Resolved-comment stubs: a global show / hide resets what was opened or folded by hand.
+  $effect(() => {
+    ui.showResolved;
+    untrack(() => (expanded = {}));
+  });
+
   function toggleSelect() {
     if (diffSel.select) {
       diffSel.select = null;
       return;
     }
-    const c = ensureCursor();
-    if (!c) return toast('No lines to select');
+    const c = ensureLine();
+    if (!c) return toast('No lines to select (expand the file first)');
     diffSel.select = { anchor: c, head: c };
     ui.focus = 'pane';
   }
   function openEditor() {
-    const c = diffSel.select ? diffSel.select.anchor : ensureCursor();
-    if (!c) return toast('No lines to comment on');
+    const c = diffSel.select ? diffSel.select.anchor : ensureLine();
+    if (!c) return toast('No lines to comment on (expand the file first)');
     const r = rangeOf(items, c, diffSel.select ? diffSel.select.head : c);
     if (!r) return toast('Select contiguous lines in one file and side');
     diffSel.editor = {
@@ -392,6 +547,7 @@
     const a = lineAt(e);
     if (!a) return;
     ui.focus = 'pane';
+    diffNav.treeFocus = false;
     if (e.shiftKey) {
       const base = diffSel.select?.anchor ?? diffSel.cursor ?? a;
       const head = reachHead(items, base, a);
@@ -451,26 +607,33 @@
     diffCtl.comment = openEditor;
     diffCtl.viewOf = () => view;
     diffCtl.freeze = toggleFreeze;
-    diffCtl.nextFile = () => go('[data-file]', 1);
-    diffCtl.prevFile = () => go('[data-file]', -1);
-    diffCtl.nextHunk = () => go('[data-hunk]', 1);
-    diffCtl.prevHunk = () => go('[data-hunk]', -1);
+    diffCtl.nextFile = () => fileStep(1);
+    diffCtl.prevFile = () => fileStep(-1);
+    diffCtl.nextHunk = () => hunkStep(1);
+    diffCtl.prevHunk = () => hunkStep(-1);
     diffCtl.scrollToFile = scrollToFile;
+    diffCtl.toggleFile = toggleCurrentFile;
+    diffCtl.toggleTree = toggleTree;
+    diffCtl.focusTree = focusTree;
+    diffCtl.treeMove = treeMove;
+    diffCtl.treeOpen = treeOpen;
+    diffCtl.page = page;
+    diffCtl.edge = edge;
+    diffCtl.findStep = find.step;
     const mq = window.matchMedia('(max-width: 800px)');
-    const upd = () => { narrow = mq.matches; showTree = !mq.matches; };
+    const upd = () => { narrow = mq.matches; };
     upd();
     mq.addEventListener('change', upd);
     return () => {
       mq.removeEventListener('change', upd);
+      diffNav.treeFocus = false;
+      closeFind();
       for (const k of Object.keys(diffCtl)) delete (diffCtl as Record<string, unknown>)[k];
     };
   });
 
   let width = $state(1000);
   const layout = $derived(narrow || width < 700 ? 'unified' : ui.layout);
-  const tree = $derived(data ? fileTree(data.files) : []);
-  // Render files in tree order so scrolling / [f ]f / tree highlight all agree.
-  const ordered = $derived(tree.flatMap((r) => (r.file ? [r.file] : [])));
   const nTurns = $derived(task.turn_count);
   const turns = $derived(store.turns[task.id] ?? []);
   const turnInfo = $derived(turns.find((t) => t.n === ui.diff.turn));
@@ -554,11 +717,11 @@
   {@const k = anchorKey(a)}
   {@const here = byLine.get(k) ?? []}
   {@const nres = here.filter(threadResolved).length}
-  {@const open = ui.showResolved || !!expanded[k]}
-  {#if nres > 0 && !ui.showResolved}
-    <button class="rstub" onclick={() => (expanded[k] = !expanded[k])} aria-expanded={open} title="Resolved comments on this line">{open ? '▾' : '✓'} resolved · {nres}</button>
+  {@const open = expanded[k] ?? ui.showResolved}
+  {#if nres > 0 && (!open || !ui.showResolved)}
+    <button class="rstub" onclick={() => (expanded[k] = !open)} aria-expanded={open} title="Resolved comments on this line">{open ? '▾' : '✓'} resolved · {nres}</button>
   {/if}
-  {#each here as c (c.id)}{#if !threadResolved(c) || open}<CommentCard {c} {view} />{/if}{/each}
+  {#each here as c (c.id)}{#if !threadResolved(c) || open}<CommentCard {c} {view} onToggle={threadResolved(c) ? () => (expanded[k] = false) : undefined} />{/if}{/each}
   {#if diffSel.editor && diffSel.editor.mode !== 'edit' && diffSel.editor.endKey === k && diffSel.editor.anchor}
     {#key diffSel.editor}<CommentEditor label={lineLabel({ path: diffSel.editor.anchor.path, side: diffSel.editor.anchor.side, start: diffSel.editor.anchor.start_line, end: diffSel.editor.anchor.end_line })} />{/key}
   {/if}
@@ -607,26 +770,15 @@
     {/if}
     {#if live && !task.done_at}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
     {#if data}<span class="stats dim">{data.stats.files} files <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span> · {viewedCount} viewed</span>{/if}
-    <button class="ghost hide-sm" onclick={() => (showTree = !showTree)} title="Toggle file tree">Files</button>
+    <button class="ghost hide-sm" class:on={treeOn} onclick={toggleTree} title="Toggle file tree">Files <kbd>{keyHint('diff.tree')}</kbd></button>
     <button class="ghost hide-sm" onclick={toggleLayout} title="Side-by-side / unified">{ui.layout === 'split' ? 'Split' : 'Unified'}</button>
   </div>
 
+  {#if diffNav.find.open}<DiffFind onStep={find.step} />{/if}
+
   <div class="main">
-    {#if showTree && data && data.files.length > 0}
-      <nav class="tree" aria-label="Changed files">
-        {#each tree as r}
-          {#if r.kind === 'dir'}
-            <div class="dir mono" style="padding-left:{8 + r.depth * 12}px">{r.name}/</div>
-          {:else if r.file}
-            {@const f = r.file}
-            <div class="tf" class:active={activePath === f.path} style="padding-left:{8 + r.depth * 12}px">
-              <input type="checkbox" checked={isViewed(f)} onchange={() => toggleViewed(f)} aria-label="Viewed {f.path}" />
-              <button class="ghost name mono" class:done={isViewed(f)} onclick={() => scrollToFile(f.path)} title={f.path}>{r.name}</button>
-              <span class="st st-{f.status}">{f.status[0].toUpperCase()}</span>
-            </div>
-          {/if}
-        {/each}
-      </nav>
+    {#if treeOn && data && data.files.length > 0}
+      <FileTree rows={tree} active={activePath} cursor={diffNav.treeCursor} focused={diffNav.treeFocus} {isViewed} onToggleViewed={(f) => toggleViewed(f)} onPick={(p) => { diffNav.treeFocus = false; jumpToFile(p); }} />
     {/if}
 
     <!-- svelte-ignore a11y_no_static_element_interactions, a11y_mouse_events_have_key_events -->
@@ -649,7 +801,7 @@
           </div>
         {/if}
         {#each ordered as f (f.path)}
-          <DiffFileView file={f} {layout} viewed={isViewed(f)} onToggleViewed={() => toggleViewed(f, 'header')} lineExtras={extras} {hasExtras} {lineClass} {expand} badge={uv?.since.size ? sinceBadge : undefined} />
+          <DiffFileView file={f} {layout} viewed={isViewed(f)} onToggleViewed={() => toggleViewed(f, 'header')} collapsed={isCollapsed(f)} onToggleCollapsed={() => onHeaderToggle(f.path)} lineExtras={extras} {hasExtras} {lineClass} {expand} badge={uv?.since.size ? sinceBadge : undefined} />
         {/each}
       {/if}
     </div>
@@ -676,15 +828,6 @@
   .livebadge i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: p 1.6s ease-in-out infinite; }
   @keyframes p { 50% { opacity: 0.25; } }
   .main { flex: 1; display: flex; min-height: 0; }
-  .tree { width: 230px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--border); background: var(--bg); padding: 6px 0; }
-  .dir { color: var(--fg-faint); font-size: var(--fs-xs); padding: 4px 8px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tf { display: flex; align-items: center; gap: 5px; padding-right: 8px; }
-  .tf.active { background: var(--bg-sel); }
-  .tf input { margin: 0; }
-  .name { flex: 1; min-width: 0; text-align: left; padding: 1px 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; }
-  .name.done { color: var(--fg-faint); text-decoration: line-through; }
-  .st { font: 700 var(--fs-xs) var(--mono); color: var(--fg-faint); }
-  .st-added { color: var(--ok); } .st-deleted { color: var(--err); } .st-modified { color: var(--accent); }
   .bar > button.on { background: var(--bg-sel); }
   .rstub { display: block; margin: 1px 8px 2px 56px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-faint); font: var(--fs-xs) var(--sans); cursor: pointer; text-align: left; }
   .rstub:hover { color: var(--ok); }
@@ -699,7 +842,6 @@
   .msg { color: var(--fg-dim); padding: 30px; text-align: center; }
   .msg.err { color: var(--err); }
   @media (max-width: 800px) {
-    .tree { position: absolute; z-index: 5; right: 0; width: 70%; height: 60%; box-shadow: var(--shadow); }
     .hide-sm { display: none; }
     .scroll { padding: 0 6px 6px; }
     .scroll::before { height: 6px; }

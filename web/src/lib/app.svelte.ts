@@ -173,9 +173,57 @@ async function guard<T>(p: Promise<T>): Promise<T | undefined> {
 }
 
 // ---------- diff controller (DiffView registers its imperative handlers here) ----------
-export const diffCtl: {
-  nextFile?: () => void; prevFile?: () => void; nextHunk?: () => void; prevHunk?: () => void;
+/** Handlers a files view (the task Diff tab, a PR's Files changed tab) registers; commands drive whichever is mounted. */
+export interface FileCtl {
+  nextFile?: () => void; prevFile?: () => void;
   scrollToFile?: (path: string) => void;
+  /** Collapse / expand the current file (under the cursor, else the one in view). */
+  toggleFile?: () => void;
+  /** Show / hide the file tree (remembered per browser). */
+  toggleTree?: () => void;
+  /** Move keyboard focus into the file tree (showing it first). */
+  focusTree?: () => void;
+  /** File tree focused: move the tree cursor. */
+  treeMove?: (delta: number) => void;
+  /** File tree focused: jump to the cursor's file in the diff and leave the tree. */
+  treeOpen?: () => void;
+  /** Half a page down / up. */
+  page?: (dir: 1 | -1) => void;
+  /** Next / previous find match. */
+  findStep?: (dir: 1 | -1) => void;
+}
+
+export const prFilesCtl: FileCtl = {};
+
+/** File tree + find state shared by the task Diff tab and the PR Files changed tab. */
+export const diffNav = $state({
+  /** File tree shown? null = by screen width. Remembered per browser. */
+  tree: ((): boolean | null => { const v = lsGet('orch.diffTree'); return v === '1' ? true : v === '0' ? false : null; })(),
+  /** The tree has keyboard focus (j/k move through files, enter jumps, esc leaves). */
+  treeFocus: false,
+  treeCursor: null as string | null,
+  find: { open: false, query: '', index: 0, count: 0, focusTick: 0 },
+});
+export function setDiffTree(on: boolean) {
+  diffNav.tree = on;
+  lsSet('orch.diffTree', on ? '1' : '0');
+}
+export function openFind() {
+  diffNav.find.open = true;
+  diffNav.find.focusTick++;
+  ui.focus = 'pane';
+}
+export function closeFind() {
+  diffNav.find.open = false;
+  diffNav.find.query = '';
+  diffNav.find.index = 0;
+  diffNav.find.count = 0;
+}
+
+export const diffCtl: FileCtl & {
+  nextHunk?: () => void; prevHunk?: () => void;
+  /** Cursor to the first / last row. */
+  edge?: (end: boolean) => void;
   /** Freeze / unfreeze live updates of the diff (the `f` key). */
   freeze?: () => void;
   /** M2: move the line cursor (extends the range in select mode). */

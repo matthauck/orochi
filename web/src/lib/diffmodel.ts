@@ -277,11 +277,58 @@ export const sameLine = (a: LineAnchor | null, b: LineAnchor | null) =>
   !!a && !!b && a.path === b.path && a.side === b.side && a.line === b.line;
 
 /** Plain cursor step in unified order. Returns the item at the new position. */
-export function stepCursor(items: NavItem[], cur: LineAnchor | null, delta: number): NavItem | null {
+export function stepCursor<T extends LineAnchor>(items: T[], cur: LineAnchor | null, delta: number): T | null {
   if (items.length === 0) return null;
   const i = cur ? items.findIndex((x) => sameLine(x, cur)) : -1;
   if (i < 0) return delta >= 0 ? items[0] : items[items.length - 1];
   return items[Math.max(0, Math.min(items.length - 1, i + delta))];
+}
+
+// ---------- cursor rows: file headers + lines of expanded files (what j/k walks) ----------
+
+/** A file header row is addressed as line 0 on the new side (real lines start at 1). */
+export const headerAnchor = (path: string): LineAnchor => ({ path, side: 'new', line: 0 });
+export const isHeaderAnchor = (a: LineAnchor | null | undefined): boolean => !!a && a.line === 0;
+
+export interface CursorRow extends LineAnchor {
+  header: boolean;
+}
+
+/**
+ * Rows the line cursor visits, in display order: one header row per file, followed by that file's lines
+ * unless it is collapsed (a collapsed file is a single row).
+ */
+export function cursorRows(files: DiffFile[], collapsed: (f: DiffFile) => boolean): CursorRow[] {
+  const out: CursorRow[] = [];
+  for (const f of files) {
+    out.push({ ...headerAnchor(f.path), header: true });
+    if (collapsed(f)) continue;
+    for (const h of f.hunks) {
+      for (const l of h.lines) {
+        const a = anchorOf(f.path, l);
+        if (a) out.push({ ...a, header: false });
+      }
+    }
+  }
+  return out;
+}
+
+/** The row a cursor sits on; a cursor whose line vanished (its file collapsed) falls back to that file's header. */
+export function snapToRows(rows: CursorRow[], cur: LineAnchor | null): CursorRow | null {
+  if (!cur) return null;
+  return rows.find((r) => sameLine(r, cur)) ?? rows.find((r) => r.header && r.path === cur.path) ?? null;
+}
+
+/**
+ * Previous / next file path. `cur` null picks the first / last. Going back from the middle of a file
+ * lands on that file's own header first (`atHeader` false), like vim's `[[`.
+ */
+export function stepFile(paths: string[], cur: string | null, dir: 1 | -1, atHeader = true): string | null {
+  if (paths.length === 0) return null;
+  const i = cur ? paths.indexOf(cur) : -1;
+  if (i < 0) return dir === 1 ? paths[0] : paths[paths.length - 1];
+  if (dir === -1 && !atHeader) return paths[i];
+  return paths[Math.max(0, Math.min(paths.length - 1, i + dir))];
 }
 
 /**

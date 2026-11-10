@@ -1,11 +1,16 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import { errMsg, loadPrFiles, prFilesCache, prFilesKey, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
-  import { fileSig, type LineAnchor } from '../lib/diffmodel';
+  import { onMount, tick, untrack } from 'svelte';
+  import { closeFind, diffNav, errMsg, loadPrFiles, prFilesCache, prFilesCtl, prFilesKey, setDiffTree, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
+  import { fileSig, fileTree, stepFile, type LineAnchor } from '../lib/diffmodel';
+  import type { FindMatch } from '../lib/difffind';
+  import { createFindHost } from '../lib/findhost.svelte';
+  import { keyHint } from '../lib/commands';
   import { relTime, renderMarkdown } from '../lib/format';
   import { prKey } from '../lib/reduce';
   import type { DiffFile, PrDiffResponse, PrRef, PrThread } from '../lib/types';
   import DiffFileView from './DiffFileView.svelte';
+  import DiffFind from './DiffFind.svelte';
+  import FileTree from './FileTree.svelte';
 
   let { ref, threads, headSha }: { ref: PrRef; threads: PrThread[]; headSha: string } = $props();
 
@@ -43,16 +48,23 @@
   $effect(() => { key; viewed = load(); });
   function save() { try { localStorage.setItem(vkey(), JSON.stringify(viewed)); } catch { /* ignore */ } }
   const isViewed = (f: DiffFile) => viewed[f.path] === fileSig(f);
+  /** Files folded by hand (true) or opened by hand (false); absent = follows the viewed mark. */
+  let folded = $state<Record<string, boolean>>({});
+  const isCollapsed = (f: DiffFile) => folded[f.path] ?? isViewed(f);
   function toggle(f: DiffFile) {
     if (isViewed(f)) delete viewed[f.path]; else viewed[f.path] = fileSig(f);
+    delete folded[f.path]; // the viewed mark decides again
     save();
   }
   function markAll(on: boolean) {
-    for (const f of shown) { if (on) viewed[f.path] = fileSig(f); else delete viewed[f.path]; }
+    for (const f of shown) { if (on) viewed[f.path] = fileSig(f); else delete viewed[f.path]; delete folded[f.path]; }
     save();
   }
 
   const shown = $derived((data?.files ?? []).filter((f) => !q.trim() || f.path.toLowerCase().includes(q.trim().toLowerCase())));
+  const tree = $derived(fileTree(shown));
+  /** Files in tree order, so the tree, `[f ]f` and the page all agree. */
+  const ordered = $derived(tree.flatMap((r) => (r.file ? [r.file] : [])));
   const viewedCount = $derived((data?.files ?? []).filter(isViewed).length);
 
   // ---- review threads shown under the lines they are about ----
@@ -73,20 +85,108 @@
   const sinceTs = $derived(ui.prSeenBefore[key] ?? null);
   const isNew = (at: string) => !!sinceTs && at > sinceTs;
 
-  function jump(path: string) {
-    document.querySelector(`[data-file="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  let root: HTMLElement | undefined = $state();
+  const scrollBox = () => root?.closest<HTMLElement>('[data-scroll]') ?? null;
+  const secOf = (path: string) => [...(root?.querySelectorAll<HTMLElement>('[data-file]') ?? [])].find((e) => e.dataset.file === path);
+
+  // ---- the file in view (tree highlight) ----
+  let activePath = $state<string | null>(null);
+  function onScroll() {
+    const box = scrollBox();
+    if (!box || !root) return;
+    const line = box.getBoundingClientRect().top + 48;
+    let cur: string | null = null;
+    for (const el of root.querySelectorAll<HTMLElement>('[data-file]')) {
+      if (el.getBoundingClientRect().top <= line) cur = el.dataset.file ?? cur;
+      else break;
+    }
+    activePath = cur ?? ordered[0]?.path ?? null;
   }
-  const st: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' };
+  $effect(() => {
+    ordered; // files appearing / filtering moves what is in view
+    void tick().then(onScroll);
+  });
+
+  // ---- file navigation, folding, tree (the same commands as the task Diff tab; no line cursor here, so j / k scroll) ----
+  function jump(path: string, smooth = true) {
+    secOf(path)?.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'instant' });
+  }
+  function fileStep(dir: 1 | -1) {
+    const next = stepFile(ordered.map((f) => f.path), activePath, dir, false);
+    if (next) jump(next);
+  }
+  function toggleFolded(path: string) {
+    const f = ordered.find((x) => x.path === path);
+    if (!f) return;
+    const collapse = !isCollapsed(f);
+    folded[path] = collapse;
+    if (collapse) void tick().then(() => jump(path, false));
+  }
+  const treeOn = $derived(diffNav.tree ?? true);
+  function focusTree() {
+    if (!ordered.length) return;
+    if (!treeOn) setDiffTree(true);
+    diffNav.treeCursor = activePath ?? ordered[0].path;
+    diffNav.treeFocus = true;
+    ui.focus = 'pane';
+  }
+  function treeOpen() {
+    const p = diffNav.treeCursor;
+    diffNav.treeFocus = false;
+    if (p) jump(p);
+  }
+
+  // ---- find ----
+  async function revealMatch(m: FindMatch) {
+    if (folded[m.path] ?? isViewed(ordered.find((f) => f.path === m.path) ?? ({} as DiffFile))) folded[m.path] = false;
+    await tick();
+    const key = `${m.path}:${m.side}:${m.line}`;
+    const cell = [...(secOf(m.path)?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])].find((e) => e.dataset.anchor === key);
+    cell?.scrollIntoView({ block: 'center' });
+  }
+  const find = createFindHost({ files: () => ordered, root: () => root, reveal: revealMatch });
+
+  onMount(() => {
+    const box = scrollBox();
+    let raf = 0;
+    const onS = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(onScroll); };
+    box?.addEventListener('scroll', onS, { passive: true });
+    Object.assign(prFilesCtl, {
+      nextFile: () => fileStep(1),
+      prevFile: () => fileStep(-1),
+      scrollToFile: jump,
+      toggleFile: () => { if (activePath) toggleFolded(activePath); },
+      toggleTree: () => { setDiffTree(!treeOn); diffNav.treeFocus = false; },
+      focusTree,
+      treeMove: (d: number) => { const n = stepFile(ordered.map((f) => f.path), diffNav.treeCursor, d > 0 ? 1 : -1); if (n) diffNav.treeCursor = n; },
+      treeOpen,
+      page: (dir: 1 | -1) => scrollBox()?.scrollBy({ top: dir * (scrollBox()?.clientHeight ?? 400) * 0.5, behavior: 'smooth' }),
+      findStep: find.step,
+    });
+    return () => {
+      box?.removeEventListener('scroll', onS);
+      cancelAnimationFrame(raf);
+      for (const k of Object.keys(prFilesCtl)) delete (prFilesCtl as Record<string, unknown>)[k];
+      diffNav.treeFocus = false;
+      closeFind();
+    };
+  });
+  // A global show / hide resets threads opened or folded by hand.
+  $effect(() => {
+    ui.showResolved;
+    untrack(() => (openThreadIds = {}));
+  });
   const threadsIn = (path: string) => threads.filter((t) => t.path === path && !t.is_resolved).length;
 </script>
 
 {#snippet extras(a: LineAnchor)}
   {#each anchorThreads(a) as t (t.id)}
-    {#if t.is_resolved && !ui.showResolved && !openThreadIds[t.id]}
+    {#if t.is_resolved && !(openThreadIds[t.id] ?? ui.showResolved)}
       <button class="rstub" onclick={() => (openThreadIds[t.id] = true)} title="Resolved review thread; click to expand">✓ resolved · @{t.comments[0]?.author ?? '?'}</button>
     {:else}
     <div class="thr" class:resolved={t.is_resolved}>
-      <div class="thh"><span class="dim">review thread{t.is_resolved ? ' · resolved' : ''}{t.is_outdated ? ' · outdated' : ''}</span></div>
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="thh" class:fold={t.is_resolved} onclick={t.is_resolved ? () => (openThreadIds[t.id] = false) : undefined} title={t.is_resolved ? 'Click to collapse' : undefined}><span class="dim">review thread{t.is_resolved ? ' · resolved' : ''}{t.is_outdated ? ' · outdated' : ''}</span></div>
       {#each t.comments as c (c.id)}
         <div class="cm"><strong>@{c.author}</strong> <span class="dim">{relTime(c.created_at, ui.now)} ago</span>{#if isNew(c.created_at)}<span class="new">new</span>{/if}
           <div class="md">{@html renderMarkdown(c.body)}</div></div>
@@ -96,7 +196,7 @@
   {/each}
 {/snippet}
 
-<div class="files" data-pr-files>
+<div class="files" data-pr-files bind:this={root} style:--diff-sticky-top={diffNav.find.open ? 'calc(var(--pr-sticky, 0px) + 40px)' : undefined}>
   {#if loading && !data}
     <div class="state">Loading changed files…</div>
   {:else if error}
@@ -112,29 +212,27 @@
       {#if resolvedCount > 0}
         <button class="ghost" class:on={ui.showResolved} aria-pressed={ui.showResolved} onclick={toggleShowResolved} title="Resolved review threads are one-line stubs by default">{ui.showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})</button>
       {/if}
+      <button class="ghost" class:on={treeOn} onclick={() => setDiffTree(!treeOn)} title="Toggle file tree">Files <kbd>{keyHint('diff.tree')}</kbd></button>
       <button class="ghost" onclick={toggleLayout} title="Toggle side-by-side / unified">{ui.layout === 'split' ? 'Unified' : 'Side by side'}</button>
     </div>
     {#if data.truncated}
       <div class="warn">Showing the first {data.files.length} of {data.stats.files} files. Open the PR on the forge for the rest.</div>
     {/if}
-    {#if data.files.length > 1}
-      <details class="index" open={data.files.length <= 12}>
-        <summary>Files ({shown.length})</summary>
-        {#each shown as f (f.path)}
-          <button class="ghost row" class:done={isViewed(f)} onclick={() => jump(f.path)}>
-            <span class="s s-{f.status}">{st[f.status]}</span>
-            <span class="p mono">{f.old_path ? `${f.old_path} → ` : ''}{f.path}</span>
-            {#if threadsIn(f.path)}<span class="tc" title="open review threads">{threadsIn(f.path)} 💬</span>{/if}
-            <span class="mono n"><span class="a">+{f.additions}</span> <span class="d">−{f.deletions}</span></span>
-          </button>
+    {#if diffNav.find.open}<DiffFind onStep={find.step} />{/if}
+    <div class="layout">
+      {#if treeOn && ordered.length > 1}
+        <aside class="side">
+          <FileTree rows={tree} active={activePath} cursor={diffNav.treeCursor} focused={diffNav.treeFocus} isViewed={isViewed} onToggleViewed={toggle} onPick={(p) => { diffNav.treeFocus = false; jump(p); }} note={(f) => (threadsIn(f.path) ? `${threadsIn(f.path)} 💬` : '')} />
+        </aside>
+      {/if}
+      <div class="list">
+        {#each ordered as f (f.path)}
+          <DiffFileView file={f} layout={ui.layout} viewed={isViewed(f)} onToggleViewed={() => toggle(f)} collapsed={isCollapsed(f)} onToggleCollapsed={() => toggleFolded(f.path)} lineExtras={extras} {hasExtras} />
+        {:else}
+          <div class="state">{data.files.length ? 'No file matches the filter.' : 'The forge reports no changed files.'}</div>
         {/each}
-      </details>
-    {/if}
-    {#each shown as f (f.path)}
-      <DiffFileView file={f} layout={ui.layout} viewed={isViewed(f)} onToggleViewed={() => toggle(f)} lineExtras={extras} {hasExtras} />
-    {:else}
-      <div class="state">{data.files.length ? 'No file matches the filter.' : 'The forge reports no changed files.'}</div>
-    {/each}
+      </div>
+    </div>
   {/if}
 </div>
 
@@ -147,22 +245,18 @@
   .warn { background: var(--bg-sunk); border: 1px solid var(--warn); color: var(--warn); border-radius: 6px; padding: 5px 10px; margin-bottom: 8px; font-size: var(--fs-sm); }
   .a { color: var(--ok); } .d { color: var(--err); }
   .dim { color: var(--fg-faint); font-size: var(--fs-sm); }
-  .index { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; background: var(--bg-elev); padding: 4px 6px; }
-  .index summary { cursor: pointer; font-size: var(--fs-sm); color: var(--fg-dim); padding: 2px 4px; }
-  .row { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; padding: 1px 4px; font-size: var(--fs-sm); border-radius: 4px; }
-  .row.done { opacity: 0.5; }
-  .row:hover { background: var(--bg-hover); }
-  .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .n { font-size: var(--fs-xs); }
-  .tc { font-size: var(--fs-xs); color: var(--accent); }
-  .s { font: 700 var(--fs-xs) var(--mono); width: 15px; height: 15px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); }
-  .s-added { background: var(--ok); } .s-deleted { background: var(--err); } .s-modified { background: var(--accent); }
   .thr { margin: 4px 8px 6px 56px; border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg-elev); padding: 6px 10px; font: var(--fs-sm)/1.45 var(--sans, inherit); white-space: normal; }
   .bar button.on { background: var(--bg-sel); }
   .rstub { display: block; margin: 1px 8px 2px 56px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-faint); font: var(--fs-xs) var(--sans, inherit); cursor: pointer; text-align: left; }
   .rstub:hover { color: var(--ok); }
   .thr.resolved { opacity: 0.6; border-left-color: var(--fg-faint); }
   .thh { margin-bottom: 2px; }
+  .thh.fold { cursor: pointer; }
+  .layout { display: flex; align-items: flex-start; gap: 12px; }
+  .list { flex: 1; min-width: 0; }
+  .side { position: sticky; top: calc(var(--diff-sticky-top, 0px) + 4px); display: flex; flex-direction: column; max-height: calc(100vh - 220px); flex-shrink: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg); }
+  .side :global(.tree) { border-right: 0; min-height: 0; }
+  @media (max-width: 800px) { .side { display: none; } }
   .cm + .cm { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
   .new { margin-left: 6px; font-size: var(--fs-xs); color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; }
   .md :global(p) { margin: 3px 0; }

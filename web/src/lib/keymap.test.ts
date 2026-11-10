@@ -115,8 +115,9 @@ describe('scoped bindings', () => {
     for (const [keys, scopes] of seen) {
       expect(new Set(scopes).size, `${keys}: ${scopes}`).toBe(scopes.length);
       // an unscoped binding must not be shadowed by a scoped one unless intended (esc;
-      // 1 / 2 and [f / ]f inside an open PR, where no task is open so the task meaning is moot)
-      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', '[ f', '] f'], keys).toContain(keys);
+      // 1 / 2 inside an open PR, where no task is open so the task meaning is moot; enter, n, / and
+      // j / k / arrows while the diff file tree or the find bar has the keyboard)
+      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', 'enter', 'n', '/', 'j', 'k', 'down', 'up'], keys).toContain(keys);
     }
   });
 });
@@ -159,7 +160,7 @@ describe('g = go', () => {
     expect(feedSeq(undefined, 'g', 'e')).toMatchObject({ command: 'nav.bottom' });
   });
   it('every g binding is navigation', () => {
-    const nav = new Set(['view.inbox', 'view.tasks', 'view.prs', 'view.repos', 'rules.open', 'pr.forge', 'nav.top', 'nav.bottom']);
+    const nav = new Set(['diff.tree.focus', 'view.inbox', 'view.tasks', 'view.prs', 'view.repos', 'rules.open', 'pr.forge', 'nav.top', 'nav.bottom']);
     for (const b of DEFAULT_BINDINGS.filter((x) => x.keys.startsWith('g '))) expect(nav.has(b.command), b.keys).toBe(true);
   });
 });
@@ -176,7 +177,7 @@ describe('space = pickers and actions', () => {
 
 describe('removed bindings stay removed', () => {
   it('are palette-only now', () => {
-    const gone = ['g b', 'space i', 'space b', 'space t', 'space l', 'space o', 'space u', 'space R', 'g a', 'U', 'X', 'S', 'g R', 'z a', 'g d', 'g x', '*', 'm', 'ctrl-r'];
+    const gone = ['g b', 'space i', 'space b', 'space l', 'space o', 'space u', 'space R', 'g a', 'U', 'X', 'S', 'g R', 'z a', 'g d', 'g x', '*', 'm', 'ctrl-r'];
     const have = new Set(DEFAULT_BINDINGS.map((b) => b.keys));
     for (const k of gone) expect(have.has(k), k).toBe(false);
     expect(DEFAULT_BINDINGS.some((b) => b.command === 'prs.table')).toBe(false);
@@ -262,5 +263,55 @@ describe('nextKeys', () => {
     const r = m().feed('g', ['list']);
     expect(r.kind).toBe('pending');
     if (r.kind === 'pending') expect(nextKeys(r.keys, r.candidates, title).map((k) => k.key)).toContain('g');
+  });
+});
+
+describe('diff file keys', () => {
+  it('space t toggles the file tree on the diff and PR files tabs; space e stays set effort', () => {
+    const k = (key: string, scopes: string[]) => { const x = m(); x.feed('space', scopes); return x.feed(key, scopes); };
+    expect(k('t', ['diff', 'pane'])).toMatchObject({ command: 'diff.tree' });
+    expect(k('t', ['files', 'pr', 'pane'])).toMatchObject({ command: 'diff.tree' });
+    expect(k('e', ['diff', 'pane'])).toMatchObject({ command: 'task.set_effort' });
+  });
+  it('g f focuses the tree; - folds a file; ctrl-d / ctrl-u / paging move half a page', () => {
+    for (const sc of ['diff', 'files']) {
+      const x = m();
+      x.feed('g', [sc]);
+      expect(x.feed('f', [sc])).toMatchObject({ command: 'diff.tree.focus' });
+      expect(m().feed('-', [sc])).toMatchObject({ command: 'diff.toggleFile' });
+      expect(m().feed('ctrl-d', [sc])).toMatchObject({ command: 'diff.pageDown' });
+      expect(m().feed('ctrl-u', [sc])).toMatchObject({ command: 'diff.pageUp' });
+      expect(m().feed('pagedown', [sc])).toMatchObject({ command: 'diff.pageDown' });
+    }
+    expect(m().feed('-', ['pane']).kind).toBe('none');
+    expect(m().feed('ctrl-d', ['pane']).kind).toBe('none');
+  });
+  it('[f ]f [h ]h step files and hunks', () => {
+    const x = m(); x.feed('[', ['diff']);
+    expect(x.feed('f', ['diff'])).toMatchObject({ command: 'diff.prevFile' });
+    const y = m(); y.feed(']', ['files']);
+    expect(y.feed('f', ['files'])).toMatchObject({ command: 'diff.nextFile' });
+  });
+  it('the focused tree takes j / k / enter / esc', () => {
+    const sc = ['tree', 'diff', 'pane'];
+    expect(m().feed('j', sc)).toMatchObject({ command: 'tree.next' });
+    expect(m().feed('up', sc)).toMatchObject({ command: 'tree.prev' });
+    expect(m().feed('enter', sc)).toMatchObject({ command: 'tree.open' });
+    expect(m().feed('esc', sc)).toMatchObject({ command: 'tree.cancel' });
+    expect(m().feed('j', ['diff', 'pane'])).toMatchObject({ command: 'nav.down' });
+  });
+  it('ctrl-f opens find everywhere (the command is unavailable off the diff views); n / N / enter step while it is open', () => {
+    expect(m().feed('ctrl-f', [])).toMatchObject({ command: 'find.open' });
+    const sc = ['find', 'diff', 'pane'];
+    expect(m().feed('n', sc)).toMatchObject({ command: 'find.next' });
+    expect(m().feed('N', sc)).toMatchObject({ command: 'find.prev' });
+    expect(m().feed('enter', sc)).toMatchObject({ command: 'find.next' });
+    expect(m().feed('shift-enter', sc)).toMatchObject({ command: 'find.prev' });
+    expect(m().feed('esc', sc)).toMatchObject({ command: 'find.close' });
+    expect(m().feed('n', ['diff', 'pane'])).toMatchObject({ command: 'task.new' });
+  });
+  it('normalizeKey maps cmd-f and shift-enter', () => {
+    expect(normalizeKey({ key: 'f', metaKey: true })).toBe('ctrl-f');
+    expect(normalizeKey({ key: 'Enter', shiftKey: true })).toBe('shift-enter');
   });
 });

@@ -1,7 +1,7 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
 import {
-  api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffSel, discoverRepos, editComment,
+  api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, prFilesCtl, closeFind, openFind, editComment,
   findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
@@ -44,15 +44,26 @@ const inPrView = () => !!ui.prRef || (!!ui.taskId && ui.tab === 'pr');
 /** The work session of the PR open in the pane (what its WORK row links to). */
 const openPrWork = () => (ui.prRef ? workSessionOf(tasksForPr(prFor(ui.prRef), store.tasks)) : null);
 const inDiff = () => !!ui.taskId && ui.tab === 'diff';
+/** A PR's Files changed tab is mounted (standalone PR page or a task's PR tab). */
+const inPrFiles = () => inPrView() && ui.prTab === 'files' && !!prFilesCtl.nextFile;
+/** The Diff tab or the PR Files tab: the views that share file tree / collapse / find commands. */
+const inFileView = () => (inDiff() ? !!diffCtl.nextFile : inPrFiles());
+/** The handlers of whichever files view is showing. */
+const fileCtl = () => (inDiff() ? diffCtl : inPrFiles() ? prFilesCtl : null);
+const findActive = () => inFileView() && diffNav.find.open;
 
 /**
  * Scopes live right now, most specific first (see keymap.ts `Binding.scope`):
- * comment (a comment card has DOM focus) > select (line-select mode) > diff (Diff tab) > pane > list.
+ * tree (diff file tree focused) > comment (a comment card has DOM focus) > select (line-select mode) > find (find bar open)
+ * > diff (Diff tab) / files (PR Files tab) > pane > list.
  */
 export function activeScopes(): Scope[] {
   const s: Scope[] = [];
+  if (diffNav.treeFocus && inFileView()) s.push('tree');
   if (focusedCommentId()) s.push('comment');
   if (diffSel.select) s.push('select');
+  if (ui.focus === 'pane' && findActive()) s.push('find');
+  if (ui.focus === 'pane' && inPrFiles()) s.push('files');
   // `list` outranks `pr` so `right` in the list still focuses the pane (pr.openWork is for pane focus).
   if (ui.focus === 'list') s.push('list');
   if (ui.prRef && !ui.taskId) s.push('pr');
@@ -64,18 +75,6 @@ export function activeScopes(): Scope[] {
 }
 
 const focusedComment = () => findComment(focusedCommentId());
-
-/** Scroll the PR's Files tab to the next / previous file header. */
-function stepPrFile(dir: 1 | -1) {
-  if (ui.prTab !== 'files') return toast('Open the Files changed tab first (2)');
-  const box = document.querySelector<HTMLElement>('[data-scroll]');
-  const files = [...document.querySelectorAll<HTMLElement>('[data-pr-files] [data-file]')];
-  if (!box || !files.length) return;
-  const top = box.getBoundingClientRect().top + 60;
-  const idx = files.findIndex((f) => f.getBoundingClientRect().top > top + (dir === 1 ? 4 : -4));
-  const target = dir === 1 ? (idx < 0 ? files[files.length - 1] : files[idx]) : (idx < 0 ? files[files.length - 1] : files[Math.max(0, idx - 1)]);
-  target.scrollIntoView({ block: 'start', behavior: 'smooth' });
-}
 
 function stepComment(dir: 1 | -1) {
   const cards = [...document.querySelectorAll<HTMLElement>('[data-scroll] [data-comment]')];
@@ -98,6 +97,10 @@ function move(delta: number) {
   moveCursor(delta); // ListPanel scrolls the cursor row into view when the cursor key changes
 }
 function jump(end: boolean) {
+  if (ui.focus === 'pane' && inDiff() && diffCtl.edge) {
+    diffCtl.edge(end);
+    return;
+  }
   if (ui.focus === 'pane') {
     const el = document.querySelector<HTMLElement>('[data-scroll]');
     el?.scrollTo({ top: end ? el.scrollHeight : 0 });
@@ -243,8 +246,8 @@ export const COMMANDS: Command[] = [
   },
   { id: 'pr.refresh', title: 'PR: refresh this PR from the forge', category: 'PR', when: () => !!currentPr(), run: () => void refreshPr(currentPr()!) },
   { id: 'pr.tab.overview', title: 'PR: Overview tab', category: 'PR', when: () => inPrView(), run: () => { ui.prTab = 'overview'; } },
-  { id: 'pr.file.next', title: 'PR: next file', category: 'PR', when: () => inPrView() && ui.prTab === 'files', run: () => stepPrFile(1) },
-  { id: 'pr.file.prev', title: 'PR: previous file', category: 'PR', when: () => inPrView() && ui.prTab === 'files', run: () => stepPrFile(-1) },
+  { id: 'pr.file.next', title: 'PR: next file', category: 'PR', hidden: true, when: inPrFiles, run: () => prFilesCtl.nextFile?.() },
+  { id: 'pr.file.prev', title: 'PR: previous file', category: 'PR', hidden: true, when: inPrFiles, run: () => prFilesCtl.prevFile?.() },
   { id: 'pr.tab.files', title: 'PR: Files changed tab', category: 'PR', when: () => inPrView(), run: () => { ui.prTab = 'files'; } },
   { id: 'snooze.hour', title: 'Snooze for 1 hour', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('hour') },
   { id: 'snooze.tonight', title: 'Snooze until tonight', category: 'Inbox', when: () => !!snoozeTarget(), run: () => void snoozeNow('tonight') },
@@ -258,8 +261,22 @@ export const COMMANDS: Command[] = [
 
   { id: 'diff.prevTurn', title: 'Diff: previous turn', category: 'Diff', when: hasTask, run: () => turnStep(-1) },
   { id: 'diff.nextTurn', title: 'Diff: next turn', category: 'Diff', when: hasTask, run: () => turnStep(1) },
-  { id: 'diff.prevFile', title: 'Diff: previous file', category: 'Diff', when: inDiff, run: () => diffCtl.prevFile?.() },
-  { id: 'diff.nextFile', title: 'Diff: next file', category: 'Diff', when: inDiff, run: () => diffCtl.nextFile?.() },
+  { id: 'diff.prevFile', title: 'Diff: previous file', category: 'Diff', when: inFileView, run: () => fileCtl()?.prevFile?.() },
+  { id: 'diff.nextFile', title: 'Diff: next file', category: 'Diff', when: inFileView, run: () => fileCtl()?.nextFile?.() },
+  { id: 'diff.toggleFile', title: 'Diff: collapse / expand current file', category: 'Diff', when: inFileView, run: () => fileCtl()?.toggleFile?.() },
+  { id: 'diff.pageDown', title: 'Diff: half page down', category: 'Diff', hidden: true, when: inFileView, run: () => fileCtl()?.page?.(1) },
+  { id: 'diff.pageUp', title: 'Diff: half page up', category: 'Diff', hidden: true, when: inFileView, run: () => fileCtl()?.page?.(-1) },
+  { id: 'diff.tree', title: 'Diff: toggle file tree', category: 'Diff', when: inFileView, run: () => fileCtl()?.toggleTree?.() },
+  { id: 'diff.tree.focus', title: 'Go to file tree', category: 'Diff', when: inFileView, run: () => fileCtl()?.focusTree?.() },
+  { id: 'tree.next', title: 'File tree: next file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(1) },
+  { id: 'tree.prev', title: 'File tree: previous file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(-1) },
+  { id: 'tree.open', title: 'File tree: jump to file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeOpen?.() },
+  { id: 'tree.cancel', title: 'File tree: back to the diff', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => { diffNav.treeFocus = false; } },
+  { id: 'find.open', title: 'Find in changes', category: 'Diff', when: inFileView, run: () => openFind() },
+  { id: 'find.next', title: 'Find: next match', category: 'Diff', hidden: true, when: findActive, run: () => fileCtl()?.findStep?.(1) },
+  { id: 'find.prev', title: 'Find: previous match', category: 'Diff', hidden: true, when: findActive, run: () => fileCtl()?.findStep?.(-1) },
+  { id: 'find.focus', title: 'Find: edit the query', category: 'Diff', hidden: true, when: findActive, run: () => openFind() },
+  { id: 'find.close', title: 'Find: close and clear highlights', category: 'Diff', hidden: true, when: findActive, run: closeFind },
   { id: 'diff.prevHunk', title: 'Diff: previous hunk', category: 'Diff', when: inDiff, run: () => diffCtl.prevHunk?.() },
   { id: 'diff.nextHunk', title: 'Diff: next hunk', category: 'Diff', when: inDiff, run: () => diffCtl.nextHunk?.() },
   { id: 'diff.whole', title: 'Diff: whole change (base → live)', category: 'Diff', when: hasTask, run: diffMode('whole') },

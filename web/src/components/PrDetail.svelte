@@ -167,7 +167,7 @@
 {#if !view && !d}
   <div class="state">Loading pull request…</div>
 {:else}
-  <div class="pr" data-scroll style:--diff-sticky-top={tabsH ? `calc(${tabsH}px - var(--sp-4))` : undefined}>
+  <div class="pr" data-scroll style:--diff-sticky-top={tabsH ? `calc(${tabsH}px - var(--sp-4))` : undefined} style:--pr-sticky={tabsH ? `calc(${tabsH}px - var(--sp-4))` : undefined}>
     <header>
       <div class="t1">
         <span class="badge st-{view?.state ?? d?.state}">{view?.state ?? d?.state}</span>

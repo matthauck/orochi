@@ -10,6 +10,8 @@
     layout,
     viewed,
     onToggleViewed,
+    collapsed,
+    onToggleCollapsed,
     lineExtras,
     hasExtras,
     lineClass,
@@ -20,6 +22,9 @@
     layout: 'split' | 'unified';
     viewed: boolean;
     onToggleViewed: () => void;
+    /** Folded to its header (owned by the parent so the cursor, find and the tree can fold files too). */
+    collapsed: boolean;
+    onToggleCollapsed: () => void;
     /**
      * M2 HOOK: render per-line extras (comment threads) under a line.
      * Receives the line's anchor. Line selection (`v`) will mark rows via `data-anchor`.
@@ -38,7 +43,6 @@
   const has = (a: LineAnchor | null) => !!a && !!lineExtras && (!hasExtras || hasExtras(a));
 
   let hlReady = $state(untrack(() => highlighterReady(file.language)));
-  let collapsed = $state(false);
   $effect(() => {
     const lang = file.language;
     if (highlighterReady(lang)) {
@@ -47,10 +51,6 @@
     }
     hlReady = false;
     loadHighlighter(lang).then((ok) => (hlReady = ok));
-  });
-  $effect(() => {
-    // Viewed files fold away; unviewing reopens.
-    collapsed = viewed;
   });
 
   // ---- expand context: revealed lines per gap, fetched lazily, reset when the file's change moves ----
@@ -96,11 +96,27 @@
   const hl = (t: string) => (hlReady ? highlightLine(file.language, t) : escapeHtml(t));
   const sign = (l: DiffLine) => (l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ');
   const status: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' };
+
+  /** The header row is addressed as line 0 so the line cursor can sit on it. */
+  const headerKey = $derived(`${file.path}:new:0`);
+  // A click anywhere on the header folds the file, except on its own controls (checkbox, links, buttons).
+  function onHeaderClick(e: MouseEvent) {
+    if ((e.target as HTMLElement | null)?.closest('button, a, input, label, select, textarea')) return;
+    if (window.getSelection()?.toString()) return;
+    onToggleCollapsed();
+  }
+  function onHeaderKey(e: KeyboardEvent) {
+    if (e.target === e.currentTarget && e.key === 'Enter') {
+      e.preventDefault();
+      onToggleCollapsed();
+    }
+  }
 </script>
 
 <section class="file" data-file={file.path} class:viewed>
-  <header>
-    <button class="ghost fold" onclick={() => (collapsed = !collapsed)} aria-label={collapsed ? 'Expand file' : 'Collapse file'}>{collapsed ? '▸' : '▾'}</button>
+  <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role, a11y_no_noninteractive_tabindex -->
+  <header class={lc(headerKey)} role="button" tabindex="0" aria-expanded={!collapsed} title={collapsed ? 'Click to expand' : 'Click to collapse'} onclick={onHeaderClick} onkeydown={onHeaderKey}>
+    <button class="ghost fold" onclick={onToggleCollapsed} aria-label={collapsed ? 'Expand file' : 'Collapse file'}>{collapsed ? '▸' : '▾'}</button>
     <span class="st st-{file.status}">{status[file.status]}</span>
     <span class="path mono">{#if file.old_path}{file.old_path} → {/if}{file.path}</span>
     <span class="stat"><span class="a">+{file.additions}</span> <span class="d">−{file.deletions}</span></span>
@@ -181,10 +197,13 @@
 
 <style>
   /* overflow: clip (not hidden) keeps the rounded corners without breaking the sticky header */
-  .file { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 14px; background: var(--bg-elev); overflow: clip; }
-  header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; min-height: 30px; box-sizing: border-box; background: var(--bg-sunk); border-bottom: 1px solid var(--border-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); position: sticky; top: var(--diff-sticky-top, 0px); z-index: 10; }
+  .file { border: 1px solid var(--border); border-radius: 10px; margin: 0 0 18px; background: var(--bg-elev); overflow: clip; }
+  header { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 34px; box-sizing: border-box; background: var(--bg-sunk); border-bottom: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); position: sticky; top: var(--diff-sticky-top, 0px); z-index: 10; cursor: pointer; }
+  header:hover { background: color-mix(in srgb, var(--bg-sunk) 85%, var(--bg-hover)); }
+  header:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  header.cur { background-image: linear-gradient(var(--sel-tint), var(--sel-tint)); box-shadow: inset 3px 0 0 var(--accent), 0 1px 2px rgba(0, 0, 0, 0.08); }
   /* Keep programmatic scrolls (scrollIntoView, focus) from landing under the sticky header. */
-  .file :global([data-comment]), .file [data-anchor], .hh { scroll-margin-top: 36px; }
+  .file :global([data-comment]), .file [data-anchor], .hh { scroll-margin-top: 44px; }
   .file.viewed header { color: var(--fg-dim); }
   .fold { padding: 0 6px; }
   .st { font: 700 var(--fs-xs) var(--mono); width: 16px; height: 16px; display: grid; place-items: center; border-radius: 3px; color: var(--bg); background: var(--fg-faint); }
@@ -194,24 +213,25 @@
   .v { font-size: var(--fs-xs); color: var(--fg-dim); display: flex; gap: 4px; align-items: center; cursor: pointer; white-space: nowrap; }
   .note { padding: 10px 14px; color: var(--fg-dim); } .note.dim { color: var(--fg-faint); font-size: var(--fs-sm); padding: 6px 14px; }
   .gap button { font: var(--fs-xs) var(--mono); color: var(--accent); padding: 0 8px; }
-  .gap { background: var(--hunk-bg); color: var(--fg-faint); font: var(--fs-xs) var(--mono); padding: 2px 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-  .hh { background: var(--hunk-bg); color: var(--fg-faint); padding: 2px 12px; font-size: var(--fs-xs); border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gap { background: var(--hunk-bg); color: var(--fg-faint); font: var(--fs-xs) var(--mono); padding: 3px 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  .hh { background: var(--hunk-bg); color: var(--fg-faint); padding: 3px 12px; font-size: var(--fs-xs); border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Off-screen hunks skip layout and paint until scrolled near: opening a very long diff stays cheap. */
   .hunk { overflow-x: auto; content-visibility: auto; contain-intrinsic-size: auto 240px; }
-  table.lines { border-collapse: collapse; width: 100%; font: 12.5px/1.55 var(--mono); table-layout: fixed; }
-  table.split td.code { width: calc(50% - 42px); }
+  table.lines { border-collapse: collapse; width: 100%; font: 12.5px/1.65 var(--mono); table-layout: fixed; }
+  table.split td.code { width: calc(50% - 46px); }
   table.unified td.code { width: auto; }
-  td.no { width: 42px; min-width: 42px; text-align: right; padding: 0 8px 0 4px; color: var(--fg-faint); user-select: none; vertical-align: top; font-size: var(--fs-xs); }
-  td.code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 8px; vertical-align: top; }
+  td.no { width: 46px; min-width: 46px; text-align: right; padding: 0 8px 0 4px; color: var(--fg-faint); opacity: 0.7; user-select: none; vertical-align: top; font-size: var(--fs-xs); }
+  td.code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 12px; vertical-align: top; }
   .sg { display: inline-block; width: 1.2ch; color: var(--fg-faint); user-select: none; }
-  tr.add td, td.add { background: var(--add-bg); }
-  tr.del td, td.del { background: var(--del-bg); }
-  td.empty { background: var(--bg-sunk); }
+  /* Soft, translucent tints so the diff reads as text first (the base colours are the global --add-bg / --del-bg). */
+  tr.add td, td.add { background: color-mix(in srgb, var(--add-bg) 62%, transparent); }
+  tr.del td, td.del { background: color-mix(in srgb, var(--del-bg) 62%, transparent); }
+  td.empty { background: color-mix(in srgb, var(--bg-sunk) 70%, transparent); }
   table.split td.code + td.no { border-left: 1px solid var(--border); }
   tr.extras td { padding: 0; vertical-align: top; }
+  /* Line cursor: a quiet full-width tint plus an accent bar on the left. */
   tr.cur > td, tr.sel > td, td.code.cur, td.code.sel { background-image: linear-gradient(var(--sel-tint), var(--sel-tint)); }
-  tr.cur > td.code, td.code.cur { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
-  tr.cur > td:first-child, tr.sel > td:first-child, td.code.sel { box-shadow: inset 3px 0 0 var(--accent); }
+  tr.cur > td:first-child, tr.sel > td:first-child, td.code.sel, td.code.cur { box-shadow: inset 3px 0 0 var(--accent); }
   tr[data-anchor], td[data-anchor] { cursor: pointer; }
-  @media (max-width: 800px) { td.no { width: 32px; min-width: 32px; } table.split td.code { width: calc(50% - 32px); } }
+  @media (max-width: 800px) { td.no { width: 34px; min-width: 34px; } table.split td.code { width: calc(50% - 34px); } .file { border-radius: 8px; } }
 </style>
