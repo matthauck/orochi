@@ -190,3 +190,20 @@ export function commentsByLine(cs: Comment[], v: ViewSnapshot): Map<string, Comm
   }
   return m;
 }
+
+/** Resolved itself, or a reply in a thread whose parent was resolved (agent replies stay `sent`). */
+export const isThreadResolved = (c: Comment, all: readonly Comment[]) =>
+  c.status === 'resolved' || (c.reply_to !== null && all.find((p) => p.id === c.reply_to)?.status === 'resolved');
+
+/** What `[ c` / `] c` visit, in diff order (file order, then line): comments placeable in this view,
+ *  minus resolved threads unless `showResolved`. Works from data, so comments in folded files count. */
+export function stepTargets(cs: readonly Comment[], v: ViewSnapshot, filePaths: readonly string[], showResolved: boolean): Comment[] {
+  const idx = (p: string) => { const i = filePaths.indexOf(p); return i < 0 ? filePaths.length : i; };
+  return cs
+    .filter((c) => displayEnd(c, v) !== null && (showResolved || !isThreadResolved(c, cs)))
+    .sort((a, b) =>
+      idx(a.anchor.path) - idx(b.anchor.path) ||
+      a.anchor.path.localeCompare(b.anchor.path) ||
+      (displayEnd(a, v) ?? 0) - (displayEnd(b, v) ?? 0) ||
+      (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
+}

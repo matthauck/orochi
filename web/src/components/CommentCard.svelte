@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    deleteComment, diffSel, editComment, replyToComment, sendComments, setCommentStatus, shownStatus, ui,
+    deleteComment, diffSel, editComment, replyToComment, revealComment, sendComments, setCommentStatus, shownStatus, ui,
   } from '../lib/app.svelte';
   import { hasMoved, rangeLabel, type ViewSnapshot } from '../lib/comments';
   import type { Comment } from '../lib/types';
@@ -47,6 +47,7 @@
   aria-label="Comment on {label}"
   data-comment={c.id}
   onfocus={() => (ui.focus = 'pane')}
+  onclick={() => revealComment(c)}
   onkeydown={onCardKey}
 >
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

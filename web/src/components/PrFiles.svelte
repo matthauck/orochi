@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { closeFind, diffNav, errMsg, loadPrFiles, prFilesCache, prFilesCtl, prFilesKey, setDiffTree, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
-  import { fileSig, fileTree, stepFile, stepFileBy, type LineAnchor } from '../lib/diffmodel';
+  import { fileSig, fileTree, stepFile, stepFileBy, viewedFileAt, type LineAnchor } from '../lib/diffmodel';
   import type { FindMatch } from '../lib/difffind';
   import { createFindHost } from '../lib/findhost.svelte';
   import { keyHint } from '../lib/commands';
@@ -50,6 +50,11 @@
   const isViewed = (f: DiffFile) => viewed[f.path] === fileSig(f);
   /** Files folded by hand (true) or opened by hand (false); absent = follows the viewed mark. */
   let folded = $state<Record<string, boolean>>({});
+  /** A review thread was clicked: unmark its file as viewed so it stays open. */
+  function unviewFile(path: string) {
+    const f = viewedFileAt(data?.files ?? [], isViewed, path);
+    if (f) toggle(f);
+  }
   const isCollapsed = (f: DiffFile) => folded[f.path] ?? isViewed(f);
   function toggle(f: DiffFile) {
     if (isViewed(f)) delete viewed[f.path]; else viewed[f.path] = fileSig(f);
@@ -190,7 +195,8 @@
     {#if t.is_resolved && !(openThreadIds[t.id] ?? ui.showResolved)}
       <button class="rstub" onclick={() => (openThreadIds[t.id] = true)} title="Resolved review thread; click to expand">✓ resolved · @{t.comments[0]?.author ?? '?'}</button>
     {:else}
-    <div class="thr" class:resolved={t.is_resolved}>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="thr" class:resolved={t.is_resolved} onclick={() => unviewFile(t.path)}>
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="thh" class:fold={t.is_resolved} onclick={t.is_resolved ? () => (openThreadIds[t.id] = false) : undefined} title={t.is_resolved ? 'Click to collapse' : undefined}><span class="dim">review thread{t.is_resolved ? ' · resolved' : ''}{t.is_outdated ? ' · outdated' : ''}</span></div>
       {#each t.comments as c (c.id)}

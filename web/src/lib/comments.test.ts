@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   COMMENT_HEADER, commentChipLabel, commentsByLine, composeMessage, displayEnd, evaluateComment, isCommentReplyTool,
-  reanchor, sortForSend, splitCommentRefs,
+  reanchor, sortForSend, stepTargets, splitCommentRefs,
 } from './comments';
 import type { Comment } from './types';
 
@@ -129,5 +129,25 @@ describe('placement', () => {
     expect(displayEnd(c, { snapshot: 'other', latest: false })).toBeNull();
     expect(displayEnd({ ...c, current_end_line: null, outdated: true }, { snapshot: 'live', latest: true })).toBe(5);
     expect([...commentsByLine([c], { snapshot: 'live', latest: true }).keys()]).toEqual(['a.rs:new:8']);
+  });
+});
+
+describe('stepTargets ([ c / ] c)', () => {
+  const live = { snapshot: 'live', latest: true };
+  const cs = [
+    mk({ id: 'b2', path: 'b.rs', s: 5 }),
+    mk({ id: 'a9', path: 'a.rs', s: 9 }),
+    mk({ id: 'a2', path: 'a.rs', s: 2, status: 'resolved' }),
+    mk({ id: 'a2r', path: 'a.rs', s: 3, reply_to: 'a2', status: 'sent' }),
+    mk({ id: 'z', path: 'z.rs', s: 1 }),
+  ];
+  it('orders by file then line, hiding resolved threads (and replies in them)', () => {
+    expect(stepTargets(cs, live, ['b.rs', 'a.rs'], false).map((c) => c.id)).toEqual(['b2', 'a9', 'z']);
+  });
+  it('includes resolved threads when shown', () => {
+    expect(stepTargets(cs, live, ['b.rs', 'a.rs'], true).map((c) => c.id)).toEqual(['b2', 'a2', 'a2r', 'a9', 'z']);
+  });
+  it('drops comments not placeable in a non-latest view', () => {
+    expect(stepTargets(cs, { snapshot: 'abc', latest: false }, [], true)).toEqual([]);
   });
 });

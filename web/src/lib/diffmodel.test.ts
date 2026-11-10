@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   anchorKey, expandGap, fileTree, gapAt, gapLines, heldVersion, hiddenBefore, isStale, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
-  cursorRows, headerAnchor, isHeaderAnchor, snapToRows, stepFile, stepCursor, stepHead, fileSig, groupBySince, isImmutable, isLive, parseViewed, pickCommit, pickTurn, sumStats, turnsShown, unviewedPlan, viewedKey,
+  cursorRows, headerAnchor, isHeaderAnchor, snapToRows, stepFile, stepCursor, stepHead, fileSig, groupBySince, isImmutable, isLive, parseViewed, pickCommit, pickTurn, sumStats, turnsShown, unviewedPlan, viewedFileAt, viewedKey,
 } from './diffmodel';
 import type { DiffFile } from './types';
 import { diffFile } from './mockdiff';
@@ -226,5 +226,14 @@ describe('cursor rows and file stepping', () => {
     expect(stepFile(p, null, 1)).toBe('a');
     expect(stepFile(p, null, -1)).toBe('c');
     expect(stepFile([], 'a', 1)).toBeNull();
+  });
+});
+
+describe('viewedFileAt', () => {
+  const files = [{ path: 'a' }, { path: 'b' }];
+  it('returns the file only when it is marked viewed', () => {
+    expect(viewedFileAt(files, (f) => f.path === 'a', 'a')).toBe(files[0]);
+    expect(viewedFileAt(files, (f) => f.path === 'a', 'b')).toBeUndefined();
+    expect(viewedFileAt(files, () => true, 'zz')).toBeUndefined();
   });
 });

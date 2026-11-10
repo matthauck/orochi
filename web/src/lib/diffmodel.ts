@@ -192,6 +192,11 @@ export interface ViewedMark { sig: string; turn: number | null }
 /** Marks of the whole change (base -> live) live under one key; any other view keeps its own. */
 export const viewedKey = (taskId: string, from: string, to: string) =>
   from === 'base' && to === 'live' ? `orch.viewed.${taskId}` : `orch.viewed.${taskId}|${from}|${to}`;
+/** The file at `path` if it is currently marked viewed (what a comment click should unmark), else undefined. */
+export function viewedFileAt<T extends { path: string }>(files: readonly T[], isViewed: (f: T) => boolean, path: string): T | undefined {
+  const f = files.find((x) => x.path === path);
+  return f && isViewed(f) ? f : undefined;
+}
 /** Parse stored marks; older builds stored just the signature string. */
 export function parseViewed(raw: string | null): Record<string, ViewedMark> {
   let o: unknown;

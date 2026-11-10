@@ -240,6 +240,8 @@ export const diffCtl: FileCtl & {
   comment?: () => void;
   /** M2: where the comment editor should anchor a reply to `c` in the current view. */
   viewOf?: () => ViewSnapshot;
+  /** Unmark a file as viewed (no-op if it is not), so its comments are on screen. */
+  unviewFile?: (path: string) => void;
 } = {};
 
 /** M2: diff line cursor, selection and the inline comment editor. Lives outside DiffView so commands can drive it. */
@@ -1538,6 +1540,11 @@ export const sendPending = () => (ui.taskId ? sendComments(ui.taskId, undefined,
 
 /** Local preview of the message that Send would produce (same composer as the mock backend). */
 export const previewMessage = (taskId: string, note: string) => composeMessage(pendingComments(taskId), note, store.tasks[taskId]?.base_commit);
+
+/** The user went to / clicked a comment: unmark its file as viewed so the file expands around it. */
+export function revealComment(c: Comment) {
+  diffCtl.unviewFile?.(c.anchor.path);
+}
 
 /** Scroll to a comment in the diff, switching the diff view to its snapshot when needed. */
 export function jumpToComment(c: Comment) {

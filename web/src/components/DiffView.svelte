@@ -10,7 +10,7 @@
   import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
   import {
     anchorKey, cursorRows, fileSig, fileTree, groupBySince, headerAnchor, heldVersion, isHeaderAnchor, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed,
-    pickCommit, pickTurn, rangeKeys, rangeOf, reachHead, refsFor, sameLine, snapToRows, stepCursor, stepFile, stepFileBy, stepHead, sumStats, turnsShown, unviewedPlan, viewedKey,
+    pickCommit, pickTurn, rangeKeys, rangeOf, reachHead, refsFor, sameLine, snapToRows, stepCursor, stepFile, stepFileBy, stepHead, sumStats, turnsShown, unviewedPlan, viewedFileAt, viewedKey,
     type LineAnchor, type ViewedMark,
   } from '../lib/diffmodel';
   import type { FindMatch } from '../lib/difffind';
@@ -78,6 +78,12 @@
         scrollToFile(next?.path ?? path, false);
       } else if (keep) restoreAnchor(keep);
     });
+  }
+
+  /** A comment was opened / clicked: unmark its file as viewed (same path as unticking the checkbox). */
+  function unviewFile(path: string) {
+    const f = viewedFileAt(ordered, isViewed, path);
+    if (f) toggleViewed(f);
   }
 
   // ---- "unviewed" mode: the whole change minus files viewed and unchanged since; a file changed
@@ -589,6 +595,7 @@
     data; loading; byLine;
     if (!id || !data || loading) return;
     const target = untrack(() => comments.find((c) => c.id === id));
+    if (target) untrack(() => unviewFile(target.anchor.path));
     if (target?.status === 'resolved' && !ui.showResolved) {
       const e = displayEnd(target, view);
       if (e !== null) expanded[`${target.anchor.path}:${target.anchor.side}:${e}`] = true;
@@ -615,6 +622,7 @@
     diffCtl.select = toggleSelect;
     diffCtl.comment = openEditor;
     diffCtl.viewOf = () => view;
+    diffCtl.unviewFile = unviewFile;
     diffCtl.freeze = toggleFreeze;
     diffCtl.nextFile = () => fileStep(1);
     diffCtl.prevFile = () => fileStep(-1);

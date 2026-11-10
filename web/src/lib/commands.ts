@@ -1,8 +1,9 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
+import { stepTargets } from './comments';
 import {
   api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
-  findComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
+  findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
@@ -111,12 +112,13 @@ export function activeScopes(): Scope[] {
 const focusedComment = () => findComment(focusedCommentId());
 
 function stepComment(dir: 1 | -1) {
-  const cards = [...document.querySelectorAll<HTMLElement>('[data-scroll] [data-comment]')];
-  if (!cards.length) return toast('No comments in this view');
-  const i = cards.indexOf(document.activeElement?.closest<HTMLElement>('[data-comment]') as HTMLElement);
+  const view = diffCtl.viewOf?.() ?? { snapshot: 'live', latest: true };
+  const cards = stepTargets(ui.taskId ? commentsFor(ui.taskId) : [], view, ui.diffFiles, ui.showResolved);
+  if (!cards.length) return toast(ui.showResolved ? 'No comments in this view' : 'No unresolved comments in this view');
+  const cur = focusedCommentId();
+  const i = cards.findIndex((c) => c.id === cur);
   const next = cards[i < 0 ? (dir === 1 ? 0 : cards.length - 1) : (i + dir + cards.length) % cards.length];
-  next.focus();
-  next.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  jumpToComment(next); // unmarks its file as viewed, opens a resolved stub, scrolls and focuses
 }
 
 function move(delta: number) {
