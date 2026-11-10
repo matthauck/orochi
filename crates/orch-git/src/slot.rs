@@ -91,6 +91,10 @@ pub async fn prepare_slot(
     })
 }
 
+/// Refs whose commits came from the remote although they are not `refs/remotes/*`: fetched PR
+/// heads (a PR's commits are someone's pushes, even after its branch is deleted on merge).
+pub(crate) const PR_HEADS_GLOB: &str = "--glob=refs/orch/pr/*";
+
 /// Local ref that holds the fetched head of PR `number` (outside `refs/remotes/origin/*` so
 /// `fetch --prune` never removes it).
 pub fn pr_head_ref(number: u64) -> String {
@@ -272,7 +276,7 @@ pub struct SlotStatus {
     pub head: Option<String>,
     /// `git status --porcelain` lines (modified, staged and untracked-not-ignored files).
     pub uncommitted: Vec<String>,
-    /// `git log --oneline` of commits not on any remote-tracking ref.
+    /// `git log --oneline` of commits not on any remote-tracking ref or fetched PR head.
     pub unpushed: Vec<String>,
 }
 
@@ -295,7 +299,14 @@ pub async fn slot_status(slot_path: &Path) -> Result<SlotStatus> {
     let unpushed = if head.is_some() {
         run(
             slot_path,
-            &["log", "--oneline", "HEAD", "--not", "--remotes"],
+            &[
+                "log",
+                "--oneline",
+                "HEAD",
+                "--not",
+                "--remotes",
+                PR_HEADS_GLOB,
+            ],
         )
         .await?
         .lines()

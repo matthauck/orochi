@@ -71,6 +71,25 @@ pub async fn assess_branch(
             reason: format!("merged into origin/{default_branch}"),
         });
     }
+    // Every commit is on some remote ref, or came from a fetched PR head (someone else's PR,
+    // whose branch may be gone after the merge).
+    let extra = run(
+        repo,
+        &[
+            "rev-list",
+            "-1",
+            &local,
+            "--not",
+            "--remotes",
+            crate::slot::PR_HEADS_GLOB,
+        ],
+    )
+    .await?;
+    if extra.trim().is_empty() {
+        return Ok(BranchDisposition::Deletable {
+            reason: "all its commits came from origin".into(),
+        });
+    }
     keep("has unpushed commits")
 }
 

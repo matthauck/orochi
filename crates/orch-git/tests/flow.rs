@@ -341,6 +341,27 @@ async fn prepare_slot_for_pr_checks_out_pull_head() {
         pr_sha,
         "fetched into refs/orch/pr/7"
     );
+    // The PR's commits are someone's pushes, though its branch is gone from the remote: nothing
+    // is unpushed, and the branch may be deleted once it is not checked out.
+    let st = slot_status(slot).await.unwrap();
+    assert!(st.unpushed.is_empty(), "{:?}", st.unpushed);
+    write(&slot.join("src/mine.rs"), "fn mine() {}\n");
+    git(slot, &["add", "-A"]);
+    git(slot, &["commit", "-q", "-m", "my change"]);
+    let st = slot_status(slot).await.unwrap();
+    assert_eq!(
+        st.unpushed.len(),
+        1,
+        "only my own commit: {:?}",
+        st.unpushed
+    );
+    assert!(st.unpushed[0].ends_with("my change"));
+    git(slot, &["reset", "-q", "--hard", &pr_sha]);
+    git(slot, &["switch", "-q", "--detach"]);
+    assert!(matches!(
+        assess_branch(slot, "review/pr-7", "main").await.unwrap(),
+        BranchDisposition::Deletable { .. }
+    ));
     // A missing PR ref is an error, not silently the default branch.
     assert!(
         prepare_slot_for_pr(slot, "review/pr-8", 8, "main", &repo.config)
