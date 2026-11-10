@@ -12,6 +12,7 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
+  import { hideStreamingStatus, isSetStatusTool, statusCall } from '../lib/agentstatus';
   import { statsText, turnEnds } from '../lib/turnlabel';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
@@ -158,6 +159,11 @@
             </div>
             <div class="cbody">{r.body}</div>
           </div>
+        {:else if b.kind === 'tool' && isSetStatusTool(b.use.name)}
+          {@const s = statusCall(b.use.input)}
+          <div class="setstatus st-{s.status}" class:err={b.result && !b.result.ok} title={b.result && !b.result.ok ? b.result.summary : 'The agent reported its status (orch set_status tool)'}>
+            <i></i><span class="slabel">{s.label || 'status'}</span>{#if s.reason}<span class="sreason">{s.reason}</span>{/if}{#if b.result && !b.result.ok}<span class="sbad">failed</span>{/if}
+          </div>
         {:else if b.kind === 'tool'}
           {@const u = b.use}
           <div class="tool" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
@@ -190,7 +196,7 @@
             </div>
           {:else if e.type === 'assistant_text'}
             <div class="asst">
-              <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
+              <div class="md">{@html renderMarkdown(e.partial ? hideStreamingStatus(e.text) : e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
             </div>
           {:else if e.type === 'thinking'}
             <div class="think">
@@ -270,6 +276,14 @@
 
   /* you: a quiet tinted block with an accent rail */
   .user { display: flex; flex-direction: column; gap: 2px; }
+  .setstatus { display: inline-flex; align-items: center; gap: 6px; margin: 2px 0; padding: 1px 9px; border-radius: var(--r-pill); background: var(--bg-sunk); color: var(--fg-dim); font-size: var(--fs-xs); max-width: 100%; }
+  .setstatus i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--fg-faint); }
+  .setstatus .slabel { font-weight: 600; white-space: nowrap; }
+  .setstatus .sreason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .setstatus .sbad { color: var(--err); font-weight: 600; }
+  .setstatus.st-done { color: var(--ok); } .setstatus.st-done i { background: var(--ok); }
+  .setstatus.st-needs_input { color: var(--warn); } .setstatus.st-needs_input i { background: var(--warn); }
+  .setstatus.st-blocked { color: var(--err); } .setstatus.st-blocked i { background: var(--err); }
   .creply { margin: 2px 0; padding: 4px 10px; border-left: 3px solid var(--accent); background: var(--bg-elev); border-radius: 0 var(--r) var(--r) 0; font-size: var(--fs-sm); }
   .creply.chain { margin-top: 0; }
   .creply.err { border-left-color: var(--err); }

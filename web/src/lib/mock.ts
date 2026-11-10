@@ -342,9 +342,15 @@ export function createMockApi(): Api {
     await sleep(4500); // long enough to try queueing a message and interrupting
     if (!alive()) return;
     push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'src/config.rs:12\nsrc/main.rs:4' });
+    // The verdict comes as the orch `set_status` tool, right before the final message.
+    const st = id('toolu_');
+    const reason = 'change made, build green';
+    push(tid, { type: 'tool_use', tool_use_id: st, name: 'mcp__orch__set_status', input: { status: 'done', reason } });
+    push(tid, { type: 'tool_result', tool_use_id: st, ok: true, summary: 'status recorded: done' });
     await stream(tid, 'Found two relevant places. I made the change and the build is green. (This reply is simulated by the mock backend.)', alive);
     if (!alive()) return;
     await finishTurn(tid);
+    setTask(tid, { agent_status: 'done', agent_status_reason: reason });
     deliverHeld(tid);
   }
 
