@@ -9,6 +9,7 @@ members = [
     "crates/orch-daemon",
     "crates/orch-cli",
     "crates/orch-tui",
+    "crates/orch-octobot",
 ]
 
 [workspace.package]
@@ -26,6 +27,7 @@ orch-harness = { path = "crates/orch-harness" }
 orch-forge = { path = "crates/orch-forge" }
 orch-daemon = { path = "crates/orch-daemon" }
 orch-tui = { path = "crates/orch-tui" }
+orch-octobot = { path = "crates/orch-octobot" }
 
 # async / web
 tokio = { version = "1", features = ["full"] }
@@ -67,3 +69,7 @@ base64 = "0.22"
 # tui
 ratatui = "0.30"
 tokio-tungstenite = "0.29"
+
+# octobot event stream client (git dependency, pinned to a commit on octobot main)
+octobot_events = { git = "https://github.com/tanium/octobot", rev = "d788d974176e4e1a2e9d08f017c8e6601bc0d781" }
+ssh-key = { version = "0.6.7", features = ["std", "ed25519", "rsa", "ecdsa", "p256", "p384"] }

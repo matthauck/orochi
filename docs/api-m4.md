@@ -148,6 +148,34 @@ The listener serves exactly one route, `POST /webhook/github` (no token auth, no
 - A handled event -> `202 queued`: the daemon immediately re-fetches that PR through the poller (`Poller::poll_pr`), so webhooks and polling share one normalization path, events, rules and notifications. A PR the poller has never seen falls back to one full poll cycle. Bursts for the same PR are coalesced.
 - Polling keeps running; webhooks only make it faster.
 
+## Octobot change events (optional, per forge)
+
+```toml
+[[forge]]
+id = "github"
+poll_interval_secs = 300
+[forge.octobot]
+endpoint = "https://octobot.example.com"   # required, http(s)
+# username = "mylogin"                     # default: the forge's own login (the token's user)
+# ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"   # ssh-agent socket; default $SSH_AUTH_SOCK
+# key = "ssh-ed25519 AAAA..."              # with an agent: only try this key
+# key_file = "~/.config/orch/octobot_ed25519"  # unencrypted key file instead of an agent (not with ssh_auth_sock/key)
+# fallback_poll_secs = 1800                # poll interval while the stream is connected (> 0)
+# enabled = true
+```
+
+An [octobot](https://github.com/tanium/octobot) server can push thin change hints (`repo`, `kind`, `action`, `number`) to the GitHub user it notifies. The daemon subscribes (signing the server's challenge with an ssh key registered on the user's GitHub account) and treats the stream as an accelerator, like webhooks: a hint for a pull request, review, review comment or issue comment with a number goes through the webhook path (`refresh_pr` -> `Poller::poll_pr`), so normalization, events, rules and notifications are identical to polling. Pushes and commit comments are ignored (a PR push arrives as `pull_request`/`synchronize`), as are hints for `exclude_owners`. The `[forge]` entry needs a daemon restart to change.
+
+Polling stays the safety net, because hints do not cover CI checks, team review requests, watched authors or repos octobot does not see:
+
+- **Connected:** the poll timer runs every `fallback_poll_secs` (also when `poll_interval_secs = 0`; if `poll_interval_secs` is larger, that one).
+- **Not connected** (`connecting` or `disconnected`): the normal `poll_interval_secs` applies (0 = manual, no timer).
+- On every `Connected` (first connect and each reconnect) the daemon runs one full poll at once, because changes may have been missed, then reschedules.
+- On the transition to disconnected the poll loop is woken once and recomputes its schedule from the last poll, so an overdue poll runs now. Repeated `Disconnected` updates while the client backs off do not poll again.
+- A hint for a PR the poller has not seen falls back to a full poll. Since hints (and webhooks) also name plain issues and untracked PRs, this fallback is limited to one full poll per forge per 30 s; requests inside the window schedule a single trailing poll at its end.
+
+`ForgeStatus.octobot` (`docs/api-m3.md`) reports `state`, `last_cause`, `last_error` and `retry_at`, and is published as a `forge_status` event on every state change. A `last_cause` of `config` is logged at `warn` once per transition (not on every retry) and the web client shows it as an error to fix instead of "reconnecting". `orch service install` passes `SSH_AUTH_SOCK` into the service environment.
+
 ## Retention
 
 - Snapshot refs (`refs/orch/<task>/<n>`) are pruned `snapshot_retention_days` (default 7; `0` = at once) after a task is done, by a sweep that runs at startup and hourly.

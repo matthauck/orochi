@@ -238,6 +238,11 @@ impl Config {
         if let Some(m) = &self.model {
             normalize_model(m).map_err(|e| format!("model: {e}"))?;
         }
+        for f in &self.forges {
+            if let Some(o) = &f.octobot {
+                o.validate(&f.id)?;
+            }
+        }
         Ok(())
     }
 }

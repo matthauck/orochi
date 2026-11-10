@@ -153,6 +153,12 @@ impl AppState {
             tracing::warn!(repo = %format!("{}/{}", t.owner, t.repo), "webhook: no matching forge");
             return 0;
         };
+        self.queue_forge_refresh(&forge, t)
+    }
+
+    /// Like [`Self::queue_webhook_refresh`] for a known forge (octobot hints are per forge).
+    pub(crate) fn queue_forge_refresh(self: &Arc<Self>, forge: &str, t: Target) -> usize {
+        let forge = forge.to_string();
         if self
             .forge_runtime(&forge)
             .is_some_and(|rt| rt.cfg.is_excluded(&t.owner))

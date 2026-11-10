@@ -213,6 +213,69 @@ pub struct ForgeConfig {
     /// `-org:`/`-user:` qualifiers, results and notifications are dropped, per-repo calls are
     /// refused, and the daemon purges stored data for them. Empty by default.
     pub exclude_owners: Vec<String>,
+    /// Optional octobot change-event stream (`[forge.octobot]`): a per-user accelerator that
+    /// hints which PRs to refetch. Polling stays the baseline.
+    pub octobot: Option<OctobotConfig>,
+}
+
+/// `[forge.octobot]`: subscribe to an octobot server's change-event stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OctobotConfig {
+    /// `http(s)://` URL of the octobot server's event stream.
+    pub endpoint: String,
+    /// GitHub login to subscribe as; default: the forge's own login (the token's user).
+    pub username: Option<String>,
+    /// ssh-agent socket (a leading `~/` is expanded); default: `$SSH_AUTH_SOCK`.
+    pub ssh_auth_sock: Option<String>,
+    /// OpenSSH public key line; with an agent, only this key is tried.
+    pub key: Option<String>,
+    /// Sign with this unencrypted OpenSSH private key file instead of an agent.
+    pub key_file: Option<String>,
+    /// Seconds between full polls while the stream is connected (hints do not cover CI
+    /// checks, team review requests, watched authors or repos octobot does not see).
+    pub fallback_poll_secs: u64,
+    pub enabled: bool,
+}
+
+impl Default for OctobotConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: String::new(),
+            username: None,
+            ssh_auth_sock: None,
+            key: None,
+            key_file: None,
+            fallback_poll_secs: 1800,
+            enabled: true,
+        }
+    }
+}
+
+impl OctobotConfig {
+    /// Check the combination of keys; `forge` names the `[[forge]]` for the message.
+    pub fn validate(&self, forge: &str) -> Result<(), String> {
+        let e = self.endpoint.trim();
+        if !(e.starts_with("http://") || e.starts_with("https://"))
+            || e.contains(char::is_whitespace)
+        {
+            return Err(format!(
+                "forge {forge}: octobot.endpoint must be an http(s) URL (got {:?})",
+                self.endpoint
+            ));
+        }
+        if self.fallback_poll_secs == 0 {
+            return Err(format!(
+                "forge {forge}: octobot.fallback_poll_secs must be above 0"
+            ));
+        }
+        if self.key_file.is_some() && (self.ssh_auth_sock.is_some() || self.key.is_some()) {
+            return Err(format!(
+                "forge {forge}: octobot.key_file cannot be combined with ssh_auth_sock or key"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl ForgeConfig {
@@ -236,6 +299,7 @@ impl Default for ForgeConfig {
             poll_interval_secs: 900,
             enabled: true,
             exclude_owners: Vec::new(),
+            octobot: None,
         }
     }
 }
@@ -390,6 +454,18 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 # host = "github.com"
 # poll_interval_secs = 900
 # exclude_owners = ["some-org"]    # orgs/users orch must never query
+## Optional: live change hints from an octobot server (restart required). Polling stays the
+## safety net, at a slow fallback_poll_secs while the stream is connected. Signs with any
+## ssh-agent (SSH_AUTH_SOCK, or an explicit socket such as 1Password's or gpg-agent's); the
+## public key must be on your GitHub account.
+# [forge.octobot]
+# endpoint = "https://octobot.example.com"
+# username = "mylogin"                          # default: your login on this forge
+# ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"    # default: $SSH_AUTH_SOCK
+# key = "ssh-ed25519 AAAA..."                   # with an agent: only try this key
+# key_file = "~/.config/orch/octobot_ed25519"   # unencrypted key file instead of an agent
+# fallback_poll_secs = 1800
+# enabled = true
 
 ## ---- Push notifications via ntfy (off until you uncomment this) ----
 # [notifications]
@@ -496,6 +572,39 @@ pub enum ConfigError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn octobot_defaults_and_validation() {
+        let c = Config::from_toml(
+            "[[forge]]\nid = \"g\"\n[forge.octobot]\nendpoint = \"https://o.example.com\"",
+        )
+        .unwrap();
+        let o = c.forges[0].octobot.clone().unwrap();
+        assert!(o.enabled);
+        assert_eq!(o.fallback_poll_secs, 1800);
+        assert!(o.username.is_none() && o.key_file.is_none());
+        assert!(c.validate_settings().is_ok());
+        assert!(
+            Config::from_toml("[[forge]]\nid = \"g\"").unwrap().forges[0]
+                .octobot
+                .is_none()
+        );
+
+        let bad = |extra: &str| {
+            let t = format!(
+                "[[forge]]\nid = \"g\"\n[forge.octobot]\nendpoint = \"https://o.example.com\"\n{extra}"
+            );
+            Config::from_toml(&t).unwrap().validate_settings()
+        };
+        assert!(bad("key_file = \"/k\"\nssh_auth_sock = \"/s\"").is_err());
+        assert!(bad("key_file = \"/k\"\nkey = \"ssh-ed25519 AAAA\"").is_err());
+        assert!(bad("key_file = \"/k\"").is_ok());
+        assert!(bad("fallback_poll_secs = 0").is_err());
+        let t = "[[forge]]\nid = \"g\"\n[forge.octobot]\nendpoint = \"ftp://x\"";
+        assert!(Config::from_toml(t).unwrap().validate_settings().is_err());
+        let t = "[[forge]]\nid = \"g\"\n[forge.octobot]";
+        assert!(Config::from_toml(t).unwrap().validate_settings().is_err());
+    }
+
     use super::*;
 
     #[test]

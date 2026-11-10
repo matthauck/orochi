@@ -11,6 +11,7 @@ orch-store.workspace = true
 orch-git.workspace = true
 orch-harness.workspace = true
 orch-forge.workspace = true
+orch-octobot.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 futures.workspace = true
@@ -37,3 +38,4 @@ directories.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+

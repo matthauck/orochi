@@ -78,3 +78,12 @@ One line each; add new ones at the bottom with a date.
 
 - **Team review requests** are a computed group like the others. `prs.requested_teams` (JSON slugs, migration 0015, filled from the forge detail) is matched at query time against `forge_teams` (my teams + teammate logins per forge, refreshed hourly by the daemon through `Forge::my_teams` / `Forge::team_members`), so a membership change regroups PRs without a new poll. Unknown membership falls back to "all requested teams are mine, nobody is a teammate".
 - A `review_requests` PR linked to a live task (`tasks.pr_number` + repo `full_name`, newest task wins) is never a second row for that task: with no task item it keeps its row and gets `task_id` (open the task); if the task already has an inbox item, the PR row is folded into it (`pr` + `reason: review_requested` on the task item). Done/archived tasks do not link. Snooze on either side only hides that side's row. `my_prs` and `watching` are not deduped. Computed in `Store::inbox` / `Store::task_for_pr`, no schema change.
+
+## Octobot change hints (2026-11-09)
+
+- **Hints are a per-user accelerator, like webhooks.** The octobot stream only says "refetch this PR"; each hint goes through the existing webhook path (`queue_forge_refresh` -> `refresh_pr` -> `Poller::poll_pr`), so there is one normalization path. No server to expose, unlike webhooks. The octobot types stay behind `crates/orch-octobot`.
+- **Polling stays the baseline.** Hints do not cover CI checks, team review requests, watched authors or repos octobot does not see, so while connected a slow fallback timer (`fallback_poll_secs`, default 1800) still runs; when the stream is down the normal `poll_interval_secs` resumes at once (the loop is woken once on the transition). Every (re)connect triggers a full poll because the stream is live-only and changes may have been missed.
+- **The unknown-PR full-poll fallback is debounced** (one per forge per 30 s, plus one trailing poll), because hints and webhooks name plain issues and untracked PRs.
+- **Signing**: any ssh-agent (explicit socket or `SSH_AUTH_SOCK`) or an unencrypted key file; keys are never read by orch otherwise, and encrypted or group-readable key files are refused.
+- **`ForgeConfig.octobot` is validated at load** (`http(s)` endpoint, `key_file` exclusive with `ssh_auth_sock`/`key`, `fallback_poll_secs > 0`). The workspace MSRV is 1.85 because `octobot_events` is edition 2024.
+

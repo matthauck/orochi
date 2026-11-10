@@ -8,8 +8,9 @@ use chrono::Utc;
 use futures::future::BoxFuture;
 use orch_core::config::ForgeConfig;
 use orch_core::{
-    now, CiState, Event, ForgePollError, ForgeRateLimit, ForgeStatus, PersonTag, PrKey, PrRole,
-    PrState, PrView, PullRequest, Repo, RepoId, ReviewDecision, Task, TaskId, Timestamp,
+    now, CiState, Event, ForgePollError, ForgeRateLimit, ForgeStatus, OctobotState, OctobotStatus,
+    PersonTag, PrKey, PrRole, PrState, PrView, PullRequest, Repo, RepoId, ReviewDecision, Task,
+    TaskId, Timestamp,
 };
 use orch_forge::{
     ChecksConclusion, Forge, ForgeError, ForgeEvent, GitHubConfig, GitHubForge, PollResult,
@@ -25,9 +26,9 @@ use std::time::{Duration, Instant};
 pub type Connector =
     Arc<dyn Fn() -> BoxFuture<'static, Result<(Arc<dyn Forge>, String), String>> + Send + Sync>;
 
-struct Conn {
+pub(crate) struct Conn {
     poller: Poller,
-    me: String,
+    pub(crate) me: String,
     /// Last rate-limit reading.
     rate: Option<orch_forge::RateLimit>,
     /// First successful poll of a forge with no stored baseline: don't push notifications for
@@ -47,11 +48,53 @@ const TEAMS_REFRESH: Duration = Duration::from_secs(3600);
 /// would make everyone a teammate).
 pub(crate) const TEAM_MEMBER_CAP: usize = 200;
 
+/// Timing knobs of a forge's poll loop. Defaults are the production values; tests shrink them
+/// through [`ForgeRuntime::set_timing`].
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Lower bound for any automatic poll interval.
+    pub min_interval: Duration,
+    /// At most one "unknown PR -> full poll" fallback per this window; a request inside it
+    /// schedules one trailing poll at its end.
+    pub fallback_window: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            min_interval: Duration::from_secs(5),
+            fallback_window: Duration::from_secs(30),
+        }
+    }
+}
+
+#[derive(Default)]
+struct FallbackGate {
+    last: Option<tokio::time::Instant>,
+    trailing: bool,
+}
+
+enum FallbackDecision {
+    Now,
+    Covered,
+    Defer(tokio::time::Instant),
+}
+
 /// One enabled forge.
 pub struct ForgeRuntime {
     pub cfg: ForgeConfig,
+    /// Wakes the poll loop to recompute its schedule (octobot state changed, ...).
+    pub(crate) wake: tokio::sync::Notify,
+    /// The octobot stream is connected (polling is at the slow fallback cadence).
+    pub(crate) octobot_live: std::sync::atomic::AtomicBool,
+    /// When the last full poll cycle ended (success or not).
+    last_poll: Mutex<Option<tokio::time::Instant>>,
+    /// Rate-limit hold: no automatic poll before this.
+    hold_until: Mutex<Option<tokio::time::Instant>>,
+    fallback_gate: Mutex<FallbackGate>,
+    timing: Mutex<Timing>,
     connector: Connector,
-    conn: tokio::sync::Mutex<Option<Conn>>,
+    pub(crate) conn: tokio::sync::Mutex<Option<Conn>>,
     status: Mutex<ForgeStatus>,
     /// Connected client, shared by the poller and the PR endpoints.
     client: Mutex<Option<Arc<dyn Forge>>>,
@@ -62,6 +105,63 @@ pub struct ForgeRuntime {
 impl ForgeRuntime {
     pub fn status(&self) -> ForgeStatus {
         lock(&self.status).clone()
+    }
+
+    /// Override the poll-loop timing (tests).
+    pub fn set_timing(&self, t: Timing) {
+        *lock(&self.timing) = t;
+        self.wake.notify_one();
+    }
+
+    fn octobot_enabled(&self) -> Option<&orch_core::config::OctobotConfig> {
+        self.cfg.octobot.as_ref().filter(|o| o.enabled)
+    }
+
+    /// Interval between automatic polls right now; `None` = manual only. While the octobot
+    /// stream is connected the (slow) fallback interval applies, even when polling is
+    /// otherwise manual; the larger of the two wins when both are set.
+    fn cadence(&self) -> Option<Duration> {
+        let min = lock(&self.timing).min_interval;
+        let base = (self.cfg.poll_interval_secs > 0)
+            .then(|| Duration::from_secs(self.cfg.poll_interval_secs).max(min));
+        let fallback = self
+            .octobot_enabled()
+            .filter(|_| self.octobot_live.load(std::sync::atomic::Ordering::SeqCst))
+            .map(|o| Duration::from_secs(o.fallback_poll_secs).max(min));
+        match (base, fallback) {
+            (Some(b), Some(f)) => Some(b.max(f)),
+            (b, f) => b.or(f),
+        }
+    }
+
+    /// When the next automatic poll is due; `None` = manual only.
+    fn next_due(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        let iv = self.cadence()?;
+        let mut due = lock(&self.last_poll).map_or(now, |l| l + iv);
+        if let Some(h) = *lock(&self.hold_until) {
+            due = due.max(h);
+        }
+        Some(due)
+    }
+
+    fn fallback_decision(&self) -> FallbackDecision {
+        let window = lock(&self.timing).fallback_window;
+        let now = tokio::time::Instant::now();
+        let mut g = lock(&self.fallback_gate);
+        match g.last {
+            Some(l) if now < l + window => {
+                if g.trailing {
+                    FallbackDecision::Covered
+                } else {
+                    g.trailing = true;
+                    FallbackDecision::Defer(l + window)
+                }
+            }
+            _ => {
+                g.last = Some(now);
+                FallbackDecision::Now
+            }
+        }
     }
 }
 
@@ -349,6 +449,20 @@ impl AppState {
             rate_limit: None,
             pr_count: 0,
             poll_errors: vec![],
+            octobot: cfg
+                .octobot
+                .as_ref()
+                .filter(|o| o.enabled)
+                .map(|o| OctobotStatus {
+                    state: OctobotState::Connecting,
+                    endpoint: o.endpoint.clone(),
+                    since: Some(now()),
+                    last_error: None,
+                    last_cause: None,
+                    retry_at: None,
+                    last_change_at: None,
+                    changes_received: 0,
+                }),
         };
         // Whatever client the connector builds is wrapped so excluded owners never reach it.
         let owners = cfg.exclude_owners.clone();
@@ -367,6 +481,12 @@ impl AppState {
         });
         let rt = Arc::new(ForgeRuntime {
             cfg,
+            wake: tokio::sync::Notify::new(),
+            octobot_live: std::sync::atomic::AtomicBool::new(false),
+            last_poll: Mutex::new(None),
+            hold_until: Mutex::new(None),
+            fallback_gate: Mutex::new(FallbackGate::default()),
+            timing: Mutex::new(Timing::default()),
             connector,
             conn: tokio::sync::Mutex::new(None),
             status: Mutex::new(status),
@@ -435,39 +555,65 @@ impl AppState {
                 continue;
             }
             let rt = self.register_forge(cfg.clone(), github_connector(cfg.clone()));
-            if cfg.poll_interval_secs == 0 {
+            let octobot = rt.octobot_enabled().is_some();
+            if cfg.poll_interval_secs == 0 && !octobot {
                 // Manual only: polls happen on `POST /api/forge/poll` (the UI's refresh),
                 // per-PR refresh and verified webhooks; nothing runs on a timer.
                 tracing::info!(id = %cfg.id, "forge polling is manual (poll_interval_secs = 0)");
             } else {
-                self.spawn_forge_loop(rt);
+                // With octobot the loop runs even when polling is manual: it takes over the
+                // slow fallback timer while the stream is connected.
+                self.spawn_forge_loop(rt.clone());
+            }
+            if octobot {
+                self.spawn_octobot(rt, crate::octobot::real_source());
             }
         }
     }
 
-    /// Poll `rt` now, then every `poll_interval_secs` until shutdown.
+    /// Poll `rt` when due until shutdown: right away, then every [`ForgeRuntime::cadence`].
+    /// The schedule is recomputed whenever the loop is woken (octobot connected/disconnected),
+    /// from the end of the last poll.
     pub fn spawn_forge_loop(self: &Arc<Self>, rt: Arc<ForgeRuntime>) {
+        use tokio::time::Instant as TInstant;
         let state = self.clone();
         let mut stop = state.shutdown.subscribe();
         tokio::spawn(async move {
-            let base = Duration::from_secs(rt.cfg.poll_interval_secs.max(5));
+            let mut published: Option<(Option<TInstant>, u64)> = None;
             loop {
-                let retry = state.poll_forge(&rt).await;
-                let wait = retry.map_or(base, |r| r.max(base));
-                state.set_forge_status(&rt, |s| {
-                    s.next_poll_at = chrono::Duration::from_std(wait)
-                        .ok()
-                        .map(|d| Utc::now() + d);
-                });
-                tokio::select! {
-                    _ = tokio::time::sleep(wait) => {}
-                    _ = stop.wait_for(|v| *v) => break,
+                let due = rt.next_due(TInstant::now());
+                let interval = rt.cadence().map_or(0, |d| d.as_secs());
+                if published != Some((due, interval)) {
+                    published = Some((due, interval));
+                    state.set_forge_status(&rt, |s| {
+                        s.interval_secs = interval;
+                        s.next_poll_at = due.and_then(|d| {
+                            let left = d.saturating_duration_since(TInstant::now());
+                            chrono::Duration::from_std(left)
+                                .ok()
+                                .map(|l| Utc::now() + l)
+                        });
+                    });
+                }
+                match due {
+                    Some(d) if d <= TInstant::now() => {
+                        state.poll_forge(&rt).await;
+                    }
+                    Some(d) => tokio::select! {
+                        _ = tokio::time::sleep_until(d) => {}
+                        _ = rt.wake.notified() => {}
+                        _ = stop.wait_for(|v| *v) => break,
+                    },
+                    None => tokio::select! {
+                        _ = rt.wake.notified() => {}
+                        _ = stop.wait_for(|v| *v) => break,
+                    },
                 }
             }
         });
     }
 
-    fn set_forge_status(&self, rt: &ForgeRuntime, f: impl FnOnce(&mut ForgeStatus)) {
+    pub(crate) fn set_forge_status(&self, rt: &ForgeRuntime, f: impl FnOnce(&mut ForgeStatus)) {
         let status = {
             let mut g = lock(&rt.status);
             f(&mut g);
@@ -525,11 +671,13 @@ impl AppState {
                 });
             }
         }
+        *lock(&rt.last_poll) = Some(tokio::time::Instant::now());
+        *lock(&rt.hold_until) = retry.map(|r| tokio::time::Instant::now() + r);
         retry
     }
 
     /// Connect (and load the stored baseline) if not yet connected.
-    async fn ensure_conn(
+    pub(crate) async fn ensure_conn(
         self: &Arc<Self>,
         rt: &ForgeRuntime,
         conn: &mut Option<Conn>,
@@ -607,7 +755,7 @@ impl AppState {
             .is_some_and(|c| c.poller.state.seen.contains_key(&pr));
         if !known {
             drop(conn);
-            self.poll_forge(&rt).await;
+            self.fallback_poll(&rt).await;
             return;
         }
         let Some(c) = conn.as_mut() else { return };
@@ -622,6 +770,37 @@ impl AppState {
         let me = c.me.clone();
         if let Err(e) = self.apply_poll(&rt, &me, res, false).await {
             tracing::warn!(forge = forge_id, %pr, error = %e, "webhook refresh: apply failed");
+        }
+    }
+
+    /// Full poll for a PR the poller has not seen. Hints and webhooks also name issues and PRs
+    /// we do not track, so this is debounced: at most one per window per forge, a request
+    /// inside the window schedules a single trailing poll at its end.
+    async fn fallback_poll(self: &Arc<Self>, rt: &Arc<ForgeRuntime>) {
+        match rt.fallback_decision() {
+            FallbackDecision::Now => {
+                self.poll_forge(rt).await;
+            }
+            FallbackDecision::Covered => {
+                tracing::debug!(forge = %rt.cfg.id, "fallback poll already scheduled");
+            }
+            FallbackDecision::Defer(at) => {
+                let state = self.clone();
+                let rt = rt.clone();
+                let mut stop = state.shutdown.subscribe();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(at) => {}
+                        _ = stop.wait_for(|v| *v) => return,
+                    }
+                    {
+                        let mut g = lock(&rt.fallback_gate);
+                        g.last = Some(tokio::time::Instant::now());
+                        g.trailing = false;
+                    }
+                    state.poll_forge(&rt).await;
+                });
+            }
         }
     }
 

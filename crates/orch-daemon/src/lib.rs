@@ -14,6 +14,7 @@ pub mod error;
 pub mod forge;
 pub mod mcp;
 pub mod notify;
+pub mod octobot;
 mod permissions;
 pub mod pr_signals;
 mod repos;

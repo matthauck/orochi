@@ -385,6 +385,20 @@ export interface Team {
   members: string[];
 }
 
+export type OctobotCause = 'config' | 'unreachable' | 'ended';
+
+export interface OctobotStatus {
+  state: 'connecting' | 'connected' | 'disconnected';
+  endpoint: string;
+  since: string | null;
+  last_error: string | null;
+  /** Why the stream is down; `config` needs fixing by the user. */
+  last_cause: OctobotCause | null;
+  retry_at: string | null;
+  last_change_at: string | null;
+  changes_received: number;
+}
+
 export interface ForgeStatus {
   id: string;
   kind: string;
@@ -401,6 +415,8 @@ export interface ForgeStatus {
   rate_limit: { limit: number; remaining: number; reset: string | null } | null;
   pr_count: number;
   poll_errors: Array<{ pr: string; message: string }>;
+  /** Octobot change-event stream; absent when the forge has none configured. */
+  octobot?: OctobotStatus;
 }
 
 export interface IgnoringEntry {

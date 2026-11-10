@@ -49,6 +49,17 @@ poll_interval_secs = 900   # default: every 15 minutes; 0 = manual only (refresh
 # repos cannot be added, and stored data for them is purged at startup. Default: none.
 exclude_owners = ["some-org"]
 
+# Optional: live change hints from an octobot server (restart required). Polling stays the
+# safety net, at `fallback_poll_secs` while the stream is connected.
+[forge.octobot]
+endpoint = "https://octobot.example.com"
+# username = "mylogin"                          # default: your login on this forge
+# ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"    # default: $SSH_AUTH_SOCK
+# key = "ssh-ed25519 AAAA..."                   # with an agent: only try this key
+# key_file = "~/.config/orch/octobot_ed25519"   # unencrypted key file instead of an agent
+# fallback_poll_secs = 1800
+# enabled = true
+
 [notifications]
 backend = "ntfy"             # "none" (default) | "ntfy" | "macos"
 ntfy_url = "https://ntfy.sh" # or your self-hosted server
@@ -81,6 +92,14 @@ enabled = true
 bind = "127.0.0.1:7879"
 secret = "a long random string"   # or ORCH_WEBHOOK_SECRET; same value as in the GitHub webhook
 ```
+
+### Octobot change events
+
+If your team runs [octobot](https://github.com/tanium/octobot), `[forge.octobot]` subscribes to its event stream so orch refetches a PR within seconds of a review, comment or update instead of waiting for the next poll. Polling remains the baseline: while the stream is connected orch polls every `fallback_poll_secs` (default 1800, also when `poll_interval_secs = 0`), because hints do not cover CI checks, team review requests, watched authors or repos octobot does not see; when the stream is down the normal `poll_interval_secs` applies again, and every (re)connect triggers one full poll. Details: `docs/api-m4.md`.
+
+orch proves who you are by signing a challenge with an ssh key; the **public key must be on your GitHub account**. Any ssh-agent works: by default `$SSH_AUTH_SOCK`, or set `ssh_auth_sock` to an explicit socket (1Password, Secretive, gpg-agent, ...). A launchd/systemd service usually has no `SSH_AUTH_SOCK`, so `orch service install` copies it from your environment, or set `ssh_auth_sock` explicitly. With `key` (an OpenSSH public key line) only that agent key is used; otherwise each agent key is tried. On a server without an agent, use `key_file` for a dedicated **unencrypted** OpenSSH private key (mode 0600; orch refuses encrypted or group/other-readable files); it cannot be combined with `ssh_auth_sock` or `key`. One example for gpg-agent users: `ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"` with `enable-ssh-support` in `gpg-agent.conf`. `username` defaults to your login on the forge.
+
+`GET /api/forge/status` shows the stream under `octobot` (state, last error and cause, retry time, hints received); the web client's forge chip shows "live", "reconnecting", or "fix config". Changes to `[[forge]]` need a restart.
 
 `POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orch repo add` for the PRs' `owner/repo` to open review tasks from a PR.
 

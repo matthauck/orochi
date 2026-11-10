@@ -13,10 +13,16 @@ fn xml_escape(s: &str) -> String {
 /// Environment worth carrying into the service (launchd/systemd have a minimal PATH, and the
 /// daemon needs `git` and `claude`).
 pub fn service_env() -> Vec<(String, String)> {
-    ["PATH", "HOME", "ORCH_CONFIG", "ORCH_DATA_DIR"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
-        .collect()
+    [
+        "PATH",
+        "HOME",
+        "ORCH_CONFIG",
+        "ORCH_DATA_DIR",
+        "SSH_AUTH_SOCK",
+    ]
+    .iter()
+    .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+    .collect()
 }
 
 pub fn launchd_plist(exe: &Path, env: &[(String, String)], log: &Path) -> String {

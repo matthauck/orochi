@@ -414,6 +414,48 @@ pub struct ForgeStatus {
     pub rate_limit: Option<ForgeRateLimit>,
     pub pr_count: u32,
     pub poll_errors: Vec<ForgePollError>,
+    /// Octobot change-event stream; absent when the forge has none configured and enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub octobot: Option<OctobotStatus>,
+}
+
+/// `connecting` | `connected` | `disconnected`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OctobotState {
+    Connecting,
+    Connected,
+    Disconnected,
+}
+
+/// Why the octobot stream is down (`OctobotStatus.last_cause`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OctobotCause {
+    /// Something to fix in config or on the account (no key accepted, bad endpoint, ...).
+    Config,
+    /// octobot could not be reached or did not answer.
+    Unreachable,
+    /// A live stream closed, was aborted or went silent.
+    Ended,
+}
+
+/// State of a forge's octobot event stream (`ForgeStatus.octobot`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OctobotStatus {
+    pub state: OctobotState,
+    pub endpoint: String,
+    /// When `state` last changed.
+    pub since: Option<Timestamp>,
+    pub last_error: Option<String>,
+    /// Cause of the last disconnect; set while `disconnected`, null otherwise.
+    #[serde(default)]
+    pub last_cause: Option<OctobotCause>,
+    /// When the client retries (disconnected, if the client reports it).
+    pub retry_at: Option<Timestamp>,
+    pub last_change_at: Option<Timestamp>,
+    /// Change hints received since the daemon started.
+    pub changes_received: u64,
 }
 
 #[cfg(test)]

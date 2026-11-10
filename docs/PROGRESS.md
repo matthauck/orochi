@@ -22,6 +22,7 @@ Test counts after the M5 polish and the tmux adapter: 234 Rust tests (clippy `-D
 - Full list in [decisions.md](decisions.md).
 
 ## Known gaps / follow-ups
+- **Octobot change events** (`[forge.octobot]`, `crates/orch-octobot`) are implemented and tested with fakes only (never against a real octobot server). The `octobot_events` git dependency is pinned to a commit on octobot `main` (the merge of `tanium/octobot#481`); bump the `rev` in the root `Cargo.toml` to pick up client changes.
 - Webhooks for a PR the poller has never seen fall back to a full poll cycle, and check events for fork PRs (GitHub lists no PR) are ignored until the next poll.
 - Rules don't fire on a forge's first sync. Rule firings skipped for lack of capacity aren't retried.
 - The agent token is defence in depth, not a sandbox: sessions run as your user.

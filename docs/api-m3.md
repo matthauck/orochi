@@ -96,8 +96,19 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "next_poll_at": "...|null",
   "rate_limit": { "limit": 5000, "remaining": 4890, "reset": "...|null" },   // null if unknown
   "pr_count": 12,                       // open PRs mirrored
-  "poll_errors": [ { "pr": "acme/widgets#42", "message": "..." } ]            // per-PR failures of the last poll (the cycle still succeeded, e.g. a 403 from org SAML enforcement); at most 20, messages truncated to 300 chars
+  "poll_errors": [ { "pr": "acme/widgets#42", "message": "..." } ],           // per-PR failures of the last poll (the cycle still succeeded, e.g. a 403 from org SAML enforcement); at most 20, messages truncated to 300 chars
+  "octobot": {                          // present only when the forge has an enabled [forge.octobot]; omitted otherwise
+    "state": "connecting|connected|disconnected",
+    "endpoint": "https://octobot.example.com",
+    "since": "...|null",                // when `state` last changed
+    "last_error": null,                 // why the stream is down (while disconnected); null otherwise
+    "last_cause": null,                 // "config" | "unreachable" | "ended" while disconnected, else null. "config" needs the user to fix something (no key accepted, signer unusable, bad endpoint or username); the others retry on their own
+    "retry_at": null,                   // when octobot's client retries (disconnected only)
+    "last_change_at": "...|null",       // last change hint received
+    "changes_received": 0               // hints received since the daemon started
+  }
 }
+`interval_secs` is the interval in effect now (0 = manual): while an octobot stream is connected it is the fallback interval, so it changes on connect and disconnect (see "Octobot change events" in `docs/api-m4.md`); `next_poll_at` follows it.
 
 // TaskView gains (additive):
 { ..., "snoozed_until": "...|null", "snooze_until_activity": false }
