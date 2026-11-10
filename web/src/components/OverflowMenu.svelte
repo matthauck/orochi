@@ -45,6 +45,8 @@
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); step(1); }
     else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); step(-1); }
+    else if (e.key === 'PageDown') { e.preventDefault(); enabled().at(-1)?.focus(); }
+    else if (e.key === 'PageUp') { e.preventDefault(); enabled()[0]?.focus(); }
     else if (e.key === 'Home') { e.preventDefault(); enabled()[0]?.focus(); }
     else if (e.key === 'End') { e.preventDefault(); enabled().at(-1)?.focus(); }
     else if (e.key === 'Tab') close(false);

@@ -119,7 +119,7 @@ describe('scoped bindings', () => {
       // an unscoped binding must not be shadowed by a scoped one unless intended (esc;
       // 1 / 2 inside an open PR, where no task is open so the task meaning is moot; enter, n, / and
       // j / k / arrows while the diff file tree or the find bar has the keyboard)
-      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', 'enter', 'n', '/', 'j', 'k', 'down', 'up', 'space a'], keys).toContain(keys);
+      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', 'enter', 'n', '/', 'j', 'k', 'down', 'up', 'space a', 'home', 'end', 'pagedown', 'pageup'], keys).toContain(keys);
     }
   });
 });
@@ -296,6 +296,20 @@ describe('diff file keys', () => {
     }
     expect(m().feed('-', ['pane']).kind).toBe('none');
     expect(m().feed('ctrl-d', ['pane']).kind).toBe('none');
+  });
+  it('pageup / pagedown page everywhere; diff, files and tree scopes override', () => {
+    for (const sc of [['list'], ['pane'], ['pr', 'pane'], ['repos', 'pane'], []] as string[][]) {
+      expect(m().feed('pagedown', sc)).toMatchObject({ command: 'nav.pageDown' });
+      expect(m().feed('pageup', sc)).toMatchObject({ command: 'nav.pageUp' });
+    }
+    expect(m().feed('pagedown', ['diff', 'pane'])).toMatchObject({ command: 'diff.pageDown' });
+    expect(m().feed('pageup', ['files', 'pr', 'pane'])).toMatchObject({ command: 'diff.pageUp' });
+    expect(m().feed('pagedown', ['tree', 'diff', 'pane'])).toMatchObject({ command: 'tree.pageDown' });
+    expect(m().feed('pageup', ['tree', 'files', 'pane'])).toMatchObject({ command: 'tree.pageUp' });
+    expect(m().feed('home', ['tree', 'diff'])).toMatchObject({ command: 'tree.top' });
+    expect(m().feed('end', ['tree', 'files'])).toMatchObject({ command: 'tree.bottom' });
+    expect(m().feed('home', ['pane'])).toMatchObject({ command: 'nav.top' });
+    expect(m().feed('end', ['list'])).toMatchObject({ command: 'nav.bottom' });
   });
   it('[f ]f [h ]h step files and hunks', () => {
     const x = m(); x.feed('[', ['diff']);

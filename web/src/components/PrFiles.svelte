@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { closeFind, diffNav, errMsg, loadPrFiles, prFilesCache, prFilesCtl, prFilesKey, setDiffTree, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
-  import { fileSig, fileTree, stepFile, type LineAnchor } from '../lib/diffmodel';
+  import { fileSig, fileTree, stepFile, stepFileBy, type LineAnchor } from '../lib/diffmodel';
   import type { FindMatch } from '../lib/difffind';
   import { createFindHost } from '../lib/findhost.svelte';
   import { keyHint } from '../lib/commands';
@@ -164,7 +164,7 @@
       toggleFile: () => { if (activePath) toggleFolded(activePath); },
       toggleTree: () => { setDiffTree(!treeOn); diffNav.treeFocus = false; },
       focusTree,
-      treeMove: (d: number) => { const n = stepFile(ordered.map((f) => f.path), diffNav.treeCursor, d > 0 ? 1 : -1); if (n) diffNav.treeCursor = n; },
+      treeMove: (d: number) => { const n = stepFileBy(ordered.map((f) => f.path), diffNav.treeCursor, d); if (n) diffNav.treeCursor = n; },
       treeOpen,
       page: (dir: 1 | -1) => scrollBox()?.scrollBy({ top: dir * (scrollBox()?.clientHeight ?? 400) * 0.5, behavior: 'smooth' }),
       findStep: find.step,

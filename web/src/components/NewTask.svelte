@@ -3,6 +3,7 @@
   import { addRepo, createTask, removeRepo, store, ui } from '../lib/app.svelte';
   import { cloneText } from '../lib/repoclone';
   import { fuzzyFilter } from '../lib/fuzzy';
+  import { isPageKey, pageRows } from '../lib/paging';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
 
   let step = $state<'repo' | 'prompt'>(ui.newTask.repoId ? 'prompt' : 'repo');
@@ -61,6 +62,7 @@
     if (e.key === 'Escape') close();
     else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); sel = Math.min(n - 1, sel + 1); }
     else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); sel = Math.max(0, sel - 1); }
+    else if (isPageKey(e.key)) { e.preventDefault(); const k = pageRows(qInput?.parentElement?.nextElementSibling, '.item'); sel = Math.max(0, Math.min(n - 1, sel + (e.key === 'PageDown' ? k : -k))); }
     else if (e.key === 'Enter') { e.preventDefault(); void pick(sel); }
   }
   async function submit() {

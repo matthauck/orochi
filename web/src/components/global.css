@@ -31,3 +31,9 @@
 .toast button { background: transparent; border: 0; color: var(--fg-dim); opacity: 1; padding: 0 6px; font-size: var(--fs-base); line-height: 1.4; }
 .toast button:hover { color: var(--fg-title); background: transparent; }
 .toast button.act { color: var(--accent); font-weight: 600; font-size: var(--fs-sm); }
+.fast-tip {
+  position: fixed; z-index: 70; pointer-events: none;
+  max-width: min(640px, calc(100vw - 16px)); overflow-wrap: anywhere;
+  background: var(--bg-elev); color: var(--fg-title); border: 1px solid var(--border-strong);
+  border-radius: var(--r); padding: 3px 8px; font-size: var(--fs-xs); box-shadow: var(--shadow-sm);
+}

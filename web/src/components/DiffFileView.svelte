@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fastTip } from '../lib/fastTip';
   import { untrack, type Snippet } from 'svelte';
   import { anchorKey, anchorOf, expandGap, fileSig, gapAt, gapLines, hiddenBefore, splitRows, type GapState, type LineAnchor } from '../lib/diffmodel';
   import { escapeHtml } from '../lib/format';
@@ -115,10 +116,10 @@
 
 <section class="file" data-file={file.path} class:viewed>
   <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role, a11y_no_noninteractive_tabindex -->
-  <header class={lc(headerKey)} role="button" tabindex="0" aria-expanded={!collapsed} title={collapsed ? 'Click to expand' : 'Click to collapse'} onclick={onHeaderClick} onkeydown={onHeaderKey}>
-    <button class="ghost fold" onclick={onToggleCollapsed} aria-label={collapsed ? 'Expand file' : 'Collapse file'}>{collapsed ? '▸' : '▾'}</button>
+  <header class={lc(headerKey)} role="button" tabindex="0" aria-expanded={!collapsed} onclick={onHeaderClick} onkeydown={onHeaderKey}>
+    <button class="ghost fold" title={collapsed ? 'Click to expand' : 'Click to collapse'} onclick={onToggleCollapsed} aria-label={collapsed ? 'Expand file' : 'Collapse file'}>{collapsed ? '▸' : '▾'}</button>
     <span class="st st-{file.status}">{status[file.status]}</span>
-    <span class="path mono">{#if file.old_path}{file.old_path} → {/if}{file.path}</span>
+    <span class="path mono" use:fastTip={(file.old_path ? `${file.old_path} → ` : '') + file.path}>{#if file.old_path}{file.old_path} → {/if}{file.path}</span>
     <span class="stat"><span class="a">+{file.additions}</span> <span class="d">−{file.deletions}</span></span>
     {#if badge}{@render badge(file)}{/if}
     <label class="v"><input type="checkbox" checked={viewed} onchange={onToggleViewed} /> viewed</label>

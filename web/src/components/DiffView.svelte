@@ -10,7 +10,7 @@
   import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
   import {
     anchorKey, cursorRows, fileSig, fileTree, groupBySince, headerAnchor, heldVersion, isHeaderAnchor, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed,
-    pickCommit, pickTurn, rangeKeys, rangeOf, reachHead, refsFor, sameLine, snapToRows, stepCursor, stepFile, stepHead, sumStats, turnsShown, unviewedPlan, viewedKey,
+    pickCommit, pickTurn, rangeKeys, rangeOf, reachHead, refsFor, sameLine, snapToRows, stepCursor, stepFile, stepFileBy, stepHead, sumStats, turnsShown, unviewedPlan, viewedKey,
     type LineAnchor, type ViewedMark,
   } from '../lib/diffmodel';
   import type { FindMatch } from '../lib/difffind';
@@ -492,7 +492,7 @@
     ui.focus = 'pane';
   }
   function treeMove(delta: number) {
-    const next = stepFile(ordered.map((f) => f.path), diffNav.treeCursor, delta > 0 ? 1 : -1);
+    const next = stepFileBy(ordered.map((f) => f.path), diffNav.treeCursor, delta);
     if (next) diffNav.treeCursor = next;
   }
   function treeOpen() {

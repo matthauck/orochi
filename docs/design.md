@@ -316,6 +316,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | Keys | Action |
 |---|---|
 | `j` `k` (or `↓` `↑`) · `gg` `ge` (or `Home` `End`) · `/` | move · top / bottom · filter |
+| `PageDown` `PageUp` | everywhere outside text fields: a page of list rows (list focus), a screenful of the pane's scroller (pane focus; half a page in the diff), a page of files in the focused file tree (`Home` `End` there: first / last file); also pages the palette, pickers and help |
 | `←` · `→` | web: focus the list · focus the open pane |
 | `g` + `i` `t` `p` `u` `o` | **go** (navigation only): inbox · tasks · PRs · rules · open the current PR on the forge |
 | `space space` / `ctrl-k` | command palette |

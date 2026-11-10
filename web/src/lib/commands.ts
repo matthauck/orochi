@@ -8,6 +8,7 @@ import {
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
+import { pageRows } from './paging';
 import { workSessionOf } from './headmeta';
 import { canAddressPr, tasksForPr } from './prtasks';
 import { queuedOf } from './interrupt';
@@ -129,6 +130,24 @@ function jump(end: boolean) {
   setCursor(end ? items().length - 1 : 0);
 }
 
+/** PageUp / PageDown: a page of list rows or tree files, else a screenful of the pane's scroller. */
+export function pageBy(dir: 1 | -1) {
+  if (ui.focus === 'pane' && diffNav.treeFocus && inFileView()) {
+    fileCtl()?.treeMove?.(dir * pageRows(document.querySelector('.tree'), '.tf'));
+    return;
+  }
+  if (ui.focus === 'pane' && inFileView() && fileCtl()?.page) {
+    fileCtl()?.page?.(dir);
+    return;
+  }
+  if (ui.focus === 'pane') {
+    const el = document.querySelector<HTMLElement>('[data-scroll]');
+    el?.scrollBy({ top: dir * el.clientHeight * 0.9, behavior: 'smooth' });
+    return;
+  }
+  moveCursor(dir * pageRows(document.querySelector('[data-list-scroll]'), '[data-key]'));
+}
+
 function turnStep(dir: 1 | -1) {
   const t = currentTask();
   if (!t || t.turn_count === 0) return toast('No turns yet');
@@ -192,6 +211,8 @@ export const COMMANDS: Command[] = [
   { id: 'focus.list', title: 'Focus the list', category: 'Navigate', hidden: true, when: () => ui.focus === 'pane', run: () => { if (ui.listHidden) setListHidden(false); ui.focus = 'list'; ui.mobilePane = false; } },
   { id: 'view.toggleList', title: 'View: hide / show the list', category: 'View', run: () => setListHidden(!ui.listHidden) },
   { id: 'focus.pane', title: 'Focus the open pane', category: 'Navigate', hidden: true, when: () => ui.focus === 'list' && paneOpen(), run: () => { ui.focus = 'pane'; ui.mobilePane = true; } },
+  { id: 'nav.pageDown', title: 'Page down', category: 'Navigate', hidden: true, run: () => pageBy(1) },
+  { id: 'nav.pageUp', title: 'Page up', category: 'Navigate', hidden: true, run: () => pageBy(-1) },
   { id: 'nav.top', title: 'Go to top', category: 'Navigate', run: () => jump(false) },
   { id: 'nav.bottom', title: 'Go to bottom', category: 'Navigate', run: () => jump(true) },
   {
@@ -304,6 +325,10 @@ export const COMMANDS: Command[] = [
   { id: 'diff.tree.focus', title: 'Go to file tree', label: 'File tree focus', category: 'Diff', when: inFileView, run: () => fileCtl()?.focusTree?.() },
   { id: 'tree.next', title: 'File tree: next file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(1) },
   { id: 'tree.prev', title: 'File tree: previous file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(-1) },
+  { id: 'tree.pageDown', title: 'File tree: page down', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => pageBy(1) },
+  { id: 'tree.pageUp', title: 'File tree: page up', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => pageBy(-1) },
+  { id: 'tree.top', title: 'File tree: first file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(-1e9) },
+  { id: 'tree.bottom', title: 'File tree: last file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeMove?.(1e9) },
   { id: 'tree.open', title: 'File tree: jump to file', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => fileCtl()?.treeOpen?.() },
   { id: 'tree.cancel', title: 'File tree: back to the diff', category: 'Diff', hidden: true, when: () => diffNav.treeFocus, run: () => { diffNav.treeFocus = false; } },
   { id: 'find.open', title: 'Find in changes', category: 'Diff', when: inFileView, run: () => openFind() },

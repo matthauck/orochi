@@ -2,6 +2,8 @@
   import { tick } from 'svelte';
   import type { TreeRow } from '../lib/diffmodel';
   import type { DiffFile } from '../lib/types';
+  import { fastTip } from '../lib/fastTip';
+  import { clampTreeWidth, loadTreeWidth, saveTreeWidth, TREE_DEFAULT } from '../lib/treewidth';
 
   let {
     rows,
@@ -27,6 +29,38 @@
   } = $props();
 
   let box: HTMLElement | undefined = $state();
+  let wrap: HTMLElement | undefined = $state();
+
+  // ---- resizable width (shared by the Diff and PR Files tabs through localStorage) ----
+  let width = $state(loadTreeWidth());
+  let dragging = $state(false);
+  let startX = 0;
+  let startW = 0;
+  const containerW = () => (wrap?.closest<HTMLElement>('.main, .layout') ?? wrap?.parentElement)?.clientWidth ?? window.innerWidth;
+  function dragStart(e: PointerEvent) {
+    if (e.button !== 0) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragging = true;
+    startX = e.clientX;
+    startW = wrap?.getBoundingClientRect().width ?? width;
+    e.preventDefault(); // no text selection while dragging
+    e.stopPropagation();
+  }
+  function dragMove(e: PointerEvent) {
+    if (!dragging) return;
+    width = clampTreeWidth(startW + e.clientX - startX, containerW());
+  }
+  function dragEnd() {
+    if (!dragging) return;
+    dragging = false;
+    saveTreeWidth(width);
+  }
+  function resetWidth(e: Event) {
+    e.preventDefault();
+    e.stopPropagation();
+    width = TREE_DEFAULT;
+    saveTreeWidth(null);
+  }
   // Keep the highlighted row (cursor while focused, else the file in view) visible in the tree.
   $effect(() => {
     const path = focused ? cursor : active;
@@ -38,6 +72,7 @@
   });
 </script>
 
+<div class="wrap" bind:this={wrap} style:--tw="{width}px" class:dragging>
 <nav class="tree" class:focused bind:this={box} aria-label="Changed files">
   {#each rows as r}
     {#if r.kind === 'dir'}
@@ -46,16 +81,21 @@
       {@const f = r.file}
       <div class="tf" class:active={active === f.path} class:cursor={focused && cursor === f.path} data-tpath={f.path} style="padding-left:{8 + r.depth * 12}px">
         <input type="checkbox" checked={isViewed(f)} onchange={() => onToggleViewed(f)} aria-label="Viewed {f.path}" tabindex="-1" />
-        <button class="ghost name mono" class:done={isViewed(f)} onclick={() => onPick(f.path)} title={f.path}>{r.name}</button>
+        <button class="ghost name mono" class:done={isViewed(f)} onclick={() => onPick(f.path)} use:fastTip={f.path}>{r.name}</button>
         {#if note?.(f)}<span class="note">{note(f)}</span>{/if}
         <span class="st st-{f.status}">{f.status[0].toUpperCase()}</span>
       </div>
     {/if}
   {/each}
 </nav>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
+<div class="grip" role="separator" aria-orientation="vertical" aria-label="Resize file tree" title="Drag to resize, double-click to reset"
+  onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragEnd} ondblclick={resetWidth} onclick={(e) => e.stopPropagation()}></div>
+</div>
 
 <style>
-  .tree { width: 230px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--border); background: var(--bg); padding: 6px 0; }
+  .wrap { position: relative; display: flex; flex: 0 0 auto; width: var(--tw, 230px); min-height: 0; min-width: 0; }
+  .tree { flex: 1; min-width: 0; overflow-y: auto; border-right: 1px solid var(--border); background: var(--bg); padding: 6px 0; }
   .tree.focused { box-shadow: inset 0 0 0 1px var(--accent); }
   .dir { color: var(--fg-faint); font-size: var(--fs-xs); padding: 4px 8px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tf { display: flex; align-items: center; gap: 5px; padding-right: 8px; border-left: 2px solid transparent; }
@@ -68,7 +108,11 @@
   .note { font-size: var(--fs-xs); color: var(--accent); }
   .st { font: 700 var(--fs-xs) var(--mono); color: var(--fg-faint); }
   .st-added { color: var(--ok); } .st-deleted { color: var(--err); } .st-modified { color: var(--accent); }
+  .grip { position: absolute; top: 0; bottom: 0; right: -3px; width: 7px; z-index: 6; cursor: col-resize; touch-action: none; background: transparent; transition: background 0.12s; }
+  .grip:hover, .wrap.dragging .grip { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .wrap.dragging { user-select: none; }
   @media (max-width: 800px) {
-    .tree { position: absolute; z-index: 5; right: 0; width: 70%; height: 60%; box-shadow: var(--shadow); }
+    .wrap { position: absolute; z-index: 5; right: 0; width: 70%; height: 60%; box-shadow: var(--shadow); }
+    .grip { display: none; }
   }
 </style>

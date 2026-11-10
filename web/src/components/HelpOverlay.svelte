@@ -40,12 +40,26 @@
     }
     return SECTIONS.map((s) => ({ ...s, rows: [...(out.get(s.id)?.values() ?? [])] })).filter((s) => s.rows.length > 0);
   });
+
+  let body: HTMLElement | undefined = $state();
+  // The help modal has no focused scroller, so the browser would not page it: PageUp / PageDown / Home / End scroll its body.
+  function onKey(e: KeyboardEvent) {
+    if (!body || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'PageDown') body.scrollBy({ top: body.clientHeight * 0.9 });
+    else if (e.key === 'PageUp') body.scrollBy({ top: -body.clientHeight * 0.9 });
+    else if (e.key === 'Home') body.scrollTo({ top: 0 });
+    else if (e.key === 'End') body.scrollTo({ top: body.scrollHeight });
+    else return;
+    e.preventDefault();
+  }
 </script>
+
+<svelte:window onkeydown={onKey} />
 
 <div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) ui.help = false; }}>
   <div class="modal help" role="dialog" aria-label="Keybindings">
     <div class="hd"><strong>Keybindings</strong><span class="dim">from the command registry · <kbd>?</kbd> or <kbd>esc</kbd> to close</span></div>
-    <div class="body">
+    <div class="body" bind:this={body}>
       {#each groups as g}
         <section>
           <h4>{g.title}</h4>

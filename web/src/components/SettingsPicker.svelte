@@ -42,6 +42,8 @@
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n') || (field !== 'model' && e.key === 'j')) { e.preventDefault(); sel = Math.min(rows.length - 1, sel + 1); }
     else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p') || (field !== 'model' && e.key === 'k')) { e.preventDefault(); sel = Math.max(0, sel - 1); }
+    else if (e.key === 'PageDown' || e.key === 'End') { e.preventDefault(); sel = Math.min(rows.length - 1, e.key === 'End' ? rows.length : sel + 8); }
+    else if (e.key === 'PageUp' || e.key === 'Home') { e.preventDefault(); sel = e.key === 'Home' ? 0 : Math.max(0, sel - 8); }
     else if (e.key === 'Enter') { e.preventDefault(); choose(sel); }
     else if (field !== 'model' && /^[1-9]$/.test(e.key) && Number(e.key) <= rows.length) { e.preventDefault(); choose(Number(e.key) - 1); }
   }

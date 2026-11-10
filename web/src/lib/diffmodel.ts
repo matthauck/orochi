@@ -331,6 +331,14 @@ export function stepFile(paths: string[], cur: string | null, dir: 1 | -1, atHea
   return paths[Math.max(0, Math.min(paths.length - 1, i + dir))];
 }
 
+/** Move `delta` files along `paths` (clamped); with no (or an unknown) current file, enter from the near end. */
+export function stepFileBy(paths: string[], cur: string | null, delta: number): string | null {
+  if (paths.length === 0) return null;
+  const i = cur ? paths.indexOf(cur) : -1;
+  if (i < 0) return delta > 0 ? paths[0] : paths[paths.length - 1];
+  return paths[Math.max(0, Math.min(paths.length - 1, i + delta))];
+}
+
 /**
  * Extend a selection head by `delta` lines along the anchor's own side. A selection stays on one
  * file+side and must be contiguous (no gap between hunks), so a blocked step leaves the head in place.

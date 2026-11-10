@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPageKey, pageRows } from '../lib/paging';
   import { onMount, tick } from 'svelte';
   import { ensureTeams, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui } from '../lib/app.svelte';
   import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
@@ -153,6 +154,7 @@
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     else if (e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'))) { e.preventDefault(); sel = Math.min(results.length - 1, sel + 1); scrollSel(); }
     else if (e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'))) { e.preventDefault(); sel = Math.max(0, sel - 1); scrollSel(); }
+    else if (isPageKey(e.key)) { e.preventDefault(); const n = pageRows(list, '.item'); sel = Math.max(0, Math.min(results.length - 1, sel + (e.key === 'PageDown' ? n : -n))); scrollSel(); }
     else if (e.key === 'Enter') { e.preventDefault(); choose(results[sel]?.e); }
     else if (e.key === 'Backspace' && query === '' && person) { person = null; }
     else if (e.key === 'Backspace' && query === '' && scope !== 'all' && ui.palette.scope === 'all') { scope = 'all'; }

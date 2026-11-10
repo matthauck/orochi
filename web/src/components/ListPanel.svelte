@@ -327,7 +327,7 @@
     <div class="crumb"><span>Oldest request first</span> <button class="link" onclick={() => setListMode('inbox')}>Back to inbox</button></div>
   {/if}
 
-  <div class="scroll" bind:this={scroller} onscroll={onScroll} onmouseleave={() => (hoverKey = null)} role="presentation">
+  <div class="scroll" data-list-scroll bind:this={scroller} onscroll={onScroll} onmouseleave={() => (hoverKey = null)} role="presentation">
     {#if newAbove}
       <button class="newabove" onclick={toTop}>↑ New items above</button>
     {/if}
