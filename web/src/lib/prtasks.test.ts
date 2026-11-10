@@ -50,6 +50,7 @@ describe('start labels', () => {
   it('words the start phase', () => {
     expect(startingLabel('worktree')).toBe('Preparing worktree…');
     expect(startingLabel('agent')).toBe('Starting agent…');
+    expect(startingLabel('clone')).toBe('Waiting for clone…');
     expect(startingLabel(undefined)).toBeNull();
   });
 });

@@ -109,6 +109,9 @@ export interface Effects {
   refetchInbox?: boolean;
   /** Rule counters changed: caller should refetch `GET /api/rules`. */
   refetchRules?: boolean;
+  /** A background clone finished (`repoReady`) or failed (`repoFailed`). */
+  repoReady?: Repo;
+  repoFailed?: Repo;
 }
 
 export function applyEvent(s: State, ev: OrchEvent): Effects {
@@ -172,8 +175,20 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
       return {};
     case 'inbox_changed':
       return { refetchInbox: true };
-    case 'repo_updated':
+    case 'repo_updated': {
+      const was = s.repos.find((r) => r.id === ev.repo.id)?.clone?.state;
       upsertBy(s.repos, ev.repo, (r) => r.id === ev.repo.id);
+      if (was === 'cloning' && !ev.repo.clone) return { repoReady: ev.repo };
+      if (was === 'cloning' && ev.repo.clone?.state === 'failed') return { repoFailed: ev.repo };
+      return {};
+    }
+    case 'repo_clone_progress': {
+      const r = s.repos.find((x) => x.id === ev.repo_id);
+      if (r) r.clone = ev.clone;
+      return {};
+    }
+    case 'repo_removed':
+      s.repos = s.repos.filter((r) => r.id !== ev.repo_id);
       return {};
     case 'pr_updated': {
       const k = prKey(ev.pr);

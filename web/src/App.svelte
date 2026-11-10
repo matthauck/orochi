@@ -15,6 +15,7 @@
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
+  import CloneChip from './components/CloneChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
   import WhichKey from './components/WhichKey.svelte';
   import { formatCost, totalCost } from './lib/usage';
@@ -171,6 +172,7 @@
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
+    <CloneChip />
     <ForgeChip />
     <DesktopNotifyButton />
     <button class="ghost" onclick={() => openPalette('all')} title="Command palette">
@@ -222,7 +224,9 @@
 <div class="toasts">
   {#each ui.toasts as t (t.id)}
     <div class="toast" class:error={t.kind === 'error'} role={t.kind === 'error' ? 'alert' : 'status'}>
-      <span>{t.text}</span><button aria-label="Dismiss" onclick={() => dismissToast(t.id)}>×</button>
+      <span>{t.text}</span>
+      {#if t.action}{@const a = t.action}<button class="act" onclick={() => { dismissToast(t.id); a.run(); }}>{a.label}</button>{/if}
+      <button aria-label="Dismiss" onclick={() => dismissToast(t.id)}>×</button>
     </div>
   {/each}
 </div>

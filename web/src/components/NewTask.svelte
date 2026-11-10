@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { addRepo, createTask, store, ui } from '../lib/app.svelte';
+  import { addRepo, createTask, removeRepo, store, ui } from '../lib/app.svelte';
+  import { cloneText } from '../lib/repoclone';
   import { fuzzyFilter } from '../lib/fuzzy';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
 
@@ -24,7 +25,6 @@
   const isUrl = $derived(/^(git@|https?:\/\/|ssh:\/\/)\S+/.test(query.trim()));
   const repos = $derived(fuzzyFilter(store.repos, query.trim(), (r) => `${r.full_name ?? ''} ${r.name}`));
   const repo = $derived(store.repos.find((r) => r.id === repoId));
-  const cloningQuery = $derived(ui.cloning.includes(query.trim()));
 
   $effect(() => {
     repos;
@@ -36,12 +36,19 @@
 
   async function pick(i: number) {
     if (isUrl && i === repos.length) {
-      // Cloning can take minutes: run it in the background and get out of the way.
-      if (!cloningQuery) void addRepo(query.trim());
-      close();
+      // The daemon registers it at once and clones in the background; a task made now waits for it.
+      busy = true;
+      const r = await addRepo(query.trim());
+      busy = false;
+      if (r) toPrompt(r.id);
       return;
     }
     const r = repos[i]?.item;
+    if (r?.clone?.state === 'failed') {
+      // Retry the clone; the row stays here showing its progress.
+      void addRepo(r.remote_url);
+      return;
+    }
     if (r) toPrompt(r.id);
   }
   function toPrompt(id: string) {
@@ -84,17 +91,22 @@
       <div class="list">
         {#each repos as r, i}
           <div class="item" role="option" tabindex="-1" aria-selected={i === sel} onmousemove={() => (sel = i)} onclick={() => pick(i)} onkeydown={() => {}}>
-            <span class="label">{r.item.full_name ?? r.item.name}</span><span class="detail">{r.item.default_branch}</span>
+            <span class="label">{r.item.full_name ?? r.item.name}</span>
+            {#if r.item.clone?.state === 'failed'}
+              <span class="detail err" title={r.item.clone.error ?? ''}>clone failed · enter to retry</span>
+              <button class="link" onclick={(e) => { e.stopPropagation(); void removeRepo(r.item.id); }}>remove</button>
+            {:else if r.item.clone}
+              <span class="detail cloning">{cloneText(r.item.clone)}</span>
+            {:else}
+              <span class="detail">{r.item.default_branch}</span>
+            {/if}
           </div>
         {/each}
         {#if isUrl}
           <div class="item" role="option" tabindex="-1" aria-selected={sel === repos.length} onmousemove={() => (sel = repos.length)} onclick={() => pick(repos.length)} onkeydown={() => {}}>
-            <span class="label">Add repo {query.trim()}</span><span class="detail">{cloningQuery ? 'already cloning…' : 'clone in the background'}</span>
+            <span class="label">Add repo {query.trim()}</span><span class="detail">{busy ? 'adding…' : 'clone in the background'}</span>
           </div>
         {/if}
-        {#each ui.cloning.filter((u) => u !== query.trim()) as u}
-          <div class="item cloning"><span class="label">{u}</span><span class="detail">cloning…</span></div>
-        {/each}
         {#if repos.length === 0 && !isUrl}
           <div class="none">{store.repos.length === 0 ? 'No repos registered. Paste a remote URL to add one.' : 'No matching repos.'}</div>
         {/if}
@@ -140,7 +152,9 @@
   .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-base); }
   .list { overflow-y: auto; padding: 4px; }
   .item { display: flex; gap: 10px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
-  .item.cloning { cursor: default; opacity: 0.6; }
+  .detail.cloning { color: var(--accent); }
+  .detail.err { color: var(--err); }
+  .link { background: none; border: 0; padding: 0; color: var(--fg-dim); text-decoration: underline; cursor: pointer; font-size: var(--fs-xs); }
   .item[aria-selected='true'] { background: var(--bg-sel); }
   .label { flex: 1; } .detail { color: var(--fg-faint); font-size: var(--fs-xs); }
   .none { padding: 18px; color: var(--fg-faint); text-align: center; }

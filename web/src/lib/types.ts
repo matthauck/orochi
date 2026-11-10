@@ -26,6 +26,19 @@ export interface Repo {
   forge_id: string | null;
   pool_size: number;
   created_at: string;
+  /** Present while the bare clone + pool is being made in the background, or when it failed. */
+  clone?: RepoClone | null;
+}
+
+export interface RepoClone {
+  state: 'cloning' | 'failed';
+  phase?: 'clone' | 'fetch' | 'worktrees' | null;
+  /** git's progress label ("Receiving objects", "worktree 01"). */
+  message?: string | null;
+  /** 0..100 within the current step. */
+  percent?: number | null;
+  error?: string | null;
+  started_at: string;
 }
 
 export interface Slot {
@@ -59,7 +72,7 @@ export interface SubWorkActivity {
 }
 
 /** `worktree`: leasing a slot / checking out the PR head; `agent`: spawning the session. */
-export type StartPhase = 'worktree' | 'agent';
+export type StartPhase = 'clone' | 'worktree' | 'agent';
 
 export interface TaskView {
   id: string;
@@ -571,6 +584,8 @@ export type OrchEvent =
   | { type: 'pr_updated'; pr: PrView }
   | { type: 'forge_status'; status: ForgeStatus }
   | { type: 'repo_updated'; repo: Repo }
+  | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }
+  | { type: 'repo_removed'; repo_id: string }
   | { type: 'rule_fired'; firing: RuleFiring }
   | { type: 'notification'; kind: string; title: string; body: string; route: string; priority: number }
   | { type: 'comment_created'; comment: Comment }

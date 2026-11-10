@@ -91,7 +91,7 @@ function doneSignal(t: TaskView): { text: string; tone: Tone } {
 export function taskSignal(t: TaskView, questions = 0): Signal | null {
   if (t.archived_at) return { text: 'archived', tone: 'dim' };
   if (t.done_at) return { text: 'done', tone: 'dim' };
-  if (t.starting) return { text: t.starting === 'worktree' ? 'preparing worktree' : 'starting agent', tone: 'info', live: true };
+  if (t.starting) return { text: t.starting === 'clone' ? 'waiting for clone' : t.starting === 'worktree' ? 'preparing worktree' : 'starting agent', tone: 'info', live: true };
   if (t.pending_permissions > 0 && questions >= t.pending_permissions) return { text: 'has a question', tone: 'warn' };
   if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
   // A review task posts its review itself, so `done` there means it was submitted.

@@ -45,5 +45,5 @@ export function withTask(p: PrView, taskId: string): PrView {
 
 /** What a task that is still starting is doing, for badges and the transcript. */
 export function startingLabel(phase: TaskView['starting']): string | null {
-  return phase === 'worktree' ? 'Preparing worktree…' : phase === 'agent' ? 'Starting agent…' : null;
+  return phase === 'clone' ? 'Waiting for clone…' : phase === 'worktree' ? 'Preparing worktree…' : phase === 'agent' ? 'Starting agent…' : null;
 }

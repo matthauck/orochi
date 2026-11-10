@@ -101,6 +101,25 @@ describe('applyEvent', () => {
     expect(s.repos).toHaveLength(1);
     expect(s.repos[0].name).toBe('b');
   });
+
+  it('background clone: progress, then ready / failed effects, then removal', () => {
+    const s = emptyState();
+    const at = '2026-11-09T00:00:00Z';
+    const cloning = { id: 'R', name: 'a', clone: { state: 'cloning', started_at: at } } as never;
+    expect(applyEvent(s, { type: 'repo_updated', repo: cloning })).toEqual({});
+    applyEvent(s, { type: 'repo_clone_progress', repo_id: 'R', clone: { state: 'cloning', phase: 'clone', percent: 40, started_at: at } });
+    expect(s.repos[0].clone?.percent).toBe(40);
+    const fx = applyEvent(s, { type: 'repo_updated', repo: { id: 'R', name: 'a' } as never });
+    expect(fx.repoReady?.id).toBe('R');
+    // Already ready: no second effect.
+    expect(applyEvent(s, { type: 'repo_updated', repo: { id: 'R', name: 'a' } as never }).repoReady).toBeUndefined();
+
+    applyEvent(s, { type: 'repo_updated', repo: { id: 'F', name: 'f', clone: { state: 'cloning', started_at: at } } as never });
+    const failed = applyEvent(s, { type: 'repo_updated', repo: { id: 'F', name: 'f', clone: { state: 'failed', error: 'boom', started_at: at } } as never });
+    expect(failed.repoFailed?.clone?.error).toBe('boom');
+    applyEvent(s, { type: 'repo_removed', repo_id: 'F' });
+    expect(s.repos.map((r) => r.id)).toEqual(['R']);
+  });
 });
 
 describe('comment events', () => {

@@ -23,7 +23,7 @@ import { reviewRequestActions } from './reviewrequest';
 import { queuedOf, snapBackPrompt } from './interrupt';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, SnoozeBody, TaskDeleteSummary, TaskView,
+  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -38,6 +38,7 @@ function lsSet(k: string, v: string) {
 }
 
 import { asTab, type Tab } from './tabs';
+import { repoLabel } from './repoclone';
 export type { Tab };
 /** Tabs inside the PR detail view. */
 export type PrTab = 'overview' | 'files';
@@ -102,8 +103,6 @@ export const ui = $state({
   palette: { open: false, scope: 'all' as PaletteScope },
   help: false,
   newTask: { open: false, repoId: null as string | null },
-  /** Remote URLs being cloned in the background (POST /api/repos still in flight). */
-  cloning: [] as string[],
   /** Picker for a task's permission mode / model / effort (header chips and task.set_* commands). */
   picker: { open: false, field: 'permission_mode' as SettingField, taskId: null as string | null },
   /** GET /api/options (allowed values + defaults); fallback until loaded. */
@@ -119,7 +118,7 @@ export const ui = $state({
   tray: { open: true, note: '' },
   /** Resolved comments / review threads render as full cards (otherwise a one-line stub); remembered per browser. */
   showResolved: lsGet('orch.showResolved') === '1',
-  toasts: [] as Array<{ id: number; text: string; kind: 'info' | 'error' }>,
+  toasts: [] as Array<{ id: number; text: string; kind: 'info' | 'error'; action?: ToastAction }>,
   now: Date.now(),
 });
 
@@ -137,17 +136,22 @@ export function dismissToast(id: number) {
   toastTimers.delete(id);
   ui.toasts = ui.toasts.filter((t) => t.id !== id);
 }
-export function toast(text: string, kind: 'info' | 'error' = 'info') {
+export interface ToastAction { label: string; run: () => void }
+/** `sticky`: stays until dismissed (or its action is used). */
+export function toast(text: string, kind: 'info' | 'error' = 'info', opts: { action?: ToastAction; sticky?: boolean } = {}) {
+  const arm = (id: number) => {
+    clearTimeout(toastTimers.get(id));
+    if (!opts.sticky) toastTimers.set(id, setTimeout(() => dismissToast(id), kind === 'error' ? 6000 : 2500));
+  };
   // An identical toast that is already visible is refreshed, not stacked.
   const dup = ui.toasts.find((t) => t.text === text && t.kind === kind);
   if (dup) {
-    clearTimeout(toastTimers.get(dup.id));
-    toastTimers.set(dup.id, setTimeout(() => dismissToast(dup.id), kind === 'error' ? 6000 : 2500));
+    arm(dup.id);
     return;
   }
   const id = ++toastId;
-  ui.toasts.push({ id, text, kind });
-  toastTimers.set(id, setTimeout(() => dismissToast(id), kind === 'error' ? 6000 : 2500));
+  ui.toasts.push({ id, text, kind, ...(opts.action ? { action: opts.action } : {}) });
+  arm(id);
 }
 export const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 async function guard<T>(p: Promise<T>): Promise<T | undefined> {
@@ -291,6 +295,8 @@ export function startSync(): () => void {
       }
       if (fx.refetchInbox) scheduleInbox();
       if (fx.refetchRules) void refetchRules();
+      if (fx.repoReady) onRepoReady(fx.repoReady);
+      if (fx.repoFailed) onRepoFailed(fx.repoFailed);
       if (e.type === 'notification') showDesktopNotification(e);
       if (e.type === 'inbox_changed' && ui.listMode === 'ignoring') void refetchIgnoring();
     },
@@ -1258,21 +1264,37 @@ export async function createTask(
   return t;
 }
 
-/** Clone in the background: callers need not wait (the request lasts as long as the clone). */
+/** Register a repo; the daemon clones it in the background (`Repo.clone`) and says when it is ready. */
 export async function addRepo(url: string) {
-  if (ui.cloning.includes(url)) return undefined;
-  ui.cloning.push(url);
-  toast(`Cloning ${url}…`);
-  try {
-    const r = await guard(api.addRepo(url));
-    if (r) {
-      if (!store.repos.some((x) => x.id === r.repo.id)) store.repos.push(r.repo);
-      toast(`Added ${r.repo.full_name ?? r.repo.name}, ready for tasks`);
-    }
-    return r?.repo;
-  } finally {
-    ui.cloning = ui.cloning.filter((u) => u !== url);
+  const r = await guard(api.addRepo(url));
+  if (r) {
+    upsertRepo(r.repo);
+    if (r.repo.clone?.state === 'cloning') toast(`Cloning ${repoLabel(r.repo)} in the background`);
+    else toast(`Added ${repoLabel(r.repo)}`);
   }
+  return r?.repo;
+}
+function upsertRepo(repo: Repo) {
+  const i = store.repos.findIndex((x) => x.id === repo.id);
+  if (i >= 0) store.repos[i] = repo;
+  else store.repos.push(repo);
+}
+/** Remove a repo whose clone failed. */
+export async function removeRepo(id: string) {
+  const r = store.repos.find((x) => x.id === id);
+  const ok = await guard(api.deleteRepo(id).then(() => true));
+  if (ok) {
+    store.repos = store.repos.filter((x) => x.id !== id);
+    toast(`Removed ${r ? repoLabel(r) : 'repo'}`);
+  }
+}
+function onRepoReady(repo: Repo) {
+  toast(`${repoLabel(repo)} is cloned and ready`, 'info', { sticky: true, action: { label: 'New task', run: () => startNewTask(repo.id) } });
+}
+function onRepoFailed(repo: Repo) {
+  toast(`Cloning ${repoLabel(repo)} failed: ${repo.clone?.error ?? 'unknown error'}`, 'error', {
+    sticky: true, action: { label: 'Retry', run: () => void addRepo(repo.remote_url) },
+  });
 }
 
 export async function discoverRepos() {

@@ -274,6 +274,28 @@ export function createMockApi(): Api {
     void reply(tid, texts.join('\n\n'));
   }
 
+  /** Background clone: progress events for ~5s, then ready (or failed for URLs containing "fail"). */
+  const clones: Record<string, Promise<boolean>> = {};
+  async function simulateClone(r: Repo, fail: boolean): Promise<boolean> {
+    const steps: Array<[NonNullable<NonNullable<Repo['clone']>['phase']>, string, number]> = [
+      ['clone', 'Receiving objects', 20], ['clone', 'Receiving objects', 55], ['clone', 'Receiving objects', 90], ['clone', 'Resolving deltas', 60],
+      ['fetch', 'Receiving objects', 100], ['worktrees', 'worktree 00', 33], ['worktrees', 'worktree 01', 67], ['worktrees', 'worktree 02', 100],
+    ];
+    for (const [phase, message, percent] of steps) {
+      await sleep(600);
+      if (fail && phase === 'fetch') {
+        r.clone = { ...r.clone!, state: 'failed', error: 'fatal: Could not read from remote repository.' };
+        emit({ type: 'repo_updated', repo: { ...r } });
+        return false;
+      }
+      r.clone = { ...r.clone!, phase, message, percent };
+      emit({ type: 'repo_clone_progress', repo_id: r.id, clone: { ...r.clone } });
+    }
+    delete r.clone;
+    emit({ type: 'repo_updated', repo: { ...r } });
+    return true;
+  }
+
   /** A task that needs a worktree: `starting` is `worktree` for ~1.5s, then `agent` for ~0.5s, then it runs. */
   async function startSim(tid: string, prompt: string) {
     setTask(tid, { starting: 'worktree', slot_id: null, slot_name: null, agent_state: null, turn: 'agent' });
@@ -587,13 +609,23 @@ export function createMockApi(): Api {
     async health() { return { ok: true, version: 'mock' }; },
     async listRepos() { return repos.map((r) => ({ ...r })); },
     async addRepo(url) {
-      await new Promise((res) => setTimeout(res, 3000)); // a clone takes a while
+      const known = repos.find((x) => x.remote_url === url);
+      if (known && known.clone?.state !== 'failed') throw new ApiError(409, 'conflict', `repo ${url} already registered`);
       const name = url.replace(/\.git$/, '').split(/[/:]/).pop() ?? 'repo';
-      const r = mkRepo(id('R'), name, `you/${name}`);
+      const r = known ?? mkRepo(id('R'), name, `you/${name}`);
       r.remote_url = url;
-      repos.push(r);
-      emit({ type: 'repo_updated', repo: r });
-      return { repo: r, slots: [] };
+      r.clone = { state: 'cloning', phase: 'clone', percent: 0, message: 'Receiving objects', started_at: new Date().toISOString() };
+      if (!known) repos.push(r);
+      emit({ type: 'repo_updated', repo: { ...r } });
+      clones[r.id] = simulateClone(r, /fail/.test(url));
+      return { repo: { ...r }, slots: [] };
+    },
+    async deleteRepo(rid) {
+      const r = repos.find((x) => x.id === rid);
+      if (!r) throw new ApiError(404, 'not_found', 'no such repo');
+      if (r.clone?.state !== 'failed') throw new ApiError(409, 'conflict', 'only a failed clone can be removed');
+      repos.splice(repos.indexOf(r), 1);
+      emit({ type: 'repo_removed', repo_id: rid });
     },
     async discoverRepos() { return { imported: [], already_known: repos.length }; },
     async listSlots(rid) {
@@ -612,6 +644,18 @@ export function createMockApi(): Api {
       mkTask(tid, title, r.repo_id, `me/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`, 'agent', 'running', 0, { kind: r.kind ?? 'work', ...settings });
       versions[tid] = { '0': {}, live: {} };
       push(tid, { type: 'user_message', text: r.prompt, queued: false });
+      const cloning = repos.find((x) => x.id === r.repo_id)?.clone;
+      if (cloning?.state === 'failed') throw new ApiError(400, 'bad_request', 'the repo clone failed; retry or remove it');
+      if (cloning) {
+        // Waits for the background clone, then starts like any task.
+        setTask(tid, { starting: 'clone', slot_id: null, slot_name: null, agent_state: null, turn: 'agent' });
+        const first = { ...tasks[tid] };
+        void clones[r.repo_id]?.then((ok) => {
+          if (ok) void startSim(tid, r.prompt);
+          else setTask(tid, { starting: undefined, agent_state: 'errored', agent_status_reason: 'the repo clone failed' } as never);
+        });
+        return first;
+      }
       if (r.kind === 'review') {
         tasks[tid].starting = 'worktree';
         tasks[tid].agent_state = null;

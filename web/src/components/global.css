@@ -28,3 +28,4 @@
 .toast.error { background: var(--err); color: var(--bg-elev); }
 .toast button { background: transparent; border: 0; color: inherit; opacity: 0.7; padding: 0 6px; font-size: var(--fs-base); line-height: 1.4; }
 .toast button:hover { opacity: 1; background: transparent; }
+.toast button.act { opacity: 1; font-weight: 600; text-decoration: underline; font-size: var(--fs-sm); }
