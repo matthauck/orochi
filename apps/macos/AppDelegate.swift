@@ -65,6 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        // Safari > Develop > <this Mac> > Orch: Web Inspector for profiling the page (JS, layout, style).
+        if #available(macOS 13.3, *) { webView.isInspectable = true }
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],

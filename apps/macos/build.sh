@@ -8,7 +8,10 @@ app="$(cd "$out" && pwd)/Orch.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
-swiftc -O -o "$app/Contents/MacOS/Orch" "$here"/*.swift
+swiftc -O -g -o "$app/Contents/MacOS/Orch" "$here"/*.swift
+# Debug symbols next to the app, so `sample`/crash reports of Orch itself symbolicate.
+rm -rf "$out/Orch.app.dSYM"
+dsymutil "$app/Contents/MacOS/Orch" -o "$out/Orch.app.dSYM"
 icon="$here/../../web/public/icon-512.png"
 if [ -f "$icon" ]; then
   set_dir="$(mktemp -d)/Orch.iconset"
