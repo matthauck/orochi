@@ -269,7 +269,7 @@ pub fn hints(m: &Model) -> Vec<(&'static str, &'static str)> {
             } else if m.focused_permission().is_some() {
                 h.push(("y/x", "approve/deny"));
             }
-            h.extend([("s", "snooze"), ("/", "filter")]);
+            h.extend([("space s", "snooze"), ("/", "filter")]);
         }
         Screen::Task(p) if p.tab == Tab::Diff && p.diff.cursor.is_some() => {
             h.extend([
@@ -326,11 +326,11 @@ fn draw_which_key(f: &mut Frame, area: Rect, status: Rect, m: &Model) {
         return;
     }
     let scopes = m.scopes();
-    let items = m.matcher.next_keys(
-        &scopes,
-        |id| crate::commands::find(id).map(|c| c.title.to_string()),
-        |id| crate::commands::enabled(m, id),
-    );
+    let items = m
+        .matcher
+        .next_keys(&scopes, crate::commands::short_label, |id| {
+            crate::commands::enabled(m, id)
+        });
     if items.is_empty() {
         return;
     }

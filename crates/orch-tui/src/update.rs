@@ -183,6 +183,8 @@ pub enum Effect {
     PrSeen(PrKey),
     PollForge,
     Discover,
+    /// `POST /api/repos` with a remote URL.
+    AddRepo(String),
     LoadComments {
         task: String,
     },
@@ -829,6 +831,15 @@ pub fn open_task(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
     fx.push(Effect::LoadComments { task: id.into() });
 }
 
+/// `g i` / `g t` / `g p`: go to the view, reopening the list if it was hidden.
+fn show_list_view(m: &mut Model, v: ListView) {
+    set_view(m, v);
+    if m.ui.list_hidden {
+        m.ui.list_hidden = false;
+        relayout(m);
+    }
+}
+
 fn set_view(m: &mut Model, v: ListView) {
     m.list.view = v;
     m.screen = Screen::List;
@@ -1400,9 +1411,9 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 buf: m.list.filter.clone(),
             }));
         }
-        "view.inbox" => set_view(m, ListView::Inbox),
-        "view.tasks" => set_view(m, ListView::Tasks),
-        "view.prs" => set_view(m, ListView::Prs),
+        "view.inbox" => show_list_view(m, ListView::Inbox),
+        "view.tasks" => show_list_view(m, ListView::Tasks),
+        "view.prs" => show_list_view(m, ListView::Prs),
         "view.repos" => set_view(m, ListView::Repos),
         "view.groupByRepo" => {
             m.list.group_by_repo = !m.list.group_by_repo;
@@ -1506,11 +1517,23 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Unarchive(t));
             }
         }
+        "task.archiveToggle" => {
+            if let Some(t) = task_id {
+                if m.task(&t).is_some_and(|v| v.task.archived_at.is_some()) {
+                    fx.push(Effect::Unarchive(t));
+                } else {
+                    fx.push(Effect::Archive {
+                        task: t,
+                        force: false,
+                    });
+                }
+            }
+        }
         "task.delete" => {
             if let Some(t) = task_id {
                 if m.task(&t).is_some_and(|v| v.task.done_at.is_none()) {
                     m.set_toast(
-                        "task is still active: archive it first (A), then delete",
+                        "task is still active: archive it first (space A), then delete",
                         true,
                     );
                 } else {
@@ -1714,7 +1737,14 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             }
         }
         "forge.poll" => fx.push(Effect::PollForge),
-        "repo.discover" => fx.push(Effect::Discover),
+        "repo.discover" | "repos.discover" => fx.push(Effect::Discover),
+        "repo.add" | "repos.add" => {
+            set_view(m, ListView::Repos);
+            m.overlay = Some(Overlay::Input(InputState {
+                kind: InputKind::AddRepo,
+                buf: String::new(),
+            }));
+        }
         "pr.review" | "pr.work" | "pr.address" => {
             if let Some(k) = m.pr_target() {
                 let id = if id == "pr.address" { "pr.work" } else { id };
@@ -2068,6 +2098,7 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                     m.clamp_cursor();
                 }
                 InputKind::NewTask { .. }
+                | InputKind::AddRepo
                 | InputKind::Rename { .. }
                 | InputKind::Comment { .. }
                 | InputKind::CommentEdit { .. }
@@ -2120,6 +2151,13 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 fx.push(Effect::Rename { task, title, prev });
                             }
                             _ => {}
+                        }
+                    }
+                    InputKind::AddRepo => {
+                        if text.is_empty() {
+                            m.overlay = Some(Overlay::Input(st));
+                        } else {
+                            fx.push(Effect::AddRepo(text));
                         }
                     }
                     InputKind::NewTask { repo_id, .. } => {
@@ -2844,6 +2882,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn pr_actions_are_offered_only_in_pr_contexts() {
+        use crate::commands::enabled;
+        let mut m = sample_model();
+        // Cursor on a task row: no PR context.
+        assert!(!enabled(&m, "pr.review") && !enabled(&m, "pr.address"));
+        press(&mut m, "g e"); // the PR row (a review request: I am the reviewer)
+        assert!(enabled(&m, "pr.review"));
+        assert!(!enabled(&m, "pr.address"), "not my PR, no work task");
+        m.prs[0].pr.my_role = orch_core::PrRole::Author;
+        assert!(enabled(&m, "pr.address"), "my PR");
+        m.prs[0].pr.my_role = orch_core::PrRole::Reviewer;
+        // An open task's linked PR is not a PR context.
+        m.prs[0].task_ids = vec![serde_json::from_value(json!("T3")).unwrap()];
+        press(&mut m, "g g enter");
+        assert!(matches!(m.screen, Screen::Task(_)));
+        assert!(!enabled(&m, "pr.review") && !enabled(&m, "pr.address"));
+    }
+
+    #[test]
+    fn view_keys_reopen_a_hidden_list_and_ctrl_n_starts_a_task() {
+        let mut m = sample_model();
+        cmd(&mut m, "view.toggleList");
+        assert!(m.ui.list_hidden);
+        press(&mut m, "g t");
+        assert!(!m.ui.list_hidden);
+        assert_eq!(m.list.view, ListView::Tasks);
+        press(&mut m, "ctrl-n");
+        assert!(matches!(
+            m.overlay,
+            Some(Overlay::Palette(PaletteState {
+                mode: PaletteMode::Repos,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn repos_view_space_a_adds_and_space_d_discovers() {
+        let mut m = sample_model();
+        press(&mut m, "g r");
+        let fx = press(&mut m, "space d");
+        assert!(matches!(&fx[..], [Effect::Discover]));
+        press(&mut m, "space a");
+        assert!(matches!(
+            &m.overlay,
+            Some(Overlay::Input(InputState {
+                kind: InputKind::AddRepo,
+                ..
+            }))
+        ));
+        type_text(&mut m, "git@example.com:o/r.git");
+        let fx = press(&mut m, "enter");
+        assert!(matches!(&fx[..], [Effect::AddRepo(u)] if u == "git@example.com:o/r.git"));
+        // Outside the Repos view `space d` is nothing.
+        press(&mut m, "g t");
+        assert!(press(&mut m, "space d").is_empty());
+    }
+
+    #[test]
     fn forge_opens_the_linked_pr_from_a_task() {
         let mut m = sample_model();
         let k = pr_key(&m.prs[0]);
@@ -3046,7 +3143,7 @@ pub(crate) mod tests {
     #[test]
     fn archive_conflict_asks_to_force() {
         let mut m = sample_model();
-        let fx = press(&mut m, "A");
+        let fx = press(&mut m, "space A");
         assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
         update(
             &mut m,
@@ -3335,8 +3432,8 @@ pub(crate) mod tests {
         let mut m = sample_model();
         press(&mut m, "space space");
         assert!(matches!(m.overlay, Some(Overlay::Palette(_))));
-        type_text(&mut m, ">repos");
-        let items = m.palette_items(PaletteMode::All, ">repos");
+        type_text(&mut m, ">go to repos");
+        let items = m.palette_items(PaletteMode::All, ">go to repos");
         assert_eq!(items[0].action, PaletteAction::Command("view.repos".into()));
         press(&mut m, "enter");
         assert_eq!(m.list.view, ListView::Repos);
@@ -3412,7 +3509,7 @@ pub(crate) mod tests {
             matches!(&fx[..], [Effect::SetTags { tags, .. }] if tags.is_empty()),
             "watch toggled off"
         );
-        press(&mut m, "s");
+        press(&mut m, "space s");
         assert!(matches!(m.overlay, Some(Overlay::Snooze(Target::Pr(_)))));
         let fx = press(&mut m, "2");
         assert!(matches!(
@@ -3606,7 +3703,7 @@ pub(crate) mod tests {
         press(&mut m, "enter");
         let fx = cmd(&mut m, "task.delete");
         assert!(fx.is_empty(), "delete is not offered while active: {fx:?}");
-        let fx = press(&mut m, "A");
+        let fx = press(&mut m, "space A");
         assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
     }
 
@@ -3615,11 +3712,14 @@ pub(crate) mod tests {
         let mut m = sample_model();
         finish(&mut m, "T1", false);
         press(&mut m, "enter");
-        let fx = press(&mut m, "A");
+        let fx = press(&mut m, "space A");
         assert!(matches!(&fx[..], [Effect::Archive { task: t, force: false }] if t == "T1"));
         let fx = cmd(&mut m, "task.delete");
         assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));
         finish(&mut m, "T1", true);
+        // `space A` toggles: an archived task is unarchived.
+        let fx = press(&mut m, "space A");
+        assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));
         let fx = cmd(&mut m, "task.unarchive");
         assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));
         // archived tasks are not offered "archive" again

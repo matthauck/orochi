@@ -25,7 +25,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
 - **Top bar**: views (counts in the warn colour), a spinner with the number of running agents, forge sync (`syncing`, `synced 3m ago`, `not synced`, or `sync failed (host): ...` in red; hidden without forges), what the loaded tasks have cost so far (`$5.09`, like the web status bar), the connection.
 - **List** (left) and **detail** (right) are separated by a single divider; no boxes. At 100+ columns both show: the detail is the open task, or a read-only preview of the item under the cursor (task header and transcript tail, rule, PR). Below 100 columns one pane shows at a time (the list, or the open task).
 - **Rows** take two lines: title and age, then quiet meta (repo, branch, author) and one coloured status word at the right. The row under the cursor has a full-width background bar and an accent `▎`; the open task keeps its `▎` while you read it.
-- **Status line** shows the keys that apply to the focused pane (list, transcript, diff, line mode) plus `space space` palette and `?` help; it also shows the filter and toasts (which fade). **Which-key popup**: after the first key(s) of a multi-key sequence (`g`, `space`, `[`) a bordered box appears at the bottom-right, above the status line, listing each possible next key and what it does (`+N more…` where it leads to further keys; only commands available right now). It updates as you type, and goes away when the sequence completes or breaks, or on `esc` (which cancels only the sequence). A prefix that is not itself a binding waits indefinitely; a prefix that is (so it could fire on its own) still fires after 1 s.
+- **Status line** shows the keys that apply to the focused pane (list, transcript, diff, line mode) plus `space space` palette and `?` help; it also shows the filter and toasts (which fade). **Which-key popup**: after the first key(s) of a multi-key sequence (`g`, `space`, `[`) a bordered box appears at the bottom-right, above the status line, listing each possible next key and its short label (at most 20 characters, e.g. `Address PR`, `Archive / unarchive`; the `label` of the command, else its title; `+N more…` where it leads to further keys; only commands available right now). It updates as you type, and goes away when the sequence completes or breaks, or on `esc` (which cancels only the sequence). A prefix that is not itself a binding waits indefinitely; a prefix that is (so it could fire on its own) still fires after 1 s.
 - **Overlays** (palette, help, pickers, confirmations, inputs) are the only things with borders (rounded); the screen behind is dimmed and the overlay casts a one-cell shadow. Fuzzy matches are highlighted in the palette.
 - **Mouse** (unless `--no-mouse` / `ORCH_TUI_NO_MOUSE`): click a row to open it, click the view names in the top bar and the Transcript / Diff tabs, wheel scrolls the list or the transcript / diff. Hold shift (alt in some terminals) to select text.
 
@@ -61,27 +61,28 @@ Keys are Helix-flavored and use the same command ids and the same scheme as the 
 | Keys | Action |
 |---|---|
 | `j`/`k`, `gg`/`ge`/`G`, `/` | move, top / bottom, filter |
-| `g i` `g t` `g p` `g r` `g u` | go to Inbox, Tasks, PRs, Repos, Rules |
+| `g i` `g t` `g p` `g r` `g u` | go to Inbox, Tasks, PRs, Repos, Rules (`g i` / `g t` / `g p` also reopen a hidden list) |
 | `g o` | open the focused (or the task's linked) PR on the forge |
 | `space space`, `ctrl-k` | palette (`>` commands, `#` PRs; tasks and repos fuzzy) |
 | `space f` / `space p` | task finder / PR finder |
 | `space r` `m` `M` `e` | rename the task (one-line input; `enter` saves; inside the message box `ctrl-r` keeps the draft and renames), permission mode, model, effort |
-| `space a` / `space v` | PR: address feedback (opens the running work session, else starts one) / review session |
+| `space a` / `space v` | PR contexts only (the list cursor on a PR row; an open task's linked PR does not count): address feedback (opens the running work session, else starts one; offered only on my own PR or one that already has a running work task) / review session |
+| `space a` / `space d` | Repos view: add a repo (one-line remote URL input, `POST /api/repos`) / discover repos |
 | `space c` / `space n` | pending comment tray / overall note |
 | `right` | on a PR: open its work session (in the PR card too); `left` goes back |
-| `n` | new task (repo picker, then prompt) |
+| `n`, `ctrl-n` | new task (repo picker, then prompt) |
 | `enter` | open; on a collapsible inbox section header, collapse / expand it |
 | `i` | message the agent (`enter` sends or queues; `alt-enter` steers now, on an empty draft it steers every queued message; while the agent runs the first `esc` interrupts: queued messages come back into the input after your draft, or, with nothing queued and no answer yet, your last prompt does; a second `esc` leaves and keeps the draft; `ctrl-c` also interrupts; `←` in an empty input leaves it) |
 | `y` `Y` `x` | approve, approve and remember, deny the permission |
 | `ctrl-c` | interrupt (never quits) |
-| `A` | archive (stops the agent, frees the worktree; asks to force on a 409) |
-| `s` | snooze |
+| `space A` | archive (stops the agent, frees the worktree; asks to force on a 409), or unarchive when the task is already archived (`task.archiveToggle`) |
+| `space s` | snooze |
 | `[t ]t [f ]f [h ]h` | diff turn / file / hunk navigation |
 | `o` / `w` | open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI) / open in the web client |
 | `ctrl-b` | hide / show the list (tmux eats it: use the palette) |
 | `?`, `q` / `ctrl-q` | help, quit |
 
-Rare actions are palette-only, as in the web client: unarchive (`task.unarchive`), delete an archived task (`task.delete`, confirm overlay with the dry-run summary, only `y` confirms), show archived (`view.showArchived`), poll forges, watch / mute / priority the PR author (`author.*`), decline a review requested of you and remove a team request (`pr.decline_review`, `pr.remove_team_request`; confirm with `y`, with several teams a digit picks which), group by repo, collapse a section (`inbox.toggle_group`). Not ported (web-only): theme, in-app find, the diff file tree (`space t`, `g f`), PR sort, seen toggle (`u`), `-` collapse file.
+Rare actions are palette-only, as in the web client: unarchive without toggling (`task.unarchive`), delete an archived task (`task.delete`, confirm overlay with the dry-run summary, only `y` confirms), show archived (`view.showArchived`), poll forges, watch / mute / priority the PR author (`author.*`), decline a review requested of you and remove a team request (`pr.decline_review`, `pr.remove_team_request`; confirm with `y`, with several teams a digit picks which), group by repo, collapse a section (`inbox.toggle_group`). Not ported (web-only): theme, in-app find and the find-file palette (`palette.files`, offered only in diff views on the web), the "Unopened review requests" report (`view.ignoring`, the web's renamed "ignoring" list), the diff file tree (`space t`, `g f`), PR sort, seen toggle (`u`), `-` collapse file.
 
 The task header line ends with the context fill and the cost, e.g. `ctx 42%  $0.42` (`ctx 84.1k` while the window is unknown, `ctx ~42%` when the window is assumed; yellow above 80%, red above 95%). The cost is omitted until something has been spent. Values come from `TaskView.usage` (docs/api.md) and update live.
 
@@ -110,7 +111,7 @@ On the diff tab (`2`) `v` or `c` starts **line mode**: a cursor (`▌`) on diff 
 | `space c` | `comments.tray` | pending tray: `j/k`, `enter` jump to it in the diff, `e` edit, `d` delete, `n` note, `p` preview of the exact message, `S` send all |
 | `space n` | `comments.note` | write the overall note (`## Overall`) that goes with the next send |
 | `space m` / `space M` / `space e` | `task.set_mode` / `task.set_model` / `task.set_effort` | picker for the open (or selected) task's permission mode, model, effort: `j/k` or `0-9`, `enter` (row 0 = back to the default; `Other…` lets you type a model name). The task header shows `[mode · model · effort]` (`*` = set on the task; magenta = `auto`, red = `bypassPermissions`). Applies from the next turn |
-| `space s`, `ctrl-enter` | `comments.send` | send all pending comments (plus the note) as one steer |
+| `ctrl-enter` | `comments.send` | send all pending comments (plus the note) as one steer |
 
 Cards render under their line: status (`pending` / `sent` / `resolved`), the range, and the server's re-anchoring result: `moved to 18-19` when later turns shifted the quoted code, `outdated` / `code changed since sent` when it is gone. Latest views (`base → live`, newest turn) place a card under `current_end_line`; an older turn shows only the comments made on exactly that snapshot, at their original lines. Latest-view comments whose lines are not part of the diff are listed first under "unplaced comments". A `●` in the gutter marks commented lines and the task header shows the pending count. New comments record the snapshot and turn of the view they were made in.
 

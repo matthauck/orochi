@@ -15,6 +15,8 @@ pub enum Scope {
     Diff,
     /// The Rules list view.
     Rules,
+    /// The Repos list view.
+    Repos,
     /// Diff line mode: the line cursor is active (selecting / commenting).
     Select,
     /// The line cursor rests on a comment card.
@@ -64,6 +66,7 @@ pub fn default_bindings() -> Vec<Binding> {
         bs("right", "focus.pane", List),
         bs("left", "pane.back", Pane),
         b("n", "task.new"),
+        b("ctrl-n", "task.new"),
         b("/", "list.filter"),
         b("1", "tab.transcript"),
         b("2", "tab.diff"),
@@ -72,9 +75,6 @@ pub fn default_bindings() -> Vec<Binding> {
         b("x", "permission.deny"),
         b("Y", "permission.allowAlways"),
         b("ctrl-c", "task.interrupt"),
-        b("A", "task.archive"),
-        bs("s", "task.snooze", List),
-        bs("s", "task.snooze", Pane),
         b(":", "cmdline.open"),
         b("esc", "pane.back"),
         b("?", "help.toggle"),
@@ -98,6 +98,10 @@ pub fn default_bindings() -> Vec<Binding> {
         b("space e", "task.set_effort"),
         b("space a", "pr.address"),
         b("space v", "pr.review"),
+        b("space A", "task.archiveToggle"),
+        b("space s", "task.snooze"),
+        bs("space a", "repos.add", Repos),
+        bs("space d", "repos.discover", Repos),
         b("space c", "comments.tray"),
         b("space n", "comments.note"),
         bs("e", "rules.toggle", Rules),
@@ -627,9 +631,15 @@ mod tests {
                 other => format!("{other:?}"),
             }
         };
-        // `s` snoozes in the pane but sends a focused comment; `e` toggles tools vs edits.
-        assert_eq!(cmd(&["s"], &[Pane]), "task.snooze");
+        // `s` sends a focused comment (snooze is `space s`); `e` toggles tools vs edits.
+        assert_eq!(cmd(&["space", "s"], &[Pane]), "task.snooze");
         assert_eq!(cmd(&["s"], &[Comment, Select, Diff, Pane]), "comment.send");
+        // `space a` is address-PR everywhere but the Repos view, where it adds a repo.
+        assert_eq!(cmd(&["space", "a"], &[List]), "pr.address");
+        assert_eq!(cmd(&["space", "a"], &[Repos, List]), "repos.add");
+        assert_eq!(cmd(&["space", "d"], &[Repos, List]), "repos.discover");
+        assert_eq!(cmd(&["space", "A"], &[List]), "task.archiveToggle");
+        assert_eq!(cmd(&["ctrl-n"], &[List]), "task.new");
         assert_eq!(cmd(&["e"], &[Pane]), "transcript.tools");
         assert_eq!(cmd(&["e"], &[Comment, Select, Diff, Pane]), "comment.edit");
         assert_eq!(

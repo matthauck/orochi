@@ -477,6 +477,11 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 v["imported"].as_array().map_or(0, Vec::len)
             ))
         }
+        Effect::AddRepo(url) => {
+            env.send("POST", "/api/repos", Some(json!({ "remote_url": url })))
+                .await?;
+            note("repo added (cloning in the background)")
+        }
         Effect::MarkSeen(task) => {
             env.send("POST", &format!("/api/tasks/{task}/seen"), None)
                 .await?;

@@ -343,6 +343,17 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                     input_lines(&st.buf, (r.width as usize).saturating_sub(4)),
                 );
             }
+            InputKind::AddRepo => {
+                let r = centered(area, area.width.saturating_sub(8).clamp(40, 80), 3);
+                popup(
+                    f,
+                    r,
+                    "Add repo (remote URL)",
+                    Some("enter add · esc cancel"),
+                    t.accent,
+                    input_lines(&st.buf, (r.width as usize).saturating_sub(4)),
+                );
+            }
             InputKind::NewTask { repo_name, .. } => {
                 let r = centered(area, area.width.saturating_sub(8).clamp(40, 84), 5);
                 let mut l = vec![Line::styled("What should the agent do?", t.dim)];

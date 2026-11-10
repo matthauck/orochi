@@ -293,6 +293,8 @@ pub enum InputKind {
     Rename {
         task: String,
     },
+    /// The remote URL of a repo to add (Repos view, `space a`).
+    AddRepo,
     Filter,
 }
 
@@ -540,6 +542,15 @@ impl Model {
         }
     }
 
+    /// The PR the PR-only commands (`space a` / `space v`) act on: only when the list cursor is on a
+    /// PR row. An open task's linked PR does not count (the web client needs the PR tab for that).
+    pub fn pr_in_context(&self) -> Option<&PrView> {
+        match (&self.screen, self.cursor_target()?) {
+            (Screen::List, Target::Pr(k)) => self.pr(&k),
+            _ => None,
+        }
+    }
+
     /// The open PR the review-removal commands act on (same target as `pr.forge`).
     pub fn pr_for_review_removal(&self) -> Option<&PrView> {
         let k = self.pr_target()?;
@@ -665,6 +676,9 @@ impl Model {
             Screen::List => {
                 if self.list.view == ListView::Rules {
                     s.push(Scope::Rules);
+                }
+                if self.list.view == ListView::Repos {
+                    s.push(Scope::Repos);
                 }
                 s.push(Scope::List);
             }

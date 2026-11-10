@@ -6,6 +6,8 @@ use crate::model::{DiffState, Model, Screen, Tab, Target};
 pub struct Command {
     pub id: &'static str,
     pub title: &'static str,
+    /// Short name (<= 20 chars) for the which-key popup; defaults to `title`.
+    pub label: Option<&'static str>,
     pub category: &'static str,
     /// Hidden from the palette (still bindable).
     pub hidden: bool,
@@ -15,6 +17,22 @@ const fn c(id: &'static str, title: &'static str, category: &'static str) -> Com
     Command {
         id,
         title,
+        label: None,
+        category,
+        hidden: false,
+    }
+}
+/// A command with a short which-key label.
+const fn l(
+    id: &'static str,
+    title: &'static str,
+    label: &'static str,
+    category: &'static str,
+) -> Command {
+    Command {
+        id,
+        title,
+        label: Some(label),
         category,
         hidden: false,
     }
@@ -23,24 +41,36 @@ const fn h(id: &'static str, title: &'static str, category: &'static str) -> Com
     Command {
         id,
         title,
+        label: None,
         category,
         hidden: true,
     }
 }
 
+/// Longest which-key label, in characters (the web client's limit).
+pub const LABEL_MAX: usize = 20;
+
+/// What the which-key popup shows for a command: its short label, else its title.
+pub fn short_label(id: &str) -> Option<String> {
+    find(id).map(|c| c.label.unwrap_or(c.title).to_string())
+}
+
 pub static COMMANDS: &[Command] = &[
-    h("palette.open", "Command palette", "Global"),
+    Command {
+        label: Some("Palette"),
+        ..h("palette.open", "Command palette", "Global")
+    },
     c("palette.commands", "Run command…", "Global"),
-    c("palette.tasks", "Find task…", "Global"),
-    c("palette.repos", "Repo picker (new task in repo)…", "Global"),
-    c("palette.prs", "Find PR…", "Global"),
+    l("palette.tasks", "Find task…", "Find task", "Global"),
+    c("palette.repos", "New task in repo…", "Global"),
+    l("palette.prs", "Find PR…", "Find PR", "Global"),
     h("cmdline.open", "Command line", "Global"),
     c("help.toggle", "Show keybindings", "Global"),
     c("list.filter", "Filter list", "List"),
-    c("view.inbox", "Go to Inbox", "View"),
-    c("view.tasks", "Go to Tasks", "View"),
-    c("view.prs", "Go to PRs", "View"),
-    c("view.repos", "Go to Repos", "View"),
+    l("view.inbox", "Go to Inbox", "Inbox", "View"),
+    l("view.tasks", "Go to Tasks", "Tasks list", "View"),
+    l("view.prs", "Go to PRs", "PRs list", "View"),
+    l("view.repos", "Go to Repos", "Repos", "View"),
     c("view.groupByRepo", "Toggle: group by repo", "View"),
     h(
         "focus.pane",
@@ -48,11 +78,7 @@ pub static COMMANDS: &[Command] = &[
         "Navigate",
     ),
     c("pr.openWork", "PR: open its work session", "PR"),
-    c(
-        "pr.address",
-        "PR: address feedback (opens the running work task, else starts one)",
-        "PR",
-    ),
+    l("pr.address", "PR: address feedback", "Address PR", "PR"),
     c("view.toggleList", "Hide / show the list", "View"),
     c("view.listNarrower", "Narrower list pane", "View"),
     c("view.listWider", "Wider list pane", "View"),
@@ -70,7 +96,7 @@ pub static COMMANDS: &[Command] = &[
         "Inbox: collapse / expand section",
         "Navigate",
     ),
-    c("task.new", "New task…", "Task"),
+    l("task.new", "New task…", "New task", "Task"),
     h("pane.back", "Back", "Navigate"),
     c("tab.transcript", "Tab: Transcript", "Task"),
     c("tab.diff", "Tab: Diff", "Task"),
@@ -88,26 +114,32 @@ pub static COMMANDS: &[Command] = &[
         "Steer all queued messages now",
         "Task",
     ),
-    c("task.rename", "Rename task", "Task"),
-    c(
-        "task.archive",
-        "Archive task (stops the agent, frees the worktree; reversible)",
-        "Task",
-    ),
-    c("task.unarchive", "Unarchive task", "Task"),
+    l("task.rename", "Rename task", "Rename", "Task"),
+    l("task.archive", "Archive task", "Archive", "Task"),
+    // Bound to `space A`: archives, or unarchives an archived task.
+    Command {
+        label: Some("Archive / unarchive"),
+        ..h("task.archiveToggle", "Archive / unarchive task", "Task")
+    },
+    l("task.unarchive", "Unarchive task", "Unarchive", "Task"),
     c(
         "task.delete",
         "Delete task permanently… (done tasks only)",
         "Task",
     ),
-    c("task.set_mode", "Task: set permission mode…", "Task"),
-    c("task.set_model", "Task: set model…", "Task"),
-    c("task.set_effort", "Task: set effort…", "Task"),
-    c("task.snooze", "Snooze…", "Inbox"),
+    l(
+        "task.set_mode",
+        "Task: set permission mode…",
+        "Mode",
+        "Task",
+    ),
+    l("task.set_model", "Task: set model…", "Model", "Task"),
+    l("task.set_effort", "Task: set effort…", "Effort", "Task"),
+    l("task.snooze", "Snooze…", "Snooze", "Inbox"),
     c("author.watch", "Watch / unwatch PR author", "Inbox"),
     c("author.mute", "Mute / unmute PR author", "Inbox"),
     c("author.priority", "Toggle priority for PR author", "Inbox"),
-    c("rules.open", ":rules — rules and recent firings", "Rules"),
+    l("rules.open", "Go to Rules", "Rules", "Rules"),
     c("rules.reload", "Rules: reload rules.toml", "Rules"),
     c("config.reload", "Reload config", "Config"),
     c(
@@ -116,13 +148,14 @@ pub static COMMANDS: &[Command] = &[
         "Rules",
     ),
     c("forge.poll", "Poll forges now", "Forge"),
-    c(
+    l(
         "pr.review",
-        "PR: open its review session (starts one if none is running)",
+        "PR: review (open or start session)",
+        "Review PR",
         "PR",
     ),
     c("pr.work", "PR: start work task", "PR"),
-    c("pr.forge", "PR: open on forge", "PR"),
+    l("pr.forge", "PR: open on forge", "Open on forge", "PR"),
     c("pr.decline_review", "PR: decline review (remove me)", "PR"),
     c(
         "pr.remove_team_request",
@@ -130,6 +163,15 @@ pub static COMMANDS: &[Command] = &[
         "PR",
     ),
     c("repo.discover", "Discover repos", "Repos"),
+    c("repo.add", "Add repo…", "Repos"),
+    Command {
+        label: Some("Add repo"),
+        ..h("repos.add", "Add repo", "Repos")
+    },
+    Command {
+        label: Some("Discover repos"),
+        ..h("repos.discover", "Discover repos", "Repos")
+    },
     c("diff.prevTurn", "Diff: previous turn", "Diff"),
     c("diff.nextTurn", "Diff: next turn", "Diff"),
     c("diff.prevFile", "Diff: previous file", "Diff"),
@@ -167,7 +209,12 @@ pub static COMMANDS: &[Command] = &[
         "Comments",
     ),
     c("comment.edit", "Comment: edit (pending)", "Comments"),
-    c("comment.delete", "Comment: delete (pending)", "Comments"),
+    l(
+        "comment.delete",
+        "Comment: delete (pending)",
+        "Delete",
+        "Comments",
+    ),
     c("comment.resolve", "Comment: resolve / reopen", "Comments"),
     c("comment.reply", "Comment: reply (new comment)", "Comments"),
     c(
@@ -175,8 +222,18 @@ pub static COMMANDS: &[Command] = &[
         "Comments: send all pending as steering",
         "Comments",
     ),
-    c("comments.tray", "Comments: pending tray", "Comments"),
-    c("comments.note", "Comments: write overall note", "Comments"),
+    l(
+        "comments.tray",
+        "Comments: pending tray",
+        "Comment tray",
+        "Comments",
+    ),
+    l(
+        "comments.note",
+        "Comments: write overall note",
+        "Note",
+        "Comments",
+    ),
     c("task.openHelix", "Open slot / file in Helix", "Task"),
     c("task.openWeb", "Open in web client", "Task"),
     c(
@@ -242,6 +299,7 @@ pub fn enabled(m: &Model, id: &str) -> bool {
                 && !crate::update::queued_seqs(m, &t.task.id.0).is_empty()
         }),
         "task.rename" => target_task(m).is_some(),
+        "task.archiveToggle" => target_task(m).is_some(),
         "task.archive" => target_task(m).is_some_and(|t| t.task.archived_at.is_none()),
         "task.unarchive" => target_task(m).is_some_and(|t| t.task.archived_at.is_some()),
         "task.delete" => target_task(m).is_some_and(|t| t.task.done_at.is_some()),
@@ -252,9 +310,20 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         }
         "task.snooze" => matches!(m.focus_target(), Some(Target::Task(_) | Target::Pr(_))),
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
-        "pr.review" | "pr.work" | "pr.address" | "pr.openWork" | "pr.forge" => {
-            m.pr_target().is_some()
-        }
+        "pr.openWork" | "pr.forge" => m.pr_target().is_some(),
+        // PR contexts only: the list cursor on a PR row (not an open task's linked PR).
+        "pr.review" | "pr.work" => m.pr_in_context().is_some(),
+        // Address feedback only on my own PR, or when a running work task already exists (then it reopens it).
+        "pr.address" => m.pr_in_context().is_some_and(|p| {
+            p.pr.my_role == orch_core::PrRole::Author
+                || crate::update::active_pr_task(
+                    m,
+                    &crate::model::pr_key(p),
+                    orch_core::TaskKind::Work,
+                )
+                .is_some()
+        }),
+        "repos.add" | "repos.discover" => m.list.view == crate::model::ListView::Repos,
         "view.groupByRepo" => matches!(
             m.list.view,
             crate::model::ListView::Tasks | crate::model::ListView::Prs
@@ -280,6 +349,21 @@ mod tests {
     fn ids_are_unique() {
         let ids: HashSet<_> = COMMANDS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), COMMANDS.len());
+    }
+
+    /// Which-key shows `label` (or the title); keep them short like the web client's.
+    #[test]
+    fn which_key_labels_are_short() {
+        for b in crate::keymap::default_bindings() {
+            if b.keys.split_whitespace().count() > 1 {
+                let l = short_label(&b.command).expect("registered");
+                assert!(
+                    l.chars().count() <= LABEL_MAX,
+                    "{} label {l:?} is longer than {LABEL_MAX}",
+                    b.command
+                );
+            }
+        }
     }
 
     #[test]
@@ -319,6 +403,7 @@ mod tests {
             "task.rename",
             "task.archive",
             "task.unarchive",
+            "task.archiveToggle",
             "task.delete",
             "view.showArchived",
             "task.snooze",
