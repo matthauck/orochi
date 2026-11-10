@@ -121,7 +121,7 @@
   <div class="empty">
     <div class="glyph" aria-hidden="true">⌁</div>
     <p class="lead">Welcome</p>
-    <p class="hint">Press <kbd>n</kbd> to start a task, or pick one from the list.</p>
+    <p class="hint">Press <kbd>n</kbd> to start a task.</p>
     <p class="hint"><kbd>⌘K</kbd> search and commands &nbsp; <kbd>?</kbd> keybindings</p>
   </div>
 {:else}
