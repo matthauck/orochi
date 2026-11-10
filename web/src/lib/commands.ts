@@ -11,7 +11,7 @@ import { openTarget } from './nav';
 import { queuedOf } from './interrupt';
 import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
-import { DEFAULT_BINDINGS, type Binding, type Scope } from './keymap';
+import { DEFAULT_BINDINGS, formatKeys, type Binding, type Scope } from './keymap';
 import type { ListMode } from './lists';
 
 export interface Command {
@@ -133,7 +133,7 @@ export const COMMANDS: Command[] = [
     (m): Command => ({
       id: m === 'tasks' ? 'view.tasks' : `view.${m}`,
       title: {
-        inbox: 'Inbox', prs: 'Pull requests (all open, by role)', tasks: 'All tasks', board: 'Board (by turn)', tree: 'Tree (by repo)',
+        inbox: 'Go to Inbox', prs: 'Go to PRs', tasks: 'Go to Tasks', board: 'Board (by turn)', tree: 'Tree (by repo)',
         ignoring: 'Ignoring report (review requests not opened)',
       }[m],
       category: 'View',
@@ -216,7 +216,7 @@ export const COMMANDS: Command[] = [
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },
   { id: 'author.priority', title: 'Toggle priority for PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'priority') },
   // ---- M4: rules ----
-  { id: 'rules.open', title: ':rules — rules and recent firings', category: 'Rules', run: openRules },
+  { id: 'rules.open', title: 'Go to Rules', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'config.reload', title: 'Reload config', category: 'Config', run: () => void reloadConfig() },
   { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },
@@ -288,4 +288,14 @@ export const bindings: Binding[] = DEFAULT_BINDINGS;
 
 export function keysFor(id: string): string[] {
   return bindings.filter((b) => b.command === id).map((b) => b.keys);
+}
+
+/**
+ * Display form of a command's primary key binding for button hints ("" when it is palette-only). Prefers an
+ * unscoped binding, then the first one; always derived from the live table so hints cannot go stale.
+ */
+export function keyHint(id: string): string {
+  const bs = bindings.filter((b) => b.command === id);
+  const b = bs.find((x) => !x.scope) ?? bs[0];
+  return b ? formatKeys(b.keys) : '';
 }

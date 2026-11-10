@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
   import StateBadge from './StateBadge.svelte';
@@ -134,14 +135,14 @@
               {#if task.agent_state === 'running'}
                 <button class="danger" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
               {/if}
-              <button class="done" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => archiveTask(task.id)} title="Stop the agent, free the worktree and archive this task (A)">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Archiving…{:else}Archive{/if}</button>
+              <button class="done" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => archiveTask(task.id)} title="Stop the agent, free the worktree and archive this task ({keyHint('task.archive')})">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Archiving…{:else}Archive{/if}</button>
             {:else}
               {#if task.archived_at}
-                <button onclick={() => unarchiveTask(task.id)} title="Unarchive (U)">Unarchive</button>
+                <button onclick={() => unarchiveTask(task.id)} title="Unarchive">Unarchive</button>
               {:else}
-                <button onclick={() => archiveTask(task.id)} title="Archive (A)">Archive</button>
+                <button onclick={() => archiveTask(task.id)} title="Archive ({keyHint('task.archive')})">Archive</button>
               {/if}
-              <button class="danger" onclick={() => requestDelete(task.id)} title="Delete permanently (X)">Delete…</button>
+              <button class="danger" onclick={() => requestDelete(task.id)} title="Delete permanently">Delete…</button>
             {/if}
           </div>
         </div>

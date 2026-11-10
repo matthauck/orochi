@@ -17,7 +17,7 @@
   const tip = $derived(
     forges
       .map((f) => [
-        `${f.id} (${f.host})${f.me ? ` as @${f.me}` : ''}: ${f.pr_count} open PRs, ${f.interval_secs === 0 ? 'manual sync (Refresh / g R)' : `every ${f.interval_secs}s`}`,
+        `${f.id} (${f.host})${f.me ? ` as @${f.me}` : ''}: ${f.pr_count} open PRs, ${f.interval_secs === 0 ? 'manual sync (Refresh)' : `every ${f.interval_secs}s`}`,
         f.rate_limit ? `rate limit ${f.rate_limit.remaining}/${f.rate_limit.limit}${f.rate_limit.reset ? `, resets ${new Date(f.rate_limit.reset).toLocaleTimeString()}` : ''}` : '',
         f.last_error ? `last error: ${f.last_error}` : '',
         ...f.poll_errors.map((e) => `${e.pr}: ${e.message}`),

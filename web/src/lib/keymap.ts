@@ -17,24 +17,9 @@ export type Scope = 'list' | 'pane' | 'diff' | 'select' | 'comment' | 'pr';
 
 /** Default bindings: keys -> command ids (see commands.ts). User overrides could replace this table. */
 export const DEFAULT_BINDINGS: Binding[] = [
+  // ---- Everywhere ----
   { keys: 'ctrl-k', command: 'palette.open' },
   { keys: 'ctrl-b', command: 'view.toggleList' },
-  { keys: 'g b', command: 'view.toggleList' },
-  { keys: 'space space', command: 'palette.open' },
-  { keys: 'space i', command: 'view.inbox' },
-  { keys: 'space b', command: 'view.board' },
-  { keys: 'space t', command: 'view.tree' },
-  { keys: 'space l', command: 'view.tasks' },
-  { keys: 'space f', command: 'palette.tasks' },
-  { keys: 'space R', command: 'palette.repos' },
-  { keys: 'space r', command: 'task.rename' },
-  { keys: 'ctrl-r', command: 'task.rename' },
-  { keys: 'space p', command: 'palette.prs' },
-  { keys: 'space o', command: 'view.prs' },
-  { keys: 'space u', command: 'rules.open' },
-  { keys: 'space m', command: 'task.set_mode' },
-  { keys: 'space M', command: 'task.set_model' },
-  { keys: 'space e', command: 'task.set_effort' },
   { keys: 'j', command: 'nav.down' },
   { keys: 'k', command: 'nav.up' },
   { keys: 'down', command: 'nav.down' },
@@ -44,66 +29,71 @@ export const DEFAULT_BINDINGS: Binding[] = [
   // Arrow focus moves: left = list, right = the open pane (up / down are j / k above).
   { keys: 'left', command: 'focus.list', scope: 'pane' },
   { keys: 'right', command: 'focus.pane', scope: 'list' },
-  { keys: 'g g', command: 'nav.top' },
-  { keys: 'g e', command: 'nav.bottom' },
   { keys: 'enter', command: 'task.open' },
   { keys: 'n', command: 'task.new' },
-  { keys: '1', command: 'pr.tab.overview', scope: 'pr' },
-  { keys: '2', command: 'pr.tab.files', scope: 'pr' },
-  { keys: '[ f', command: 'pr.file.prev', scope: 'pr' },
-  { keys: '] f', command: 'pr.file.next', scope: 'pr' },
-  { keys: '1', command: 'tab.transcript' },
-  { keys: '2', command: 'tab.diff' },
-  { keys: '3', command: 'task.tab.pr' },
   { keys: 'i', command: 'composer.focus' },
   { keys: 'y', command: 'permission.allow' },
   { keys: 'x', command: 'permission.deny' },
   { keys: 'ctrl-c', command: 'task.interrupt' },
+  { keys: 'A', command: 'task.archive' },
+  { keys: 's', command: 'task.snooze', scope: 'list' },
+  { keys: 's', command: 'task.snooze', scope: 'pane' },
+  { keys: 'u', command: 'pr.toggleSeen' },
+  { keys: '/', command: 'list.filter' },
+  { keys: ':', command: 'cmdline.open' },
+  { keys: 'esc', command: 'pane.back' },
+  { keys: '?', command: 'help.toggle' },
+  { keys: '1', command: 'pr.tab.overview', scope: 'pr' },
+  { keys: '2', command: 'pr.tab.files', scope: 'pr' },
+  { keys: '1', command: 'tab.transcript' },
+  { keys: '2', command: 'tab.diff' },
+  { keys: '3', command: 'task.tab.pr' },
+  { keys: 'ctrl-enter', command: 'comments.send', scope: 'pane' },
+
+  // ---- g = GO somewhere (navigation only) ----
+  { keys: 'g i', command: 'view.inbox' },
+  { keys: 'g t', command: 'view.tasks' },
+  { keys: 'g p', command: 'view.prs' },
+  { keys: 'g u', command: 'rules.open' },
+  { keys: 'g o', command: 'pr.forge' },
+  { keys: 'g g', command: 'nav.top' },
+  { keys: 'g e', command: 'nav.bottom' },
+
+  // ---- space = pickers, plus actions on the thing in front of you (offered only when they apply) ----
+  { keys: 'space space', command: 'palette.open' },
+  { keys: 'space f', command: 'palette.tasks' },
+  { keys: 'space p', command: 'palette.prs' },
+  { keys: 'space r', command: 'task.rename' },
+  { keys: 'space m', command: 'task.set_mode' },
+  { keys: 'space M', command: 'task.set_model' },
+  { keys: 'space e', command: 'task.set_effort' },
+  { keys: 'space a', command: 'pr.address' },
+  { keys: 'space v', command: 'pr.review' },
+  { keys: 'space c', command: 'comments.tray' },
+  { keys: 'space n', command: 'comments.note' },
+
+  // ---- [ / ] = previous / next within the current view ----
+  { keys: '[ f', command: 'pr.file.prev', scope: 'pr' },
+  { keys: '] f', command: 'pr.file.next', scope: 'pr' },
   { keys: '[ t', command: 'diff.prevTurn' },
   { keys: '] t', command: 'diff.nextTurn' },
   { keys: '[ f', command: 'diff.prevFile' },
   { keys: '] f', command: 'diff.nextFile' },
   { keys: '[ h', command: 'diff.prevHunk' },
   { keys: '] h', command: 'diff.nextHunk' },
-  // M2 line comments. `s` is scoped: snooze in the list, send-comment on a focused comment.
+  { keys: '[ c', command: 'comment.prev', scope: 'diff' },
+  { keys: '] c', command: 'comment.next', scope: 'diff' },
+
+  // ---- Diff + line comments (scoped; `s` above is snooze in the list, send-comment on a focused comment) ----
   { keys: 'v', command: 'diff.select', scope: 'diff' },
   { keys: 'c', command: 'diff.comment', scope: 'diff' },
   { keys: 'f', command: 'diff.freeze', scope: 'diff' },
   { keys: 'esc', command: 'diff.cancel', scope: 'select' },
-  { keys: '[ c', command: 'comment.prev', scope: 'diff' },
-  { keys: '] c', command: 'comment.next', scope: 'diff' },
   { keys: 's', command: 'comment.send', scope: 'comment' },
   { keys: 'e', command: 'comment.edit', scope: 'comment' },
   { keys: 'd d', command: 'comment.delete', scope: 'comment' },
   { keys: 'r', command: 'comment.resolve', scope: 'comment' },
   { keys: 'R', command: 'comment.reply', scope: 'comment' },
-  { keys: 'ctrl-enter', command: 'comments.send', scope: 'pane' },
-  { keys: 'space c', command: 'comments.tray' },
-  { keys: 'space n', command: 'comments.note' },
-  { keys: 'A', command: 'task.archive' },
-  { keys: 'U', command: 'task.unarchive' },
-  { keys: 'X', command: 'task.delete' },
-  { keys: 'g a', command: 'view.showArchived' },
-  { keys: 's', command: 'task.snooze', scope: 'list' },
-  { keys: 's', command: 'task.snooze', scope: 'pane' },
-  // PR inbox: triage from the list or the open PR.
-  { keys: 'u', command: 'pr.toggleSeen' },
-  { keys: 'S', command: 'view.sort' },
-  { keys: 'g t', command: 'prs.table' },
-  { keys: 'g R', command: 'forge.poll' },
-  { keys: 'z a', command: 'inbox.toggle_group' },
-  { keys: 'g r', command: 'pr.refresh' },
-  { keys: 'space v', command: 'pr.review' },
-  { keys: 'space a', command: 'pr.address' },
-  { keys: 'g o', command: 'pr.forge' },
-  { keys: 'g d', command: 'pr.decline_review' },
-  { keys: 'g x', command: 'pr.remove_team_request' },
-  { keys: '*', command: 'author.watch' },
-  { keys: 'm', command: 'author.mute' },
-  { keys: '/', command: 'list.filter' },
-  { keys: ':', command: 'cmdline.open' },
-  { keys: 'esc', command: 'pane.back' },
-  { keys: '?', command: 'help.toggle' },
 ];
 
 const NAMED: Record<string, string> = {
@@ -152,6 +142,7 @@ export class SequenceMatcher {
   private buf: string[] = [];
   private table: Array<{ tokens: string[]; b: Binding }> = [];
   private scopes: readonly string[] | undefined;
+  private available: ((command: string) => boolean) | undefined;
 
   constructor(bindings: Binding[]) {
     this.setBindings(bindings);
@@ -175,12 +166,13 @@ export class SequenceMatcher {
    * `pending` with `exact` set; the caller fires `exact` on timeout via `flush()`.
    * A key that breaks a pending sequence is retried as the start of a fresh sequence (vim-style).
    */
-  feed(key: string, scopes?: readonly string[]): MatchResult {
+  feed(key: string, scopes?: readonly string[], available?: (command: string) => boolean): MatchResult {
     this.scopes = scopes;
+    this.available = available;
     const r = this.step([...this.buf, key]);
     if (r.kind === 'none' && this.buf.length > 0) {
       this.buf = [];
-      return this.feed(key, scopes);
+      return this.feed(key, scopes, available);
     }
     return r;
   }
@@ -189,12 +181,18 @@ export class SequenceMatcher {
    * Bindings live for the current scopes, most specific first. `undefined` scopes = no filtering
    * (every binding live, table order). Otherwise unscoped bindings are always live, scoped ones only when
    * their scope is listed; earlier scopes in the list outrank later ones, and any scope outranks none.
+   * When `available` was given, multi-key bindings whose command is unavailable are dead too (so a prefix with
+   * no live continuation is not a prefix at all). Single-key bindings are never filtered that way: their
+   * handlers decide for themselves whether to swallow the key.
    */
   private live(): Array<{ tokens: string[]; b: Binding }> {
     const sc = this.scopes;
-    if (!sc) return this.table;
+    const av = this.available;
+    let t = this.table;
+    if (av) t = t.filter((x) => x.tokens.length === 1 || av(x.b.command));
+    if (!sc) return t;
     const rank = (b: Binding) => (b.scope ? sc.indexOf(b.scope) : sc.length);
-    return this.table.filter((t) => !t.b.scope || sc.includes(t.b.scope)).sort((a, b) => rank(a.b) - rank(b.b));
+    return t.filter((x) => !x.b.scope || sc.includes(x.b.scope)).sort((a, b) => rank(a.b) - rank(b.b));
   }
 
   /** Timeout: fire the exact match for the pending buffer, if any. */

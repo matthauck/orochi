@@ -17,7 +17,7 @@
 
 {#if s.any}
   <span class="rb">
-    <button class="r" onclick={go} disabled={working} aria-busy={working} title="Refresh PRs from the forge now (g R)">
+    <button class="r" onclick={go} disabled={working} aria-busy={working} title="Refresh PRs from the forge now">
       <span class="ic" class:spin={working} aria-hidden="true">↻</span>{#if !compact}<span>{working ? 'Syncing…' : 'Refresh'}</span>{/if}
     </button>
     <span class="when" aria-live="polite">{label}</span>

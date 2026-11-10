@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { diffCtl, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui, setTab } from '../lib/app.svelte';
   import { COMMANDS, keysFor, runCommand } from '../lib/commands';
-  import { fuzzyFilter } from '../lib/fuzzy';
+  import { fuzzyFilterFields, highlightRuns } from '../lib/fuzzy';
   import { formatKeys } from '../lib/keymap';
   import type { PaletteScope } from '../lib/app.svelte';
 
@@ -11,6 +11,10 @@
     label: string;
     detail: string;
     keys?: string;
+    /** Searchable fields; the best-matching one is highlighted. Default: [label, detail]. */
+    fields?: string[];
+    /** PR rows: the detail line is rendered as separately highlightable parts (fields = [title, ref, @login]). */
+    pr?: { ref: string; login: string; extra: string };
     /** Run without closing the palette (person toggles). */
     keepOpen?: boolean;
     run: () => void;
@@ -48,7 +52,7 @@
   const fileEntries = $derived(
     ui.taskId
       ? ui.diffFiles.map((p): Entry => ({
-          kind: 'file', label: p, detail: 'jump to diff',
+          kind: 'file', label: p, detail: 'jump to diff', fields: [p],
           run: () => { setTab('diff'); setTimeout(() => diffCtl.scrollToFile?.(p), 200); },
         }))
       : [],
@@ -59,8 +63,10 @@
       .filter((p) => p.state === 'open')
       .sort((a, b) => (a.last_activity < b.last_activity ? 1 : -1))
       .map((p): Entry => ({
-        kind: 'pr', label: `#${p.number} ${p.title}`,
-        detail: `${p.owner}/${p.repo} · @${p.author}${p.group ? ` · ${p.group.replace('_', ' ')}` : ''}`,
+        kind: 'pr', label: p.title,
+        detail: '',
+        fields: [p.title, `${p.owner}/${p.repo}#${p.number}`, `@${p.author}`],
+        pr: { ref: `${p.owner}/${p.repo}#${p.number}`, login: `@${p.author}`, extra: p.group ? p.group.replace('_', ' ') : '' },
         run: () => openPr(p),
       })),
   );
@@ -68,7 +74,7 @@
     const logins = new Set<string>(store.people.map((p) => p.login));
     for (const p of Object.values(store.prs)) logins.add(p.author.toLowerCase());
     return [...logins].sort().map((l): Entry => ({
-      kind: 'person', label: `@${l}`, detail: tagsOf(l).join(', ') || 'no tags',
+      kind: 'person', label: `@${l}`, fields: [`@${l}`], detail: tagsOf(l).join(', ') || 'no tags',
       keepOpen: true, run: () => { person = l; query = ''; },
     }));
   });
@@ -82,20 +88,24 @@
     }));
   });
 
-  const text = (e: Entry) => `${e.label} ${e.detail}`;
-  const results = $derived.by((): Entry[] => {
+  interface Row { e: Entry; field: number; indices: number[] }
+  const fieldsOf = (e: Entry) => e.fields ?? [e.label, e.detail];
+  const rank = (entries: Entry[], q: string, limit: number): Row[] =>
+    fuzzyFilterFields(entries, q, fieldsOf, limit).map((r) => ({ e: r.item, field: r.match.field, indices: r.match.indices }));
+  const plain = (entries: Entry[]): Row[] => entries.map((e) => ({ e, field: 0, indices: [] }));
+  const results = $derived.by((): Row[] => {
     const q = query.trim();
     switch (scope) {
-      case 'commands': return fuzzyFilter(commandEntries, q, text, 80).map((r) => r.item);
-      case 'tasks': return fuzzyFilter(taskEntries, q, text, 80).map((r) => r.item);
-      case 'repos': return fuzzyFilter(repoEntries, q, text, 80).map((r) => r.item);
-      case 'files': return fuzzyFilter(fileEntries, q, (e) => e.label, 80).map((r) => r.item);
-      case 'prs': return fuzzyFilter(prEntries, q, (e) => `${e.label} ${e.detail}`, 80).map((r) => r.item);
+      case 'commands': return rank(commandEntries, q, 80);
+      case 'tasks': return rank(taskEntries, q, 80);
+      case 'repos': return rank(repoEntries, q, 80);
+      case 'files': return rank(fileEntries, q, 80);
+      case 'prs': return rank(prEntries, q, 80);
       case 'people':
-        return person ? personActions : fuzzyFilter(peopleEntries, q, (e) => e.label, 80).map((r) => r.item);
+        return person ? plain(personActions) : rank(peopleEntries, q, 80);
       default: {
-        if (!q) return [...commandEntries.slice(0, 8), ...taskEntries.slice(0, 8), ...repoEntries.slice(0, 4)];
-        return fuzzyFilter([...commandEntries, ...taskEntries, ...repoEntries, ...prEntries], q, text, 60).map((r) => r.item);
+        if (!q) return plain([...commandEntries.slice(0, 8), ...taskEntries.slice(0, 8), ...repoEntries.slice(0, 4)]);
+        return rank([...commandEntries, ...taskEntries, ...repoEntries, ...prEntries], q, 60);
       }
     }
   });
@@ -133,7 +143,7 @@
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     else if (e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'))) { e.preventDefault(); sel = Math.min(results.length - 1, sel + 1); scrollSel(); }
     else if (e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'))) { e.preventDefault(); sel = Math.max(0, sel - 1); scrollSel(); }
-    else if (e.key === 'Enter') { e.preventDefault(); choose(results[sel]); }
+    else if (e.key === 'Enter') { e.preventDefault(); choose(results[sel]?.e); }
     else if (e.key === 'Backspace' && query === '' && person) { person = null; }
     else if (e.key === 'Backspace' && query === '' && scope !== 'all' && ui.palette.scope === 'all') { scope = 'all'; }
   }
@@ -152,12 +162,20 @@
       <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? 'Search commands, tasks, repos, PRs…   > commands  # PRs  @ people  / files' : person ? 'Choose an action (backspace to go back)' : 'Type to filter…'} spellcheck="false" autocomplete="off" />
     </div>
     <div class="list" bind:this={list} role="listbox">
-      {#each results as r, i}
+      {#snippet hl(text: string, field: number, row: Row)}
+        {#if row.field === field && row.indices.length > 0}{#each highlightRuns(text, row.indices) as run}{#if run.hit}<mark>{run.text}</mark>{:else}{run.text}{/if}{/each}{:else}{text}{/if}
+      {/snippet}
+      {#each results as row, i}
+        {@const r = row.e}
         <div class="item" role="option" tabindex="-1" aria-selected={i === sel} onmousemove={() => (sel = i)} onclick={() => choose(r)} onkeydown={() => {}}>
           <span class="kind k-{r.kind}">{r.kind}</span>
-          <span class="label">{r.label}</span>
-          <span class="detail">{r.detail}</span>
-          {#if r.keys}<kbd>{r.keys}</kbd>{/if}
+          <span class="label">{@render hl(r.label, 0, row)}</span>
+          {#if r.pr}
+            <span class="detail">{@render hl(r.pr.ref, 1, row)} · {@render hl(r.pr.login, 2, row)}{r.pr.extra ? ` · ${r.pr.extra}` : ''}</span>
+          {:else}
+            <span class="detail">{@render hl(r.detail, 1, row)}</span>
+          {/if}
+          {#if r.keys}<kbd class="keys">{r.keys}</kbd>{/if}
         </div>
       {:else}
         <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'files' && !ui.taskId ? 'Open a task first.' : 'No matches.'}</div>
@@ -179,5 +197,7 @@
   .k-command { color: var(--accent); } .k-task { color: var(--ok); } .k-repo { color: var(--warn); }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail { color: var(--fg-faint); font-size: var(--fs-xs); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  mark { background: transparent; color: var(--accent); font-weight: 700; }
+  .keys { margin-left: auto; flex-shrink: 0; }
   .none { padding: var(--sp-5); color: var(--fg-faint); text-align: center; }
 </style>

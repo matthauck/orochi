@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { keyHint } from '../lib/commands';
   import {
     loadPr, openOrStartPrTask, openSnoozePicker, openTask, refreshPr, requestDeclineReview, requestRemoveTeamRequest, setPrSeen, startPrTask, store, tagsOf, toggleTag, ui,
   } from '../lib/app.svelte';
@@ -171,37 +172,37 @@
         </div>
       {/if}
       <div class="actions">
-        {#if view?.html_url}<a class="btn" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge (g o)">Open on {ref.forge === 'github' ? 'GitHub' : ref.forge} ↗</a>{/if}
+        {#if view?.html_url}<a class="btn" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge ({keyHint('pr.forge')})">Open on {ref.forge === 'github' ? 'GitHub' : ref.forge} ↗</a>{/if}
         {#if embedded}
           <!-- the task this PR belongs to is already open: no review / work launchers here -->
         {:else if mine}
           {#if openWork}
-            <button class="primary" onclick={() => start('work')} title="Open the running work session on this PR">Open work session <kbd>␣a</kbd></button>
+            <button class="primary" onclick={() => start('work')} title="Open the running work session on this PR">Open work session {#if keyHint('pr.address')}<kbd>{keyHint('pr.address')}</kbd>{/if}</button>
           {:else}
-            <button class="primary" disabled={busy || noRepo} title={tip || 'Work task on the PR branch with the open feedback in the prompt'} onclick={() => start('work')}>{label('work')} <kbd>␣a</kbd></button>
+            <button class="primary" disabled={busy || noRepo} title={tip || 'Work task on the PR branch with the open feedback in the prompt'} onclick={() => start('work')}>{label('work')} {#if keyHint('pr.address')}<kbd>{keyHint('pr.address')}</kbd>{/if}</button>
           {/if}
           <button disabled={busy || noRepo} title={openReview ? 'Open the running self-review' : tip} onclick={() => start('review')}>{label('review')}</button>
         {:else}
           {#if openReview}
-            <button class="primary" onclick={() => start('review')} title="Open the running review session on this PR">Open review <kbd>␣v</kbd></button>
+            <button class="primary" onclick={() => start('review')} title="Open the running review session on this PR">Open review {#if keyHint('pr.review')}<kbd>{keyHint('pr.review')}</kbd>{/if}</button>
             <button class="ghost" disabled={busy || noRepo} title={tip || 'Start a second review task'} onclick={() => start('review', true)}>New review</button>
           {:else}
-            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>{label('review')} <kbd>␣v</kbd></button>
+            <button class="primary" disabled={busy || noRepo} title={tip || 'Read-only review task; findings stay in the task'} onclick={() => start('review')}>{label('review')} {#if keyHint('pr.review')}<kbd>{keyHint('pr.review')}</kbd>{/if}</button>
           {/if}
           <button disabled={busy || noRepo} title={openWork ? 'Open the running work session' : tip} onclick={() => start('work')}>{label('work')}</button>
         {/if}
-        <button class="ghost" onclick={openSnoozePicker} title="Snooze (s)">Snooze… <kbd>s</kbd></button>
-        <button class="ghost" onclick={() => view && setPrSeen(ref, !!view.unseen)} title="Toggle seen (u)">{view?.unseen ? 'Mark seen' : 'Mark unread'} <kbd>u</kbd></button>
+        <button class="ghost" onclick={openSnoozePicker} title="Snooze ({keyHint('task.snooze')})">Snooze… <kbd>{keyHint('task.snooze')}</kbd></button>
+        <button class="ghost" onclick={() => view && setPrSeen(ref, !!view.unseen)} title="Toggle seen ({keyHint('pr.toggleSeen')})">{view?.unseen ? 'Mark seen' : 'Mark unread'} <kbd>{keyHint('pr.toggleSeen')}</kbd></button>
         {#if rrActions.decline}
-          <button class="ghost" onclick={() => requestDeclineReview(ref)} title="Remove me from the requested reviewers on GitHub (g d)">Decline review <kbd>g d</kbd></button>
+          <button class="ghost" onclick={() => requestDeclineReview(ref)} title="Remove me from the requested reviewers on GitHub">Decline review</button>
         {/if}
         {#each rrActions.teams as t (t)}
-          <button class="ghost" onclick={() => requestRemoveTeamRequest(ref, t)} title="Remove team/{t} from the requested reviewers: it leaves your teammates' inboxes too (g x)">Remove team/{t} <kbd>g x</kbd></button>
+          <button class="ghost" onclick={() => requestRemoveTeamRequest(ref, t)} title="Remove team/{t} from the requested reviewers: it leaves your teammates' inboxes too">Remove team/{t}</button>
         {/each}
-        <button class="ghost" disabled={busy} onclick={refresh} title="Re-fetch just this PR from the forge (g r)">Refresh <kbd>g r</kbd></button>
+        <button class="ghost" disabled={busy} onclick={refresh} title="Re-fetch just this PR from the forge">Refresh</button>
         {#if author}
           <button class="ghost" onclick={() => toggleTag(author, 'watch')} title="Watch this author: their PRs show up in the inbox (*)">{authorTags.includes('watch') ? 'Unwatch' : 'Watch'} @{author}</button>
-          <button class="ghost" onclick={() => toggleTag(author, 'mute')} title="Mute this author (m)">{authorTags.includes('mute') ? 'Unmute' : 'Mute'}</button>
+          <button class="ghost" onclick={() => toggleTag(author, 'mute')} title="Mute this author">{authorTags.includes('mute') ? 'Unmute' : 'Mute'}</button>
         {/if}
       </div>
       {#if sessions.length && !embedded}

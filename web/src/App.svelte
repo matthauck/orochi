@@ -60,15 +60,6 @@
       else openPalette('all');
       return;
     }
-    // Cmd-R is the browser's reload on macOS: leave it alone.
-    if (key === 'ctrl-r' && e.metaKey) return;
-    // ctrl-r renames the task, also from the composer (on macOS ctrl-r does not reload).
-    if (key === 'ctrl-r') {
-      e.preventDefault();
-      if (modalOpen() || e.repeat || (e.target as HTMLElement | null)?.classList?.contains('rename')) return;
-      fire('task.rename');
-      return;
-    }
     if (modalOpen()) {
       if (key === 'esc' || (key === '?' && ui.help && !isTyping(e.target))) {
         // modals handle their own esc; help closes here
@@ -97,7 +88,7 @@
     } else doubleEsc.reset();
 
     clearTimeout(timer);
-    const r = matcher.feed(key, activeScopes());
+    const r = matcher.feed(key, activeScopes(), (id) => REGISTRY.get(id)?.when?.() ?? true);
     if (r.kind === 'match') {
       which = null;
       fire(r.command, e);
@@ -190,7 +181,7 @@
   <main class="pane"><TaskPane /></main>
 
   <footer class="status">
-    <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>^R</kbd> rename <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>
+    <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>s</kbd> snooze <kbd>g</kbd> go <kbd>space</kbd> pick/act <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>
     <span class="spacer"></span>
     <ForgeChip full />
   </footer>

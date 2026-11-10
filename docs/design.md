@@ -317,10 +317,11 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 |---|---|
 | `j` `k` (or `↓` `↑`) · `gg` `ge` (or `Home` `End`) · `/` | move · top / bottom · filter |
 | `←` · `→` | web: focus the list · focus the open pane |
+| `g` + `i` `t` `p` `u` `o` | **go** (navigation only): inbox · tasks · PRs · rules · open the current PR on the forge |
 | `space space` / `ctrl-k` | command palette |
-| `space i` · `space b` · `space t` | inbox · board · tree |
-| `space f` · `space R` · `space p` | task finder · repo picker · PR finder |
-| `ctrl-r` · `space r` | rename the task (inline in the web header, a one-line input in the TUI) |
+| `space f` · `space p` | **pick**: task finder · PR finder |
+| `space r` `m` `M` `e` | **act** on the current task: rename (inline in the web header, a one-line input in the TUI) · permission mode · model · effort |
+| `space a` `v` · `space c` `n` | act on the current PR: address feedback / review session · comment tray / note |
 | `n` | new task: repo picker, then prompt |
 | `enter` | open task |
 | `1` `2` | transcript · diff tab |
@@ -332,9 +333,11 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `f` | freeze / unfreeze live diff updates (also automatic while a comment editor is open) |
 | `ctrl-enter` | send pending comments as steering |
 | `o` · `w` | open in Helix · open in web |
-| `s` · `*` · `m` | snooze · watch author · mute author |
-| `A` | archive: stop the agent, release the slot, hide the task (`U` unarchives) |
+| `s` · `u` | snooze · toggle seen / unread |
+| `A` | archive: stop the agent, release the slot, hide the task |
 | `:` | command line (`:push`, `:pr open`, `:rules`, `:slot reset`) |
+
+One rule per prefix: `g` goes somewhere, `space` picks or acts on what is in front of you, `[` / `]` step within the current view. The web client's which-key popup after a prefix lists only the continuations that apply right now (live scope and the command's `when`); a prefix with nothing live is not a prefix. Everything that lost a key (unarchive, delete, show archived, sort, poll, watch / mute, decline review, refresh a PR, board, tree) is reachable from the palette, which shows each command's binding right-aligned. The web client has been simplified first; `orch tui` still carries the older table until it is synced.
 
 Keybindings are configurable in `keys.toml`, mapping keys to command ids.
 

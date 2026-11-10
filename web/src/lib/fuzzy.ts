@@ -6,7 +6,7 @@ export interface FuzzyMatch {
   indices: number[];
 }
 
-const isBoundary = (c: string) => /[\s/_\-.:>]/.test(c);
+const isBoundary = (c: string) => /[\s/_\-.:>#@]/.test(c);
 
 export function fuzzyMatch(query: string, text: string): FuzzyMatch | null {
   if (!query) return { score: 0, indices: [] };
@@ -49,4 +49,52 @@ export function fuzzyFilter<T>(
   });
   if (query) out.sort((a, b) => b.match.score - a.match.score || a.i - b.i);
   return out.slice(0, limit);
+}
+
+export interface FieldMatch {
+  score: number;
+  /** Index into the `fields` array of the field that matched best. */
+  field: number;
+  /** Matched character indices within that field. */
+  indices: number[];
+}
+
+/** Match `query` against several fields and return the best one (so highlighting can follow the field that matched). */
+export function fuzzyBest(query: string, fields: readonly string[]): FieldMatch | null {
+  if (!query) return { score: 0, field: 0, indices: [] };
+  let best: FieldMatch | null = null;
+  fields.forEach((text, field) => {
+    const m = fuzzyMatch(query, text);
+    if (m && (!best || m.score > best.score)) best = { score: m.score, field, indices: m.indices };
+  });
+  return best;
+}
+
+/** Like `fuzzyFilter`, but each item has several fields; the result says which field matched and where. */
+export function fuzzyFilterFields<T>(
+  items: T[],
+  query: string,
+  fields: (item: T) => readonly string[],
+  limit = 100,
+): Array<{ item: T; match: FieldMatch }> {
+  const out: Array<{ item: T; match: FieldMatch; i: number }> = [];
+  items.forEach((item, i) => {
+    const m = fuzzyBest(query, fields(item));
+    if (m) out.push({ item, match: m, i });
+  });
+  if (query) out.sort((a, b) => b.match.score - a.match.score || a.i - b.i);
+  return out.slice(0, limit);
+}
+
+/** Split `text` into runs, flagging the characters at `indices` as matched (for highlighting). */
+export function highlightRuns(text: string, indices: readonly number[]): Array<{ text: string; hit: boolean }> {
+  const hit = new Set(indices);
+  const runs: Array<{ text: string; hit: boolean }> = [];
+  for (let i = 0; i < text.length; i++) {
+    const h = hit.has(i);
+    const last = runs[runs.length - 1];
+    if (last && last.hit === h) last.text += text[i];
+    else runs.push({ text: text[i], hit: h });
+  }
+  return runs;
 }

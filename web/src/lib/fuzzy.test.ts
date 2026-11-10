@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fuzzyFilter, fuzzyMatch } from './fuzzy';
+import { fuzzyBest, fuzzyFilter, fuzzyFilterFields, fuzzyMatch, highlightRuns } from './fuzzy';
 
 describe('fuzzyMatch', () => {
   it('matches subsequences case-insensitively and returns indices', () => {
@@ -36,5 +36,38 @@ describe('fuzzyFilter', () => {
   });
   it('respects the limit', () => {
     expect(fuzzyFilter(cmds, '', (s) => s, 2)).toHaveLength(2);
+  });
+});
+
+describe('fuzzyBest / fuzzyFilterFields', () => {
+  const prs = [
+    { title: 'Fix flaky retry test', ref: 'acme/api#12', login: '@alice' },
+    { title: 'Bump deps', ref: 'acme/web#7', login: '@matthauck' },
+    { title: 'Tidy readme', ref: 'acme/docs#99', login: '@bob' },
+  ];
+  const fields = (p: (typeof prs)[number]) => [p.title, p.ref, p.login];
+  it('reports which field matched and the indices inside it', () => {
+    expect(fuzzyBest('mhau', ['Bump deps', 'acme/web#7', '@matthauck'])).toMatchObject({ field: 2, indices: [1, 5, 6, 7] });
+    expect(fuzzyBest('web#7', ['Bump deps', 'acme/web#7', '@x'])).toMatchObject({ field: 1 });
+    expect(fuzzyBest('zzz', ['a', 'b'])).toBeNull();
+    expect(fuzzyBest('', ['a'])).toEqual({ score: 0, field: 0, indices: [] });
+  });
+  it('ranks an author by login, full or partial', () => {
+    expect(fuzzyFilterFields(prs, 'matthauck', fields)[0].item.login).toBe('@matthauck');
+    expect(fuzzyFilterFields(prs, 'mhau', fields).map((r) => r.item.login)).toEqual(['@matthauck']);
+  });
+  it('matches owner/repo#number and titles', () => {
+    expect(fuzzyFilterFields(prs, 'acme/api#12', fields)[0].item.title).toBe('Fix flaky retry test');
+    expect(fuzzyFilterFields(prs, 'readme', fields)[0].match.field).toBe(0);
+  });
+});
+
+describe('highlightRuns', () => {
+  it('splits text into matched and unmatched runs', () => {
+    expect(highlightRuns('New Task', [0, 4, 7])).toEqual([
+      { text: 'N', hit: true }, { text: 'ew ', hit: false }, { text: 'T', hit: true }, { text: 'as', hit: false }, { text: 'k', hit: true },
+    ]);
+    expect(highlightRuns('abc', [])).toEqual([{ text: 'abc', hit: false }]);
+    expect(highlightRuns('', [])).toEqual([]);
   });
 });

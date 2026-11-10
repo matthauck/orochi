@@ -24,7 +24,7 @@ describe('SequenceMatcher', () => {
   it('matches multi-key sequences', () => {
     const k = m();
     expect(k.feed('space').kind).toBe('pending');
-    expect(k.feed('i')).toMatchObject({ kind: 'match', command: 'view.inbox' });
+    expect(k.feed('f')).toMatchObject({ kind: 'match', command: 'palette.tasks' });
     expect(k.feed('g').kind).toBe('pending');
     expect(k.feed('g')).toMatchObject({ kind: 'match', command: 'nav.top' });
     expect(k.feed(']').kind).toBe('pending');
@@ -125,7 +125,7 @@ describe('formatKeys', () => {
   it('compacts single-char sequences', () => {
     expect(formatKeys('g g')).toBe('gg');
     expect(formatKeys('[ t')).toBe('[t');
-    expect(formatKeys('space i')).toBe('space i');
+    expect(formatKeys('space f')).toBe('space f');
     expect(formatKeys('ctrl-k')).toBe('⌃k');
   });
 });
@@ -140,31 +140,84 @@ describe('task settings commands', () => {
   });
 });
 
-describe('M4 rules binding', () => {
-  it('y / x stay permission keys; space u opens rules', () => {
-    expect(m().feed('y', ['list'])).toMatchObject({ kind: 'match', command: 'permission.allow' });
-    expect(m().feed('x', ['pane'])).toMatchObject({ kind: 'match', command: 'permission.deny' });
-    expect(m().feed('e', ['list']).kind).toBe('none');
-    const k = m();
-    k.feed('space');
-    expect(k.feed('u')).toMatchObject({ kind: 'match', command: 'rules.open' });
+const feedSeq = (scopes: string[] | undefined, ...ks: string[]) => {
+  const k = m();
+  let r = k.feed(ks[0], scopes);
+  for (const x of ks.slice(1)) r = k.feed(x, scopes);
+  return r;
+};
+
+describe('g = go', () => {
+  it('maps navigation only', () => {
+    expect(feedSeq(undefined, 'g', 'i')).toMatchObject({ command: 'view.inbox' });
+    expect(feedSeq(undefined, 'g', 't')).toMatchObject({ command: 'view.tasks' });
+    expect(feedSeq(undefined, 'g', 'p')).toMatchObject({ command: 'view.prs' });
+    expect(feedSeq(undefined, 'g', 'u')).toMatchObject({ command: 'rules.open' });
+    expect(feedSeq(undefined, 'g', 'o')).toMatchObject({ command: 'pr.forge' });
+    expect(feedSeq(undefined, 'g', 'g')).toMatchObject({ command: 'nav.top' });
+    expect(feedSeq(undefined, 'g', 'e')).toMatchObject({ command: 'nav.bottom' });
+  });
+  it('every g binding is navigation; g r is left free for the repos page', () => {
+    const nav = new Set(['view.inbox', 'view.tasks', 'view.prs', 'rules.open', 'pr.forge', 'nav.top', 'nav.bottom']);
+    for (const b of DEFAULT_BINDINGS.filter((x) => x.keys.startsWith('g '))) expect(nav.has(b.command), b.keys).toBe(true);
+    expect(feedSeq(['list'], 'g', 'r').kind).toBe('none');
   });
 });
 
-describe('archive / delete bindings', () => {
-  it('maps A / U / X / space A / g a to the archive commands', () => {
-    const feed = (...ks: string[]) => {
-      const k = m();
-      let r = k.feed(ks[0]);
-      for (const x of ks.slice(1)) r = k.feed(x);
-      return r;
+describe('space = pickers and actions', () => {
+  it('pickers and the actions on the thing in front of you', () => {
+    const want: Record<string, string> = {
+      space: 'palette.open', f: 'palette.tasks', p: 'palette.prs', r: 'task.rename', m: 'task.set_mode', M: 'task.set_model',
+      e: 'task.set_effort', a: 'pr.address', v: 'pr.review', c: 'comments.tray', n: 'comments.note',
     };
-    expect(feed('U')).toMatchObject({ kind: 'match', command: 'task.unarchive' });
-    expect(feed('X')).toMatchObject({ kind: 'match', command: 'task.delete' });
-    expect(feed('A')).toMatchObject({ kind: 'match', command: 'task.archive' });
-    expect(feed('g', 'a')).toMatchObject({ kind: 'match', command: 'view.showArchived' });
-    // lowercase keys keep their old meaning
-    expect(feed('space', 'a')).toMatchObject({ command: 'pr.address' });
+    for (const [key, command] of Object.entries(want)) expect(feedSeq(['list'], 'space', key), key).toMatchObject({ command });
+  });
+});
+
+describe('removed bindings stay removed', () => {
+  it('are palette-only now', () => {
+    const gone = ['g b', 'space i', 'space b', 'space t', 'space l', 'space o', 'space u', 'space R', 'g a', 'U', 'X', 'S', 'g R', 'z a', 'g r', 'g d', 'g x', '*', 'm', 'ctrl-r'];
+    const have = new Set(DEFAULT_BINDINGS.map((b) => b.keys));
+    for (const k of gone) expect(have.has(k), k).toBe(false);
+    expect(DEFAULT_BINDINGS.some((b) => b.command === 'prs.table')).toBe(false);
+  });
+  it('y / x stay permission keys, A archives', () => {
+    expect(m().feed('y', ['list'])).toMatchObject({ kind: 'match', command: 'permission.allow' });
+    expect(m().feed('x', ['pane'])).toMatchObject({ kind: 'match', command: 'permission.deny' });
+    expect(m().feed('A')).toMatchObject({ command: 'task.archive' });
+  });
+});
+
+describe('availability-filtered prefixes', () => {
+  it('a prefix with no live continuation is not a prefix, and does not swallow the key', () => {
+    const none = () => false;
+    // `z` has no bindings; `d` is only live in the comment scope; `space` with nothing available is dead
+    expect(m().feed('d', ['comment'], none).kind).toBe('none');
+    expect(m().feed('space', ['list'], (c) => c === 'palette.tasks').kind).toBe('pending');
+    const k = m();
+    expect(k.feed('space', ['list'], (c) => c.startsWith('nothing')).kind).toBe('none');
+    // the next key then acts on its own
+    expect(k.feed('j', ['list'], none)).toMatchObject({ kind: 'match', command: 'nav.down' });
+  });
+  it('only available continuations are offered and reachable', () => {
+    const av = (c: string) => c === 'view.inbox';
+    const r = m().feed('g', ['list'], av);
+    expect(r.kind).toBe('pending');
+    if (r.kind !== 'pending') return;
+    expect(nextKeys(r.keys, r.candidates, (c) => c, av)).toEqual([{ key: 'i', label: 'view.inbox' }]);
+    const k = m();
+    k.feed('g', ['list'], av);
+    expect(k.feed('t', ['list'], av).kind).toBe('none');
+  });
+  it('space actions need their command to apply', () => {
+    const noTask = (c: string) => c !== 'task.rename' && !c.startsWith('task.set_');
+    const r = m().feed('space', ['list'], noTask);
+    expect(r.kind).toBe('pending');
+    if (r.kind !== 'pending') return;
+    const keys = nextKeys(r.keys, r.candidates, (c) => c, noTask).map((x) => x.key);
+    expect(keys).toContain('f');
+    expect(keys).not.toContain('r');
+    expect(keys).not.toContain('m');
   });
 });
 

@@ -206,7 +206,7 @@
               {/each}
             </div>
             {#if ui.listMode === 'prs'}
-              <label class="mi"><input type="checkbox" checked={ui.prTable} onchange={() => setPrTable(!ui.prTable)} /> Table in the main pane <span class="sub">g t</span></label>
+              <label class="mi"><input type="checkbox" checked={ui.prTable} onchange={() => setPrTable(!ui.prTable)} /> Table in the main pane</label>
             {/if}
             {#if hosts.length > 1}
               <div class="grp" role="group" aria-label="Host"><span class="lbl">Host</span>
@@ -277,14 +277,14 @@
             <p class="hint">The first poll hasn't finished, so PRs may still show up here.</p>
           {:else if emptyInbox.kind === 'sync_failed'}
             <p class="lead">Can't confirm inbox zero.</p>
-            <p class="hint">The last sync with {emptyInbox.hosts.join(', ')} failed{emptyInbox.error ? `: ${emptyInbox.error}` : ''}. Retry with Refresh (g R).</p>
+            <p class="hint">The last sync with {emptyInbox.hosts.join(', ')} failed{emptyInbox.error ? `: ${emptyInbox.error}` : ''}. Retry with Refresh.</p>
           {:else}
             <p class="lead"><strong>Inbox zero.</strong> Nothing needs you right now.</p>
-            <p class="hint">{#if emptyInbox.prs}Review requests (yours, and your teams') and agents waiting on you land here. <kbd>space</kbd> <kbd>o</kbd> lists every open PR.{:else}Agents waiting on you land here. No forge is configured, so PRs aren't tracked (see the README).{/if}</p>
+            <p class="hint">{#if emptyInbox.prs}Review requests (yours, and your teams') and agents waiting on you land here. <kbd>g</kbd> <kbd>p</kbd> lists every open PR.{:else}Agents waiting on you land here. No forge is configured, so PRs aren't tracked (see the README).{/if}</p>
           {/if}
         {:else if ui.listMode === 'prs'}
           <p class="lead">No open pull requests mirrored yet.</p>
-          <p class="hint">{store.forge.length ? 'Press Refresh (g R) to sync from the forge.' : 'No forge is configured; see the README.'}</p>
+          <p class="hint">{store.forge.length ? 'Press Refresh to sync from the forge.' : 'No forge is configured; see the README.'}</p>
         {:else if ui.listMode === 'ignoring'}
           <p class="lead">Nothing ignored.</p><p class="hint">Every review request has been opened.</p>
         {:else}
