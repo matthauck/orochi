@@ -28,11 +28,13 @@ You need Rust (recent stable), Node 20+, `git`, `make`, and [Claude Code](https:
 
 ```sh
 git clone https://github.com/matthauck/orochi && cd orochi
-make install        # puts `orochi` in ~/.local/bin and the web UI under ~/.local/share/orochi
-orochi doctor       # checks your setup
-orochi daemon       # start it in the background
-orochi open         # open the web UI
+make install          # puts `orochi` in ~/.local/bin and the web UI under ~/.local/share/orochi
+orochi doctor         # checks your setup
+orochi daemon         # start the daemon in the background
+make install-mac-app  # macOS: builds Orochi.app and copies it to ~/Applications
 ```
+
+Open **Orochi** from Spotlight or the Dock; it finds the daemon and signs in by itself. Not on a Mac? `orochi open --app` opens the web UI in its own chromeless Chrome, Edge or Brave window, and plain `orochi open` uses your browser. To have the daemon start at login, run `orochi service install` and the command it prints. More in [docs/apps.md](docs/apps.md).
 
 Then add a repo and give it work:
 
@@ -41,11 +43,11 @@ orochi repo add git@github.com:you/project.git
 orochi task new --repo project "Fix the flaky test in tests/net.rs"
 ```
 
-Watch the transcript, approve permission prompts and review diffs in the browser (or `orochi tui` in a terminal). Press `?` for the keys. Just trying it out? `make run` builds and runs in the foreground without installing, and `make mock` shows the web UI with demo data and no daemon.
+Watch the transcript, approve permission prompts and review diffs in the app (or `orochi tui` in a terminal). Press `?` for the keys. Just trying it out? `make run` builds and runs in the foreground without installing, and `make mock` shows the web UI with demo data and no daemon.
 
 ## Using it
 
-- **Web client:** the main interface. It is installable as its own window, and there is a native Mac app: [docs/apps.md](docs/apps.md).
+- **App:** the main interface is the web client, as a native Mac app or an installable window: [docs/apps.md](docs/apps.md).
 - **Terminal UI:** `orochi tui`, with the same keys and command ids: [docs/tui.md](docs/tui.md).
 - **CLI:** `orochi task new`, `task list`, `task archive` and the rest, plus how worktrees, agent status and archiving work: [docs/usage.md](docs/usage.md).
 - **PR inbox:** off by default. Turn it on to see PRs, review requests and CI state next to your tasks: [docs/pr-inbox.md](docs/pr-inbox.md).
