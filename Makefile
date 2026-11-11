@@ -2,6 +2,10 @@
 SHELL := /bin/bash
 PREFIX ?= $(HOME)/.local
 OROCHI := ./target/debug/orochi
+# `cargo install` warns when rust-toolchain.toml (or RUSTUP_TOOLCHAIN) picks the toolchain, so
+# name the pinned one with `+` (rustup only; a cargo without rustup gets no `+`).
+RUST_TOOLCHAIN := $(shell sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+CARGO_PIN := $(if $(shell command -v rustup 2>/dev/null),+$(RUST_TOOLCHAIN))
 
 WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) $(wildcard web/index.html web/package.json web/vite.config.ts web/svelte.config.js web/tsconfig*.json)
 
@@ -41,7 +45,7 @@ build: ## Build the orochi binary (debug)
 	cargo build
 
 install: web ## Install `orochi` and the web assets under $(PREFIX) (default ~/.local)
-	cargo install --path crates/orochi-cli --root "$(PREFIX)" --locked
+	cargo $(CARGO_PIN) install --path crates/orochi-cli --root "$(PREFIX)" --locked
 	mkdir -p "$(PREFIX)/share/orochi/web"
 	rsync -a --delete web/dist/ "$(PREFIX)/share/orochi/web/"
 	@echo "Installed $(PREFIX)/bin/orochi with web assets in $(PREFIX)/share/orochi/web (found automatically)."
