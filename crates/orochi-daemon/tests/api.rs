@@ -3103,7 +3103,9 @@ async fn task_settings_create_validate_and_effective() {
     let repo = e.add_repo().await;
     let rid = repo["repo"]["id"].as_str().unwrap().to_string();
 
-    // Nothing set: global/default sources, claude picks model and effort.
+    // Nothing set: global/default sources, claude picks model and effort. The session holds
+    // its init (which names the model) so the response cannot race it.
+    e.fake.hold_init(true);
     let t = e.new_task(&rid, "plain").await;
     assert_eq!(t["effective"]["permission_mode"]["value"], "auto");
     assert_eq!(t["effective"]["permission_mode"]["source"], "global");
@@ -3111,6 +3113,8 @@ async fn task_settings_create_validate_and_effective() {
     assert!(t["effective"]["model"]["value"].is_null());
     assert!(t.get("permission_mode").is_none());
     let plain = t["id"].as_str().unwrap().to_string();
+    e.fake.hold_init(false);
+    e.fake.release_init();
     e.wait_turns(&plain, 1).await;
     // ...then pinned to the model the session reported, so it is named and stays put.
     wait_for("model pinned", || async {
@@ -3985,7 +3989,9 @@ async fn completions_for_a_repo_and_globally_scan_claude_dirs() {
     assert_eq!(c["source"], "scan");
     assert_eq!(names(&c["skills"]), vec!["userskill"]);
 
-    // With a checkout the project's `.claude` is scanned too.
+    // With a checkout the project's `.claude` is scanned too (the session holds its init, which
+    // would replace the scan, until the scan is checked).
+    e.fake.hold_init(true);
     e.new_task(&rid, "make a slot").await;
     let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
     let path = slots[0]["path"].as_str().unwrap().to_string();
@@ -3997,6 +4003,8 @@ async fn completions_for_a_repo_and_globally_scan_claude_dirs() {
     assert_eq!(names(&c["skills"]), vec!["userskill", "projskill"]);
 
     // A session's init in the repo takes over (source repo).
+    e.fake.hold_init(false);
+    e.fake.release_init();
     wait_for("repo cache filled", || async {
         e.get(&format!("/api/repos/{rid}/completions")).await.1["source"] == "repo"
     })

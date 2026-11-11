@@ -39,6 +39,9 @@ struct Shared {
     /// Event channels of opened sessions, so tests can end a turn that was scripted without
     /// a `TurnEnd` (see `end_turns`).
     live: Mutex<Vec<mpsc::WeakUnboundedSender<HarnessEvent>>>,
+    /// While set, opened sessions keep their `Init` until `release_init` (see `hold_init`).
+    hold_init: std::sync::atomic::AtomicBool,
+    held: Mutex<Vec<(mpsc::WeakUnboundedSender<HarnessEvent>, HarnessEvent)>>,
 }
 
 /// Scripted harness. Cloning shares state, so tests can keep a handle for assertions
@@ -104,6 +107,22 @@ impl FakeHarness {
         self.shared.stop_unsupported.store(on, Ordering::SeqCst);
     }
 
+    /// Sessions opened from now on hold their `Init` (model, skills) until `release_init`, so a
+    /// test can look at the state before the session reports, without racing it.
+    pub fn hold_init(&self, on: bool) {
+        self.shared.hold_init.store(on, Ordering::SeqCst);
+    }
+
+    /// Send the `Init` each held session kept back.
+    pub fn release_init(&self) {
+        let held = std::mem::take(&mut *self.shared.held.lock().unwrap_or_else(|e| e.into_inner()));
+        for (weak, ev) in held {
+            if let Some(tx) = weak.upgrade() {
+                let _ = tx.send(ev);
+            }
+        }
+    }
+
     /// Emit a normal `TurnEnd` on every opened session (for turns scripted without one).
     pub fn end_turns(&self) {
         for weak in self
@@ -166,13 +185,22 @@ impl FakeHarness {
             .unwrap_or_else(|e| e.into_inner())
             .push(spec.clone());
         let (tx, rx) = mpsc::unbounded_channel();
-        let _ = tx.send(HarnessEvent::Init {
+        let init = HarnessEvent::Init {
             harness_id: harness_id.clone(),
             model: Some("fake".into()),
             tools: vec![],
             slash_commands: vec!["fake-skill".into(), "fake-cmd".into()],
             skills: vec!["fake-skill".into()],
-        });
+        };
+        if self.shared.hold_init.load(Ordering::SeqCst) {
+            self.shared
+                .held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((tx.downgrade(), init));
+        } else {
+            let _ = tx.send(init);
+        }
         self.shared
             .live
             .lock()
