@@ -24,6 +24,10 @@ pub struct Connection {
     pub socket: Option<PathBuf>,
     /// Base URL for `w` deep links.
     pub web_base: String,
+    /// Profile this connection belongs to (`local` for the daemon on this machine).
+    pub profile: String,
+    /// Every profile name, `profile` included (docs/remote.md).
+    pub profiles: Vec<String>,
 }
 
 pub struct Env {
@@ -657,6 +661,7 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             Ok(vec![Msg::RuleUpdated(rule), Msg::Notice(msg)])
         }
         Effect::Quit
+        | Effect::SwitchProfile(_)
         | Effect::OpenHelix(_)
         | Effect::OpenUrl(_)
         | Effect::DesktopNotify { .. }

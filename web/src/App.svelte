@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { closeFind, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { hostProfile } from './lib/host';
   import { activeScopes, bindings, inDomFindView, REGISTRY, shortLabel } from './lib/commands';
   import { isTextFieldCtrlKey } from './lib/lineedit';
   import { nextKeys, normalizeKey, SequenceMatcher, type NextKey } from './lib/keymap';
@@ -190,6 +191,7 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" /><path d="M6 3v10" />{#if !ui.listHidden}<path class="fill" d="M2.5 3.5h3v9h-3z" />{/if}</svg>
     </button>
     <span class="logo">orochi</span>
+    {#if hostProfile() && hostProfile() !== 'local'}<span class="chip profile" title={`Connected through profile ${hostProfile()}`}>{hostProfile()}</span>{/if}
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
@@ -304,6 +306,7 @@
   .dim { color: var(--fg-ghost); }
   .status kbd { background: transparent; color: var(--fg-faint); padding: 0 3px; }
   .chip { font-size: var(--fs-xs); font-weight: 600; padding: 0 8px; line-height: 18px; border-radius: var(--r-pill); color: var(--fg-dim); background: var(--ctl); }
+  .chip.profile { color: var(--accent); background: var(--accent-soft); }
   .chip.warn { color: var(--warn); background: var(--warn-soft); }
 
   @media (max-width: 800px) {

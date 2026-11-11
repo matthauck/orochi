@@ -6,6 +6,7 @@
 //! comes from bold / dim / one accent colour, never from boxes: rounded borders exist only on
 //! overlays (`overlay.rs`).
 
+use crate::commands;
 use crate::keymap::NextKey;
 use crate::layout;
 use crate::model::*;
@@ -184,6 +185,11 @@ pub fn tabs_in_bar(m: &Model) -> Vec<(ListView, u16, u16, String)> {
 fn top_right(m: &Model) -> Vec<Span<'static>> {
     let t = th();
     let mut right: Vec<Span<'static>> = vec![];
+    let profile = commands::current_profile(m);
+    if profile != "local" {
+        right.push(Span::styled(format!("@{profile}"), t.accent));
+        right.push(Span::raw("   "));
+    }
     let running = running_count(m);
     if running > 0 {
         right.push(Span::styled(
@@ -1291,6 +1297,16 @@ mod tests {
         press(&mut m, "esc");
         assert!(m.matcher.pending().is_empty());
         assert!(!screen(&m).contains("Find PR"));
+    }
+
+    #[test]
+    fn header_shows_profile_only_when_not_local() {
+        let mut m = sample_model();
+        let top = |m: &Model| screen(m).lines().next().unwrap_or("").to_string();
+        assert!(!top(&m).contains('@'), "{}", top(&m));
+        m.opts.profile = "devbox".into();
+        m.opts.profiles = vec!["local".into(), "devbox".into()];
+        assert!(top(&m).contains("@devbox"), "{}", top(&m));
     }
 
     #[test]

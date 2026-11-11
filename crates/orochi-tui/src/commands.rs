@@ -244,6 +244,35 @@ pub static COMMANDS: &[Command] = &[
     c("app.quit", "Quit", "Global"),
 ];
 
+/// Id prefix of the dynamic "switch profile" commands (same ids as the web client).
+pub const PROFILE_OPEN: &str = "profile.open:";
+
+/// The current profile name; an unset one means `local`.
+pub fn current_profile(m: &Model) -> &str {
+    if m.opts.profile.is_empty() {
+        "local"
+    } else {
+        &m.opts.profile
+    }
+}
+
+/// Dynamic palette commands `(id, title, category)`: one per profile other than the current one.
+pub fn profile_commands(m: &Model) -> Vec<(String, String, &'static str)> {
+    let cur = current_profile(m);
+    m.opts
+        .profiles
+        .iter()
+        .filter(|p| p.as_str() != cur)
+        .map(|p| {
+            (
+                format!("{PROFILE_OPEN}{p}"),
+                format!("Switch to profile: {p}"),
+                "Profile",
+            )
+        })
+        .collect()
+}
+
 pub fn find(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
@@ -270,6 +299,11 @@ fn target_task(m: &Model) -> Option<&orochi_core::event::TaskView> {
 
 /// Is the command available in the current state (the web `when`)?
 pub fn enabled(m: &Model, id: &str) -> bool {
+    if let Some(name) = id.strip_prefix(PROFILE_OPEN) {
+        return profile_commands(m)
+            .iter()
+            .any(|(i, _, _)| i.as_str() == format!("{PROFILE_OPEN}{name}"));
+    }
     match id {
         "tab.transcript" | "tab.diff" | "diff.prevTurn" | "diff.nextTurn" | "diff.whole"
         | "diff.seen" | "diff.markSeen" | "transcript.tools" => in_task(m),
@@ -344,6 +378,34 @@ pub fn enabled(m: &Model, id: &str) -> bool {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    fn profile_model(cur: &str, all: &[&str]) -> Model {
+        Model::new(crate::model::Opts {
+            profile: cur.into(),
+            profiles: all.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn profile_commands_only_for_other_profiles() {
+        let m = profile_model("local", &["local", "devbox", "lab"]);
+        let cmds = profile_commands(&m);
+        let ids: Vec<_> = cmds.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(ids, ["profile.open:devbox", "profile.open:lab"]);
+        assert_eq!(cmds[0].1, "Switch to profile: devbox");
+        assert_eq!(cmds[0].2, "Profile");
+        assert!(enabled(&m, "profile.open:devbox"));
+        assert!(!enabled(&m, "profile.open:local"));
+        assert!(!enabled(&m, "profile.open:nope"));
+        // On a remote profile, `local` is offered and the current one is not.
+        let m = profile_model("devbox", &["local", "devbox"]);
+        let ids: Vec<_> = profile_commands(&m).into_iter().map(|c| c.0).collect();
+        assert_eq!(ids, ["profile.open:local"]);
+        // A single profile: nothing to switch to.
+        assert!(profile_commands(&profile_model("local", &["local"])).is_empty());
+        assert!(profile_commands(&profile_model("", &[])).is_empty());
+    }
 
     #[test]
     fn ids_are_unique() {

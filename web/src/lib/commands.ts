@@ -19,6 +19,7 @@ import { isLive } from './diffmodel';
 import { setTheme, toggleTheme } from './themestate.svelte';
 import { DEFAULT_BINDINGS, formatKeys, type Binding, type Scope } from './keymap';
 import { setTerm, type ListMode } from './lists';
+import { profileCommands } from './host';
 
 export interface Command {
   id: string;
@@ -382,6 +383,8 @@ export const COMMANDS: Command[] = [
   { id: 'comments.tray', title: 'Comments: toggle batch tray', label: 'Comment tray', category: 'Comments', when: hasTask, run: () => (ui.tray.open = !ui.tray.open) },
   { id: 'comments.resolved', title: 'Comments: show / hide resolved', category: 'Comments', run: () => { toggleShowResolved(); toast(ui.showResolved ? 'Showing resolved comments' : 'Hiding resolved comments'); } },
   { id: 'comments.note', title: 'Comments: write overall note', label: 'Note', category: 'Comments', when: () => !!ui.taskId && pendingComments(ui.taskId).length > 0, run: () => { ui.tray.open = true; queueMicrotask(() => document.querySelector<HTMLTextAreaElement>('[data-tray-note]')?.focus()); } },
+  // Host profiles (native app only; none in a plain browser). The bridge is read once at load.
+  ...profileCommands(),
 ];
 
 export const REGISTRY = new Map(COMMANDS.map((c) => [c.id, c]));

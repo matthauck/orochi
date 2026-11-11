@@ -10,6 +10,7 @@ pub mod event;
 pub mod ids;
 pub mod model;
 pub mod pr;
+pub mod profiles;
 pub mod rule;
 pub mod settings;
 pub mod status;

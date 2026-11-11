@@ -118,9 +118,40 @@ pub fn plan(exe: &Path, data_dir: &Path) -> anyhow::Result<Plan> {
     }
 }
 
+/// Linux: a systemd user service stops when you log out and does not start at boot unless the
+/// user lingers. On a remote dev box that is the whole point, so say how to turn it on.
+pub fn linger_hint() -> Option<String> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let user = std::env::var("USER").ok().filter(|u| !u.is_empty())?;
+    let out = std::process::Command::new("loginctl")
+        .args(["show-user", &user, "--property=Linger"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    linger_hint_for(&user, text.trim())
+}
+
+fn linger_hint_for(user: &str, show_user: &str) -> Option<String> {
+    (show_user != "Linger=yes").then(|| {
+        format!(
+            "to keep it running after you log out (and start it at boot), enable lingering:\n  loginctl enable-linger {user}"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linger_hint_only_when_not_lingering() {
+        assert!(linger_hint_for("me", "Linger=yes").is_none());
+        let h = linger_hint_for("me", "Linger=no").unwrap();
+        assert!(h.ends_with("loginctl enable-linger me"), "{h}");
+        assert!(linger_hint_for("me", "").is_some());
+    }
 
     #[test]
     fn plist_and_unit_contain_exec() {

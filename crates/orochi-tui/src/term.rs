@@ -24,6 +24,8 @@ fn opts_for(conn: &Connection) -> Opts {
         delta: find_in_path("delta").is_some(),
         web_base: conn.web_base.clone(),
         desktop_notify: notify_pref_path().is_some_and(|p| p.exists()),
+        profile: conn.profile.clone(),
+        profiles: conn.profiles.clone(),
     }
 }
 
@@ -90,8 +92,9 @@ fn set_mouse(on: bool) {
     };
 }
 
-/// Run the interactive TUI until the user quits.
-pub async fn run(conn: Connection, opts: RunOpts) -> anyhow::Result<()> {
+/// Run the interactive TUI until the user quits. `Some(name)`: the user asked to switch to
+/// profile `name`; the caller re-runs the TUI against it.
+pub async fn run(conn: Connection, opts: RunOpts) -> anyhow::Result<Option<String>> {
     crate::theme::init(crate::theme::mode_from_env(opts.theme));
     let env = Env::new(conn);
     let mut model = Model::new(opts_for(&env.conn));
@@ -166,7 +169,7 @@ async fn event_loop(
     tx: &UnboundedSender<Msg>,
     paused: &Arc<AtomicBool>,
     mouse: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     draw_frame(terminal, model)?;
     let mut ticks: u64 = 0;
     while let Some(first) = rx.recv().await {
@@ -181,7 +184,8 @@ async fn event_loop(
         for msg in msgs {
             for fx in update::update(model, msg) {
                 match fx {
-                    Effect::Quit => return Ok(()),
+                    Effect::Quit => return Ok(None),
+                    Effect::SwitchProfile(p) => return Ok(Some(p)),
                     Effect::OpenUrl(u) => match open_url(&u) {
                         Ok(()) => model.set_toast(format!("opened {u}"), false),
                         Err(e) => model.set_toast(format!("cannot open browser: {e}"), true),
@@ -209,7 +213,7 @@ async fn event_loop(
             draw_frame(terminal, model)?;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Draw one frame inside a synchronized-update block (no tearing on terminals that support it).

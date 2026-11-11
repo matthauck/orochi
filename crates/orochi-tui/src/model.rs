@@ -375,6 +375,10 @@ pub struct Opts {
     pub web_base: String,
     /// `notify.desktop`: write an OSC 9 desktop notification for every daemon notification.
     pub desktop_notify: bool,
+    /// Current profile (`local` or empty = this machine's daemon).
+    pub profile: String,
+    /// Every profile name, the current one included.
+    pub profiles: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1213,18 +1217,22 @@ impl Model {
             let items: Vec<_> = commands::COMMANDS
                 .iter()
                 .filter(|c| !c.hidden && commands::enabled(self, c.id))
+                .map(|c| (c.id.to_string(), c.title.to_string(), c.category))
+                .chain(commands::profile_commands(self))
                 .collect();
-            for (c, hl) in fuzzy::rank(items, query, |c| format!("{} {}", c.title, c.category)) {
-                let keys = crate::keymap::keys_for(&self.bindings, c.id).join(" / ");
+            for ((id, title, _), hl) in
+                fuzzy::rank(items, query, |(_, title, cat)| format!("{title} {cat}"))
+            {
+                let keys = crate::keymap::keys_for(&self.bindings, &id).join(" / ");
                 let label_hl = hl
                     .into_iter()
-                    .filter(|i| *i < c.title.chars().count())
+                    .filter(|i| *i < title.chars().count())
                     .collect();
                 out.push(PaletteItem {
-                    label: c.title.into(),
+                    label: title,
                     detail: keys,
                     source: "cmd",
-                    action: PaletteAction::Command(c.id.into()),
+                    action: PaletteAction::Command(id),
                     hl: label_hl,
                 });
             }

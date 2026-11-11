@@ -222,6 +222,8 @@ pub enum Effect {
     OpenHelix(PathBuf),
     OpenUrl(String),
     Quit,
+    /// End the TUI so the CLI re-runs it against another profile (`profile.open:<name>`).
+    SwitchProfile(String),
 }
 
 pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
@@ -1397,6 +1399,11 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             sel: 0,
         }))
     };
+    if let Some(name) = id.strip_prefix(commands::PROFILE_OPEN) {
+        m.overlay = None;
+        fx.push(Effect::SwitchProfile(name.to_string()));
+        return;
+    }
     match id {
         "palette.open" => m.overlay = palette(PaletteMode::All),
         "palette.commands" | "cmdline.open" => m.overlay = palette(PaletteMode::Commands),
@@ -2671,6 +2678,8 @@ pub(crate) mod tests {
             delta: false,
             web_base: "http://127.0.0.1:7896".into(),
             desktop_notify: false,
+            profile: "local".into(),
+            profiles: vec!["local".into()],
         });
         m.now = "2026-11-05T12:00:00Z".parse().unwrap();
         let tasks: Vec<TaskView> = vec![
@@ -3424,6 +3433,30 @@ pub(crate) mod tests {
         type_text(&mut m, "zzz");
         press(&mut m, "esc");
         assert!(m.list.filter.is_empty() && m.overlay.is_none());
+    }
+
+    #[test]
+    fn profile_command_switches_profile() {
+        let mut m = sample_model();
+        let items = m.palette_items(PaletteMode::Commands, "profile");
+        assert!(items.is_empty(), "{items:?}");
+        m.opts.profiles = vec!["local".into(), "devbox".into()];
+        let items = m.palette_items(PaletteMode::Commands, "devbox");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Switch to profile: devbox");
+        assert_eq!(
+            items[0].action,
+            PaletteAction::Command("profile.open:devbox".into())
+        );
+        let mut fx = vec![];
+        m.overlay = Some(Overlay::Help { scroll: 0 });
+        run_command(&mut m, "profile.open:devbox", &mut fx);
+        assert!(matches!(&fx[..], [Effect::SwitchProfile(p)] if p == "devbox"));
+        assert!(m.overlay.is_none());
+        // The current profile is not a target.
+        let mut fx = vec![];
+        run_command(&mut m, "profile.open:local", &mut fx);
+        assert!(fx.is_empty());
     }
 
     #[test]

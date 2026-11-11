@@ -16,7 +16,7 @@ Orochi is an orchestrator for Claude Code agents: a long-running daemon that own
 - **Reacts as things happen.** A review on your PR, new commits on one you review, or finished CI wake the right session with the right prompt. Review requests and webhook-style feeds (such as octobot) can too.
 - **Tasks, not folders.** Start from a repo and an intent; worktrees come from a managed pool, and archiving is one key.
 - **Keyboard everything.** Helix-style keys and a command palette (`⌘K`).
-- **Run it anywhere.** One daemon on an always-on machine, so work continues with the laptop closed. (Coming soon.)
+- **Run it anywhere.** One daemon on an always-on machine, so work continues with the laptop closed, reached over an SSH tunnel ([docs/remote.md](docs/remote.md)).
 
 <p align="center">
   <img src="docs/screenshots/diff-review.png" alt="Reviewing a diff, with an inline comment and the agent's reply" width="900">
@@ -59,6 +59,7 @@ Watch the transcript, approve permission prompts and review diffs in the app. Pr
 |---|---|
 | [docs/usage.md](docs/usage.md) | CLI reference, worktrees, agent status, archive and delete, line comments |
 | [docs/apps.md](docs/apps.md) | Installable web app and the Mac app |
+| [docs/remote.md](docs/remote.md) | Remote daemons over SSH: profiles and tunnels |
 | [docs/pr-inbox.md](docs/pr-inbox.md) | The GitHub PR inbox |
 | [docs/configuration.md](docs/configuration.md) | Config keys, notifications, rules, webhook |
 | [docs/tui.md](docs/tui.md) | Terminal UI (aspirational, not much used yet) |

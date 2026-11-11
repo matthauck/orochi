@@ -3,6 +3,7 @@
 mod doctor;
 mod open;
 mod service;
+mod tunnel;
 
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
@@ -19,6 +20,10 @@ struct Cli {
     /// Config file (default: $OROCHI_CONFIG or ~/.config/orochi/config.toml).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Daemon to talk to: a profile from profiles.toml (`local` = this machine's daemon). SSH
+    /// profiles bring their tunnel up first. See docs/remote.md.
+    #[arg(long, global = true, env = "OROCHI_PROFILE")]
+    profile: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -223,6 +228,57 @@ enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
+    /// Daemons this machine can connect to (profiles.toml; docs/remote.md).
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+    /// SSH tunnels of remote profiles.
+    Tunnel {
+        #[command(subcommand)]
+        command: TunnelCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileCommand {
+    /// List profiles and their state.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the path of profiles.toml (writes a commented template if it is missing).
+    Path,
+    /// Make a profile reachable (tunnel up, health check, token) and print its URL.
+    Connect {
+        /// Profile name (default: --profile, OROCHI_PROFILE, or the file's `default`).
+        name: Option<String>,
+        /// Print `{"name", "url", "token"}`.
+        #[arg(long)]
+        json: bool,
+        /// Re-read the token over ssh instead of using the cached one.
+        #[arg(long)]
+        refresh: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum TunnelCommand {
+    /// Running tunnels.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a profile's tunnel.
+    Down {
+        name: Option<String>,
+        /// Stop every profile's tunnel.
+        #[arg(long, conflicts_with = "name")]
+        all: bool,
+    },
+    /// Run a profile's tunnel in the foreground (what `connect` starts in the background).
+    #[command(hide = true)]
+    Run { name: String },
 }
 
 #[derive(Subcommand)]
@@ -395,11 +451,17 @@ impl Ctx {
         orochi_daemon::auth::load_or_create_token(&path).context("reading token")
     }
 
+    /// The local Unix socket, unless this process talks to another profile's daemon (the
+    /// socket here belongs to this machine's daemon).
+    fn socket_opt(&self) -> Option<PathBuf> {
+        (!is_remote()).then(|| self.socket())
+    }
+
     fn client(&self) -> anyhow::Result<DaemonClient> {
         Ok(DaemonClient::new(
             self.url(),
             self.token()?,
-            Some(self.socket()),
+            self.socket_opt(),
         ))
     }
 }
@@ -429,6 +491,14 @@ fn main() -> ExitCode {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
+    // Before the runtime starts (single-threaded, so exporting env vars is safe): point client
+    // commands at the chosen profile's daemon.
+    if uses_profile(&cli.command) {
+        if let Err(e) = apply_profile(&cli) {
+            eprintln!("orochi: {e:#}");
+            return ExitCode::from(1);
+        }
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -452,8 +522,75 @@ fn main() -> ExitCode {
     }
 }
 
+/// Commands that talk to a daemon as a client and so follow `--profile`. The daemon itself,
+/// hooks (they run beside the daemon, with its env), local setup and the profile/tunnel
+/// management commands do not.
+fn uses_profile(c: &Command) -> bool {
+    !matches!(
+        c,
+        Command::Daemon { .. }
+            | Command::Snapshot { .. }
+            | Command::McpApprove { .. }
+            | Command::HookPermission { .. }
+            | Command::HookPreToolUse { .. }
+            | Command::HookWorktree { .. }
+            | Command::HookStopStatus
+            | Command::Init
+            | Command::Doctor
+            | Command::Service { .. }
+            | Command::Profile { .. }
+            | Command::Tunnel { .. }
+    )
+}
+
+/// Env var naming the profile this process was pointed at (read by `Ctx` and the TUI).
+const ACTIVE_PROFILE: &str = "OROCHI_ACTIVE_PROFILE";
+
+fn chosen_profile(
+    cli_profile: Option<&str>,
+    profiles: &orochi_core::profiles::Profiles,
+) -> anyhow::Result<orochi_core::profiles::Profile> {
+    let name = cli_profile
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&profiles.default);
+    profiles.get(name).cloned().ok_or_else(|| {
+        anyhow::anyhow!(
+            "unknown profile {name:?} (known: {}); see `orochi profile path`",
+            profiles.names().join(", ")
+        )
+    })
+}
+
+fn apply_profile(cli: &Cli) -> anyhow::Result<()> {
+    let ctx = Ctx::load(cli.config.clone())?;
+    let profiles = tunnel::load(&ctx.config.config_dir())?;
+    let p = chosen_profile(cli.profile.as_deref(), &profiles)?;
+    std::env::set_var(ACTIVE_PROFILE, &p.name);
+    if p.target == orochi_core::profiles::Target::Local {
+        return Ok(());
+    }
+    let c = tunnel::connect(cli.config.as_deref(), &ctx.config.data_dir(), &p, false)?;
+    std::env::set_var("OROCHI_DAEMON_URL", &c.url);
+    std::env::set_var("OROCHI_TOKEN", &c.token);
+    Ok(())
+}
+
+/// The profile this process talks to (`local` unless `--profile` picked another).
+fn active_profile() -> String {
+    std::env::var(ACTIVE_PROFILE)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| orochi_core::profiles::LOCAL.into())
+}
+
+fn is_remote() -> bool {
+    active_profile() != orochi_core::profiles::LOCAL
+}
+
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::Profile { command } => profile_cmd(cli.config, cli.profile, command),
+        Command::Tunnel { command } => tunnel_cmd(cli.config, command),
         Command::Snapshot {
             task,
             reason,
@@ -648,10 +785,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     })?,
                 }
             };
+            let profiles = tunnel::load(&ctx.config.config_dir())
+                .map(|p| p.names())
+                .unwrap_or_else(|_| vec![orochi_core::profiles::LOCAL.into()]);
             let conn = orochi_tui::Connection {
                 base: ctx.url(),
                 token: ctx.token()?,
-                socket: Some(ctx.socket()),
+                socket: ctx.socket_opt(),
+                profile: active_profile(),
+                profiles,
                 web_base: ctx
                     .config
                     .notifications
@@ -671,14 +813,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 print!("{}", orochi_tui::dump(conn, opts).await?);
                 Ok(())
             } else {
-                orochi_tui::run(
+                let next = orochi_tui::run(
                     conn,
                     orochi_tui::RunOpts {
                         theme,
                         mouse: !no_mouse && std::env::var_os("OROCHI_TUI_NO_MOUSE").is_none(),
                     },
                 )
-                .await
+                .await?;
+                match next {
+                    Some(profile) => rerun_with_profile(&profile),
+                    None => Ok(()),
+                }
             }
         }
         Command::Service { command } => {
@@ -1506,7 +1652,201 @@ fn service_install(ctx: &Ctx, print: bool) -> anyhow::Result<()> {
     std::fs::write(&plan.path, &plan.contents)?;
     println!("wrote {}", plan.path.display());
     println!("load it with:\n  {}", plan.load_cmd);
+    if let Some(hint) = service::linger_hint() {
+        println!("{hint}");
+    }
     Ok(())
+}
+
+/// Re-run this command line against another profile (the TUI's `profile.open:<name>`). Drops
+/// the connection this process exported and replaces the process.
+fn rerun_with_profile(profile: &str) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut args: Vec<String> = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--profile" {
+            it.next();
+        } else if !a.starts_with("--profile=") {
+            args.push(a);
+        }
+    }
+    let err = std::process::Command::new(std::env::current_exe()?)
+        .arg("--profile")
+        .arg(profile)
+        .args(args)
+        .env_remove("OROCHI_DAEMON_URL")
+        .env_remove("OROCHI_TOKEN")
+        .env_remove(ACTIVE_PROFILE)
+        .exec();
+    Err(anyhow::anyhow!(
+        "re-running orochi with --profile {profile}: {err}"
+    ))
+}
+
+/// URL of a profile for listings (no connecting).
+fn profile_url(ctx: &Ctx, p: &orochi_core::profiles::Profile) -> String {
+    use orochi_core::profiles::Target;
+    match &p.target {
+        Target::Local => {
+            let b = ctx.config.bind.replace("0.0.0.0", "127.0.0.1");
+            format!("http://{b}")
+        }
+        Target::Ssh { local_port, .. } => format!("http://127.0.0.1:{local_port}"),
+        Target::Url { url, .. } => url.clone(),
+    }
+}
+
+fn profile_cmd(
+    config: Option<PathBuf>,
+    cli_profile: Option<String>,
+    command: ProfileCommand,
+) -> anyhow::Result<()> {
+    use orochi_core::profiles::Target;
+    let ctx = Ctx::load(config.clone())?;
+    let config_dir = ctx.config.config_dir();
+    match command {
+        ProfileCommand::Path => {
+            let path = tunnel::profiles_path(&config_dir);
+            tunnel::ensure_template(&path)
+                .with_context(|| format!("writing {}", path.display()))?;
+            println!("{}", path.display());
+            Ok(())
+        }
+        ProfileCommand::List { json } => {
+            let profiles = tunnel::load(&config_dir)?;
+            let rows: Vec<Value> = profiles
+                .list
+                .iter()
+                .map(|p| {
+                    let mut v = json!({
+                        "name": p.name,
+                        "kind": p.kind(),
+                        "url": profile_url(&ctx, p),
+                        "default": p.name == profiles.default,
+                        "tunnel": tunnel::tunnel_state(p),
+                    });
+                    if let Target::Ssh { dest, .. } = &p.target {
+                        v["ssh"] = json!(dest);
+                    }
+                    v
+                })
+                .collect();
+            if json {
+                println!("{}", Value::Array(rows));
+            } else {
+                for r in rows {
+                    println!(
+                        "{}{:<16} {:<6} {}{}{}",
+                        if r["default"] == true { "* " } else { "  " },
+                        r["name"].as_str().unwrap_or(""),
+                        r["kind"].as_str().unwrap_or(""),
+                        r["url"].as_str().unwrap_or(""),
+                        r["ssh"]
+                            .as_str()
+                            .map(|d| format!(" via ssh {d}"))
+                            .unwrap_or_default(),
+                        r["tunnel"]
+                            .as_str()
+                            .map(|t| format!(" (tunnel {t})"))
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            Ok(())
+        }
+        ProfileCommand::Connect {
+            name,
+            json,
+            refresh,
+        } => {
+            let profiles = tunnel::load(&config_dir)?;
+            let p = chosen_profile(name.as_deref().or(cli_profile.as_deref()), &profiles)?;
+            let (url, token) = if p.target == Target::Local {
+                let url = profile_url(&ctx, &p);
+                if !tunnel::healthy(&url) {
+                    bail!(
+                        "the local daemon is not running at {url}; start it with `orochi daemon`"
+                    );
+                }
+                (url, ctx.token()?)
+            } else {
+                let c = tunnel::connect(config.as_deref(), &ctx.config.data_dir(), &p, refresh)?;
+                (c.url, c.token)
+            };
+            if json {
+                println!("{}", json!({"name": p.name, "url": url, "token": token}));
+            } else {
+                println!("{url}");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn tunnel_cmd(config: Option<PathBuf>, command: TunnelCommand) -> anyhow::Result<()> {
+    use orochi_core::profiles::Target;
+    let ctx = Ctx::load(config)?;
+    let data_dir = ctx.config.data_dir();
+    let profiles = tunnel::load(&ctx.config.config_dir())?;
+    let ssh: Vec<_> = profiles
+        .list
+        .iter()
+        .filter(|p| matches!(p.target, Target::Ssh { .. }))
+        .collect();
+    match command {
+        TunnelCommand::Run { name } => {
+            let p = chosen_profile(Some(&name), &profiles)?;
+            tunnel::run_supervisor(&data_dir, &p)
+        }
+        TunnelCommand::Down { name, all } => {
+            let names: Vec<String> = if all {
+                ssh.iter().map(|p| p.name.clone()).collect()
+            } else {
+                vec![chosen_profile(name.as_deref(), &profiles)?.name]
+            };
+            for n in names {
+                if tunnel::down(&data_dir, &n) {
+                    println!("stopped the tunnel of {n}");
+                } else if !all {
+                    println!("no tunnel running for {n}");
+                }
+            }
+            Ok(())
+        }
+        TunnelCommand::Status { json } => {
+            let rows: Vec<Value> = ssh
+                .iter()
+                .map(|p| {
+                    json!({
+                        "name": p.name,
+                        "pid": tunnel::running_pid(&tunnel::state_dir(&data_dir, &p.name)),
+                        "tunnel": tunnel::tunnel_state(p),
+                        "url": profile_url(&ctx, p),
+                    })
+                })
+                .collect();
+            if json {
+                println!("{}", Value::Array(rows));
+            } else if rows.is_empty() {
+                println!("no ssh profiles (see `orochi profile path`)");
+            } else {
+                for r in rows {
+                    println!(
+                        "{:<16} {:<5} {}{}",
+                        r["name"].as_str().unwrap_or(""),
+                        r["tunnel"].as_str().unwrap_or(""),
+                        r["url"].as_str().unwrap_or(""),
+                        r["pid"]
+                            .as_u64()
+                            .map(|p| format!(" (pid {p})"))
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
