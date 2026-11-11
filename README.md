@@ -59,6 +59,7 @@ Watch the transcript, approve permission prompts and review diffs in the app. Pr
 | [docs/apps.md](docs/apps.md) | Installable web app and the Mac app |
 | [docs/pr-inbox.md](docs/pr-inbox.md) | The GitHub PR inbox |
 | [docs/configuration.md](docs/configuration.md) | Config keys, notifications, rules, webhook |
+| [docs/tui.md](docs/tui.md) | Terminal UI (aspirational, not much used yet) |
 | [docs/design.md](docs/design.md) | Product spec and architecture |
 | [docs/decisions.md](docs/decisions.md) | Technical decisions |
 | [docs/api.md](docs/api.md) | HTTP and WebSocket contract |

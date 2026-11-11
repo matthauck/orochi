@@ -1,5 +1,7 @@
 # Terminal UI
 
+> **Aspirational.** The terminal UI is built and has tests, but it has not been used or tried much in real work yet. Expect rough edges; the web client and the Mac app are the supported way to use Orochi.
+
 ```sh
 orochi tui                         # needs a running daemon (`orochi daemon`)
 orochi tui --theme light           # auto (default) | dark | light | mono
