@@ -10,13 +10,12 @@ Orochi is an orchestrator for Claude Code agents: a long-running daemon that own
 
 ## Why
 
+- **Diff and chat, together.** Review what the agent changed, the whole change or any single turn, right beside its chat session. Comment on lines, including on a PR's diff, and the comments go straight to Claude in that session. It stays local, so your review chatter stays out of GitHub.
 - **Keyboard everything.** Helix-style keys and a command palette (`⌘K`), everywhere in the app.
 - **One inbox.** Permission prompts, agents waiting on you, failing CI, review requests and feedback on your PRs in a single list, with the current state of every task and review always visible.
 - **Tasks, not folders.** Start from a repo and an intent; Orochi leases a worktree from a managed pool, and archiving a finished session is one key.
-- **Review locally.** Live diffs of the whole change or any single turn. Comment on lines, including on a PR's diff, and the comments go straight to Claude, so your working-draft noise stays out of GitHub.
 - **Event-driven.** Rules turn forge events and webhook-style feeds (such as octobot) into started or woken sessions. They never touch the forge themselves.
 - **Run it anywhere.** One daemon on a dedicated, always-on machine, with the clients connecting to it, so work continues with the laptop closed.
-- **You stay in the loop.** Agents run in the permission mode you pick; anything they are not allowed to do waits for your `y` or `x`.
 
 <p align="center">
   <img src="docs/screenshots/diff-review.png" alt="Reviewing a diff, with an inline comment and the agent's reply" width="900">
