@@ -12,17 +12,16 @@ swiftc -O -g -o "$app/Contents/MacOS/Orochi" "$here"/*.swift
 # Debug symbols next to the app, so `sample`/crash reports of Orochi itself symbolicate.
 rm -rf "$out/Orochi.app.dSYM"
 dsymutil "$app/Contents/MacOS/Orochi" -o "$out/Orochi.app.dSYM"
-icon="$here/../../web/public/icon-512.png"
+# apps/macos/icon.png is a full-bleed 1024x1024 square with no margin, corner rounding or shadow:
+# macOS 26 masks it itself, and puts any icon with a baked-in margin on a white plate.
+icon="$here/icon.png"
 if [ -f "$icon" ]; then
   set_dir="$(mktemp -d)/Orochi.iconset"
   mkdir -p "$set_dir"
   for s in 16 32 128 256 512; do
     sips -z $s $s "$icon" --out "$set_dir/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) "$icon" --out "$set_dir/icon_${s}x${s}@2x.png" >/dev/null
   done
-  cp "$set_dir/icon_32x32.png" "$set_dir/icon_16x16@2x.png"
-  cp "$set_dir/icon_256x256.png" "$set_dir/icon_128x128@2x.png"
-  cp "$set_dir/icon_512x512.png" "$set_dir/icon_256x256@2x.png"
-  cp "$icon" "$set_dir/icon_512x512@2x.png"
   iconutil -c icns "$set_dir" -o "$app/Contents/Resources/Orochi.icns" || true
 fi
 codesign --force -s - "$app"
