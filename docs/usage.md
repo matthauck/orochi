@@ -1,0 +1,42 @@
+# Using orochi
+
+Everything here is also reachable from the web client's command palette (`⌘K` / `space space`). The terminal UI uses the same command ids and keys ([tui.md](tui.md)).
+
+## CLI
+
+```sh
+orochi daemon                             # start in the background (logs: <data dir>/daemon.log); --foreground to stay attached
+orochi open                               # open the web UI with your token (--app: in its own app window)
+orochi token --url                        # print the UI URL with the token
+orochi repo add <git-url>                 # register a repo; orochi repo list
+orochi task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] [--worktree] "<prompt>"
+orochi task set <task> [--mode <m>] [--model <m>] [--effort <e>] [--clear mode|model|effort]   # applies from the next turn
+orochi task list [--all | --archived]
+orochi task archive <task> [--force]      # finish and hide: stop the session, free the worktree slot (reversible); alias: done
+                                          # --done [--repo X] archives any leftover finished tasks
+orochi task unarchive <task>
+orochi task rm <task> [--yes]             # delete a done/archived task for good: shows what goes, asks first
+orochi config reload                      # re-read config.toml in the running daemon (see configuration.md)
+orochi stop [--now]                       # gracefully stop the daemon (also `make stop`, `orochi daemon --stop`); first waits up to 10 min for running subagents / background jobs, --now skips that
+orochi drain [--max-wait <secs>]          # put the daemon in draining mode (agents asked to wrap up, no new subagents/jobs, left on until restart or `orochi drain --cancel`) and wait for running subagents / background jobs to finish (a restart kills them; claude-tmux sessions survive restarts and are not waited on)
+orochi task rename <task> <new title...>  # rename a task (branch and slot are unchanged)
+orochi attach <task>                      # tmux attach, for tasks using the claude-tmux harness
+orochi tui                                # terminal UI: split list/detail, two-line rows, light/dark/NO_COLOR themes, mouse (see tui.md)
+orochi init                               # write a commented starter config
+orochi doctor                             # check git, claude, tmux, GitHub auth, web assets, config, daemon
+orochi service install                    # launchd plist / systemd user unit
+```
+
+Worktrees: a new task starts at the repo's clone root (`~/src/<host>/<owner>/<repo>`, not a checkout) and reads the shared `wt/main`; Claude takes its own worktree with `EnterWorktree` when it wants to change something, and `ExitWorktree` hands a clean one back. `--worktree` (and every review/PR task) leases one up front instead. There is no "no worktree available": the pool grows when every slot is busy and shrinks back to `pool_size` later. The hooks behind this live in each clone's `.claude/settings.local.json`, so a plain `claude` you start inside an orochi clone uses the same pool.
+
+End-of-turn status: orochi asks the agent to finish each reply with an `orochi-status: needs_input|done|blocked|waiting — reason` line, hides it from the transcript and shows it as "waiting for you" / "ready for review" ("ready to push" / "ready for PR" when its work is not on GitHub yet, "waiting on review" once it has a PR; "review submitted" on a review task) / "blocked" / "waiting" (on CI, a reviewer or a deploy; no notification, and the built-in rule "resume after CI finishes" wakes the agent when its PR's checks finish) with the reason in the web and TUI and in notifications, instead of a bare "idle" (api.md, "Agent status"). A `Stop` hook (`orochi hook-stop-status`, installed in each clone's `.claude/settings.local.json`) nudges an agent that forgot the line to add it, within the same turn.
+
+Archive and delete: web/TUI keys `A` archive (one step: stops the agent, frees the worktree slot, hides the task; asks to force when the worktree has unsaved work), `U` unarchive (the task is active again: message it and the agent continues on its branch in a fresh worktree), `X` delete (confirm shows what goes and which branch is kept), `g a` show archived. Only archived (finished) tasks can be deleted; the local branch is deleted only when it is fully pushed or merged, and nothing touches the remote. `archive_done_after_days` in the config auto-archives old done tasks.
+
+Each task shows its context fill ("Context 42%", warn above 80%, red above 95%; the window size comes from Claude) and what it has cost so far in the web task header and the TUI header line; the web status bar sums the loaded tasks (`TaskView.usage`, api.md).
+
+Web client: press `?` for the keys. Typing the first key of a multi-key sequence (`g`, `space`, `[`) pops up a Helix-style "which key" box at the bottom-right listing the possible next keys and their commands (also in the TUI); `esc` cancels the sequence. Cheat sheet: `j`/`k` or `↑`/`↓` move, `←` focus the list, `→` focus the open pane, `enter` open, `ctrl-r` or `space r` rename the task (Enter saves, Esc cancels; the title only, the branch and slot stay), `space R` repo finder, `space f` task finder; `space space` or `ctrl-k` opens the command palette. `esc` in the message box interrupts while the agent works (the next `esc`, or one when idle, leaves it, the draft is kept; `ctrl-[` always leaves and never interrupts). Interrupting the agent: `esc` or `ctrl-c` in the message box (queued messages come back into the box, appended to your draft; if nothing was queued and the agent had not answered yet, your last prompt comes back so you can edit and resend it, though the agent already saw it), or outside the box `esc esc` within half a second (the first `esc` still acts at once, e.g. back to the list); `ctrl-c` (only when no text is selected, so copy works; `cmd-c` never interrupts). Messages you send while the agent works wait in the daemon until its turn ends (`enter` queues; `cmd-enter`/`ctrl-enter` or the Steer now button sends it to the agent right away (`cmd-enter` in an empty box, or the "steer now" button on a queued message, steers what is already queued), it reads it at its next tool call, shown as "sent mid-turn" and not withdrawable); typing `/` in the message box autocompletes skills and slash commands (`↑↓`, `tab`/`enter` insert, `esc` closes the list only); `↑` in an empty box or the `x` on the queued bubble takes the latest one back, and an interrupt returns all of them (shown struck through as withdrawn). Questions the agent asks (`AskUserQuestion`) show as a form with options and an Other field in the web client and the TUI. The terminal UI uses the same command ids and Helix-style keys ([tui.md](tui.md)).
+
+## Line comments on a diff
+
+Select lines in the Diff tab and comment on them; Send delivers them to the agent as one message with a compact `[c:<id>] path:lines @ commit` line per comment (no quoted code; [api-m2.md](api-m2.md)). In the transcript each token is a `💬 loader.rs:14-15` chip that jumps to the comment in the diff. The agent can answer with the `comment_reply` tool (optionally resolving the thread); its replies appear under your comment, marked "Claude", and you can reply back.

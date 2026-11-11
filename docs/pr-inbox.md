@@ -1,0 +1,21 @@
+# The PR inbox
+
+Optional. It mirrors your GitHub PRs and review requests into one list that says whose move it is.
+
+## Turning it on
+
+Off by default. Run `orochi init`, then in `~/.config/orochi/config.toml` uncomment the `[[forge]]` block and restart the daemon:
+
+```toml
+[[forge]]
+id = "github"
+kind = "github"
+host = "github.com"                 # or a GHE host
+exclude_owners = ["some-org"]            # owners/orgs that are never queried (default: none)
+```
+
+It uses `GH_TOKEN` / `GITHUB_TOKEN` or your `gh auth login`. Add the repos you review with `orochi repo add` so review tasks can be opened from a PR. Notifications (ntfy, native macOS, or browser/terminal desktop notifications, no push service needed), rules and the webhook accelerator are in [configuration.md](configuration.md).
+
+## Using the inbox
+
+Each row says why it's there: changes requested, CI failed (with the check name), review requested, new comments since you last looked, conflicts, ready to merge. `space i` is the inbox, `space o` lists every open PR by your role, `g t` toggles a wide sortable PR table in the main pane (PRs view), the Refresh button or `g R` syncs from the forge (forges with `interval_secs = 0` only sync on demand), drag the list divider (or focus it and use arrow keys; double-click resets) to resize the list, `S` changes the sort and `/` filters (`is:failing`, `is:unseen`, `author:bob`, `label:bug`, `repo:api`, `is:draft` / `-is:draft`, `host:ghe.corp.example`; the View menu has quick Drafts show/hide/only and Host pickers that just edit the filter text). Open a PR for the rendered description, checks with links, reviewers, open threads and a Files changed tab (`2`) with threads inline. `u` toggles seen/unread, `g r` refreshes one PR, `g o` opens it on GitHub, `space v` starts a review task (orochi's review prompt, or your own via `[pr_commands]`) and `space a` an address-feedback task (both reopen the PR's running session instead of starting a second one; "New review" or the palette's `pr.review.new` starts another). Sessions started from a PR are listed on the PR page with their state, PR rows show a small `review` / `work` badge while one is open, and the task header carries a "Reviewing repo#42 ..." (or "PR repo#42") link that opens the PR on GitHub (`g o` does the same in the TUI); snooze presets (1h, tonight, tomorrow, until activity) are in the palette. When someone reviews your PR, orochi waits for the burst to settle and asks the PR's work session to address the feedback; when a PR you are reviewing gets new commits, it moves your review session's worktree to the new head and asks that same session to re-review ([configuration](configuration.md#pr-commands-built-in-rules)). The inbox only reads from GitHub: To see every state without a daemon or GitHub: `make mock`.
