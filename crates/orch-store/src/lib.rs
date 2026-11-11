@@ -65,7 +65,7 @@ pub struct Store {
     /// Config used to fill `TaskView::effective`; attached once by the daemon.
     settings_cfg: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<orch_core::Config>>>>,
     /// In-memory sub-work (subagents / background tasks) per task, served as `TaskView.activity`.
-    /// Not persisted: it describes the live session process.
+    /// Persisted to `task_subwork` by [`Store::save_subwork`]; reloaded at daemon start.
     subwork: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<orch_core::TaskId, orch_core::SubWorkTracker>>,
     >,
@@ -114,6 +114,52 @@ impl Store {
     ) -> R {
         let mut g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
         f(g.entry(task_id.clone()).or_default())
+    }
+
+    /// Persist the task's sub-work tracker (call after `with_subwork` reports a change).
+    pub async fn save_subwork(&self, task_id: &orch_core::TaskId) -> Result<()> {
+        let json = {
+            let g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+            match g.get(task_id) {
+                Some(t) => {
+                    serde_json::to_string(t).map_err(|e| StoreError::Corrupt(e.to_string()))?
+                }
+                None => return Ok(()),
+            }
+        };
+        sqlx::query(
+            "INSERT INTO task_subwork (task_id, state, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(task_id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
+        )
+        .bind(task_id.as_str())
+        .bind(json)
+        .bind(util::ts(&orch_core::now()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Load every persisted tracker into memory (daemon start); returns the task ids loaded.
+    /// Rows that no longer parse are skipped.
+    pub async fn load_subwork(&self) -> Result<Vec<orch_core::TaskId>> {
+        use sqlx::Row;
+        let rows = sqlx::query("SELECT task_id, state FROM task_subwork")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut ids = Vec::new();
+        let mut g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        for r in rows {
+            let id = orch_core::TaskId(r.try_get::<String, _>("task_id")?);
+            let state: String = r.try_get("state")?;
+            match serde_json::from_str::<orch_core::SubWorkTracker>(&state) {
+                Ok(t) => {
+                    g.insert(id.clone(), t);
+                    ids.push(id);
+                }
+                Err(e) => tracing::warn!(task = %id, error = %e, "bad persisted sub-work state"),
+            }
+        }
+        Ok(ids)
     }
 
     /// Current sub-work of a task (empty when none).

@@ -125,14 +125,20 @@ pub enum SubWorkEvent {
 /// Finished entries kept per kind (oldest dropped first).
 const KEEP_FINISHED: usize = 5;
 
-#[derive(Debug, Default)]
+/// Serializable (persisted per task so a daemon restart can report what it killed) except
+/// `task_refs`, which are meaningless once the process is gone.
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SubWorkTracker {
+    #[serde(default)]
     subagents: Vec<SubWork>,
+    #[serde(default)]
     background: Vec<SubWork>,
     /// Harness handle (claude `task_id`) by `tool_use` id; internal, for `stop_task`.
+    #[serde(skip)]
     task_refs: std::collections::HashMap<String, String>,
     /// Anything was ever tracked in this session (used to recognise unprompted turns that
     /// follow a background-task notification).
+    #[serde(default)]
     seen: bool,
 }
 
@@ -307,6 +313,28 @@ impl SubWorkTracker {
         changed
     }
 
+    /// A daemon restart killed the session process: mark every running entry `stopped` and
+    /// return them (as stopped, with their kind) so the caller can tell the agent. Empty when
+    /// none were running.
+    pub fn stop_all_after_restart(&mut self, at: Timestamp) -> Vec<(SubWorkKind, SubWork)> {
+        let mut stopped = Vec::new();
+        for (kind, list) in [
+            (SubWorkKind::Subagent, &mut self.subagents),
+            (SubWorkKind::Background, &mut self.background),
+        ] {
+            for w in list.iter_mut().filter(|w| w.is_running()) {
+                w.status = SubWorkStatus::Stopped;
+                w.ended_at = Some(at);
+                w.current_tool = None;
+                stopped.push((kind, w.clone()));
+            }
+        }
+        if !stopped.is_empty() {
+            self.trim();
+        }
+        stopped
+    }
+
     pub fn any_running(&self) -> bool {
         self.subagents
             .iter()
@@ -460,6 +488,46 @@ mod tests {
         assert!(!serde_json::to_string(&t.snapshot())
             .unwrap()
             .contains("t_bg"));
+    }
+
+    #[test]
+    fn restart_stops_running_and_state_roundtrips() {
+        let mut t = SubWorkTracker::new();
+        t.apply(start("a", SubWorkKind::Subagent, true), now());
+        t.apply(start("b", SubWorkKind::Background, true), now());
+        t.apply(start("c", SubWorkKind::Background, true), now());
+        t.apply(
+            SubWorkEvent::Ended {
+                id: "c".into(),
+                status: SubWorkStatus::Done,
+            },
+            now(),
+        );
+        t.apply(
+            SubWorkEvent::TaskRef {
+                id: "a".into(),
+                task_ref: "t_a".into(),
+            },
+            now(),
+        );
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains("t_a"));
+        let mut t2: SubWorkTracker = serde_json::from_str(&json).unwrap();
+        assert!(t2.seen_any());
+        assert_eq!(t2.snapshot(), t.snapshot());
+        assert!(t2.task_ref("a").is_none());
+        let stopped = t2.stop_all_after_restart(now());
+        let ids: Vec<_> = stopped.iter().map(|(_, w)| w.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(stopped[0].0, SubWorkKind::Subagent);
+        assert_eq!(stopped[1].0, SubWorkKind::Background);
+        assert!(stopped
+            .iter()
+            .all(|(_, w)| w.status == SubWorkStatus::Stopped && w.ended_at.is_some()));
+        assert!(!t2.any_running());
+        // c stays done; a second call finds nothing.
+        assert_eq!(t2.snapshot().background[1].status, SubWorkStatus::Done);
+        assert!(t2.stop_all_after_restart(now()).is_empty());
     }
 
     #[test]

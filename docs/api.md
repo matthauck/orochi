@@ -144,8 +144,14 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // SubWork (additive): subagents (the Task/Agent tool) and background tasks (Bash with run_in_background,
 // background subagents) of the task's live agent session. `activity` is always present (empty arrays when
 // there is none); it lists everything running plus the 5 most recently finished per kind, and changes are
-// pushed as `task_updated`. It is in-memory: it describes the live session process and is empty after a
-// daemon restart; running entries become `stopped` when the session process exits. A turn can end (agent
+// pushed as `task_updated`. It describes the live session process, but is persisted per task (table
+// `task_subwork`) so a daemon restart can report what it killed. Running entries become `stopped` when the
+// session process exits on its own. On daemon start (`recover`) every entry still `running` is marked
+// `stopped` (ended_at = start time), a warning `system` transcript entry "daemon restart stopped 2
+// subagents and 1 background job: <labels>" is added, and, after a clean shutdown only, the agent is told:
+// appended to the "daemon restarted, continue" message when its turn was running, otherwise sent as a
+// message listing the lost `label (detail)` entries (an idle agent waiting for them would otherwise
+// never hear). After a crash only the note is added (no unprompted turns). A turn can end (agent
 // `idle`, turn `me`) while entries here are still `running`: claude later starts an unprompted turn when
 // the work finishes, which sets `agent_state` back to `running`.
 { "id": "toolu_01...",              // the tool_use id that started it (matches a `tool_use` transcript entry)

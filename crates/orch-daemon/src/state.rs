@@ -234,6 +234,15 @@ impl AppState {
         self.emit_task_updated_quiet(task_id).await;
     }
 
+    /// The task's sub-work tracker changed: persist it (so a restart can report what it killed)
+    /// and publish `task_updated`.
+    pub async fn subwork_changed(&self, task_id: &TaskId) {
+        if let Err(e) = self.store.save_subwork(task_id).await {
+            tracing::warn!(%task_id, error = %e, "persist sub-work failed");
+        }
+        self.emit_task_updated_quiet(task_id).await;
+    }
+
     /// Best-effort variant for background paths.
     pub async fn emit_task_updated_quiet(&self, task_id: &TaskId) {
         if let Err(e) = self.emit_task_updated(task_id).await {

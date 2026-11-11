@@ -1268,6 +1268,94 @@ async fn restart_mid_turn_continues_after_clean_shutdown_errors_after_crash() {
     }
 }
 
+/// A backgrounded subagent running at restart is shown `stopped`, noted in the transcript and
+/// (after a clean shutdown) reported to the agent; after a crash only the note is added.
+#[tokio::test]
+async fn restart_reports_lost_background_subwork() {
+    use orch_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus, Usage};
+    for (clean, mid_turn) in [(true, false), (true, true), (false, false)] {
+        let turn_end = || HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        };
+        let fake = FakeHarness::scripted(vec![
+            vec![
+                HarnessEvent::SubWork(W::Started {
+                    id: "toolu_bg".into(),
+                    kind: SubWorkKind::Subagent,
+                    label: "audit deps".into(),
+                    detail: Some("general-purpose".into()),
+                    backgrounded: true,
+                }),
+                turn_end(),
+            ],
+            vec![turn_end()],
+        ]);
+        let e = setup_with(fake, 1).await;
+        let repo = e.add_repo().await;
+        let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+        let tid = t["id"].as_str().unwrap().to_string();
+        let task_id = TaskId(tid.clone());
+        let v = e.wait_turns(&tid, 1).await;
+        assert_eq!(v["activity"]["subagents"][0]["status"], "running");
+        if clean {
+            e.state.shutdown_all().await;
+        }
+        if mid_turn {
+            let session = e
+                .store
+                .latest_session_for_task(&task_id)
+                .await
+                .unwrap()
+                .unwrap();
+            e.store
+                .update_session_state(&session.id, AgentState::Running)
+                .await
+                .unwrap();
+        }
+        // The shutdown kept the persisted entry running.
+        let persisted = e.store.subwork_activity(&task_id);
+        assert_eq!(persisted.subagents[0].status, SubWorkStatus::Running);
+        let sent_before = e.fake.sent().len();
+        let tmp = e._tmp.path().to_path_buf();
+        let state2 = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+        state2.recover().await.unwrap();
+        let task = e.task(&tid).await;
+        assert_eq!(task["activity"]["subagents"][0]["status"], "stopped");
+        let notes: Vec<String> = e
+            .store
+            .list_transcript(&task_id, 0, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|x| match x.kind {
+                TranscriptKind::System { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("daemon restart stopped 1 subagent: audit deps")),
+            "{notes:?}"
+        );
+        if clean {
+            wait_for("agent told", || async { e.fake.sent().len() > sent_before }).await;
+            let msg = e.fake.sent().last().cloned().unwrap();
+            assert!(msg.contains("- audit deps (general-purpose)"), "{msg}");
+            assert!(msg.contains("Check what they got done"), "{msg}");
+            assert_eq!(
+                msg.contains("Continue where you left off"),
+                mid_turn,
+                "{msg}"
+            );
+        } else {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(e.fake.sent().len(), sent_before);
+        }
+    }
+}
+
 /// Minimal WebSocket client (no extra deps): handshake + unmasked server text frames.
 async fn ws_connect(addr: std::net::SocketAddr) -> tokio::io::BufReader<tokio::net::TcpStream> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};

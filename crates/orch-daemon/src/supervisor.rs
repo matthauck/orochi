@@ -816,11 +816,13 @@ impl AppState {
     pub async fn recover(self: &Arc<Self>) -> ApiResult<()> {
         let clean = std::fs::remove_file(self.clean_shutdown_marker()).is_ok();
         self.deny_stale_permissions().await;
+        let killed = self.stop_subwork_after_restart().await;
         let mut to_continue: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
         let mut latest: std::collections::HashMap<TaskId, Session> = Default::default();
         for s in self.store.list_active_sessions().await? {
             latest.insert(s.task_id.clone(), s);
         }
+        let active: std::collections::HashSet<TaskId> = latest.keys().cloned().collect();
         let mut sessions: Vec<_> = latest.into_values().collect();
         sessions.sort_by_key(|s| s.started_at);
         for s in sessions {
@@ -905,11 +907,14 @@ impl AppState {
                     .await;
             }
         }
+        let mut killed = killed;
         for (task_id, stale) in to_continue {
-            match self
-                .send_message(&task_id, CONTINUE_AFTER_RESTART.into())
-                .await
-            {
+            let mut msg = CONTINUE_AFTER_RESTART.to_string();
+            if let Some(list) = killed.remove(&task_id) {
+                msg.push_str("\n\n");
+                msg.push_str(&subwork_lost_continue(&list));
+            }
+            match self.send_message(&task_id, msg).await {
                 Ok(_) => {
                     // Still `queued` in the transcript: hold them again behind the new turn.
                     if let Some(h) = self.session_handle(&task_id) {
@@ -937,8 +942,116 @@ impl AppState {
                 }
             }
         }
+        // Idle sessions (typically waiting for backgrounded work to report back) hear about
+        // what the restart killed, but only after a clean shutdown: after a crash we do not
+        // start unprompted turns (a mid-turn session is marked errored above; keep that
+        // consistent) and the transcript note is all there is.
+        if clean {
+            for (task_id, list) in killed {
+                if !active.contains(&task_id) {
+                    continue;
+                }
+                if let Err(e) = self
+                    .send_message(&task_id, subwork_lost_message(&list))
+                    .await
+                {
+                    tracing::warn!(task = %task_id, error = %e, "telling agent about lost sub-work failed");
+                }
+            }
+        }
         Ok(())
     }
+
+    /// Load the persisted sub-work trackers and mark what was still running `stopped` (the
+    /// restart killed it). Notes each affected task in its transcript; returns what was
+    /// stopped per task.
+    async fn stop_subwork_after_restart(
+        &self,
+    ) -> std::collections::HashMap<TaskId, Vec<(orch_core::SubWorkKind, orch_core::SubWork)>> {
+        let mut out = std::collections::HashMap::new();
+        let ids = match self.store.load_subwork().await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!(error = %e, "loading persisted sub-work failed");
+                return out;
+            }
+        };
+        for id in ids {
+            // A tmux session outlives the daemon (it is reattached), and so does its sub-work.
+            if let Ok(Some(s)) = self.store.latest_session_for_task(&id).await {
+                if s.harness == orch_harness::tmux::HARNESS_NAME {
+                    continue;
+                }
+            }
+            let stopped = self
+                .store
+                .with_subwork(&id, |t| t.stop_all_after_restart(orch_core::now()));
+            if stopped.is_empty() {
+                continue;
+            }
+            self.subwork_changed(&id).await;
+            self.system_note(
+                &id,
+                None,
+                SystemLevel::Warning,
+                format!("daemon restart stopped {}", subwork_summary(&stopped)),
+            )
+            .await;
+            out.insert(id, stopped);
+        }
+        out
+    }
+}
+
+fn subwork_item(w: &orch_core::SubWork) -> String {
+    match w.detail.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => format!("{} ({d})", w.label),
+        None => w.label.clone(),
+    }
+}
+
+/// `2 subagents and 1 background job: a, b, c`
+fn subwork_summary(list: &[(orch_core::SubWorkKind, orch_core::SubWork)]) -> String {
+    let n = |k| list.iter().filter(|(kind, _)| *kind == k).count();
+    let (a, b) = (
+        n(orch_core::SubWorkKind::Subagent),
+        n(orch_core::SubWorkKind::Background),
+    );
+    let mut parts = Vec::new();
+    if a > 0 {
+        parts.push(format!("{a} subagent{}", if a == 1 { "" } else { "s" }));
+    }
+    if b > 0 {
+        parts.push(format!(
+            "{b} background job{}",
+            if b == 1 { "" } else { "s" }
+        ));
+    }
+    let labels: Vec<String> = list.iter().map(|(_, w)| w.label.clone()).collect();
+    format!("{}: {}", parts.join(" and "), labels.join(", "))
+}
+
+fn subwork_bullets(list: &[(orch_core::SubWorkKind, orch_core::SubWork)]) -> String {
+    list.iter()
+        .map(|(_, w)| format!("- {}", subwork_item(w)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Sentence(s) appended to the continue message when the interrupted turn also had sub-work.
+fn subwork_lost_continue(list: &[(orch_core::SubWorkKind, orch_core::SubWork)]) -> String {
+    format!(
+        "The restart also stopped these subagents / background jobs before they reported back:\n{}\nTheir results will not arrive. Check what they got done (files, output) and restart the ones you still need.",
+        subwork_bullets(list)
+    )
+}
+
+/// Sent to an idle agent whose subagents / background jobs a clean restart killed.
+fn subwork_lost_message(list: &[(orch_core::SubWorkKind, orch_core::SubWork)]) -> String {
+    format!(
+        "The orch daemon restarted, which stopped these subagents / background jobs before they reported back:\n{}\nTheir results will not arrive. Check what they got done (files, output) and restart the ones you still need.",
+        subwork_bullets(list)
+    )
 }
 
 /// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).
@@ -1291,7 +1404,7 @@ impl Runner {
                     .store
                     .with_subwork(&tid, |t| t.apply(ev, orch_core::now()));
                 if changed {
-                    self.state.emit_task_updated_quiet(&tid).await;
+                    self.state.subwork_changed(&tid).await;
                 }
             }
             HarnessEvent::PermissionRequest {
@@ -1441,7 +1554,7 @@ impl Runner {
             .store
             .with_subwork(&tid, |t| t.end_foreground(orch_core::now()))
         {
-            self.state.emit_task_updated_quiet(&tid).await;
+            self.state.subwork_changed(&tid).await;
         }
         if let Err(e) = self.state.store.add_session_usage(&sid, &usage).await {
             tracing::warn!(error = %e, "add usage failed");
@@ -1790,13 +1903,17 @@ impl Runner {
                 )
                 .await;
         }
-        // The process is gone, and with it everything it was running.
-        if self
-            .state
-            .store
-            .with_subwork(&tid, |t| t.end_all(orch_core::now()))
+        let mode = *lock(&self.handle.exit_mode);
+        // The process is gone, and with it everything it was running. Except on a daemon
+        // shutdown: the persisted state keeps those entries `running` so the next start's
+        // `recover` can tell the agent what the restart killed.
+        if mode != Some(ExitMode::Daemon)
+            && self
+                .state
+                .store
+                .with_subwork(&tid, |t| t.end_all(orch_core::now()))
         {
-            self.state.emit_task_updated_quiet(&tid).await;
+            self.state.subwork_changed(&tid).await;
         }
         {
             let mut s = lock(&self.state.sessions);
@@ -1807,7 +1924,6 @@ impl Runner {
         self.state
             .deny_session_permissions(&sid, "agent session ended")
             .await;
-        let mode = *lock(&self.handle.exit_mode);
         match mode {
             Some(ExitMode::Reap) | Some(ExitMode::Daemon) => {}
             Some(ExitMode::Done) => {

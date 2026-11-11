@@ -1666,3 +1666,40 @@ async fn inbox_hides_draft_review_requests() {
     .unwrap();
     assert!(s.inbox().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn subwork_state_is_saved_loaded_and_deleted_with_the_task() {
+    use orch_core::{SubWorkEvent, SubWorkKind, SubWorkStatus};
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "sw").await;
+    s.with_subwork(&t.id, |tr| {
+        tr.apply(
+            SubWorkEvent::Started {
+                id: "tu1".into(),
+                kind: SubWorkKind::Background,
+                label: "tests".into(),
+                detail: Some("cargo test".into()),
+                backgrounded: true,
+            },
+            now(),
+        )
+    });
+    s.save_subwork(&t.id).await.unwrap();
+    s.save_subwork(&t.id).await.unwrap(); // upsert
+                                          // A fresh handle on the same database (a restart) sees it.
+    let s2 = Store::from_pool(s.pool.clone()).await.unwrap();
+    assert!(s2.subwork_activity(&t.id).background.is_empty());
+    assert_eq!(s2.load_subwork().await.unwrap(), vec![t.id.clone()]);
+    let a = s2.subwork_activity(&t.id);
+    assert_eq!(a.background.len(), 1);
+    assert_eq!(a.background[0].status, SubWorkStatus::Running);
+    assert!(s2.with_subwork(&t.id, |tr| tr.seen_any()));
+    s.delete_task_rows(&t.id).await.unwrap();
+    assert!(Store::from_pool(s.pool.clone())
+        .await
+        .unwrap()
+        .load_subwork()
+        .await
+        .unwrap()
+        .is_empty());
+}
