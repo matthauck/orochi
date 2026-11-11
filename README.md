@@ -81,7 +81,7 @@ Set `OROCHI_DATA_DIR` and `OROCHI_CONFIG` to a temp dir for experiments so your 
 
 ## Name
 
-Orochi started life as `orch`, short for orchestrator: one daemon coordinating many agents. The eight-headed serpent Yamata no Orochi turned out to fit the job, with one body and many heads. (And yes, if you squint, a certain snake sannin.)
+Orochi started life as `orch`, short for orchestrator: one daemon coordinating many agents. When it came time for a real name, the eight-headed serpent Yamata no Orochi fit: one body, many heads. (And yes, if you squint, a certain snake sannin.)
 
 ## License
 
