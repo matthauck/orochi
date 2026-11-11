@@ -54,17 +54,16 @@ on the same port are an error until one sets `local_port`.
 | Command | What it does |
 |---|---|
 | `orochi --profile <name> <command>` (or `OROCHI_PROFILE`) | Run any client command (`tui`, `task new`, `open`, ...) against that profile. SSH profiles bring their tunnel up first. |
-| `orochi profile list [--json]` | Profiles and their state. |
+| `orochi profile list [--json]` | Profiles, and whether each SSH profile's tunnel is up. |
 | `orochi profile path` | Path of `profiles.toml` (creates the template if missing). |
 | `orochi profile connect [<name>] [--json] [--refresh]` | Make the profile reachable (tunnel up, health check, token) and print its URL, or JSON. `--refresh` re-reads the token over SSH. |
-| `orochi tunnel status [--json]` | Running tunnels. |
-| `orochi tunnel down [<name>]` | Stop a profile's tunnel (all with `--all`). |
+| `orochi profile disconnect [<name>]` | Stop a profile's SSH tunnel (all with `--all`). |
 
-Tunnels are shared: one background `orochi tunnel run <name>` per profile (pid, log and cached
+Tunnels are shared: one background `orochi profile tunnel <name>` (hidden) per profile (pid, log and cached
 token under `<data_dir>/profiles/<name>/`) serves the CLI, the TUI and the Mac app at once. It
 runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o BatchMode=yes -o
 ConnectTimeout=10 -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and
-restarts it with backoff when it drops. It keeps running until `orochi tunnel down`. `connect`
+restarts it with backoff when it drops. It keeps running until `orochi profile disconnect`. `connect`
 replaces a supervisor whose tunnel is not answering (so a retry starts now, with the current
 `profiles.toml` and environment), and when ssh exits during `connect` it stops the tunnel and
 fails at once with what ssh said (login refused, unknown host, unreachable, host key, port taken). `BatchMode` means ssh never prompts:
@@ -84,10 +83,11 @@ to its full path.
 ```json
 [{"name": "local", "kind": "local", "url": "http://127.0.0.1:7878", "default": false, "tunnel": null},
  {"name": "devbox", "kind": "ssh", "url": "http://127.0.0.1:17842", "default": true,
-  "ssh": "devbox", "tunnel": "up"}]
+  "ssh": "devbox", "tunnel": "up", "pid": 4242}]
 ```
 
-`kind` is `local` | `ssh` | `url`; `tunnel` is `null` (no tunnel needed) | `"up"` | `"down"`.
+`kind` is `local` | `ssh` | `url`; `tunnel` is `null` (no tunnel needed) | `"up"` | `"down"`;
+`ssh` profiles also have `ssh` and `pid` (the tunnel supervisor's, or `null`).
 
 `orochi profile connect <name> --json` prints one JSON object per line: a `progress` line per
 step it has to take (none when the tunnel is already up), then the result (exit 0) or an `error`

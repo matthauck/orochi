@@ -12,7 +12,7 @@ Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `
 | `orochi-harness` | `Harness`/`HarnessSession` traits + Claude Code stream-json adapter. |
 | `orochi-forge` | `Forge` trait, GitHub/GHE client, `Poller`, event normalization, in-memory `fake::FakeForge` for tests. |
 | `orochi-daemon` | Supervisor, event bus, axum HTTP/WS API, `orochi mcp-approve` MCP server implementation. |
-| `orochi-cli` | The `orochi` binary (clap): `daemon`, `task new`, `snapshot`, `mcp-approve`, `token`, `tui`, `profile`, `tunnel` (SSH tunnels to remote daemons, `tunnel.rs`). Thin; logic lives in libs. |
+| `orochi-cli` | The `orochi` binary (clap): `daemon`, `task new`, `snapshot`, `mcp-approve`, `token`, `tui`, `profile` (remote daemons over SSH tunnels, `tunnel.rs`). Thin; logic lives in libs. |
 | `orochi-tui` | ratatui client (`orochi tui`). Pure modules: `keymap`, `fuzzy`, `model`, `update` (reducer), `commands`, `diff`, `transcript`, `ui`; IO in `api` and `term`. Command ids/bindings mirror the web client. |
 | `web/` | Svelte 5 + Vite + TS SPA (not a cargo crate). |
 

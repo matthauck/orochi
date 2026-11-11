@@ -2,7 +2,7 @@
 //!
 //! Plain blocking code: `connect` runs before the async runtime starts, so a command run with
 //! `--profile` can export `OROCHI_DAEMON_URL` / `OROCHI_TOKEN` and every client command works
-//! against the remote unchanged. One detached supervisor (`orochi tunnel run <name>`) per
+//! against the remote unchanged. One detached supervisor (`orochi profile tunnel <name>`) per
 //! profile owns the `ssh -N -L` process and restarts it with backoff; its pid, log and the
 //! cached token live in `<data_dir>/profiles/<name>/`.
 
@@ -174,7 +174,7 @@ pub fn running_pid(dir: &Path) -> Option<u32> {
     pid_alive(pid).then_some(pid)
 }
 
-/// Start `orochi tunnel run <name>` detached (own process group, so `down` stops it and its ssh).
+/// Start `orochi profile tunnel <name>` detached (own process group, so `down` stops it and its ssh).
 fn spawn_supervisor(config: Option<&Path>, name: &str, dir: &Path) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
     orochi_daemon::auth::ensure_private_dir(dir)?;
@@ -186,7 +186,7 @@ fn spawn_supervisor(config: Option<&Path>, name: &str, dir: &Path) -> anyhow::Re
     if let Some(c) = config {
         cmd.arg("--config").arg(c);
     }
-    cmd.args(["tunnel", "run", name])
+    cmd.args(["profile", "tunnel", name])
         .env_remove("OROCHI_PROFILE")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -535,7 +535,7 @@ fn log_since(log: &Path, from: u64) -> String {
     String::from_utf8_lossy(&text[start..]).into_owned()
 }
 
-/// `orochi tunnel run <name>`: keep `ssh -N -L ...` running, restarting it with backoff.
+/// `orochi profile tunnel <name>`: keep `ssh -N -L ...` running, restarting it with backoff.
 pub fn run_supervisor(data_dir: &Path, p: &Profile) -> anyhow::Result<()> {
     let Target::Ssh {
         dest,

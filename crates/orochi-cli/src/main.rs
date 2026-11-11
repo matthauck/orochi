@@ -233,11 +233,6 @@ enum Command {
         #[command(subcommand)]
         command: ProfileCommand,
     },
-    /// SSH tunnels of remote profiles.
-    Tunnel {
-        #[command(subcommand)]
-        command: TunnelCommand,
-    },
 }
 
 #[derive(Subcommand)]
@@ -260,25 +255,17 @@ enum ProfileCommand {
         #[arg(long)]
         refresh: bool,
     },
-}
-
-#[derive(Subcommand)]
-enum TunnelCommand {
-    /// Running tunnels.
-    Status {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Stop a profile's tunnel.
-    Down {
+    /// Stop a profile's SSH tunnel.
+    Disconnect {
+        /// Profile name (default: --profile, OROCHI_PROFILE, or the file's `default`).
         name: Option<String>,
         /// Stop every profile's tunnel.
         #[arg(long, conflicts_with = "name")]
         all: bool,
     },
-    /// Run a profile's tunnel in the foreground (what `connect` starts in the background).
+    /// Run a profile's SSH tunnel in the foreground (what `connect` starts in the background).
     #[command(hide = true)]
-    Run { name: String },
+    Tunnel { name: String },
 }
 
 #[derive(Subcommand)]
@@ -539,7 +526,6 @@ fn uses_profile(c: &Command) -> bool {
             | Command::Doctor
             | Command::Service { .. }
             | Command::Profile { .. }
-            | Command::Tunnel { .. }
     )
 }
 
@@ -596,7 +582,6 @@ fn is_remote() -> bool {
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Command::Profile { command } => profile_cmd(cli.config, cli.profile, command),
-        Command::Tunnel { command } => tunnel_cmd(cli.config, command),
         Command::Snapshot {
             task,
             reason,
@@ -1711,7 +1696,34 @@ fn profile_cmd(
     use orochi_core::profiles::Target;
     let ctx = Ctx::load(config.clone())?;
     let config_dir = ctx.config.config_dir();
+    let data_dir = ctx.config.data_dir();
     match command {
+        ProfileCommand::Tunnel { name } => {
+            let profiles = tunnel::load(&config_dir)?;
+            let p = chosen_profile(Some(&name), &profiles)?;
+            tunnel::run_supervisor(&data_dir, &p)
+        }
+        ProfileCommand::Disconnect { name, all } => {
+            let profiles = tunnel::load(&config_dir)?;
+            let names: Vec<String> = if all {
+                profiles
+                    .list
+                    .iter()
+                    .filter(|p| matches!(p.target, Target::Ssh { .. }))
+                    .map(|p| p.name.clone())
+                    .collect()
+            } else {
+                vec![chosen_profile(name.as_deref().or(cli_profile.as_deref()), &profiles)?.name]
+            };
+            for n in names {
+                if tunnel::down(&data_dir, &n) {
+                    println!("stopped the tunnel of {n}");
+                } else if !all {
+                    println!("no tunnel running for {n}");
+                }
+            }
+            Ok(())
+        }
         ProfileCommand::Path => {
             let path = tunnel::profiles_path(&config_dir);
             tunnel::ensure_template(&path)
@@ -1734,6 +1746,8 @@ fn profile_cmd(
                     });
                     if let Target::Ssh { dest, .. } = &p.target {
                         v["ssh"] = json!(dest);
+                        v["pid"] =
+                            json!(tunnel::running_pid(&tunnel::state_dir(&data_dir, &p.name)));
                     }
                     v
                 })
@@ -1815,71 +1829,6 @@ fn profile_cmd(
                 println!("{}", json!({"name": p.name, "url": url, "token": token}));
             } else {
                 println!("{url}");
-            }
-            Ok(())
-        }
-    }
-}
-
-fn tunnel_cmd(config: Option<PathBuf>, command: TunnelCommand) -> anyhow::Result<()> {
-    use orochi_core::profiles::Target;
-    let ctx = Ctx::load(config)?;
-    let data_dir = ctx.config.data_dir();
-    let profiles = tunnel::load(&ctx.config.config_dir())?;
-    let ssh: Vec<_> = profiles
-        .list
-        .iter()
-        .filter(|p| matches!(p.target, Target::Ssh { .. }))
-        .collect();
-    match command {
-        TunnelCommand::Run { name } => {
-            let p = chosen_profile(Some(&name), &profiles)?;
-            tunnel::run_supervisor(&data_dir, &p)
-        }
-        TunnelCommand::Down { name, all } => {
-            let names: Vec<String> = if all {
-                ssh.iter().map(|p| p.name.clone()).collect()
-            } else {
-                vec![chosen_profile(name.as_deref(), &profiles)?.name]
-            };
-            for n in names {
-                if tunnel::down(&data_dir, &n) {
-                    println!("stopped the tunnel of {n}");
-                } else if !all {
-                    println!("no tunnel running for {n}");
-                }
-            }
-            Ok(())
-        }
-        TunnelCommand::Status { json } => {
-            let rows: Vec<Value> = ssh
-                .iter()
-                .map(|p| {
-                    json!({
-                        "name": p.name,
-                        "pid": tunnel::running_pid(&tunnel::state_dir(&data_dir, &p.name)),
-                        "tunnel": tunnel::tunnel_state(p),
-                        "url": profile_url(&ctx, p),
-                    })
-                })
-                .collect();
-            if json {
-                println!("{}", Value::Array(rows));
-            } else if rows.is_empty() {
-                println!("no ssh profiles (see `orochi profile path`)");
-            } else {
-                for r in rows {
-                    println!(
-                        "{:<16} {:<5} {}{}",
-                        r["name"].as_str().unwrap_or(""),
-                        r["tunnel"].as_str().unwrap_or(""),
-                        r["url"].as_str().unwrap_or(""),
-                        r["pid"]
-                            .as_u64()
-                            .map(|p| format!(" (pid {p})"))
-                            .unwrap_or_default(),
-                    );
-                }
             }
             Ok(())
         }
