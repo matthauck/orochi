@@ -12,7 +12,7 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
-  import { hideStreamingStatus, isSetStatusTool, statusCall } from '../lib/agentstatus';
+  import { hideStreamingStatus, isOrochiToolLoad, isSetStatusTool, statusCall } from '../lib/agentstatus';
   import { statsText, turnEnds } from '../lib/turnlabel';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
@@ -44,8 +44,9 @@
       if (parentOf(e)) continue; // a subagent's own call: drawn inside its Agent block
       if (e.type === 'user_message' && e.queued && !e.withdrawn) continue; // held: shown above the composer until delivered
       if (e.type === 'tool_use') {
-        out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) });
         used.add(e.tool_use_id);
+        if (isOrochiToolLoad(e.name, e.input)) continue; // loading set_status: plumbing
+        out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) });
       } else if (e.type === 'tool_result') {
         if (!used.has(e.tool_use_id)) out.push({ kind: 'entry', e }); // orphan result
       } else out.push({ kind: 'entry', e });

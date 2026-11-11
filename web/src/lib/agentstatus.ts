@@ -4,6 +4,18 @@ import type { AgentStatus } from './types';
 
 export const isSetStatusTool = (name: string) => name === 'mcp__orochi__set_status' || name === 'set_status';
 
+/**
+ * A `ToolSearch` call that only loads orochi's own MCP tools (Claude Code defers MCP tools, so the
+ * agent loads `set_status` before calling it). Plumbing: the transcript hides it.
+ */
+export function isOrochiToolLoad(name: string, input: unknown): boolean {
+  if (name !== 'ToolSearch') return false;
+  const q = (input && typeof input === 'object' ? (input as Record<string, unknown>).query : null);
+  if (typeof q !== 'string' || !q.startsWith('select:')) return false;
+  const names = q.slice('select:'.length).split(',').map((n) => n.trim());
+  return names.length > 0 && names.every((n) => /^mcp__orochi__\w+$/.test(n));
+}
+
 const LABEL: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked', waiting: 'Waiting' };
 
 /** `{status, reason}` of a set_status call; unknown status values pass through as text. */
