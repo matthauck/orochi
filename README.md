@@ -2,7 +2,7 @@
 
 **Eight heads, one body.** A keyboard-first control plane for running many Claude Code agents in parallel.
 
-Orochi is a long-running daemon that owns your repos, a pool of git worktrees per repo, and your Claude Code sessions. You hand it a task ("fix the flaky test in `tests/net.rs`"); it finds a worktree, starts an agent, and tells you when the agent needs a decision, has something to review, or is done. A web client (also a Mac app) and a CLI sit on top, and an optional inbox pulls in your GitHub PRs so "what needs me?" has a single answer.
+Orochi is an orchestrator for Claude Code agents: a long-running daemon that owns your repos, a pool of git worktrees per repo, and your Claude Code sessions. You hand it a task ("fix the flaky test in `tests/net.rs`"); it finds a worktree, starts an agent, and tells you when the agent needs a decision, has something to review, or is done. A web client (also a Mac app) and a CLI sit on top, and an optional inbox pulls in your GitHub PRs so "what needs me?" has a single answer.
 
 <p align="center">
   <img src="docs/screenshots/inbox-and-approval.png" alt="The inbox: tasks waiting on you, a permission prompt, and PRs that need attention" width="900">
@@ -78,4 +78,4 @@ Set `OROCHI_DATA_DIR` and `OROCHI_CONFIG` to a temp dir for experiments so your 
 
 ## Name
 
-The eight-headed serpent Yamata no Orochi: one body, many heads, here many agents behind one daemon. (And yes, if you squint, a certain snake sannin.)
+Orochi started life as `orch`, short for orchestrator: one daemon coordinating many agents. The eight-headed serpent Yamata no Orochi turned out to fit the job, with one body and many heads. (And yes, if you squint, a certain snake sannin.)
