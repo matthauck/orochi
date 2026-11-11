@@ -40,24 +40,47 @@
   const blocks = $derived.by(() => {
     const out: Block[] = [];
     const used = new Set<string>();
+    // The agent calls set_status before its final reply (it is a tool call), but the verdict
+    // reads as the turn's last word: hold its chip until the turn ends (the next user message,
+    // or the end of the transcript).
+    let verdict: Block | null = null;
+    const flush = () => {
+      if (verdict) out.push(verdict);
+      verdict = null;
+    };
     for (const e of entries) {
       if (parentOf(e)) continue; // a subagent's own call: drawn inside its Agent block
       if (e.type === 'user_message' && e.queued && !e.withdrawn) continue; // held: shown above the composer until delivered
+      if (e.type === 'user_message') flush();
       if (e.type === 'tool_use') {
         used.add(e.tool_use_id);
         if (isOrochiToolLoad(e.name, e.input)) continue; // loading set_status: plumbing
-        out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) });
+        const b: Block = { kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) };
+        if (isSetStatusTool(e.name)) {
+          flush();
+          verdict = b;
+        } else out.push(b);
       } else if (e.type === 'tool_result') {
         if (!used.has(e.tool_use_id)) out.push({ kind: 'entry', e }); // orphan result
       } else out.push({ kind: 'entry', e });
     }
+    flush();
     return out;
   });
 
   // Where each turn ends (its snapshot time), for a "Turn N · 4 files +30 −5" link to that turn's diff.
   const turnList = $derived(store.turns[task.id] ?? []);
   const turnByN = $derived(new Map(turnList.map((t) => [t.n, t])));
-  const turnEndsAt = $derived(turnEnds(blocks.map((b) => (b.kind === 'tool' ? (b.result?.ts ?? b.use.ts) : b.e.ts)), turnList));
+  // Block times, kept non-decreasing (a held set_status chip is older than the text above it).
+  const blockTimes = $derived.by(() => {
+    let last = 0;
+    return blocks.map((b) => {
+      const t = Date.parse(b.kind === 'tool' ? (b.result?.ts ?? b.use.ts) : b.e.ts);
+      last = Math.max(last, Number.isNaN(t) ? last : t);
+      return new Date(last).toISOString();
+    });
+  });
+  const turnEndsAt = $derived(turnEnds(blockTimes, turnList));
   function openTurnDiff(n: number) {
     ui.diff = { ...ui.diff, mode: 'turn', turn: n };
     setTab('diff');
