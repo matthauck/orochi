@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// Bind address for HTTP/WS.
     pub bind: String,
-    /// Root of the repo tree, e.g. `~/src`. Layout: `<root>/<host>/<owner>/<repo>/`.
+    /// Root of the repo tree, default `~/code`. Layout: `<root>/<host>/<owner>/<repo>/`.
     pub repos_root: PathBuf,
     /// Default worktree pool size per repo.
     pub pool_size: u32,
@@ -380,7 +380,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:7878".into(),
-            repos_root: home().join("src"),
+            repos_root: home().join("code"),
             pool_size: 3,
             branch_prefix: String::new(),
             max_sessions: 6,
@@ -424,7 +424,7 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # bind = "127.0.0.1:7878"
 
 ## Where `orochi repo add` puts clones: <repos_root>/<host>/<owner>/<repo>.
-# repos_root = "~/src"
+# repos_root = "~/code"
 
 ## Worktree slots per repo (= tasks that can run in parallel per repo).
 # pool_size = 3

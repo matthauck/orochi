@@ -22,7 +22,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // SlotState = "free" | "leased" | "dirty"   (dirty slots are left alone: never leased again, the pool grows instead; see api-m4.md)
 
 // Repo
-{ "id": "01J...", "name": "orochi", "full_name": "mhauck/orochi", "root_path": "/Users/me/src/github.com/mhauck/orochi",
+{ "id": "01J...", "name": "orochi", "full_name": "mhauck/orochi", "root_path": "/Users/me/code/github.com/mhauck/orochi",
   "bare_path": ".../.bare", "remote_url": "git@github.com:mhauck/orochi.git", "default_branch": "main",
   "forge_id": null, "pool_size": 3, "created_at": "...",
   "clone": RepoClone }          // optional: present only while the repo is cloning or its clone failed (absent = ready)

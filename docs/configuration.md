@@ -9,7 +9,7 @@ Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `pe
 ## Where repos live
 
 ```toml
-repos_root = "~/src"            # default
+repos_root = "~/code"            # default
 ```
 
 `orochi repo add` clones each repo to `<repos_root>/<host>/<owner>/<repo>` (a bare clone in `.bare/` plus the worktree pool under `wt/`); `~` is expanded. The value is read each time a repo is added, so `orochi config reload` is enough to change it.
