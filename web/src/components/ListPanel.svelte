@@ -73,8 +73,12 @@
     }
     anchor = el ? { key: el.dataset.key!, top: el.getBoundingClientRect().top } : null;
   });
+  // Keys of the rows last rendered: "New items above" is only for rows that were not there before.
+  let seenKeys = new Set<string>();
   $effect(() => {
-    flat;
+    const rows = flat;
+    const prev = seenKeys;
+    seenKeys = new Set(rows.map((r) => r.key));
     const a = anchor;
     anchor = null;
     if (!a || !scroller) return;
@@ -82,8 +86,14 @@
     if (!el) return;
     const delta = el.getBoundingClientRect().top - a.top;
     if (Math.abs(delta) > 0.5) {
+      // At the very top (and not aiming at a row with the mouse) let new rows push in, in view.
+      if (scroller.scrollTop < 4 && !hoverKey) return;
       scroller.scrollTop += delta;
-      if (delta > 0) newAbove = true;
+      // Not when a row merely grew, moved or a group header appeared: only for a row that was not there before.
+      if (delta > 0 && prev.size > 0) {
+        const at = rows.findIndex((r) => r.key === a.key);
+        if (rows.slice(0, Math.max(0, at)).some((r) => !prev.has(r.key))) newAbove = true;
+      }
     }
   });
   function onScroll() {

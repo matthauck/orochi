@@ -76,7 +76,9 @@
     busy = false;
     if (t) close();
   }
+  // On the whole form, so ctrl/cmd-enter creates from the title or a select too, not only the prompt.
   function promptKey(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       if (ui.newTask.repoId) close();
@@ -119,8 +121,12 @@
       </div>
     {:else}
       <div class="top"><span class="scope">New task · {repo?.full_name ?? repo?.name}</span></div>
-      <div class="form">
+      <div class="form" role="presentation" onkeydown={promptKey}>
         <input type="text" bind:value={title} placeholder="Title (optional, derived from the prompt)" />
+        <div class="pwrap">
+          <SlashComplete el={pInput} bind:value={prompt} load={loadCompletions} />
+          <textarea bind:this={pInput} bind:value={prompt} rows="7" placeholder="What should the agent do?"></textarea>
+        </div>
         <div class="opts">
           <label>Mode
             <select bind:value={mode} class:auto={risk === 'auto'} class:danger={risk === 'dangerous'}>
@@ -141,10 +147,6 @@
         </div>
         {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
         {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orch's approval flow.</div>{/if}
-        <div class="pwrap">
-          <SlashComplete el={pInput} bind:value={prompt} load={loadCompletions} />
-          <textarea bind:this={pInput} bind:value={prompt} onkeydown={promptKey} rows="7" placeholder="What should the agent do?"></textarea>
-        </div>
         <div class="row end">
           <span class="hint"><kbd>esc</kbd> back · <kbd>⌃enter</kbd> create</span>
           <button onclick={close}>Cancel</button>
