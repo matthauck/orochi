@@ -2,7 +2,7 @@
 
 **Eight heads, one body.** A keyboard-first control plane for running many Claude Code agents in parallel.
 
-Orochi is a long-running daemon that owns your repos, a pool of git worktrees per repo, and your Claude Code sessions. You hand it a task ("fix the flaky test in `tests/net.rs`"); it finds a worktree, starts an agent, and tells you when the agent needs a decision, has something to review, or is done. A web client, a terminal UI and a CLI sit on top, and an optional inbox pulls in your GitHub PRs so "what needs me?" has a single answer.
+Orochi is a long-running daemon that owns your repos, a pool of git worktrees per repo, and your Claude Code sessions. You hand it a task ("fix the flaky test in `tests/net.rs`"); it finds a worktree, starts an agent, and tells you when the agent needs a decision, has something to review, or is done. A web client (also a Mac app) and a CLI sit on top, and an optional inbox pulls in your GitHub PRs so "what needs me?" has a single answer.
 
 <p align="center">
   <img src="docs/screenshots/inbox-and-approval.png" alt="The inbox: tasks waiting on you, a permission prompt, and PRs that need attention" width="900">
@@ -10,7 +10,7 @@ Orochi is a long-running daemon that owns your repos, a pool of git worktrees pe
 
 ## Why
 
-- **Keyboard everything.** Helix-style keys and a command palette (`⌘K`), the same in the web client and the TUI.
+- **Keyboard everything.** Helix-style keys and a command palette (`⌘K`), everywhere in the app.
 - **One inbox.** Permission prompts, agents waiting on you, failing CI, review requests and feedback on your PRs in a single list, with the current state of every task and review always visible.
 - **Tasks, not folders.** Start from a repo and an intent; Orochi leases a worktree from a managed pool, and archiving a finished session is one key.
 - **Review locally.** Live diffs of the whole change or any single turn. Comment on lines, including on a PR's diff, and the comments go straight to Claude, so your working-draft noise stays out of GitHub.
@@ -43,12 +43,11 @@ orochi repo add git@github.com:you/project.git
 orochi task new --repo project "Fix the flaky test in tests/net.rs"
 ```
 
-Watch the transcript, approve permission prompts and review diffs in the app (or `orochi tui` in a terminal). Press `?` for the keys. Just trying it out? `make run` builds and runs in the foreground without installing, and `make mock` shows the web UI with demo data and no daemon.
+Watch the transcript, approve permission prompts and review diffs in the app. Press `?` for the keys. Just trying it out? `make run` builds and runs in the foreground without installing, and `make mock` shows the web UI with demo data and no daemon.
 
 ## Using it
 
 - **App:** the main interface is the web client, as a native Mac app or an installable window: [docs/apps.md](docs/apps.md).
-- **Terminal UI:** `orochi tui`, with the same keys and command ids: [docs/tui.md](docs/tui.md).
 - **CLI:** `orochi task new`, `task list`, `task archive` and the rest, plus how worktrees, agent status and archiving work: [docs/usage.md](docs/usage.md).
 - **PR inbox:** off by default. Turn it on to see PRs, review requests and CI state next to your tasks: [docs/pr-inbox.md](docs/pr-inbox.md).
 
@@ -60,7 +59,6 @@ Watch the transcript, approve permission prompts and review diffs in the app (or
 | [docs/apps.md](docs/apps.md) | Installable web app and the Mac app |
 | [docs/pr-inbox.md](docs/pr-inbox.md) | The GitHub PR inbox |
 | [docs/configuration.md](docs/configuration.md) | Config keys, notifications, rules, webhook |
-| [docs/tui.md](docs/tui.md) | The terminal UI |
 | [docs/design.md](docs/design.md) | Product spec and architecture |
 | [docs/decisions.md](docs/decisions.md) | Technical decisions |
 | [docs/api.md](docs/api.md) | HTTP and WebSocket contract |
