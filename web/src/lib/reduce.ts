@@ -2,6 +2,7 @@
 
 import type {
   Comment,
+  DrainStatus,
   ForgeStatus,
   InboxItem,
   OrchEvent,
@@ -36,6 +37,8 @@ export interface State {
   /** M3: last fetched PR detail per `prKey`. */
   prDetail: Record<string, PrDetailView>;
   forge: ForgeStatus[];
+  /** Restart pending (daemon draining); `null` until loaded. */
+  drain: DrainStatus | null;
   people: Person[];
   /** My teams and their members; loaded lazily by the people palette. */
   teams: Team[];
@@ -63,6 +66,7 @@ export function emptyState(): State {
     prs: {},
     prDetail: {},
     forge: [],
+    drain: null,
     people: [],
     teams: [],
     rules: [],
@@ -203,6 +207,9 @@ export function applyEvent(s: State, ev: OrchEvent): Effects {
     }
     case 'forge_status':
       upsertBy(s.forge, ev.status, (f) => f.id === ev.status.id);
+      return {};
+    case 'drain_status':
+      s.drain = ev.status;
       return {};
     case 'rule_fired':
       s.firings = [ev.firing, ...s.firings.filter((f) => f.id !== ev.firing.id)].slice(0, 100);

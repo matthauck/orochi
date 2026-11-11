@@ -64,37 +64,31 @@ pub async fn usage(State(s): State<Arc<AppState>>) -> ApiResult<Json<UsageReport
 /// latest session is not tmux (a tmux session outlives a daemon restart, so its sub-work is
 /// not at risk). `orch drain` / `orch stop` wait on this.
 pub async fn subwork_running(State(s): State<Arc<AppState>>) -> ApiResult<Json<serde_json::Value>> {
-    let mut items = Vec::new();
-    for id in s.store.subwork_task_ids() {
-        let act = s.store.subwork_activity(&id);
-        if !act.any_running() {
-            continue;
-        }
-        if let Some(sess) = s.store.latest_session_for_task(&id).await? {
-            if sess.harness == orch_harness::tmux::HARNESS_NAME {
-                continue;
-            }
-        }
-        let title = match s.store.get_task(&id).await {
-            Ok(t) => t.title,
-            Err(_) => continue,
-        };
-        let groups = [
-            ("subagent", &act.subagents),
-            ("background", &act.background),
-        ];
-        for (kind, list) in groups {
-            for w in list.iter().filter(|w| w.is_running()) {
-                items.push(serde_json::json!({
-                    "task_id": id, "task_title": title, "kind": kind, "id": w.id,
-                    "label": w.label, "detail": w.detail, "started_at": w.started_at,
-                }));
-            }
-        }
-    }
-    items.sort_by(|a, b| {
-        (a["started_at"].to_string(), a["id"].to_string())
-            .cmp(&(b["started_at"].to_string(), b["id"].to_string()))
-    });
-    Ok(Json(serde_json::json!({ "items": items })))
+    Ok(Json(
+        serde_json::json!({ "items": s.running_subwork().await }),
+    ))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct DrainReq {
+    reason: Option<String>,
+}
+
+/// `GET /api/drain`: `{draining, since, reason?, running}`.
+pub async fn drain_get(State(s): State<Arc<AppState>>) -> Json<orch_core::DrainStatus> {
+    Json(s.drain_status().await)
+}
+
+/// `POST /api/drain` `{reason?}`: start draining (idempotent); same body as GET.
+pub async fn drain_start(
+    State(s): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<orch_core::DrainStatus>> {
+    let req: DrainReq = super::parse_body_or_empty(&body)?;
+    Ok(Json(s.start_drain(req.reason).await))
+}
+
+/// `DELETE /api/drain`: stop draining; same body as GET.
+pub async fn drain_stop(State(s): State<Arc<AppState>>) -> Json<orch_core::DrainStatus> {
+    Json(s.stop_drain().await)
 }

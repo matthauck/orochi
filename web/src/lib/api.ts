@@ -10,6 +10,7 @@ import type {
   CommitsResponse,
   DiffResponse,
   ForgeEventItem,
+  DrainStatus,
   ForgeStatus,
   IgnoringEntry,
   InboxItem,
@@ -223,6 +224,8 @@ export interface Api {
   snoozeTask(id: string, body: SnoozeBody): Promise<TaskView>;
   unsnoozeTask(id: string): Promise<TaskView>;
   ignoring(): Promise<IgnoringEntry[]>;
+  /** Whether a daemon restart is pending (agents are asked to wrap up). */
+  drainStatus(): Promise<DrainStatus>;
   forgeStatus(): Promise<ForgeStatus[]>;
   forgePoll(forge?: string): Promise<ForgeStatus[]>;
   forgeEvents(opts?: { limit?: number; forge?: string }): Promise<ForgeEventItem[]>;
@@ -433,6 +436,7 @@ export function createHttpApi(): Api {
     snoozeTask: (id, b) => req('POST', `/api/tasks/${id}/snooze`, b),
     unsnoozeTask: (id) => req('DELETE', `/api/tasks/${id}/snooze`),
     ignoring: () => req('GET', '/api/reports/ignoring'),
+    drainStatus: () => req('GET', '/api/drain'),
     forgeStatus: () => req('GET', '/api/forge/status'),
     forgePoll: (forge) => req('POST', '/api/forge/poll', forge ? { forge } : {}),
     forgeEvents: (o = {}) => {

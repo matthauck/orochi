@@ -399,6 +399,15 @@ export interface OctobotStatus {
   changes_received: number;
 }
 
+/** Daemon draining state (`GET /api/drain`, `drain_status` event): a restart is pending. */
+export interface DrainStatus {
+  draining: boolean;
+  since: string | null;
+  reason?: string;
+  /** Running subagents / background jobs the restart would kill. */
+  running: number;
+}
+
 export interface ForgeStatus {
   id: string;
   kind: string;
@@ -646,6 +655,7 @@ export type OrchEvent =
   | { type: 'inbox_changed' }
   | { type: 'pr_updated'; pr: PrView }
   | { type: 'forge_status'; status: ForgeStatus }
+  | { type: 'drain_status'; status: DrainStatus }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }
   | { type: 'repo_removed'; repo_id: string }

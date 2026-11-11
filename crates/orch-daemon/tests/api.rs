@@ -5222,3 +5222,251 @@ async fn interrupting_an_idle_task_still_stops_background_jobs() {
     // No turn was running: no control interrupt sent.
     assert_eq!(fake.interrupts(), 0);
 }
+
+// ---- draining (a restart is pending) ----
+
+/// `(text, queued, steered)` of every non-withdrawn user message in the task's transcript.
+async fn user_messages(e: &Env, tid: &str) -> Vec<(String, bool, bool)> {
+    e.store
+        .list_transcript(&TaskId(tid.to_string()), 0, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|x| match x.kind {
+            TranscriptKind::UserMessage {
+                text,
+                queued,
+                withdrawn: false,
+                steered,
+                ..
+            } => Some((text, queued, steered)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn running_turn() -> Vec<HarnessEvent> {
+    vec![HarnessEvent::AssistantText {
+        delta: "working".into(),
+    }]
+}
+
+fn turn_end() -> HarnessEvent {
+    HarnessEvent::TurnEnd {
+        stop_reason: "end_turn".into(),
+        usage: orch_core::Usage::default(),
+    }
+}
+
+#[tokio::test]
+async fn drain_endpoints_toggle_and_report() {
+    let e = setup().await;
+    let (st, v) = e.get("/api/drain").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["draining"], false);
+    assert!(v["since"].is_null());
+    assert_eq!(v["running"], 0);
+    let (st, v) = e.get("/internal/drain").await;
+    assert_eq!((st, &v["draining"]), (200, &json!(false)));
+
+    let (st, v) = e.post("/api/drain", json!({"reason": "make update"})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["draining"], true);
+    assert_eq!(v["reason"], "make update");
+    let since = v["since"].clone();
+    assert!(since.is_string());
+    // Idempotent: the first start (and its reason) stays; an empty body is fine.
+    let (st, v) = e.req("POST", "/api/drain", None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!((&v["since"], &v["reason"]), (&since, &json!("make update")));
+    let (_, v) = e.get("/internal/drain").await;
+    assert_eq!(v["draining"], true);
+
+    let (st, v) = e.req("DELETE", "/api/drain", None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["draining"], false);
+    let (_, v) = e.get("/api/drain").await;
+    assert_eq!(v["draining"], false);
+}
+
+#[tokio::test]
+async fn drain_steers_running_turns_only() {
+    // Task 1's turn never ends on its own; task 2's does. The steer message consumes the
+    // empty third script.
+    let fake = FakeHarness::scripted(vec![running_turn(), vec![turn_end()], vec![]]);
+    let e = setup_with(fake, 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t1 = e.new_task(&rid, "busy").await;
+    let id1 = t1["id"].as_str().unwrap().to_string();
+    wait_for("turn running", || async {
+        e.state
+            .session_handle(&TaskId(id1.clone()))
+            .is_some_and(|h| h.running())
+    })
+    .await;
+    let t2 = e.new_task(&rid, "quick").await;
+    let id2 = t2["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id2, 1).await;
+    let before = e.fake.sent().len();
+
+    let (_, v) = e.post("/api/drain", json!({})).await;
+    assert_eq!(v["draining"], true);
+    let sent = e.fake.sent();
+    assert_eq!(sent.len(), before + 1, "{sent:?}");
+    assert!(sent.last().unwrap().contains("Do not start new subagents"));
+    let m1 = user_messages(&e, &id1).await;
+    assert!(m1
+        .iter()
+        .any(|(t, q, s)| t.contains("about to restart") && !q && *s));
+    let m2 = user_messages(&e, &id2).await;
+    assert!(
+        m2.iter().all(|(t, _, _)| !t.contains("about to restart")),
+        "{m2:?}"
+    );
+    // A second POST does not steer again.
+    e.post("/api/drain", json!({})).await;
+    assert_eq!(e.fake.sent().len(), before + 1);
+}
+
+#[tokio::test]
+async fn drain_holds_rule_messages_but_not_user_ones() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let task_id = TaskId(tid.clone());
+    let before = e.fake.sent().len();
+
+    e.post("/api/drain", json!({})).await;
+    // A rule message to an idle session is queued, not sent.
+    let (queued, _) = e
+        .state
+        .send_message_automated(&task_id, "rule says hi".into())
+        .await
+        .unwrap();
+    assert!(queued);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(e.fake.sent().len(), before);
+    let m = user_messages(&e, &tid).await;
+    assert!(
+        m.contains(&("rule says hi".to_string(), true, false)),
+        "{m:?}"
+    );
+
+    // The user is in charge: an explicit message starts its turn at once.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "user says"}),
+        )
+        .await;
+    assert_eq!((st, &v["queued"]), (202, &json!(false)), "{v}");
+    wait_for("user message sent", || async {
+        e.fake.sent().iter().any(|s| s == "user says")
+    })
+    .await;
+    assert!(!e.fake.sent().iter().any(|s| s == "rule says hi"));
+    e.wait_turns(&tid, 2).await;
+    // Still held after that turn ended.
+    assert!(!e.fake.sent().iter().any(|s| s == "rule says hi"));
+
+    // Ending the drain delivers it.
+    e.req("DELETE", "/api/drain", None).await;
+    wait_for("held message delivered", || async {
+        e.fake.sent().iter().any(|s| s == "rule says hi")
+    })
+    .await;
+    let m = user_messages(&e, &tid).await;
+    assert!(
+        m.contains(&("rule says hi".to_string(), false, false)),
+        "{m:?}"
+    );
+}
+
+/// A held message survives a clean restart and is delivered by `recover`; a steered agent
+/// that ended its turn is told to continue, one cut off mid-turn gets the usual continue
+/// message only.
+#[tokio::test]
+async fn recover_continues_steered_tasks_and_delivers_held_messages() {
+    for mid_turn in [false, true] {
+        // turn 1: runs until ended by the test; turn 2 = the steer; later turns default.
+        let fake = FakeHarness::scripted(vec![running_turn(), vec![]]);
+        let e = setup_with(fake, 1).await;
+        let repo = e.add_repo().await;
+        let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+        let tid = t["id"].as_str().unwrap().to_string();
+        let task_id = TaskId(tid.clone());
+        wait_for("turn running", || async {
+            e.state
+                .session_handle(&task_id)
+                .is_some_and(|h| h.running())
+        })
+        .await;
+        e.post("/api/drain", json!({"reason": "test"})).await;
+        assert!(e.state.session_handle(&task_id).is_some());
+        // A rule message arrives while the turn runs: held behind it.
+        e.state
+            .send_message_automated(&task_id, "held for later".into())
+            .await
+            .unwrap();
+        if !mid_turn {
+            // The agent wraps up as asked; the held message must not start a turn.
+            e.fake.end_turns();
+            wait_for("idle", || async {
+                e.task(&tid).await["agent_state"] == "idle"
+            })
+            .await;
+            assert!(!e.fake.sent().iter().any(|s| s == "held for later"));
+        }
+        e.state.shutdown_all().await;
+        if mid_turn {
+            let session = e
+                .store
+                .latest_session_for_task(&task_id)
+                .await
+                .unwrap()
+                .unwrap();
+            e.store
+                .update_session_state(&session.id, AgentState::Running)
+                .await
+                .unwrap();
+        }
+        // Still queued in the transcript (not withdrawn by the shutdown).
+        let m = user_messages(&e, &tid).await;
+        assert!(
+            m.contains(&("held for later".to_string(), true, false)),
+            "{m:?}"
+        );
+        assert!(e._tmp.path().join("data/drain-steered.json").exists());
+
+        let sent_before = e.fake.sent().len();
+        let tmp = e._tmp.path().to_path_buf();
+        let state2 = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+        state2.recover().await.unwrap();
+        wait_for("held message delivered", || async {
+            e.fake
+                .sent()
+                .iter()
+                .skip(sent_before)
+                .any(|s| s.contains("held for later"))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after: Vec<String> = e.fake.sent().into_iter().skip(sent_before).collect();
+        let n = |needle: &str| after.iter().filter(|s| s.contains(needle)).count();
+        assert_eq!(
+            n("restarted while you were working"),
+            usize::from(mid_turn),
+            "{after:?}"
+        );
+        assert_eq!(
+            n("orch restarted as planned"),
+            usize::from(!mid_turn),
+            "{after:?}"
+        );
+        assert!(!e._tmp.path().join("data/drain-steered.json").exists());
+        assert!(!state2.is_draining());
+    }
+}

@@ -72,3 +72,18 @@ fn version_parsing() {
     assert_eq!(parse_version("2.1.312 (Claude Code)"), Some((2, 1, 312)));
     assert_eq!(parse_version("garbage"), None);
 }
+
+#[test]
+fn hooks_settings_installs_the_drain_pre_tool_use_hook() {
+    let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let hooks = adapter().hooks_settings(&spec);
+    let pre = &hooks["hooks"]["PreToolUse"][0];
+    assert_eq!(pre["matcher"], "Task|Agent|Bash");
+    let cmd = pre["hooks"][0]["command"].as_str().unwrap();
+    assert!(
+        cmd.starts_with("/usr/local/bin/orch hook-pre-tool-use --session sess1"),
+        "{cmd}"
+    );
+    assert!(cmd.contains("--daemon http://127.0.0.1:7878"), "{cmd}");
+    assert!(cmd.contains("--token-file /data/token"), "{cmd}");
+}

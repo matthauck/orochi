@@ -564,7 +564,7 @@ impl AppState {
                             detail = format!("{detail}; {d}");
                         }
                     }
-                    self.send_message(&t.id, text).await?;
+                    self.send_message_automated(&t.id, text).await?;
                     return fired(Some(t.id), detail);
                 }
                 let k = kind.unwrap_or(TaskKind::Work);

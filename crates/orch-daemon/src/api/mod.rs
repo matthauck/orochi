@@ -237,6 +237,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rules/firings", get(rules::rules_firings))
         .route("/api/rules/{name}", patch(rules::rules_patch))
         .route("/api/subwork/running", get(misc::subwork_running))
+        .route(
+            "/api/drain",
+            get(misc::drain_get)
+                .post(misc::drain_start)
+                .delete(misc::drain_stop),
+        )
         .route("/api/shutdown", post(shutdown))
         .route("/api/usage", get(misc::usage))
         .route("/api/events", get(ws::events))
@@ -247,6 +253,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/exit-worktree", post(internal::exit_worktree))
         .route("/internal/comment-reply", post(internal::comment_reply))
         .route("/internal/status", post(internal::status))
+        .route("/internal/drain", get(internal::drain))
         .route("/api/{*rest}", any(api_not_found))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()

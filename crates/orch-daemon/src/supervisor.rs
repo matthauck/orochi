@@ -53,7 +53,7 @@ pub(crate) enum Cmd {
 pub struct SessionHandle {
     pub session_id: SessionId,
     pub task_id: TaskId,
-    tx: mpsc::UnboundedSender<Cmd>,
+    pub(crate) tx: mpsc::UnboundedSender<Cmd>,
     /// Turns sent but not yet ended (initial prompt + messages).
     pending_turns: AtomicUsize,
     last_activity: Mutex<Instant>,
@@ -89,7 +89,7 @@ impl SessionHandle {
         self.pending_turns.load(Ordering::SeqCst) > 0
     }
 
-    fn has_held(&self) -> bool {
+    pub(crate) fn has_held(&self) -> bool {
         !lock(&self.held).is_empty()
     }
 
@@ -356,6 +356,30 @@ impl AppState {
         steer: bool,
         attachment_ids: &[String],
     ) -> ApiResult<(bool, TranscriptEntry)> {
+        self.send_message_inner(task_id, text, steer, attachment_ids, false)
+            .await
+    }
+
+    /// A message orch sends on its own (a rule firing), not one a user typed. While the daemon
+    /// is draining it never starts a turn: it is recorded as queued and held (also for an
+    /// idle session) and delivered once the drain ends or after the restart.
+    pub async fn send_message_automated(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        self.send_message_inner(task_id, text, false, &[], true)
+            .await
+    }
+
+    async fn send_message_inner(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+        attachment_ids: &[String],
+        hold_for_drain: bool,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
         if text.trim().is_empty() && attachment_ids.is_empty() {
             return Err(ApiError::BadRequest("text must not be empty".into()));
         }
@@ -365,7 +389,13 @@ impl AppState {
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
         // keep the order); delivered when the turn ends.
         let steered = steer && handle.running();
-        let queued = !steered && (handle.running() || handle.has_held());
+        // While draining, an explicit send to an idle session starts its turn even if drain-held
+        // messages are waiting (the user is in charge); an automated one is held.
+        let draining = self.is_draining();
+        let queued = !steered
+            && (handle.running()
+                || (handle.has_held() && !draining)
+                || (hold_for_drain && draining));
         let entry = self
             .store
             .append_transcript(
@@ -386,7 +416,7 @@ impl AppState {
         if queued {
             lock(&handle.held).push((entry.seq, text));
             // The turn may have ended between the check above and the push.
-            if !handle.running() {
+            if !handle.running() && !self.is_draining() {
                 let _ = handle.tx.send(Cmd::DeliverHeld);
             }
             self.emit_task_updated_quiet(task_id).await;
@@ -731,7 +761,11 @@ impl AppState {
         let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
         let mut n = 0;
         for h in handles {
-            if h.running() || h.idle_for() < idle || self.has_running_subwork(&h.task_id) {
+            if h.running()
+                || h.has_held()
+                || h.idle_for() < idle
+                || self.has_running_subwork(&h.task_id)
+            {
                 continue;
             }
             match self
@@ -818,6 +852,7 @@ impl AppState {
         self.deny_stale_permissions().await;
         let killed = self.stop_subwork_after_restart().await;
         let mut to_continue: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
+        let mut idle_queued: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
         let mut latest: std::collections::HashMap<TaskId, Session> = Default::default();
         for s in self.store.list_active_sessions().await? {
             latest.insert(s.task_id.clone(), s);
@@ -847,22 +882,7 @@ impl AppState {
                 };
                 self.system_note(&task.id, Some(&s.id), level, note).await;
                 // Messages queued behind that turn only lived in memory.
-                let stale: Vec<(u64, String)> = self
-                    .store
-                    .list_transcript(&task.id, 0, None)
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|e| match e.kind {
-                        TranscriptKind::UserMessage {
-                            text,
-                            queued: true,
-                            withdrawn: false,
-                            ..
-                        } => Some((e.seq, text)),
-                        _ => None,
-                    })
-                    .collect();
+                let stale = self.queued_entries(&task.id).await;
                 if clean {
                     // Continued below; the queued messages stay queued behind it.
                     to_continue.push((task.id.clone(), stale));
@@ -872,6 +892,18 @@ impl AppState {
                     // The turn died unfinished: show it as an error (badge + inbox), not idle.
                     self.set_agent_state(&s.id, &task.id, AgentState::Errored)
                         .await;
+                }
+            } else {
+                // Idle at shutdown with messages held back (drain): deliver them after the
+                // restart; after a crash they only lived in memory.
+                let q = self.queued_entries(&task.id).await;
+                if !q.is_empty() {
+                    if clean {
+                        idle_queued.push((task.id.clone(), q));
+                    } else {
+                        self.withdraw_entries(&task.id, q, WithdrawReason::SessionEnded)
+                            .await;
+                    }
                 }
             }
             let Some(hid) = s.harness_session_id.clone() else {
@@ -908,6 +940,7 @@ impl AppState {
             }
         }
         let mut killed = killed;
+        let to_continue_ids: Vec<TaskId> = to_continue.iter().map(|(t, _)| t.clone()).collect();
         for (task_id, stale) in to_continue {
             let mut msg = CONTINUE_AFTER_RESTART.to_string();
             if let Some(list) = killed.remove(&task_id) {
@@ -942,6 +975,41 @@ impl AppState {
                 }
             }
         }
+        let continuing: std::collections::HashSet<TaskId> = to_continue_ids.into_iter().collect();
+        // Held-back messages of idle sessions start their turn now.
+        for (task_id, q) in idle_queued {
+            match self.ensure_session(&task_id).await {
+                Ok(h) => {
+                    lock(&h.held).extend(q);
+                    let _ = h.tx.send(Cmd::DeliverHeld);
+                }
+                Err(e) => {
+                    tracing::warn!(task = %task_id, error = %e, "delivering held messages failed");
+                    self.withdraw_entries(&task_id, q, WithdrawReason::SessionEnded)
+                        .await;
+                }
+            }
+        }
+        // Agents that were steered to wrap up for the drain and ended their turn: tell them to
+        // continue. Not those already continued above, or told what the restart killed below.
+        let steered = self.take_steered();
+        if clean {
+            for t in steered {
+                if continuing.contains(&t)
+                    || killed.contains_key(&t)
+                    || !active.contains(&t)
+                    || !self.task_wants_continue(&t).await
+                {
+                    continue;
+                }
+                if let Err(e) = self
+                    .send_message(&t, crate::drain::CONTINUE_AFTER_DRAIN.to_string())
+                    .await
+                {
+                    tracing::warn!(task = %t, error = %e, "continue after drain failed");
+                }
+            }
+        }
         // Idle sessions (typically waiting for backgrounded work to report back) hear about
         // what the restart killed, but only after a clean shutdown: after a crash we do not
         // start unprompted turns (a mid-turn session is marked errored above; keep that
@@ -960,6 +1028,25 @@ impl AppState {
             }
         }
         Ok(())
+    }
+
+    /// Messages still `queued` in the task's transcript: `(seq, text)`.
+    async fn queued_entries(&self, task_id: &TaskId) -> Vec<(u64, String)> {
+        self.store
+            .list_transcript(task_id, 0, None)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                TranscriptKind::UserMessage {
+                    text,
+                    queued: true,
+                    withdrawn: false,
+                    ..
+                } => Some((e.seq, text)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Load the persisted sub-work trackers and mark what was still running `stopped` (the
@@ -1118,7 +1205,7 @@ impl Runner {
                             let _ = reply.send(r);
                         }
                         Cmd::DeliverHeld => {
-                            if !self.handle.running() {
+                            if !self.handle.running() && !self.state.is_draining() {
                                 self.deliver_held(session.as_mut()).await;
                             }
                         }
@@ -1567,7 +1654,10 @@ impl Runner {
         let summary = summarize(&self.last_text);
         self.last_text.clear();
         if remaining == 0 {
-            if self.handle.has_held() && !self.handle.restart_pending.load(Ordering::SeqCst) {
+            if self.handle.has_held()
+                && !self.handle.restart_pending.load(Ordering::SeqCst)
+                && !self.state.is_draining()
+            {
                 // Messages were queued behind this turn: the run loop sends them next, so the
                 // task stays running.
                 self.deliver_held = true;
@@ -1888,7 +1978,14 @@ impl Runner {
     async fn finish(&mut self, code: Option<i32>) {
         self.flush(true).await;
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
-        let held = self.handle.take_held();
+        // On a daemon shutdown the held messages stay `queued` in the transcript: `recover`
+        // holds them again behind the resumed session (after a crash it withdraws them).
+        let held = if *lock(&self.handle.exit_mode) == Some(ExitMode::Daemon) {
+            self.handle.take_held();
+            Vec::new()
+        } else {
+            self.handle.take_held()
+        };
         if !held.is_empty() {
             let n = held.len();
             self.state

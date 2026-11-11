@@ -670,7 +670,9 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
                 fx.push(Effect::DesktopNotify { title, body });
             }
         }
-        Event::SessionStateChanged { .. } | Event::TurnSnapshotted { .. } => {}
+        Event::SessionStateChanged { .. }
+        | Event::TurnSnapshotted { .. }
+        | Event::DrainStatus { .. } => {}
     }
 }
 

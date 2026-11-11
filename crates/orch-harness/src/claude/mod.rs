@@ -172,9 +172,20 @@ impl ClaudeAdapter {
         let hook = json!([{"type": "command", "command": cmd}]);
         // WorktreeCreate / WorktreeRemove live in each clone's `.claude/settings.local.json`
         // (installed by the daemon), so a plain `claude` run there uses the pool too.
+        // PreToolUse: `orch hook-pre-tool-use` refuses new subagents / background jobs while
+        // the daemon is draining for a restart (fails open). Not installed for tmux sessions:
+        // they survive restarts.
+        let pre = json!([{"type": "command", "timeout": 5, "command": format!(
+            "{} hook-pre-tool-use --session {} --daemon {} --token-file {}",
+            shell_quote(&self.cfg.orch_binary.display().to_string()),
+            shell_quote(spec.session_id.as_str()),
+            shell_quote(&self.cfg.daemon_url),
+            shell_quote(&self.cfg.token_file.display().to_string()),
+        )}]);
         json!({"hooks": {
             "Stop": [{"hooks": hook}],
             "PostToolUse": [{"matcher": "*", "hooks": hook}],
+            "PreToolUse": [{"matcher": "Task|Agent|Bash", "hooks": pre}],
         }})
     }
 

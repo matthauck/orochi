@@ -137,6 +137,10 @@ export const ui = $state({
 });
 
 setInterval(() => (ui.now = Date.now()), 15_000);
+// While a restart is pending, keep the count of running sub-work fresh (the event only fires on changes).
+setInterval(() => {
+  if (store.drain?.draining) void api.drainStatus().then((d) => (store.drain = d)).catch(() => {});
+}, 5_000);
 
 authHooks.onUnauthorized = (v) => (ui.unauthorized = v);
 
@@ -388,9 +392,10 @@ export async function refetchInbox() {
 
 export async function refetchAll() {
   try {
-    const [tasks, repos, inbox, perms, prs, people, forge] = await Promise.all([
+    const [tasks, repos, inbox, perms, prs, people, forge, drain] = await Promise.all([
       api.listTasks({ archived: ui.showArchived ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
+      api.drainStatus().catch(() => null),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -402,6 +407,7 @@ export async function refetchAll() {
     store.prs = Object.fromEntries(prs.map((p) => [prKey(p), p]));
     store.people = people;
     store.forge = forge;
+    store.drain = drain;
     if (ui.rulesOpen) void refetchRules(true);
     if (ui.listMode === 'ignoring') void refetchIgnoring();
     if (ui.prRef) void loadPr(ui.prRef, false);

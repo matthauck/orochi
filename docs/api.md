@@ -227,6 +227,21 @@ Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_d
 ### `GET /api/subwork/running`  (`orch drain`)
 Every running subagent / background job across tasks, so a restart can wait for them (a restart kills the claude processes and with them their sub-work). `200 -> { "items": [ { "task_id", "task_title", "kind": "subagent"|"background", "id", "label", "detail"?, "started_at" } ] }`, oldest first; empty when nothing runs. Tasks whose latest session uses the tmux backend are left out: those sessions outlive the daemon, so their sub-work is not at risk. `orch drain [--max-wait <secs>]` polls this until empty (default cap 600s); `orch stop` / `orch daemon --stop` drain first unless given `--now`. An older daemon answers `404`.
 
+### `GET|POST|DELETE /api/drain`  (a restart is pending)
+The daemon's *draining* state: an in-memory flag (not persisted; a restart clears it) that tells agents a restart is coming and keeps them from starting work it would kill.
+- `GET -> { "draining": bool, "since": ts|null, "reason"?: string, "running": n }`; `running` is the count of running sub-work, as in `/api/subwork/running`.
+- `POST { "reason"?: string }` (body optional) turns it on; idempotent (a second call changes nothing and returns the same body as `GET`). Turning it on also steers every task whose stream-json turn is running: a `steered` user message asks the agent not to start new subagents / background jobs, to let running ones finish and to end its turn. Idle sessions are not woken (the hook below covers them if they wake up); `claude-tmux` sessions are skipped (they survive restarts). The steered task ids are written to `<data_dir>/drain-steered.json`.
+- `DELETE` turns it off (same body as `GET`). Steered tasks (not done/archived) are told the restart was cancelled, and messages held back meanwhile are delivered.
+- An older daemon answers `404`.
+- Event: `{ "type": "drain_status", "status": { "draining", "since", "reason"?, "running" } }` on every on/off change (`running` is the count at that moment; clients poll `GET` to keep it fresh while draining).
+
+While draining:
+- **Hook.** Stream-json sessions run `orch hook-pre-tool-use --session <id> --daemon <url> --token-file <agent-token>` as a Claude `PreToolUse` hook (matcher `Task|Agent|Bash`; not installed for `claude-tmux`). For `Task`/`Agent`, and `Bash` with `tool_input.run_in_background == true`, it asks `GET /internal/drain` (agent token ok; `{ "draining": bool }`) and, if draining, prints `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"orch is restarting soon: ..."}}`. It fails open: daemon unreachable, slow (1s timeout), or bad JSON means allow (exit 0, no output).
+- **Held messages.** Messages orch sends on its own (rule `wake_task` firings) do not start turns: they are recorded as `queued` (also for an idle session) and delivered when the drain is turned off, or after the restart. A message a user sends explicitly (`POST /api/tasks/:id/messages`) to an idle session still starts its turn; sent while a turn runs it queues as usual, and queued messages are not delivered at turn end while draining (use "steer now" to push one through).
+- **Restart.** On a clean shutdown held (`queued`) messages stay queued in the transcript and `recover` delivers them after the restart (after a crash they are withdrawn). Steered agents that ended their turn are sent "orch restarted as planned. Continue where you left off..." (not those continued anyway, nor those told what the restart killed).
+
+`orch drain` calls `POST /api/drain` first (`reason` `orch drain` / `orch stop`), then polls as above. It leaves the daemon draining on success and after the cap (the restart follows); Ctrl-C turns it off, and `orch drain --cancel` turns it off explicitly. A `404` from `POST` (older daemon) falls back to plain polling.
+
 ## Repos
 
 ### `GET /api/repos`
@@ -508,6 +523,7 @@ Event types (`type`) and payloads:
 | `repo_clone_progress` | `{ "repo_id", "clone": RepoClone }` (live clone progress; at most ~2/s per repo, always on a phase change) |
 | `repo_removed` | `{ "repo_id" }` (a failed clone was removed) |
 | `pr_updated`, `forge_status`, `notification` | M3, see `docs/api-m3.md` |
+| `drain_status` | `{ "status": DrainStatus }`; see `GET|POST|DELETE /api/drain` |
 | `rule_fired` | M4, see `docs/api-m4.md` |
 
 Example: `{"type":"diff_changed","task_id":"01J..."}`

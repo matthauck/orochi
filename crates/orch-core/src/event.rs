@@ -96,6 +96,11 @@ pub enum Event {
     ForgeStatus {
         status: crate::pr::ForgeStatus,
     },
+    /// The daemon started or stopped draining (`POST/DELETE /api/drain`). `running` is the
+    /// count when the event was emitted; clients poll `GET /api/drain` to keep it fresh.
+    DrainStatus {
+        status: crate::pr::DrainStatus,
+    },
     /// A push the notification hub delivered (after coalescing and quiet hours), published for
     /// any backend including `none`. `route` is an in-app hash route; `kind` is a notify kind
     /// or `"summary"`.

@@ -396,6 +396,18 @@ pub struct ForgePollError {
     pub message: String,
 }
 
+/// Daemon draining state (`GET/POST /api/drain`, `drain_status` event): a restart is pending,
+/// so agents are asked not to start new sub-work. Not persisted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrainStatus {
+    pub draining: bool,
+    pub since: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Running subagents / background jobs the restart would kill (tmux sessions excluded).
+    pub running: u32,
+}
+
 /// State of one forge connection (`GET /api/forge/status`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ForgeStatus {

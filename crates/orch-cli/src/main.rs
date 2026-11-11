@@ -62,7 +62,15 @@ enum Command {
     /// Wait until no subagent or background job is running (a daemon restart would kill them).
     /// Exits 0 when drained, after the cap, or when the daemon is not running; 130 on Ctrl-C.
     /// Sessions of the claude-tmux backend survive restarts and are not waited on.
+    ///
+    /// Also puts the daemon in a "draining" state: running agents are asked to wrap up, new
+    /// subagents / background jobs are refused, and rules do not start new turns. On success or
+    /// after the cap the daemon is left draining (the restart comes next; a restart clears
+    /// it). Ctrl-C and `--cancel` turn it off again.
     Drain {
+        /// Turn draining off and exit (for a drain that was left on, e.g. after the cap).
+        #[arg(long)]
+        cancel: bool,
         /// Give up waiting after this many seconds (the exit code is still 0).
         #[arg(long, default_value_t = DEFAULT_DRAIN_SECS)]
         max_wait: u64,
@@ -121,6 +129,16 @@ enum Command {
     /// `PermissionRequest` hook for interactive (`claude-tmux`) sessions: asks the daemon and
     /// prints the hook decision (spawned by claude).
     HookPermission {
+        #[arg(long)]
+        session: String,
+        #[arg(long, env = "ORCH_DAEMON_URL", default_value = "http://127.0.0.1:7878")]
+        daemon: String,
+        #[arg(long)]
+        token_file: PathBuf,
+    },
+    /// `PreToolUse` hook for stream-json sessions: while the daemon is draining for a restart,
+    /// refuses to start new subagents / background jobs. Fails open (spawned by claude).
+    HookPreToolUse {
         #[arg(long)]
         session: String,
         #[arg(long, env = "ORCH_DAEMON_URL", default_value = "http://127.0.0.1:7878")]
@@ -425,6 +443,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             daemon,
             token_file,
         } => orch_daemon::hook_permission(session, daemon, &token_file).await,
+        Command::HookPreToolUse {
+            session,
+            daemon,
+            token_file,
+        } => {
+            orch_daemon::hook_pre_tool_use(session, daemon, &token_file).await;
+            Ok(())
+        }
         Command::HookWorktree {
             action,
             session,
@@ -498,7 +524,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Stop { now } => stop_daemon(Ctx::load(cli.config)?, now).await,
-        Command::Drain { max_wait } => drain(&Ctx::load(cli.config)?, max_wait).await,
+        Command::Drain { max_wait, cancel } => {
+            let ctx = Ctx::load(cli.config)?;
+            if cancel {
+                drain_cancel(&ctx).await
+            } else {
+                drain(&ctx, max_wait, "orch drain").await
+            }
+        }
         Command::Config {
             command: ConfigCommand::Reload,
         } => {
@@ -1240,13 +1273,54 @@ fn fmt_wait(secs: u64) -> String {
     }
 }
 
-/// `orch drain`: poll `GET /api/subwork/running` until nothing runs or `max_wait` passes.
-/// Returns `Ok` when drained, when the cap passes, when the daemon is not running or is too
-/// old to know the endpoint; `Err(Cancelled)` on Ctrl-C.
-async fn drain(ctx: &Ctx, max_wait: u64) -> anyhow::Result<()> {
+/// `orch drain --cancel`: turn the daemon's draining state off.
+async fn drain_cancel(ctx: &Ctx) -> anyhow::Result<()> {
+    if !daemon_running(ctx).await {
+        println!("orch is not running.");
+        return Ok(());
+    }
+    let (status, _) = ctx
+        .client()?
+        .request("DELETE", "/api/drain", None, Some(Duration::from_secs(5)))
+        .await?;
+    match status {
+        200..=299 => println!("draining turned off."),
+        404 => println!("note: this daemon predates `orch drain`; nothing to cancel."),
+        s => bail!("DELETE /api/drain failed (HTTP {s})"),
+    }
+    Ok(())
+}
+
+/// `orch drain` (and the first half of `orch stop`): put the daemon in its draining state,
+/// then poll `GET /api/subwork/running` until nothing runs or `max_wait` passes. Draining is
+/// left on when it returns `Ok` (a restart follows); Ctrl-C turns it off again. Returns `Ok`
+/// when drained, when the cap passes, when the daemon is not running or is too old to know
+/// the endpoint; `Err(Cancelled)` on Ctrl-C.
+async fn drain(ctx: &Ctx, max_wait: u64, reason: &str) -> anyhow::Result<()> {
     let client = match ctx.client() {
         Ok(c) if daemon_running(ctx).await => c,
         _ => return Ok(()),
+    };
+    // A 404 is an older daemon without the draining state: poll as before.
+    let (status, _) = client
+        .request(
+            "POST",
+            "/api/drain",
+            Some(json!({"reason": reason})),
+            Some(Duration::from_secs(5)),
+        )
+        .await?;
+    if !(200..300).contains(&status) && status != 404 {
+        bail!("POST /api/drain failed (HTTP {status})");
+    }
+    let drain_on = status != 404;
+    let cancelled = || async {
+        if drain_on {
+            let _ = client
+                .request("DELETE", "/api/drain", None, Some(Duration::from_secs(5)))
+                .await;
+        }
+        anyhow::Error::from(Cancelled)
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(max_wait);
     let mut shown: Option<Vec<(String, String)>> = None;
@@ -1288,7 +1362,7 @@ async fn drain(ctx: &Ctx, max_wait: u64) -> anyhow::Result<()> {
         }
         if tokio::time::Instant::now() >= deadline {
             println!(
-                "gave up waiting after {}; {} still running",
+                "gave up waiting after {}; {} still running (the daemon stays draining; `orch drain --cancel` undoes it)",
                 fmt_wait(max_wait),
                 items.len()
             );
@@ -1296,7 +1370,7 @@ async fn drain(ctx: &Ctx, max_wait: u64) -> anyhow::Result<()> {
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-            _ = tokio::signal::ctrl_c() => return Err(Cancelled.into()),
+            _ = tokio::signal::ctrl_c() => return Err(cancelled().await),
         }
     }
 }
@@ -1318,7 +1392,7 @@ async fn stop_daemon(ctx: Ctx, now: bool) -> anyhow::Result<()> {
     let shown = pid.map_or(String::new(), |p| format!(" (pid {p})"));
     if api_up {
         if !now {
-            drain(&ctx, DEFAULT_DRAIN_SECS).await?;
+            drain(&ctx, DEFAULT_DRAIN_SECS, "orch stop").await?;
         }
         let client = ctx.client()?;
         let (status, v) = client

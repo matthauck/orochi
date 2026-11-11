@@ -113,6 +113,8 @@ pub struct AppState {
     /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
     /// so an agent cannot call `/api/*` (approve its own permissions, ...).
     pub agent_token: String,
+    /// Draining: a restart is pending (`POST /api/drain`). In memory only.
+    pub(crate) drain: Mutex<Option<crate::drain::DrainInfo>>,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
     pub shutdown: watch::Sender<bool>,
@@ -163,6 +165,7 @@ impl AppState {
             claude_config_dir: Mutex::new(None),
             repo_commands: Mutex::new(HashMap::new()),
             agent_token: crate::auth::random_token(),
+            drain: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
             stop_requested: tokio::sync::Notify::new(),

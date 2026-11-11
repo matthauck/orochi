@@ -42,7 +42,7 @@ orch task unarchive <task>
 orch task rm <task> [--yes]          # delete a done/archived task for good: shows what goes, asks first
 orch config reload     # re-read config.toml in the running daemon (see docs/configuration.md)
 orch stop [--now]        # gracefully stop the daemon (also `make stop`, `orch daemon --stop`); first waits up to 10 min for running subagents / background jobs, --now skips that
-orch drain [--max-wait <secs>]   # just wait for running subagents / background jobs to finish (a restart kills them; claude-tmux sessions survive restarts and are not waited on)
+orch drain [--max-wait <secs>]   # put the daemon in draining mode (agents asked to wrap up, no new subagents/jobs, left on until restart or `orch drain --cancel`) and wait for running subagents / background jobs to finish (a restart kills them; claude-tmux sessions survive restarts and are not waited on)
 orch task rename <task> <new title...>   # rename a task (branch and slot are unchanged)
 orch attach <task>       # tmux attach, for tasks using the claude-tmux harness
 orch tui                 # terminal UI: split list/detail, two-line rows, light/dark/NO_COLOR themes, mouse (see docs/tui.md)

@@ -16,6 +16,7 @@
   import ConfirmDelete from './components/ConfirmDelete.svelte';
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
+  import DrainChip from './components/DrainChip.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
   import CloneChip from './components/CloneChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
@@ -193,6 +194,7 @@
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
     <CloneChip />
+    <DrainChip />
     <ForgeChip />
     <DesktopNotifyButton />
     <button class="ghost" onclick={() => openPalette('all')} title="Command palette">
@@ -217,6 +219,7 @@
   <footer class="status">
     <span class="dim"><kbd>j</kbd><kbd>k</kbd> move <kbd>⏎</kbd> open <kbd>esc</kbd> back <kbd>n</kbd> new <kbd>g</kbd> go <kbd>space</kbd> actions <kbd>⌘K</kbd> palette <kbd>?</kbd> help</span>
     <span class="spacer"></span>
+    <DrainChip full />
     <ForgeChip full />
   </footer>
 </div>

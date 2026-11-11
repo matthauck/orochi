@@ -10,6 +10,8 @@ pub mod client;
 mod comments;
 mod completions;
 mod config_reload;
+mod drain;
+pub mod drain_hook;
 pub mod error;
 pub mod forge;
 pub mod mcp;
@@ -30,6 +32,7 @@ pub mod webhook;
 mod worktrees;
 
 pub use api::router;
+pub use drain_hook::hook_pre_tool_use;
 pub use mcp::{hook_permission, hook_worktree, mcp_approve};
 pub use state::{AppState, DaemonInfo, Resolution};
 pub use stop_hook::hook_stop_status;

@@ -660,6 +660,9 @@ export function createMockApi(): Api {
   return {
     ...(prApi as Required<typeof prApi>),
     ...(ruleApi as Required<typeof ruleApi>),
+    async drainStatus() {
+      return { draining: false, since: null, running: 0 };
+    },
     async snoozeTask(tid, b) {
       const t = get(tid);
       if (t.done_at) throw new ApiError(409, 'conflict', 'task is done');

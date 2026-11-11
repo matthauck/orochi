@@ -136,3 +136,9 @@ pub async fn exit_worktree(State(s): State<Arc<AppState>>, body: Bytes) -> ApiRe
     let out = s.exit_worktree(&req).await?;
     Ok(Json(json!(out)))
 }
+
+/// `GET /internal/drain` (agent or user token): whether the daemon is draining, for the
+/// `PreToolUse` hook. Cheap: no sub-work count.
+pub async fn drain(State(s): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({"draining": s.is_draining()}))
+}
