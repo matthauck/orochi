@@ -36,8 +36,6 @@ make install-mac-app       # macOS: builds Orochi.app and copies it to ~/Applica
 
 Open **Orochi** from Spotlight or the Dock; it finds the daemon and signs in by itself. Not on a Mac? `orochi open --app` opens the web UI in its own chromeless Chrome, Edge or Brave window, and plain `orochi open` uses your browser. More in [docs/apps.md](docs/apps.md).
 
-**Updating:** `git pull --rebase && make update` reinstalls and restarts the daemon, first waiting for running sub-work to finish. Open windows reload themselves.
-
 Then add a repo and give it work:
 
 ```sh
@@ -46,6 +44,8 @@ orochi task new --repo project "Fix the flaky test in tests/net.rs"
 ```
 
 Watch the transcript, approve permission prompts and review diffs in the app. Press `?` for the keys. Just trying it out? `make run` builds and runs in the foreground without installing, and `make mock` shows the web UI with demo data and no daemon.
+
+**Updating:** `git pull --rebase && make update` reinstalls and restarts the daemon, first waiting for running sub-work to finish. Open windows reload themselves.
 
 ## Using it
 
