@@ -1018,7 +1018,7 @@ impl Model {
             .iter()
             .filter(|p| !p.snoozed && p.pr.state == orochi_core::PrState::Open)
             .collect();
-        prs.sort_by(|a, b| b.pr.last_activity.cmp(&a.pr.last_activity));
+        prs.sort_by_key(|a| std::cmp::Reverse(a.pr.last_activity));
         if !self.list.group_by_repo {
             return vec![(
                 None,

@@ -111,12 +111,20 @@ impl SessionHandle {
     /// Returns the number of turns still pending.
     fn end_turn(&self) -> usize {
         self.touch();
-        let prev = self
-            .pending_turns
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                Some(n.saturating_sub(1))
-            })
-            .unwrap_or(0);
+        // Decrement without going below zero. A compare-exchange loop rather than `fetch_update`,
+        // which newer toolchains deprecate in favour of `try_update` (not in our MSRV).
+        let mut cur = self.pending_turns.load(Ordering::SeqCst);
+        let prev = loop {
+            match self.pending_turns.compare_exchange_weak(
+                cur,
+                cur.saturating_sub(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(prev) => break prev,
+                Err(actual) => cur = actual,
+            }
+        };
         prev.saturating_sub(1)
     }
 

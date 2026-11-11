@@ -24,7 +24,7 @@ Orochi is an orchestrator for Claude Code agents: a long-running daemon that own
 
 ## Quick start
 
-You need Rust (recent stable), Node 20+, `git`, `make`, and [Claude Code](https://claude.com/claude-code) (`claude` 2.1 or newer) logged in. Optional: `tmux` for the interactive harness, `gh` or `GH_TOKEN` for the PR inbox.
+You need Rust (recent stable), Node 22+, `git`, `make`, and [Claude Code](https://claude.com/claude-code) (`claude` 2.1 or newer) logged in. Optional: `tmux` for the interactive harness, `gh` or `GH_TOKEN` for the PR inbox.
 
 ```sh
 git clone https://github.com/matthauck/orochi && cd orochi
