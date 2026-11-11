@@ -127,14 +127,14 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 
 ### PR commands (built-in rules)
 
-`[pr_commands]` says what orochi types into PR sessions for you: plain prompts, or slash commands such as `"/review-pr {{pr.url}}"` if you have skills of your own. These are the defaults:
+`[pr_commands]` says what orochi types into PR sessions for you: plain prompts, or slash commands such as `"/review-pr"` if you have skills of your own. They are static text, without `{{...}}` variables: orochi appends the PR's URL (a slash command gets it as its argument) and the agent reads titles, descriptions, reviews and checks itself with `gh`, so other people's text never becomes part of its instructions. These are the defaults:
 
 ```toml
 [pr_commands]
 review = ""      # what "Start review" (space v) sends; "" = orochi's own review prompt
-respond = "Someone reviewed {{pr.url}}. Address the open review feedback: make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
-re_review = "New commits were pushed to {{pr.url}} and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
-ci_finished = "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: {{checks.failed}}. Continue where you left off."  # CI done on a PR whose agent said `waiting`
+respond = "Someone reviewed this PR. Read the new review and the open review threads with `gh`, make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
+re_review = "New commits were pushed to this PR and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
+ci_finished = "CI finished on this PR. Check the results with `gh pr checks` (failed job logs: `gh run view --log-failed`), then continue where you left off."  # CI done on a PR whose agent said `waiting`
 debounce_secs = 120                     # quiet period: a burst of reviews / pushes on one PR becomes one message
 ```
 
@@ -144,9 +144,9 @@ debounce_secs = 120                     # quiet period: a burst of reviews / pus
 - **re-review after new pushes**: on `PushedToPr` on an open PR you review, it moves your open review task's worktree to the new head (when the agent is idle and the worktree has no uncommitted changes) and sends `re_review` in that same session. It never starts a review by itself; with no open review task the firing is `skipped_no_task`. A review task you archived is not reopened.
 - **resume after CI finishes**: on `ChecksCompleted` for a PR you authored, if the PR's open work task ended its last turn with `orochi-status: waiting` (the agent pushed and said it was waiting on CI), it sends `ci_finished` to that task. Tasks with any other status are left alone, and it never starts a task. The default is a plain prompt, not a slash command.
 
-An empty string turns one off. A rule with the same name in `rules.toml` replaces the built-in one. They share the rule limits (built-ins allow at least 20 firings an hour) and skip events while `max_sessions` sessions are busy. A prompt starting with `/` is sent as written, without the rule safety preamble, so it may only use trusted variables (`{{pr.url}}`, `{{repo}}`, `{{pr.number}}`, ...; not titles, bodies or review text). The command decides what it does; the session's permission mode still applies.
+An empty string turns one off. A rule with the same name in `rules.toml` replaces the built-in one. They share the rule limits (built-ins allow at least 20 firings an hour) and skip events while `max_sessions` sessions are busy. A prompt starting with `/` is sent with the PR URL as its argument and without the rule safety preamble. The command decides what it does; the session's permission mode still applies.
 
-Actions: `start_task`, `wake_task`, `notify`, `tag`. Prompts are templates (`{{pr.title}}`, `{{checks.failed}}`, ...; full list in [docs/api-m4.md](docs/api-m4.md)). Edit the file and it reloads within a few seconds (or `POST /api/rules/reload`); the web Rules view (`space u`) toggles rules and shows recent firings. Limits: `max_per_hour` per rule (default 5), `max_sessions` globally, and one firing per rule + PR + event + head sha.
+Actions: `start_task`, `wake_task`, `notify`, `tag`. Agent prompts are static text (orochi appends the PR URL and event; the agent reads the rest with `gh`); `notify` titles and bodies are templates (`{{pr.title}}`, `{{checks.failed}}`, ...; full list in [docs/api-m4.md](docs/api-m4.md)). Edit the file and it reloads within a few seconds (or `POST /api/rules/reload`); the web Rules view (`space u`) toggles rules and shows recent firings. Limits: `max_per_hour` per rule (default 5), `max_sessions` globally, and one firing per rule + PR + event + head sha.
 
 Rules never touch the forge themselves: they start or wake agent sessions (which run in your permission mode), notify and tag. Agent sessions use a token that is accepted on `/internal/*` only.
 

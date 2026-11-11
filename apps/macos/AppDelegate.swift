@@ -205,16 +205,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             decisionHandler(.allow)
             return
         }
-        if let url = url, ["http", "https", "mailto"].contains(scheme) {
+        if let url = url { openExternal(url) }
+        decisionHandler(.cancel)
+    }
+
+    /// Open a link that leaves the app. Web and mail links open directly; anything else a page
+    /// can link to (`file://`, other apps' schemes) asks first, showing the full URL, because
+    /// PR text and transcripts are written by other people. Script-like schemes never open.
+    func openExternal(_ url: URL) {
+        let scheme = (url.scheme ?? "").lowercased()
+        if ["http", "https", "mailto"].contains(scheme) {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if scheme.isEmpty || ["javascript", "data", "blob", "about", "vbscript"].contains(scheme) {
+            return
+        }
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = scheme == "file" ? "Open this file?" : "Open this \(scheme): link?"
+        a.informativeText = "\(scheme == "file" ? url.path : url.absoluteString)\n\nThe link is not a web page. Only open it if you expected it; links can come from other people's PR text."
+        a.addButton(withTitle: "Open")
+        a.addButton(withTitle: "Cancel")
+        if a.runModal() == .alertFirstButtonReturn {
             NSWorkspace.shared.open(url)
         }
-        decisionHandler(.cancel)
     }
 
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for action: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url {
-            if isInternal(url) { w.load(URLRequest(url: url)) } else { NSWorkspace.shared.open(url) }
+            if isInternal(url) { w.load(URLRequest(url: url)) } else { openExternal(url) }
         }
         return nil
     }

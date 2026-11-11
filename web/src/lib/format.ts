@@ -42,7 +42,7 @@ export function escapeHtml(s: string): string {
 /**
  * Small, safe markdown for PR bodies, reviews and comments: headings, quotes, rules, bullet /
  * numbered / task lists, simple tables, fenced code, inline code, bold, italic, strikethrough,
- * links and bare URLs. Everything is escaped first and only http(s) links become anchors; images
+ * links and bare URLs. Everything is escaped first and only http(s) and file:/// links become anchors; images
  * and raw HTML are never rendered (PR text is untrusted). HTML comments (PR templates) are dropped.
  */
 export function renderMarkdown(src: string): string {
@@ -113,7 +113,14 @@ function blocks(text: string): string {
   return out;
 }
 
-const safeUrl = (u: string) => /^https?:\/\/[^\s"'<>]+$/i.test(u);
+/**
+ * Link targets the UI will render: web pages, and `file:///` (browsers refuse to open those from
+ * the page; the Mac app asks before opening one). Never `javascript:`, `data:` and the like.
+ */
+export const safeUrl = (u: string) => /^(https?:\/\/|file:\/\/\/)[^\s"'<>]+$/i.test(u);
+
+/** `u` if it is a [`safeUrl`], else `undefined` (for `href={...}` on forge-supplied URLs). */
+export const safeHref = (u: string | null | undefined): string | undefined => (u && safeUrl(u) ? u : undefined);
 
 function span(s: string): string {
   const held: string[] = [];

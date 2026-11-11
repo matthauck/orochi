@@ -1110,12 +1110,26 @@ async fn open_review_task_checks_out_pr_head() {
     // Read-only permission mode for review tasks.
     let specs = e.fake_harness.specs();
     assert_eq!(specs.last().unwrap().permission_mode, "auto");
+    // No token path in the session's environment (hooks get `--token-file` explicitly).
+    assert!(
+        !specs
+            .last()
+            .unwrap()
+            .env
+            .iter()
+            .any(|(k, _)| k == "OROCHI_TOKEN_FILE"),
+        "{:?}",
+        specs.last().unwrap().env
+    );
     let prompt = specs.last().unwrap().initial_prompt.clone().unwrap();
     // No `[pr_commands] review`: orochi's built-in review prompt.
+    assert!(prompt.starts_with("Review this pull request."), "{prompt}");
+    // Static: identifiers only, never the PR's title or body.
     assert!(
-        prompt.starts_with("Review pull request origin/proj#1"),
+        prompt.contains("PR: https://example.test/origin/proj/pull/1"),
         "{prompt}"
     );
+    assert!(!prompt.contains("PR 1"), "{prompt}"); // the fake forge's title
 
     // The PR now lists the task; a second review task is a conflict, a work task is fine.
     let (_, pr) = e.get("/api/prs/github/origin/proj/1").await;

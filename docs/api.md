@@ -558,7 +558,7 @@ Enter request: `{ "session_id": "orochi session id|null", "claude_session_id": "
 `200` -> `{ "path": "/abs/wt/03", "slot_name": "03", "branch": "...", "created": true }`. The hook prints `path`. It retries the daemon three times, and if the daemon still cannot help it creates a worktree locally (`git worktree add -b`, under `wt/adhoc-*` in an orochi clone, else `.claude/worktrees/`), so `EnterWorktree` is never refused.
 Exit request: `{ "session_id": "...|null", "claude_session_id": "...", "path": "/abs" }` -> `200 { "released": bool, "kept_reason": "...?" }`. A clean slot with nothing unpushed goes back to the pool. Otherwise an orochi task keeps it, and a plain session's slot is marked `dirty` (offered for reset later; nothing is discarded). The hook always exits 0.
 
-The hook command installed by the Claude adapter is `orochi snapshot --task <id>` (reason defaults to `stop`); it finds the daemon via `OROCHI_SOCKET` / `OROCHI_DAEMON_URL` / `OROCHI_TOKEN_FILE`, which the daemon sets in the session's environment, and always exits 0.
+The hook command installed by the Claude adapter is `orochi snapshot --task <id> --token-file <agent token>` (reason defaults to `stop`); it finds the daemon via `OROCHI_SOCKET` / `OROCHI_DAEMON_URL`, which the daemon sets in the session's environment, and always exits 0.
 
 ## M2: line comments
 

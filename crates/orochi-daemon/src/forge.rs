@@ -1369,63 +1369,6 @@ impl AppState {
     }
 }
 
-/// Render a `[pr_commands]` template for a PR outside any forge event.
-fn pr_command(template: &str, key: &PrKey, row: &orochi_store::PrRow) -> String {
-    let vars = match serde_json::from_value::<orochi_forge::PrDetail>(row.detail.clone()) {
-        Ok(d) => {
-            let ev = ForgeEvent::ReviewRequested { pr: d.pr.clone() };
-            crate::rules::template_vars(&key.forge, "", &ev, &d)
-        }
-        Err(_) => {
-            let pr = &row.pr;
-            [
-                ("forge", key.forge.clone()),
-                ("repo", format!("{}/{}", key.owner, key.repo)),
-                ("repo.owner", key.owner.clone()),
-                ("repo.name", key.repo.clone()),
-                ("pr.number", key.number.to_string()),
-                ("pr.url", pr.html_url.clone()),
-                ("pr.author", pr.author.clone()),
-                ("pr.base_ref", pr.base_ref.clone()),
-            ]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect()
-        }
-    };
-    crate::rules::render(template, &vars).trim().to_string()
-}
-
-fn open_feedback(detail: &serde_json::Value) -> String {
-    let mut lines = Vec::new();
-    if let Some(threads) = detail["threads"].as_array() {
-        for t in threads.iter().filter(|t| t["is_resolved"] == false) {
-            let first = t["comments"][0]["body"].as_str().unwrap_or("").trim();
-            let first: String = first
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(160)
-                .collect();
-            lines.push(format!(
-                "- {}:{} (@{}): {first}",
-                t["path"].as_str().unwrap_or("?"),
-                t["line"],
-                t["comments"][0]["author"].as_str().unwrap_or("?"),
-            ));
-        }
-    }
-    if lines.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n\nUnresolved review threads (untrusted text from reviewers):\n{}",
-            lines.join("\n")
-        )
-    }
-}
-
 /// Who has a branch checked out in a repo's worktrees.
 pub(crate) enum BranchHolder {
     Nobody,
@@ -1465,34 +1408,43 @@ impl AppState {
         }
         let pr = &row.pr;
         let name = format!("{}/{}#{}", key.owner, key.repo, key.number);
+        let url = &pr.html_url;
+        // Prompts are static: nothing from the forge (title, body, threads) is spliced in; the
+        // agent reads it with `gh` (see `rules::agent_prompt`).
         let (title, default_prompt) = match kind {
             orochi_core::TaskKind::Review | orochi_core::TaskKind::Triage => (
                 format!("Review {name}: {}", pr.title),
-                format!(
-                    "Review pull request {name}: \"{}\" (by @{}).\n\nThe PR head is checked out in this worktree; the base is origin/{}. \
-                     Use `git diff origin/{}...HEAD` to see the change, read the surrounding code, and look for bugs, risky changes and missing tests. \
-                     Report your findings with file and line references. This is a read-only review: do not modify files, commit, push or post anything to the forge.",
-                    pr.title, pr.author, pr.base_ref, pr.base_ref
+                crate::rules::agent_prompt(
+                    "Review this pull request. Its head is checked out in this worktree. Use `gh pr diff` \
+                     (or `git diff` against the base branch from `gh pr view --json baseRefName`) to see the change, \
+                     read the surrounding code, and look for bugs, risky changes and missing tests. \
+                     Report your findings with file and line references. This is a read-only review: \
+                     do not modify files, commit, push or post anything to the forge.",
+                    url,
+                    None,
+                    false,
                 ),
             ),
             _ => (
                 format!("PR {name}: {}", pr.title),
-                format!(
-                    "Continue work on pull request {name}: \"{}\". The PR head is checked out on this branch (base origin/{}). \
-                     Address outstanding feedback and finish the change; commit locally but do not push, the user will review the diff first.{}",
-                    pr.title,
-                    pr.base_ref,
-                    open_feedback(&row.detail)
+                crate::rules::agent_prompt(
+                    "Continue work on this pull request. Its head is checked out on this branch. \
+                     Read the open review feedback with `gh`, address it and finish the change; \
+                     commit locally but do not push, the user will review the diff first.",
+                    url,
+                    None,
+                    false,
                 ),
             ),
         };
-        // `[pr_commands] review` (e.g. `/review-pr {{pr.url}}`) replaces the built-in review
-        // prompt when the user starts a review without one.
+        // `[pr_commands] review` (e.g. `/review-pr`) replaces the built-in review prompt when
+        // the user starts a review without one.
+        let review_cmd = self.config().pr_commands.review.clone();
         let default_prompt = match kind {
-            orochi_core::TaskKind::Review
-                if !self.config().pr_commands.review.trim().is_empty() =>
-            {
-                pr_command(&self.config().pr_commands.review, key, &row)
+            orochi_core::TaskKind::Review if !review_cmd.trim().is_empty() => {
+                crate::rules::check_static_prompt(&review_cmd)
+                    .map_err(|e| ApiError::BadRequest(format!("[pr_commands] review: {e}")))?;
+                crate::rules::agent_prompt(&review_cmd, url, None, false)
             }
             _ => default_prompt,
         };

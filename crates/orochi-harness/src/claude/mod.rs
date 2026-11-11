@@ -45,6 +45,10 @@ pub struct ClaudeConfig {
     pub daemon_url: String,
     /// Bearer token file handed to `orochi mcp-approve --token-file`.
     pub token_file: PathBuf,
+    /// Absolute paths (gitignore-style patterns, e.g. `/home/me/.config/orochi/**`) the agent's
+    /// Read/Edit tools are denied: the daemon's main token, database and config. Not a sandbox
+    /// (Bash runs as the same user), but it keeps the agent from stumbling onto credentials.
+    pub protected_paths: Vec<String>,
     /// Directory for generated per-session files (MCP config).
     pub runtime_dir: PathBuf,
     /// How long `shutdown` waits for a clean exit before killing the process group.
@@ -67,6 +71,7 @@ impl ClaudeConfig {
             orochi_binary: orochi_binary.into(),
             daemon_url: daemon_url.into(),
             token_file: token_file.into(),
+            protected_paths: Vec::new(),
             runtime_dir: std::env::temp_dir().join("orochi-harness"),
             shutdown_timeout: Duration::from_secs(5),
             claude_config_dir: None,
@@ -164,11 +169,7 @@ impl ClaudeAdapter {
 
     /// `--settings` JSON installing Stop/PostToolUse hooks that call `orochi snapshot --task <id>`.
     pub fn hooks_settings(&self, spec: &SessionSpec) -> Value {
-        let cmd = format!(
-            "{} snapshot --task {}",
-            shell_quote(&self.cfg.orochi_binary.display().to_string()),
-            shell_quote(spec.task_id.as_str())
-        );
+        let cmd = snapshot_command(&self.cfg, spec);
         let hook = json!([{"type": "command", "command": cmd}]);
         // WorktreeCreate / WorktreeRemove live in each clone's `.claude/settings.local.json`
         // (installed by the daemon), so a plain `claude` run there uses the pool too.
@@ -182,11 +183,14 @@ impl ClaudeAdapter {
             shell_quote(&self.cfg.daemon_url),
             shell_quote(&self.cfg.token_file.display().to_string()),
         )}]);
-        json!({"hooks": {
-            "Stop": [{"hooks": hook}],
-            "PostToolUse": [{"matcher": "*", "hooks": hook}],
-            "PreToolUse": [{"matcher": "Task|Agent|Bash", "hooks": pre}],
-        }})
+        json!({
+            "hooks": {
+                "Stop": [{"hooks": hook}],
+                "PostToolUse": [{"matcher": "*", "hooks": hook}],
+                "PreToolUse": [{"matcher": "Task|Agent|Bash", "hooks": pre}],
+            },
+            "permissions": {"deny": deny_rules(&self.cfg)},
+        })
     }
 
     async fn launch(
@@ -535,6 +539,27 @@ pub(crate) fn allowed_tools() -> String {
         .copied()
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// `orochi snapshot --task <id> --token-file <agent token>` (the hook gets its token explicitly;
+/// sessions carry no token path in their environment).
+pub(crate) fn snapshot_command(cfg: &ClaudeConfig, spec: &SessionSpec) -> String {
+    format!(
+        "{} snapshot --task {} --token-file {}",
+        shell_quote(&cfg.orochi_binary.display().to_string()),
+        shell_quote(spec.task_id.as_str()),
+        shell_quote(&cfg.token_file.display().to_string()),
+    )
+}
+
+/// `permissions.deny` entries for [`ClaudeConfig::protected_paths`]. Claude Code writes an
+/// absolute path as `//abs/path`; `Edit` also covers `Write`.
+pub(crate) fn deny_rules(cfg: &ClaudeConfig) -> Vec<String> {
+    cfg.protected_paths
+        .iter()
+        .filter(|p| p.starts_with('/'))
+        .flat_map(|p| [format!("Read(/{p})"), format!("Edit(/{p})")])
+        .collect()
 }
 
 pub(crate) fn shell_quote(s: &str) -> String {

@@ -234,10 +234,6 @@ impl AppState {
             ("OROCHI_SESSION_ID".into(), session.id.as_str().to_string()),
             ("OROCHI_DAEMON_URL".into(), self.info.url.clone()),
             (
-                "OROCHI_TOKEN_FILE".into(),
-                self.info.agent_token_path().display().to_string(),
-            ),
-            (
                 "OROCHI_SOCKET".into(),
                 self.info.socket_path.display().to_string(),
             ),

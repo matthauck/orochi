@@ -326,7 +326,8 @@ async fn add_repo_inner(
 ) -> Result<RepoInfo> {
     run_with_progress(
         repo_root,
-        &["clone", "--bare", "--progress", remote_url, ".bare"],
+        // `--`: a URL starting with `-` must not be read as an option (`--upload-pack=...`).
+        &["clone", "--bare", "--progress", "--", remote_url, ".bare"],
         CloneStep::Clone,
         on,
     )

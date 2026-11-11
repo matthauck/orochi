@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { relTime, renderMarkdown } from './format';
+import { relTime, renderMarkdown, safeHref } from './format';
 
 describe('renderMarkdown', () => {
   it('renders headings, lists, task lists, quotes and rules', () => {
@@ -28,6 +28,21 @@ describe('renderMarkdown', () => {
     expect(html).not.toContain('href="javascript');
     expect(html).toContain('[bad](javascript:alert(1))');
     expect(html).toContain('<a href="https://x.dev/y" ');
+  });
+
+  it('links file:/// (the Mac app asks first) but no other scheme', () => {
+    const html = renderMarkdown('[f](file:///tmp/a.txt) [v](vbscript:x) [d](data:text/html,x)');
+    expect(html).toContain('<a href="file:///tmp/a.txt" ');
+    expect(html).not.toContain('href="vbscript');
+    expect(html).not.toContain('href="data');
+  });
+
+  it('safeHref keeps web and file URLs only', () => {
+    expect(safeHref('https://ci.example/run/1')).toBe('https://ci.example/run/1');
+    expect(safeHref('file:///tmp/x')).toBe('file:///tmp/x');
+    expect(safeHref('javascript:alert(1)')).toBeUndefined();
+    expect(safeHref('')).toBeUndefined();
+    expect(safeHref(null)).toBeUndefined();
   });
 
   it('never renders raw html or images', () => {

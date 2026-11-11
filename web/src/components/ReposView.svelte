@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import TrustNote from './TrustNote.svelte';
   import { addRepo, api, discoverRepos, refreshRepos, removeRepo, startNewTask, store, ui } from '../lib/app.svelte';
   import { cloneText } from '../lib/repoclone';
   import { repoRows, slotText } from '../lib/repos';
@@ -71,6 +72,7 @@
       <button type="submit" disabled={busy || !url.trim()}>Add</button>
       <button type="button" class="ghost" onclick={() => (adding = false)}>Cancel</button>
     </form>
+    <TrustNote />
     <p class="dim">The daemon registers it at once and clones in the background.</p>
   {/if}
 

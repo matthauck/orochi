@@ -3,6 +3,7 @@
   import { addRepo, completionsForRepo, createTask, removeRepo, store, ui } from '../lib/app.svelte';
   import SlashComplete from './SlashComplete.svelte';
   import { cloneText } from '../lib/repoclone';
+  import TrustNote from './TrustNote.svelte';
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
@@ -114,6 +115,7 @@
           <div class="item" role="option" tabindex="-1" aria-selected={sel === repos.length} onmousemove={() => (sel = repos.length)} onclick={() => pick(repos.length)} onkeydown={() => {}}>
             <span class="label">Add repo {query.trim()}</span><span class="detail">{busy ? 'adding…' : 'clone in the background'}</span>
           </div>
+          <div class="note"><TrustNote /></div>
         {/if}
         {#if repos.length === 0 && !isUrl}
           <div class="none">{store.repos.length === 0 ? 'No repos registered. Paste a remote URL to add one.' : 'No matching repos.'}</div>
@@ -162,6 +164,7 @@
   .scope { font-size: var(--fs-xs); color: var(--accent); border: 0; background: var(--accent-soft); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
   .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-base); }
   .list { overflow-y: auto; padding: 4px; }
+  .note { padding: 0 4px; }
   .item { display: flex; gap: 10px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
   .detail.cloning { color: var(--accent); }
   .detail.err { color: var(--err); }

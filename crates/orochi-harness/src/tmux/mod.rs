@@ -7,7 +7,10 @@
 pub mod transcript;
 
 use crate::claude::{allowed_tools, parse_version, MIN_CLAUDE_VERSION};
-use crate::claude::{claude_version, shell_quote, write_private, ClaudeAdapter, ClaudeConfig};
+use crate::claude::{
+    claude_version, deny_rules, shell_quote, snapshot_command, write_private, ClaudeAdapter,
+    ClaudeConfig,
+};
 use crate::types::*;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -215,8 +218,7 @@ impl TmuxClaudeAdapter {
     pub fn hooks_settings(&self, spec: &SessionSpec) -> Value {
         let c = &self.cfg.claude;
         let orochi = shell_quote(&c.orochi_binary.display().to_string());
-        let snap = json!([{"type": "command", "command":
-            format!("{orochi} snapshot --task {}", shell_quote(spec.task_id.as_str()))}]);
+        let snap = json!([{"type": "command", "command": snapshot_command(c, spec)}]);
         let perm = json!([{"type": "command", "timeout": 86_400, "command": format!(
             "{orochi} hook-permission --session {} --daemon {} --token-file {}",
             shell_quote(spec.session_id.as_str()),
@@ -225,11 +227,14 @@ impl TmuxClaudeAdapter {
         )}]);
         // WorktreeCreate / WorktreeRemove live in each clone's `.claude/settings.local.json`
         // (installed by the daemon), so a plain `claude` run there uses the pool too.
-        json!({"hooks": {
-            "Stop": [{"hooks": snap}],
-            "PostToolUse": [{"matcher": "*", "hooks": snap}],
-            "PermissionRequest": [{"hooks": perm}],
-        }})
+        json!({
+            "hooks": {
+                "Stop": [{"hooks": snap}],
+                "PostToolUse": [{"matcher": "*", "hooks": snap}],
+                "PermissionRequest": [{"hooks": perm}],
+            },
+            "permissions": {"deny": deny_rules(c)},
+        })
     }
 
     /// `tmux new-session ...` argv (without the tmux binary and `-L`).

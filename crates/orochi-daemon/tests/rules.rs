@@ -89,9 +89,9 @@ async fn setup(rules_toml: &str) -> Env {
 /// The defaults with slash-command templates (what a user with their own skills would configure).
 fn slash_cmds() -> PrCommandsConfig {
     PrCommandsConfig {
-        review: "/review-pr {{pr.url}}".into(),
-        respond: "/respond-pr {{pr.url}}".into(),
-        re_review: "/re-review-pr {{pr.url}}".into(),
+        review: "/review-pr".into(),
+        respond: "/respond-pr".into(),
+        re_review: "/re-review-pr".into(),
         ..PrCommandsConfig::default()
     }
 }
@@ -104,7 +104,7 @@ async fn setup_with(rules_toml: &str, pr_commands: PrCommandsConfig) -> Env {
     std::fs::write(cfg_dir.join("rules.toml"), rules_toml).unwrap();
     std::fs::write(
         cfg_dir.join("prompts/pre-review.md"),
-        "Please review {{repo}}#{{pr.number}}: {{pr.title}} by @{{pr.author}}",
+        "Please review this PR.",
     )
     .unwrap();
     let config = Config {
@@ -312,16 +312,21 @@ async fn review_task_from_rule(e: &Env) -> (String, String) {
 }
 
 #[tokio::test]
-async fn rule_starts_review_agent_with_rendered_prompt() {
+async fn rule_starts_review_agent_with_static_prompt() {
     let e = setup(PRE_REVIEW).await;
     let (tid, sid) = review_task_from_rule(&e).await;
 
-    // The rendered template reached the agent, behind the standing safety preamble.
+    // The static prompt reached the agent behind the safety preamble, with the PR's URL and the
+    // event, and none of the PR's own text.
     let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
     let first = tr["entries"][0]["text"].as_str().unwrap();
     assert!(first.contains("untrusted"), "{first}");
     assert!(
-        first.contains("Please review origin/proj#1: PR 1 by @carol"),
+        first.contains("Please review this PR.\n\nPR: https://example.test/origin/proj/pull/1\nEvent: review_requested (open)"),
+        "{first}"
+    );
+    assert!(
+        !first.contains("PR 1") && !first.contains("carol"),
         "{first}"
     );
     // Review tasks stay read-only.
@@ -729,10 +734,7 @@ async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
     );
     assert_eq!(rules[0]["builtin"], true);
     assert_eq!(rules[0]["debounce_secs"], 1);
-    assert_eq!(
-        rules[0]["do"]["wake_task"]["prompt"],
-        "/respond-pr {{pr.url}}"
-    );
+    assert_eq!(rules[0]["do"]["wake_task"]["prompt"], "/respond-pr");
 
     e.add_repo().await;
     e.poll().await; // baseline
@@ -907,32 +909,64 @@ async fn builtin_re_review_moves_the_review_worktree_and_reuses_the_session() {
 }
 
 #[test]
-fn slash_command_rules_cannot_embed_forge_text() {
+fn agent_prompts_are_static() {
     let dir = tempfile::tempdir().unwrap();
     let p = orochi_daemon::rules::parse_rules(
         r#"
 [[rule]]
-name = "bad"
+name = "slash with forge text"
 on = "ReviewSubmitted"
 do = { wake_task = { prompt = "/respond-pr {{review.body}}" } }
+
+[[rule]]
+name = "plain with a variable"
+on = "ReviewRequested"
+do = { start_task = { prompt = "Review {{pr.url}}" } }
 
 [[rule]]
 name = "ok"
 on = "PushedToPr"
 debounce_secs = 30
-do = { wake_task = { prompt = "/re-review-pr {{pr.url}}", kind = "review", start_if_missing = false } }
+do = { wake_task = { prompt = "/re-review-pr", kind = "review", start_if_missing = false } }
+
+[[rule]]
+name = "notify keeps variables"
+on = "ReviewRequested"
+do = { notify = { title = "{{pr.title}}" } }
 "#,
         dir.path(),
         5,
     );
-    assert!(p.rules[0].error.as_deref().unwrap().contains("review.body"));
-    assert!(p.rules[1].error.is_none(), "{:?}", p.rules[1].error);
-    assert_eq!(p.rules[1].debounce_secs, 30);
+    for r in &p.rules[..2] {
+        assert!(
+            r.error.as_deref().unwrap().contains("static"),
+            "{:?}",
+            r.error
+        );
+    }
+    assert!(p.rules[2].error.is_none(), "{:?}", p.rules[2].error);
+    assert_eq!(p.rules[2].debounce_secs, 30);
+    assert!(p.rules[3].error.is_none(), "{:?}", p.rules[3].error);
+
+    use orochi_daemon::rules::agent_prompt;
+    let url = "https://x/o/r/pull/7";
     assert_eq!(
-        orochi_daemon::rules::agent_message("/re-review-pr x"),
-        "/re-review-pr x"
+        agent_prompt(" /re-review-pr ", url, Some("pushed_to_pr"), true),
+        "/re-review-pr https://x/o/r/pull/7"
     );
-    assert!(orochi_daemon::rules::agent_message("review it").starts_with("You were started"));
+    let plain = agent_prompt("Review it.", url, Some("review_submitted (approved)"), true);
+    assert!(plain.starts_with("You were started"), "{plain}");
+    assert!(
+        plain.contains(
+            "Review it.\n\nPR: https://x/o/r/pull/7\nEvent: review_submitted (approved)\n"
+        ),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("gh pr view https://x/o/r/pull/7 --comments"),
+        "{plain}"
+    );
+    assert!(!agent_prompt("Review it.", url, None, false).starts_with("You were started"));
 }
 
 #[tokio::test]

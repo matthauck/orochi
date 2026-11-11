@@ -71,7 +71,7 @@ fn hooks_route_permissions_and_snapshots() {
     );
     assert_eq!(
         h["hooks"]["Stop"][0]["hooks"][0]["command"],
-        "/usr/local/bin/orochi snapshot --task task1"
+        "/usr/local/bin/orochi snapshot --task task1 --token-file /data/token"
     );
 }
 

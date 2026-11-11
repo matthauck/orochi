@@ -6,7 +6,7 @@
   import { activePrTask, prTaskLabel, tasksForPr } from '../lib/prtasks';
   import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { prStatLine, taskHeadStatus } from '../lib/headmeta';
-  import { relTime, renderMarkdown } from '../lib/format';
+  import { relTime, renderMarkdown, safeHref } from '../lib/format';
   import { prKey } from '../lib/reduce';
   import { isSnoozed } from '../lib/snooze';
   import { reviewRequestActions } from '../lib/reviewrequest';
@@ -177,7 +177,7 @@
         <h2>{view?.title ?? d?.title}</h2>
       </div>
       <div class="meta">
-        {#if view?.html_url}<a class="mono ref" href={view.html_url} target="_blank" rel="noopener noreferrer" title="Open on the forge ({keyHint('pr.forge')})">{ref.owner}/{ref.repo}#{ref.number}</a>{:else}<span class="mono">{ref.owner}/{ref.repo}#{ref.number}</span>{/if}
+        {#if safeHref(view?.html_url)}<a class="mono ref" href={safeHref(view?.html_url)} target="_blank" rel="noopener noreferrer" title="Open on the forge ({keyHint('pr.forge')})">{ref.owner}/{ref.repo}#{ref.number}</a>{:else}<span class="mono">{ref.owner}/{ref.repo}#{ref.number}</span>{/if}
         <span><strong>@{author}</strong> <PrTags tags={view?.author_tags} /></span>
         {#if view}<span class="mono" title="base ← head">{view.base_ref} ← {view.head_ref}</span>{/if}
         {#if view}<span title={view.last_activity}>updated {relTime(view.last_activity, ui.now)} ago</span>{/if}
@@ -252,7 +252,7 @@
           <ul class="checks">
             {#each shownChecks as c, i (`${i}:${c.name}`)}
               <li class="ck-{c.status}"><span class="ic">{checkIcon[c.status]}</span>
-                {#if c.url}<a class="mono" href={c.url} target="_blank" rel="noopener noreferrer">{c.name}</a>{:else}<span class="mono">{c.name}</span>{/if}
+                {#if safeHref(c.url)}<a class="mono" href={safeHref(c.url)} target="_blank" rel="noopener noreferrer">{c.name}</a>{:else}<span class="mono">{c.name}</span>{/if}
                 <span class="dim">{c.detail.replace('_', ' ')}</span></li>
             {/each}
           </ul>

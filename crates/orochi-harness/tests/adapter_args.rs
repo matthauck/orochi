@@ -65,7 +65,7 @@ fn mcp_config_and_hooks() {
     let hooks = adapter().hooks_settings(&spec);
     assert_eq!(
         hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
-        "/usr/local/bin/orochi snapshot --task task1"
+        "/usr/local/bin/orochi snapshot --task task1 --token-file /data/token"
     );
     assert!(hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"].is_string());
 }
@@ -89,4 +89,33 @@ fn hooks_settings_installs_the_drain_pre_tool_use_hook() {
     );
     assert!(cmd.contains("--daemon http://127.0.0.1:7878"), "{cmd}");
     assert!(cmd.contains("--token-file /data/token"), "{cmd}");
+}
+
+#[test]
+fn protected_paths_become_read_and_edit_deny_rules() {
+    let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    assert_eq!(
+        adapter().hooks_settings(&spec)["permissions"]["deny"],
+        serde_json::json!([])
+    );
+    let mut cfg = ClaudeConfig::new(
+        "/usr/local/bin/orochi",
+        "http://127.0.0.1:7878",
+        "/data/agent-token",
+    );
+    cfg.protected_paths = vec![
+        "/data/token".into(),
+        "/cfg/**".into(),
+        "relative/ignored".into(),
+    ];
+    let hooks = ClaudeAdapter::new(cfg).hooks_settings(&spec);
+    assert_eq!(
+        hooks["permissions"]["deny"],
+        serde_json::json!([
+            "Read(//data/token)",
+            "Edit(//data/token)",
+            "Read(//cfg/**)",
+            "Edit(//cfg/**)"
+        ])
+    );
 }

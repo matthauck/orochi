@@ -116,6 +116,9 @@ enum Command {
         task: String,
         #[arg(long, default_value = "stop")]
         reason: String,
+        /// Token file (the agent token); else `OROCHI_TOKEN` / `OROCHI_TOKEN_FILE` / the config.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
     },
     /// Stdio MCP server exposing the `approve` permission tool (spawned by claude).
     McpApprove {
@@ -451,9 +454,13 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
-        Command::Snapshot { task, reason } => {
+        Command::Snapshot {
+            task,
+            reason,
+            token_file,
+        } => {
             // Runs inside claude's Stop hook: be quick, quiet, and always exit 0.
-            let _ = snapshot(cli.config, &task, &reason).await;
+            let _ = snapshot(cli.config, &task, &reason, token_file).await;
             Ok(())
         }
         Command::McpApprove {
@@ -683,9 +690,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     }
 }
 
-async fn snapshot(config: Option<PathBuf>, task: &str, reason: &str) -> anyhow::Result<()> {
+async fn snapshot(
+    config: Option<PathBuf>,
+    task: &str,
+    reason: &str,
+    token_file: Option<PathBuf>,
+) -> anyhow::Result<()> {
     let ctx = Ctx::load(config).or_else(|_| Ctx::load(Some(PathBuf::from("/nonexistent"))))?;
-    let client = ctx.client()?;
+    let client = match token_file {
+        Some(f) => DaemonClient::new(
+            ctx.url(),
+            orochi_daemon::auth::read_token(&f)?,
+            Some(ctx.socket()),
+        ),
+        None => ctx.client()?,
+    };
     let body = json!({"task_id": task, "reason": reason});
     client
         .request(

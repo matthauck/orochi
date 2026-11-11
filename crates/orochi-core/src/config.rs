@@ -116,9 +116,10 @@ impl WebhookConfig {
     }
 }
 
-/// `[pr_commands]` section: what orochi types into a PR session for you. Each value is a prompt
-/// template (rule template variables, e.g. `{{pr.url}}`); a value starting with `/` is sent as a
-/// slash command, as is. An empty string turns that automation off.
+/// `[pr_commands]` section: what orochi types into a PR session for you. Each value is static
+/// text (no `{{...}}` variables): orochi appends the PR URL, as the argument of a value starting
+/// with `/` (a slash command) or as a `PR:` line otherwise, and the agent reads the rest with
+/// `gh`. An empty string turns that automation off.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrCommandsConfig {
@@ -145,17 +146,9 @@ impl Default for PrCommandsConfig {
         Self {
             // "" = orochi's built-in review prompt (see `Supervisor::open_pr_task`).
             review: String::new(),
-            respond: "Someone reviewed {{pr.url}}. Address the open review feedback: make the \
-                      changes that are needed and commit locally (do not push). Then summarize \
-                      what you changed, and what you left as is and why."
-                .into(),
-            re_review: "New commits were pushed to {{pr.url}} and this worktree is now at the new \
-                        head. Review what changed since your last review: report new findings and \
-                        say which earlier findings are resolved. This is a read-only review."
-                .into(),
-            ci_finished: "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: \
-                          {{checks.failed}}. Continue where you left off."
-                .into(),
+            respond: "Someone reviewed this PR. Read the new review and the open review threads with `gh`, make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why.".into(),
+            re_review: "New commits were pushed to this PR and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review.".into(),
+            ci_finished: "CI finished on this PR. Check the results with `gh pr checks` (failed job logs: `gh run view --log-failed`), then continue where you left off.".into(),
             debounce_secs: 120,
         }
     }
@@ -485,16 +478,17 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## TUI also receive every notification as an event and can show desktop notifications.
 
 ## ---- PR commands (these are the defaults; "" turns one off) ----
-## Plain prompts or slash commands (e.g. "/review-pr {{pr.url}}" to run a skill of yours).
+## Static plain prompts or slash commands (e.g. "/review-pr" to run a skill of yours). No
+## {{...}} variables: orochi appends the PR URL (a slash command gets it as its argument).
 ## review: what "Start review" sends ("" = orochi's built-in review prompt). respond: sent to
 ## your PR's work session when someone reviews your PR. re_review: sent to your open review
 ## session when the PR gets new commits. ci_finished: sent to your PR's work session when CI
 ## finishes, if the agent said it was waiting (orochi-status: waiting).
 # [pr_commands]
 # review = ""
-# respond = "Someone reviewed {{pr.url}}. Address the open review feedback: make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
-# re_review = "New commits were pushed to {{pr.url}} and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
-# ci_finished = "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: {{checks.failed}}. Continue where you left off."
+# respond = "Someone reviewed this PR. Read the new review and the open review threads with `gh`, make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
+# re_review = "New commits were pushed to this PR and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
+# ci_finished = "CI finished on this PR. Check the results with `gh pr checks` (failed job logs: `gh run view --log-failed`), then continue where you left off."
 # debounce_secs = 120
 "##;
 
@@ -685,7 +679,12 @@ ci_failed = false
     #[test]
     fn pr_commands_section() {
         let d = Config::default().pr_commands;
-        assert!(d.respond.starts_with("Someone reviewed {{pr.url}}."));
+        assert!(d.respond.starts_with("Someone reviewed this PR."));
+        assert!(
+            !d.respond.contains("{{")
+                && !d.re_review.contains("{{")
+                && !d.ci_finished.contains("{{")
+        );
         assert!(d.review.is_empty());
         assert_eq!(d.debounce_secs, 120);
         let c = Config::from_toml("[pr_commands]\nrespond = \"\"\ndebounce_secs = 5").unwrap();
@@ -696,7 +695,10 @@ ci_failed = false
             .starts_with("New commits were pushed"));
         assert_eq!(c.pr_commands.debounce_secs, 5);
         // Configs written before `ci_finished` existed get the default.
-        assert!(c.pr_commands.ci_finished.contains("{{pr.url}}"));
+        assert!(c
+            .pr_commands
+            .ci_finished
+            .starts_with("CI finished on this PR."));
         assert!(!c.pr_commands.ci_finished.starts_with('/'));
         let c = Config::from_toml("[pr_commands]\nci_finished = \"\"").unwrap();
         assert!(c.pr_commands.ci_finished.is_empty());

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
+  import { safeHref } from '../lib/format';
   import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
   import { taskHeadStatus } from '../lib/headmeta';
@@ -146,7 +147,7 @@
           {/if}
           <div class="cluster">
             {#if linkedPr}
-              <a class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" href={linkedPr.html_url} target="_blank" rel="noopener"
+              <a class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" href={safeHref(linkedPr.html_url)} target="_blank" rel="noopener"
                 title="{task.kind === 'review' ? 'Reviewing' : 'Working on'} {prLabel(linkedPr)}: {linkedPr.title}. Open on the forge.">
                 <i></i><span class="ref">{linkedPr.repo}#{linkedPr.number}</span><span class="go" aria-hidden="true">↗</span>
               </a>

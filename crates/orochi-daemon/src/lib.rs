@@ -207,6 +207,25 @@ async fn shutdown_signal() {
     }
 }
 
+/// What sessions' Read/Edit tools may not touch: the main token, the database and log (transcripts
+/// of every task) and the config dir (rules, forge settings, `allow_bypass_permissions`). The
+/// agent token and attachments stay readable; they live beside these in the data dir.
+fn protected_paths(config: &Config, token_path: &Path) -> Vec<String> {
+    let abs = |p: &Path| {
+        std::path::absolute(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .display()
+            .to_string()
+    };
+    let data = abs(&config.data_dir());
+    vec![
+        abs(token_path),
+        format!("{data}/orochi.db*"),
+        format!("{data}/daemon.log"),
+        format!("{}/**", abs(&config.config_dir())),
+    ]
+}
+
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let data_dir = config.data_dir();
@@ -241,6 +260,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let mut cc = ClaudeConfig::new(orochi_bin, url.clone(), agent_token_path.clone());
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
+    cc.protected_paths = protected_paths(&config, &token_path);
     let claude_cfg = cc.clone();
     let adapter = ClaudeAdapter::new(cc);
     match adapter.check_version().await {
