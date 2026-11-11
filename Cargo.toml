@@ -36,16 +36,16 @@ futures = "0.3"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "fs", "trace"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 # storage
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono"] }
 
 # serde
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1.2"
 
 # errors / logging
 thiserror = "2"
@@ -55,20 +55,20 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # misc
 clap = { version = "4", features = ["derive", "env"] }
-ulid = { version = "1", features = ["serde"] }
+ulid = { version = "3", features = ["serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-notify = "6"
-directories = "5"
-dirs = "5"
-rand = "0.8"
-hmac = "0.12"
-sha2 = "0.10"
+notify = "8"
+directories = "6"
+dirs = "7"
+rand = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
 tempfile = "3"
-base64 = "0.22"
+base64 = "0.23"
 
 # tui
 ratatui = "0.30"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 
 # octobot event stream client (git dependency, pinned to a commit on octobot main)
 octobot_events = { git = "https://github.com/tanium/octobot", rev = "d788d974176e4e1a2e9d08f017c8e6601bc0d781" }
