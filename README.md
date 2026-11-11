@@ -16,7 +16,7 @@ Orochi is an orchestrator for Claude Code agents: a long-running daemon that own
 - **Reacts as things happen.** A review on your PR, new commits on one you review, or finished CI wake the right session with the right prompt. Review requests and webhook-style feeds (such as octobot) can too.
 - **Tasks, not folders.** Start from a repo and an intent; worktrees come from a managed pool, and archiving is one key.
 - **Keyboard everything.** Helix-style keys and a command palette (`⌘K`).
-- **Run it anywhere.** One daemon on an always-on machine, so work continues with the laptop closed.
+- **Run it anywhere.** One daemon on an always-on machine, so work continues with the laptop closed. (Coming soon.)
 
 <p align="center">
   <img src="docs/screenshots/diff-review.png" alt="Reviewing a diff, with an inline comment and the agent's reply" width="900">

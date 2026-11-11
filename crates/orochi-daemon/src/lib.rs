@@ -210,7 +210,8 @@ async fn shutdown_signal() {
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let data_dir = config.data_dir();
-    std::fs::create_dir_all(&data_dir)?;
+    auth::ensure_private_dir(&data_dir)
+        .with_context(|| format!("data dir {}", data_dir.display()))?;
     let token_path = config.token_path();
     let token = auth::load_or_create_token(&token_path).context("token file")?;
     let store = Store::open(&config.db_path())

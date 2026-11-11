@@ -7,7 +7,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 - Base URL: `http://127.0.0.1:7878` (config `bind`). All endpoints are under `/api` except `/internal`.
 - JSON in/out, `Content-Type: application/json`. Field names and enum values are `snake_case`.
 - IDs are ULID strings. Timestamps are RFC 3339 UTC (`2026-11-05T12:34:56.789Z`).
-- **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. The WebSocket also accepts `?token=<token>`. Token lives in `<data_dir>/token` (0600), printed by `orochi token`. Missing/invalid -> `401`.
+- **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. The WebSocket also accepts `?token=<token>`. Token lives in `<data_dir>/token` (0600, created on first start and kept across restarts; delete it to rotate), printed by `orochi token`. The daemon keeps `<data_dir>` at 0700. Missing/invalid -> `401`. CLI/TUI clients use `OROCHI_DAEMON_URL` + `OROCHI_TOKEN` (or `OROCHI_TOKEN_FILE`) to reach a daemon on another host; with `OROCHI_DAEMON_URL` set they only read the token file and never create one.
 - **Errors**: non-2xx responses have body `{"error": {"code": "not_found", "message": "task X not found"}}`. Codes: `bad_request` (400), `unauthorized` (401), `not_found` (404), `conflict` (409), `internal` (500).
 - Lists are returned bare (JSON arrays) unless noted. No pagination in v1.
 - Web client static files are served at `/` (no auth, SPA fallback to `index.html`, except missing `/assets/*` files which 404) from `OROCHI_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.

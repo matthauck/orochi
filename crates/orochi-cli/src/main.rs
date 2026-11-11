@@ -378,7 +378,18 @@ impl Ctx {
         if let Ok(t) = std::env::var("OROCHI_TOKEN") {
             return Ok(t);
         }
-        orochi_daemon::auth::load_or_create_token(&self.token_path()).context("reading token")
+        let path = self.token_path();
+        // Pointed at a daemon elsewhere: never invent a local token, which could only 401.
+        if std::env::var_os("OROCHI_DAEMON_URL").is_some() {
+            return orochi_daemon::auth::read_token(&path).with_context(|| {
+                format!(
+                    "reading token {} for {} (set OROCHI_TOKEN, e.g. from `orochi token` on the daemon's host, or OROCHI_TOKEN_FILE)",
+                    path.display(),
+                    self.url()
+                )
+            });
+        }
+        orochi_daemon::auth::load_or_create_token(&path).context("reading token")
     }
 
     fn client(&self) -> anyhow::Result<DaemonClient> {
@@ -787,7 +798,7 @@ async fn spawn_detached(ctx: &Ctx, config: Option<PathBuf>) -> anyhow::Result<()
         return Ok(());
     }
     let data_dir = ctx.config.data_dir();
-    std::fs::create_dir_all(&data_dir)?;
+    orochi_daemon::auth::ensure_private_dir(&data_dir)?;
     let log_path = data_dir.join("daemon.log");
     let log = std::fs::OpenOptions::new()
         .create(true)
