@@ -14,6 +14,20 @@ host = "github.com"                 # or a GHE host
 exclude_owners = ["some-org"]            # owners/orgs that are never queried (default: none)
 ```
 
+If your team runs octobot, add its change-event stream so a review, comment or push shows up within seconds instead of at the next poll:
+
+```toml
+[forge.octobot]                                   # goes right after the [[forge]] block
+endpoint = "https://octobot.example.com"
+# username = "mylogin"                            # default: your login on this forge
+# ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"      # default: $SSH_AUTH_SOCK
+# key = "ssh-ed25519 AAAA..."                     # with an agent: only try this key
+# key_file = "~/.config/orochi/octobot_ed25519"   # an unencrypted key file instead of an agent
+# fallback_poll_secs = 1800                       # full poll interval while the stream is up
+```
+
+Orochi proves who you are by signing a challenge with an ssh key, so the matching public key must be on your GitHub account. Polling stays the baseline: the stream only tells Orochi which PRs to refetch. Details, ssh-agent setups and status checks: [configuration.md](configuration.md#octobot-change-events).
+
 It uses `GH_TOKEN` / `GITHUB_TOKEN` or your `gh auth login`. Add the repos you review with `orochi repo add` so review tasks can be opened from a PR. Notifications (ntfy, native macOS, or browser/terminal desktop notifications, no push service needed), rules and the webhook accelerator are in [configuration.md](configuration.md).
 
 ## Using the inbox
