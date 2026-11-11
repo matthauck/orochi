@@ -86,6 +86,16 @@ async fn setup(rules_toml: &str) -> Env {
     setup_with(rules_toml, PrCommandsConfig::off()).await
 }
 
+/// The defaults with slash-command templates (what a user with their own skills would configure).
+fn slash_cmds() -> PrCommandsConfig {
+    PrCommandsConfig {
+        review: "/review-pr {{pr.url}}".into(),
+        respond: "/respond-pr {{pr.url}}".into(),
+        re_review: "/re-review-pr {{pr.url}}".into(),
+        ..PrCommandsConfig::default()
+    }
+}
+
 async fn setup_with(rules_toml: &str, pr_commands: PrCommandsConfig) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let remote = make_bare_remote(tmp.path());
@@ -531,7 +541,7 @@ const PR_URL: &str = "https://example.test/origin/proj/pull/1";
 async fn builtin_respond_wakes_the_task_whose_branch_is_the_pr_head() {
     let cmds = PrCommandsConfig {
         debounce_secs: 1,
-        ..PrCommandsConfig::default()
+        ..slash_cmds()
     };
     let e = setup_with("", cmds).await;
     let repo = e.add_repo().await;
@@ -597,7 +607,7 @@ async fn builtin_ci_finished_wakes_only_a_task_whose_status_is_waiting() {
     use orch_forge::ChecksConclusion;
     let cmds = PrCommandsConfig {
         debounce_secs: 0,
-        ..PrCommandsConfig::default()
+        ..slash_cmds()
     };
     let e = setup_with("", cmds).await;
     let (_, rules) = e.get("/api/rules").await;
@@ -699,7 +709,7 @@ async fn builtin_ci_finished_wakes_only_a_task_whose_status_is_waiting() {
 async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
     let cmds = PrCommandsConfig {
         debounce_secs: 1,
-        ..PrCommandsConfig::default()
+        ..slash_cmds()
     };
     let e = setup_with("", cmds).await;
     let (_, rules) = e.get("/api/rules").await;
@@ -812,7 +822,7 @@ async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
 async fn builtin_re_review_moves_the_review_worktree_and_reuses_the_session() {
     let cmds = PrCommandsConfig {
         debounce_secs: 0,
-        ..PrCommandsConfig::default()
+        ..slash_cmds()
     };
     let e = setup_with("", cmds).await;
     e.add_repo().await;
@@ -929,7 +939,7 @@ do = { wake_task = { prompt = "/re-review-pr {{pr.url}}", kind = "review", start
 async fn respond_follows_the_branch_the_agent_switched_to() {
     let cmds = PrCommandsConfig {
         debounce_secs: 1,
-        ..PrCommandsConfig::default()
+        ..slash_cmds()
     };
     let e = setup_with("", cmds).await;
     let repo = e.add_repo().await;
@@ -1000,7 +1010,7 @@ async fn respond_follows_the_branch_the_agent_switched_to() {
 async fn respond_skips_when_the_branch_is_checked_out_outside_orch() {
     let cmds = PrCommandsConfig {
         debounce_secs: 1,
-        ..PrCommandsConfig::default()
+        ..slash_cmds()
     };
     let e = setup_with("", cmds).await;
     let repo = e.add_repo().await;

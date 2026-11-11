@@ -143,9 +143,16 @@ pub struct PrCommandsConfig {
 impl Default for PrCommandsConfig {
     fn default() -> Self {
         Self {
-            review: "/review-pr {{pr.url}}".into(),
-            respond: "/respond-pr {{pr.url}}".into(),
-            re_review: "/re-review-pr {{pr.url}}".into(),
+            // "" = orch's built-in review prompt (see `Supervisor::open_pr_task`).
+            review: String::new(),
+            respond: "Someone reviewed {{pr.url}}. Address the open review feedback: make the \
+                      changes that are needed and commit locally (do not push). Then summarize \
+                      what you changed, and what you left as is and why."
+                .into(),
+            re_review: "New commits were pushed to {{pr.url}} and this worktree is now at the new \
+                        head. Review what changed since your last review: report new findings and \
+                        say which earlier findings are resolved. This is a read-only review."
+                .into(),
             ci_finished: "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: \
                           {{checks.failed}}. Continue where you left off."
                 .into(),
@@ -477,15 +484,16 @@ pub const STARTER_CONFIG: &str = r##"## orch config. Everything is optional; del
 ## terminal-notifier if installed, else osascript). Whatever the backend, the web client and
 ## TUI also receive every notification as an event and can show desktop notifications.
 
-## ---- PR slash commands (these are the defaults; "" turns one off) ----
-## review: what "Start review" sends. respond: sent to your PR's work session when someone
-## reviews your PR. re_review: sent to your open review session when the PR gets new commits.
-## ci_finished: sent to your PR's work session when CI finishes, if the agent said it was
-## waiting (orch-status: waiting); a plain prompt, not a slash command.
+## ---- PR commands (these are the defaults; "" turns one off) ----
+## Plain prompts or slash commands (e.g. "/review-pr {{pr.url}}" to run a skill of yours).
+## review: what "Start review" sends ("" = orch's built-in review prompt). respond: sent to
+## your PR's work session when someone reviews your PR. re_review: sent to your open review
+## session when the PR gets new commits. ci_finished: sent to your PR's work session when CI
+## finishes, if the agent said it was waiting (orch-status: waiting).
 # [pr_commands]
-# review = "/review-pr {{pr.url}}"
-# respond = "/respond-pr {{pr.url}}"
-# re_review = "/re-review-pr {{pr.url}}"
+# review = ""
+# respond = "Someone reviewed {{pr.url}}. Address the open review feedback: make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
+# re_review = "New commits were pushed to {{pr.url}} and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
 # ci_finished = "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: {{checks.failed}}. Continue where you left off."
 # debounce_secs = 120
 "##;
@@ -677,11 +685,15 @@ ci_failed = false
     #[test]
     fn pr_commands_section() {
         let d = Config::default().pr_commands;
-        assert!(d.respond.starts_with("/respond-pr"));
+        assert!(d.respond.starts_with("Someone reviewed {{pr.url}}."));
+        assert!(d.review.is_empty());
         assert_eq!(d.debounce_secs, 120);
         let c = Config::from_toml("[pr_commands]\nrespond = \"\"\ndebounce_secs = 5").unwrap();
         assert!(c.pr_commands.respond.is_empty());
-        assert!(c.pr_commands.re_review.starts_with("/re-review-pr"));
+        assert!(c
+            .pr_commands
+            .re_review
+            .starts_with("New commits were pushed"));
         assert_eq!(c.pr_commands.debounce_secs, 5);
         // Configs written before `ci_finished` existed get the default.
         assert!(c.pr_commands.ci_finished.contains("{{pr.url}}"));

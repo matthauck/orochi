@@ -115,15 +115,15 @@ when = { author_tag = "watch", repo = "*" }
 do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 ```
 
-### PR slash commands (built-in rules)
+### PR commands (built-in rules)
 
-`[pr_commands]` says what orch types into PR sessions for you. These are the defaults:
+`[pr_commands]` says what orch types into PR sessions for you: plain prompts, or slash commands such as `"/review-pr {{pr.url}}"` if you have skills of your own. These are the defaults:
 
 ```toml
 [pr_commands]
-review = "/review-pr {{pr.url}}"        # what "Start review" (space v) sends; "" = orch's own review prompt
-respond = "/respond-pr {{pr.url}}"      # someone reviews a PR you wrote
-re_review = "/re-review-pr {{pr.url}}"  # new commits on a PR you are reviewing
+review = ""      # what "Start review" (space v) sends; "" = orch's own review prompt
+respond = "Someone reviewed {{pr.url}}. Address the open review feedback: make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
+re_review = "New commits were pushed to {{pr.url}} and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
 ci_finished = "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: {{checks.failed}}. Continue where you left off."  # CI done on a PR whose agent said `waiting`
 debounce_secs = 120                     # quiet period: a burst of reviews / pushes on one PR becomes one message
 ```
