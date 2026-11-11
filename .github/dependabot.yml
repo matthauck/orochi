@@ -1,0 +1,40 @@
+version: 2
+
+# Per ecosystem: one PR for major bumps and one for everything else, so a breaking
+# major never blocks the routine updates. Security updates get their own group.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo-major:
+        update-types: [major]
+      cargo-minor-patch:
+        update-types: [minor, patch]
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      npm-major:
+        update-types: [major]
+      npm-minor-patch:
+        update-types: [minor, patch]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions-major:
+        update-types: [major]
+      actions-minor-patch:
+        update-types: [minor, patch]
