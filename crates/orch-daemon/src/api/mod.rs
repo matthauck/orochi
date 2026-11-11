@@ -236,6 +236,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/config/reload", post(rules::config_reload))
         .route("/api/rules/firings", get(rules::rules_firings))
         .route("/api/rules/{name}", patch(rules::rules_patch))
+        .route("/api/subwork/running", get(misc::subwork_running))
         .route("/api/shutdown", post(shutdown))
         .route("/api/usage", get(misc::usage))
         .route("/api/events", get(ws::events))

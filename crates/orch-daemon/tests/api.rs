@@ -1356,6 +1356,47 @@ async fn restart_reports_lost_background_subwork() {
     }
 }
 
+/// `GET /api/subwork/running` lists running sub-work across tasks and empties once it ends.
+#[tokio::test]
+async fn subwork_running_lists_and_drains() {
+    use orch_core::{SubWorkEvent as W, SubWorkKind, Usage};
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::SubWork(W::Started {
+            id: "toolu_bg".into(),
+            kind: SubWorkKind::Background,
+            label: "long build".into(),
+            detail: Some("make all".into()),
+            backgrounded: true,
+        }),
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let (st, v) = e.get("/api/subwork/running").await;
+    assert_eq!((st, v["items"].as_array().map(Vec::len)), (200, Some(0)));
+    let repo = e.add_repo().await;
+    let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let (st, v) = e.get("/api/subwork/running").await;
+    assert_eq!(st, 200, "{v}");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{v}");
+    assert_eq!(items[0]["task_id"], tid.as_str());
+    assert_eq!(items[0]["task_title"], t["title"]);
+    assert_eq!(items[0]["kind"], "background");
+    assert_eq!(items[0]["id"], "toolu_bg");
+    assert_eq!(items[0]["label"], "long build");
+    assert_eq!(items[0]["detail"], "make all");
+    assert!(items[0]["started_at"].is_string());
+    e.store
+        .with_subwork(&TaskId(tid), |t| t.stop_all_after_restart(orch_core::now()));
+    let (_, v) = e.get("/api/subwork/running").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 0, "{v}");
+}
+
 /// Minimal WebSocket client (no extra deps): handshake + unmasked server text frames.
 async fn ws_connect(addr: std::net::SocketAddr) -> tokio::io::BufReader<tokio::net::TcpStream> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};

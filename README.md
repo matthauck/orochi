@@ -41,7 +41,8 @@ orch task archive <task> [--force]   # finish and hide: stop the session, free t
 orch task unarchive <task>
 orch task rm <task> [--yes]          # delete a done/archived task for good: shows what goes, asks first
 orch config reload     # re-read config.toml in the running daemon (see docs/configuration.md)
-orch stop                # gracefully stop the daemon (also `make stop`, `orch daemon --stop`)
+orch stop [--now]        # gracefully stop the daemon (also `make stop`, `orch daemon --stop`); first waits up to 10 min for running subagents / background jobs, --now skips that
+orch drain [--max-wait <secs>]   # just wait for running subagents / background jobs to finish (a restart kills them; claude-tmux sessions survive restarts and are not waited on)
 orch task rename <task> <new title...>   # rename a task (branch and slot are unchanged)
 orch attach <task>       # tmux attach, for tasks using the claude-tmux harness
 orch tui                 # terminal UI: split list/detail, two-line rows, light/dark/NO_COLOR themes, mouse (see docs/tui.md)
@@ -117,7 +118,7 @@ make test     # cargo test --workspace + web unit tests
 make check    # fmt check, clippy -D warnings, svelte-check, vitest
 make stop     # gracefully stop a running daemon
 make install  # install orch + web assets under ~/.local (PREFIX=... to change)
-make update   # install, restart the daemon; open web/app windows reload themselves
+make update   # install, wait for running sub-work (`orch drain`; Ctrl-C cancels the restart), restart the daemon; open web/app windows reload themselves
 make help     # list targets
 ```
 

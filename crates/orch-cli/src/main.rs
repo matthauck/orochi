@@ -46,9 +46,27 @@ enum Command {
         /// Stop the running daemon instead (same as `orch stop`).
         #[arg(long, conflicts_with_all = ["foreground", "open", "bind"])]
         stop: bool,
+        /// With --stop: do not wait for running subagents / background jobs first.
+        #[arg(long, requires = "stop")]
+        now: bool,
     },
     /// Gracefully stop the running daemon (detached or foreground) and wait for it to exit.
-    Stop,
+    /// Waits first (up to 10 minutes) for running subagents and background jobs, since a
+    /// restart kills them; `--now` skips the wait. Sessions of the claude-tmux backend survive
+    /// a restart anyway and are not waited on.
+    Stop {
+        /// Stop immediately instead of waiting for running subagents / background jobs.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Wait until no subagent or background job is running (a daemon restart would kill them).
+    /// Exits 0 when drained, after the cap, or when the daemon is not running; 130 on Ctrl-C.
+    /// Sessions of the claude-tmux backend survive restarts and are not waited on.
+    Drain {
+        /// Give up waiting after this many seconds (the exit code is still 0).
+        #[arg(long, default_value_t = DEFAULT_DRAIN_SECS)]
+        max_wait: u64,
+    },
     /// Config file operations on the running daemon.
     Config {
         #[command(subcommand)]
@@ -375,6 +393,10 @@ fn main() -> ExitCode {
     };
     match rt.block_on(run(cli)) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.is::<Cancelled>() => {
+            eprintln!("{e}");
+            ExitCode::from(130)
+        }
         Err(e) => {
             eprintln!("orch: {e:#}");
             ExitCode::from(1)
@@ -423,9 +445,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             foreground,
             open,
             stop,
+            now,
         } => {
             if stop {
-                return stop_daemon(Ctx::load(cli.config)?).await;
+                return stop_daemon(Ctx::load(cli.config)?, now).await;
             }
             let mut ctx = Ctx::load(cli.config.clone())?;
             if let Some(b) = bind {
@@ -474,7 +497,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 Ok(())
             }
         }
-        Command::Stop => stop_daemon(Ctx::load(cli.config)?).await,
+        Command::Stop { now } => stop_daemon(Ctx::load(cli.config)?, now).await,
+        Command::Drain { max_wait } => drain(&Ctx::load(cli.config)?, max_wait).await,
         Command::Config {
             command: ConfigCommand::Reload,
         } => {
@@ -1163,9 +1187,123 @@ async fn wait_gone(ctx: &Ctx, pid: Option<u32>, secs: u64) -> bool {
     false
 }
 
+const DEFAULT_DRAIN_SECS: u64 = 600;
+
+/// Ctrl-C while draining: the daemon was left running. `main` exits 130 for it.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled; the daemon keeps running")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// `2 subagents and 1 background job` for `GET /api/subwork/running` items.
+fn drain_counts(items: &[Value]) -> String {
+    let n = |k: &str| items.iter().filter(|i| i["kind"] == k).count();
+    let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    let mut parts = Vec::new();
+    if n("subagent") > 0 {
+        parts.push(plural(n("subagent"), "subagent"));
+    }
+    let other = items.len() - n("subagent");
+    if other > 0 {
+        parts.push(plural(other, "background job"));
+    }
+    parts.join(" and ")
+}
+
+/// The "waiting for ..." block printed by `orch drain`.
+fn drain_message(items: &[Value]) -> String {
+    let mut out = format!(
+        "waiting for {} to finish (Ctrl-C to cancel):",
+        drain_counts(items)
+    );
+    for i in items {
+        out.push_str(&format!(
+            "\n  - {}: {}",
+            i["task_title"].as_str().unwrap_or("?"),
+            i["label"].as_str().unwrap_or("?")
+        ));
+    }
+    out
+}
+
+fn fmt_wait(secs: u64) -> String {
+    if secs >= 60 && secs % 60 == 0 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// `orch drain`: poll `GET /api/subwork/running` until nothing runs or `max_wait` passes.
+/// Returns `Ok` when drained, when the cap passes, when the daemon is not running or is too
+/// old to know the endpoint; `Err(Cancelled)` on Ctrl-C.
+async fn drain(ctx: &Ctx, max_wait: u64) -> anyhow::Result<()> {
+    let client = match ctx.client() {
+        Ok(c) if daemon_running(ctx).await => c,
+        _ => return Ok(()),
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(max_wait);
+    let mut shown: Option<Vec<(String, String)>> = None;
+    loop {
+        let (status, v) = client
+            .request(
+                "GET",
+                "/api/subwork/running",
+                None,
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+        if status == 404 {
+            println!("note: this daemon predates `orch drain`; not waiting for sub-work.");
+            return Ok(());
+        }
+        if !(200..300).contains(&status) {
+            bail!("GET /api/subwork/running failed (HTTP {status})");
+        }
+        let items = v["items"].as_array().cloned().unwrap_or_default();
+        if items.is_empty() {
+            if shown.is_some() {
+                println!("all sub-work finished.");
+            }
+            return Ok(());
+        }
+        let key: Vec<(String, String)> = items
+            .iter()
+            .map(|i| {
+                (
+                    i["task_id"].as_str().unwrap_or("").to_string(),
+                    i["id"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        if shown.as_ref() != Some(&key) {
+            println!("{}", drain_message(&items));
+            shown = Some(key);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            println!(
+                "gave up waiting after {}; {} still running",
+                fmt_wait(max_wait),
+                items.len()
+            );
+            return Ok(());
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = tokio::signal::ctrl_c() => return Err(Cancelled.into()),
+        }
+    }
+}
+
 /// `orch stop`: ask the daemon to shut down over the authenticated API, wait for it to exit,
 /// and fall back to SIGTERM on the pid file's process when the API does not answer.
-async fn stop_daemon(ctx: Ctx) -> anyhow::Result<()> {
+async fn stop_daemon(ctx: Ctx, now: bool) -> anyhow::Result<()> {
     let pid_file = pid_path(&ctx);
     let pid: Option<u32> = std::fs::read_to_string(&pid_file)
         .ok()
@@ -1179,6 +1317,9 @@ async fn stop_daemon(ctx: Ctx) -> anyhow::Result<()> {
     }
     let shown = pid.map_or(String::new(), |p| format!(" (pid {p})"));
     if api_up {
+        if !now {
+            drain(&ctx, DEFAULT_DRAIN_SECS).await?;
+        }
         let client = ctx.client()?;
         let (status, v) = client
             .request("POST", "/api/shutdown", None, Some(Duration::from_secs(5)))
@@ -1248,6 +1389,21 @@ fn service_install(ctx: &Ctx, print: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drain_message_counts_and_lists() {
+        let items = vec![
+            json!({"kind": "subagent", "task_title": "T1", "label": "audit"}),
+            json!({"kind": "subagent", "task_title": "T2", "label": "scan"}),
+            json!({"kind": "background", "task_title": "T1", "label": "make all"}),
+        ];
+        assert_eq!(
+            drain_message(&items),
+            "waiting for 2 subagents and 1 background job to finish (Ctrl-C to cancel):\n  - T1: audit\n  - T2: scan\n  - T1: make all"
+        );
+        assert_eq!(fmt_wait(600), "10m");
+        assert_eq!(fmt_wait(90), "90s");
+    }
 
     #[test]
     fn delete_summary_mentions_kept_branch() {

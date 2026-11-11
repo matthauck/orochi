@@ -224,6 +224,9 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 ### `POST /api/shutdown`  (`orch stop`)
 Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_dir>/daemon.pid` removed). Empty body. `202 -> { "ok": true, "pid": 1234 }`; the reply is sent before the daemon exits. While running, the daemon writes its pid to `<data_dir>/daemon.pid`; `orch stop` falls back to SIGTERM on that pid when the API does not answer.
 
+### `GET /api/subwork/running`  (`orch drain`)
+Every running subagent / background job across tasks, so a restart can wait for them (a restart kills the claude processes and with them their sub-work). `200 -> { "items": [ { "task_id", "task_title", "kind": "subagent"|"background", "id", "label", "detail"?, "started_at" } ] }`, oldest first; empty when nothing runs. Tasks whose latest session uses the tmux backend are left out: those sessions outlive the daemon, so their sub-work is not at risk. `orch drain [--max-wait <secs>]` polls this until empty (default cap 600s); `orch stop` / `orch daemon --stop` drain first unless given `--now`. An older daemon answers `404`.
+
 ## Repos
 
 ### `GET /api/repos`

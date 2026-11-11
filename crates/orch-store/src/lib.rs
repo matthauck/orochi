@@ -162,6 +162,12 @@ impl Store {
         Ok(ids)
     }
 
+    /// Ids of every task with a tracked sub-work entry in memory.
+    pub fn subwork_task_ids(&self) -> Vec<orch_core::TaskId> {
+        let g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        g.keys().cloned().collect()
+    }
+
     /// Current sub-work of a task (empty when none).
     pub fn subwork_activity(&self, task_id: &orch_core::TaskId) -> orch_core::SubWorkActivity {
         let g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
