@@ -17,6 +17,8 @@ loginctl enable-linger $USER # keep it running after you log out (service instal
 
 Then add a profile on your laptop (below) and run `orochi --profile devbox tui`, or open the
 Mac app. Your SSH key must work without a prompt (ssh agent), since tunnels run in the background.
+If your agent is set up in a shell profile (gpg-agent, 1Password), also name it with
+`IdentityAgent` in `~/.ssh/config`: a tunnel keeps the environment of whatever started it.
 
 ## Profiles
 
@@ -60,14 +62,20 @@ on the same port are an error until one sets `local_port`.
 
 Tunnels are shared: one background `orochi tunnel run <name>` per profile (pid, log and cached
 token under `<data_dir>/profiles/<name>/`) serves the CLI, the TUI and the Mac app at once. It
-runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o BatchMode=yes -L
-127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and restarts it with backoff
-when it drops. It keeps running until `orochi tunnel down`. `BatchMode` means ssh never prompts:
+runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o BatchMode=yes -o
+ConnectTimeout=10 -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and
+restarts it with backoff when it drops. It keeps running until `orochi tunnel down`. `connect`
+replaces a supervisor whose tunnel is not answering (so a retry starts now, with the current
+`profiles.toml` and environment), and when ssh exits during `connect` it stops the tunnel and
+fails at once with what ssh said (login refused, unknown host, unreachable, host key, port taken). `BatchMode` means ssh never prompts:
 keys come from your ssh agent (or an unencrypted key) and `~/.ssh/config` applies as usual
 (`ProxyJump`, `ControlMaster`, ...). `OROCHI_SSH` overrides the `ssh` binary (tests).
 
-The token is read with `ssh [ssh_args] <ssh> '<remote_orochi> token'` (default remote command:
-`PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" orochi token`) and cached 0600.
+The token is read with `ssh [ssh_args] <ssh> '<remote_orochi> token'` and cached 0600. The default
+remote command runs through a login shell, so the remote's profile PATH applies:
+`exec "${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; orochi token'`.
+The token is the last non-empty line of its output. If `orochi` is elsewhere, set `remote_orochi`
+to its full path.
 
 ## Interfaces between the pieces
 
@@ -81,19 +89,35 @@ The token is read with `ssh [ssh_args] <ssh> '<remote_orochi> token'` (default r
 
 `kind` is `local` | `ssh` | `url`; `tunnel` is `null` (no tunnel needed) | `"up"` | `"down"`.
 
-`orochi profile connect <name> --json` (exit 0 when reachable, else non-zero with the reason on
-stderr):
+`orochi profile connect <name> --json` prints one JSON object per line: a `progress` line per
+step it has to take (none when the tunnel is already up), then the result (exit 0) or an `error`
+(exit 1; the same text goes to stderr):
 
 ```json
+{"progress": {"step": 1, "steps": 4, "text": "Starting the SSH tunnel to devbox"}}
+{"progress": {"step": 2, "steps": 4, "text": "Signing in to devbox"}}
+{"progress": {"step": 3, "steps": 4, "text": "Waiting for the orochi daemon on devbox"}}
+{"progress": {"step": 4, "steps": 4, "text": "Reading the daemon's token on devbox"}}
 {"name": "devbox", "url": "http://127.0.0.1:17842", "token": "<64 hex>"}
 ```
+
+```json
+{"error": {"title": "SSH login to devbox was refused", "hint": "...",
+  "detail": "me@devbox: Permission denied (publickey).", "log": "/.../profiles/devbox/tunnel.log"}}
+```
+
+`hint` and `detail` may be empty; `log` may be null. Steps may be skipped (a cached token that
+still works skips step 4).
 
 ### Mac app
 
 One window per profile. On launch it opens the default profile's window. Window menu: one item
 per profile (⌘1..⌘9 in `profile list` order) that focuses or opens its window, and "Edit
-Profiles…" (opens `orochi profile path` in the default editor). A window gets its URL and token
-from `orochi profile connect <name> --json`, loads the URL without `?token=`, and puts the token
+Profiles…" (opens `orochi profile path` in the default editor). Until its page loads, a window shows a status page: a
+progress bar fed by the `progress` lines, or the `error` with Try Again, Edit Profiles… and Show
+Log (retrying by itself every 30s for remote profiles, every 4s for `local`). The app runs `orochi`
+with the `SSH_AUTH_SOCK` of your interactive login shell (apps started from the Dock otherwise get
+launchd's agent). A window gets its URL and token from `orochi profile connect <name> --json`, loads the URL without `?token=`, and puts the token
 in the page with a document-start user script (`localStorage['orochi.token']`, main frame, only
 when `location.origin` is that URL's origin). The window title is `orochi — <profile>` when the
 profile is not `local`.

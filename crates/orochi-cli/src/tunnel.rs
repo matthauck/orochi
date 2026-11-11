@@ -15,11 +15,15 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Remote command that prints the daemon's token when `remote_orochi` is not set. ssh runs it
-/// with a non-login shell, so add the usual install dirs to PATH.
-pub const DEFAULT_TOKEN_CMD: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\" orochi token";
+/// with a non-login shell, so run it through a login shell (the user's profile PATH) with the
+/// usual install dirs added.
+pub const DEFAULT_TOKEN_CMD: &str = "exec \"${SHELL:-/bin/sh}\" -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; orochi token'";
 
 /// How long `connect` waits for a fresh tunnel to answer.
 const UP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// ssh gives up on an unreachable host after this many seconds (instead of the OS default).
+const SSH_CONNECT_TIMEOUT: &str = "ConnectTimeout=10";
 
 pub fn profiles_path(config_dir: &Path) -> PathBuf {
     config_dir.join("profiles.toml")
@@ -79,6 +83,8 @@ pub fn forward_args(
         "ServerAliveCountMax=3",
         "-o",
         "BatchMode=yes",
+        "-o",
+        SSH_CONNECT_TIMEOUT,
         "-L",
     ]
     .map(String::from)
@@ -95,7 +101,9 @@ pub fn token_args(dest: &str, remote_orochi: Option<&str>, extra: &[String]) -> 
         Some(o) => format!("{o} token"),
         None => DEFAULT_TOKEN_CMD.to_string(),
     };
-    let mut a: Vec<String> = ["-o", "BatchMode=yes"].map(String::from).to_vec();
+    let mut a: Vec<String> = ["-o", "BatchMode=yes", "-o", SSH_CONNECT_TIMEOUT]
+        .map(String::from)
+        .to_vec();
     a.extend(extra.iter().cloned());
     a.extend(["--".to_string(), dest.to_string(), cmd]);
     a
@@ -134,6 +142,11 @@ pub fn healthy(url: &str) -> bool {
     http_status(url, "/api/health", None) == Some(200)
 }
 
+/// Something accepts TCP connections at `url` (for a tunnel: ssh has logged in and listens).
+fn port_open(url: &str) -> bool {
+    addr_of(url).is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(1)).is_ok())
+}
+
 /// `Some(true)`: the token is accepted; `Some(false)`: 401; `None`: could not tell.
 fn token_accepted(url: &str, token: &str) -> Option<bool> {
     match http_status(url, "/api/drain", Some(token))? {
@@ -159,12 +172,6 @@ pub fn running_pid(dir: &Path) -> Option<u32> {
         .parse()
         .ok()?;
     pid_alive(pid).then_some(pid)
-}
-
-fn log_tail(dir: &Path, n: usize) -> String {
-    let text = std::fs::read_to_string(dir.join("tunnel.log")).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 /// Start `orochi tunnel run <name>` detached (own process group, so `down` stops it and its ssh).
@@ -194,44 +201,200 @@ fn fetch_token(
     dest: &str,
     remote_orochi: Option<&str>,
     extra: &[String],
-) -> anyhow::Result<String> {
+) -> Result<String, ConnectError> {
+    let cmd = remote_orochi.unwrap_or("orochi");
     let mut child = Command::new(ssh_bin())
         .args(token_args(dest, remote_orochi, extra))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("running ssh")?;
+        .map_err(|e| ConnectError::new(format!("Could not run ssh: {e}")))?;
     let started = Instant::now();
     let status = loop {
-        if let Some(s) = child.try_wait()? {
-            break s;
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => return Err(ConnectError::new(format!("ssh failed: {e}"))),
         }
         if started.elapsed() > Duration::from_secs(30) {
             let _ = child.kill();
-            bail!("ssh {dest}: timed out reading the token");
+            return Err(ConnectError::new(format!(
+                "Timed out reading the token from {dest}"
+            )));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
     let mut out = String::new();
     let mut err = String::new();
     if let Some(mut o) = child.stdout.take() {
-        o.read_to_string(&mut out)?;
+        let _ = o.read_to_string(&mut out);
     }
     if let Some(mut e) = child.stderr.take() {
-        e.read_to_string(&mut err)?;
+        let _ = e.read_to_string(&mut err);
     }
     if !status.success() {
-        bail!(
-            "ssh {dest}: reading the token failed ({status}): {}",
-            err.trim()
-        );
+        if let Some(e) = explain_ssh(&err, dest) {
+            return Err(e);
+        }
+        let hint = if status.code() == Some(127) {
+            format!("`{cmd}` was not found on {dest}. Set `remote_orochi` in profiles.toml to its full path (`command -v orochi` there).")
+        } else {
+            format!("`{cmd} token` failed on {dest}.")
+        };
+        return Err(ConnectError {
+            title: format!("Could not read the daemon's token on {dest}"),
+            hint,
+            detail: last_lines(&err, 4),
+            log: None,
+        });
     }
-    let token = out.trim().to_string();
-    if token.is_empty() || token.contains(char::is_whitespace) {
-        bail!("ssh {dest}: `orochi token` printed no usable token");
+    let token = parse_token(&out).unwrap_or_default();
+    if token.is_empty() {
+        return Err(ConnectError {
+            title: format!("Could not read the daemon's token on {dest}"),
+            hint: format!("`{cmd} token` printed no usable token."),
+            detail: last_lines(&out, 4),
+            log: None,
+        });
     }
     Ok(token)
+}
+
+/// The token in `orochi token`'s output: its last non-empty line (a login shell's profile may
+/// print before it), which must be one word.
+fn parse_token(out: &str) -> Option<String> {
+    let last = out.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    (!last.contains(char::is_whitespace)).then(|| last.to_string())
+}
+
+/// Why a profile could not be reached, for people: a one-line `title`, what to do about it
+/// (`hint`), what ssh said (`detail`) and the tunnel log. `profile connect --json` prints it as
+/// `{"error": {...}}`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConnectError {
+    pub title: String,
+    pub hint: String,
+    pub detail: String,
+    pub log: Option<PathBuf>,
+}
+
+impl ConnectError {
+    fn new(title: String) -> Self {
+        Self {
+            title,
+            hint: String::new(),
+            detail: String::new(),
+            log: None,
+        }
+    }
+
+    fn with_log(mut self, log: PathBuf) -> Self {
+        self.log = Some(log);
+        self
+    }
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.title)?;
+        if !self.hint.is_empty() {
+            write!(f, "\n{}", self.hint)?;
+        }
+        if !self.detail.is_empty() {
+            write!(f, "\n\nssh said:\n  {}", self.detail.replace('\n', "\n  "))?;
+        }
+        if let Some(l) = &self.log {
+            write!(f, "\n\nTunnel log: {}", l.display())?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+impl From<anyhow::Error> for ConnectError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::new(format!("{e:#}"))
+    }
+}
+
+impl From<std::io::Error> for ConnectError {
+    fn from(e: std::io::Error) -> Self {
+        Self::new(e.to_string())
+    }
+}
+
+/// Last `n` non-empty lines of `s`.
+fn last_lines(s: &str, n: usize) -> String {
+    let lines: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Turn what ssh printed on a failed login into a `ConnectError`; `None` when ssh said nothing
+/// recognisable (it connected, and the remote command failed).
+pub fn explain_ssh(stderr: &str, dest: &str) -> Option<ConnectError> {
+    let lower = stderr.to_lowercase();
+    let has = |s: &str| lower.contains(s);
+    let (title, hint) = if has("permission denied") || has("too many authentication failures") {
+        (
+            format!("SSH login to {dest} was refused"),
+            format!("orochi logs in without prompting, so your key must be in an ssh agent or unencrypted. Check that `ssh -o BatchMode=yes {dest} true` works, and that `ssh` in profiles.toml names the right host and user. An agent set up in your shell profile (gpg-agent, 1Password) is not seen by everything; `IdentityAgent` in ~/.ssh/config is."),
+        )
+    } else if has("host key verification failed") || has("remote host identification has changed") {
+        (
+            format!("{dest}'s host key is not trusted"),
+            format!("Run `ssh {dest}` once in a terminal to check and accept its host key."),
+        )
+    } else if has("could not resolve hostname") || has("name or service not known") {
+        (
+            format!("Unknown host {dest}"),
+            "Check `ssh` in profiles.toml (a Host from ~/.ssh/config, or user@host).".into(),
+        )
+    } else if has("connection timed out")
+        || has("operation timed out")
+        || has("connection refused")
+        || has("no route to host")
+        || has("network is unreachable")
+        || has("connection closed by")
+        || has("connection reset")
+    {
+        (
+            format!("Can't reach {dest}"),
+            format!("Is {dest} up, and reachable from this network (VPN)?"),
+        )
+    } else if has("address already in use")
+        || has("cannot listen to port")
+        || has("could not request local forwarding")
+    {
+        (
+            "The tunnel's local port is taken".into(),
+            "Another program listens on this profile's local_port; pick a free one in profiles.toml.".into(),
+        )
+    } else {
+        return None;
+    };
+    Some(ConnectError {
+        title,
+        hint,
+        detail: last_lines(
+            &stderr
+                .lines()
+                .filter(|l| !l.contains(" tunnel ") || !l.starts_with("20"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            3,
+        ),
+        log: None,
+    })
+}
+
+/// A step of `connect`, for progress displays: `step` of `steps`, and what is happening.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Progress {
+    pub step: u8,
+    pub steps: u8,
+    pub text: String,
 }
 
 /// A reachable profile: where to send requests and with which token.
@@ -242,23 +405,35 @@ pub struct Connected {
 
 /// Make a non-local profile reachable: tunnel up (started if needed), health checked, token
 /// cached (`refresh` re-reads it over ssh; a cached token the daemon rejects is re-read too).
+/// `progress` hears about each step that is not already done. A failed ssh login fails at once
+/// with what ssh said, instead of waiting out the timeout.
 pub fn connect(
     config: Option<&Path>,
     data_dir: &Path,
     p: &Profile,
     refresh: bool,
-) -> anyhow::Result<Connected> {
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Connected, ConnectError> {
     match &p.target {
-        Target::Local => bail!("the local profile needs no connecting"),
+        Target::Local => Err(ConnectError::new(
+            "the local profile needs no connecting".into(),
+        )),
         Target::Url { url, token_file } => {
             let token = match (std::env::var("OROCHI_TOKEN").ok(), token_file) {
                 (Some(t), _) if !t.is_empty() => t,
-                (_, Some(f)) => orochi_daemon::auth::read_token(f)
-                    .with_context(|| format!("profile {}: token_file {}", p.name, f.display()))?,
-                _ => bail!(
-                    "profile {}: set token_file in profiles.toml (or OROCHI_TOKEN)",
-                    p.name
-                ),
+                (_, Some(f)) => orochi_daemon::auth::read_token(f).map_err(|e| {
+                    ConnectError::new(format!(
+                        "profile {}: token_file {}: {e}",
+                        p.name,
+                        f.display()
+                    ))
+                })?,
+                _ => {
+                    return Err(ConnectError::new(format!(
+                        "profile {}: set token_file in profiles.toml (or OROCHI_TOKEN)",
+                        p.name
+                    )))
+                }
             };
             Ok(Connected {
                 url: url.clone(),
@@ -273,21 +448,62 @@ pub fn connect(
             ssh_args,
         } => {
             let dir = state_dir(data_dir, &p.name);
+            let log = dir.join("tunnel.log");
             let url = format!("http://127.0.0.1:{local_port}");
+            let step = |n: u8, text: String| Progress {
+                step: n,
+                steps: 4,
+                text,
+            };
             if !healthy(&url) {
-                if running_pid(&dir).is_none() {
-                    spawn_supervisor(config, &p.name, &dir)?;
+                progress(step(1, format!("Starting the SSH tunnel to {dest}")));
+                // A supervisor that is up but not serving is backing off after failures, or runs
+                // an old profiles.toml: replace it so this attempt starts now, with this config.
+                if running_pid(&dir).is_some() {
+                    down(data_dir, &p.name);
                 }
+                let from = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+                spawn_supervisor(config, &p.name, &dir)?;
+                progress(step(2, format!("Signing in to {dest}")));
                 let started = Instant::now();
+                let mut signed_in = false;
                 while !healthy(&url) {
+                    let new = log_since(&log, from);
+                    if new.contains("ssh exited") {
+                        let err = explain_ssh(&new, dest).unwrap_or_else(|| ConnectError {
+                            title: format!("The SSH tunnel to {dest} failed"),
+                            hint: String::new(),
+                            detail: last_lines(&new, 4),
+                            log: None,
+                        });
+                        // Leave no supervisor retrying a login that cannot work.
+                        down(data_dir, &p.name);
+                        return Err(err.with_log(log));
+                    }
+                    if !signed_in && port_open(&url) {
+                        signed_in = true;
+                        progress(step(3, format!("Waiting for the orochi daemon on {dest}")));
+                    }
                     if started.elapsed() > UP_TIMEOUT {
-                        bail!(
-                            "profile {}: no daemon answered through the tunnel to {dest} (port {local_port} -> {remote_port}) within {}s. Is the daemon running there? Last tunnel log lines ({}):\n{}",
-                            p.name,
-                            UP_TIMEOUT.as_secs(),
-                            dir.join("tunnel.log").display(),
-                            log_tail(&dir, 8)
-                        );
+                        let err = if signed_in {
+                            ConnectError {
+                                title: format!("No orochi daemon is answering on {dest}"),
+                                hint: format!("The SSH tunnel is up, but nothing answered on {dest}'s port {remote_port}. Start the daemon there (`orochi service install`), or set remote_port in profiles.toml if it uses another port."),
+                                detail: String::new(),
+                                log: None,
+                            }
+                        } else {
+                            ConnectError {
+                                title: format!("SSH to {dest} did not connect"),
+                                hint: format!(
+                                    "ssh did not finish logging in within {}s.",
+                                    UP_TIMEOUT.as_secs()
+                                ),
+                                detail: last_lines(&log_since(&log, from), 4),
+                                log: None,
+                            }
+                        };
+                        return Err(err.with_log(log));
                     }
                     std::thread::sleep(Duration::from_millis(200));
                 }
@@ -301,6 +517,7 @@ pub fn connect(
             let token = match cached {
                 Some(t) if token_accepted(&url, &t) != Some(false) => t,
                 _ => {
+                    progress(step(4, format!("Reading the daemon's token on {dest}")));
                     let t = fetch_token(dest, remote_orochi.as_deref(), ssh_args)?;
                     orochi_daemon::auth::write_token(&token_path, &t)?;
                     t
@@ -309,6 +526,13 @@ pub fn connect(
             Ok(Connected { url, token })
         }
     }
+}
+
+/// What the tunnel log gained after byte `from`.
+fn log_since(log: &Path, from: u64) -> String {
+    let text = std::fs::read(log).unwrap_or_default();
+    let start = usize::try_from(from).unwrap_or(0).min(text.len());
+    String::from_utf8_lossy(&text[start..]).into_owned()
 }
 
 /// `orochi tunnel run <name>`: keep `ssh -N -L ...` running, restarting it with backoff.
@@ -402,11 +626,19 @@ mod tests {
         let extra = vec!["-J".to_string(), "bastion".to_string()];
         assert_eq!(
             forward_args("me@dev", 7878, 17842, &extra).join(" "),
-            "-N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -L 127.0.0.1:17842:127.0.0.1:7878 -J bastion -- me@dev"
+            "-N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=10 -L 127.0.0.1:17842:127.0.0.1:7878 -J bastion -- me@dev"
         );
         assert_eq!(
             token_args("dev", None, &[]),
-            ["-o", "BatchMode=yes", "--", "dev", DEFAULT_TOKEN_CMD]
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "--",
+                "dev",
+                DEFAULT_TOKEN_CMD
+            ]
         );
         assert_eq!(
             token_args("dev", Some("/opt/o/orochi"), &extra)
@@ -428,6 +660,65 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         drop(l);
         assert!(!healthy(&format!("http://127.0.0.1:{port}")));
+    }
+
+    #[test]
+    fn token_is_the_last_line() {
+        assert_eq!(parse_token("abc123\n").as_deref(), Some("abc123"));
+        assert_eq!(
+            parse_token("Welcome to toad!\n\nabc123\n\n").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(parse_token("  \n"), None);
+        assert_eq!(parse_token("not a token\n"), None);
+    }
+
+    #[test]
+    fn explains_ssh_failures() {
+        let log = "2026-11-11T06:47:32Z tunnel plat: ssh -N -L 1:2 -- toad\nme@172.16.0.147: Permission denied (publickey,password).\n2026-11-11T06:47:32Z tunnel plat: ssh exited (exit status: 255) after 0s; retrying in 1s\n";
+        let e = explain_ssh(log, "toad").unwrap();
+        assert_eq!(e.title, "SSH login to toad was refused");
+        assert!(e.hint.contains("IdentityAgent"));
+        assert_eq!(
+            e.detail,
+            "me@172.16.0.147: Permission denied (publickey,password)."
+        );
+        let title = |s: &str| explain_ssh(s, "h").map(|e| e.title);
+        assert_eq!(
+            title("ssh: Could not resolve hostname h: nodename nor servname provided"),
+            Some("Unknown host h".into())
+        );
+        assert_eq!(
+            title("ssh: connect to host h port 22: Operation timed out"),
+            Some("Can't reach h".into())
+        );
+        assert_eq!(
+            title("Host key verification failed."),
+            Some("h's host key is not trusted".into())
+        );
+        assert_eq!(
+            title("bind [127.0.0.1]:7879: Address already in use"),
+            Some("The tunnel's local port is taken".into())
+        );
+        assert_eq!(title("bash: orochi: command not found"), None);
+    }
+
+    #[test]
+    fn connect_error_text() {
+        let e = ConnectError {
+            title: "SSH login to toad was refused".into(),
+            hint: "Add your key.".into(),
+            detail: "Permission denied".into(),
+            log: Some("/d/tunnel.log".into()),
+        };
+        assert_eq!(
+            e.to_string(),
+            "SSH login to toad was refused\nAdd your key.\n\nssh said:\n  Permission denied\n\nTunnel log: /d/tunnel.log"
+        );
+        assert_eq!(
+            serde_json::to_value(&e).unwrap()["log"],
+            serde_json::json!("/d/tunnel.log")
+        );
     }
 
     #[test]

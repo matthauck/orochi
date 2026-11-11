@@ -569,7 +569,13 @@ fn apply_profile(cli: &Cli) -> anyhow::Result<()> {
     if p.target == orochi_core::profiles::Target::Local {
         return Ok(());
     }
-    let c = tunnel::connect(cli.config.as_deref(), &ctx.config.data_dir(), &p, false)?;
+    let c = tunnel::connect(
+        cli.config.as_deref(),
+        &ctx.config.data_dir(),
+        &p,
+        false,
+        &mut |pr| eprintln!("orochi: {}…", pr.text),
+    )?;
     std::env::set_var("OROCHI_DAEMON_URL", &c.url);
     std::env::set_var("OROCHI_TOKEN", &c.token);
     Ok(())
@@ -1765,14 +1771,45 @@ fn profile_cmd(
             let (url, token) = if p.target == Target::Local {
                 let url = profile_url(&ctx, &p);
                 if !tunnel::healthy(&url) {
-                    bail!(
-                        "the local daemon is not running at {url}; start it with `orochi daemon`"
-                    );
+                    let e = tunnel::ConnectError {
+                        title: format!("The local daemon is not running at {url}"),
+                        hint: "Start it with `orochi daemon` (or `orochi service install`).".into(),
+                        detail: String::new(),
+                        log: None,
+                    };
+                    if json {
+                        println!("{}", json!({ "error": e }));
+                    }
+                    eprintln!("{e}");
+                    std::process::exit(1);
                 }
                 (url, ctx.token()?)
             } else {
-                let c = tunnel::connect(config.as_deref(), &ctx.config.data_dir(), &p, refresh)?;
-                (c.url, c.token)
+                // With --json: one `{"progress": {...}}` line per step, then the result, or
+                // `{"error": {...}}` and a non-zero exit (docs/remote.md).
+                let mut report = |pr: tunnel::Progress| {
+                    if json {
+                        println!("{}", json!({ "progress": pr }));
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                    } else {
+                        eprintln!("orochi: {}…", pr.text);
+                    }
+                };
+                match tunnel::connect(
+                    config.as_deref(),
+                    &ctx.config.data_dir(),
+                    &p,
+                    refresh,
+                    &mut report,
+                ) {
+                    Ok(c) => (c.url, c.token),
+                    Err(e) if json => {
+                        println!("{}", json!({ "error": e }));
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                    Err(e) => return Err(e.into()),
+                }
             };
             if json {
                 println!("{}", json!({"name": p.name, "url": url, "token": token}));

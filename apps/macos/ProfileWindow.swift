@@ -79,11 +79,56 @@ enum CLI {
         return nil
     }
 
+    private static var shellAgent: String??
+
+    /// The ssh agent socket of the user's interactive shell. Apps started from the Dock get
+    /// launchd's default agent, not one set up in a shell profile (gpg-agent, 1Password, ...),
+    /// so tunnels started by the app would log in without the user's keys. Cached; nil if the
+    /// shell sets none or it does not exist.
+    static func shellSSHAuthSock() -> String? {
+        lock.lock()
+        if let cached = shellAgent { lock.unlock(); return cached }
+        lock.unlock()
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let marker = "__OROCHI_SSH_AUTH_SOCK__="
+        var found: String?
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: shell)
+        p.arguments = ["-ilc", "printf '\\n\(marker)%s\\n' \"$SSH_AUTH_SOCK\""]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        if (try? p.run()) != nil {
+            // An interactive shell can hang on a prompt: give it a few seconds.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if p.isRunning { p.terminate() } }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            if let line = text.split(separator: "\n").last(where: { $0.hasPrefix(marker) }) {
+                let sock = String(line.dropFirst(marker.count))
+                if !sock.isEmpty, FileManager.default.fileExists(atPath: sock) { found = sock }
+            }
+        }
+        lock.lock()
+        shellAgent = .some(found)
+        lock.unlock()
+        return found
+    }
+
+    /// Environment for `orochi` processes: ours, with the shell's ssh agent.
+    static func environment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        if let sock = shellSSHAuthSock() { env["SSH_AUTH_SOCK"] = sock }
+        return env
+    }
+
     /// Run an executable and capture trimmed stdout and stderr; nil if it cannot be launched.
     static func exec(_ exe: String, _ args: [String]) -> CLIResult? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
+        if exe != "/bin/zsh" { p.environment = environment() }
         let outPipe = Pipe()
         let errPipe = Pipe()
         p.standardOutput = outPipe
@@ -109,6 +154,49 @@ enum CLI {
         guard let orochi = find() else { return nil }
         return exec(orochi, args)
     }
+
+    /// Like `run`, but hands each stdout line to `onLine` as it arrives (for progress output).
+    static func stream(_ args: [String], onLine: (String) -> Void) -> CLIResult? {
+        guard let orochi = find() else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: orochi)
+        p.arguments = args
+        p.environment = environment()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        do { try p.run() } catch { return nil }
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        var out = ""
+        var buf = Data()
+        let reader = outPipe.fileHandleForReading
+        while true {
+            let chunk = reader.availableData
+            if chunk.isEmpty { break }
+            buf.append(chunk)
+            while let nl = buf.firstIndex(of: 0x0A) {
+                let line = String(data: buf[buf.startIndex..<nl], encoding: .utf8) ?? ""
+                buf.removeSubrange(buf.startIndex...nl)
+                out += line + "\n"
+                onLine(line)
+            }
+        }
+        if !buf.isEmpty, let line = String(data: buf, encoding: .utf8) {
+            out += line
+            onLine(line)
+        }
+        group.wait()
+        p.waitUntilExit()
+        let err = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return CLIResult(status: p.terminationStatus, out: out.trimmingCharacters(in: .whitespacesAndNewlines), err: err)
+    }
 }
 
 /// Encode any JSON-compatible value as a JS literal (JSON is valid JS), so strings from the CLI
@@ -132,9 +220,91 @@ struct Resolved {
     let token: String?
 }
 
+/// Why a profile could not be reached: `orochi profile connect --json`'s `error` object, or a
+/// plain message (`title`) when the CLI gave none.
 struct ResolveError: Error {
-    let message: String
+    let title: String
+    var hint = ""
+    var detail = ""
+    var log: String?
 }
+
+/// A step of `orochi profile connect --json`'s `progress` lines.
+struct ConnectProgress {
+    let step: Int
+    let steps: Int
+    let text: String
+}
+
+/// The page shown while a window is not on the daemon's page: connecting (with progress) or
+/// failed (with the reason and a retry countdown). Rendered from a state object, so updates do
+/// not reload it. Its buttons post to the `orochiStatus` handler.
+let statusPage = """
+<!doctype html><html><head><meta charset="utf-8"><style>
+:root { color-scheme: light dark; --bg:#f5f5f7; --fg:#1d1d1f; --mute:#6e6e73; --card:#fff; --line:#d2d2d7; --accent:#0a84ff; --bad:#d70015; --code:#f0f0f2; }
+@media (prefers-color-scheme: dark) { :root { --bg:#1c1c1e; --fg:#f2f2f7; --mute:#98989f; --card:#2c2c2e; --line:#3a3a3c; --accent:#0a84ff; --bad:#ff6961; --code:#232325; } }
+* { box-sizing: border-box; }
+body { margin:0; height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system, system-ui, sans-serif; -webkit-user-select:text; }
+.card { width:min(36em, calc(100vw - 32px)); background:var(--card); border:1px solid var(--line); border-radius:12px; padding:24px 28px; }
+.who { color:var(--mute); font-size:12px; letter-spacing:.04em; text-transform:uppercase; margin:0 0 6px; }
+h1 { font-size:18px; margin:0 0 12px; font-weight:600; }
+.bar { height:6px; border-radius:3px; background:var(--line); overflow:hidden; position:relative; }
+.fill { position:absolute; inset:0 auto 0 0; width:0; background:var(--accent); border-radius:3px; transition:width .4s ease; }
+.indet .fill { width:30%; animation:slide 1.2s ease-in-out infinite; }
+@keyframes slide { from { left:-30%; } to { left:100%; } }
+.steps { display:flex; justify-content:space-between; color:var(--mute); font-size:12px; margin-top:8px; }
+.hint { margin:0 0 12px; }
+pre { background:var(--code); border-radius:8px; padding:10px 12px; margin:0 0 12px; white-space:pre-wrap; word-break:break-word; font:12px ui-monospace, Menlo, monospace; }
+.bad h1 { color:var(--bad); }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:16px; }
+button { font:inherit; font-size:13px; padding:5px 14px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:default; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.later { color:var(--mute); font-size:12px; margin-left:auto; }
+code { font:12px ui-monospace, Menlo, monospace; background:var(--code); padding:1px 4px; border-radius:4px; }
+[hidden] { display:none !important; }
+</style></head><body><div class="card" id="card">
+<p class="who" id="who"></p><h1 id="title"></h1>
+<div id="progress"><div class="bar" id="bar"><div class="fill" id="fill"></div></div><div class="steps"><span id="text"></span><span id="count"></span></div></div>
+<div id="failure" hidden><p class="hint" id="hint"></p><pre id="detail"></pre></div>
+<div class="row" id="actions" hidden><button class="primary" id="retry">Try Again</button><button id="edit">Edit Profiles…</button><button id="log">Show Log</button><span class="later" id="later"></span></div>
+</div><script>
+var post = function (t) { window.webkit.messageHandlers.orochiStatus.postMessage({ type: t }); };
+document.getElementById('retry').onclick = function () { post('retry'); };
+document.getElementById('edit').onclick = function () { post('editProfiles'); };
+document.getElementById('log').onclick = function () { post('openLog'); };
+var $ = function (id) { return document.getElementById(id); };
+// Plain text only: everything here comes from the CLI and ssh.
+var md = function (el, s) {
+  el.textContent = '';
+  String(s || '').split('`').forEach(function (part, i) {
+    if (i % 2) { var c = document.createElement('code'); c.textContent = part; el.appendChild(c); }
+    else el.appendChild(document.createTextNode(part));
+  });
+};
+window.orochiStatus = function (st) {
+  var failed = st.mode === 'failed';
+  $('card').className = 'card' + (failed ? ' bad' : '');
+  $('who').textContent = st.profile;
+  $('title').textContent = st.title;
+  $('progress').hidden = failed;
+  $('failure').hidden = !failed;
+  $('actions').hidden = !failed;
+  if (failed) {
+    md($('hint'), st.hint); $('hint').hidden = !st.hint;
+    $('detail').textContent = st.detail || ''; $('detail').hidden = !st.detail;
+    $('log').hidden = !st.log; $('edit').hidden = !st.remote;
+    $('later').textContent = st.later || '';
+  } else {
+    var known = st.steps > 0;
+    $('bar').className = 'bar' + (known ? '' : ' indet');
+    $('fill').style.width = known ? Math.round(100 * st.step / st.steps) + '%' : '';
+    $('text').textContent = st.text || '';
+    $('count').textContent = known ? st.step + ' of ' + st.steps : '';
+  }
+};
+if (window.__orochiStatusState) window.orochiStatus(window.__orochiStatusState);
+</script></body></html>
+"""
 
 /// One window per profile: owns the NSWindow, the WKWebView and its retry/loading state. Windows
 /// are hidden, never closed, so the page (and its state) survives Hide Window.
@@ -149,7 +319,14 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     private var pageTitle = ""
     private var retryTimer: Timer?
     private var loading = false
+    /// Not on the daemon's page: the status page (connecting or failed) is up.
     private(set) var showingRetry = true
+    /// The status page's current state (`orochiStatus(state)` in `statusPage`).
+    private var status: [String: Any] = [:]
+    private var statusLoaded = false
+    private var nextRetry: Date?
+    private var lastLog: String?
+    private var isRemote: Bool { name != "local" }
 
     init(name: String, app: AppDelegate) {
         self.name = name
@@ -165,6 +342,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         super.init()
         userContent.add(self, name: "notify")
         userContent.add(self, name: "orochiHost")
+        userContent.add(self, name: "orochiStatus")
         installScripts()
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -180,9 +358,17 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         window.setFrameAutosaveName(autosave)
         updateTitle()
 
-        retryTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-            guard let self = self, self.showingRetry else { return }
-            self.load()
+        // Failed: retry when the countdown runs out (local every 4s; remote every 30s, since
+        // each try is an ssh login).
+        retryTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self = self, self.showingRetry, !self.loading, let at = self.nextRetry else { return }
+            let left = Int(at.timeIntervalSinceNow.rounded(.up))
+            if left <= 0 {
+                self.load(auto: true)
+            } else if self.isRemote {
+                self.status["later"] = "Retrying in \(left)s"
+                self.renderStatus()
+            }
         }
     }
 
@@ -218,26 +404,45 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     /// Ask the CLI for this profile's URL and token. `legacy` (old CLI without `profile`) uses
     /// `orochi open --print-url`, whose URL carries `?token=`. Blocking: call off the main thread.
-    static func resolve(name: String, legacy: Bool) -> Result<Resolved, ResolveError> {
+    static func resolve(name: String, legacy: Bool,
+                        progress: @escaping (ConnectProgress) -> Void) -> Result<Resolved, ResolveError> {
         guard CLI.find() != nil else {
-            return .failure(ResolveError(message: "Could not find the orochi CLI."))
+            return .failure(ResolveError(title: "Could not find the orochi CLI.",
+                                         hint: "Install it with `make install` (it goes to ~/.local/bin)."))
         }
         if legacy {
             guard let r = CLI.run(["open", "--print-url"]), r.status == 0, let u = URL(string: r.out) else {
-                return .failure(ResolveError(message: "Could not get the daemon URL from `orochi open --print-url`."))
+                return .failure(ResolveError(title: "Could not get the daemon URL from `orochi open --print-url`."))
             }
             return .success(split(u))
         }
-        guard let r = CLI.run(["profile", "connect", name, "--json"]) else {
-            return .failure(ResolveError(message: "Could not run `orochi profile connect \(name)`."))
+        // One JSON object per line: `progress` steps, then the result or an `error`.
+        var result: [String: Any]?
+        var failure: ResolveError?
+        let r = CLI.stream(["profile", "connect", name, "--json"]) { line in
+            guard let d = line.data(using: .utf8),
+                  let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
+            if let p = o["progress"] as? [String: Any] {
+                progress(ConnectProgress(step: p["step"] as? Int ?? 0, steps: p["steps"] as? Int ?? 0,
+                                         text: p["text"] as? String ?? ""))
+            } else if let e = o["error"] as? [String: Any] {
+                failure = ResolveError(title: e["title"] as? String ?? "Could not connect.",
+                                       hint: e["hint"] as? String ?? "", detail: e["detail"] as? String ?? "",
+                                       log: e["log"] as? String)
+            } else if o["url"] != nil {
+                result = o
+            }
         }
+        guard let r = r else {
+            return .failure(ResolveError(title: "Could not run `orochi profile connect \(name)`."))
+        }
+        if let f = failure { return .failure(f) }
         guard r.status == 0 else {
-            return .failure(ResolveError(message: r.err.isEmpty ? "`orochi profile connect \(name)` failed (exit \(r.status))." : r.err))
+            return .failure(ResolveError(title: "`orochi profile connect \(name)` failed (exit \(r.status)).", detail: r.err))
         }
-        guard let d = r.out.data(using: .utf8),
-              let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-              let s = o["url"] as? String, let u = URL(string: s) else {
-            return .failure(ResolveError(message: "Unexpected output from `orochi profile connect \(name) --json`."))
+        guard let o = result, let s = o["url"] as? String, let u = URL(string: s) else {
+            return .failure(ResolveError(title: "Unexpected output from `orochi profile connect \(name) --json`.",
+                                         hint: "The installed orochi CLI may be older than this app: run `make install`."))
         }
         // Normally the URL has no token; if one is present anyway, never load it into the page.
         var res = split(u)
@@ -256,13 +461,26 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     /// Resolve, health-check, then load. With `reload` and a live page, reload in place (keeping
     /// the route) after refreshing the scripts, so a rotated token is picked up.
-    func load(reload: Bool = false) {
+    /// `auto`: a retry from the failed page's countdown; it keeps the failure on screen until
+    /// the CLI reports progress (local connects are instant, so the page does not flicker).
+    func load(reload: Bool = false, auto: Bool = false) {
         guard !loading else { return }
         loading = true
+        nextRetry = nil
+        if showingRetry {
+            if auto {
+                status["later"] = "Retrying…"
+                renderStatus()
+            } else {
+                showConnecting(ConnectProgress(step: 0, steps: 0, text: ""))
+            }
+        }
         let name = self.name
         let legacy = name == "local" && !(app?.cliProfiles ?? false)
         DispatchQueue.global().async {
-            let r = ProfileWindow.resolve(name: name, legacy: legacy)
+            let r = ProfileWindow.resolve(name: name, legacy: legacy) { p in
+                DispatchQueue.main.async { if self.showingRetry { self.showConnecting(p) } }
+            }
             DispatchQueue.main.async { self.resolved(r, reload: reload) }
         }
     }
@@ -272,7 +490,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         switch r {
         case .failure(let e):
             loading = false
-            showRetry(e.message)
+            showFailure(e)
             return
         case .success(let v): res = v
         }
@@ -282,7 +500,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         c?.fragment = nil
         guard let origin = c?.url else {
             loading = false
-            showRetry("Invalid server URL.")
+            showFailure(ResolveError(title: "Invalid server URL."))
             return
         }
         self.origin = origin
@@ -292,7 +510,8 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             DispatchQueue.main.async {
                 self.loading = false
                 guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-                    self.showRetry("The orochi daemon is not reachable at \(origin.absoluteString).")
+                    self.showFailure(ResolveError(title: "The orochi daemon is not reachable at \(origin.absoluteString).",
+                                                  hint: self.isRemote ? "" : "Start it with `orochi daemon`."))
                     return
                 }
                 self.token = res.token
@@ -301,6 +520,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                     self.webView.reload()
                 } else {
                     self.showingRetry = false
+                    self.statusLoaded = false
                     self.webView.load(URLRequest(url: res.url))
                 }
             }
@@ -310,18 +530,43 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     /// Reload the page, re-resolving the token; from the retry page, retry.
     func reload() { load(reload: true) }
 
-    func showRetry(_ msg: String) {
-        showingRetry = true
-        let esc = msg.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-        let hint = name == "local" ? "Start it with <code>orochi daemon</code>. " : ""
-        let html = """
-        <body style="font:15px -apple-system;background:#1c1c1e;color:#ddd;display:grid;place-items:center;height:100vh;margin:0">
-        <div style="text-align:center;max-width:42em"><h2>orochi — \(name.replacingOccurrences(of: "<", with: "&lt;"))</h2><p style="white-space:pre-wrap">\(esc)</p><p>\(hint)Retrying every few seconds.</p></div></body>
-        """
-        webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+    /// Put the status page up (once) and render `status` into it.
+    private func renderStatus() {
+        status["profile"] = name == "local" ? "orochi" : "orochi — \(name)"
+        status["remote"] = isRemote
+        let js = "window.__orochiStatusState = \(jsLiteral(status)); window.orochiStatus && window.orochiStatus(window.__orochiStatusState);"
+        if statusLoaded {
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        } else {
+            statusLoaded = true
+            // The state goes in before the page's script, which renders it on load.
+            let html = statusPage.replacingOccurrences(of: "<script>", with: "<script>\(js)\n")
+            webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+        }
     }
+
+    private func showConnecting(_ p: ConnectProgress) {
+        showingRetry = true
+        let target = isRemote ? name : "the local daemon"
+        status = ["mode": "connecting", "title": "Connecting to \(target)…",
+                  "text": p.text.isEmpty ? "Starting" : p.text, "step": p.step, "steps": p.steps]
+        renderStatus()
+    }
+
+    private func showFailure(_ e: ResolveError) {
+        showingRetry = true
+        let wait: TimeInterval = isRemote ? 30 : 4
+        nextRetry = Date().addingTimeInterval(wait)
+        lastLog = e.log
+        var st: [String: Any] = ["mode": "failed", "title": e.title, "hint": e.hint, "detail": e.detail,
+                                 "later": isRemote ? "Retrying in \(Int(wait))s" : "Retrying every few seconds"]
+        if let l = e.log { st["log"] = l }
+        status = st
+        renderStatus()
+    }
+
+    /// A load of the daemon's page failed.
+    func showRetry(_ msg: String) { showFailure(ResolveError(title: msg)) }
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation nav: WKNavigation!, withError e: Error) {
         if (e as NSError).code == NSURLErrorCancelled { return }
@@ -421,6 +666,18 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     func userContentController(_ uc: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let d = m.body as? [String: Any], let type = d["type"] as? String else { return }
+        if m.name == "orochiStatus" {
+            // Only the status page (about:blank, shown while not on the daemon's page).
+            guard showingRetry, m.frameInfo.isMainFrame, m.frameInfo.request.url?.scheme == "about" else { return }
+            switch type {
+            case "retry": load()
+            case "editProfiles": app?.editProfiles()
+            case "openLog":
+                if let l = lastLog { NSWorkspace.shared.open(URL(fileURLWithPath: l)) }
+            default: break
+            }
+            return
+        }
         if m.name == "orochiHost" {
             // Only the daemon's own page may drive the host.
             guard m.frameInfo.isMainFrame, isInternal(m.frameInfo.request.url) else { return }
