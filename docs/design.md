@@ -47,7 +47,7 @@ enum AgentState { Running, WaitingPermission, WaitingInput, Idle, Errored, Stopp
 enum Turn { Me, Agent, Others, Nobody }
 ```
 
-- **Agent state** comes from the harness event stream. `WaitingInput` is set at the end of a turn when the agent's final `orch-status:` line (or, lacking one, a trailing `?`) says it is waiting on the user; the line is also exposed as the task's `agent_status` (`needs_input`, `done`, `blocked`, `waiting`) and reason (see `docs/api.md`).
+- **Agent state** comes from the harness event stream. `WaitingInput` is set at the end of a turn when the agent's final `orochi-status:` line (or, lacking one, a trailing `?`) says it is waiting on the user; the line is also exposed as the task's `agent_status` (`needs_input`, `done`, `blocked`, `waiting`) and reason (see `docs/api.md`).
 - **Turn** is derived: a pending permission or finished agent turn means `Me` (whether or not the task holds a worktree slot); CI running or a reviewer not yet responded means `Others`; merged, closed or archived means `Nobody`.
 - **Needs me** = `turn == Me`, sorted by how long it has waited. `Me` also covers idle, stopped and not-yet-started tasks (the task list shows them), but the **inbox** is narrower: only things I must act on (a pending permission, an agent waiting for input, an errored session, a review request).
 - **Done** is explicit: merged, closed or archived by me. An agent going quiet is `Idle`, not done.
@@ -79,7 +79,7 @@ Every repo is a bare clone with a fixed pool of worktree slots that are leased t
   wt/
     00/  01/  02/ ...    # pool slots (worktrees)
     review-1234/         # optional named slot, e.g. for a PR under review
-  .orch/
+  .orochi/
     repo.toml            # per-repo overrides: pool size, setup/teardown hooks, default harness
 ```
 
@@ -87,7 +87,7 @@ The root and layout are a template in config, so an existing structure can be ad
 
 ### Lease lifecycle
 
-0. **Start.** A plain task starts at the clone root with no slot; the agent reads `wt/main` and calls `EnterWorktree` when it wants to change something (a `WorktreeCreate` hook in each clone's `.claude/settings.local.json` routes that to orch, also for a plain `claude` run there). Review/PR tasks lease up front.
+0. **Start.** A plain task starts at the clone root with no slot; the agent reads `wt/main` and calls `EnterWorktree` when it wants to change something (a `WorktreeCreate` hook in each clone's `.claude/settings.local.json` routes that to orochi, also for a plain `claude` run there). Review/PR tasks lease up front.
 1. **Lease.** Take the first free slot; if none is free the pool grows by one slot (never a queue), and free slots beyond `max(pool_size, 2 × leased slots)` are trimmed (so there is always room for new work; dirty slots never count and are never touched). Trimming moves the directory aside instantly and deletes it in the background, and is skipped while a task is waiting for a slot. A dirty slot is only reused after I approve resetting it.
 2. **Prepare.** `git fetch`, then `git switch -C <branch> origin/<default>` (or the PR head for reviews). Run the repo's `setup` hook (e.g. `cargo fetch`).
 3. **Work.** Sessions run with this slot as cwd. Turn snapshots are written to refs (see diffs).
@@ -145,16 +145,16 @@ enum HarnessEvent {
 claude -p --verbose \
   --input-format stream-json --output-format stream-json \
   --permission-mode <configured> \
-  --permission-prompt-tool mcp__orch__approve \
+  --permission-prompt-tool mcp__orochi__approve \
   --mcp-config <daemon-generated.json> \
   [--resume <session_id>] [--model …] [--append-system-prompt …]
 ```
 
 - **One long-lived process per active session.** User turns are written to stdin as stream-json messages; steering mid-turn is a queued message.
 - **Resume.** Store the `session_id` from the init event; restart with `--resume` after a daemon restart or idle reap.
-- **Permission routing.** The daemon exposes a small MCP server (`orch`) whose `approve` tool blocks until I decide in a client. Each pending call becomes an inbox item. A per-task allowlist can auto-approve repeats.
+- **Permission routing.** The daemon exposes a small MCP server (`orochi`) whose `approve` tool blocks until I decide in a client. Each pending call becomes an inbox item. A per-task allowlist can auto-approve repeats.
 - **Pin behavior explicitly.** Never pass `--bare`; pass every flag the design depends on rather than relying on `-p` defaults, which may change.
-- **Hooks.** Install a `Stop`/`PostToolUse` hook (via `--settings` or project settings) that calls `orch snapshot <task>` so snapshots are taken even if stream parsing misses something.
+- **Hooks.** Install a `Stop`/`PostToolUse` hook (via `--settings` or project settings) that calls `orochi snapshot <task>` so snapshots are taken even if stream parsing misses something.
 - **Usage.** Record usage from result events per session; show totals per day so a credit or quota limit is visible early.
 - **Process isolation.** Run each session in its own process group; `interrupt` sends the documented interrupt control message, and falls back to SIGINT.
 
@@ -175,7 +175,7 @@ After every agent turn (and on demand), the daemon records the slot's full worki
 GIT_INDEX_FILE=$tmp git add -A        # temp index; respects .gitignore
 tree=$(GIT_INDEX_FILE=$tmp git write-tree)
 commit=$(git commit-tree $tree -p <prev snapshot or base> -m "turn N")
-git update-ref refs/orch/<task>/<N> $commit
+git update-ref refs/orochi/<task>/<N> $commit
 ```
 
 - **Base** = merge-base of the branch with `origin/<default>`, recorded at lease time and refreshed on fetch.
@@ -380,7 +380,7 @@ M1 alone should replace the current agent view for daily use; each later milesto
 
 ### Milestones
 
-1. **M1 — Sessions and diffs.** Repo registry with bare clones and the slot pool; task and session model in SQLite; Claude stream-json adapter with resume; permission routing through the `orch` MCP tool; turn snapshots; web client with inbox, transcript and diff views; palette and core keymap.
+1. **M1 — Sessions and diffs.** Repo registry with bare clones and the slot pool; task and session model in SQLite; Claude stream-json adapter with resume; permission routing through the `orochi` MCP tool; turn snapshots; web client with inbox, transcript and diff views; palette and core keymap.
 2. **M2 — Line-comment steering.** Comment on lines in any diff view, the pending tray, send-as-steer, comment status after the next turn.
 3. **M3 — PR inbox.** Forge trait and GitHub/GHE implementation, polling, inbox groups, author tags, ignoring report, snooze, notifications.
 4. **M4 — Rules.** `rules.toml`, start/wake actions, prompt templates.
@@ -389,16 +389,16 @@ M1 alone should replace the current agent view for daily use; each later milesto
 ### Suggested crate layout
 
 ```
-orch/
+orochi/
   crates/
-    orch-core/      # domain types, state machine, turn derivation
-    orch-store/     # SQLite (sqlx), migrations
-    orch-git/       # bare repos, slot pool, snapshots, diffs (gix + git CLI)
-    orch-harness/   # Harness trait + claude adapter (+ later pi, tmux)
-    orch-forge/     # Forge trait + github impl
-    orch-daemon/    # supervisor, ingest, rules, HTTP/WS + socket API, orch MCP server
-    orch-cli/       # `orch` command: start daemon, new task, snapshot hook, etc.
-    orch-tui/       # ratatui client
+    orochi-core/      # domain types, state machine, turn derivation
+    orochi-store/     # SQLite (sqlx), migrations
+    orochi-git/       # bare repos, slot pool, snapshots, diffs (gix + git CLI)
+    orochi-harness/   # Harness trait + claude adapter (+ later pi, tmux)
+    orochi-forge/     # Forge trait + github impl
+    orochi-daemon/    # supervisor, ingest, rules, HTTP/WS + socket API, orochi MCP server
+    orochi-cli/       # `orochi` command: start daemon, new task, snapshot hook, etc.
+    orochi-tui/       # ratatui client
   web/              # SPA
 ```
 

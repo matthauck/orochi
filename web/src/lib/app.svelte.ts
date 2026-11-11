@@ -39,9 +39,9 @@ function lsSet(k: string, v: string) {
 }
 /** The Board and By-repo views are gone: a stored `tree` mode becomes the Tasks list grouped by repo. */
 function storedListMode(): ListMode {
-  const v = lsGet('orch.listMode');
-  if (v === 'tree') lsSet('orch.groupRepo.tasks', '1');
-  if (v === 'board' || v === 'tree') lsSet('orch.listMode', 'tasks');
+  const v = lsGet('orochi.listMode');
+  if (v === 'tree') lsSet('orochi.groupRepo.tasks', '1');
+  if (v === 'board' || v === 'tree') lsSet('orochi.listMode', 'tasks');
   return v === 'inbox' || v === 'prs' || v === 'tasks' || v === 'ignoring' ? v : v === 'board' || v === 'tree' ? 'tasks' : 'inbox';
 }
 
@@ -69,9 +69,9 @@ export const ui = $state({
   /** Why the pane has nothing to show for the current route (replaces endless spinners and repeat toasts). */
   missing: null as null | { what: 'task' | 'pull request'; label: string; message: string },
   /** Per list: group its rows into collapsible per-repo sections (remembered per browser). */
-  groupRepo: { tasks: lsGet('orch.groupRepo.tasks') === '1', prs: lsGet('orch.groupRepo.prs') === '1' } as Record<'tasks' | 'prs', boolean>,
+  groupRepo: { tasks: lsGet('orochi.groupRepo.tasks') === '1', prs: lsGet('orochi.groupRepo.prs') === '1' } as Record<'tasks' | 'prs', boolean>,
   /** List archived tasks too (fetches `archived=all`). */
-  showArchived: lsGet('orch.showArchived') === '1',
+  showArchived: lsGet('orochi.showArchived') === '1',
   /** Delete confirm: the dry-run summary of what will be removed / kept. */
   confirmDelete: null as null | { summary: TaskDeleteSummary; busy: boolean },
   /** Confirm before dropping a review request on the forge: `team: null` = decline for me; `choices` = teams to pick from. */
@@ -90,23 +90,23 @@ export const ui = $state({
   /** The Forge page is open in the pane. */
   forgeOpen: false,
   /** M3: show the "Snoozed" section in the inbox. */
-  showSnoozed: lsGet('orch.showSnoozed') === '1',
+  showSnoozed: lsGet('orochi.showSnoozed') === '1',
   /** M3: snooze picker modal. */
   snooze: { open: false, target: null as null | { kind: 'task'; id: string } | { kind: 'pr'; ref: PrRef } },
   ignoring: [] as IgnoringEntry[],
   /** PR rows order in the inbox and PRs views. */
-  prSort: ((): PrSort => { const v = lsGet('orch.prSort'); return PR_SORTS.includes(v as PrSort) ? (v as PrSort) : 'default'; })(),
+  prSort: ((): PrSort => { const v = lsGet('orochi.prSort'); return PR_SORTS.includes(v as PrSort) ? (v as PrSort) : 'default'; })(),
   /** PRs view: order by a table column (null = role sections + `prSort`). */
   prColSort: null as PrColSort | null,
   /** PRs view: ids of collapsed sections (remembered per browser). */
-  collapsedSecs: ((): string[] => { try { const v = JSON.parse(lsGet('orch.prCollapsed') ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } })(),
+  collapsedSecs: ((): string[] => { try { const v = JSON.parse(lsGet('orochi.prCollapsed') ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } })(),
   /** Inbox: ids of collapsed team sections (`teammates` / `others`), remembered per browser. */
-  inboxCollapsed: parseCollapsed(lsGet('orch.inboxCollapsed')),
+  inboxCollapsed: parseCollapsed(lsGet('orochi.inboxCollapsed')),
   /** Show the wide PR table in the main pane when the PRs list is active and no PR is open. */
-  prTable: lsGet('orch.prTable') !== '0',
+  prTable: lsGet('orochi.prTable') !== '0',
   /** Width in px of the list column on desktop layouts (null = default `--list-w`). */
-  listHidden: lsGet('orch.listHidden') === '1',
-  listW: ((): number | null => { const v = Number(lsGet('orch.listW')); return Number.isFinite(v) && v > 0 ? v : null; })(),
+  listHidden: lsGet('orochi.listHidden') === '1',
+  listW: ((): number | null => { const v = Number(lsGet('orochi.listW')); return Number.isFinite(v) && v > 0 ? v : null; })(),
   /** Tab of the open PR detail. */
   prTab: 'overview' as PrTab,
   /** `last_seen` of a PR as it was just before opening marked it seen: comments newer than this are "new". */
@@ -126,12 +126,12 @@ export const ui = $state({
   restore: { taskId: '', texts: [] as string[], snap: null as string | null, tick: 0 },
   /** Task whose title is being edited inline in the pane header. */
   renaming: null as string | null,
-  layout: (lsGet('orch.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
+  layout: (lsGet('orochi.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
   diff: { mode: 'whole', turn: 1, rangeFrom: 0, rangeTo: 0 } as DiffView,
   diffFiles: [] as string[],
   tray: { open: true, note: '' },
   /** Resolved comments / review threads render as full cards (otherwise a one-line stub); remembered per browser. */
-  showResolved: lsGet('orch.showResolved') === '1',
+  showResolved: lsGet('orochi.showResolved') === '1',
   toasts: [] as Array<{ id: number; text: string; kind: 'info' | 'error'; action?: ToastAction }>,
   now: Date.now(),
 });
@@ -207,7 +207,7 @@ export const prFilesCtl: FileCtl = {};
 /** File tree + find state shared by the task Diff tab and the PR Files changed tab. */
 export const diffNav = $state({
   /** File tree shown? null = by screen width. Remembered per browser. */
-  tree: ((): boolean | null => { const v = lsGet('orch.diffTree'); return v === '1' ? true : v === '0' ? false : null; })(),
+  tree: ((): boolean | null => { const v = lsGet('orochi.diffTree'); return v === '1' ? true : v === '0' ? false : null; })(),
   /** The tree has keyboard focus (j/k move through files, enter jumps, esc leaves). */
   treeFocus: false,
   treeCursor: null as string | null,
@@ -215,7 +215,7 @@ export const diffNav = $state({
 });
 export function setDiffTree(on: boolean) {
   diffNav.tree = on;
-  lsSet('orch.diffTree', on ? '1' : '0');
+  lsSet('orochi.diffTree', on ? '1' : '0');
 }
 /** Handlers of the DOM-text find (task transcript, PR overview, Rules, Repos), registered by PaneFind while it is mounted. */
 export const paneFindCtl: { step?: (dir: 1 | -1) => void } = {};
@@ -523,7 +523,7 @@ export function toggleGroupByRepo() {
   const m = ui.listMode;
   if (m !== 'tasks' && m !== 'prs') return toast('Group by repo applies to the Tasks and PRs lists');
   ui.groupRepo[m] = !ui.groupRepo[m];
-  lsSet(`orch.groupRepo.${m}`, ui.groupRepo[m] ? '1' : '0');
+  lsSet(`orochi.groupRepo.${m}`, ui.groupRepo[m] ? '1' : '0');
   resetCursor();
   toast(ui.groupRepo[m] ? 'Grouped by repo' : 'Not grouped');
 }
@@ -545,11 +545,11 @@ export function toggleSection(id: string) {
   if (ui.listMode === 'inbox') {
     if (!INBOX_COLLAPSIBLE.includes(id)) return;
     ui.inboxCollapsed = toggleCollapsed(ui.inboxCollapsed, id);
-    lsSet('orch.inboxCollapsed', JSON.stringify(ui.inboxCollapsed));
+    lsSet('orochi.inboxCollapsed', JSON.stringify(ui.inboxCollapsed));
     return;
   }
   ui.collapsedSecs = toggleCollapsed(ui.collapsedSecs, id);
-  lsSet('orch.prCollapsed', JSON.stringify(ui.collapsedSecs));
+  lsSet('orochi.prCollapsed', JSON.stringify(ui.collapsedSecs));
 }
 /** Collapse or expand the section the cursor row is in. */
 export function toggleCursorSection() {
@@ -609,7 +609,7 @@ export function focusedPermissionId(): string | null {
 export function setShowArchived(v: boolean) {
   ui.showArchived = v;
   resetCursor();
-  lsSet('orch.showArchived', v ? '1' : '0');
+  lsSet('orochi.showArchived', v ? '1' : '0');
   void refetchAll();
 }
 export const toggleShowArchived = () => setShowArchived(!ui.showArchived);
@@ -622,7 +622,7 @@ export function setListMode(m: ListMode, opts: { auto?: boolean } = {}) {
   if (ui.listMode === m) return;
   ui.listMode = m;
   resetCursor();
-  lsSet('orch.listMode', m);
+  lsSet('orochi.listMode', m);
   if (m === 'ignoring') void refetchIgnoring();
 }
 
@@ -630,7 +630,7 @@ export function setPrSort(v: PrSort) {
   ui.prSort = v;
   ui.prColSort = null;
   resetCursor();
-  lsSet('orch.prSort', v);
+  lsSet('orochi.prSort', v);
   toast(`PR order: ${PR_SORT_LABEL[v]}`);
 }
 /** PR table header click: Updated uses the PrSort modes; other columns toggle asc / desc / off. */
@@ -645,18 +645,18 @@ export function sortTableBy(col: PrCol | 'updated') {
 }
 export function setPrTable(v: boolean) {
   ui.prTable = v;
-  lsSet('orch.prTable', v ? '1' : '0');
+  lsSet('orochi.prTable', v ? '1' : '0');
 }
 /** Hide or show the left list column (desktop layout); remembered per browser. */
 export function setListHidden(v: boolean) {
   ui.listHidden = v;
-  lsSet('orch.listHidden', v ? '1' : '0');
+  lsSet('orochi.listHidden', v ? '1' : '0');
   if (!v) return;
   if (ui.focus === 'list') ui.focus = 'pane';
 }
 export function setListW(w: number | null) {
   ui.listW = w;
-  try { if (w == null) localStorage.removeItem('orch.listW'); else localStorage.setItem('orch.listW', String(Math.round(w))); } catch { /* ignore */ }
+  try { if (w == null) localStorage.removeItem('orochi.listW'); else localStorage.setItem('orochi.listW', String(Math.round(w))); } catch { /* ignore */ }
 }
 export function cyclePrSort() {
   setPrSort(PR_SORTS[(PR_SORTS.indexOf(ui.prSort) + 1) % PR_SORTS.length]);
@@ -664,13 +664,13 @@ export function cyclePrSort() {
 
 export function setShowResolved(v: boolean) {
   ui.showResolved = v;
-  lsSet('orch.showResolved', v ? '1' : '0');
+  lsSet('orochi.showResolved', v ? '1' : '0');
 }
 export const toggleShowResolved = () => setShowResolved(!ui.showResolved);
 
 export function setShowSnoozed(v: boolean) {
   ui.showSnoozed = v;
-  lsSet('orch.showSnoozed', v ? '1' : '0');
+  lsSet('orochi.showSnoozed', v ? '1' : '0');
 }
 
 export async function refetchIgnoring() {
@@ -1098,7 +1098,7 @@ export function setTab(t: Tab) {
 
 export function toggleLayout() {
   ui.layout = ui.layout === 'split' ? 'unified' : 'split';
-  lsSet('orch.diffLayout', ui.layout);
+  lsSet('orochi.diffLayout', ui.layout);
 }
 
 export async function decide(permissionId: string, decision: Decision, remember = false) {

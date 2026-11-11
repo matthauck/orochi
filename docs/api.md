@@ -1,17 +1,17 @@
-# orch HTTP + WebSocket API (v1)
+# orochi HTTP + WebSocket API (v1)
 
-Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire types are defined in `orch-core` (`crates/orch-core/src`); this document gives the exact JSON.
+Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wire types are defined in `orochi-core` (`crates/orochi-core/src`); this document gives the exact JSON.
 
 ## Conventions
 
 - Base URL: `http://127.0.0.1:7878` (config `bind`). All endpoints are under `/api` except `/internal`.
 - JSON in/out, `Content-Type: application/json`. Field names and enum values are `snake_case`.
 - IDs are ULID strings. Timestamps are RFC 3339 UTC (`2026-11-05T12:34:56.789Z`).
-- **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. The WebSocket also accepts `?token=<token>`. Token lives in `<data_dir>/token` (0600), printed by `orch token`. Missing/invalid -> `401`.
+- **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. The WebSocket also accepts `?token=<token>`. Token lives in `<data_dir>/token` (0600), printed by `orochi token`. Missing/invalid -> `401`.
 - **Errors**: non-2xx responses have body `{"error": {"code": "not_found", "message": "task X not found"}}`. Codes: `bad_request` (400), `unauthorized` (401), `not_found` (404), `conflict` (409), `internal` (500).
 - Lists are returned bare (JSON arrays) unless noted. No pagination in v1.
-- Web client static files are served at `/` (no auth, SPA fallback to `index.html`, except missing `/assets/*` files which 404) from `ORCH_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.
-- The same router is also served on a Unix socket, `<data_dir>/orch.sock` (0600), for local clients and hooks; bearer auth still applies.
+- Web client static files are served at `/` (no auth, SPA fallback to `index.html`, except missing `/assets/*` files which 404) from `OROCHI_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.
+- The same router is also served on a Unix socket, `<data_dir>/orochi.sock` (0600), for local clients and hooks; bearer auth still applies.
 
 ## Shared shapes
 
@@ -22,8 +22,8 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // SlotState = "free" | "leased" | "dirty"   (dirty slots are left alone: never leased again, the pool grows instead; see api-m4.md)
 
 // Repo
-{ "id": "01J...", "name": "orch", "full_name": "mhauck/orch", "root_path": "/Users/me/src/github.com/mhauck/orch",
-  "bare_path": ".../.bare", "remote_url": "git@github.com:mhauck/orch.git", "default_branch": "main",
+{ "id": "01J...", "name": "orochi", "full_name": "mhauck/orochi", "root_path": "/Users/me/src/github.com/mhauck/orochi",
+  "bare_path": ".../.bare", "remote_url": "git@github.com:mhauck/orochi.git", "default_branch": "main",
   "forge_id": null, "pool_size": 3, "created_at": "...",
   "clone": RepoClone }          // optional: present only while the repo is cloning or its clone failed (absent = ready)
 
@@ -49,7 +49,7 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
   "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
   "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts|merged",         // optional: only with agent_status done on a work task, or `merged` (see "Agent status")
-  "repo_name": "orch", "slot_name": "00", "waiting_since": "...|null",
+  "repo_name": "orochi", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "starting": "clone|worktree|agent",    // omitted unless the first session is being prepared (see below)
   "usage": TaskUsage }
@@ -65,23 +65,23 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // a "could not start task" note. Messages sent meanwhile wait for the start and are delivered after it.
 //
 // Agent status (additive). The agent reports its end-of-turn verdict with the `set_status {status, reason}` MCP tool
-// (Claude sees `mcp__orch__set_status`; pre-allowed like `comment_reply`, never a permission prompt), called right
+// (Claude sees `mcp__orochi__set_status`; pre-allowed like `comment_reply`, never a permission prompt), called right
 // before its final message of the turn; if it keeps working it calls it again (the last call wins). The tool POSTs
 // `/internal/status` {session_id, status, reason} (agent or user token): 400 for an unknown status or blank reason,
 // 404 for a session that is not live; the daemon holds the verdict in memory for the turn and clears it when a new turn
-// begins or a steered message is written mid-turn. At turn end precedence is: tool call > `orch-status:` line > the
-// trailing-`?` heuristic. A tool verdict still has any `orch-status:` line stripped from the final text; everything
+// begins or a steered message is written mid-turn. At turn end precedence is: tool call > `orochi-status:` line > the
+// trailing-`?` heuristic. A tool verdict still has any `orochi-status:` line stripped from the final text; everything
 // downstream (ship state, notifications, rules, `agent_status`) behaves the same whichever source set it.
-// Transcript entries for the tool are ordinary `tool_use` / `tool_result` entries named `mcp__orch__set_status`
+// Transcript entries for the tool are ordinary `tool_use` / `tool_result` entries named `mcp__orochi__set_status`
 // (input {status, reason}); clients render the call as a status chip (web: a small chip; TUI: one quiet
 // `◦ status: done — <reason>` line) and hide its result. The `hook-stop-status` Stop hook blocks once when the turn
-// has neither a `set_status` call nor a status line. Fallback, when the tool is unavailable: orch's system prompt asks
+// has neither a `set_status` call nor a status line. Fallback, when the tool is unavailable: orochi's system prompt asks
 // the agent to write, as the very last line of the
-// final reply of the turn, `orch-status: <status> — <short reason>` with status `needs_input` (asked a
+// final reply of the turn, `orochi-status: <status> — <short reason>` with status `needs_input` (asked a
 // question / wants a go-ahead), `done` (work finished, ready for review), `blocked` (cannot continue without
 // something outside its control) or `waiting` (it did its part and is waiting on something external that will finish
-// by itself: CI running, a reviewer, a deploy; not the user's turn, not broken). The daemon parses it at turn end (orch_core::status::parse_status_line): the line
-// must be the last non-empty line of the turn's final assistant text; key is case-insensitive (`orch_status` also accepted), surrounding
+// by itself: CI running, a reviewer, a deploy; not the user's turn, not broken). The daemon parses it at turn end (orochi_core::status::parse_status_line): the line
+// must be the last non-empty line of the turn's final assistant text; key is case-insensitive (`orochi_status` also accepted), surrounding
 // backticks/bold are tolerated, the separator may be `-`, `–`, `—` or `:`, the reason is optional (capped at 200
 // chars). Unknown status -> ignored. A status line in an assistant text that turns out not to be final (a tool call, a newer text or queued messages follow) is removed from that entry but not applied. When the line is missing and the final text's last line ends with `?`, the
 // status is `needs_input` with no reason. The line is stripped from the stored `assistant_text` entry (a final
@@ -115,8 +115,8 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 // `approved` / `CI failed` / `changes` / `conflict` / `ready`, `merged` (violet), and `reviewed` (neutral). The
 // built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
 // checks of its PR finish.
-// Enforcement: orch installs a Claude `Stop` hook (`orch hook-stop-status`, in each clone's
-// `.claude/settings.local.json`, next to the worktree hooks; a no-op unless ORCH_SESSION_ID is set). When the final
+// Enforcement: orochi installs a Claude `Stop` hook (`orochi hook-stop-status`, in each clone's
+// `.claude/settings.local.json`, next to the worktree hooks; a no-op unless OROCHI_SESSION_ID is set). When the final
 // text has no status (classify_final_text yields none; a trailing `?` counts as one) it prints
 // `{"decision":"block","reason":...}` so Claude continues the same turn and writes the line; `stop_hook_active`
 // always allows, so it nudges at most once per turn. Errors and empty payloads allow silently.
@@ -214,18 +214,18 @@ Source of truth for the daemon (`orch-daemon`) and clients (web, TUI, CLI). Wire
 
 ## Config reload
 
-`POST /api/config/reload` re-reads the config file the daemon started with (`ORCH_CONFIG` / default path), validates it and swaps it in, rebuilds the notification hub and reloads rules. `200 -> { "applied": true, "restart_required": ["bind", ...] }`; `restart_required` names changed fields that only take effect after a restart (see docs/configuration.md "Reloading"). A parse or validation error returns `400` and the running config is kept. SIGHUP does the same.
+`POST /api/config/reload` re-reads the config file the daemon started with (`OROCHI_CONFIG` / default path), validates it and swaps it in, rebuilds the notification hub and reloads rules. `200 -> { "applied": true, "restart_required": ["bind", ...] }`; `restart_required` names changed fields that only take effect after a restart (see docs/configuration.md "Reloading"). A parse or validation error returns `400` and the running config is kept. SIGHUP does the same.
 
 ## Health
 
 ### `GET /api/health` (no auth)
 `200` -> `{ "ok": true, "version": "0.1.0" }`
 
-### `POST /api/shutdown`  (`orch stop`)
-Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_dir>/daemon.pid` removed). Empty body. `202 -> { "ok": true, "pid": 1234 }`; the reply is sent before the daemon exits. While running, the daemon writes its pid to `<data_dir>/daemon.pid`; `orch stop` falls back to SIGTERM on that pid when the API does not answer.
+### `POST /api/shutdown`  (`orochi stop`)
+Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_dir>/daemon.pid` removed). Empty body. `202 -> { "ok": true, "pid": 1234 }`; the reply is sent before the daemon exits. While running, the daemon writes its pid to `<data_dir>/daemon.pid`; `orochi stop` falls back to SIGTERM on that pid when the API does not answer.
 
-### `GET /api/subwork/running`  (`orch drain`)
-Every running subagent / background job across tasks, so a restart can wait for them (a restart kills the claude processes and with them their sub-work). `200 -> { "items": [ { "task_id", "task_title", "kind": "subagent"|"background", "id", "label", "detail"?, "started_at" } ] }`, oldest first; empty when nothing runs. Tasks whose latest session uses the tmux backend are left out: those sessions outlive the daemon, so their sub-work is not at risk. `orch drain [--max-wait <secs>]` polls this until empty (default cap 600s); `orch stop` / `orch daemon --stop` drain first unless given `--now`. An older daemon answers `404`.
+### `GET /api/subwork/running`  (`orochi drain`)
+Every running subagent / background job across tasks, so a restart can wait for them (a restart kills the claude processes and with them their sub-work). `200 -> { "items": [ { "task_id", "task_title", "kind": "subagent"|"background", "id", "label", "detail"?, "started_at" } ] }`, oldest first; empty when nothing runs. Tasks whose latest session uses the tmux backend are left out: those sessions outlive the daemon, so their sub-work is not at risk. `orochi drain [--max-wait <secs>]` polls this until empty (default cap 600s); `orochi stop` / `orochi daemon --stop` drain first unless given `--now`. An older daemon answers `404`.
 
 ### `GET|POST|DELETE /api/drain`  (a restart is pending)
 The daemon's *draining* state: an in-memory flag (not persisted; a restart clears it) that tells agents a restart is coming and keeps them from starting work it would kill.
@@ -236,11 +236,11 @@ The daemon's *draining* state: an in-memory flag (not persisted; a restart clear
 - Event: `{ "type": "drain_status", "status": { "draining", "since", "reason"?, "running" } }` on every on/off change (`running` is the count at that moment; clients poll `GET` to keep it fresh while draining).
 
 While draining:
-- **Hook.** Stream-json sessions run `orch hook-pre-tool-use --session <id> --daemon <url> --token-file <agent-token>` as a Claude `PreToolUse` hook (matcher `Task|Agent|Bash`; not installed for `claude-tmux`). For `Task`/`Agent`, and `Bash` with `tool_input.run_in_background == true`, it asks `GET /internal/drain` (agent token ok; `{ "draining": bool }`) and, if draining, prints `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"orch is restarting soon: ..."}}`. It fails open: daemon unreachable, slow (1s timeout), or bad JSON means allow (exit 0, no output).
-- **Held messages.** Messages orch sends on its own (rule `wake_task` firings) do not start turns: they are recorded as `queued` (also for an idle session) and delivered when the drain is turned off, or after the restart. A message a user sends explicitly (`POST /api/tasks/:id/messages`) to an idle session still starts its turn; sent while a turn runs it queues as usual, and queued messages are not delivered at turn end while draining (use "steer now" to push one through).
-- **Restart.** On a clean shutdown held (`queued`) messages stay queued in the transcript and `recover` delivers them after the restart (after a crash they are withdrawn). Steered agents that ended their turn are sent "orch restarted as planned. Continue where you left off..." (not those continued anyway, nor those told what the restart killed).
+- **Hook.** Stream-json sessions run `orochi hook-pre-tool-use --session <id> --daemon <url> --token-file <agent-token>` as a Claude `PreToolUse` hook (matcher `Task|Agent|Bash`; not installed for `claude-tmux`). For `Task`/`Agent`, and `Bash` with `tool_input.run_in_background == true`, it asks `GET /internal/drain` (agent token ok; `{ "draining": bool }`) and, if draining, prints `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"orochi is restarting soon: ..."}}`. It fails open: daemon unreachable, slow (1s timeout), or bad JSON means allow (exit 0, no output).
+- **Held messages.** Messages orochi sends on its own (rule `wake_task` firings) do not start turns: they are recorded as `queued` (also for an idle session) and delivered when the drain is turned off, or after the restart. A message a user sends explicitly (`POST /api/tasks/:id/messages`) to an idle session still starts its turn; sent while a turn runs it queues as usual, and queued messages are not delivered at turn end while draining (use "steer now" to push one through).
+- **Restart.** On a clean shutdown held (`queued`) messages stay queued in the transcript and `recover` delivers them after the restart (after a crash they are withdrawn). Steered agents that ended their turn are sent "orochi restarted as planned. Continue where you left off..." (not those continued anyway, nor those told what the restart killed).
 
-`orch drain` calls `POST /api/drain` first (`reason` `orch drain` / `orch stop`), then polls as above. It leaves the daemon draining on success and after the cap (the restart follows); Ctrl-C turns it off, and `orch drain --cancel` turns it off explicitly. A `404` from `POST` (older daemon) falls back to plain polling.
+`orochi drain` calls `POST /api/drain` first (`reason` `orochi drain` / `orochi stop`), then polls as above. It leaves the daemon draining on success and after the cap (the restart follows); Ctrl-C turns it off, and `orochi drain --cancel` turns it off explicitly. A `404` from `POST` (older daemon) falls back to plain polling.
 
 ## Repos
 
@@ -251,7 +251,7 @@ While draining:
 Request: `{ "remote_url": "git@github.com:owner/repo.git", "pool_size": 3 }` (`pool_size` optional; default from config).
 Validates, inserts the repo row at once and returns; the daemon then clones bare into `<repos_root>/<host>/<owner>/<repo>/.bare`, writes the `.git` pointer file and creates `pool_size` worktree slots under `wt/00..` in a detached task (a client disconnect does not cancel it; a daemon restart restarts it). Progress arrives as `repo_clone_progress`; the end as `repo_updated` (ready: `clone` absent, real `default_branch`, slots exist; or failed: `clone.state = failed` with `clone.error`) plus a `notification` ("Repo ready: <full_name>" / "Repo clone failed: ..."; route `#/inbox`). Tasks may be created meanwhile and wait (`starting = clone`).
 `202` -> `{ "repo": Repo, "slots": [] }` with `repo.clone.state = "cloning"`. `409` if the remote is already registered and not failed. If it is registered with a *failed* clone, the clone is retried (same repo id, `clone` reset to cloning) and the answer is `202` with that repo. `400` on unparseable URL.
-A partial directory (no `.orch/repo.toml`) left by an interrupted clone is removed before cloning; a complete layout on disk without a row is `409` (use discover).
+A partial directory (no `.orochi/repo.toml`) left by an interrupted clone is removed before cloning; a complete layout on disk without a row is `409` (use discover).
 
 ### `DELETE /api/repos/:id`  -- remove a failed clone
 Only allowed while the repo's clone is `failed` (else `409` "only a failed clone can be removed"); `409` too when any task references the repo. Removes the row and the partial directory, publishes `repo_removed`. `204`. `404` for an unknown id.
@@ -277,7 +277,7 @@ Request:
   "permission_mode": "auto", "model": "sonnet", "effort": "high", "worktree": false }
 ```
 `permission_mode`, `model` and `effort` are optional per-task Claude settings (see "Task settings" below); absent = use the config defaults. `400` for an unknown mode/effort, a blank model, or `bypassPermissions` while the config lacks `allow_bypass_permissions = true`.
-`harness` is optional: `claude` (headless stream-json, the default) or `claude-tmux` (interactive claude in a tmux session you can `orch attach` to). When absent the harness is resolved at session start: `.orch/repo.toml` `default_harness`, then the config's `harnesses.<kind>`, then `default_harness`, then `claude`. The task echoes the explicit choice as `harness`. `400` for an unknown name, or for `claude-tmux` when `tmux` is not installed (a `claude-tmux` default chosen by config instead fails the task start with a `could not start task: tmux not found ...` system note).
+`harness` is optional: `claude` (headless stream-json, the default) or `claude-tmux` (interactive claude in a tmux session you can `orochi attach` to). When absent the harness is resolved at session start: `.orochi/repo.toml` `default_harness`, then the config's `harnesses.<kind>`, then `default_harness`, then `claude`. The task echoes the explicit choice as `harness`. `400` for an unknown name, or for `claude-tmux` when `tmux` is not installed (a `claude-tmux` default chosen by config instead fails the task start with a `could not start task: tmux not found ...` system note).
 Daemon creates the task, starts a session and sends `prompt` as the first user message. Returns immediately after the task row exists; progress arrives via WS.
 Where it starts: a plain task starts at the **clone root** (`<repos_root>/<host>/<owner>/<repo>`, which holds `.bare/` and `wt/`; it is not a worktree) with no slot, branch or base commit; `wt/main` is a shared checkout of the default branch, fast-forwarded from origin at each start when clean, for reading. The agent takes a worktree itself with Claude Code's `EnterWorktree` tool (see `POST /internal/enter-worktree`). Review and PR tasks (`kind: "review"` or `pr_number` set), and tasks created with `worktree: true`, lease a slot up front and prepare their branch. A slot is never waited for: when every slot is taken the pool grows by one (`wt/NN`), and free slots beyond `max(pool_size, 2 × leased)` are removed again later (the directory is moved to `wt/.trash` at once and deleted in the background).
 `201` -> `TaskView`
@@ -296,11 +296,11 @@ Where it starts: a plain task starts at the **clone root** (`<repos_root>/<host>
 ```
 Resolution order, first set wins: `task`, `kind` (config `permission_modes.<kind>` / `efforts.<kind>`), `global` (`permission_mode`, `model`, `effort`), then `default` = claude's own choice (`value: null` for model and effort). A task left on the default model is pinned when its first session starts: the model claude reports in `init` is stored as the task's `model` (source `task`, `task_updated`), so it is named everywhere and later sessions resume with it even if claude's default changes. Clearing it (`"model": null`) pins again at the next session start. Effort is pinned the same way (`"effort": null` re-pins) from the level claude was running with. Neither harness gets it from the wire (stream-json `init` carries none), so both read it from claude's own session transcript (`<claude config dir>/projects/<cwd slug>/<session id>.jsonl`, the latest assistant entry's `effort`): `claude-tmux` while tailing it, stream-json once after the first turn ends (best effort; if the file or field is missing the effort stays `default`). Permission modes: `manual` (alias `default`, normalised to `manual`), `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`. Efforts: `low`, `medium`, `high`, `xhigh`, `max`. A model is an alias (`fable`, `opus`, `sonnet`, `haiku`) or any full model name (trimmed, no spaces).
 
-`PATCH /api/tasks/:id` body: any of `title`, `permission_mode`, `model`, `effort`. `title` renames the task: a string, trimmed, non-empty, at most 200 characters, no newlines (`400` otherwise). A title-only PATCH is allowed on done and archived tasks too; the `409` rule below applies to the other three. Renaming changes only the display title: the task's branch name and slot are NOT changed. It records a `task_renamed` audit entry (`{from, to}`) and emits `task_updated`. For the others: a string sets it, `null` clears it back to the default, an absent key is untouched. `200` -> `TaskView`; `400` on invalid values or `bypassPermissions` without `allow_bypass_permissions`; `409` if the task is done. Changes apply from the next turn: an idle session process is shut down at once and the next message resumes it (`--resume <claude session id>`) with the new `--permission-mode`/`--model`/`--effort`; if a turn is running it finishes first and the process is recycled right after it. For the `claude-tmux` harness the same happens (the tmux session ends and is recreated with `--resume` on the next message); orch does not type `/model` into a live pane. A system transcript note records the change and a `task_updated` event is emitted.
+`PATCH /api/tasks/:id` body: any of `title`, `permission_mode`, `model`, `effort`. `title` renames the task: a string, trimmed, non-empty, at most 200 characters, no newlines (`400` otherwise). A title-only PATCH is allowed on done and archived tasks too; the `409` rule below applies to the other three. Renaming changes only the display title: the task's branch name and slot are NOT changed. It records a `task_renamed` audit entry (`{from, to}`) and emits `task_updated`. For the others: a string sets it, `null` clears it back to the default, an absent key is untouched. `200` -> `TaskView`; `400` on invalid values or `bypassPermissions` without `allow_bypass_permissions`; `409` if the task is done. Changes apply from the next turn: an idle session process is shut down at once and the next message resumes it (`--resume <claude session id>`) with the new `--permission-mode`/`--model`/`--effort`; if a turn is running it finishes first and the process is recycled right after it. For the `claude-tmux` harness the same happens (the tmux session ends and is recreated with `--resume` on the next message); orochi does not type `/model` into a live pane. A system transcript note records the change and a `task_updated` event is emitted.
 
-`bypassPermissions` turns off every permission check, including orch's approval flow, so it is refused unless the config sets `allow_bypass_permissions = true`.
+`bypassPermissions` turns off every permission check, including orochi's approval flow, so it is refused unless the config sets `allow_bypass_permissions = true`.
 
-`auto` mode caveat: Claude's own classifier approves or blocks each action. In observation (claude 2.1.312) actions it allows never reach orch's `mcp__orch__approve` tool and blocked ones come back to the agent as a denial, so orch approvals are mostly not raised in `auto` (details in `crates/orch-harness/PROTOCOL.md`).
+`auto` mode caveat: Claude's own classifier approves or blocks each action. In observation (claude 2.1.312) actions it allows never reach orochi's `mcp__orochi__approve` tool and blocked ones come back to the agent as a denial, so orochi approvals are mostly not raised in `auto` (details in `crates/orochi-harness/PROTOCOL.md`).
 
 `GET /api/options` -> allowed values so clients do not hardcode them:
 ```json
@@ -312,7 +312,7 @@ Resolution order, first set wins: `task`, `kind` (config `permission_modes.<kind
 `risk` is `normal`, `auto` or `dangerous`; `enabled` is false for `bypassPermissions` unless allowed. `defaults.<kind>` is the effective settings of a task of that kind with nothing set (for "Default (sonnet)" labels).
 
 ### `POST /api/tasks/:id/messages`
-Request: `{ "text": "also handle the empty case", "steer": false, "attachments": ["<attachment id>", ...] }`. `attachments` is optional: ids returned by `POST /api/tasks/:id/attachments` for this task (`400` for an unknown id). `text` may be empty when there is at least one attachment. Attachments of held messages travel with them: when held messages are delivered together (joined by a blank line) their images are concatenated in send order. `steer: true` ("steer now"): if a turn is running the message is NOT held but written to claude's stdin immediately; claude takes it at its next tool boundary and answers it inside the same turn (no extra turn, `crates/orch-harness/PROTOCOL.md`). The transcript entry has `steered: true` (omitted when false), `queued: false`, and it can never be withdrawn (`DELETE` below answers `409`; an interrupt does not restore it). The response has `queued: false`. Without a running turn `steer` changes nothing. Plain messages (the default): if the agent is mid-turn the message is **held by the daemon** (`queued: true` in the transcript entry) and sent to the agent, together with any other held messages (joined by a blank line), as the next turn as soon as the current one ends. It is deliberately not written to claude while the turn runs: claude's input queue cannot be taken back and an interrupt would still run the message afterwards (`crates/orch-harness/PROTOCOL.md`, "Queued messages"). If the session was reaped/stopped it is resumed (`--resume`) first.
+Request: `{ "text": "also handle the empty case", "steer": false, "attachments": ["<attachment id>", ...] }`. `attachments` is optional: ids returned by `POST /api/tasks/:id/attachments` for this task (`400` for an unknown id). `text` may be empty when there is at least one attachment. Attachments of held messages travel with them: when held messages are delivered together (joined by a blank line) their images are concatenated in send order. `steer: true` ("steer now"): if a turn is running the message is NOT held but written to claude's stdin immediately; claude takes it at its next tool boundary and answers it inside the same turn (no extra turn, `crates/orochi-harness/PROTOCOL.md`). The transcript entry has `steered: true` (omitted when false), `queued: false`, and it can never be withdrawn (`DELETE` below answers `409`; an interrupt does not restore it). The response has `queued: false`. Without a running turn `steer` changes nothing. Plain messages (the default): if the agent is mid-turn the message is **held by the daemon** (`queued: true` in the transcript entry) and sent to the agent, together with any other held messages (joined by a blank line), as the next turn as soon as the current one ends. It is deliberately not written to claude while the turn runs: claude's input queue cannot be taken back and an interrupt would still run the message afterwards (`crates/orochi-harness/PROTOCOL.md`, "Queued messages"). If the session was reaped/stopped it is resumed (`--resume`) first.
 `202` -> `{ "queued": true|false, "entry": TranscriptEntry }`
 
 ### Attachments (images)
@@ -321,7 +321,7 @@ Request: `{ "text": "also handle the empty case", "steer": false, "attachments":
 
 `GET /api/tasks/:id/attachments/:att_id` -> the bytes with the stored `Content-Type` (`404` unknown). Bearer auth like everything else (the `?token=` query form also works, but the web client fetches with the header and shows blob URLs so the token is not put in `<img src>`).
 
-Delivery: the Claude stream-json harness sends `content` as an array of base64 image blocks followed by the text block (`crates/orch-harness/PROTOCOL.md`). The `claude-tmux` harness cannot carry image bytes, so it appends `[attached image: /abs/path]` lines to the typed text and the agent reads the files itself. A recap after unarchive (a fresh session) is text only.
+Delivery: the Claude stream-json harness sends `content` as an array of base64 image blocks followed by the text block (`crates/orochi-harness/PROTOCOL.md`). The `claude-tmux` harness cannot carry image bytes, so it appends `[attached image: /abs/path]` lines to the typed text and the agent reads the files itself. A recap after unarchive (a fresh session) is text only.
 
 ### `DELETE /api/tasks/:id/messages/:seq`
 Take back one queued message (`seq` = its transcript entry) before it is delivered. The entry is re-sent via `transcript_appended` with `withdrawn: true, queued: false`.
@@ -344,8 +344,8 @@ Interrupt the running turn (its unfinished tool calls are closed with a syntheti
 
 ### `GET /api/tasks/:id/attach`
 Where a human can attach to the task's interactive session. Only `claude-tmux` sessions have one.
-`200` -> `{ "kind": "tmux", "target": "orch-<session id>", "socket": null | "<tmux -L name>", "tmux_bin": "tmux", "command": "tmux attach-session -t orch-01J...", "session_id": "01J..." }`.
-`409` if the latest session uses the headless `claude` harness, or its tmux session is not running (idle-reaped, exited, task done; send a message to start it again). `404` if the task has no session yet. `orch attach <task>` runs `tmux attach-session`, or `switch-client` when already inside tmux (same server). Typing in the pane works, but turns started there are not tracked as "running" by orch (see `crates/orch-harness/PROTOCOL.md`).
+`200` -> `{ "kind": "tmux", "target": "orochi-<session id>", "socket": null | "<tmux -L name>", "tmux_bin": "tmux", "command": "tmux attach-session -t orochi-01J...", "session_id": "01J..." }`.
+`409` if the latest session uses the headless `claude` harness, or its tmux session is not running (idle-reaped, exited, task done; send a message to start it again). `404` if the task has no session yet. `orochi attach <task>` runs `tmux attach-session`, or `switch-client` when already inside tmux (same server). Typing in the pane works, but turns started there are not tracked as "running" by orochi (see `crates/orochi-harness/PROTOCOL.md`).
 
 ### `POST /api/tasks/:id/done` (deprecated)
 Alias of `POST /api/tasks/:id/archive` (same `force` handling and response): a task is finished in one step now, so this also archives it.
@@ -361,7 +361,7 @@ Finishes the task if it is not done yet (stop the session, confirm nothing unpus
 `200` -> `TaskView`. `409` if the task is not done.
 
 #### `POST /api/tasks/:id/unarchive`
-Brings the task back so it can be worked on again: clears `archived_at` and `done_at` (idempotent; a task that is not archived is left alone). The task has no slot and no live agent, and its `turn` is `me`. A task that had a branch gets a fresh idle session and a transcript note. The next `POST /api/tasks/:id/messages` leases a worktree slot on the task's branch (a free slot, or the pool grows), then starts the agent and delivers the message. The branch survives archive (only the slot is detached); if it was deleted meanwhile it is recreated from the latest snapshot ref `refs/orch/<task>/<n>`, and if there is none either the task gets a fresh branch from the default branch (a transcript note says so). Claude Code keeps sessions per working directory, so the old session is not resumed from the new slot: a new Claude session starts with a bounded recap in its system prompt (task title, branch, original request, last ~20 user/assistant messages). Tasks that never had a branch (started in the shared main checkout) resume their session as usual. `200` -> `TaskView`. Emits `task_updated`.
+Brings the task back so it can be worked on again: clears `archived_at` and `done_at` (idempotent; a task that is not archived is left alone). The task has no slot and no live agent, and its `turn` is `me`. A task that had a branch gets a fresh idle session and a transcript note. The next `POST /api/tasks/:id/messages` leases a worktree slot on the task's branch (a free slot, or the pool grows), then starts the agent and delivers the message. The branch survives archive (only the slot is detached); if it was deleted meanwhile it is recreated from the latest snapshot ref `refs/orochi/<task>/<n>`, and if there is none either the task gets a fresh branch from the default branch (a transcript note says so). Claude Code keeps sessions per working directory, so the old session is not resumed from the new slot: a new Claude session starts with a bounded recap in its system prompt (task title, branch, original request, last ~20 user/assistant messages). Tasks that never had a branch (started in the shared main checkout) resume their session as usual. `200` -> `TaskView`. Emits `task_updated`.
 
 #### `POST /api/tasks/archive_done`
 (Rarely needed now; the retention sweep uses it.) Archive every done, not yet archived task. Optional body `{ "repo_id": "01J..." }` limits it to one repo (`404` for an unknown repo). Each task emits `task_updated`.
@@ -372,7 +372,7 @@ Irreversible, for done (or archived) tasks only (`409` otherwise). With `dry_run
 
 - Removed from the store: the task, its sessions, turns, transcript, comments, permission records and allow rules.
 - Kept as history: the audit log (a `task_deleted` entry with the summary is appended), rule firings, usage rollups.
-- Snapshot refs `refs/orch/<task>/*` are deleted from the bare repo.
+- Snapshot refs `refs/orochi/<task>/*` are deleted from the bare repo.
 - The local branch (`refs/heads/<branch>` of the bare repo) is deleted only if nothing on it would be lost, judged from the remote-tracking refs the last fetch left (no fetch, push or other remote access happens): fully contained in `origin/<branch>` ("fully pushed") or in `origin/<default branch>` ("merged"). Otherwise it is kept and `branch.reason` says why: `has unpushed commits`, `it is the default branch`, `checked out in worktree <path>`, `also used by task "<title>"` (a shared PR branch).
 - Git work runs first; if it fails the task still exists and the delete can be retried.
 
@@ -502,7 +502,7 @@ Per-day totals (UTC dates), newest first, last 30 days, plus overall totals.
 
 ## WebSocket: `GET /api/events` (upgrade)
 
-Auth via `Authorization` header or `?token=<token>`. Server -> client text frames, each one JSON `Event` (`orch_core::Event`, internally tagged by `type`). Client -> server frames are ignored (ping/pong handled at protocol level). On connect the first frame is `hello`. Clients should refetch state (`/api/tasks`, `/api/inbox`) after (re)connecting; events are not replayed. Slow consumers are dropped (socket closed) and should reconnect; the server also closes all sockets on daemon shutdown.
+Auth via `Authorization` header or `?token=<token>`. Server -> client text frames, each one JSON `Event` (`orochi_core::Event`, internally tagged by `type`). Client -> server frames are ignored (ping/pong handled at protocol level). On connect the first frame is `hello`. Clients should refetch state (`/api/tasks`, `/api/inbox`) after (re)connecting; events are not replayed. Slow consumers are dropped (socket closed) and should reconnect; the server also closes all sockets on daemon shutdown.
 
 Event types (`type`) and payloads:
 
@@ -532,10 +532,10 @@ Example: `{"type":"diff_changed","task_id":"01J..."}`
 
 Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task. `POST /internal/status` (`set_status` tool, see "Agent status") records the agent's end-of-turn verdict.
 
-### `POST /internal/permissions`  -- long-poll from `orch mcp-approve`
-Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orch__approve`):
+### `POST /internal/permissions`  -- long-poll from `orochi mcp-approve`
+Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orochi__approve`):
 ```json
-{ "session_id": "01J... (orch session id from --session)", "tool_name": "Bash", "input": { "command": "rm -rf x" }, "tool_use_id": "toolu_01..." }
+{ "session_id": "01J... (orochi session id from --session)", "tool_name": "Bash", "input": { "command": "rm -rf x" }, "tool_use_id": "toolu_01..." }
 ```
 The daemon creates a `PendingPermission`, emits `permission_requested` + `inbox_changed`, sets the session `waiting_permission`, and **holds the HTTP response open** until the user decides via `POST /api/permissions/:id` (no server-side timeout; the client must use no read timeout; if the connection drops the permission is denied and resolved).
 `200` -> the JSON claude expects as the tool's text result:
@@ -543,22 +543,22 @@ Auto-allow: if the per-task allowlist already covers the call (tool name, plus e
 - allow: `{ "behavior": "allow", "updatedInput": { ...original or edited input... } }`
 - deny:  `{ "behavior": "deny", "message": "User denied" }` (message from the user's decision if given)
 
-`orch mcp-approve` returns this object, JSON-serialized, as the single text content block of the MCP `tools/call` result.
+`orochi mcp-approve` returns this object, JSON-serialized, as the single text content block of the MCP `tools/call` result.
 
-### `POST /internal/snapshot`  -- from the `Stop`/`PostToolUse` hook (`orch snapshot <task>`)
+### `POST /internal/snapshot`  -- from the `Stop`/`PostToolUse` hook (`orochi snapshot <task>`)
 Request: `{ "task_id": "01J...", "reason": "stop|post_tool_use|manual" }`
 Daemon snapshots the slot working tree (see design.md "Snapshots"). To avoid duplicating the snapshot the daemon takes itself when the harness reports `TurnEnd`: while the task's agent is mid-turn the call is a no-op (the `TurnEnd` snapshot will cover it) unless `reason == "manual"`; otherwise a turn is created only if the tree differs from the latest snapshot (any `reason`, including `stop`). `404` for an unknown task.
 `200` -> `{ "created": true|false, "turn": TurnRecord|null }`
 
-### `POST /internal/enter-worktree` / `POST /internal/exit-worktree`  -- from the `WorktreeCreate` / `WorktreeRemove` hooks (`orch hook-worktree create|remove`)
-The daemon writes these two hooks into `.claude/settings.local.json` of every clone root, `wt/main` and slot (keeping other keys; the file is kept out of `git status` via the bare repo's `info/exclude`), so they apply to orch sessions and to a plain `claude` you start there. `orch hook-worktree` reads Claude's hook JSON on stdin; `ORCH_SESSION_ID` (set by the daemon for its sessions) tells orch sessions apart from plain ones.
-Enter request: `{ "session_id": "orch session id|null", "claude_session_id": "...", "cwd": "/abs", "name": "Claude's proposed name" }`.
-- orch session: the task gets a slot on its branch, or the one it already has (idempotent). A task with no branch yet takes Claude's `name` when it is a valid ref name no other task uses, else a neutral `<branch_prefix>task-<id suffix>`; never the task title, which the user may have renamed. PR tasks use the PR head. A failed slot is handed back and another tried.
-- plain session (`session_id` null): the repo is found by `cwd`; the session gets a slot on `<branch_prefix><name>`, idempotent per `claude_session_id`. `404` if `cwd` is in no orch clone.
-`200` -> `{ "path": "/abs/wt/03", "slot_name": "03", "branch": "...", "created": true }`. The hook prints `path`. It retries the daemon three times, and if the daemon still cannot help it creates a worktree locally (`git worktree add -b`, under `wt/adhoc-*` in an orch clone, else `.claude/worktrees/`), so `EnterWorktree` is never refused.
-Exit request: `{ "session_id": "...|null", "claude_session_id": "...", "path": "/abs" }` -> `200 { "released": bool, "kept_reason": "...?" }`. A clean slot with nothing unpushed goes back to the pool. Otherwise an orch task keeps it, and a plain session's slot is marked `dirty` (offered for reset later; nothing is discarded). The hook always exits 0.
+### `POST /internal/enter-worktree` / `POST /internal/exit-worktree`  -- from the `WorktreeCreate` / `WorktreeRemove` hooks (`orochi hook-worktree create|remove`)
+The daemon writes these two hooks into `.claude/settings.local.json` of every clone root, `wt/main` and slot (keeping other keys; the file is kept out of `git status` via the bare repo's `info/exclude`), so they apply to orochi sessions and to a plain `claude` you start there. `orochi hook-worktree` reads Claude's hook JSON on stdin; `OROCHI_SESSION_ID` (set by the daemon for its sessions) tells orochi sessions apart from plain ones.
+Enter request: `{ "session_id": "orochi session id|null", "claude_session_id": "...", "cwd": "/abs", "name": "Claude's proposed name" }`.
+- orochi session: the task gets a slot on its branch, or the one it already has (idempotent). A task with no branch yet takes Claude's `name` when it is a valid ref name no other task uses, else a neutral `<branch_prefix>task-<id suffix>`; never the task title, which the user may have renamed. PR tasks use the PR head. A failed slot is handed back and another tried.
+- plain session (`session_id` null): the repo is found by `cwd`; the session gets a slot on `<branch_prefix><name>`, idempotent per `claude_session_id`. `404` if `cwd` is in no orochi clone.
+`200` -> `{ "path": "/abs/wt/03", "slot_name": "03", "branch": "...", "created": true }`. The hook prints `path`. It retries the daemon three times, and if the daemon still cannot help it creates a worktree locally (`git worktree add -b`, under `wt/adhoc-*` in an orochi clone, else `.claude/worktrees/`), so `EnterWorktree` is never refused.
+Exit request: `{ "session_id": "...|null", "claude_session_id": "...", "path": "/abs" }` -> `200 { "released": bool, "kept_reason": "...?" }`. A clean slot with nothing unpushed goes back to the pool. Otherwise an orochi task keeps it, and a plain session's slot is marked `dirty` (offered for reset later; nothing is discarded). The hook always exits 0.
 
-The hook command installed by the Claude adapter is `orch snapshot --task <id>` (reason defaults to `stop`); it finds the daemon via `ORCH_SOCKET` / `ORCH_DAEMON_URL` / `ORCH_TOKEN_FILE`, which the daemon sets in the session's environment, and always exits 0.
+The hook command installed by the Claude adapter is `orochi snapshot --task <id>` (reason defaults to `stop`); it finds the daemon via `OROCHI_SOCKET` / `OROCHI_DAEMON_URL` / `OROCHI_TOKEN_FILE`, which the daemon sets in the session's environment, and always exits 0.
 
 ## M2: line comments
 

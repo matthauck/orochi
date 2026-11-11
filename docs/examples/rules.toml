@@ -1,4 +1,4 @@
-# Example rules.toml. Copy to ~/.config/orch/rules.toml (and prompts/ next to it) to use.
+# Example rules.toml. Copy to ~/.config/orochi/rules.toml (and prompts/ next to it) to use.
 # Everything here ships DISABLED: flip `enabled` per rule (or toggle in the web Rules view).
 # Rules can start and wake agent sessions, notify and tag authors.
 

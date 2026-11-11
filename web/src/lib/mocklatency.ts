@@ -1,5 +1,5 @@
 // Mock-mode only: wrap the mock Api so every call takes a realistic round trip and is logged.
-// Enable with `?latency=120` in the URL (stored in localStorage `orch.mockLatency`; `?latency=0` clears it).
+// Enable with `?latency=120` in the URL (stored in localStorage `orochi.mockLatency`; `?latency=0` clears it).
 // `window.__apiLog` collects `{ method, args, at }` for measuring how many requests a navigation costs.
 
 import type { Api } from './api';
@@ -9,11 +9,11 @@ function latencyMs(): number {
     if (typeof location !== 'undefined') {
       const q = new URL(location.href).searchParams.get('latency');
       if (q !== null) {
-        if (q === '0') localStorage.removeItem('orch.mockLatency');
-        else localStorage.setItem('orch.mockLatency', q);
+        if (q === '0') localStorage.removeItem('orochi.mockLatency');
+        else localStorage.setItem('orochi.mockLatency', q);
       }
     }
-    const v = Number(localStorage.getItem('orch.mockLatency'));
+    const v = Number(localStorage.getItem('orochi.mockLatency'));
     return Number.isFinite(v) && v > 0 ? v : 0;
   } catch {
     return 0;

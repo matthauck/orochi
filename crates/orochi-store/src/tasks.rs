@@ -1,0 +1,509 @@
+use crate::util::*;
+use crate::{Result, Store, StoreError};
+use orochi_core::event::{TaskUsage, TaskView};
+use orochi_core::{
+    derive_turn, now, AgentState, RepoId, SlotId, Task, TaskId, TaskKind, Timestamp, Turn,
+    TurnInputs, Usage,
+};
+use sqlx::sqlite::SqliteRow;
+use sqlx::Row;
+
+/// Fields for a new task.
+#[derive(Debug, Clone)]
+pub struct NewTask {
+    pub title: String,
+    pub repo_id: RepoId,
+    pub kind: TaskKind,
+    pub slot_id: Option<SlotId>,
+    pub branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub pr_number: Option<u64>,
+    pub harness: Option<String>,
+    pub permission_mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl NewTask {
+    pub fn new(repo_id: RepoId, title: impl Into<String>, kind: TaskKind) -> Self {
+        Self {
+            title: title.into(),
+            repo_id,
+            kind,
+            slot_id: None,
+            branch: None,
+            base_commit: None,
+            pr_number: None,
+            harness: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
+        }
+    }
+}
+
+/// Partial update. Outer `None` = leave unchanged; `Some(None)` = set NULL.
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub slot_id: Option<Option<SlotId>>,
+    pub branch: Option<Option<String>>,
+    pub base_commit: Option<Option<String>>,
+    pub pr_number: Option<Option<u64>>,
+    pub done_at: Option<Option<Timestamp>>,
+    pub archived_at: Option<Option<Timestamp>>,
+    /// "Last seen" snapshot turn number.
+    pub seen_turn: Option<Option<u32>>,
+    pub snoozed_until: Option<Option<Timestamp>>,
+    pub snooze_until_activity: Option<bool>,
+    pub permission_mode: Option<Option<String>>,
+    pub model: Option<Option<String>>,
+    pub effort: Option<Option<String>>,
+}
+
+impl Store {
+    /// Clear an "until activity" snooze (the agent did something). Returns true if one was cleared.
+    /// Set (or clear, with `None`) the agent's end-of-turn status. Returns whether it changed.
+    pub async fn set_agent_status(
+        &self,
+        id: &TaskId,
+        status: Option<(orochi_core::AgentStatus, Option<&str>)>,
+    ) -> Result<bool> {
+        let (st, reason) = match status {
+            Some((s, r)) => (Some(s.as_str()), r),
+            None => (None, None),
+        };
+        let n = sqlx::query(
+            "UPDATE tasks SET agent_status = ?1, agent_status_reason = ?2, ship_state = NULL
+             WHERE id = ?3 AND (agent_status IS NOT ?1 OR agent_status_reason IS NOT ?2
+                                OR ship_state IS NOT NULL)",
+        )
+        .bind(st)
+        .bind(reason)
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// Record where a `done` task's work stands (`None` clears it). Always cleared by
+    /// [`Store::set_agent_status`], so call this after it.
+    pub async fn set_ship_state(
+        &self,
+        id: &TaskId,
+        ship: Option<orochi_core::ShipState>,
+    ) -> Result<bool> {
+        let n =
+            sqlx::query("UPDATE tasks SET ship_state = ?1 WHERE id = ?2 AND ship_state IS NOT ?1")
+                .bind(ship.map(|s| s.as_str()))
+                .bind(id.as_str())
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+        Ok(n > 0)
+    }
+
+    pub async fn wake_task_snooze(&self, id: &TaskId) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE tasks SET snooze_until_activity = 0, snoozed_until = NULL
+             WHERE id = ? AND snooze_until_activity = 1",
+        )
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
+}
+
+/// Which archived state a task listing includes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArchivedFilter {
+    /// Hide archived tasks (default).
+    #[default]
+    Exclude,
+    /// Only archived tasks (they are done, so `include_done` is irrelevant).
+    Only,
+    /// Archived and not archived; implies `include_done`.
+    All,
+}
+
+/// Filter for `list_task_views` (mirrors `GET /api/tasks`).
+#[derive(Debug, Clone, Default)]
+pub struct TaskFilter {
+    pub include_done: bool,
+    pub archived: ArchivedFilter,
+    pub repo_id: Option<RepoId>,
+    pub turn: Option<Turn>,
+}
+
+pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
+    Ok(Task {
+        id: TaskId(r.try_get("id")?),
+        title: r.try_get("title")?,
+        repo_id: RepoId(r.try_get("repo_id")?),
+        slot_id: r.try_get::<Option<String>, _>("slot_id")?.map(SlotId),
+        branch: r.try_get("branch")?,
+        kind: parse_enum(&r.try_get::<String, _>("kind")?)?,
+        base_commit: r.try_get("base_commit")?,
+        pr_number: r.try_get::<Option<i64>, _>("pr_number")?.map(|n| n as u64),
+        harness: r.try_get("harness")?,
+        permission_mode: r.try_get("permission_mode")?,
+        model: r.try_get("model")?,
+        effort: r.try_get("effort")?,
+        created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+        updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
+        done_at: parse_ts_opt(r.try_get("done_at")?)?,
+        archived_at: parse_ts_opt(r.try_get("archived_at")?)?,
+        seen_turn: r.try_get::<Option<i64>, _>("seen_turn")?.map(|n| n as u32),
+    })
+}
+
+/// A task view plus fields only the store needs (snooze, oldest pending perm).
+pub(crate) struct ViewRow {
+    pub view: TaskView,
+    pub snoozed_until: Option<Timestamp>,
+    pub snooze_until_activity: bool,
+}
+
+const VIEW_SQL: &str = "
+SELECT t.*, r.name AS repo_name, s.name AS slot_name,
+  (SELECT x.state FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS agent_state,
+  (SELECT x.state_changed_at FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS state_changed_at,
+  (SELECT COUNT(*) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS pending,
+  (SELECT MIN(p.requested_at) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS oldest_pending,
+  (SELECT COUNT(*) FROM turns u WHERE u.task_id=t.id) AS turn_count,
+  (SELECT COALESCE(SUM(x.input_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_input,
+  (SELECT COALESCE(SUM(x.output_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_output,
+  (SELECT COALESCE(SUM(x.cache_read_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_cache_read,
+  (SELECT COALESCE(SUM(x.cache_creation_tokens),0) FROM sessions x WHERE x.task_id=t.id) AS u_cache_creation,
+  (SELECT CAST(COALESCE(SUM(x.cost_usd),0) AS REAL) FROM sessions x WHERE x.task_id=t.id) AS u_cost,
+  (SELECT x.context_tokens FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_tokens,
+  COALESCE(
+    (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1),
+    (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id AND x.context_window IS NOT NULL ORDER BY x.started_at DESC, x.id DESC LIMIT 1)
+  ) AS ctx_window,
+  (SELECT x.context_window FROM sessions x JOIN tasks y ON y.id = x.task_id
+     WHERE t.model IS NOT NULL AND y.model = t.model AND x.context_window IS NOT NULL
+     ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_window_model,
+  (SELECT p.review_state FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_review,
+  (SELECT json_extract(p.detail, '$.mergeable') FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_mergeable,
+  (SELECT json_extract(p.detail, '$.mergeable_state') FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_mergeable_state,
+  (SELECT p.state FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_state,
+  (SELECT p.ci_state FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_ci
+FROM tasks t
+LEFT JOIN repos r ON r.id = t.repo_id
+LEFT JOIN slots s ON s.id = t.slot_id";
+
+fn view_from_row(
+    r: &SqliteRow,
+    cfg: Option<&orochi_core::Config>,
+    starting: Option<orochi_core::StartPhase>,
+) -> Result<ViewRow> {
+    let task = task_from_row(r)?;
+    let agent_state: Option<AgentState> = r
+        .try_get::<Option<String>, _>("agent_state")?
+        .map(|s| parse_enum(&s))
+        .transpose()?;
+    let pending = r.try_get::<i64, _>("pending")? as u32;
+    let turn = derive_turn(&TurnInputs {
+        done: task.done_at.is_some(),
+        pending_permission: pending > 0,
+        agent_state,
+        waiting_on_others: false,
+        starting: starting.is_some(),
+    });
+    let waiting_since = if turn == Turn::Me {
+        let oldest = parse_ts_opt(r.try_get("oldest_pending")?)?;
+        let changed = parse_ts_opt(r.try_get("state_changed_at")?)?;
+        Some(oldest.or(changed).unwrap_or(task.updated_at))
+    } else {
+        None
+    };
+    let snoozed_until = parse_ts_opt(r.try_get("snoozed_until")?)?;
+    let snooze_until_activity = r.try_get::<i64, _>("snooze_until_activity")? != 0;
+    Ok(ViewRow {
+        snoozed_until,
+        snooze_until_activity,
+        view: TaskView {
+            snoozed_until,
+            snooze_until_activity,
+            turn,
+            agent_state,
+            agent_status: r
+                .try_get::<Option<String>, _>("agent_status")?
+                .and_then(|s| orochi_core::AgentStatus::parse(&s)),
+            agent_status_reason: r.try_get("agent_status_reason")?,
+            ship_state: match r
+                .try_get::<Option<String>, _>("ship_state")?
+                .and_then(|s| orochi_core::ShipState::parse(&s))
+            {
+                // A merged PR ends the task's story, whatever was stored.
+                _ if r.try_get::<Option<String>, _>("pr_state")?.as_deref() == Some("merged") => {
+                    Some(orochi_core::ShipState::Merged)
+                }
+                // Waiting on review: merge conflicts come first, then failing CI, then
+                // requested changes, then an approval.
+                Some(orochi_core::ShipState::InReview)
+                    if orochi_core::pr::pr_has_conflicts(
+                        r.try_get::<Option<i64>, _>("pr_mergeable")?.map(|v| v != 0),
+                        r.try_get::<Option<String>, _>("pr_mergeable_state")?
+                            .as_deref(),
+                    ) =>
+                {
+                    Some(orochi_core::ShipState::Conflicts)
+                }
+                Some(orochi_core::ShipState::InReview)
+                    if r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure") =>
+                {
+                    Some(orochi_core::ShipState::CiFailed)
+                }
+                Some(orochi_core::ShipState::InReview)
+                    if r.try_get::<Option<String>, _>("pr_review")?.as_deref()
+                        == Some("changes_requested") =>
+                {
+                    Some(orochi_core::ShipState::ChangesRequested)
+                }
+                Some(orochi_core::ShipState::InReview)
+                    if r.try_get::<Option<String>, _>("pr_review")?.as_deref()
+                        == Some("approved") =>
+                {
+                    Some(orochi_core::ShipState::Approved)
+                }
+                s => s,
+            },
+            pending_permissions: pending,
+            turn_count: r.try_get::<i64, _>("turn_count")? as u32,
+            repo_name: r.try_get("repo_name")?,
+            slot_name: r.try_get("slot_name")?,
+            waiting_since,
+            effective: cfg.map(|c| {
+                c.effective_settings(
+                    task.kind,
+                    task.permission_mode.as_deref(),
+                    task.model.as_deref(),
+                    task.effort.as_deref(),
+                )
+            }),
+            activity: Default::default(),
+            starting,
+            usage: TaskUsage::new(
+                &Usage {
+                    input_tokens: r.try_get::<i64, _>("u_input")? as u64,
+                    output_tokens: r.try_get::<i64, _>("u_output")? as u64,
+                    cache_read_tokens: r.try_get::<i64, _>("u_cache_read")? as u64,
+                    cache_creation_tokens: r.try_get::<i64, _>("u_cache_creation")? as u64,
+                    cost_usd: r.try_get::<f64, _>("u_cost")?,
+                },
+                r.try_get::<Option<i64>, _>("ctx_tokens")?.map(|n| n as u64),
+                // Before this session reports its window (end of its first turn): the window
+                // the model name implies (`[1m]`), else the last one any task on the same model
+                // reported.
+                r.try_get::<Option<i64>, _>("ctx_window")?
+                    .map(|n| n as u64)
+                    .or_else(|| {
+                        task.model
+                            .as_deref()
+                            .and_then(orochi_core::event::window_hint)
+                    })
+                    .or(r
+                        .try_get::<Option<i64>, _>("ctx_window_model")?
+                        .map(|n| n as u64)),
+            ),
+            task,
+        },
+    })
+}
+
+impl Store {
+    pub async fn create_task(&self, new: &NewTask) -> Result<Task> {
+        let id = TaskId::new();
+        let at = ts(&now());
+        sqlx::query(
+            "INSERT INTO tasks (id,title,repo_id,slot_id,branch,kind,base_commit,pr_number,harness,permission_mode,model,effort,created_at,updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        )
+        .bind(id.as_str())
+        .bind(&new.title)
+        .bind(new.repo_id.as_str())
+        .bind(new.slot_id.as_ref().map(|s| s.as_str().to_string()))
+        .bind(&new.branch)
+        .bind(enum_str(&new.kind))
+        .bind(&new.base_commit)
+        .bind(new.pr_number.map(|n| n as i64))
+        .bind(&new.harness)
+        .bind(&new.permission_mode)
+        .bind(&new.model)
+        .bind(&new.effort)
+        .bind(&at)
+        .bind(&at)
+        .execute(&self.pool)
+        .await?;
+        self.get_task(&id).await
+    }
+
+    pub async fn get_task(&self, id: &TaskId) -> Result<Task> {
+        self.find_task(id)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
+    }
+
+    pub async fn find_task(&self, id: &TaskId) -> Result<Option<Task>> {
+        let row = sqlx::query("SELECT * FROM tasks WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(task_from_row).transpose()
+    }
+
+    /// Apply a partial update atomically (single statement) and bump `updated_at`.
+    pub async fn update_task(&self, id: &TaskId, p: &TaskPatch) -> Result<Task> {
+        let row = sqlx::query(
+            "UPDATE tasks SET
+               title         = COALESCE(?1, title),
+               slot_id       = CASE WHEN ?2  THEN ?3  ELSE slot_id END,
+               branch        = CASE WHEN ?4  THEN ?5  ELSE branch END,
+               base_commit   = CASE WHEN ?6  THEN ?7  ELSE base_commit END,
+               pr_number     = CASE WHEN ?8  THEN ?9  ELSE pr_number END,
+               done_at       = CASE WHEN ?10 THEN ?11 ELSE done_at END,
+               agent_status  = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status END,
+               agent_status_reason = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE agent_status_reason END,
+               ship_state    = CASE WHEN ?10 AND ?11 IS NOT NULL THEN NULL ELSE ship_state END,
+               archived_at   = CASE WHEN ?25 THEN ?26 ELSE archived_at END,
+               seen_turn     = CASE WHEN ?12 THEN ?13 ELSE seen_turn END,
+               snoozed_until = CASE WHEN ?14 THEN ?15 ELSE snoozed_until END,
+               snooze_until_activity = COALESCE(?16, snooze_until_activity),
+               permission_mode = CASE WHEN ?17 THEN ?18 ELSE permission_mode END,
+               model         = CASE WHEN ?19 THEN ?20 ELSE model END,
+               effort        = CASE WHEN ?21 THEN ?22 ELSE effort END,
+               updated_at    = ?23
+             WHERE id = ?24 RETURNING *",
+        )
+        .bind(&p.title)
+        .bind(p.slot_id.is_some())
+        .bind(p.slot_id.clone().flatten().map(|s| s.0))
+        .bind(p.branch.is_some())
+        .bind(p.branch.clone().flatten())
+        .bind(p.base_commit.is_some())
+        .bind(p.base_commit.clone().flatten())
+        .bind(p.pr_number.is_some())
+        .bind(p.pr_number.flatten().map(|n| n as i64))
+        .bind(p.done_at.is_some())
+        .bind(p.done_at.flatten().map(|t| ts(&t)))
+        .bind(p.seen_turn.is_some())
+        .bind(p.seen_turn.flatten().map(|n| n as i64))
+        .bind(p.snoozed_until.is_some())
+        .bind(p.snoozed_until.flatten().map(|t| ts(&t)))
+        .bind(p.snooze_until_activity)
+        .bind(p.permission_mode.is_some())
+        .bind(p.permission_mode.clone().flatten())
+        .bind(p.model.is_some())
+        .bind(p.model.clone().flatten())
+        .bind(p.effort.is_some())
+        .bind(p.effort.clone().flatten())
+        .bind(ts(&now()))
+        .bind(id.as_str())
+        .bind(p.archived_at.is_some())
+        .bind(p.archived_at.flatten().map(|t| ts(&t)))
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref()
+            .map(task_from_row)
+            .transpose()?
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
+    }
+
+    /// Bump `updated_at` without changing anything else.
+    pub async fn touch_task(&self, id: &TaskId) -> Result<()> {
+        sqlx::query("UPDATE tasks SET updated_at = ? WHERE id = ?")
+            .bind(ts(&now()))
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Tasks, newest-updated first. Default hides done tasks.
+    pub async fn list_tasks(&self, filter: &TaskFilter) -> Result<Vec<Task>> {
+        Ok(self
+            .list_task_views(filter)
+            .await?
+            .into_iter()
+            .map(|v| v.task)
+            .collect())
+    }
+
+    /// Tasks with derived status (`GET /api/tasks`), sorted by `updated_at` desc.
+    pub async fn list_task_views(&self, filter: &TaskFilter) -> Result<Vec<TaskView>> {
+        Ok(self
+            .view_rows(filter)
+            .await?
+            .into_iter()
+            .map(|r| r.view)
+            .collect())
+    }
+
+    pub async fn get_task_view(&self, id: &TaskId) -> Result<TaskView> {
+        let sql = format!("{VIEW_SQL} WHERE t.id = ?");
+        let row = sqlx::query(&sql)
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref()
+            .map(|r| {
+                let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
+                view_from_row(r, self.settings_config().as_deref(), starting)
+            })
+            .transpose()?
+            .map(|mut r| {
+                r.view.activity = self.subwork_activity(&r.view.task.id);
+                r.view
+            })
+            .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
+    }
+
+    pub(crate) async fn view_rows(&self, filter: &TaskFilter) -> Result<Vec<ViewRow>> {
+        let sql = format!(
+            "{VIEW_SQL} WHERE (?1 OR t.done_at IS NULL) AND (?2 IS NULL OR t.repo_id = ?2)
+               AND (?3 = 'all' OR (?3 = 'only') = (t.archived_at IS NOT NULL))
+             ORDER BY t.updated_at DESC, t.id DESC"
+        );
+        let (include_done, archived) = match filter.archived {
+            ArchivedFilter::Exclude => (filter.include_done, "exclude"),
+            ArchivedFilter::Only => (true, "only"),
+            ArchivedFilter::All => (true, "all"),
+        };
+        let rows = sqlx::query(&sql)
+            .bind(include_done)
+            .bind(filter.repo_id.as_ref().map(|r| r.as_str().to_string()))
+            .bind(archived)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
+            let mut v = view_from_row(r, self.settings_config().as_deref(), starting)?;
+            v.view.activity = self.subwork_activity(&v.view.task.id);
+            if filter.turn.is_none_or(|t| t == v.view.turn) {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
+}

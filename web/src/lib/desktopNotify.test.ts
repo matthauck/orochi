@@ -33,7 +33,7 @@ describe('desktop notification helpers', () => {
   });
 
   it('tag combines kind and route', () => {
-    expect(notifyTag('permission', '#/task/T1')).toBe('orch:permission:#/task/T1');
+    expect(notifyTag('permission', '#/task/T1')).toBe('orochi:permission:#/task/T1');
   });
 
   it('shows only when enabled, granted and the app is hidden or unfocused', () => {

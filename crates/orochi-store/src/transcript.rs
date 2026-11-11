@@ -1,0 +1,156 @@
+use crate::util::*;
+use crate::{Result, Store};
+use orochi_core::{
+    now, PermissionId, SessionId, TaskId, Timestamp, TranscriptEntry, TranscriptKind,
+};
+use sqlx::sqlite::SqliteRow;
+use sqlx::Row;
+
+fn entry_from_row(r: &SqliteRow) -> Result<TranscriptEntry> {
+    Ok(TranscriptEntry {
+        seq: r.try_get::<i64, _>("seq")? as u64,
+        task_id: TaskId(r.try_get("task_id")?),
+        session_id: r.try_get::<Option<String>, _>("session_id")?.map(SessionId),
+        ts: parse_ts(&r.try_get::<String, _>("ts")?)?,
+        kind: parse_json(&r.try_get::<String, _>("kind")?)?,
+    })
+}
+
+impl Store {
+    /// Append an entry, atomically assigning the next per-task `seq` (starts at 1).
+    pub async fn append_transcript(
+        &self,
+        task_id: &TaskId,
+        session_id: Option<&SessionId>,
+        kind: TranscriptKind,
+    ) -> Result<TranscriptEntry> {
+        let at = now();
+        let row = sqlx::query(
+            "INSERT INTO transcript (task_id, seq, session_id, ts, kind)
+             SELECT ?1, COALESCE(MAX(seq),0)+1, ?2, ?3, ?4 FROM transcript WHERE task_id=?1
+             RETURNING seq",
+        )
+        .bind(task_id.as_str())
+        .bind(session_id.map(|s| s.as_str().to_string()))
+        .bind(ts(&at))
+        .bind(json_str(&kind)?)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(TranscriptEntry {
+            seq: row.try_get::<i64, _>("seq")? as u64,
+            task_id: task_id.clone(),
+            session_id: session_id.cloned(),
+            ts: at,
+            kind,
+        })
+    }
+
+    /// Insert or replace the entry at `(task_id, seq)`; used for streaming
+    /// partials (same seq re-sent with growing text) and resolved permission prompts.
+    pub async fn upsert_transcript(&self, e: &TranscriptEntry) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO transcript (task_id, seq, session_id, ts, kind) VALUES (?,?,?,?,?)
+             ON CONFLICT(task_id, seq) DO UPDATE SET
+               session_id = excluded.session_id, ts = excluded.ts, kind = excluded.kind",
+        )
+        .bind(e.task_id.as_str())
+        .bind(e.seq as i64)
+        .bind(e.session_id.as_ref().map(|s| s.as_str().to_string()))
+        .bind(ts(&e.ts))
+        .bind(json_str(&e.kind)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Entries with `seq > after`, ascending, at most `limit` (None = all).
+    pub async fn list_transcript(
+        &self,
+        task_id: &TaskId,
+        after: u64,
+        limit: Option<u32>,
+    ) -> Result<Vec<TranscriptEntry>> {
+        let rows =
+            sqlx::query("SELECT * FROM transcript WHERE task_id=? AND seq>? ORDER BY seq LIMIT ?")
+                .bind(task_id.as_str())
+                .bind(after as i64)
+                .bind(limit.map_or(-1, i64::from))
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter().map(entry_from_row).collect()
+    }
+
+    /// User messages with `ts > after` (RFC3339 text compare), ascending by seq.
+    pub async fn user_messages_after(
+        &self,
+        task_id: &TaskId,
+        after: Option<&Timestamp>,
+    ) -> Result<Vec<TranscriptEntry>> {
+        let after = after.map(ts).unwrap_or_default();
+        let rows = sqlx::query(
+            "SELECT * FROM transcript WHERE task_id=? AND ts>? AND kind LIKE '%\"user_message\"%' ORDER BY seq",
+        )
+        .bind(task_id.as_str())
+        .bind(after)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(entry_from_row).collect()
+    }
+
+    pub async fn get_transcript_entry(
+        &self,
+        task_id: &TaskId,
+        seq: u64,
+    ) -> Result<Option<TranscriptEntry>> {
+        let row = sqlx::query("SELECT * FROM transcript WHERE task_id=? AND seq=?")
+            .bind(task_id.as_str())
+            .bind(seq as i64)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(entry_from_row).transpose()
+    }
+
+    /// Highest seq for the task (0 if empty).
+    pub async fn last_transcript_seq(&self, task_id: &TaskId) -> Result<u64> {
+        let n: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(seq),0) FROM transcript WHERE task_id=?")
+                .bind(task_id.as_str())
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(n as u64)
+    }
+
+    /// The assistant_text entry for `message_id` (to continue streaming a partial).
+    pub async fn find_assistant_entry(
+        &self,
+        task_id: &TaskId,
+        message_id: &str,
+    ) -> Result<Option<TranscriptEntry>> {
+        let row = sqlx::query(
+            "SELECT * FROM transcript WHERE task_id=? AND json_extract(kind,'$.type')='assistant_text'
+             AND json_extract(kind,'$.message_id')=? ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(task_id.as_str())
+        .bind(message_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(entry_from_row).transpose()
+    }
+
+    /// The permission_prompt entry for a permission (to fill in its decision).
+    pub async fn find_permission_prompt_entry(
+        &self,
+        task_id: &TaskId,
+        permission_id: &PermissionId,
+    ) -> Result<Option<TranscriptEntry>> {
+        let row = sqlx::query(
+            "SELECT * FROM transcript WHERE task_id=? AND json_extract(kind,'$.type')='permission_prompt'
+             AND json_extract(kind,'$.permission_id')=? ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(task_id.as_str())
+        .bind(permission_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(entry_from_row).transpose()
+    }
+}

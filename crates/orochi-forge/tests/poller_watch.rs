@@ -1,0 +1,112 @@
+use chrono::Utc;
+use orochi_forge::fake::{sample_pr, FakeForge};
+use orochi_forge::{PollState, Poller, PrRef};
+use std::sync::Arc;
+
+#[tokio::test]
+async fn watched_authors_are_searched() {
+    let forge = FakeForge::new("me");
+    forge.set_pr(sample_pr(PrRef::new("o", "r", 1), "alice", Utc::now()));
+    forge.set_pr(sample_pr(PrRef::new("o", "r", 2), "bob", Utc::now()));
+    let mut poller = Poller::new(Arc::new(forge), "me", PollState::default());
+    // Not involved with either: nothing is discovered.
+    let r = poller.poll().await.unwrap();
+    assert!(r.updated.is_empty());
+    // Watching alice discovers her PR only.
+    poller.watched_authors = vec!["Alice".into()];
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert_eq!(r.updated[0].pr.number, 1);
+}
+
+#[tokio::test]
+async fn poll_pr_refetches_one_pr_and_skips_unchanged() {
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "r", 1);
+    forge.set_pr(sample_pr(pr.clone(), "me", Utc::now()));
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    // Unknown PR: baseline, no events.
+    let r = poller.poll_pr(&pr).await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert!(r.events.is_empty());
+    // Nothing changed: nothing to apply.
+    assert!(poller.poll_pr(&pr).await.unwrap().updated.is_empty());
+    // A change yields a normalized event through the same diff path.
+    forge.update_pr(&pr, |d| {
+        d.head_sha = "newsha".into();
+        d.updated_at = Utc::now() + chrono::Duration::minutes(1);
+    });
+    let r = poller.poll_pr(&pr).await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert!(!r.events.is_empty(), "{:?}", r.events);
+}
+
+#[tokio::test]
+async fn only_direct_involvement_is_listed_and_dropouts_are_dropped() {
+    let forge = FakeForge::new("me");
+    let now = Utc::now();
+    let team = PrRef::new("o", "r", 4);
+    forge.set_pr(sample_pr(PrRef::new("o", "r", 1), "me", now));
+    let mut d = sample_pr(PrRef::new("o", "r", 2), "bob", now);
+    d.assignees = vec!["me".into()];
+    forge.set_pr(d);
+    let mut d = sample_pr(PrRef::new("o", "r", 3), "bob", now);
+    d.requested_reviewers = vec!["me".into()];
+    forge.set_pr(d);
+    let mut d = sample_pr(team.clone(), "bob", now);
+    d.requested_teams = vec!["owners".into()];
+    forge.set_pr(d);
+    let mut d = sample_pr(PrRef::new("o", "r", 5), "bob", now);
+    d.body = "cc @me".into();
+    forge.set_pr(d);
+
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    let r = poller.poll().await.unwrap();
+    let mut got: Vec<u64> = r.updated.iter().map(|d| d.pr.number).collect();
+    got.sort();
+    // Mentioned-only (5) is not listed; team requests (4) are.
+    assert_eq!(got, vec![1, 2, 3, 4]);
+
+    // Once the team request is gone, the still-open PR is dropped from state.
+    forge.update_pr(&team, |d| d.requested_teams.clear());
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.dropped, vec![team.clone()]);
+    assert!(!poller.state.seen.contains_key(&team));
+}
+
+#[tokio::test]
+async fn a_deleted_pr_or_repo_is_forgotten_not_retried() {
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "gone-repo", 1);
+    forge.set_pr(sample_pr(pr.clone(), "me", Utc::now()));
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    assert_eq!(poller.poll().await.unwrap().updated.len(), 1);
+
+    // The repo is deleted: no search finds it and its fetch is a 404.
+    forge.remove_pr(&pr);
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.gone, vec![pr.clone()]);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(!poller.state.seen.contains_key(&pr));
+    // Not fetched again.
+    let r = poller.poll().await.unwrap();
+    assert!(r.gone.is_empty() && r.errors.is_empty());
+}
+
+#[test]
+fn not_found_errors_are_recognised() {
+    use orochi_forge::ForgeError;
+    let st = |status| ForgeError::Status {
+        status,
+        url: "u".into(),
+        body: String::new(),
+    };
+    assert!(st(404).is_not_found());
+    assert!(st(410).is_not_found());
+    assert!(!st(500).is_not_found());
+    assert!(ForgeError::Graphql(
+        r#"[{"type":"NOT_FOUND","message":"Could not resolve to a Repository with the name 'o/r'."}]"#.into()
+    )
+    .is_not_found());
+    assert!(!ForgeError::Graphql("boom".into()).is_not_found());
+}

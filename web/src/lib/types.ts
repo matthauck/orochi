@@ -91,7 +91,7 @@ export interface TaskView {
   seen_turn: number | null;
   turn: Turn;
   agent_state: AgentState | null;
-  /** The agent's own end-of-turn verdict (`orch-status:` line); cleared when a new turn starts. */
+  /** The agent's own end-of-turn verdict (`orochi-status:` line); cleared when a new turn starts. */
   agent_status?: AgentStatus | null;
   agent_status_reason?: string | null;
   ship_state?: ShipState | null;
@@ -635,7 +635,7 @@ export interface RulesStatus {
   error: string | null;
 }
 
-export type OrchEvent =
+export type OrochiEvent =
   | { type: 'hello'; version: string; web_build?: string }
   | { type: 'task_updated'; task: TaskView }
   | { type: 'task_removed'; task_id: string }

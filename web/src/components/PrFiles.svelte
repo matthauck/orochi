@@ -42,7 +42,7 @@
   });
 
   // ---- viewed state, persisted per PR; a file's change signature invalidates it ----
-  const vkey = () => `orch.prviewed.${key}`;
+  const vkey = () => `orochi.prviewed.${key}`;
   const load = (): Record<string, string> => { try { return JSON.parse(localStorage.getItem(vkey()) ?? '{}'); } catch { return {}; } };
   let viewed = $state<Record<string, string>>(load());
   $effect(() => { key; viewed = load(); });

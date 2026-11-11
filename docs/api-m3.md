@@ -1,6 +1,6 @@
-# orch API: M3 PR inbox
+# orochi API: M3 PR inbox
 
-Addendum to `docs/api.md` (same conventions: JSON, snake_case, RFC 3339 UTC timestamps, bearer auth, error shape `{"error":{"code","message"}}`, lists returned bare). Wire types live in `orch-core` (`crates/orch-core/src/pr.rs`, `event.rs`, `model.rs`); the daemon side is `crates/orch-daemon/src/{forge,notify}.rs` and `src/api/{prs,forge,people}.rs`.
+Addendum to `docs/api.md` (same conventions: JSON, snake_case, RFC 3339 UTC timestamps, bearer auth, error shape `{"error":{"code","message"}}`, lists returned bare). Wire types live in `orochi-core` (`crates/orochi-core/src/pr.rs`, `event.rs`, `model.rs`); the daemon side is `crates/orochi-daemon/src/{forge,notify}.rs` and `src/api/{prs,forge,people}.rs`.
 
 Everything here is **backward compatible**: existing endpoints keep their shape, only new fields are added. With no `[[forge]]` configured the daemon behaves exactly as in M2 (`/api/prs` is `[]`, `/api/forge/status` is `[]`).
 
@@ -44,7 +44,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 // PrDetailView = PrView fields plus:
 {
   ...PrView,
-  "detail": {                           // forge detail as last fetched (orch-forge `PrDetail`, field names exactly as below)
+  "detail": {                           // forge detail as last fetched (orochi-forge `PrDetail`, field names exactly as below)
     "pr": { "owner": "acme", "repo": "widgets", "number": 42 },
     "title": "...", "body": "markdown", "author": "alice",
     "state": "open", "draft": false,
@@ -185,7 +185,7 @@ Clears both snooze fields. `200 -> PrView` (no-op if not snoozed). Emits `pr_upd
 Request: `{ "kind": "review", "prompt": "optional" }` (`kind`: `review` | `work`; `prompt` optional).
 
 - Requires `repo_id != null` (else `409`, message says to register the repo) and no existing not-done task of the same kind linked to the PR (`409`, message names the task id; use `task_ids` in the PR to navigate).
-- Creates a task with `pr_number` set, title `Review owner/repo#42: <pr title>` (review) or `PR owner/repo#42: <pr title>` (work), leases a slot (queued if none is free, like `POST /api/tasks`), fetches `refs/pull/<n>/head` from `origin` into `refs/orch/pr/<n>` and switches the slot to a local branch at that commit:
+- Creates a task with `pr_number` set, title `Review owner/repo#42: <pr title>` (review) or `PR owner/repo#42: <pr title>` (work), leases a slot (queued if none is free, like `POST /api/tasks`), fetches `refs/pull/<n>/head` from `origin` into `refs/orochi/pr/<n>` and switches the slot to a local branch at that commit:
   - `review`: branch `<branch_prefix>/review-pr-<n>-<slug>`-style unique name (see `branch_prefix`), permission mode = `permission_modes.review`, else the global `permission_mode` (default `auto`).
   - `work`: branch = the PR's `head_ref` when it is a branch of the same repo, so pushes update the PR; permission mode = `permission_modes.work`/`permission_mode`.
 - Default prompt when none is given: for `review`, `[pr_commands] review` rendered for the PR (default `/review-pr <pr url>`, sent as a slash command); when that is set to `""`, a read-only review instruction that names the PR, base ref, and says to produce review findings without modifying files or posting anything; for `work` an instruction to continue work on the PR and address feedback. If the PR has open review feedback it is summarised into the prompt only for `work`.
@@ -253,7 +253,7 @@ Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs
 
 Events are not replayed: refetch `/api/prs`, `/api/inbox`, `/api/forge/status` on (re)connect.
 
-## Config (`~/.config/orch/config.toml`)
+## Config (`~/.config/orochi/config.toml`)
 
 ```toml
 [[forge]]                      # repeat for several forges; absent = no forge integration
@@ -269,13 +269,13 @@ exclude_owners = ["some-org"]    # case-insensitive owner/org logins; default []
                                # Setting it replaces the default; [] is allowed (no exclusion).
 ```
 
-`exclude_owners` is enforced below everything else (`orch-forge`): every search gets `-org:<o> -user:<o>` qualifiers and results/notifications for those owners are dropped; `pr_detail`, `post_review`, `post_reply` and `open_pr` fail with `ForgeError::Excluded` before any HTTP request. The daemon also skips such owners in the PR mirror, rules and webhooks (deliveries are ignored before any re-poll), `POST /api/repos` rejects (400) a remote whose host is a configured forge and whose owner is excluded, and at startup it deletes already-stored PRs, forge events and cached (ETag) responses for those owners.
+`exclude_owners` is enforced below everything else (`orochi-forge`): every search gets `-org:<o> -user:<o>` qualifiers and results/notifications for those owners are dropped; `pr_detail`, `post_review`, `post_reply` and `open_pr` fail with `ForgeError::Excluded` before any HTTP request. The daemon also skips such owners in the PR mirror, rules and webhooks (deliveries are ignored before any re-poll), `POST /api/repos` rejects (400) a remote whose host is a configured forge and whose owner is excluded, and at startup it deletes already-stored PRs, forge events and cached (ETag) responses for those owners.
 
 ```toml
 [notifications]
 backend = "ntfy"               # "ntfy" | "macos" | "none" (default "none")
 ntfy_url = "https://ntfy.sh"   # server base URL (self-hosted OK)
-topic = "orch-my-secret-topic"
+topic = "orochi-my-secret-topic"
 # token = "tk_..."             # sent as `Authorization: Bearer`
 quiet_hours = "22:00-07:00"    # local time, may wrap midnight; pushes in this window are held and delivered as one digest push when it ends (the inbox has them too). Empty/absent = never quiet
 web_base_url = "http://my-box.tailnet.ts.net:7878"   # used for deep links
@@ -294,15 +294,15 @@ The token is never returned by any endpoint.
 
 ## Notifications
 
-Pushes fire on transitions into "my move": a permission is requested; an agent turn ends needing input (`orch-status: needs_input`) or in an error; changes are requested on a PR I authored; checks fail on a PR I authored; a review is requested of me. Nothing is pushed for the first sync of a forge (existing review requests are not announced after a fresh start) or for my own activity.
+Pushes fire on transitions into "my move": a permission is requested; an agent turn ends needing input (`orochi-status: needs_input`) or in an error; changes are requested on a PR I authored; checks fail on a PR I authored; a review is requested of me. Nothing is pushed for the first sync of a forge (existing review requests are not announced after a fresh start) or for my own activity.
 
 - Candidates are collected for `coalesce_secs`; the batch (de-duplicated) is filtered by the per-kind toggles and quiet hours, then sent as ONE push: the single item itself, or a summary ("3 items need you", body = one line per item) for several.
 - Quiet hours: candidates that pass the per-kind toggles but fall inside the window are held, not dropped. Held items are persisted in `<data_dir>/held-notifications.json` (so a restart does not lose them; at most 200, oldest dropped) and, once the window has ended (checked every 30 s, and at daemon start), sent as ONE digest push: a single held item as itself, several as "N items held during quiet hours" (one line each, highest priority, link to the inbox). A failed send is retried on the next check.
 - ntfy request: `POST {ntfy_url}/{topic}`, body = message text, headers `Title`, `Click`, `Priority` (1-5), `Tags` (comma separated), and `Authorization: Bearer <token>` when configured. Non-ASCII header values are RFC 2047 base64-encoded (`=?UTF-8?B?...?=`), which ntfy decodes.
 - Deep links (`Click`): `{web_base_url}/#/task/<task_id>`, `{web_base_url}/#/pr/<forge>/<owner>/<repo>/<number>`, and `{web_base_url}/#/inbox` for summaries. **The web client must route these hash URLs.** Without `web_base_url` no `Click` header is sent.
 - Kinds -> priority/tags: permission 4 `raised_hand`; turn_finished 3 `white_check_mark`; changes_requested 4 `warning`; ci_failed 4 `x`; review_requested 3 `eyes`; team_review_requested 2 `busts_in_silhouette` (off by default). A summary uses the highest priority of its members.
-- Backend `macos` (a daemon running on the Mac itself): uses `terminal-notifier` when it is on PATH (`-title orch -subtitle <title> -message <body> -group <kind+route>`, plus `-open <web_base_url>/<route>` when `web_base_url` is set), else `osascript` with the title and body passed as script arguments (`on run argv` ... `display notification (item 2 of argv) with title "orch" subtitle (item 1 of argv)`), so nothing needs escaping. On other platforms, or with neither binary, it warns once and behaves like `none`.
-- `notification` event: whatever the backend (including `none`), each delivered push (after coalescing, per-kind toggles and quiet hours, including the quiet-hours digest) is also published on the event bus and so sent over `WS /api/events`. `kind` is the notify kind (`permission`, `turn_finished`, `changes_requested`, `ci_failed`, `review_requested`, `team_review_requested`, `rule`) or `"summary"` for a multi-item push; `title`/`body` are the push text; `priority` is 1-5; `route` is the in-app hash route (`#/task/<id>`, `#/pr/<forge>/<owner>/<repo>/<n>`, or `#/inbox` for a summary), independent of `web_base_url`. A failing backend does not stop the event. The web client turns it into a browser Notification while the app is in the background (per-device toggle, command `notify.desktop`; needs https or localhost), and `orch tui` can write an OSC 9 terminal notification (`notify.desktop`).
+- Backend `macos` (a daemon running on the Mac itself): uses `terminal-notifier` when it is on PATH (`-title orochi -subtitle <title> -message <body> -group <kind+route>`, plus `-open <web_base_url>/<route>` when `web_base_url` is set), else `osascript` with the title and body passed as script arguments (`on run argv` ... `display notification (item 2 of argv) with title "orochi" subtitle (item 1 of argv)`), so nothing needs escaping. On other platforms, or with neither binary, it warns once and behaves like `none`.
+- `notification` event: whatever the backend (including `none`), each delivered push (after coalescing, per-kind toggles and quiet hours, including the quiet-hours digest) is also published on the event bus and so sent over `WS /api/events`. `kind` is the notify kind (`permission`, `turn_finished`, `changes_requested`, `ci_failed`, `review_requested`, `team_review_requested`, `rule`) or `"summary"` for a multi-item push; `title`/`body` are the push text; `priority` is 1-5; `route` is the in-app hash route (`#/task/<id>`, `#/pr/<forge>/<owner>/<repo>/<n>`, or `#/inbox` for a summary), independent of `web_base_url`. A failing backend does not stop the event. The web client turns it into a browser Notification while the app is in the background (per-device toggle, command `notify.desktop`; needs https or localhost), and `orochi tui` can write an OSC 9 terminal notification (`notify.desktop`).
 - Permission pushes contain the task title and tool name only (never tool input). Delivery failures are logged and never block the daemon.
 
 ## Implementation notes (no wire deviations)

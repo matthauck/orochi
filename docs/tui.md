@@ -1,18 +1,18 @@
 # Terminal UI
 
 ```sh
-orch tui                         # needs a running daemon (`orch daemon`)
-orch tui --theme light           # auto (default) | dark | light | mono
-orch tui --no-mouse              # keep the terminal's own text selection
-orch tui --dump --keys "g p" # render one frame as text and exit (debugging / scripts)
+orochi tui                         # needs a running daemon (`orochi daemon`)
+orochi tui --theme light           # auto (default) | dark | light | mono
+orochi tui --no-mouse              # keep the terminal's own text selection
+orochi tui --dump --keys "g p" # render one frame as text and exit (debugging / scripts)
 ```
 
-Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), reads the token from the data dir and keeps state live from the `/api/events` WebSocket (reconnects on its own).
+Connects over the daemon's Unix socket (HTTP fallback via `OROCHI_DAEMON_URL`), reads the token from the data dir and keeps state live from the `/api/events` WebSocket (reconnects on its own).
 
 ## Screen
 
 ```
- orch  Inbox 3  Tasks  PRs  Repos  Rules             ⠋ 1 running   synced 2m ago   $5.09   ● live   top bar
+ orochi  Inbox 3  Tasks  PRs  Repos  Rules             ⠋ 1 running   synced 2m ago   $5.09   ● live   top bar
  Agent needs me  3                │  Fix flaky retry test in the scheduler       ● your turn
 ▎ Fix flaky retry test in the…12m │  widgets · fix-flaky-retry-test · 2 turns          $0.02   detail:
   widgets             ● your turn │  Transcript   Diff · base → live              manual       task header
@@ -27,7 +27,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
 - **Rows** take two lines: title and age, then quiet meta (repo, branch, author) and one coloured status word at the right. The row under the cursor has a full-width background bar and an accent `▎`; the open task keeps its `▎` while you read it.
 - **Status line** shows the keys that apply to the focused pane (list, transcript, diff, line mode) plus `space space` palette and `?` help; it also shows the filter and toasts (which fade). **Which-key popup**: after the first key(s) of a multi-key sequence (`g`, `space`, `[`) a bordered box appears at the bottom-right, above the status line, listing each possible next key and its short label (at most 20 characters, e.g. `Address PR`, `Archive / unarchive`; the `label` of the command, else its title; `+N more…` where it leads to further keys; only commands available right now). It updates as you type, and goes away when the sequence completes or breaks, or on `esc` (which cancels only the sequence). A prefix that is not itself a binding waits indefinitely; a prefix that is (so it could fire on its own) still fires after 1 s.
 - **Overlays** (palette, help, pickers, confirmations, inputs) are the only things with borders (rounded); the screen behind is dimmed and the overlay casts a one-cell shadow. Fuzzy matches are highlighted in the palette.
-- **Mouse** (unless `--no-mouse` / `ORCH_TUI_NO_MOUSE`): click a row to open it, click the view names in the top bar and the Transcript / Diff tabs, wheel scrolls the list or the transcript / diff. Hold shift (alt in some terminals) to select text.
+- **Mouse** (unless `--no-mouse` / `OROCHI_TUI_NO_MOUSE`): click a row to open it, click the view names in the top bar and the Transcript / Diff tabs, wheel scrolls the list or the transcript / diff. Hold shift (alt in some terminals) to select text.
 
 ### Layout keys
 
@@ -35,7 +35,7 @@ Connects over the daemon's Unix socket (HTTP fallback via `ORCH_DAEMON_URL`), re
 |---|---|---|
 | `enter`, `z a` | `task.open`, `inbox.toggle_group` | on a collapsible inbox section header ("From your teammates", "Team requests"; they are cursor stops) `enter` or `z a` collapses / expands it (in memory only). The web client uses `z a` for the section under the cursor, and clicking the header |
 | `ctrl-b`, `g b` | `view.toggleList` | hide / show the list (same id and keys as the web client; use `g b` inside tmux, where `ctrl-b` is the prefix): the open task takes the whole width, on the list screen the list does |
-| (palette) | `notify.desktop` | toggle desktop notifications: every daemon `notification` event is also written to the terminal as an OSC 9 notification (`ESC ] 9 ; title: body BEL`, control characters stripped), which iTerm2, Ghostty and WezTerm show as a macOS notification. Off by default; remembered in `~/.config/orch/tui-desktop-notify` (`$XDG_CONFIG_HOME` honoured) |
+| (palette) | `notify.desktop` | toggle desktop notifications: every daemon `notification` event is also written to the terminal as an OSC 9 notification (`ESC ] 9 ; title: body BEL`, control characters stripped), which iTerm2, Ghostty and WezTerm show as a macOS notification. Off by default; remembered in `~/.config/orochi/tui-desktop-notify` (`$XDG_CONFIG_HOME` honoured) |
 | `<` / `>` | `view.listNarrower` / `view.listWider` | resize the list pane by 4 columns |
 | `G` / `gg` / `ge` | `nav.bottom` / `nav.top` | jump to the end / start (the transcript follows new output again at the bottom) |
 | `ctrl-d` / `ctrl-u` | `nav.pageDown` / `nav.pageUp` | half a page |
@@ -52,7 +52,7 @@ A sticky bar at the top of the diff shows the file under the first visible line 
 
 ### Colours
 
-One accent (selection, links, the open item), three status colours (`ok` green, `warn` amber, `err` red), dim for meta, a violet for subagents and `auto` mode. The palette follows the terminal: `--theme auto` (default) reads `COLORFGBG` (dark unless it says the background is light), `--theme dark|light` forces it, `--theme mono` or `NO_COLOR=1` drops colour completely (selection becomes reverse video, meta is dim, nothing else changes). Order of precedence: `--theme`, `ORCH_TUI_THEME`, `tui_theme` in `config.toml`, then auto. 24-bit colour is used where the terminal supports it (`COLORTERM`), else the nearest xterm-256 colour.
+One accent (selection, links, the open item), three status colours (`ok` green, `warn` amber, `err` red), dim for meta, a violet for subagents and `auto` mode. The palette follows the terminal: `--theme auto` (default) reads `COLORFGBG` (dark unless it says the background is light), `--theme dark|light` forces it, `--theme mono` or `NO_COLOR=1` drops colour completely (selection becomes reverse video, meta is dim, nothing else changes). Order of precedence: `--theme`, `OROCHI_TUI_THEME`, `tui_theme` in `config.toml`, then auto. 24-bit colour is used where the terminal supports it (`COLORTERM`), else the nearest xterm-256 colour.
 
 Views: Inbox (agent needs me / my PRs / review requests / watching), Tasks, PRs, Repos, Rules. `g i/t/p/r/u` go to them; `view.groupByRepo` (palette) groups Tasks and PRs by repo. Open a task for the transcript tail (collapsed tool calls, `e` expands), pending permissions (`y` allow, `Y` allow and remember, `x` deny), and a diff pager on tab `2` (built-in colored unified rendering; if `delta` is on PATH each file is piped through it).
 
@@ -92,7 +92,7 @@ When the agent calls `AskUserQuestion` the transcript shows a `▎ question` cal
 
 ## Line comments (steering from the diff)
 
-Same model and endpoints as the web client (`docs/api-m2.md`): comments are anchored to `(snapshot, path, line range, side)` plus the quoted lines, collect as `pending`, and are sent as ONE steering message with `POST /api/tasks/:id/comments/send`. The TUI never composes the message itself: the daemon does (`orch_core::comment::compose_message`, byte-identical to `composeMessage` in `web/src/lib/comments.ts`); the tray preview (`p`) uses that same Rust function.
+Same model and endpoints as the web client (`docs/api-m2.md`): comments are anchored to `(snapshot, path, line range, side)` plus the quoted lines, collect as `pending`, and are sent as ONE steering message with `POST /api/tasks/:id/comments/send`. The TUI never composes the message itself: the daemon does (`orochi_core::comment::compose_message`, byte-identical to `composeMessage` in `web/src/lib/comments.ts`); the tray preview (`p`) uses that same Rust function.
 
 On the diff tab (`2`) `v` or `c` starts **line mode**: a cursor (`▌`) on diff lines and comment cards; `j`/`k`, `ctrl-d/u`, `gg`/`ge`/`G` move it, `[f ]f [h ]h` jump. Deleted lines are `old`-side, everything else `new`-side (as in the web client). A selection stays on one file and side and must be contiguous.
 
@@ -126,7 +126,7 @@ Line mode (and any task with comments) uses the built-in renderer even when `del
 | `e` or `enter` on a rule | `rules.toggle` | enable / disable (`PATCH /api/rules/:name`); invalid rules cannot be enabled |
 | `R` | `rules.reload` | `POST /api/rules/reload` (also reloads by itself on file change); a failed parse keeps the previous rules and is shown in the header |
 
-`orch tui --dump --view rules` renders the view headless.
+`orochi tui --dump --view rules` renders the view headless.
 
 
 ## Messages while the agent works

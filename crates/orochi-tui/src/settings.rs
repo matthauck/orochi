@@ -1,0 +1,308 @@
+//! Pure logic for the permission mode / model / effort picker and the header chips.
+//!
+//! The lists come from `GET /api/options`; when that is unavailable (older daemon, not yet
+//! loaded) the constants from `orochi_core::settings` stand in.
+
+use orochi_core::event::TaskView;
+use orochi_core::settings::{EFFORTS, PERMISSION_MODES, SUGGESTED_MODELS};
+use orochi_core::{Resolved, SettingSource};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingField {
+    Mode,
+    Model,
+    Effort,
+}
+
+impl SettingField {
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingField::Mode => "permission mode",
+            SettingField::Model => "model",
+            SettingField::Effort => "effort",
+        }
+    }
+
+    /// Key in the `PATCH /api/tasks/:id` body.
+    pub fn patch_key(self) -> &'static str {
+        match self {
+            SettingField::Mode => "permission_mode",
+            SettingField::Model => "model",
+            SettingField::Effort => "effort",
+        }
+    }
+
+    /// The command id that opens the picker.
+    pub fn command(self) -> &'static str {
+        match self {
+            SettingField::Mode => "task.set_mode",
+            SettingField::Model => "task.set_model",
+            SettingField::Effort => "task.set_effort",
+        }
+    }
+
+    pub fn resolved(self, t: &TaskView) -> Option<&Resolved> {
+        let e = t.effective.as_ref()?;
+        Some(match self {
+            SettingField::Mode => &e.permission_mode,
+            SettingField::Model => &e.model,
+            SettingField::Effort => &e.effort,
+        })
+    }
+}
+
+/// How risky a mode is, for colouring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Risk {
+    Normal,
+    Auto,
+    Dangerous,
+}
+
+pub fn mode_risk(id: &str) -> Risk {
+    match id {
+        "auto" => Risk::Auto,
+        "bypassPermissions" => Risk::Dangerous,
+        _ => Risk::Normal,
+    }
+}
+
+/// One row of the picker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    /// `None` = clear back to the configured default.
+    pub value: Option<String>,
+    pub label: String,
+    pub note: String,
+    pub risk: Risk,
+    pub enabled: bool,
+    /// The "type a model name" row.
+    pub custom: bool,
+}
+
+fn source_word(s: SettingSource) -> &'static str {
+    match s {
+        SettingSource::Task => "task",
+        SettingSource::Kind => "kind default",
+        SettingSource::Global => "config",
+        SettingSource::Default => "claude default",
+    }
+}
+
+/// `value (source)` for the header and the default row.
+pub fn describe(r: &Resolved) -> String {
+    format!(
+        "{} ({})",
+        r.value.as_deref().unwrap_or("Claude Code default"),
+        source_word(r.source)
+    )
+}
+
+/// Compact header text: `mode auto · model sonnet · effort low`, with `*` after values set on
+/// the task itself.
+pub fn header_chips(t: &TaskView) -> Option<String> {
+    let e = t.effective.as_ref()?;
+    let one = |name: &str, r: &Resolved| {
+        let star = if r.source == SettingSource::Task {
+            "*"
+        } else {
+            ""
+        };
+        format!("{name} {}{star}", r.value.as_deref().unwrap_or("default"))
+    };
+    Some(format!(
+        "{} · {} · {}",
+        one("mode", &e.permission_mode),
+        one("model", &e.model),
+        one("effort", &e.effort)
+    ))
+}
+
+/// Rows for `field`. Row 0 is always "Default (…)" with what the default currently resolves to
+/// for this task's kind (from `options.defaults`).
+pub fn choices(field: SettingField, kind: &str, options: Option<&Value>) -> Vec<Choice> {
+    let key = field.patch_key();
+    let default_label = options
+        .and_then(|o| o.pointer(&format!("/defaults/{kind}/{key}/value")))
+        .and_then(Value::as_str)
+        .map_or("Claude Code default".to_string(), str::to_string);
+    let mut out = vec![Choice {
+        value: None,
+        label: format!("Default ({default_label})"),
+        note: "use the configured default".into(),
+        risk: Risk::Normal,
+        enabled: true,
+        custom: false,
+    }];
+    let row = |v: &str, note: &str, risk, enabled| Choice {
+        value: Some(v.to_string()),
+        label: v.to_string(),
+        note: note.to_string(),
+        risk,
+        enabled,
+        custom: false,
+    };
+    match field {
+        SettingField::Mode => {
+            let listed = options
+                .and_then(|o| o.get("permission_modes"))
+                .and_then(Value::as_array);
+            match listed {
+                Some(modes) => {
+                    for m in modes {
+                        let id = m["id"].as_str().unwrap_or_default();
+                        let risk = match m["risk"].as_str() {
+                            Some("auto") => Risk::Auto,
+                            Some("dangerous") => Risk::Dangerous,
+                            _ => Risk::Normal,
+                        };
+                        let mut note = m["description"].as_str().unwrap_or_default().to_string();
+                        let enabled = m["enabled"].as_bool().unwrap_or(true);
+                        if !enabled {
+                            note = "disabled: set allow_bypass_permissions in the config".into();
+                        }
+                        out.push(row(id, &note, risk, enabled));
+                    }
+                }
+                None => {
+                    for id in PERMISSION_MODES {
+                        let risk = mode_risk(id);
+                        out.push(row(id, "", risk, risk != Risk::Dangerous));
+                    }
+                }
+            }
+        }
+        SettingField::Effort => {
+            let listed: Vec<String> = options
+                .and_then(|o| o.get("efforts"))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_else(|| EFFORTS.iter().map(|s| s.to_string()).collect());
+            for e in listed {
+                out.push(row(&e, "", Risk::Normal, true));
+            }
+        }
+        SettingField::Model => {
+            let listed: Vec<String> = options
+                .and_then(|o| o.get("suggested_models"))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_else(|| SUGGESTED_MODELS.iter().map(|s| s.to_string()).collect());
+            for mdl in listed {
+                out.push(row(&mdl, "alias", Risk::Normal, true));
+            }
+            out.push(Choice {
+                value: None,
+                label: "Other…".into(),
+                note: "type a full model name".into(),
+                risk: Risk::Normal,
+                enabled: true,
+                custom: true,
+            });
+        }
+    }
+    out
+}
+
+/// Index of the row matching the task's own value (so the picker opens on it).
+pub fn current_index(rows: &[Choice], own: Option<&str>) -> usize {
+    match own {
+        None => 0,
+        Some(v) => rows
+            .iter()
+            .position(|r| r.value.as_deref() == Some(v))
+            .or_else(|| rows.iter().position(|r| r.custom))
+            .unwrap_or(0),
+    }
+}
+
+/// The task's own (task-level) value for a field, if set.
+pub fn own_value(field: SettingField, t: &TaskView) -> Option<&str> {
+    match field {
+        SettingField::Mode => t.task.permission_mode.as_deref(),
+        SettingField::Model => t.task.model.as_deref(),
+        SettingField::Effort => t.task.effort.as_deref(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn opts() -> Value {
+        json!({
+            "permission_modes": [
+                {"id": "manual", "description": "asks", "risk": "normal", "enabled": true},
+                {"id": "auto", "description": "classifier", "risk": "auto", "enabled": true},
+                {"id": "bypassPermissions", "description": "danger", "risk": "dangerous", "enabled": false},
+            ],
+            "efforts": ["low", "high"],
+            "suggested_models": ["sonnet", "haiku"],
+            "defaults": {"work": {
+                "permission_mode": {"value": "manual", "source": "global"},
+                "model": {"value": "sonnet", "source": "global"},
+                "effort": {"value": null, "source": "default"},
+            }},
+        })
+    }
+
+    #[test]
+    fn default_row_shows_what_the_default_resolves_to() {
+        let o = opts();
+        let r = choices(SettingField::Model, "work", Some(&o));
+        assert_eq!(r[0].label, "Default (sonnet)");
+        assert_eq!(r[0].value, None);
+        let r = choices(SettingField::Effort, "work", Some(&o));
+        assert_eq!(r[0].label, "Default (Claude Code default)");
+        assert_eq!(
+            r.iter()
+                .filter_map(|c| c.value.as_deref())
+                .collect::<Vec<_>>(),
+            ["low", "high"]
+        );
+    }
+
+    #[test]
+    fn modes_carry_risk_and_enabled_and_fall_back_to_constants() {
+        let o = opts();
+        let r = choices(SettingField::Mode, "work", Some(&o));
+        assert_eq!(r[2].risk, Risk::Auto);
+        assert!(!r[3].enabled);
+        assert_eq!(r[3].risk, Risk::Dangerous);
+        let fb = choices(SettingField::Mode, "work", None);
+        assert_eq!(fb[0].label, "Default (Claude Code default)");
+        assert!(fb.iter().any(|c| c.value.as_deref() == Some("auto")));
+        assert!(
+            !fb.iter()
+                .find(|c| c.value.as_deref() == Some("bypassPermissions"))
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn model_has_an_other_row_and_current_index_finds_custom_names() {
+        let r = choices(SettingField::Model, "work", None);
+        assert!(r.last().unwrap().custom);
+        assert_eq!(current_index(&r, None), 0);
+        assert_eq!(current_index(&r, Some("haiku")), 4);
+        assert_eq!(current_index(&r, Some("claude-x-1")), r.len() - 1);
+    }
+
+    #[test]
+    fn commands_and_keys_match_the_web() {
+        assert_eq!(SettingField::Mode.command(), "task.set_mode");
+        assert_eq!(SettingField::Effort.patch_key(), "effort");
+        assert_eq!(mode_risk("auto"), Risk::Auto);
+    }
+}

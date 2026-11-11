@@ -1,0 +1,1709 @@
+use crate::*;
+use orochi_core::*;
+use serde_json::json;
+use std::collections::HashSet;
+
+async fn setup() -> (Store, Repo) {
+    let s = Store::open_in_memory().await.unwrap();
+    let repo = mk_repo(&s, "a", "git@x:o/a.git").await;
+    (s, repo)
+}
+
+async fn mk_repo(s: &Store, name: &str, url: &str) -> Repo {
+    let repo = Repo {
+        id: RepoId::new(),
+        name: name.into(),
+        full_name: Some(format!("o/{name}")),
+        root_path: format!("/r/{name}").into(),
+        bare_path: format!("/r/{name}/.bare").into(),
+        remote_url: url.into(),
+        default_branch: "main".into(),
+        forge_id: None,
+        pool_size: 3,
+        created_at: now(),
+        clone: None,
+    };
+    s.insert_repo(&repo).await.unwrap();
+    repo
+}
+
+async fn mk_slots(s: &Store, repo: &Repo, n: usize) -> Vec<Slot> {
+    let mut v = vec![];
+    for i in 0..n {
+        let slot = Slot {
+            id: SlotId::new(),
+            repo_id: repo.id.clone(),
+            name: format!("{i:02}"),
+            path: format!("/r/wt/{i:02}").into(),
+            state: SlotState::Free,
+            leased_task: None,
+            last_reset: None,
+        };
+        s.insert_slot(&slot).await.unwrap();
+        v.push(slot);
+    }
+    v
+}
+
+async fn mk_task(s: &Store, repo: &Repo, title: &str) -> Task {
+    s.create_task(&NewTask::new(repo.id.clone(), title, TaskKind::Work))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn repos_crud_and_conflict() {
+    let (s, repo) = setup().await;
+    assert_eq!(s.get_repo(&repo.id).await.unwrap(), repo);
+    assert_eq!(s.list_repos().await.unwrap().len(), 1);
+    assert!(s
+        .find_repo_by_remote("git@x:o/a.git")
+        .await
+        .unwrap()
+        .is_some());
+    let dup = Repo {
+        id: RepoId::new(),
+        ..repo.clone()
+    };
+    assert!(matches!(
+        s.insert_repo(&dup).await,
+        Err(StoreError::Conflict(_))
+    ));
+    s.set_repo_pool_size(&repo.id, 5).await.unwrap();
+    assert_eq!(s.get_repo(&repo.id).await.unwrap().pool_size, 5);
+
+    // clone state: set, read back, finish, delete
+    let failed = orochi_core::RepoClone {
+        state: orochi_core::CloneState::Failed,
+        phase: None,
+        message: None,
+        percent: None,
+        error: Some("boom".into()),
+        started_at: now(),
+    };
+    s.set_repo_clone(&repo.id, Some(&failed)).await.unwrap();
+    let got = s.get_repo(&repo.id).await.unwrap().clone.unwrap();
+    assert_eq!(got.state, orochi_core::CloneState::Failed);
+    assert_eq!(got.error.as_deref(), Some("boom"));
+    s.finish_repo_clone(&repo.id, "trunk").await.unwrap();
+    let got = s.get_repo(&repo.id).await.unwrap();
+    assert!(got.clone.is_none());
+    assert_eq!(got.default_branch, "trunk");
+    assert!(!s.repo_has_tasks(&repo.id).await.unwrap());
+    s.delete_repo(&repo.id).await.unwrap();
+    assert!(s.find_repo(&repo.id).await.unwrap().is_none());
+    assert!(matches!(
+        s.delete_repo(&repo.id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    s.insert_repo(&repo).await.unwrap();
+    assert!(matches!(
+        s.get_repo(&RepoId::new()).await,
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn slot_lease_release_and_dirty() {
+    let (s, repo) = setup().await;
+    mk_slots(&s, &repo, 2).await;
+    let (t1, t2, t3) = (
+        mk_task(&s, &repo, "1").await,
+        mk_task(&s, &repo, "2").await,
+        mk_task(&s, &repo, "3").await,
+    );
+    let a = s.lease_free_slot(&repo.id, &t1.id).await.unwrap().unwrap();
+    assert_eq!(a.name, "00");
+    assert_eq!(a.state, SlotState::Leased);
+    assert_eq!(a.leased_task, Some(t1.id.clone()));
+    let b = s.lease_free_slot(&repo.id, &t2.id).await.unwrap().unwrap();
+    assert_eq!(b.name, "01");
+    assert!(s.lease_free_slot(&repo.id, &t3.id).await.unwrap().is_none());
+    assert_eq!(s.slot_for_task(&t1.id).await.unwrap().unwrap().id, a.id);
+
+    // Release dirty, then it is only leasable via the dirty path.
+    let r = s.release_slot(&a.id, false).await.unwrap();
+    assert_eq!(r.state, SlotState::Dirty);
+    assert!(r.leased_task.is_none());
+    assert!(s.lease_free_slot(&repo.id, &t3.id).await.unwrap().is_none());
+    let d = s
+        .lease_oldest_dirty_slot(&repo.id, &t3.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(d.id, a.id);
+
+    // Release clean.
+    let f = s.release_slot(&b.id, true).await.unwrap();
+    assert_eq!(f.state, SlotState::Free);
+    assert!(f.last_reset.is_some());
+    s.mark_slot_dirty(&b.id).await.unwrap();
+    assert_eq!(s.get_slot(&b.id).await.unwrap().state, SlotState::Dirty);
+    assert_eq!(s.list_slots(&repo.id).await.unwrap().len(), 2);
+}
+
+async fn contention(s: Store) {
+    let repo = mk_repo(&s, "c", "git@x:o/c.git").await;
+    mk_slots(&s, &repo, 3).await;
+    let mut tasks = vec![];
+    for i in 0..10 {
+        tasks.push(mk_task(&s, &repo, &format!("t{i}")).await);
+    }
+    let mut hs = vec![];
+    for t in tasks {
+        let s = s.clone();
+        let rid = repo.id.clone();
+        hs.push(tokio::spawn(async move {
+            s.lease_free_slot(&rid, &t.id).await.unwrap()
+        }));
+    }
+    let mut got = vec![];
+    for h in hs {
+        if let Some(slot) = h.await.unwrap() {
+            got.push(slot.id);
+        }
+    }
+    assert_eq!(got.len(), 3, "exactly pool_size leases succeed");
+    assert_eq!(got.iter().collect::<HashSet<_>>().len(), 3, "all distinct");
+}
+
+#[tokio::test]
+async fn slot_lease_contention_in_memory() {
+    contention(Store::open_in_memory().await.unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slot_lease_contention_file_db_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(&dir.path().join("sub/orochi.db"))
+        .await
+        .unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "wal");
+    contention(s.clone()).await;
+    // Reopen: migrations are idempotent and data persists.
+    drop(s);
+    let s2 = Store::open(&dir.path().join("sub/orochi.db"))
+        .await
+        .unwrap();
+    assert_eq!(s2.list_repos().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn task_create_patch_list() {
+    let (s, repo) = setup().await;
+    let slots = mk_slots(&s, &repo, 1).await;
+    let t = mk_task(&s, &repo, "fix").await;
+    assert_eq!(t.kind, TaskKind::Work);
+    assert!(t.slot_id.is_none() && t.done_at.is_none());
+
+    let t2 = s
+        .update_task(
+            &t.id,
+            &TaskPatch {
+                slot_id: Some(Some(slots[0].id.clone())),
+                branch: Some(Some("me/fix".into())),
+                base_commit: Some(Some("abc123".into())),
+                seen_turn: Some(Some(2)),
+                pr_number: Some(Some(42)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t2.slot_id, Some(slots[0].id.clone()));
+    assert_eq!(t2.branch.as_deref(), Some("me/fix"));
+    assert_eq!(t2.base_commit.as_deref(), Some("abc123"));
+    assert_eq!((t2.seen_turn, t2.pr_number), (Some(2), Some(42)));
+    assert!(t2.updated_at >= t.updated_at);
+
+    // Unset one field, leave others.
+    let t3 = s
+        .update_task(
+            &t.id,
+            &TaskPatch {
+                branch: Some(None),
+                title: Some("renamed".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(t3.branch.is_none());
+    assert_eq!(t3.base_commit.as_deref(), Some("abc123"));
+    assert_eq!(t3.title, "renamed");
+
+    let other = mk_task(&s, &repo, "other").await;
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.repo_name.as_deref(), Some("a"));
+    assert_eq!(v.slot_name.as_deref(), Some("00"));
+
+    // done hides from default list.
+    s.update_task(
+        &other.id,
+        &TaskPatch {
+            done_at: Some(Some(now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let def = s.list_task_views(&TaskFilter::default()).await.unwrap();
+    assert_eq!(def.len(), 1);
+    let all = s
+        .list_task_views(&TaskFilter {
+            include_done: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        all.iter().find(|v| v.task.id == other.id).unwrap().turn,
+        Turn::Nobody
+    );
+    assert!(matches!(
+        s.get_task(&TaskId::new()).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        s.update_task(&TaskId::new(), &TaskPatch::default()).await,
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn sessions_state_usage_and_active() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    let t_done = mk_task(&s, &repo, "d").await;
+    let sess = s.create_session(&t.id, "claude").await.unwrap();
+    assert_eq!(sess.state, AgentState::Idle);
+    let sess_done = s.create_session(&t_done.id, "claude").await.unwrap();
+    s.set_harness_session_id(&sess.id, "h-123").await.unwrap();
+    let r = s
+        .update_session_state(&sess.id, AgentState::Running)
+        .await
+        .unwrap();
+    assert_eq!(r.state, AgentState::Running);
+    assert_eq!(r.harness_session_id.as_deref(), Some("h-123"));
+
+    let u = Usage {
+        input_tokens: 10,
+        output_tokens: 5,
+        cache_read_tokens: 3,
+        cache_creation_tokens: 1,
+        cost_usd: 0.25,
+    };
+    s.add_session_usage(&sess.id, &u).await.unwrap();
+    let after = s.add_session_usage(&sess.id, &u).await.unwrap();
+    assert_eq!(after.usage.input_tokens, 20);
+    assert_eq!(after.usage.cache_read_tokens, 6);
+    assert!((after.usage.cost_usd - 0.5).abs() < 1e-9);
+    s.add_session_usage(&sess_done.id, &u).await.unwrap();
+
+    // Active = not stopped & task not done.
+    assert_eq!(s.list_active_sessions().await.unwrap().len(), 2);
+    s.update_task(
+        &t_done.id,
+        &TaskPatch {
+            done_at: Some(Some(now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let act = s.list_active_sessions().await.unwrap();
+    assert_eq!(act.len(), 1);
+    assert_eq!(act[0].id, sess.id);
+    let stopped = s
+        .update_session_state(&sess.id, AgentState::Stopped)
+        .await
+        .unwrap();
+    assert!(stopped.ended_at.is_some());
+    assert!(s.list_active_sessions().await.unwrap().is_empty());
+    assert_eq!(
+        s.latest_session_for_task(&t.id).await.unwrap().unwrap().id,
+        sess.id
+    );
+
+    // Daily totals: 2 sessions, 3 uses.
+    let rep = s.usage_report(30).await.unwrap();
+    assert_eq!(rep.days.len(), 1);
+    assert_eq!(rep.days[0].sessions, 2);
+    assert_eq!(rep.days[0].input_tokens, 30);
+    assert_eq!(rep.total.output_tokens, 15);
+    assert!((rep.total.cost_usd - 0.75).abs() < 1e-9);
+    assert_eq!(rep.days[0].date.len(), 10);
+}
+
+#[tokio::test]
+async fn turns_record_and_list() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    assert_eq!(s.next_turn_number(&t.id).await.unwrap(), 1);
+    for n in 1..=2u32 {
+        s.record_turn(&TurnRecord {
+            n,
+            task_id: t.id.clone(),
+            session_id: None,
+            snapshot_ref: Some(format!("sha{n}")),
+            summary: Some(format!("turn {n}")),
+            files_touched: vec!["src/a.rs".into(), format!("b{n}.rs")],
+            usage: Usage {
+                input_tokens: n as u64,
+                ..Default::default()
+            },
+            created_at: now(),
+            prompt: (n == 2).then(|| "fix the bug".to_string()),
+            stats: (n == 2).then_some(orochi_core::DiffStats {
+                files: 2,
+                additions: 10,
+                deletions: 3,
+            }),
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(s.next_turn_number(&t.id).await.unwrap(), 3);
+    let ts = s.list_turns(&t.id).await.unwrap();
+    assert_eq!(ts.len(), 2);
+    assert_eq!(ts[1].files_touched, vec!["src/a.rs", "b2.rs"]);
+    assert_eq!(ts[1].snapshot_ref.as_deref(), Some("sha2"));
+    assert_eq!(s.latest_turn(&t.id).await.unwrap().unwrap().n, 2);
+    assert_eq!(ts[0].prompt, None);
+    assert_eq!(ts[0].stats, None);
+    assert_eq!(ts[1].prompt.as_deref(), Some("fix the bug"));
+    assert_eq!(
+        ts[1].stats,
+        Some(orochi_core::DiffStats {
+            files: 2,
+            additions: 10,
+            deletions: 3
+        })
+    );
+    assert!(s.get_turn(&t.id, 9).await.unwrap().is_none());
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().turn_count, 2);
+}
+
+#[tokio::test]
+async fn transcript_append_upsert_list() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    let t2 = mk_task(&s, &repo, "t2").await;
+    let e1 = s
+        .append_transcript(
+            &t.id,
+            None,
+            TranscriptKind::UserMessage {
+                text: "hi".into(),
+                queued: false,
+                withdrawn: false,
+                steered: false,
+                attachments: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(e1.seq, 1);
+    let partial = |text: &str, p: bool| TranscriptKind::AssistantText {
+        message_id: "m1".into(),
+        text: text.into(),
+        partial: p,
+    };
+    let mut e2 = s
+        .append_transcript(&t.id, None, partial("he", true))
+        .await
+        .unwrap();
+    assert_eq!(e2.seq, 2);
+    // seq is per task
+    assert_eq!(
+        s.append_transcript(&t2.id, None, partial("x", false))
+            .await
+            .unwrap()
+            .seq,
+        1
+    );
+    // Streaming growth: same seq replaced.
+    let found = s.find_assistant_entry(&t.id, "m1").await.unwrap().unwrap();
+    assert_eq!(found.seq, 2);
+    e2.kind = partial("hello wor", true);
+    s.upsert_transcript(&e2).await.unwrap();
+    e2.kind = partial("hello world", false);
+    s.upsert_transcript(&e2).await.unwrap();
+    let all = s.list_transcript(&t.id, 0, None).await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1], e2);
+    // Upsert at a fresh seq also works, and append continues after it.
+    let mut e9 = e2.clone();
+    e9.seq = 9;
+    s.upsert_transcript(&e9).await.unwrap();
+    assert_eq!(s.last_transcript_seq(&t.id).await.unwrap(), 9);
+    let e10 = s
+        .append_transcript(
+            &t.id,
+            None,
+            TranscriptKind::ToolUse {
+                tool_use_id: "tu".into(),
+                name: "Bash".into(),
+                input: json!({"command":"ls"}),
+                parent_tool_use_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(e10.seq, 10);
+    // after / limit
+    let tail = s.list_transcript(&t.id, 2, None).await.unwrap();
+    assert_eq!(tail.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![9, 10]);
+    let lim = s.list_transcript(&t.id, 0, Some(1)).await.unwrap();
+    assert_eq!(lim.len(), 1);
+    assert_eq!(
+        s.get_transcript_entry(&t.id, 10).await.unwrap().unwrap(),
+        e10
+    );
+}
+
+#[tokio::test]
+async fn permissions_flow_and_inbox() {
+    let (s, repo) = setup().await;
+    let slots = mk_slots(&s, &repo, 2).await;
+    let mut nt = NewTask::new(repo.id.clone(), "needs perm", TaskKind::Work);
+    nt.slot_id = Some(slots[0].id.clone());
+    let t = s.create_task(&nt).await.unwrap();
+    let sess = s.create_session(&t.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, AgentState::Running)
+        .await
+        .unwrap();
+    // Running with a slot: agent's turn, empty inbox.
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().turn, Turn::Agent);
+    assert!(s.inbox().await.unwrap().is_empty());
+
+    let p = s
+        .create_permission(
+            &t.id,
+            &sess.id,
+            "Bash",
+            Some("toolu_1"),
+            &json!({"command":"rm x"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s.list_pending_permissions().await.unwrap(), vec![p.clone()]);
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!((v.turn, v.pending_permissions), (Turn::Me, 1));
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].kind, InboxKind::Permission);
+    assert_eq!(inbox[0].permission_id, Some(p.id.clone()));
+    assert_eq!(inbox[0].since, p.requested_at);
+
+    let rec = s
+        .resolve_permission(&p.id, Decision::Deny, Some("nope"))
+        .await
+        .unwrap();
+    assert_eq!(rec.decision, Some(Decision::Deny));
+    assert_eq!(rec.message.as_deref(), Some("nope"));
+    assert_eq!(rec.permission.input, json!({"command":"rm x"}));
+    assert!(rec.resolved_at.is_some());
+    assert!(s.list_pending_permissions().await.unwrap().is_empty());
+    assert!(matches!(
+        s.resolve_permission(&p.id, Decision::Allow, None).await,
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        s.resolve_permission(&PermissionId::new(), Decision::Allow, None)
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+
+    // deny_pending_for_session
+    s.create_permission(&t.id, &sess.id, "Edit", None, &json!({}))
+        .await
+        .unwrap();
+    let denied = s
+        .deny_pending_for_session(&sess.id, "disconnected")
+        .await
+        .unwrap();
+    assert_eq!(denied.len(), 1);
+
+    // Allowlist
+    s.add_allow_rule(&t.id, "Bash", Some("ls")).await.unwrap();
+    s.add_allow_rule(&t.id, "Bash", Some("ls")).await.unwrap();
+    s.add_allow_rule(&t.id, "Read", None).await.unwrap();
+    s.add_allow_rule(&t.id, "Read", None).await.unwrap();
+    assert_eq!(s.list_allow_rules(&t.id).await.unwrap().len(), 2);
+    assert!(s.is_allowed(&t.id, "Bash", Some("ls")).await.unwrap());
+    assert!(!s.is_allowed(&t.id, "Bash", Some("rm")).await.unwrap());
+    assert!(s.is_allowed(&t.id, "Read", Some("anything")).await.unwrap());
+
+    // Inbox ordering + kinds + snooze: idle task (turn finished) and errored task.
+    let mut nt2 = NewTask::new(repo.id.clone(), "finished", TaskKind::Work);
+    nt2.slot_id = Some(slots[1].id.clone());
+    let fin = s.create_task(&nt2).await.unwrap();
+    let fs = s.create_session(&fin.id, "claude").await.unwrap();
+    // Idle is not an inbox item (it stays on the task list).
+    s.update_session_state(&fs.id, AgentState::Idle)
+        .await
+        .unwrap();
+    s.update_session_state(&sess.id, AgentState::Errored)
+        .await
+        .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].kind, InboxKind::Error);
+    // WaitingInput is.
+    s.update_session_state(&fs.id, AgentState::WaitingInput)
+        .await
+        .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 2);
+    assert!(inbox[0].since <= inbox[1].since);
+    let kinds: HashSet<_> = inbox.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        HashSet::from([InboxKind::Error, InboxKind::TurnFinished])
+    );
+    s.update_task(
+        &fin.id,
+        &TaskPatch {
+            snoozed_until: Some(Some(now() + chrono::Duration::hours(1))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 1);
+    // A task without a session is my move on the task list but not an inbox item.
+    mk_task(&s, &repo, "queued").await;
+    assert_eq!(s.inbox().await.unwrap().len(), 1);
+    let me = s
+        .list_task_views(&TaskFilter {
+            turn: Some(Turn::Me),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(me.len(), 3);
+}
+
+#[tokio::test]
+async fn audit_log_append_only_listing() {
+    let (s, _) = setup().await;
+    let a = s
+        .append_audit(
+            "permission_resolved",
+            Some("perm1"),
+            &json!({"decision":"allow"}),
+        )
+        .await
+        .unwrap();
+    let b = s
+        .append_audit("rule_fired", None, &json!(null))
+        .await
+        .unwrap();
+    assert!(b > a);
+    let all = s.list_audit(None, 10).await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].kind, "rule_fired");
+    assert_eq!(all[1].detail, json!({"decision":"allow"}));
+    assert_eq!(all[1].subject.as_deref(), Some("perm1"));
+    assert_eq!(s.list_audit(Some("rule_fired"), 10).await.unwrap().len(), 1);
+    assert_eq!(s.list_audit(None, 1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn foreign_keys_enforced() {
+    let (s, _) = setup().await;
+    let bad = s
+        .create_task(&NewTask::new(RepoId::new(), "x", TaskKind::Work))
+        .await;
+    assert!(bad.is_err());
+}
+
+fn mk_comment(task: &Task, line: u32, created: Timestamp) -> Comment {
+    Comment {
+        id: CommentId::new(),
+        task_id: task.id.clone(),
+        anchor: CommentAnchor {
+            snapshot: "live".into(),
+            turn: None,
+            path: "src/a.rs".into(),
+            start_line: line,
+            end_line: line + 1,
+            side: CommentSide::New,
+        },
+        quote: vec!["fn a() {".into(), "}".into()],
+        body: "fix".into(),
+        status: CommentStatus::Pending,
+        reply_to: None,
+        author: orochi_core::CommentAuthor::User,
+        created_at: created,
+        sent_at: None,
+        sent_in_turn: None,
+        outdated: false,
+        lines_changed_since_sent: false,
+        current_start_line: Some(line),
+        current_end_line: Some(line + 1),
+    }
+}
+
+#[tokio::test]
+async fn comments_crud() {
+    let (s, repo) = setup().await;
+    let t1 = mk_task(&s, &repo, "one").await;
+    let t2 = mk_task(&s, &repo, "two").await;
+    let t0 = now();
+    let a = mk_comment(&t1, 5, t0);
+    let mut b = mk_comment(&t1, 9, t0 + chrono::Duration::seconds(1));
+    b.reply_to = Some(a.id.clone());
+    let other = mk_comment(&t2, 1, t0);
+    for c in [&b, &a, &other] {
+        s.insert_comment(c).await.unwrap();
+    }
+    assert_eq!(s.get_comment(&t1.id, &a.id).await.unwrap(), a);
+    // wrong task -> not found
+    assert!(matches!(
+        s.get_comment(&t2.id, &a.id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    let all = s.list_comments(&t1.id, None).await.unwrap();
+    assert_eq!(
+        all.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        vec![a.id.clone(), b.id.clone()]
+    );
+    assert_eq!(all[1].reply_to.as_ref(), Some(&a.id));
+
+    let mut a2 = a.clone();
+    a2.status = CommentStatus::Sent;
+    a2.sent_at = Some(now());
+    a2.sent_in_turn = Some(2);
+    a2.outdated = true;
+    a2.lines_changed_since_sent = true;
+    a2.current_start_line = None;
+    a2.current_end_line = None;
+    a2.body = "changed".into();
+    s.save_comment(&a2).await.unwrap();
+    assert_eq!(s.get_comment(&t1.id, &a.id).await.unwrap(), a2);
+    let pending = s
+        .list_comments(&t1.id, Some(CommentStatus::Pending))
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, b.id);
+    assert_eq!(
+        s.list_comments(&t1.id, Some(CommentStatus::Sent))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    s.delete_comment(&t1.id, &b.id).await.unwrap();
+    assert!(matches!(
+        s.delete_comment(&t1.id, &b.id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert_eq!(s.list_comments(&t1.id, None).await.unwrap().len(), 1);
+    assert_eq!(s.list_comments(&t2.id, None).await.unwrap().len(), 1);
+}
+
+fn mk_pr(owner: &str, repo: &str, n: u64, author: &str, role: PrRole) -> PullRequest {
+    PullRequest {
+        forge: "github".into(),
+        owner: owner.into(),
+        repo: repo.into(),
+        number: n,
+        title: format!("pr {n}"),
+        author: author.into(),
+        my_role: role,
+        state: PrState::Open,
+        draft: false,
+        review_state: ReviewDecision::None,
+        ci_state: CiState::None,
+        review_requested: false,
+        requested_teams: vec![],
+        html_url: format!("https://x/{owner}/{repo}/pull/{n}"),
+        head_sha: "abc".into(),
+        head_ref: "feat".into(),
+        base_ref: "main".into(),
+        last_activity: now(),
+        attention_since: None,
+        last_seen: None,
+        snoozed_until: None,
+        snooze_until_activity: false,
+    }
+}
+
+#[tokio::test]
+async fn pr_mirror_upsert_keeps_user_columns() {
+    let (s, _) = setup().await;
+    let mut p = mk_pr("Acme", "Widgets", 1, "alice", PrRole::Reviewer);
+    p.review_requested = true;
+    p.attention_since = Some(now());
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p.clone(),
+            detail: json!({"title": "v1"}),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    // Case-insensitive lookup.
+    let key = PrKey::new("github", "acme", "widgets", 1);
+    let got = s.get_pr_row(&key).await.unwrap();
+    assert_eq!(got.pr.title, "pr 1");
+    assert_eq!(got.detail["title"], "v1");
+
+    let seen = now();
+    s.set_pr_seen(&key, Some(seen)).await.unwrap();
+    s.set_pr_snooze(&key, None, true).await.unwrap();
+
+    // A poll update keeps last_seen and snooze...
+    let mut p2 = p.clone();
+    p2.title = "renamed".into();
+    p2.last_seen = None;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p2.clone(),
+            detail: json!({"title": "v2"}),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    let got = s.get_pr(&key).await.unwrap();
+    assert_eq!(got.title, "renamed");
+    assert_eq!(got.last_seen, Some(seen));
+    assert!(got.snooze_until_activity);
+    // ...and wake clears the until-activity snooze.
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p2,
+            detail: json!(null),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    let got = s.get_pr(&key).await.unwrap();
+    assert!(!got.snooze_until_activity);
+    assert!(got.snoozed_until.is_none());
+    assert_eq!(s.list_pr_details("github").await.unwrap().len(), 1);
+    assert_eq!(s.count_open_prs("github").await.unwrap(), 1);
+    assert!(matches!(
+        s.set_pr_seen(&PrKey::new("github", "x", "y", 9), None)
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn people_tags_roundtrip() {
+    let (s, _) = setup().await;
+    assert!(s.list_people().await.unwrap().is_empty());
+    let p = s
+        .set_person_tags(
+            "@Alice",
+            &[PersonTag::Watch, PersonTag::Watch, PersonTag::Priority],
+        )
+        .await
+        .unwrap();
+    assert_eq!(p.login, "alice");
+    assert_eq!(p.tags, vec![PersonTag::Watch, PersonTag::Priority]);
+    s.set_person_tags("bob", &[PersonTag::Mute]).await.unwrap();
+    let all = s.list_people().await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].login, "alice");
+    s.set_person_tags("alice", &[]).await.unwrap();
+    assert_eq!(s.list_people().await.unwrap().len(), 1);
+    assert_eq!(s.people_tags().await.unwrap()["bob"], vec![PersonTag::Mute]);
+}
+
+#[tokio::test]
+async fn forge_state_and_event_log() {
+    let (s, _) = setup().await;
+    assert!(s.get_forge_state("github").await.unwrap().is_none());
+    let st = ForgeState {
+        forge: "github".into(),
+        me: Some("me".into()),
+        notifications_since: Some(now()),
+    };
+    s.set_forge_state(&st).await.unwrap();
+    assert_eq!(s.get_forge_state("github").await.unwrap(), Some(st));
+    let key = PrKey::new("github", "o", "r", 3);
+    s.append_forge_event(
+        &key,
+        "review_requested",
+        &json!({"type": "review_requested"}),
+    )
+    .await
+    .unwrap();
+    s.append_forge_event(&key, "pr_merged", &json!({"type": "pr_merged"}))
+        .await
+        .unwrap();
+    let ev = s.list_forge_events(&key, 10).await.unwrap();
+    assert_eq!(ev.len(), 2);
+    assert_eq!(ev[0].kind, "pr_merged");
+    assert_eq!(
+        s.list_forge_events(&PrKey::new("github", "o", "r", 4), 10)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn recent_forge_events_across_prs() {
+    let (s, _) = setup().await;
+    let a = PrKey::new("github", "o", "r", 3);
+    let b = PrKey::new("ghe", "o2", "r2", 9);
+    s.append_forge_event(&a, "ReviewRequested", &json!({"type": "review_requested"}))
+        .await
+        .unwrap();
+    s.append_forge_event(&b, "PrMerged", &json!({"type": "pr_merged"}))
+        .await
+        .unwrap();
+    s.append_forge_event(&a, "PrClosed", &json!({"type": "pr_closed"}))
+        .await
+        .unwrap();
+    let all = s.list_recent_forge_events(None, 10).await.unwrap();
+    let kinds: Vec<_> = all.iter().map(|e| e.row.kind.as_str()).collect();
+    assert_eq!(kinds, ["PrClosed", "PrMerged", "ReviewRequested"]);
+    assert_eq!(all[0].title, None, "PR not mirrored");
+    assert_eq!(all[1].row.pr, b);
+    let gh = s
+        .list_recent_forge_events(Some("github"), 10)
+        .await
+        .unwrap();
+    assert_eq!(gh.len(), 2);
+    assert_eq!(s.list_recent_forge_events(None, 1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn inbox_pr_groups_order_and_snooze() {
+    let (s, repo) = setup().await;
+    let t = now();
+    let ago = |m: i64| t - chrono::Duration::minutes(m);
+    // Review requests: carol (no tag, oldest), dave (priority, newer).
+    for (n, author, mins) in [(1, "carol", 60), (2, "dave", 5)] {
+        let mut p = mk_pr("o", "r", n, author, PrRole::Reviewer);
+        p.review_requested = true;
+        p.attention_since = Some(ago(mins));
+        s.upsert_pr_from_poll(
+            &PrRow {
+                pr: p,
+                detail: json!(null),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    s.set_person_tags("dave", &[PersonTag::Priority])
+        .await
+        .unwrap();
+    // My PR with attention.
+    let mut mine = mk_pr("o", "r", 3, "me", PrRole::Author);
+    mine.attention_since = Some(ago(30));
+    mine.review_state = ReviewDecision::ChangesRequested;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: mine,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    // Watched author PR with activity; muted author PR does not show.
+    s.set_person_tags("erin", &[PersonTag::Watch])
+        .await
+        .unwrap();
+    s.set_person_tags("frank", &[PersonTag::Watch, PersonTag::Mute])
+        .await
+        .unwrap();
+    for (n, a) in [(4, "erin"), (5, "frank"), (6, "gina")] {
+        s.upsert_pr_from_poll(
+            &PrRow {
+                pr: mk_pr("o", "r", n, a, PrRole::Watching),
+                detail: json!(null),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    // Closed PRs never show.
+    let mut closed = mk_pr("o", "r", 7, "carol", PrRole::Reviewer);
+    closed.review_requested = true;
+    closed.state = PrState::Merged;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: closed,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    // A task item too.
+    let mut nt = NewTask::new(repo.id.clone(), "agent asks", TaskKind::Work);
+    let slots = mk_slots(&s, &repo, 1).await;
+    nt.slot_id = Some(slots[0].id.clone());
+    let task = s.create_task(&nt).await.unwrap();
+    let sess = s.create_session(&task.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, AgentState::WaitingInput)
+        .await
+        .unwrap();
+
+    let inbox = s.inbox().await.unwrap();
+    let got: Vec<(InboxGroup, Option<u64>)> = inbox
+        .iter()
+        .map(|i| (i.group, i.pr.as_ref().map(|k| k.number)))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (InboxGroup::AgentNeedsMe, None),
+            (InboxGroup::MyPrs, Some(3)), // changes requested on my PR
+            (InboxGroup::ReviewRequests, Some(2)), // priority author first despite being newer
+            (InboxGroup::ReviewRequests, Some(1)),
+        ]
+    );
+    // My own PR that needs me (#3) is an inbox item; watched PRs (#4) are not, but still
+    // belong to their group on the PRs list.
+    assert_eq!(inbox[2].author_tags, vec![PersonTag::Priority]);
+    assert_eq!(inbox[1].kind, InboxKind::PrActivity);
+    assert_eq!(inbox[1].reason.as_deref(), Some("changes_requested"));
+    let k = |n| PrKey::new("github", "o", "r", n);
+    assert_eq!(
+        s.get_pr(&k(3)).await.unwrap().group(&[]),
+        Some(InboxGroup::MyPrs)
+    );
+    // Snooze removes a review request.
+    s.set_pr_snooze(&k(2), Some(now() + chrono::Duration::hours(1)), false)
+        .await
+        .unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 3);
+    s.set_pr_snooze(&k(2), None, false).await.unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 4);
+    // Task snooze until activity, then wake.
+    s.update_task(
+        &task.id,
+        &TaskPatch {
+            snooze_until_activity: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 3);
+    assert!(
+        s.get_task_view(&task.id)
+            .await
+            .unwrap()
+            .snooze_until_activity
+    );
+    assert!(s.wake_task_snooze(&task.id).await.unwrap());
+    assert!(!s.wake_task_snooze(&task.id).await.unwrap());
+    assert_eq!(s.inbox().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn archive_filter_and_patch() {
+    let (s, repo) = setup().await;
+    let live = mk_task(&s, &repo, "live").await;
+    let done = mk_task(&s, &repo, "done").await;
+    let arch = mk_task(&s, &repo, "arch").await;
+    assert!(arch.archived_at.is_none());
+    let t = now();
+    for id in [&done.id, &arch.id] {
+        s.update_task(
+            id,
+            &TaskPatch {
+                done_at: Some(Some(t)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let a = s
+        .update_task(
+            &arch.id,
+            &TaskPatch {
+                archived_at: Some(Some(t)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(a.archived_at.is_some());
+    let ids = |f: TaskFilter| {
+        let s = s.clone();
+        async move {
+            let mut v: Vec<_> = s
+                .list_task_views(&f)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|v| v.task.title)
+                .collect();
+            v.sort();
+            v
+        }
+    };
+    assert_eq!(ids(TaskFilter::default()).await, ["live"]);
+    // archived tasks stay hidden even with include_done
+    let inc = TaskFilter {
+        include_done: true,
+        ..Default::default()
+    };
+    assert_eq!(ids(inc).await, ["done", "live"]);
+    let only = TaskFilter {
+        archived: ArchivedFilter::Only,
+        ..Default::default()
+    };
+    assert_eq!(ids(only).await, ["arch"]);
+    let all = TaskFilter {
+        archived: ArchivedFilter::All,
+        ..Default::default()
+    };
+    assert_eq!(ids(all).await, ["arch", "done", "live"]);
+    // unarchive
+    let u = s
+        .update_task(
+            &arch.id,
+            &TaskPatch {
+                archived_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(u.archived_at.is_none());
+    let _ = live;
+}
+
+#[tokio::test]
+async fn delete_task_rows_removes_owned_data_and_keeps_history() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "doomed").await;
+    let other = mk_task(&s, &repo, "other").await;
+    for task in [&t, &other] {
+        let sess = s.create_session(&task.id, "claude").await.unwrap();
+        s.append_transcript(
+            &task.id,
+            Some(&sess.id),
+            TranscriptKind::UserMessage {
+                text: "hi".into(),
+                queued: false,
+                withdrawn: false,
+                steered: false,
+                attachments: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    }
+    s.append_audit("task_created", Some(t.id.as_str()), &json!({}))
+        .await
+        .unwrap();
+    let c = s.count_task_rows(&t.id).await.unwrap();
+    assert_eq!((c.sessions, c.transcript_entries), (1, 1));
+    // counting does not delete
+    assert!(s.find_task(&t.id).await.unwrap().is_some());
+    let d = s.delete_task_rows(&t.id).await.unwrap();
+    assert_eq!(d, c);
+    assert!(s.find_task(&t.id).await.unwrap().is_none());
+    assert!(s.list_sessions_for_task(&t.id).await.unwrap().is_empty());
+    assert!(s.list_transcript(&t.id, 0, None).await.unwrap().is_empty());
+    // the other task is untouched, the audit log kept
+    assert_eq!(s.list_sessions_for_task(&other.id).await.unwrap().len(), 1);
+    assert!(!s.list_audit(None, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn task_claude_settings_roundtrip_and_effective() {
+    let (s, repo) = setup().await;
+    // Without a config attached there is no effective block.
+    let t = mk_task(&s, &repo, "plain").await;
+    assert_eq!(
+        (&t.permission_mode, &t.model, &t.effort),
+        (&None, &None, &None)
+    );
+    assert!(s.get_task_view(&t.id).await.unwrap().effective.is_none());
+
+    let mut new = NewTask::new(repo.id.clone(), "set", TaskKind::Review);
+    new.permission_mode = Some("auto".into());
+    new.model = Some("haiku".into());
+    let t = s.create_task(&new).await.unwrap();
+    assert_eq!(t.permission_mode.as_deref(), Some("auto"));
+    assert_eq!(t.model.as_deref(), Some("haiku"));
+    assert_eq!(t.effort, None);
+
+    s.set_settings_config(orochi_core::Config::from_toml("effort = \"high\"").unwrap());
+    let e = s.get_task_view(&t.id).await.unwrap().effective.unwrap();
+    assert_eq!(e.permission_mode.source, orochi_core::SettingSource::Task);
+    assert_eq!(e.effort.value.as_deref(), Some("high"));
+    assert_eq!(e.effort.source, orochi_core::SettingSource::Global);
+
+    let t = s
+        .update_task(
+            &t.id,
+            &TaskPatch {
+                effort: Some(Some("low".into())),
+                model: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(t.effort.as_deref(), Some("low"));
+    assert_eq!(t.model, None);
+    assert_eq!(t.permission_mode.as_deref(), Some("auto"));
+}
+
+#[tokio::test]
+async fn comment_author_defaults_to_user_and_roundtrips_agent() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "one").await;
+    // A row written without `author` (as before migration 0013) reads back as the user.
+    sqlx::query(
+        "INSERT INTO comments (id,task_id,snapshot,turn,path,start_line,end_line,side,quote,body,created_at)
+         VALUES ('legacy',?,'live',NULL,'a.rs',1,1,'new','[\"x\"]','b','2026-01-01T00:00:00Z')",
+    )
+    .bind(t.id.as_str())
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let legacy = s
+        .get_comment(&t.id, &CommentId("legacy".into()))
+        .await
+        .unwrap();
+    assert_eq!(legacy.author, CommentAuthor::User);
+    let mut c = mk_comment(&t, 5, now());
+    c.author = CommentAuthor::Agent;
+    s.insert_comment(&c).await.unwrap();
+    assert_eq!(
+        s.get_comment(&t.id, &c.id).await.unwrap().author,
+        CommentAuthor::Agent
+    );
+}
+
+async fn put_review_pr(s: &Store, n: u64) -> PrKey {
+    let mut p = mk_pr("o", "a", n, "alice", PrRole::Reviewer);
+    p.review_requested = true;
+    p.attention_since = Some(now());
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    PrKey::new("github", "o", "a", n)
+}
+
+async fn mk_pr_task(s: &Store, repo: &Repo, slot: &Slot, n: u64, state: AgentState) -> Task {
+    let mut nt = NewTask::new(repo.id.clone(), format!("task {n}"), TaskKind::Review);
+    nt.slot_id = Some(slot.id.clone());
+    nt.pr_number = Some(n);
+    let t = s.create_task(&nt).await.unwrap();
+    let sess = s.create_session(&t.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, state).await.unwrap();
+    t
+}
+
+#[tokio::test]
+async fn inbox_lists_my_prs_that_need_me() {
+    let (s, _) = setup().await;
+    let put = |p: PullRequest, detail: serde_json::Value| {
+        let s = s.clone();
+        async move {
+            s.upsert_pr_from_poll(&PrRow { pr: p, detail }, false)
+                .await
+                .unwrap();
+        }
+    };
+    // Just waiting on review, and a draft with failing CI: not inbox items.
+    put(mk_pr("o", "a", 1, "me", PrRole::Author), json!(null)).await;
+    let mut draft = mk_pr("o", "a", 2, "me", PrRole::Author);
+    draft.draft = true;
+    draft.ci_state = CiState::Failure;
+    put(draft, json!(null)).await;
+    let mut ci = mk_pr("o", "a", 3, "me", PrRole::Author);
+    ci.ci_state = CiState::Failure;
+    ci.review_state = ReviewDecision::Approved;
+    put(ci, json!(null)).await;
+    let mut ok = mk_pr("o", "a", 4, "me", PrRole::Author);
+    ok.review_state = ReviewDecision::Approved;
+    put(ok, json!(null)).await;
+    let mut cr = mk_pr("o", "a", 5, "me", PrRole::Author);
+    cr.review_state = ReviewDecision::ChangesRequested;
+    put(cr, json!(null)).await;
+    put(
+        mk_pr("o", "a", 6, "me", PrRole::Author),
+        json!({"mergeable": false, "mergeable_state": "dirty"}),
+    )
+    .await;
+    let inbox = s.inbox().await.unwrap();
+    let mut got: Vec<(u64, String)> = inbox
+        .iter()
+        .filter(|i| i.group == InboxGroup::MyPrs)
+        .map(|i| (i.pr.as_ref().unwrap().number, i.reason.clone().unwrap()))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            (3, "ci_failed".into()),
+            (4, "approved".into()),
+            (5, "changes_requested".into()),
+            (6, "conflicts".into()),
+        ]
+    );
+    assert!(inbox
+        .iter()
+        .filter(|i| i.group == InboxGroup::MyPrs)
+        .all(|i| i.kind == InboxKind::PrActivity));
+}
+
+#[tokio::test]
+async fn inbox_dedupes_review_requests_against_tasks() {
+    let (s, repo) = setup().await;
+    let slots = mk_slots(&s, &repo, 3).await;
+    let key = put_review_pr(&s, 7).await;
+
+    // No task: unchanged.
+    assert_eq!(s.task_for_pr(&key).await.unwrap(), None);
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].task_id, None);
+    assert_eq!(inbox[0].pr, Some(key.clone()));
+
+    // Linked task whose agent is running: one PR row that opens the task.
+    let t = mk_pr_task(&s, &repo, &slots[0], 7, AgentState::Running).await;
+    assert_eq!(s.task_for_pr(&key).await.unwrap(), Some(t.id.clone()));
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].kind, InboxKind::ReviewRequest);
+    assert_eq!(inbox[0].task_id, Some(t.id.clone()));
+    assert_eq!(inbox[0].pr, Some(key.clone()));
+
+    // A task linked to another PR number does not link this one.
+    let other = put_review_pr(&s, 8).await;
+    assert_eq!(s.task_for_pr(&other).await.unwrap(), None);
+    assert_eq!(s.inbox().await.unwrap().len(), 2);
+
+    // Task now waits for me: the task's row only, carrying the PR and the reason.
+    let sess = s.create_session(&t.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, AgentState::WaitingInput)
+        .await
+        .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 2, "{inbox:?}");
+    let row = inbox.iter().find(|i| i.pr == Some(key.clone())).unwrap();
+    assert_eq!(row.kind, InboxKind::TurnFinished);
+    assert_eq!(row.group, InboxGroup::AgentNeedsMe);
+    assert_eq!(row.task_id, Some(t.id.clone()));
+    assert_eq!(row.reason.as_deref(), Some("review_requested"));
+
+    // Snoozed PR: its annotation goes, the task item stays.
+    s.set_pr_snooze(&key, Some(now() + chrono::Duration::hours(1)), false)
+        .await
+        .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 2);
+    assert!(inbox.iter().all(|i| i.pr != Some(key.clone())));
+
+    // Snoozed task, PR not: the PR row shows and opens the task.
+    s.set_pr_snooze(&key, None, false).await.unwrap();
+    s.update_task(
+        &t.id,
+        &TaskPatch {
+            snoozed_until: Some(Some(now() + chrono::Duration::hours(1))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 2);
+    let row = inbox.iter().find(|i| i.pr == Some(key.clone())).unwrap();
+    assert_eq!(row.kind, InboxKind::ReviewRequest);
+    assert_eq!(row.task_id, Some(t.id.clone()));
+
+    // Done tasks are ignored.
+    s.update_task(
+        &t.id,
+        &TaskPatch {
+            done_at: Some(Some(now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.task_for_pr(&key).await.unwrap(), None);
+    let inbox = s.inbox().await.unwrap();
+    let row = inbox.iter().find(|i| i.pr == Some(key.clone())).unwrap();
+    assert_eq!(row.task_id, None);
+}
+
+#[tokio::test]
+async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
+    let (s, repo) = setup().await;
+    let mut nt = NewTask::new(repo.id.clone(), "mine", TaskKind::Work);
+    nt.pr_number = Some(9);
+    let t = s.create_task(&nt).await.unwrap();
+    s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap();
+    s.set_ship_state(&t.id, Some(ShipState::InReview))
+        .await
+        .unwrap();
+    let name = repo.full_name.clone().unwrap();
+    let (owner, rname) = name.split_once('/').unwrap();
+    let mut p = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    let put = |p: PullRequest| {
+        let s = s.clone();
+        async move {
+            s.upsert_pr_from_poll(
+                &PrRow {
+                    pr: p,
+                    detail: json!(null),
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    put(p.clone()).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::InReview)
+    );
+    p.review_state = ReviewDecision::Approved;
+    put(p).await;
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.ship_state, Some(ShipState::Approved));
+    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "approved");
+    let mut p3 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p3.review_state = ReviewDecision::ChangesRequested;
+    put(p3).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::ChangesRequested)
+    );
+    // Merge conflicts (from the stored detail) win over everything.
+    let mut p4 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p4.ci_state = CiState::Failure;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p4,
+            detail: json!({"mergeable": false, "mergeable_state": "dirty"}),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::Conflicts)
+    );
+    // Failing CI wins over the review.
+    let mut p2 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p2.review_state = ReviewDecision::Approved;
+    p2.ci_state = CiState::Failure;
+    put(p2).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().ship_state,
+        Some(ShipState::CiFailed)
+    );
+    // A merged PR wins over everything, whatever the agent's status or stored state.
+    let mut p5 = mk_pr(owner, rname, 9, "me", PrRole::Author);
+    p5.state = orochi_core::PrState::Merged;
+    p5.ci_state = CiState::Failure;
+    put(p5).await;
+    s.set_agent_status(&t.id, Some((orochi_core::AgentStatus::NeedsInput, None)))
+        .await
+        .unwrap();
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.ship_state, Some(ShipState::Merged));
+    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "merged");
+}
+
+#[tokio::test]
+async fn ship_state_roundtrips_and_clears_with_status() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+
+    s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap();
+    assert!(s
+        .set_ship_state(&t.id, Some(ShipState::Unpushed))
+        .await
+        .unwrap());
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.agent_status, Some(AgentStatus::Done));
+    assert_eq!(v.ship_state, Some(ShipState::Unpushed));
+    let json = serde_json::to_value(&v).unwrap();
+    assert_eq!(json["ship_state"], "unpushed");
+
+    // Re-applying the same status clears it (the caller sets it again afterwards).
+    assert!(s
+        .set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap());
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+
+    s.set_ship_state(&t.id, Some(ShipState::NoPr))
+        .await
+        .unwrap();
+    s.set_ship_state(&t.id, Some(ShipState::InReview))
+        .await
+        .unwrap();
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.ship_state, Some(ShipState::InReview));
+    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "in_review");
+    s.set_ship_state(&t.id, Some(ShipState::NoPr))
+        .await
+        .unwrap();
+    // A new turn clears the status and the ship state.
+    s.set_agent_status(&t.id, None).await.unwrap();
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!((v.agent_status, v.ship_state), (None, None));
+    assert!(serde_json::to_value(&v)
+        .unwrap()
+        .get("ship_state")
+        .is_none());
+
+    // Marking the task done clears it too.
+    s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap();
+    s.set_ship_state(&t.id, Some(ShipState::NoPr))
+        .await
+        .unwrap();
+    s.update_task(
+        &t.id,
+        &TaskPatch {
+            done_at: Some(Some(now())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+}
+
+async fn put_team_pr(s: &Store, n: u64, author: &str, teams: &[&str], personal: bool) -> PrKey {
+    let mut p = mk_pr("o", "a", n, author, PrRole::Watching);
+    p.requested_teams = teams.iter().map(|t| t.to_string()).collect();
+    p.review_requested = personal;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    PrKey::new("github", "o", "a", n)
+}
+
+fn inbox_shape(items: &[InboxItem]) -> Vec<(InboxGroup, u64, bool, Vec<String>)> {
+    items
+        .iter()
+        .map(|i| {
+            (
+                i.group,
+                i.pr.as_ref().unwrap().number,
+                i.from_teammate,
+                i.teams.clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn inbox_team_review_requests() {
+    use InboxGroup::*;
+    let (s, repo) = setup().await;
+    let slots = mk_slots(&s, &repo, 1).await;
+    let personal = put_team_pr(&s, 1, "pat", &["core"], true).await; // both: personal wins
+    put_team_pr(&s, 2, "stranger", &["core", "alpha"], false).await;
+    let tm = put_team_pr(&s, 3, "Tina", &["core"], false).await; // teammate
+    put_team_pr(&s, 4, "stranger", &["other"], false).await; // not my team
+    put_team_pr(&s, 5, "stranger", &[], false).await; // no request: not an item
+
+    // Membership unknown: every requested team is mine, nobody is a teammate.
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(
+        inbox_shape(&inbox),
+        vec![
+            (ReviewRequests, 1, false, vec![]),
+            (
+                TeamReviewRequests,
+                2,
+                false,
+                vec!["alpha".into(), "core".into()]
+            ),
+            (TeamReviewRequests, 3, false, vec!["core".into()]),
+            (TeamReviewRequests, 4, false, vec!["other".into()]),
+        ]
+    );
+    assert_eq!(inbox[1].reason.as_deref(), Some("team_review_requested"));
+
+    // Tina shares `core` with me but this PR only requests `alpha`: not from a teammate.
+    put_team_pr(&s, 6, "tina", &["alpha"], false).await;
+    // Ana is in `alpha`, the requested team: from a teammate.
+    put_team_pr(&s, 7, "ana", &["alpha"], false).await;
+
+    // Known membership: teammates first, non-member teams drop out.
+    let info = TeamInfo {
+        teams: vec![
+            TeamRef {
+                org: "O".into(),
+                slug: "core".into(),
+            },
+            TeamRef {
+                org: "o".into(),
+                slug: "alpha".into(),
+            },
+        ],
+        members: vec![
+            orochi_core::TeamMembers {
+                org: "O".into(),
+                slug: "core".into(),
+                logins: vec!["tina".into()],
+            },
+            orochi_core::TeamMembers {
+                org: "o".into(),
+                slug: "alpha".into(),
+                // Tina is in alpha too, but PR 2 (alpha + core) is by someone else.
+                logins: vec!["ana".into()],
+            },
+        ],
+    };
+    assert!(s.set_forge_team_info("github", &info).await.unwrap());
+    assert!(!s.set_forge_team_info("github", &info).await.unwrap());
+    let inbox = s.inbox().await.unwrap();
+    let shape = inbox_shape(&inbox);
+    let flag = |n: u64| shape.iter().find(|x| x.1 == n).map(|x| x.2);
+    assert_eq!(flag(6), Some(false), "{shape:?}");
+    assert_eq!(flag(7), Some(true), "{shape:?}");
+    assert_eq!(flag(3), Some(true));
+    assert_eq!(flag(2), Some(false));
+    let inbox: Vec<_> = inbox
+        .into_iter()
+        .filter(|i| !matches!(i.pr.as_ref().map(|p| p.number), Some(6 | 7)))
+        .collect();
+    assert_eq!(
+        inbox_shape(&inbox),
+        vec![
+            (ReviewRequests, 1, false, vec![]),
+            (TeamReviewRequests, 3, true, vec!["core".into()]),
+            (
+                TeamReviewRequests,
+                2,
+                false,
+                vec!["alpha".into(), "core".into()]
+            ),
+        ]
+    );
+
+    // Drop the two extra PRs again (no team requested).
+    put_team_pr(&s, 6, "tina", &[], false).await;
+    put_team_pr(&s, 7, "ana", &[], false).await;
+
+    // Snooze hides a team item like any PR.
+    s.set_pr_snooze(&tm, Some(now() + chrono::Duration::hours(1)), false)
+        .await
+        .unwrap();
+    assert_eq!(s.inbox().await.unwrap().len(), 2);
+    s.set_pr_snooze(&tm, None, false).await.unwrap();
+
+    // A linked task that has its own inbox item absorbs the team item and carries the reason.
+    let t = mk_pr_task(&s, &repo, &slots[0], 3, AgentState::WaitingInput).await;
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 3);
+    let ti = inbox
+        .iter()
+        .find(|i| i.task_id.as_ref() == Some(&t.id))
+        .unwrap();
+    assert_eq!(ti.pr, Some(tm));
+    assert_eq!(ti.reason.as_deref(), Some("team_review_requested"));
+    assert!(inbox
+        .iter()
+        .all(|i| i.pr.as_ref().map(|k| k.number) != Some(3) || i.task_id.is_some()));
+    let _ = personal;
+}
+
+#[tokio::test]
+async fn inbox_hides_draft_review_requests() {
+    let (s, _repo) = setup().await;
+    let key = put_review_pr(&s, 9).await;
+    assert_eq!(s.inbox().await.unwrap().len(), 1);
+    let mut p = s.get_pr(&key).await.unwrap();
+    p.draft = true;
+    s.upsert_pr_from_poll(
+        &PrRow {
+            pr: p,
+            detail: json!(null),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(s.inbox().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn subwork_state_is_saved_loaded_and_deleted_with_the_task() {
+    use orochi_core::{SubWorkEvent, SubWorkKind, SubWorkStatus};
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "sw").await;
+    s.with_subwork(&t.id, |tr| {
+        tr.apply(
+            SubWorkEvent::Started {
+                id: "tu1".into(),
+                kind: SubWorkKind::Background,
+                label: "tests".into(),
+                detail: Some("cargo test".into()),
+                backgrounded: true,
+            },
+            now(),
+        )
+    });
+    s.save_subwork(&t.id).await.unwrap();
+    s.save_subwork(&t.id).await.unwrap(); // upsert
+                                          // A fresh handle on the same database (a restart) sees it.
+    let s2 = Store::from_pool(s.pool.clone()).await.unwrap();
+    assert!(s2.subwork_activity(&t.id).background.is_empty());
+    assert_eq!(s2.load_subwork().await.unwrap(), vec![t.id.clone()]);
+    let a = s2.subwork_activity(&t.id);
+    assert_eq!(a.background.len(), 1);
+    assert_eq!(a.background[0].status, SubWorkStatus::Running);
+    assert!(s2.with_subwork(&t.id, |tr| tr.seen_any()));
+    s.delete_task_rows(&t.id).await.unwrap();
+    assert!(Store::from_pool(s.pool.clone())
+        .await
+        .unwrap()
+        .load_subwork()
+        .await
+        .unwrap()
+        .is_empty());
+}

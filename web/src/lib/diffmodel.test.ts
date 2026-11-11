@@ -154,8 +154,8 @@ describe('turns / commits pickers', () => {
 describe('viewed marks and the unviewed view', () => {
   const file = (path: string, additions: number) => ({ path, status: 'modified', additions, deletions: 0, hunks: [], binary: false, language: null }) as never as DiffFile;
   it('keys the whole change apart from other views', () => {
-    expect(viewedKey('T', 'base', 'live')).toBe('orch.viewed.T');
-    expect(viewedKey('T', 'turn:1', 'turn:2')).toBe('orch.viewed.T|turn:1|turn:2');
+    expect(viewedKey('T', 'base', 'live')).toBe('orochi.viewed.T');
+    expect(viewedKey('T', 'turn:1', 'turn:2')).toBe('orochi.viewed.T|turn:1|turn:2');
   });
   it('migrates old string marks', () => {
     expect(parseViewed('{"a":"sig","b":{"sig":"s2","turn":3}}')).toEqual({ a: { sig: 'sig', turn: null }, b: { sig: 's2', turn: 3 } });

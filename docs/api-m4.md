@@ -1,19 +1,19 @@
-# orch API: M4 rules
+# orochi API: M4 rules
 
-Addendum to `docs/api.md` (same conventions: JSON, snake_case, RFC 3339 UTC timestamps, bearer auth, error shape `{"error":{"code","message"}}`, lists returned bare). Code: wire types `crates/orch-core/src/rule.rs`; daemon `crates/orch-daemon/src/{rules,rule_engine}.rs` and `src/api/rules.rs`; store migration `0004_drafts_rules.sql`.
+Addendum to `docs/api.md` (same conventions: JSON, snake_case, RFC 3339 UTC timestamps, bearer auth, error shape `{"error":{"code","message"}}`, lists returned bare). Code: wire types `crates/orochi-core/src/rule.rs`; daemon `crates/orochi-daemon/src/{rules,rule_engine}.rs` and `src/api/rules.rs`; store migration `0004_drafts_rules.sql`.
 
 ## Drafts were removed
 
 M4 originally had a "drafts" gate (agent-proposed reviews, replies, pushes and PRs that the user approved). It was removed: agents push and open PRs themselves (auto mode, `gh` / `git`), and the user never approved drafts. Gone: `/api/drafts*`, `/api/tasks/:id/drafts/*`, `POST /internal/drafts`, the `draft_*` MCP tools, the `draft_created` / `draft_updated` events, the inbox group `drafts_to_approve` and `draft_id`, the `draft` notification kind, and `reset_slot` drafts. The `drafts` table is still in the database (migration `0004`) but unused. The audit entries `draft_*` in old databases are history.
 
-What stays: sessions get a separate **agent token** (`<data_dir>/agent-token`, env `ORCH_TOKEN_FILE`, MCP `--token-file`) that is accepted on `/internal/*` only and rejected under `/api` (defence in depth, not a sandbox). `mcp__orch__approve` (the permission prompt tool) is never pre-allowed; `mcp__orch__comment_reply` and `mcp__orch__set_status` are. Rule actions (`start_task`, `wake_task`, `notify`, `tag`) never touch the forge. Audit entries: `rule_firing`, `rules_reloaded`, `rule_toggled`.
+What stays: sessions get a separate **agent token** (`<data_dir>/agent-token`, env `OROCHI_TOKEN_FILE`, MCP `--token-file`) that is accepted on `/internal/*` only and rejected under `/api` (defence in depth, not a sandbox). `mcp__orochi__approve` (the permission prompt tool) is never pre-allowed; `mcp__orochi__comment_reply` and `mcp__orochi__set_status` are. Rule actions (`start_task`, `wake_task`, `notify`, `tag`) never touch the forge. Audit entries: `rule_firing`, `rules_reloaded`, `rule_toggled`.
 
 ### Dirty slots
 
-A slot is `dirty` when releasing it failed (teardown hook error, git error). Dirty slots are never leased again and never waited for: the pool grows instead. orch does not reset them; clean one up by hand (or remove the worktree) when you no longer need what is in it.
+A slot is `dirty` when releasing it failed (teardown hook error, git error). Dirty slots are never leased again and never waited for: the pool grows instead. orochi does not reset them; clean one up by hand (or remove the worktree) when you no longer need what is in it.
 
-### MCP tools (server `orch`, started by `orch mcp-approve`)
-`approve` (permission prompt tool) and `comment_reply {comment_id, body, resolve?}` (answers a diff line comment, `docs/api-m2.md`). `set_status {status, reason}` (end-of-turn verdict, docs/api.md "Agent status"). Claude sees them as `mcp__orch__<name>`.
+### MCP tools (server `orochi`, started by `orochi mcp-approve`)
+`approve` (permission prompt tool) and `comment_reply {comment_id, body, resolve?}` (answers a diff line comment, `docs/api-m2.md`). `set_status {status, reason}` (end-of-turn verdict, docs/api.md "Agent status"). Claude sees them as `mcp__orochi__<name>`.
 
 ## Shapes
 
@@ -68,7 +68,7 @@ Refetch `/api/rules` on reconnect.
 
 ## rules.toml
 
-Location: `[rules] path` in `config.toml`, else `<config dir>/rules.toml` (config dir = directory of the config file, `~/.config/orch` by default). Prompt templates live next to it (`prompts/`). Nothing is created for you; see `docs/examples/`.
+Location: `[rules] path` in `config.toml`, else `<config dir>/rules.toml` (config dir = directory of the config file, `~/.config/orochi` by default). Prompt templates live next to it (`prompts/`). Nothing is created for you; see `docs/examples/`.
 
 ```toml
 [[rule]]
@@ -91,11 +91,11 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 | `conclusion` | `ChecksCompleted`: `success` `failure`; other events: the PR's current checks conclusion (`pending`, `none` too) |
 | `author` | login of the PR author |
 | `actor` | login that caused the event (review/comment author) |
-| `agent_status` | the `orch-status` (`needs_input` `done` `blocked` `waiting`, docs/api.md "Agent status") the task the action would act on ended its last turn with. For `wake_task` that is the task it would wake (its `kind` filter applies, same branch fallback); for other actions the PR's newest open task of any kind. No such task, or a task without a status, never matches. Resolved when the event is evaluated |
+| `agent_status` | the `orochi-status` (`needs_input` `done` `blocked` `waiting`, docs/api.md "Agent status") the task the action would act on ended its last turn with. For `wake_task` that is the task it would wake (its `kind` filter applies, same branch fallback); for other actions the PR's newest open task of any kind. No such task, or a task without a status, never matches. Resolved when the event is evaluated |
 
 `do` (exactly one):
 - `start_task = { kind = "review"|"triage"|"work" (default review), prompt }`: open a task for the PR like `POST /api/prs/.../task` (requires a registered repo and no open task of that kind for the PR) and send the rendered prompt. (A legacy `draft_only` key is accepted and ignored.)
-- `wake_task = { prompt, kind?, start_if_missing? }`: send the rendered prompt to the PR's newest open task (`kind = "review"`: review/triage tasks only; `"work"`: any other kind); if there is none, start a task of that kind (default `work`), unless `start_if_missing = false` (then `skipped_no_task`). If the PR's head branch is checked out in a worktree that no orch task owns (a plain `claude` session, an ad-hoc worktree), nothing is started: `skipped_branch_in_use`, with the worktree path in `detail`. A task's `branch` is kept in step with what its worktree has checked out (updated after each turn), and tasks are matched to a PR through the branch their worktree currently has. Waking a review task on `PushedToPr` first moves its worktree to the new head when the agent is idle and the worktree is clean (the firing's `detail` says so; a note is added to the transcript).
+- `wake_task = { prompt, kind?, start_if_missing? }`: send the rendered prompt to the PR's newest open task (`kind = "review"`: review/triage tasks only; `"work"`: any other kind); if there is none, start a task of that kind (default `work`), unless `start_if_missing = false` (then `skipped_no_task`). If the PR's head branch is checked out in a worktree that no orochi task owns (a plain `claude` session, an ad-hoc worktree), nothing is started: `skipped_branch_in_use`, with the worktree path in `detail`. A task's `branch` is kept in step with what its worktree has checked out (updated after each turn), and tasks are matched to a PR through the branch their worktree currently has. Waking a review task on `PushedToPr` first moves its worktree to the new head when the agent is idle and the worktree is clean (the firing's `detail` says so; a note is added to the transcript).
 - `notify = { title?, body? }`: push notification (templated), toggle `[notifications.kinds] rule`.
 - `tag = { tag = "watch"|"mute"|"priority" }`: add the tag to the PR author.
 
@@ -103,7 +103,7 @@ Rule-level `debounce_secs = N` (default 0, max 3600): matching events are held p
 
 A prompt whose rendered text starts with `/` is a slash command: it is sent as written, without the safety preamble, and may not use the untrusted variables below (`pr.title`, `pr.body`, `pr.head_ref`, `review.*`, `feedback.*`); that is a validation error.
 
-**Built-in rules** come from `[pr_commands]` in `config.toml` (docs/configuration.md): `respond to reviews on my PRs` (`on = "ReviewSubmitted"`, `when = { role = "author", state = ["changes_requested", "commented"] }`, `do = { wake_task = { prompt = <respond>, kind = "work" } }`) and `re-review after new pushes` (`on = "PushedToPr"`, `when = { role = "reviewer", state = "open" }`, `do = { wake_task = { prompt = <re_review>, kind = "review", start_if_missing = false } }`), and `resume after CI finishes` (`on = "ChecksCompleted"`, `when = { role = "author", agent_status = "waiting" }`, `do = { wake_task = { prompt = <ci_finished>, kind = "work", start_if_missing = false } }`; wakes the PR's work task only if it ended its last turn with `orch-status: waiting`, so a task that is `done` or asked a question is left alone), all with `debounce_secs = [pr_commands] debounce_secs` and `max_per_hour = max([rules] max_per_hour, 20)`. They follow the file's rules in `GET /api/rules`; a file rule with the same name replaces one; an empty command omits it.
+**Built-in rules** come from `[pr_commands]` in `config.toml` (docs/configuration.md): `respond to reviews on my PRs` (`on = "ReviewSubmitted"`, `when = { role = "author", state = ["changes_requested", "commented"] }`, `do = { wake_task = { prompt = <respond>, kind = "work" } }`) and `re-review after new pushes` (`on = "PushedToPr"`, `when = { role = "reviewer", state = "open" }`, `do = { wake_task = { prompt = <re_review>, kind = "review", start_if_missing = false } }`), and `resume after CI finishes` (`on = "ChecksCompleted"`, `when = { role = "author", agent_status = "waiting" }`, `do = { wake_task = { prompt = <ci_finished>, kind = "work", start_if_missing = false } }`; wakes the PR's work task only if it ended its last turn with `orochi-status: waiting`, so a task that is `done` or asked a question is left alone), all with `debounce_secs = [pr_commands] debounce_secs` and `max_per_hour = max([rules] max_per_hour, 20)`. They follow the file's rules in `GET /api/rules`; a file rule with the same name replaces one; an empty command omits it.
 
 `prompt`: inline text, or a file path (single line ending in `.md`/`.txt`/`.tmpl`) relative to the config dir or its `prompts/` (no absolute paths or `..`). Every rule-started prompt is preceded by a fixed safety preamble (forge text is untrusted; report findings in the conversation; do not post or push unless the prompt says so).
 
@@ -123,7 +123,7 @@ Rules do not fire for the first sync of a forge (pre-existing state is not an ev
 
 ```toml
 [rules]
-path = "~/.config/orch/rules.toml"   # default <config dir>/rules.toml (no tilde expansion: use an absolute path)
+path = "~/.config/orochi/rules.toml"   # default <config dir>/rules.toml (no tilde expansion: use an absolute path)
 max_per_hour = 5
 watch_file = true
 
@@ -137,7 +137,7 @@ rule = true      # `notify` rule actions
 [webhook]
 enabled = false
 bind = "127.0.0.1:7879"        # a separate listener; expose it (reverse proxy / tunnel) only if you want webhooks
-secret = "..."                 # or env ORCH_WEBHOOK_SECRET; enabled without a secret = listener not started
+secret = "..."                 # or env OROCHI_WEBHOOK_SECRET; enabled without a secret = listener not started
 # forge = "github"             # which [[forge]] deliveries belong to; default: match the payload's host, else the only forge
 ```
 
@@ -159,7 +159,7 @@ endpoint = "https://octobot.example.com"   # required, http(s)
 # username = "mylogin"                     # default: the forge's own login (the token's user)
 # ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"   # ssh-agent socket; default $SSH_AUTH_SOCK
 # key = "ssh-ed25519 AAAA..."              # with an agent: only try this key
-# key_file = "~/.config/orch/octobot_ed25519"  # unencrypted key file instead of an agent (not with ssh_auth_sock/key)
+# key_file = "~/.config/orochi/octobot_ed25519"  # unencrypted key file instead of an agent (not with ssh_auth_sock/key)
 # fallback_poll_secs = 1800                # poll interval while the stream is connected (> 0)
 # enabled = true
 ```
@@ -174,11 +174,11 @@ Polling stays the safety net, because hints do not cover CI checks, team review 
 - On the transition to disconnected the poll loop is woken once and recomputes its schedule from the last poll, so an overdue poll runs now. Repeated `Disconnected` updates while the client backs off do not poll again.
 - A hint for a PR the poller has not seen falls back to a full poll. Since hints (and webhooks) also name plain issues and untracked PRs, this fallback is limited to one full poll per forge per 30 s; requests inside the window schedule a single trailing poll at its end.
 
-`ForgeStatus.octobot` (`docs/api-m3.md`) reports `state`, `last_cause`, `last_error` and `retry_at`, and is published as a `forge_status` event on every state change. A `last_cause` of `config` is logged at `warn` once per transition (not on every retry) and the web client shows it as an error to fix instead of "reconnecting". `orch service install` passes `SSH_AUTH_SOCK` into the service environment.
+`ForgeStatus.octobot` (`docs/api-m3.md`) reports `state`, `last_cause`, `last_error` and `retry_at`, and is published as a `forge_status` event on every state change. A `last_cause` of `config` is logged at `warn` once per transition (not on every retry) and the web client shows it as an error to fix instead of "reconnecting". `orochi service install` passes `SSH_AUTH_SOCK` into the service environment.
 
 ## Retention
 
-- Snapshot refs (`refs/orch/<task>/<n>`) are pruned `snapshot_retention_days` (default 7; `0` = at once) after a task is done, by a sweep that runs at startup and hourly.
+- Snapshot refs (`refs/orochi/<task>/<n>`) are pruned `snapshot_retention_days` (default 7; `0` = at once) after a task is done, by a sweep that runs at startup and hourly.
 - `forge_events` older than `forge_event_retention_days` (default 30; `0` = keep) are deleted by the same sweep.
 - Transcript entries, turns and the audit log are never pruned.
 - The forge ETag cache is persisted (table `forge_etags`, at most 200 entries) so a restart revalidates with `If-None-Match` instead of re-downloading.

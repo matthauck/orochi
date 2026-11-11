@@ -19,7 +19,7 @@ import type {
   DiffFile,
   DiffResponse,
   InboxItem,
-  OrchEvent,
+  OrochiEvent,
   PendingPermission,
   Repo,
   SubWork,
@@ -78,10 +78,10 @@ function mockCompletions(source: 'session' | 'repo' | 'scan', userOnly = false):
 
 export function createMockApi(): Api {
   const handlers = new Set<EventHandlers>();
-  const emit = (e: OrchEvent) => handlers.forEach((h) => h.onEvent(e));
+  const emit = (e: OrochiEvent) => handlers.forEach((h) => h.onEvent(e));
 
   const repos: Repo[] = [
-    mkRepo('R1', 'orch', 'mhauck/orch'),
+    mkRepo('R1', 'orochi', 'mhauck/orochi'),
     mkRepo('R2', 'webapp', 'acme/webapp'),
     mkRepo('R3', 'infra', 'acme/infra'),
     mkRepo('R4', 'billing', 'platform/billing', 'ghe.corp.example'),
@@ -220,7 +220,7 @@ export function createMockApi(): Api {
       created_at: now(), sent_at: now(), lines_changed_since_sent: false,
     };
     const tu = id('toolu_');
-    push(tid, { type: 'tool_use', tool_use_id: tu, name: 'mcp__orch__comment_reply', input: { comment_id: c.id, body, resolve } });
+    push(tid, { type: 'tool_use', tool_use_id: tu, name: 'mcp__orochi__comment_reply', input: { comment_id: c.id, body, resolve } });
     push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: JSON.stringify({ comment_id: reply.id, resolved: resolve }) });
     (comments[tid] ??= []).push(reply);
     emit({ type: 'comment_created', comment: { ...reply } });
@@ -367,10 +367,10 @@ export function createMockApi(): Api {
     await sleep(4500); // long enough to try queueing a message and interrupting
     if (!alive()) return;
     push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'src/config.rs:12\nsrc/main.rs:4' });
-    // The verdict comes as the orch `set_status` tool, right before the final message.
+    // The verdict comes as the orochi `set_status` tool, right before the final message.
     const st = id('toolu_');
     const reason = 'change made, build green';
-    push(tid, { type: 'tool_use', tool_use_id: st, name: 'mcp__orch__set_status', input: { status: 'done', reason } });
+    push(tid, { type: 'tool_use', tool_use_id: st, name: 'mcp__orochi__set_status', input: { status: 'done', reason } });
     push(tid, { type: 'tool_result', tool_use_id: st, ok: true, summary: 'status recorded: done' });
     await stream(tid, 'Found two relevant places. I made the change and the build is green. (This reply is simulated by the mock backend.)', alive);
     if (!alive()) return;
@@ -386,9 +386,9 @@ export function createMockApi(): Api {
   put('T1', { type: 'user_message', text: 'The scheduler_leases_in_order test is flaky on CI. Find the race and fix it without sleeping.', queued: false }, ago(300));
   put('T1', { type: 'user_message', text: 'Here is the CI failure for reference.', queued: false, attachments: [{ id: 'MOCKATT1', media_type: 'image/svg+xml', size: 640 }] }, ago(290));
   put('T1', { type: 'assistant_text', message_id: 'm1', text: "I'll start by reading the test and the pool implementation.", partial: false }, ago(290));
-  put('T1', { type: 'tool_use', tool_use_id: 'tu1', name: 'Read', input: { file_path: 'crates/orch-daemon/src/scheduler.rs' } }, ago(285));
+  put('T1', { type: 'tool_use', tool_use_id: 'tu1', name: 'Read', input: { file_path: 'crates/orochi-daemon/src/scheduler.rs' } }, ago(285));
   put('T1', { type: 'tool_result', tool_use_id: 'tu1', ok: true, summary: '212 lines (pool, lease, release, wait_idle)' }, ago(284));
-  versions['T1'] = { '0': { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_BASE }, live: { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_BASE } };
+  versions['T1'] = { '0': { 'crates/orochi-daemon/tests/scheduler.rs': D.SCHED_BASE }, live: { 'crates/orochi-daemon/tests/scheduler.rs': D.SCHED_BASE } };
 
   // B: waiting on permission
   mkTask('T2', 'Add retry with backoff to HTTP client', 'R2', 'mhauck/http-retry', 'me', 'waiting_permission', 240, { pending_permissions: 1, usage: mkUsage(171_800, 200_000, 1.37) });
@@ -405,7 +405,7 @@ export function createMockApi(): Api {
   put('T3', { type: 'assistant_text', message_id: 'm3a', text: "Plan: (1) extract `loader.rs`, (2) make `load` return `Result`, (3) update `main.rs`, (4) add tests.", partial: false }, ago(2990));
   put('T3', { type: 'tool_use', tool_use_id: 'tc1', name: 'Edit', input: { file_path: 'src/config/loader.rs', old_string: '', new_string: 'pub fn load(...)' } }, ago(2900));
   put('T3', { type: 'tool_result', tool_use_id: 'tc1', ok: true, summary: 'Created src/config/loader.rs' }, ago(2899));
-  put('T3', { type: 'tool_use', tool_use_id: 'tc2', name: 'Bash', input: { command: 'cargo test -p orch-cli' } }, ago(1700));
+  put('T3', { type: 'tool_use', tool_use_id: 'tc2', name: 'Bash', input: { command: 'cargo test -p orochi-cli' } }, ago(1700));
   put('T3', { type: 'tool_result', tool_use_id: 'tc2', ok: false, summary: 'error[E0599]: no method named `unwrap_or_default` found for enum `Result<Config, LoadError>`\n  --> src/config/loader.rs:14:41' }, ago(1690));
   put('T3', { type: 'assistant_text', message_id: 'm3b', text: 'Fixed the compile error and added two tests for the missing-file and malformed-TOML cases. Everything passes.\n\n```rust\nlet c = load(&path)?;\n```\n\nI also noted the behavior change in the README.', partial: false }, ago(1520));
   put('T3', { type: 'system', level: 'info', text: 'Turn 3 finished (cost $0.12)' }, ago(1500));
@@ -440,7 +440,7 @@ export function createMockApi(): Api {
     };
     comments['T3'] = [seed, agentSeed];
     put('T3', { type: 'user_message', text: composeMessage([seed], undefined, null), queued: false }, ago(1400));
-    put('T3', { type: 'tool_use', tool_use_id: 'tcr1', name: 'mcp__orch__comment_reply', input: { comment_id: 'CSEED1', body: agentSeed.body, resolve: false } }, ago(1380));
+    put('T3', { type: 'tool_use', tool_use_id: 'tcr1', name: 'mcp__orochi__comment_reply', input: { comment_id: 'CSEED1', body: agentSeed.body, resolve: false } }, ago(1380));
     put('T3', { type: 'tool_result', tool_use_id: 'tcr1', ok: true, summary: '{"comment_id":"CSEED2","resolved":false}' }, ago(1379));
   }
 
@@ -478,7 +478,7 @@ export function createMockApi(): Api {
   mkTask('T9', 'Review module boundaries with subagents', 'R1', 'mhauck/module-boundaries', 'agent', 'running', 120, {
     activity: {
       subagents: [
-        sw('toolu_sub1', 'Map public API of orch-store', 'Explore', false, 'done', 110, 47, 4),
+        sw('toolu_sub1', 'Map public API of orochi-store', 'Explore', false, 'done', 110, 47, 4),
         sw('toolu_sub2', 'Find callers of derive_turn', 'Explore', false, 'running', 40, null, 2, 'Grep'),
       ],
       background: [sw('toolu_bg1', 'Build the workspace in the background', 'cargo build --workspace', true, 'running', 35, null)],
@@ -486,23 +486,23 @@ export function createMockApi(): Api {
   });
   put('T9', { type: 'user_message', text: 'Check how cleanly the crates are layered. Use subagents to explore in parallel and build the workspace meanwhile.', queued: false }, ago(115));
   put('T9', { type: 'assistant_text', message_id: 'm9a', text: "I'll fan out two explorers and start a build in the background.", partial: false }, ago(112));
-  put('T9', { type: 'tool_use', tool_use_id: 'toolu_sub1', name: 'Agent', input: { description: 'Map public API of orch-store', subagent_type: 'Explore', prompt: 'List the pub items of crates/orch-store and group them by responsibility.' } }, ago(110));
-  put('T9', { type: 'tool_use', tool_use_id: 'n1', name: 'Glob', input: { pattern: 'crates/orch-store/src/**/*.rs' }, parent_tool_use_id: 'toolu_sub1' }, ago(108));
+  put('T9', { type: 'tool_use', tool_use_id: 'toolu_sub1', name: 'Agent', input: { description: 'Map public API of orochi-store', subagent_type: 'Explore', prompt: 'List the pub items of crates/orochi-store and group them by responsibility.' } }, ago(110));
+  put('T9', { type: 'tool_use', tool_use_id: 'n1', name: 'Glob', input: { pattern: 'crates/orochi-store/src/**/*.rs' }, parent_tool_use_id: 'toolu_sub1' }, ago(108));
   put('T9', { type: 'tool_result', tool_use_id: 'n1', ok: true, summary: '14 files', parent_tool_use_id: 'toolu_sub1' }, ago(107));
-  put('T9', { type: 'tool_use', tool_use_id: 'n2', name: 'Grep', input: { pattern: 'pub fn', path: 'crates/orch-store/src' }, parent_tool_use_id: 'toolu_sub1' }, ago(100));
+  put('T9', { type: 'tool_use', tool_use_id: 'n2', name: 'Grep', input: { pattern: 'pub fn', path: 'crates/orochi-store/src' }, parent_tool_use_id: 'toolu_sub1' }, ago(100));
   put('T9', { type: 'tool_result', tool_use_id: 'n2', ok: true, summary: '212 matches', parent_tool_use_id: 'toolu_sub1' }, ago(98));
   put('T9', { type: 'tool_use', tool_use_id: 'toolu_sub2', name: 'Agent', input: { description: 'Find callers of derive_turn', subagent_type: 'Explore', prompt: 'Find every call site of derive_turn and say which crate it is in.' } }, ago(40));
   put('T9', { type: 'tool_use', tool_use_id: 'n3', name: 'Grep', input: { pattern: 'derive_turn', path: 'crates' }, parent_tool_use_id: 'toolu_sub2' }, ago(38));
-  put('T9', { type: 'tool_result', tool_use_id: 'n3', ok: true, summary: 'crates/orch-store/src/tasks.rs:150\ncrates/orch-core/src/turn.rs:25', parent_tool_use_id: 'toolu_sub2' }, ago(37));
-  put('T9', { type: 'tool_use', tool_use_id: 'n4', name: 'Read', input: { file_path: 'crates/orch-store/src/tasks.rs' }, parent_tool_use_id: 'toolu_sub2' }, ago(20));
-  put('T9', { type: 'tool_result', tool_use_id: 'toolu_sub1', ok: true, summary: 'orch-store exposes Store with tasks, sessions, transcript, permissions, comments and rules modules.' }, ago(47));
+  put('T9', { type: 'tool_result', tool_use_id: 'n3', ok: true, summary: 'crates/orochi-store/src/tasks.rs:150\ncrates/orochi-core/src/turn.rs:25', parent_tool_use_id: 'toolu_sub2' }, ago(37));
+  put('T9', { type: 'tool_use', tool_use_id: 'n4', name: 'Read', input: { file_path: 'crates/orochi-store/src/tasks.rs' }, parent_tool_use_id: 'toolu_sub2' }, ago(20));
+  put('T9', { type: 'tool_result', tool_use_id: 'toolu_sub1', ok: true, summary: 'orochi-store exposes Store with tasks, sessions, transcript, permissions, comments and rules modules.' }, ago(47));
   put('T9', { type: 'tool_use', tool_use_id: 'toolu_bg1', name: 'Bash', input: { command: 'cargo build --workspace', description: 'Build the workspace in the background', run_in_background: true } }, ago(35));
   put('T9', { type: 'tool_result', tool_use_id: 'toolu_bg1', ok: true, summary: 'Command running in background with ID: bg1. You will be notified when it completes.' }, ago(35));
   versions['T9'] = { '0': {}, live: {} };
   // The second subagent finishes after a while, then the background build; the turn ends last.
   setTimeout(() => {
     push('T9', { type: 'tool_result', tool_use_id: 'n4', ok: true, summary: '210 lines', parent_tool_use_id: 'toolu_sub2' });
-    push('T9', { type: 'tool_result', tool_use_id: 'toolu_sub2', ok: true, summary: 'derive_turn is called from orch-store (view_from_row) and tested in orch-core.' });
+    push('T9', { type: 'tool_result', tool_use_id: 'toolu_sub2', ok: true, summary: 'derive_turn is called from orochi-store (view_from_row) and tested in orochi-core.' });
     const a = tasks['T9'].activity!;
     a.subagents = a.subagents.map((x) => (x.id === 'toolu_sub2' ? { ...x, status: 'done', ended_at: now(), tool_uses: 3, current_tool: null } : x));
     setTask('T9', { activity: { ...a } });
@@ -512,7 +512,7 @@ export function createMockApi(): Api {
     a.background = a.background.map((x) => ({ ...x, status: 'done', ended_at: now() }));
     setTask('T9', { activity: { ...a } });
     void (async () => {
-      await stream('T9', 'Both explorers are done and the background build finished. The layering is clean: orch-core has no dependencies on other crates, and orch-store only uses it.');
+      await stream('T9', 'Both explorers are done and the background build finished. The layering is clean: orochi-core has no dependencies on other crates, and orochi-store only uses it.');
       await finishTurn('T9');
     })();
   }, 75000);
@@ -528,7 +528,7 @@ export function createMockApi(): Api {
   put('T10', { type: 'assistant_text', message_id: 'm10', text: 'The build is running in the background in watch mode. Tell me when you want me to look at the output.', partial: false }, ago(275));
   versions['T10'] = { '0': {}, '1': {}, live: {} };
 
-  // J: the agent ended its turn waiting for a go-ahead (orch-status: needs_input)
+  // J: the agent ended its turn waiting for a go-ahead (orochi-status: needs_input)
   mkTask('T12', 'Fix flaky lease test', 'R1', 'mhauck/flaky-lease', 'me', 'waiting_input', 200, {
     turn_count: 1, seen_turn: 0, agent_status: 'needs_input', agent_status_reason: 'wants a go-ahead',
   });
@@ -574,13 +574,13 @@ export function createMockApi(): Api {
     await think('T1', 'Looking at the test: it sleeps 50ms and then asserts the lease order. If the release task has not run yet, the second lease sees the slot as still taken. So the real problem is that release is spawned and never awaited. A wait_idle() on the pool that joins the spawned release tasks would remove the need for the sleep.', 3500);
     await stream('T1', 'The test sleeps 50ms and assumes the release task has run by then. That is the race: `release` is spawned, not awaited. I will add a `wait_idle()` that resolves once all spawned release tasks complete, and use it in the test instead of the sleep.');
     const tu = id('toolu_');
-    push('T1', { type: 'tool_use', tool_use_id: tu, name: 'Edit', input: { file_path: 'crates/orch-daemon/tests/scheduler.rs', old_string: 'tokio::time::sleep(Duration::from_millis(50)).await;', new_string: 'pool.wait_idle().await;' } });
+    push('T1', { type: 'tool_use', tool_use_id: tu, name: 'Edit', input: { file_path: 'crates/orochi-daemon/tests/scheduler.rs', old_string: 'tokio::time::sleep(Duration::from_millis(50)).await;', new_string: 'pool.wait_idle().await;' } });
     await sleep(1200);
-    versions['T1'].live = { 'crates/orch-daemon/tests/scheduler.rs': D.SCHED_LIVE };
+    versions['T1'].live = { 'crates/orochi-daemon/tests/scheduler.rs': D.SCHED_LIVE };
     emit({ type: 'diff_changed', task_id: 'T1' });
-    push('T1', { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'Edited crates/orch-daemon/tests/scheduler.rs' });
+    push('T1', { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'Edited crates/orochi-daemon/tests/scheduler.rs' });
     const tb = id('toolu_');
-    push('T1', { type: 'tool_use', tool_use_id: tb, name: 'Bash', input: { command: 'cargo test -p orch-daemon scheduler -- --test-threads=1 --nocapture' } });
+    push('T1', { type: 'tool_use', tool_use_id: tb, name: 'Bash', input: { command: 'cargo test -p orochi-daemon scheduler -- --test-threads=1 --nocapture' } });
     await sleep(6000); // long-running tool: indicator reads "Running Bash…"
     push('T1', { type: 'tool_result', tool_use_id: tb, ok: true, summary: 'test scheduler_leases_in_order ... ok\n\ntest result: ok. 1 passed; 0 failed' });
     await sleep(3000); // between tool result and next output: "Thinking…" again

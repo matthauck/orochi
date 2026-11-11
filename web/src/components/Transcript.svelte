@@ -178,7 +178,7 @@
           </div>
         {:else if b.kind === 'tool' && isSetStatusTool(b.use.name)}
           {@const s = statusCall(b.use.input)}
-          <div class="setstatus st-{s.status}" class:err={b.result && !b.result.ok} title={b.result && !b.result.ok ? b.result.summary : 'The agent reported its status (orch set_status tool)'}>
+          <div class="setstatus st-{s.status}" class:err={b.result && !b.result.ok} title={b.result && !b.result.ok ? b.result.summary : 'The agent reported its status (orochi set_status tool)'}>
             <i></i><span class="slabel">{s.label || 'status'}</span>{#if s.reason}<span class="sreason">{s.reason}</span>{/if}{#if b.result && !b.result.ok}<span class="sbad">failed</span>{/if}
           </div>
         {:else if b.kind === 'tool'}

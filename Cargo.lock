@@ -2243,16 +2243,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
-name = "orch-cli"
+name = "ordered-float"
+version = "4.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bb71e1b3fa6ca1c61f383464aaf2bb0e2f8e772a1f01d486832464de363b951"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "orochi-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "dirs",
- "orch-core",
- "orch-daemon",
- "orch-harness",
- "orch-tui",
+ "orochi-core",
+ "orochi-daemon",
+ "orochi-harness",
+ "orochi-tui",
  "reqwest",
  "serde",
  "serde_json",
@@ -2263,7 +2272,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-core"
+name = "orochi-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -2275,7 +2284,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-daemon"
+name = "orochi-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -2287,12 +2296,12 @@ dependencies = [
  "futures",
  "hmac",
  "notify",
- "orch-core",
- "orch-forge",
- "orch-git",
- "orch-harness",
- "orch-octobot",
- "orch-store",
+ "orochi-core",
+ "orochi-forge",
+ "orochi-git",
+ "orochi-harness",
+ "orochi-octobot",
+ "orochi-store",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -2311,14 +2320,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-forge"
+name = "orochi-forge"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
  "chrono",
  "futures",
- "orch-core",
+ "orochi-core",
  "reqwest",
  "serde",
  "serde_json",
@@ -2328,11 +2337,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-git"
+name = "orochi-git"
 version = "0.1.0"
 dependencies = [
  "notify",
- "orch-core",
+ "orochi-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -2343,13 +2352,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-harness"
+name = "orochi-harness"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures",
- "orch-core",
+ "orochi-core",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -2360,7 +2369,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-octobot"
+name = "orochi-octobot"
 version = "0.1.0"
 dependencies = [
  "futures",
@@ -2374,11 +2383,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-store"
+name = "orochi-store"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "orch-core",
+ "orochi-core",
  "serde",
  "serde_json",
  "sqlx",
@@ -2389,29 +2398,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "orch-tui"
+name = "orochi-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
  "futures",
- "orch-core",
- "orch-daemon",
+ "orochi-core",
+ "orochi-daemon",
  "ratatui",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
  "tracing",
-]
-
-[[package]]
-name = "ordered-float"
-version = "4.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bb71e1b3fa6ca1c61f383464aaf2bb0e2f8e772a1f01d486832464de363b951"
-dependencies = [
- "num-traits",
 ]
 
 [[package]]

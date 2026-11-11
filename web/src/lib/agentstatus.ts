@@ -1,8 +1,8 @@
-// The agent's end-of-turn verdict: the `mcp__orch__set_status` tool (preferred) or, as a fallback,
-// a trailing `orch-status:` line that the daemon strips from the final text.
+// The agent's end-of-turn verdict: the `mcp__orochi__set_status` tool (preferred) or, as a fallback,
+// a trailing `orochi-status:` line that the daemon strips from the final text.
 import type { AgentStatus } from './types';
 
-export const isSetStatusTool = (name: string) => name === 'mcp__orch__set_status' || name === 'set_status';
+export const isSetStatusTool = (name: string) => name === 'mcp__orochi__set_status' || name === 'set_status';
 
 const LABEL: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked', waiting: 'Waiting' };
 
@@ -13,9 +13,9 @@ export function statusCall(input: unknown): { status: string; label: string; rea
   return { status, label: LABEL[status as AgentStatus] ?? status, reason: typeof o.reason === 'string' ? o.reason : '' };
 }
 
-const MARK = 'orch-status:';
+const MARK = 'orochi-status:';
 /**
- * While an assistant text streams, hide a last line that is (the start of) the `orch-status:`
+ * While an assistant text streams, hide a last line that is (the start of) the `orochi-status:`
  * line so it does not flash before the daemon strips it. Final texts come back already stripped.
  */
 export function hideStreamingStatus(text: string): string {

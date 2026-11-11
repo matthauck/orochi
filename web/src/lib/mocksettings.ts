@@ -1,4 +1,4 @@
-// Mock-mode backend for per-task permission mode / model / effort (mirrors orch_core::settings).
+// Mock-mode backend for per-task permission mode / model / effort (mirrors orochi_core::settings).
 
 import { ApiError } from './api';
 import { AUTO_NOTE, type EffectiveSettings, type Options, type Resolved } from './taskSettings';
@@ -12,7 +12,7 @@ const MODES = [
   ['plan', 'Plan', 'Read-only planning: Claude researches and proposes a plan but does not edit.', 'normal'],
   ['auto', 'Auto', AUTO_NOTE(), 'auto'],
   ['dontAsk', "Don't ask", 'Never asks: anything not already allowed is denied.', 'normal'],
-  ['bypassPermissions', 'Bypass permissions', 'DANGEROUS: all permission checks are off, including orch\'s approval flow. Needs allow_bypass_permissions in the config.', 'dangerous'],
+  ['bypassPermissions', 'Bypass permissions', 'DANGEROUS: all permission checks are off, including orochi\'s approval flow. Needs allow_bypass_permissions in the config.', 'dangerous'],
 ] as const;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 

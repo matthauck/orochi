@@ -76,7 +76,7 @@ describe('[c:<id>] references', () => {
   });
 
   it('recognises the tool name with or without the MCP prefix', () => {
-    expect(isCommentReplyTool('mcp__orch__comment_reply')).toBe(true);
+    expect(isCommentReplyTool('mcp__orochi__comment_reply')).toBe(true);
     expect(isCommentReplyTool('comment_reply')).toBe(true);
     expect(isCommentReplyTool('Bash')).toBe(false);
   });

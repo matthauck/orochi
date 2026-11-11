@@ -3,7 +3,7 @@ import { hideStreamingStatus, isSetStatusTool, statusCall } from './agentstatus'
 
 describe('agent status', () => {
   it('recognises the tool', () => {
-    expect(isSetStatusTool('mcp__orch__set_status')).toBe(true);
+    expect(isSetStatusTool('mcp__orochi__set_status')).toBe(true);
     expect(isSetStatusTool('Bash')).toBe(false);
   });
   it('reads a call', () => {
@@ -11,9 +11,9 @@ describe('agent status', () => {
     expect(statusCall(null)).toEqual({ status: '', label: '', reason: '' });
   });
   it('hides a status line while it streams in', () => {
-    expect(hideStreamingStatus('All done.\norch-status: done — ok')).toBe('All done.');
-    expect(hideStreamingStatus('All done.\n\norch-st')).toBe('All done.');
-    expect(hideStreamingStatus('All done.\n`orch-status: done`')).toBe('All done.');
+    expect(hideStreamingStatus('All done.\norochi-status: done — ok')).toBe('All done.');
+    expect(hideStreamingStatus('All done.\n\norochi-st')).toBe('All done.');
+    expect(hideStreamingStatus('All done.\n`orochi-status: done`')).toBe('All done.');
     expect(hideStreamingStatus('All done.')).toBe('All done.');
     expect(hideStreamingStatus('Look at\norchestration')).toBe('Look at\norchestration');
     expect(hideStreamingStatus('trailing\n')).toBe('trailing\n');

@@ -1,15 +1,15 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/orch-core",
-    "crates/orch-store",
-    "crates/orch-git",
-    "crates/orch-harness",
-    "crates/orch-forge",
-    "crates/orch-daemon",
-    "crates/orch-cli",
-    "crates/orch-tui",
-    "crates/orch-octobot",
+    "crates/orochi-core",
+    "crates/orochi-store",
+    "crates/orochi-git",
+    "crates/orochi-harness",
+    "crates/orochi-forge",
+    "crates/orochi-daemon",
+    "crates/orochi-cli",
+    "crates/orochi-tui",
+    "crates/orochi-octobot",
 ]
 
 [workspace.package]
@@ -20,14 +20,14 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 # internal crates
-orch-core = { path = "crates/orch-core" }
-orch-store = { path = "crates/orch-store" }
-orch-git = { path = "crates/orch-git" }
-orch-harness = { path = "crates/orch-harness" }
-orch-forge = { path = "crates/orch-forge" }
-orch-daemon = { path = "crates/orch-daemon" }
-orch-tui = { path = "crates/orch-tui" }
-orch-octobot = { path = "crates/orch-octobot" }
+orochi-core = { path = "crates/orochi-core" }
+orochi-store = { path = "crates/orochi-store" }
+orochi-git = { path = "crates/orochi-git" }
+orochi-harness = { path = "crates/orochi-harness" }
+orochi-forge = { path = "crates/orochi-forge" }
+orochi-daemon = { path = "crates/orochi-daemon" }
+orochi-tui = { path = "crates/orochi-tui" }
+orochi-octobot = { path = "crates/orochi-octobot" }
 
 # async / web
 tokio = { version = "1", features = ["full"] }

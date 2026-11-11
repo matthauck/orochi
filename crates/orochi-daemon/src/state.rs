@@ -1,0 +1,340 @@
+//! Shared daemon state.
+
+use crate::bus::EventBus;
+use crate::error::{ApiError, ApiResult};
+use crate::notify::NotifyHub;
+use crate::supervisor::SessionHandle;
+use orochi_core::{Config, Decision, Event, PermissionId, TaskId};
+use orochi_harness::Harness;
+use orochi_store::Store;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
+
+/// Lock a std mutex, ignoring poisoning (we never hold it across awaits or panics).
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a user (or the system) decided for a permission request.
+#[derive(Debug, Clone)]
+pub struct Resolution {
+    pub decision: Decision,
+    pub message: Option<String>,
+    /// Tool input to run with instead of the requested one (`AskUserQuestion` answers).
+    pub updated_input: Option<serde_json::Value>,
+}
+
+/// Paths and URLs the daemon advertises (to child processes and clients).
+#[derive(Debug, Clone)]
+pub struct DaemonInfo {
+    pub data_dir: PathBuf,
+    pub token_path: PathBuf,
+    pub socket_path: PathBuf,
+    /// Base URL children use to reach the daemon, e.g. `http://127.0.0.1:7878`.
+    pub url: String,
+    pub web_dir: Option<PathBuf>,
+}
+
+impl DaemonInfo {
+    /// File holding the agent token (`<data_dir>/agent-token`, 0600).
+    pub fn agent_token_path(&self) -> PathBuf {
+        self.data_dir.join("agent-token")
+    }
+}
+
+pub struct AppState {
+    /// Current config; swap with [`AppState::set_config`], read with [`AppState::config`].
+    config: std::sync::RwLock<Arc<Config>>,
+    pub store: Store,
+    pub bus: EventBus,
+    pub harness: Arc<dyn Harness>,
+    /// Additional harnesses by name (`claude-tmux`); `harness` serves `claude`.
+    pub(crate) extra_harnesses: Mutex<HashMap<String, Arc<dyn Harness>>>,
+    pub token: String,
+    pub info: DaemonInfo,
+    pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
+    pub(crate) waiters: Mutex<HashMap<PermissionId, oneshot::Sender<Resolution>>>,
+    /// `AskUserQuestion` input with the user's answers, staged until the permission resolves.
+    pub(crate) perm_answers: Mutex<HashMap<PermissionId, serde_json::Value>>,
+    pub(crate) watchers: Mutex<HashMap<TaskId, JoinHandle<()>>>,
+    pub(crate) snapshot_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Serializes slot leasing / queue dispatch.
+    pub(crate) queue_lock: tokio::sync::Mutex<()>,
+    /// Serializes creating / updating the shared main checkouts.
+    pub(crate) main_lock: tokio::sync::Mutex<()>,
+    /// Serializes enter/exit-worktree calls (idempotent per task).
+    pub(crate) enter_lock: tokio::sync::Mutex<()>,
+    /// Serializes session process spawning.
+    pub(crate) spawn_lock: tokio::sync::Mutex<()>,
+    /// Tasks whose first session is still being prepared (slot, PR fetch, spawn with the first
+    /// prompt). A message sent meanwhile waits for it instead of starting a rival session.
+    pub(crate) activating: Mutex<HashMap<TaskId, watch::Receiver<()>>>,
+    /// Test hook: when set, a task's start waits for a permit of this semaphore before it begins
+    /// (so tests can observe the `starting` phase deterministically). Never set in production.
+    pub start_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Test hook: when set, a background clone waits for a permit of this semaphore before it
+    /// does any git work (so tests can observe the `cloning` state). Never set in production.
+    pub clone_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Test hook: when set, deleting a trimmed slot's directory waits for a permit of this
+    /// semaphore. Never set in production.
+    pub purge_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Repos with a slot acquisition in progress (count); trimming skips them so it never
+    /// removes a slot a starting task is about to take.
+    pub(crate) acquiring: Mutex<HashMap<orochi_core::RepoId, usize>>,
+    /// Repos being cloned in the background: live progress and a completion signal.
+    pub(crate) clones: Mutex<HashMap<orochi_core::RepoId, crate::repos::CloneEntry>>,
+    /// Serializes `POST /comments/send` so a comment is never sent twice.
+    pub(crate) comment_send_lock: tokio::sync::Mutex<()>,
+    /// Enabled forges (M3).
+    pub(crate) forges: Mutex<Vec<Arc<crate::forge::ForgeRuntime>>>,
+    /// Push notification hub (M3), if started.
+    pub(crate) notify: Mutex<Option<NotifyHub>>,
+    /// Loaded `rules.toml` (M4); empty until [`AppState::reload_rules`].
+    pub(crate) rules: Mutex<Arc<crate::rule_engine::RuleSet>>,
+    /// Feed of forge events to the rule engine, once started.
+    /// Debounced rule firings waiting for a quiet period: key `rule|PR` -> (latest event, due).
+    pub(crate) rule_pending: Mutex<
+        std::collections::HashMap<String, (crate::rule_engine::ForgeNote, std::time::Instant)>,
+    >,
+    pub(crate) rule_tx:
+        Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::rule_engine::ForgeNote>>>,
+    /// Webhook-triggered PR refreshes waiting to run, keyed (forge id, PR).
+    pub(crate) webhook_pending: Mutex<std::collections::HashSet<(String, orochi_forge::PrRef)>>,
+    /// Skill / slash-command names from the latest `init`, per task and per repo (for tasks that
+    /// have no session yet). In memory; a restart falls back to a scan of `.claude` dirs.
+    pub(crate) task_commands: Mutex<HashMap<TaskId, orochi_core::InitCommands>>,
+    pub(crate) repo_commands: Mutex<HashMap<orochi_core::RepoId, orochi_core::InitCommands>>,
+    /// Claude config dir override for the completions scan (default `$CLAUDE_CONFIG_DIR` / `~/.claude`).
+    pub(crate) claude_config_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
+    /// so an agent cannot call `/api/*` (approve its own permissions, ...).
+    pub agent_token: String,
+    /// Draining: a restart is pending (`POST /api/drain`). In memory only.
+    pub(crate) drain: Mutex<Option<crate::drain::DrainInfo>>,
+    pub shutting_down: AtomicBool,
+    /// Flips to `true` when the servers should stop (closes WebSockets).
+    pub shutdown: watch::Sender<bool>,
+    /// `POST /api/shutdown` (`orochi stop`) asks [`crate::run`] to shut down like SIGTERM.
+    pub stop_requested: tokio::sync::Notify,
+}
+
+impl AppState {
+    pub fn new(
+        config: Config,
+        store: Store,
+        harness: Arc<dyn Harness>,
+        token: String,
+        info: DaemonInfo,
+    ) -> Arc<Self> {
+        store.set_settings_config(config.clone());
+        Arc::new(Self {
+            config: std::sync::RwLock::new(Arc::new(config)),
+            store,
+            bus: EventBus::default(),
+            harness,
+            extra_harnesses: Mutex::new(HashMap::new()),
+            token,
+            info,
+            sessions: Mutex::new(HashMap::new()),
+            waiters: Mutex::new(HashMap::new()),
+            perm_answers: Mutex::new(HashMap::new()),
+            watchers: Mutex::new(HashMap::new()),
+            snapshot_locks: Mutex::new(HashMap::new()),
+            queue_lock: tokio::sync::Mutex::new(()),
+            main_lock: tokio::sync::Mutex::new(()),
+            enter_lock: tokio::sync::Mutex::new(()),
+            spawn_lock: tokio::sync::Mutex::new(()),
+            activating: Mutex::new(HashMap::new()),
+            start_gate: Mutex::new(None),
+            clone_gate: Mutex::new(None),
+            purge_gate: Mutex::new(None),
+            acquiring: Mutex::new(HashMap::new()),
+            clones: Mutex::new(HashMap::new()),
+            comment_send_lock: tokio::sync::Mutex::new(()),
+            forges: Mutex::new(Vec::new()),
+            notify: Mutex::new(None),
+            rules: Mutex::new(Arc::new(Default::default())),
+            rule_tx: Mutex::new(None),
+            rule_pending: Mutex::new(Default::default()),
+            webhook_pending: Mutex::new(Default::default()),
+            task_commands: Mutex::new(HashMap::new()),
+            claude_config_dir: Mutex::new(None),
+            repo_commands: Mutex::new(HashMap::new()),
+            agent_token: crate::auth::random_token(),
+            drain: Mutex::new(None),
+            shutting_down: AtomicBool::new(false),
+            shutdown: watch::channel(false).0,
+            stop_requested: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// Snapshot of the current config (cheap; never hold across a reload expectation).
+    pub fn config(&self) -> Arc<Config> {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replace the config (and the copy the store uses to resolve task settings).
+    pub fn set_config(&self, config: Config) {
+        self.store.set_settings_config(config.clone());
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(config);
+    }
+
+    /// Register an additional harness under `name` (e.g. `claude-tmux`).
+    pub fn register_harness(&self, name: &str, h: Arc<dyn Harness>) {
+        lock(&self.extra_harnesses).insert(name.to_string(), h);
+    }
+
+    /// The harness for a session's `harness` name; `claude` is the default one.
+    pub fn harness_for(&self, name: &str) -> ApiResult<Arc<dyn Harness>> {
+        if let Some(h) = lock(&self.extra_harnesses).get(name) {
+            return Ok(h.clone());
+        }
+        if name == "claude" {
+            return Ok(self.harness.clone());
+        }
+        Err(ApiError::BadRequest(format!(
+            "harness {name:?} is not available"
+        )))
+    }
+
+    /// Install the notification hub (producers find it via [`AppState::notifier`]).
+    pub fn set_notifier(&self, hub: NotifyHub) {
+        *lock(&self.notify) = Some(hub);
+    }
+
+    pub fn notifier(&self) -> Option<NotifyHub> {
+        lock(&self.notify).clone()
+    }
+
+    pub fn publish(&self, ev: Event) {
+        self.bus.publish(ev);
+    }
+
+    /// Publish `task_updated` with the current derived view.
+    pub async fn emit_task_updated(&self, task_id: &TaskId) -> ApiResult<()> {
+        let task = self.store.get_task_view(task_id).await?;
+        self.publish(Event::TaskUpdated { task });
+        Ok(())
+    }
+
+    /// Set (or with `None` clear) the task's start phase and publish `task_updated`.
+    pub(crate) async fn set_start_phase(
+        &self,
+        task_id: &TaskId,
+        phase: Option<orochi_core::StartPhase>,
+    ) {
+        if self.store.starting_phase(task_id) == phase {
+            return;
+        }
+        self.store.set_starting(task_id, phase);
+        self.emit_task_updated_quiet(task_id).await;
+    }
+
+    /// The task's sub-work tracker changed: persist it (so a restart can report what it killed)
+    /// and publish `task_updated`.
+    pub async fn subwork_changed(&self, task_id: &TaskId) {
+        if let Err(e) = self.store.save_subwork(task_id).await {
+            tracing::warn!(%task_id, error = %e, "persist sub-work failed");
+        }
+        self.emit_task_updated_quiet(task_id).await;
+    }
+
+    /// Best-effort variant for background paths.
+    pub async fn emit_task_updated_quiet(&self, task_id: &TaskId) {
+        if let Err(e) = self.emit_task_updated(task_id).await {
+            tracing::warn!(%task_id, error = %e, "emit task_updated failed");
+        }
+    }
+
+    pub async fn audit(&self, kind: &str, subject: Option<&str>, detail: serde_json::Value) {
+        if let Err(e) = self.store.append_audit(kind, subject, &detail).await {
+            tracing::warn!(kind, error = %e, "audit append failed");
+        }
+    }
+
+    pub(crate) fn snapshot_lock(&self, task_id: &TaskId) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.snapshot_locks)
+            .entry(task_id.clone())
+            .or_default()
+            .clone()
+    }
+
+    pub fn session_handle(&self, task_id: &TaskId) -> Option<Arc<SessionHandle>> {
+        lock(&self.sessions).get(task_id).cloned()
+    }
+
+    /// Append a system transcript entry and broadcast it.
+    pub async fn system_note(
+        &self,
+        task_id: &TaskId,
+        session_id: Option<&orochi_core::SessionId>,
+        level: orochi_core::transcript::SystemLevel,
+        text: impl Into<String>,
+    ) {
+        match self
+            .store
+            .append_transcript(
+                task_id,
+                session_id,
+                orochi_core::TranscriptKind::System {
+                    level,
+                    text: text.into(),
+                },
+            )
+            .await
+        {
+            Ok(entry) => self.publish(Event::TranscriptAppended { entry }),
+            Err(e) => tracing::warn!(error = %e, "system note failed"),
+        }
+    }
+
+    pub async fn task_not_done(&self, task_id: &TaskId) -> ApiResult<orochi_core::Task> {
+        let task = self.store.get_task(task_id).await?;
+        if task.done_at.is_some() {
+            return Err(ApiError::Conflict(format!("task {task_id} is done")));
+        }
+        Ok(task)
+    }
+}
+
+/// Marks a task as activating; dropping it (activation done or failed) wakes the waiters.
+pub(crate) struct ActivationGuard {
+    state: Arc<AppState>,
+    task: TaskId,
+    _tx: watch::Sender<()>,
+}
+
+impl Drop for ActivationGuard {
+    fn drop(&mut self) {
+        lock(&self.state.activating).remove(&self.task);
+        // Safety net: explicit paths clear the phase (and tell clients) earlier.
+        self.state.store.set_starting(&self.task, None);
+    }
+}
+
+impl AppState {
+    pub(crate) fn begin_activation(self: &Arc<Self>, task: &TaskId) -> ActivationGuard {
+        let (tx, rx) = watch::channel(());
+        lock(&self.activating).insert(task.clone(), rx);
+        ActivationGuard {
+            state: self.clone(),
+            task: task.clone(),
+            _tx: tx,
+        }
+    }
+
+    /// Returns once `task` is no longer being activated (immediately if it is not).
+    pub(crate) async fn wait_activation(&self, task: &TaskId) {
+        let rx = lock(&self.activating).get(task).cloned();
+        if let Some(mut rx) = rx {
+            while rx.changed().await.is_ok() {}
+        }
+    }
+}

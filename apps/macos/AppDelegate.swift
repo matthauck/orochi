@@ -5,16 +5,16 @@ import WebKit
 let serverURLKey = "serverURL"
 
 /// Shim for the Web Notification API, backed by native notifications. The web app assigns
-/// `onclick` on the instance; native calls `window.__orchNotifyClick(tag)` when it is clicked.
+/// `onclick` on the instance; native calls `window.__orochiNotifyClick(tag)` when it is clicked.
 let notificationShim = """
 (function () {
-  if (window.__orchNotifyInstalled) return;
-  window.__orchNotifyInstalled = true;
+  if (window.__orochiNotifyInstalled) return;
+  window.__orochiNotifyInstalled = true;
   var live = {};
   var perm = 'default';
   var post = function (m) { window.webkit.messageHandlers.notify.postMessage(m); };
-  window.__orchSetPermission = function (p) { perm = p; };
-  window.__orchNotifyClick = function (tag) {
+  window.__orochiSetPermission = function (p) { perm = p; };
+  window.__orochiNotifyClick = function (tag) {
     var n = live[tag];
     if (n && typeof n.onclick === 'function') n.onclick({ target: n });
   };
@@ -22,7 +22,7 @@ let notificationShim = """
     opts = opts || {};
     this.title = String(title);
     this.body = opts.body || '';
-    this.tag = opts.tag || ('orch-' + Date.now() + '-' + Math.random());
+    this.tag = opts.tag || ('orochi-' + Date.now() + '-' + Math.random());
     this.onclick = null;
     live[this.tag] = this;
     post({ type: 'show', title: this.title, body: this.body, tag: this.tag,
@@ -36,7 +36,7 @@ let notificationShim = """
   Object.defineProperty(N, 'permission', { get: function () { return perm; } });
   N.requestPermission = function (cb) {
     return new Promise(function (resolve) {
-      window.__orchPermResolve = function (p) { perm = p; if (cb) cb(p); resolve(p); };
+      window.__orochiPermResolve = function (p) { perm = p; if (cb) cb(p); resolve(p); };
       post({ type: 'request' });
     });
   };
@@ -74,17 +74,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        // Safari > Develop > <this Mac> > Orch: Web Inspector for profiling the page (JS, layout, style).
+        // Safari > Develop > <this Mac> > Orochi: Web Inspector for profiling the page (JS, layout, style).
         if #available(macOS 13.3, *) { webView.isInspectable = true }
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "orch"
+        window.title = "orochi"
         window.contentView = webView
         window.isReleasedWhenClosed = false
-        if !window.setFrameUsingName("OrchMain") { window.center() }
-        window.setFrameAutosaveName("OrchMain")
+        if !window.setFrameUsingName("OrochiMain") { window.center() }
+        window.setFrameAutosaveName("OrochiMain")
         window.makeKeyAndOrderFront(nil)
 
         buildMenu()
@@ -104,11 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     // MARK: URL resolution
 
-    func findOrch() -> String? {
+    func findOrochi() -> String? {
         let home = NSHomeDirectory()
-        for p in ["\(home)/.local/bin/orch", "/opt/homebrew/bin/orch", "/usr/local/bin/orch", "\(home)/.cargo/bin/orch"]
+        for p in ["\(home)/.local/bin/orochi", "/opt/homebrew/bin/orochi", "/usr/local/bin/orochi", "\(home)/.cargo/bin/orochi"]
         where FileManager.default.isExecutableFile(atPath: p) { return p }
-        if let out = run("/bin/zsh", ["-lc", "command -v orch"]), out.hasPrefix("/") { return out }
+        if let out = run("/bin/zsh", ["-lc", "command -v orochi"]), out.hasPrefix("/") { return out }
         return nil
     }
 
@@ -128,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func resolveURL() -> URL? {
         if let s = UserDefaults.standard.string(forKey: serverURLKey), !s.isEmpty, let u = URL(string: s) { return u }
-        if let orch = findOrch(), let s = run(orch, ["open", "--print-url"]), let u = URL(string: s) { return u }
+        if let orochi = findOrochi(), let s = run(orochi, ["open", "--print-url"]), let u = URL(string: s) { return u }
         return nil
     }
 
@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             DispatchQueue.main.async {
                 guard let url = url else {
                     self.loading = false
-                    self.showRetry("Could not find the orch CLI or a server URL.")
+                    self.showRetry("Could not find the orochi CLI or a server URL.")
                     return
                 }
                 var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -164,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                             self.showingRetry = false
                             self.webView.load(URLRequest(url: url))
                         } else {
-                            self.showRetry("The orch daemon is not reachable at \(origin.absoluteString).")
+                            self.showRetry("The orochi daemon is not reachable at \(origin.absoluteString).")
                         }
                     }
                 }.resume()
@@ -176,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         showingRetry = true
         let html = """
         <body style="font:15px -apple-system;background:#1c1c1e;color:#ddd;display:grid;place-items:center;height:100vh;margin:0">
-        <div style="text-align:center"><h2>orch</h2><p>\(msg)</p><p>Start it with <code>orch daemon</code>. Retrying every few seconds.</p></div></body>
+        <div style="text-align:center"><h2>orochi</h2><p>\(msg)</p><p>Start it with <code>orochi daemon</code>. Retrying every few seconds.</p></div></body>
         """
         webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
     }
@@ -248,8 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func pushPermission(_ s: UNAuthorizationStatus, resolve: Bool) {
         let p = permissionString(s)
-        let js = resolve ? "window.__orchPermResolve && window.__orchPermResolve('\(p)')"
-                         : "window.__orchSetPermission('\(p)')"
+        let js = resolve ? "window.__orochiPermResolve && window.__orochiPermResolve('\(p)')"
+                         : "window.__orochiSetPermission('\(p)')"
         DispatchQueue.main.async { self.webView.evaluateJavaScript(js, completionHandler: nil) }
     }
 
@@ -295,7 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             self.window.makeKeyAndOrderFront(nil)
             let esc = { (s: String) in s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'") }
             // Fire the instance's onclick (which navigates); fall back to the route if the page was reloaded.
-            let js = "(function(){ var n = window.__orchNotifyClick; if (n) n('\(esc(tag))');"
+            let js = "(function(){ var n = window.__orochiNotifyClick; if (n) n('\(esc(tag))');"
                 + " if ('\(esc(route))'.indexOf('#/') === 0 && !location.hash) location.hash = '\(esc(route))'; })()"
             self.webView.evaluateJavaScript(js, completionHandler: nil)
         }
@@ -314,7 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc func setServerURL() {
         let a = NSAlert()
         a.messageText = "Server URL"
-        a.informativeText = "Full URL of a remote orch daemon, including ?token=... Leave empty to use the local daemon via `orch open --print-url`."
+        a.informativeText = "Full URL of a remote orochi daemon, including ?token=... Leave empty to use the local daemon via `orochi open --print-url`."
         let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
         f.stringValue = UserDefaults.standard.string(forKey: serverURLKey) ?? ""
         a.accessoryView = f
@@ -364,14 +364,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             items.forEach { m.addItem($0) }
         }
         // Only cmd-based equivalents, so plain keys and ctrl-* reach the web app.
-        add("orch", [
-            item("About Orch", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+        add("orochi", [
+            item("About Orochi", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
             item("Server URL…", #selector(setServerURL), ","),
             .separator(),
-            item("Hide Orch", #selector(NSApplication.hide(_:)), "h"),
+            item("Hide Orochi", #selector(NSApplication.hide(_:)), "h"),
             .separator(),
-            item("Quit Orch", #selector(NSApplication.terminate(_:)), "q"),
+            item("Quit Orochi", #selector(NSApplication.terminate(_:)), "q"),
         ])
         add("Edit", [
             item("Undo", Selector(("undo:")), "z"),

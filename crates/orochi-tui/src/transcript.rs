@@ -1,0 +1,1119 @@
+//! Transcript -> pre-wrapped styled lines (assistant text, collapsed tool calls). Pure.
+
+use crate::theme;
+use orochi_core::transcript::SystemLevel;
+use orochi_core::{Decision, SubWorkActivity, SubWorkStatus, TranscriptEntry, TranscriptKind};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// Hard-wrap `text` to `width` chars, breaking at spaces when possible. Keeps blank lines.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut out = vec![];
+    for raw in text.lines() {
+        let raw = raw.replace('\t', "    ");
+        let chars: Vec<char> = raw.chars().collect();
+        if chars.len() <= width {
+            out.push(raw);
+            continue;
+        }
+        let mut start = 0;
+        while start < chars.len() {
+            let end = (start + width).min(chars.len());
+            let mut cut = end;
+            if end < chars.len() {
+                if let Some(sp) = chars[start..end].iter().rposition(|c| *c == ' ') {
+                    if sp > 0 {
+                        cut = start + sp;
+                    }
+                }
+            }
+            out.push(
+                chars[start..cut]
+                    .iter()
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string(),
+            );
+            start = cut;
+            while start < chars.len() && chars[start] == ' ' && cut != end {
+                start += 1;
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    let s = s.split('\n').next().unwrap_or("");
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}
+
+/// One-line description of a tool call's input.
+pub fn tool_summary(name: &str, input: &Value) -> String {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
+    let v = match name {
+        "Bash" => s("command"),
+        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => s("file_path"),
+        "Grep" | "Glob" => s("pattern"),
+        "WebFetch" => s("url"),
+        "Task" | "Agent" => s("description"),
+        _ => None,
+    };
+    v.unwrap_or_else(|| {
+        let t = input.to_string();
+        if t == "null" || t == "{}" {
+            String::new()
+        } else {
+            t
+        }
+    })
+}
+
+/// `Task`/`Agent` calls are subagents.
+fn is_subagent_tool(name: &str) -> bool {
+    matches!(name, "Task" | "Agent")
+}
+
+fn is_background_bash(name: &str, input: &Value) -> bool {
+    name == "Bash" && input.get("run_in_background") == Some(&Value::Bool(true))
+}
+
+/// The in-flight marker: a braille spinner driven by the wall clock (100 ms per frame).
+fn spin(now: orochi_core::Timestamp) -> String {
+    theme::spinner((now.timestamp_millis() / 100).max(0) as u64).to_string()
+}
+
+/// Status of a subagent / background call for display: (mark, style, text). The daemon's
+/// `activity` is authoritative while it knows the id (a background launch's own tool_result
+/// is only an ack); otherwise the tool result decides.
+fn subwork_status(
+    id: &str,
+    started: orochi_core::Timestamp,
+    result: Option<(bool, orochi_core::Timestamp)>,
+    sub: &SubWorkActivity,
+    now: orochi_core::Timestamp,
+) -> (String, Style, String) {
+    let th = theme::theme();
+    let secs =
+        |a: orochi_core::Timestamp, b: orochi_core::Timestamp| (b - a).num_seconds().max(0) as u64;
+    if let Some(w) = sub.find(id) {
+        return match w.status {
+            SubWorkStatus::Running => (
+                spin(now),
+                th.warn,
+                format!("running {}", fmt_secs(secs(w.started_at, now))),
+            ),
+            st => {
+                let d = fmt_secs(secs(w.started_at, w.ended_at.unwrap_or(now)));
+                match st {
+                    SubWorkStatus::Done => ("✓".into(), th.ok, format!("done in {d}")),
+                    SubWorkStatus::Failed => ("✗".into(), th.err, format!("failed after {d}")),
+                    _ => ("■".into(), th.faint, format!("stopped after {d}")),
+                }
+            }
+        };
+    }
+    match result {
+        Some((true, at)) => (
+            "✓".into(),
+            th.ok,
+            format!("done in {}", fmt_secs(secs(started, at))),
+        ),
+        Some((false, at)) => (
+            "✗".into(),
+            th.err,
+            format!("failed after {}", fmt_secs(secs(started, at))),
+        ),
+        None => (
+            spin(now),
+            th.warn,
+            format!("running {}", fmt_secs(secs(started, now))),
+        ),
+    }
+}
+
+/// Markdown-lite for prose: `#` headings in bold, list bullets and `code` spans left readable.
+fn prose_line(l: &str) -> Line<'static> {
+    let th = theme::theme();
+    if l.trim_start().starts_with('#') {
+        let t = l.trim_start().trim_start_matches('#').trim_start();
+        return Line::styled(t.to_string(), th.bold());
+    }
+    Line::styled(l.to_string(), th.text)
+}
+
+/// Transcript -> styled lines wrapped to `width` (the reading column; the caller adds the
+/// left margin). Layout: your messages carry an accent rail, the agent's prose is plain text,
+/// each tool call is ONE line (`✓ Bash  cargo test`), thinking and session notes are faint,
+/// warnings and errors are rail callouts.
+pub fn transcript_lines(
+    entries: &[TranscriptEntry],
+    width: usize,
+    expand: bool,
+    sub: &SubWorkActivity,
+    now: orochi_core::Timestamp,
+) -> Vec<Line<'static>> {
+    transcript_lines_with(entries, width, expand, sub, now, &[])
+}
+
+/// [`transcript_lines`] that also knows the task's diff comments: `[c:<id>]` tokens in your
+/// messages render as `💬 path:lines`, and the agent's `comment_reply` calls as
+/// `Replied to 💬 path:lines: <body>`.
+pub fn transcript_lines_with(
+    entries: &[TranscriptEntry],
+    width: usize,
+    expand: bool,
+    sub: &SubWorkActivity,
+    now: orochi_core::Timestamp,
+    comments: &[orochi_core::Comment],
+) -> Vec<Line<'static>> {
+    let th = theme::theme();
+    let dim = th.dim;
+    let faint = th.faint;
+    let mut results: HashMap<&str, (bool, &str, orochi_core::Timestamp)> = HashMap::new();
+    // A subagent's own calls, grouped under the Task/Agent call that made them.
+    let mut children: HashMap<&str, Vec<&TranscriptEntry>> = HashMap::new();
+    for e in entries {
+        match &e.kind {
+            TranscriptKind::ToolResult {
+                tool_use_id,
+                ok,
+                summary,
+                ..
+            } => {
+                results.insert(tool_use_id.as_str(), (*ok, summary.as_str(), e.ts));
+            }
+            TranscriptKind::ToolUse {
+                parent_tool_use_id: Some(p),
+                ..
+            } => children.entry(p.as_str()).or_default().push(e),
+            _ => {}
+        }
+    }
+    let used: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| match &e.kind {
+            TranscriptKind::ToolUse { tool_use_id, .. } => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let body_w = width.saturating_sub(2);
+    let mut out: Vec<Line<'static>> = vec![];
+    let mut last_blank = true;
+    // Consecutive tool calls / thinking lines form a run with one blank line before it.
+    let mut in_run = false;
+    let gap = |out: &mut Vec<Line<'static>>, last_blank: &mut bool| {
+        if !*last_blank {
+            out.push(Line::raw(""));
+            *last_blank = true;
+        }
+    };
+    for e in entries {
+        match &e.kind {
+            TranscriptKind::UserMessage {
+                text,
+                queued,
+                withdrawn,
+                steered,
+                attachments,
+            } => {
+                in_run = false;
+                gap(&mut out, &mut last_blank);
+                let note = if *withdrawn {
+                    Some("withdrawn, back in your message box")
+                } else if *steered {
+                    Some("sent mid-turn")
+                } else if *queued {
+                    Some("queued, sent when the agent finishes")
+                } else {
+                    None
+                };
+                let (bar, body) = if *withdrawn {
+                    (faint, faint.add_modifier(Modifier::CROSSED_OUT))
+                } else {
+                    (th.accent, th.text)
+                };
+                for l in wrap(&crate::review::expand_comment_refs(text, comments), body_w) {
+                    out.push(Line::from(vec![
+                        Span::styled("▎ ", bar),
+                        Span::styled(l, body),
+                    ]));
+                }
+                if !attachments.is_empty() {
+                    let n = attachments.len();
+                    out.push(Line::from(vec![
+                        Span::styled("▎ ", bar),
+                        Span::styled(
+                            format!("[{n} image{}]", if n == 1 { "" } else { "s" }),
+                            faint.add_modifier(Modifier::ITALIC),
+                        ),
+                    ]));
+                }
+                if let Some(n) = note {
+                    out.push(Line::from(vec![
+                        Span::styled("▎ ", bar),
+                        Span::styled(n.to_string(), faint.add_modifier(Modifier::ITALIC)),
+                    ]));
+                }
+                out.push(Line::raw(""));
+                last_blank = true;
+            }
+            TranscriptKind::AssistantText { text, partial, .. } => {
+                in_run = false;
+                gap(&mut out, &mut last_blank);
+                let mut lines: Vec<Line<'static>> =
+                    wrap(text, width).iter().map(|l| prose_line(l)).collect();
+                if *partial {
+                    if let Some(last) = lines.last_mut() {
+                        last.spans.push(Span::styled(" ▍", th.accent));
+                    }
+                }
+                out.extend(lines);
+                last_blank = false;
+            }
+            TranscriptKind::Thinking {
+                text,
+                partial,
+                duration_ms,
+            } => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let label = match (partial, duration_ms) {
+                    (false, Some(ms)) => format!("thought for {}", fmt_secs(*ms / 1000)),
+                    (false, None) => "thought".to_string(),
+                    (true, _) => "thinking…".to_string(),
+                };
+                let italic = faint.add_modifier(Modifier::ITALIC);
+                let has_text = !text.trim().is_empty();
+                let caret = if has_text && expand { "▾" } else { "◌" };
+                out.push(Line::styled(format!("{caret} {label}"), italic));
+                if expand {
+                    for l in text
+                        .lines()
+                        .take(30)
+                        .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
+                    {
+                        out.push(Line::styled(format!("  │ {l}"), italic));
+                    }
+                }
+                last_blank = false;
+            }
+            // Nested calls are drawn under their parent.
+            TranscriptKind::ToolUse {
+                parent_tool_use_id: Some(_),
+                ..
+            }
+            | TranscriptKind::ToolResult {
+                parent_tool_use_id: Some(_),
+                ..
+            } => {}
+            TranscriptKind::ToolUse {
+                tool_use_id,
+                name,
+                input,
+                ..
+            } if is_subagent_tool(name) || is_background_bash(name, input) => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let res = results.get(tool_use_id.as_str());
+                let (mark, mstyle, status) = subwork_status(
+                    tool_use_id,
+                    e.ts,
+                    res.map(|(ok, _, at)| (*ok, *at)),
+                    sub,
+                    now,
+                );
+                let kids = children
+                    .get(tool_use_id.as_str())
+                    .map_or(&[][..], Vec::as_slice);
+                let title = if is_subagent_tool(name) {
+                    let ty = input.get("subagent_type").and_then(Value::as_str);
+                    format!(
+                        "Subagent: {}{}",
+                        tool_summary(name, input),
+                        ty.map(|t| format!(" ({t})")).unwrap_or_default()
+                    )
+                } else {
+                    format!("Background: {}", tool_summary(name, input))
+                };
+                let mut parts = vec![];
+                if !kids.is_empty() {
+                    parts.push(format!(
+                        "{} tool{}",
+                        kids.len(),
+                        if kids.len() == 1 { "" } else { "s" }
+                    ));
+                }
+                parts.push(status);
+                let tail = parts.join(" · ");
+                let room = width.saturating_sub(tail.chars().count() + 6);
+                out.push(Line::from(vec![
+                    Span::styled(format!("{mark} "), mstyle),
+                    Span::styled(
+                        truncate(&title, room.max(12)),
+                        th.violet.add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(format!("  {tail}"), dim),
+                ]));
+                if expand {
+                    for k in kids {
+                        if let TranscriptKind::ToolUse {
+                            tool_use_id: kid,
+                            name: kname,
+                            input: kinput,
+                            ..
+                        } = &k.kind
+                        {
+                            let kmark = match results.get(kid.as_str()) {
+                                Some((true, ..)) => "✓",
+                                Some((false, ..)) => "✗",
+                                None => "·",
+                            };
+                            let room = width.saturating_sub(kname.chars().count() + 8);
+                            out.push(Line::styled(
+                                format!(
+                                    "  ↳ {kmark} {kname}  {}",
+                                    truncate(&tool_summary(kname, kinput), room.max(10))
+                                ),
+                                faint,
+                            ));
+                        }
+                    }
+                    if let Some((_, r, _)) = res {
+                        for l in r
+                            .lines()
+                            .take(8)
+                            .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
+                        {
+                            out.push(Line::styled(format!("  │ {l}"), faint));
+                        }
+                    }
+                }
+                last_blank = false;
+            }
+            // The end-of-turn verdict: one quiet line; its result is hidden (the call is `used`).
+            TranscriptKind::ToolUse { name, input, .. }
+                if name == "set_status" || name == "mcp__orochi__set_status" =>
+            {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let status = input.get("status").and_then(Value::as_str).unwrap_or("?");
+                let reason = input.get("reason").and_then(Value::as_str).unwrap_or("");
+                let line = if reason.trim().is_empty() {
+                    format!("◦ status: {status}")
+                } else {
+                    format!("◦ status: {status} — {}", reason.replace('\n', " "))
+                };
+                out.push(Line::styled(truncate(&line, width.max(10)), faint));
+                last_blank = false;
+            }
+            TranscriptKind::ToolUse {
+                tool_use_id,
+                name,
+                input,
+                ..
+            } if name == "comment_reply" || name == "mcp__orochi__comment_reply" => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let (mark, mstyle) = match results.get(tool_use_id.as_str()) {
+                    Some((true, ..)) => ("✓", th.ok),
+                    Some((false, ..)) => ("✗", th.err),
+                    None => ("·", th.warn),
+                };
+                let cid = input
+                    .get("comment_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let chip = crate::review::expand_comment_refs(&format!("[c:{cid}]"), comments);
+                let body = input.get("body").and_then(Value::as_str).unwrap_or("");
+                let resolved = input.get("resolve").and_then(Value::as_bool) == Some(true);
+                let head = format!(
+                    "Replied to {chip}{}: ",
+                    if resolved { " (resolved)" } else { "" }
+                );
+                let room = width.saturating_sub(head.chars().count() + 3);
+                out.push(Line::from(vec![
+                    Span::styled(format!("{mark} "), mstyle),
+                    Span::styled(head, dim.add_modifier(Modifier::BOLD)),
+                    Span::styled(truncate(&body.replace('\n', " "), room.max(10)), th.text),
+                ]));
+                last_blank = false;
+            }
+            TranscriptKind::ToolUse {
+                tool_use_id,
+                name,
+                input,
+                ..
+            } => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let res = results
+                    .get(tool_use_id.as_str())
+                    .map(|(ok, r, _)| (*ok, *r));
+                let (mark, mstyle) = match res {
+                    Some((true, _)) => ("✓".to_string(), th.ok),
+                    Some((false, _)) => ("✗".to_string(), th.err),
+                    None => (spin(now), th.warn),
+                };
+                let sum = tool_summary(name, input);
+                let head_w = name.chars().count() + 4;
+                let room = width.saturating_sub(head_w);
+                let mut spans = vec![
+                    Span::styled(format!("{mark} "), mstyle),
+                    Span::styled(name.clone(), dim.add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("  {}", truncate(&sum, room.max(10))), dim),
+                ];
+                if !expand {
+                    if let Some((ok, r)) = res {
+                        let used_w: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+                        let left = width.saturating_sub(used_w + 3);
+                        if left > 12 && !r.trim().is_empty() {
+                            spans.push(Span::styled(
+                                format!("  {}", truncate(&r.trim().replace('\t', " "), left)),
+                                if ok { faint } else { th.err },
+                            ));
+                        }
+                    }
+                }
+                out.push(Line::from(spans));
+                if expand {
+                    let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
+                    for l in pretty
+                        .lines()
+                        .take(12)
+                        .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
+                    {
+                        out.push(Line::styled(format!("    {l}"), faint));
+                    }
+                    if let Some((_, r)) = res {
+                        for l in r
+                            .lines()
+                            .take(15)
+                            .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
+                        {
+                            out.push(Line::styled(format!("  │ {l}"), faint));
+                        }
+                    }
+                }
+                last_blank = false;
+            }
+            TranscriptKind::ToolResult {
+                tool_use_id,
+                ok,
+                summary,
+                ..
+            } => {
+                if !used.contains(tool_use_id.as_str()) {
+                    out.push(Line::styled(
+                        format!(
+                            "{} {}",
+                            if *ok { "✓" } else { "✗" },
+                            truncate(summary, width.saturating_sub(4))
+                        ),
+                        faint,
+                    ));
+                    last_blank = false;
+                }
+            }
+            TranscriptKind::PermissionPrompt {
+                tool,
+                input,
+                decision,
+                ..
+            } => {
+                in_run = false;
+                gap(&mut out, &mut last_blank);
+                if crate::question::is_question_tool(tool) {
+                    let (state, style) = match decision {
+                        None => ("waiting for you", th.warn),
+                        Some(Decision::Allow) => ("answered", th.ok),
+                        Some(Decision::Deny) => ("skipped", th.err),
+                    };
+                    let qs = crate::question::parse(input);
+                    let first = qs.first().map(|q| q.question.as_str()).unwrap_or("");
+                    out.push(Line::from(vec![
+                        Span::styled("▎ ", th.warn),
+                        Span::styled("question  ", th.warn.add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            truncate(
+                                first,
+                                width.saturating_sub(state.chars().count() + 14).max(10),
+                            ),
+                            th.text,
+                        ),
+                        Span::styled(format!("  {state}"), style),
+                    ]));
+                    for (q, a) in crate::question::given(input) {
+                        out.push(Line::styled(
+                            truncate(&format!("  {q} → {a}"), width.saturating_sub(2).max(10)),
+                            faint,
+                        ));
+                    }
+                    last_blank = false;
+                    continue;
+                }
+                let (state, style) = match decision {
+                    None => ("waiting for you", th.warn),
+                    Some(Decision::Allow) => ("allowed", th.ok),
+                    Some(Decision::Deny) => ("denied", th.err),
+                };
+                out.push(Line::from(vec![
+                    Span::styled("▎ ", th.warn),
+                    Span::styled("permission  ", th.warn.add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        truncate(
+                            &format!("{tool}  {}", tool_summary(tool, input)),
+                            width.saturating_sub(state.chars().count() + 18).max(10),
+                        ),
+                        th.text,
+                    ),
+                    Span::styled(format!("  {state}"), style),
+                ]));
+                last_blank = false;
+            }
+            TranscriptKind::System { level, text } => {
+                let (rail, style) = match level {
+                    SystemLevel::Info => (None, faint),
+                    SystemLevel::Warning => (Some(th.warn), th.warn),
+                    SystemLevel::Error => (Some(th.err), th.err),
+                };
+                match rail {
+                    // Warnings and errors are callouts: they must not scroll past unnoticed.
+                    Some(rail) => {
+                        gap(&mut out, &mut last_blank);
+                        for l in wrap(text, body_w) {
+                            out.push(Line::from(vec![
+                                Span::styled("▎ ", rail),
+                                Span::styled(l, style),
+                            ]));
+                        }
+                        out.push(Line::raw(""));
+                        last_blank = true;
+                    }
+                    None => {
+                        for l in wrap(text, body_w) {
+                            out.push(Line::styled(format!("· {l}"), style));
+                        }
+                        last_blank = false;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn fmt_secs(s: u64) -> String {
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m{:02}s", s / 60, s % 60)
+    }
+}
+
+/// Live activity line: "Thinking… 4s" or "Running Bash… 2s" while a turn runs, with the running
+/// sub-work appended ("· 1 subagent · 1 background"); when the agent is idle but sub-work runs,
+/// just "1 background running". `None` when nothing to say or visible text is streaming. Elapsed
+/// is measured from the last top-level entry's timestamp (when the wait began).
+pub fn activity_line(
+    entries: &[TranscriptEntry],
+    running: bool,
+    now: orochi_core::Timestamp,
+    sub: &SubWorkActivity,
+) -> Option<Line<'static>> {
+    let style = theme::theme().accent;
+    let spin = spin(now);
+    let suffix = sub.summary();
+    if !running {
+        let s = suffix?;
+        return Some(Line::styled(format!("{spin} {s} running"), style));
+    }
+    let last = entries.iter().rev().find(|e| match &e.kind {
+        TranscriptKind::System { .. } => false,
+        TranscriptKind::ToolUse {
+            parent_tool_use_id, ..
+        }
+        | TranscriptKind::ToolResult {
+            parent_tool_use_id, ..
+        } => parent_tool_use_id.is_none(),
+        _ => true,
+    })?;
+    let label = match &last.kind {
+        TranscriptKind::AssistantText { partial: true, .. } => return None,
+        TranscriptKind::PermissionPrompt { decision: None, .. } => return None,
+        TranscriptKind::ToolUse { name, .. } => format!("Running {name}…"),
+        _ => "Thinking…".to_string(),
+    };
+    let secs = (now - last.ts).num_seconds().max(0) as u64;
+    let more = suffix.map(|s| format!(" · {s}")).unwrap_or_default();
+    Some(Line::styled(
+        format!("{spin} {label} {}{more}", fmt_secs(secs)),
+        style,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orochi_core::TaskId;
+    use serde_json::json;
+
+    fn e(seq: u64, kind: TranscriptKind) -> TranscriptEntry {
+        TranscriptEntry {
+            seq,
+            task_id: TaskId::from("T"),
+            session_id: None,
+            ts: orochi_core::now(),
+            kind,
+        }
+    }
+
+    fn none() -> SubWorkActivity {
+        SubWorkActivity::default()
+    }
+
+    fn text(lines: &[Line]) -> String {
+        lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn comment_refs_and_agent_replies_render_as_chips() {
+        use crate::review::tests::comment;
+        use orochi_core::{CommentSide, CommentStatus};
+        let c = comment(
+            "01JABC",
+            "src/config/loader.rs",
+            CommentSide::New,
+            14,
+            15,
+            CommentStatus::Sent,
+        );
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::UserMessage {
+                    text:
+                        "Review comments (1).\n\n[c:01JABC] src/config/loader.rs:14-15 @ abc\nfix"
+                            .into(),
+                    queued: false,
+                    withdrawn: false,
+                    steered: false,
+                    attachments: vec![],
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "t1".into(),
+                    name: "mcp__orochi__comment_reply".into(),
+                    input: json!({"comment_id": "01JABC", "body": "Done.", "resolve": true}),
+                    parent_tool_use_id: None,
+                },
+            ),
+            e(
+                3,
+                TranscriptKind::ToolResult {
+                    tool_use_id: "t1".into(),
+                    ok: true,
+                    summary: "{}".into(),
+                    parent_tool_use_id: None,
+                },
+            ),
+        ];
+        let out = text(&transcript_lines_with(
+            &entries,
+            100,
+            false,
+            &none(),
+            orochi_core::now(),
+            &[c],
+        ));
+        assert!(
+            out.contains("💬 loader.rs:14-15 src/config/loader.rs:14-15 @ abc"),
+            "{out}"
+        );
+        assert!(!out.contains("[c:01JABC]"), "{out}");
+        assert!(
+            out.contains("✓ Replied to 💬 loader.rs:14-15 (resolved): Done."),
+            "{out}"
+        );
+        // Without the comment list the chip degrades to a plain "comment".
+        let out = text(&transcript_lines(
+            &entries,
+            100,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(
+            out.contains("Replied to 💬 comment (resolved): Done."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn set_status_renders_one_quiet_line_and_hides_its_result() {
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "t1".into(),
+                    name: "mcp__orochi__set_status".into(),
+                    input: json!({"status": "done", "reason": "all green"}),
+                    parent_tool_use_id: None,
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::ToolResult {
+                    tool_use_id: "t1".into(),
+                    ok: true,
+                    summary: "status recorded: done".into(),
+                    parent_tool_use_id: None,
+                },
+            ),
+        ];
+        let out = text(&transcript_lines(
+            &entries,
+            100,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(out.contains("◦ status: done — all green"), "{out}");
+        assert!(!out.contains("recorded"), "{out}");
+    }
+
+    #[test]
+    fn thinking_collapses_and_activity_line() {
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::UserMessage {
+                    text: "go".into(),
+                    queued: false,
+                    withdrawn: false,
+                    steered: false,
+                    attachments: vec![],
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::Thinking {
+                    text: "hmm let me see".into(),
+                    partial: false,
+                    duration_ms: Some(12_400),
+                },
+            ),
+        ];
+        let c = text(&transcript_lines(
+            &entries,
+            80,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(c.contains("◌ thought for 12s"), "{c}");
+        assert!(!c.contains("hmm"), "{c}");
+        let x = text(&transcript_lines(
+            &entries,
+            80,
+            true,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(
+            x.contains("▾ thought for 12s") && x.contains("hmm let me see"),
+            "{x}"
+        );
+
+        let now = orochi_core::now();
+        let l = activity_line(&entries, true, now, &none()).expect("indicator");
+        assert!(l.to_string().contains("Thinking…"));
+        assert!(activity_line(&entries, false, now, &none()).is_none());
+        let mut streaming = entries.clone();
+        streaming.push(e(
+            3,
+            TranscriptKind::AssistantText {
+                message_id: "m".into(),
+                text: "Hi".into(),
+                partial: true,
+            },
+        ));
+        assert!(activity_line(&streaming, true, now, &none()).is_none());
+        streaming.push(e(
+            4,
+            TranscriptKind::ToolUse {
+                tool_use_id: "t".into(),
+                name: "Bash".into(),
+                input: json!({}),
+                parent_tool_use_id: None,
+            },
+        ));
+        let l = activity_line(&streaming, true, now, &none()).expect("indicator");
+        assert!(l.to_string().contains("Running Bash…"));
+    }
+
+    #[test]
+    fn wraps_at_spaces_and_hard() {
+        let w = wrap("hello world this is a long sentence", 12);
+        assert!(w.iter().all(|l| l.chars().count() <= 12), "{w:?}");
+        assert_eq!(w.join(" "), "hello world this is a long sentence");
+        let w = wrap(&"x".repeat(30), 10);
+        assert_eq!(w.len(), 3);
+        assert_eq!(wrap("a\n\nb", 10), vec!["a", "", "b"]);
+    }
+
+    #[test]
+    fn tool_calls_collapse_with_result() {
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::UserMessage {
+                    text: "fix it".into(),
+                    queued: false,
+                    withdrawn: false,
+                    steered: false,
+                    attachments: vec![],
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::AssistantText {
+                    message_id: "m".into(),
+                    text: "Looking.".into(),
+                    partial: false,
+                },
+            ),
+            e(
+                3,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "t1".into(),
+                    name: "Bash".into(),
+                    input: json!({"command": "ls -la"}),
+                    parent_tool_use_id: None,
+                },
+            ),
+            e(
+                4,
+                TranscriptKind::ToolResult {
+                    tool_use_id: "t1".into(),
+                    ok: true,
+                    summary: "total 8\nfoo".into(),
+                    parent_tool_use_id: None,
+                },
+            ),
+        ];
+        let c = text(&transcript_lines(
+            &entries,
+            80,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(c.contains("▎ fix it"), "user rail: {c}");
+        assert!(c.contains("Looking."));
+        assert!(c.contains("✓ Bash  ls -la"), "{c}");
+        assert!(!c.contains("foo\n"), "result body is collapsed: {c}");
+        let x = text(&transcript_lines(
+            &entries,
+            80,
+            true,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(x.contains("✓ Bash") && x.contains("│ foo"), "{x}");
+    }
+
+    #[test]
+    fn subagent_block_groups_nested_calls_and_shows_status() {
+        use orochi_core::{SubWork, SubWorkStatus};
+        let t0 = orochi_core::now();
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "a1".into(),
+                    name: "Agent".into(),
+                    input: json!({"description": "read the file", "subagent_type": "general-purpose"}),
+                    parent_tool_use_id: None,
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "n1".into(),
+                    name: "Read".into(),
+                    input: json!({"file_path": "a.txt"}),
+                    parent_tool_use_id: Some("a1".into()),
+                },
+            ),
+            e(
+                3,
+                TranscriptKind::ToolResult {
+                    tool_use_id: "n1".into(),
+                    ok: true,
+                    summary: "hi".into(),
+                    parent_tool_use_id: Some("a1".into()),
+                },
+            ),
+            e(
+                4,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "b1".into(),
+                    name: "Bash".into(),
+                    input: json!({"command": "sleep 20", "run_in_background": true}),
+                    parent_tool_use_id: None,
+                },
+            ),
+            // Only an ack: the daemon's activity decides that it is still running.
+            e(
+                5,
+                TranscriptKind::ToolResult {
+                    tool_use_id: "b1".into(),
+                    ok: true,
+                    summary: "Command running in background".into(),
+                    parent_tool_use_id: None,
+                },
+            ),
+        ];
+        let w = |id: &str, status, secs_ago: i64| SubWork {
+            id: id.into(),
+            label: "x".into(),
+            detail: None,
+            backgrounded: true,
+            status,
+            started_at: t0 - chrono::Duration::seconds(secs_ago),
+            ended_at: (status != SubWorkStatus::Running)
+                .then(|| t0 - chrono::Duration::seconds(secs_ago - 63)),
+            tool_uses: 1,
+            current_tool: None,
+        };
+        let sub = SubWorkActivity {
+            subagents: vec![w("a1", SubWorkStatus::Done, 100)],
+            background: vec![w("b1", SubWorkStatus::Running, 42)],
+        };
+        let c = text(&transcript_lines(&entries, 100, false, &sub, t0));
+        assert!(
+            c.contains("Subagent: read the file (general-purpose)")
+                && c.contains("1 tool · done in 1m03s"),
+            "{c}"
+        );
+        assert!(
+            c.contains("Background: sleep 20") && c.contains("running 42s"),
+            "{c}"
+        );
+        assert!(
+            !c.contains("Read a.txt"),
+            "nested call hidden when collapsed: {c}"
+        );
+        assert!(!c.contains("Command running"), "{c}");
+        let x = text(&transcript_lines(&entries, 100, true, &sub, t0));
+        assert!(x.contains("↳ ✓ Read  a.txt"), "{x}");
+
+        // Live line: nested entries never count as the agent's current tool; sub-work is named.
+        let l = activity_line(&entries, true, t0, &sub).unwrap().to_string();
+        assert!(l.contains("Thinking…") && l.contains("1 background"), "{l}");
+        let idle = activity_line(&entries, false, t0, &sub)
+            .unwrap()
+            .to_string();
+        assert!(idle.contains("1 background running"), "{idle}");
+        assert!(activity_line(&entries, false, t0, &none()).is_none());
+    }
+
+    #[test]
+    fn permission_and_errors() {
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::PermissionPrompt {
+                    permission_id: "p".into(),
+                    tool: "Bash".into(),
+                    input: json!({"command": "rm x"}),
+                    decision: None,
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::System {
+                    level: SystemLevel::Error,
+                    text: "boom".into(),
+                },
+            ),
+        ];
+        let c = text(&transcript_lines(
+            &entries,
+            80,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(
+            c.contains("▎ permission  Bash  rm x  waiting for you"),
+            "{c}"
+        );
+        assert!(c.contains("▎ boom"), "errors are callouts: {c}");
+    }
+
+    #[test]
+    fn question_prompts_render_as_questions() {
+        let input = json!({"questions": [
+            {"question": "Which db?", "header": "DB", "multiSelect": false,
+             "options": [{"label": "pg", "description": ""}]}],
+            "answers": {"Which db?": "pg"}});
+        let mk = |decision| {
+            vec![e(
+                1,
+                TranscriptKind::PermissionPrompt {
+                    permission_id: "p".into(),
+                    tool: "AskUserQuestion".into(),
+                    input: input.clone(),
+                    decision,
+                },
+            )]
+        };
+        let render = |d| {
+            text(&transcript_lines(
+                &mk(d),
+                80,
+                false,
+                &none(),
+                orochi_core::now(),
+            ))
+        };
+        let w = render(None);
+        assert!(w.contains("▎ question  Which db?  waiting for you"), "{w}");
+        let a = render(Some(Decision::Allow));
+        assert!(
+            a.contains("answered") && a.contains("  Which db? → pg"),
+            "{a}"
+        );
+        assert!(render(Some(Decision::Deny)).contains("skipped"));
+    }
+}

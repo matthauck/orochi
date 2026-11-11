@@ -19,7 +19,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:7878".into(),
-            data_dir: PathBuf::from("~/.local/share/orch"),
+            data_dir: PathBuf::from("~/.local/share/orochi"),
             pool_size: 3,
         }
     }
@@ -56,7 +56,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:7878".into(),
-            data_dir: PathBuf::from("~/.local/share/orch"),
+            data_dir: PathBuf::from("~/.local/share/orochi"),
             pool_size: 3,
         }
     }
@@ -86,7 +86,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:7878".into(),
-            data_dir: PathBuf::from("~/.local/share/orch"),
+            data_dir: PathBuf::from("~/.local/share/orochi"),
             pool_size: 3,
         }
     }
@@ -147,13 +147,13 @@ mod tests {
 
     #[test]
     fn missing_file_gives_defaults() {
-        let c = load(&PathBuf::from("/nonexistent/orch.toml")).unwrap();
+        let c = load(&PathBuf::from("/nonexistent/orochi.toml")).unwrap();
         assert_eq!(c.pool_size, 3);
     }
 
     #[test]
     fn bad_toml_is_an_error() {
-        let dir = std::env::temp_dir().join("orch-loader-test.toml");
+        let dir = std::env::temp_dir().join("orochi-loader-test.toml");
         std::fs::write(&dir, "bind = [").unwrap();
         assert!(matches!(load(&dir), Err(LoadError::Parse(_))));
     }
@@ -164,7 +164,7 @@ export const MAIN_V0 = L(`
 mod config;
 
 fn main() {
-    let path = config::expand_home("~/.config/orch/config.toml");
+    let path = config::expand_home("~/.config/orochi/config.toml");
     let cfg = config::load(&path);
     println!("binding {}", cfg.bind);
     run(cfg);
@@ -182,7 +182,7 @@ mod config;
 use config::loader;
 
 fn main() {
-    let Some(path) = config::expand_home("~/.config/orch/config.toml") else {
+    let Some(path) = config::expand_home("~/.config/orochi/config.toml") else {
         eprintln!("cannot resolve home directory");
         std::process::exit(2);
     };
@@ -205,7 +205,7 @@ fn run(cfg: config::Config) {
 
 export const CARGO_V0 = L(`
 [package]
-name = "orch-cli"
+name = "orochi-cli"
 version = "0.1.0"
 edition = "2021"
 
@@ -217,9 +217,9 @@ dirs = "5"
 export const CARGO_V2 = CARGO_V0 + '\nthiserror = "2"';
 
 export const README_V3 = L(`
-# orch-cli
+# orochi-cli
 
-Config is read from \`~/.config/orch/config.toml\`.
+Config is read from \`~/.config/orochi/config.toml\`.
 
 A config file that exists but does not parse is now a hard error instead of
 silently falling back to defaults.

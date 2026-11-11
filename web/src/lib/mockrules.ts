@@ -55,11 +55,11 @@ export function createMockRules() {
       return structuredClone(rules);
     },
     async rulesStatus() {
-      return { path: '~/.config/orch/rules.toml', loaded_at: ago(120), rule_count: rules.length, error: null };
+      return { path: '~/.config/orochi/rules.toml', loaded_at: ago(120), rule_count: rules.length, error: null };
     },
     async reloadRules() {
       await sleep(150);
-      return { path: '~/.config/orch/rules.toml', loaded_at: now(), rule_count: rules.length, error: null, rules: structuredClone(rules) };
+      return { path: '~/.config/orochi/rules.toml', loaded_at: now(), rule_count: rules.length, error: null, rules: structuredClone(rules) };
     },
     async setRuleEnabled(name, enabled) {
       const r = rules.find((x) => x.name === name);

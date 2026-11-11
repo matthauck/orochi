@@ -1,4 +1,4 @@
-// Client-side mirror of the daemon's PrView.signals derivation (crates/orch-daemon/src/pr_signals.rs).
+// Client-side mirror of the daemon's PrView.signals derivation (crates/orochi-daemon/src/pr_signals.rs).
 // Used only by the mock backend, so mock mode shows the same "why is this here" chips as a real daemon.
 
 import type { PrDetail, PrReason, PrSignals, PrView } from './types';

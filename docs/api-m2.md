@@ -1,6 +1,6 @@
-# orch API: M2 line-comment steering
+# orochi API: M2 line-comment steering
 
-Addendum to `docs/api.md` (same conventions: JSON, snake_case, ULIDs, RFC 3339 UTC, bearer auth, error shape). Implemented by the daemon (`crates/orch-daemon/src/comments.rs`, composer/re-anchoring in `crates/orch-core/src/comment.rs`).
+Addendum to `docs/api.md` (same conventions: JSON, snake_case, ULIDs, RFC 3339 UTC, bearer auth, error shape). Implemented by the daemon (`crates/orochi-daemon/src/comments.rs`, composer/re-anchoring in `crates/orochi-core/src/comment.rs`).
 
 Model: a **comment** is anchored to `(snapshot, path, line range, side)` plus the quoted lines. Comments collect per task as `pending` (an unsubmitted review). **Send** composes them into ONE user message and delivers it like `POST /api/tasks/:id/messages` with `steer: true`: if the agent is mid-turn it is written to the agent right away and read at its next tool call within the same turn (`steered: true`, not withdrawable); else it starts/resumes a turn. Sent comments stay visible; after a later turn the server reports whether their lines changed.
 
@@ -92,7 +92,7 @@ Overall:                                      <- only if note is non-blank
 <note>
 ```
 
-- `<header>` is exactly (N = number of comments; the explanation of `[c:<id>]`, `comment_reply` and snapshot line numbers lives once in the agent system prompt and the orch MCP instructions, not in each message):
+- `<header>` is exactly (N = number of comments; the explanation of `[c:<id>]`, `comment_reply` and snapshot line numbers lives once in the agent system prompt and the orochi MCP instructions, not in each message):
   `Review comments on your changes (N):`
 - Blocks are joined with one blank line (`"\n\n"`): header, then each comment block, then the optional `Overall:` block. There is no trailing newline.
 - `<id>` is the full comment id (ULID); the token `[c:<id>]` is what clients link and what `comment_reply` takes.
@@ -120,11 +120,11 @@ Overall:
 Please also add a test for the malformed-TOML case.
 ```
 
-The reference implementation is `composeMessage` in `web/src/lib/comments.ts` (used by the web mock); the daemon (`orch_core::comment::compose_message`) must produce byte-identical output for the same inputs. Clients render each `[c:<id>]` in a user message as a link to that comment (the web shows `💬 loader.rs:14-15`; the TUI `💬 loader.rs:14-15` as plain text; an unknown id shows `💬 comment`).
+The reference implementation is `composeMessage` in `web/src/lib/comments.ts` (used by the web mock); the daemon (`orochi_core::comment::compose_message`) must produce byte-identical output for the same inputs. Clients render each `[c:<id>]` in a user message as a link to that comment (the web shows `💬 loader.rs:14-15`; the TUI `💬 loader.rs:14-15` as plain text; an unknown id shows `💬 comment`).
 
 ## Agent replies (`comment_reply`)
 
-The `orch` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it as `mcp__orch__comment_reply`; pre-allowed: it is in `--allowedTools` and the daemon's permission auto-allow, since it only writes orch's own state) lets the agent answer a comment. It calls `POST /internal/comment-reply`. The agent is told (system prompt and tool description) to resolve only threads that asked for a change it has made; questions and discussion stay open.
+The `orochi` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it as `mcp__orochi__comment_reply`; pre-allowed: it is in `--allowedTools` and the daemon's permission auto-allow, since it only writes orochi's own state) lets the agent answer a comment. It calls `POST /internal/comment-reply`. The agent is told (system prompt and tool description) to resolve only threads that asked for a change it has made; questions and discussion stay open.
 
 ### `POST /internal/comment-reply`  (agent token or user token)
 Request: `{ "session_id": "...", "comment_id": "01J...", "body": "text", "resolve": false }`. `resolve` is optional (default `false`).

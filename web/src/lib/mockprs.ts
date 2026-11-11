@@ -7,7 +7,7 @@ import { isSnoozed } from './snooze';
 import { mockPrFiles } from './mockprfiles';
 import { computeSignals } from './prsignals';
 import type {
-  ForgeEventItem, ForgeStatus, InboxItem, InboxReason, OrchEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
+  ForgeEventItem, ForgeStatus, InboxItem, InboxReason, OrochiEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
   Repo, SnoozeBody, TaskKind, TaskView,
 } from './types';
 
@@ -26,7 +26,7 @@ interface MockPr {
 }
 
 export interface MockPrDeps {
-  emit(e: OrchEvent): void;
+  emit(e: OrochiEvent): void;
   repos: Repo[];
   tasks: Record<string, TaskView>;
   /** Creates + registers a task linked to a PR; returns it (already emitted). */
@@ -119,7 +119,7 @@ function seed(): MockPr[] {
   p482.events = [ev(3, 'review_submitted', 50 * 60, { state: 'changes_requested', author: 'bob', review_id: 1 }), ev(2, 'comment_added', 5 * H), ev(1, 'review_submitted', 5 * H, { state: 'approved', author: 'carol' })];
 
   // Mine: CI failing (several named checks), merge conflicts.
-  const p77 = mk('mhauck', 'orch', 77, 'Scheduler: wait_idle helper for tests', 'mhauck', {
+  const p77 = mk('mhauck', 'orochi', 77, 'Scheduler: wait_idle helper for tests', 'mhauck', {
     my_role: 'author', ci_state: 'failure', attention_since: ago(2 * H), last_activity: ago(2 * H),
   }, {
     labels: ['tests'], mergeable: false, mergeable_state: 'dirty', additions: 58, deletions: 21, changed_files: 2,
@@ -128,7 +128,7 @@ function seed(): MockPr[] {
   p77.events = [ev(1, 'checks_completed', 2 * H, { conclusion: 'failure' })];
 
   // Mine: approved, green, mergeable -> ready to merge.
-  const p512 = mk('mhauck', 'orch', 512, 'Config: expand ~ in data_dir', 'mhauck', {
+  const p512 = mk('mhauck', 'orochi', 512, 'Config: expand ~ in data_dir', 'mhauck', {
     my_role: 'author', review_state: 'approved', attention_since: ago(90 * 60), last_activity: ago(90 * 60),
   }, {
     labels: ['config'], additions: 76, deletions: 18, changed_files: 2, checks: checks(6, 0, 0),
@@ -140,7 +140,7 @@ function seed(): MockPr[] {
   p512.events = [ev(1, 'review_submitted', 90 * 60, { state: 'approved', author: 'bob' })];
 
   // Mine: draft PR, CI still running.
-  const p430 = mk('mhauck', 'orch', 430, 'WIP: slot pool metrics', 'mhauck', {
+  const p430 = mk('mhauck', 'orochi', 430, 'WIP: slot pool metrics', 'mhauck', {
     my_role: 'author', draft: true, ci_state: 'pending', last_activity: ago(6 * H), attention_since: ago(6 * H), last_seen: ago(5 * H),
   }, { draft: true, mergeable_state: 'draft', labels: ['wip'], checks: checks(2, 0, 2), comments: [{ id: 31, author: 'mhauck', body: 'Not ready, wiring the counters.', created_at: ago(6 * H) }] });
 

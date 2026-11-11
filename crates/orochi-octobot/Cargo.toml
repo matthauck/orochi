@@ -1,0 +1,19 @@
+[package]
+name = "orochi-octobot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+octobot_events.workspace = true
+ssh-key.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+ssh-key = { workspace = true, features = ["getrandom", "encryption"] }

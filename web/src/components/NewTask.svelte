@@ -146,7 +146,7 @@
           </label>
         </div>
         {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
-        {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orch's approval flow.</div>{/if}
+        {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orochi's approval flow.</div>{/if}
         <div class="row end">
           <span class="hint"><kbd>esc</kbd> back · <kbd>⌃enter</kbd> create</span>
           <button onclick={close}>Cancel</button>

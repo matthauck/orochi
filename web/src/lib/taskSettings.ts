@@ -46,7 +46,7 @@ export const FALLBACK_OPTIONS: Options = {
 
 /** Honest description of auto mode: Claude's classifier decides; blocked actions never reach the inbox. */
 export function AUTO_NOTE(): string {
-  return "Claude's own classifier approves or blocks each action. Blocked actions are denied, not sent to your inbox, so orch approvals are mostly not raised.";
+  return "Claude's own classifier approves or blocks each action. Blocked actions are denied, not sent to your inbox, so orochi approvals are mostly not raised.";
 }
 
 const FIELD_NAME: Record<SettingField, string> = { permission_mode: 'Mode', model: 'Model', effort: 'Effort' };
@@ -56,7 +56,7 @@ export const SOURCE_LABEL: Record<SettingSource, string> = {
   task: 'set on this task',
   kind: 'config, per task kind',
   global: 'config',
-  default: 'not set in orch; claude uses its own default (your ~/.claude settings or account default)',
+  default: 'not set in orochi; claude uses its own default (your ~/.claude settings or account default)',
 };
 
 /** Defaults for a task kind (falls back to `work`, then nothing). */

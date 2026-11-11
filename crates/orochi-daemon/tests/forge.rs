@@ -1,0 +1,2038 @@
+//! M3 integration tests: fake forge -> poll -> PR mirror, inbox groups, tags, snooze, seen,
+//! ignoring report, notifications and "open task for PR" (docs/api-m3.md).
+
+use chrono::{Duration as CD, Utc};
+use orochi_core::config::ForgeConfig;
+use orochi_core::{Config, Event};
+use orochi_daemon::forge::Connector;
+use orochi_daemon::notify::{HubConfig, NotifyHub, RecordingNotifier};
+use orochi_daemon::{AppState, DaemonInfo};
+use orochi_forge::fake::{sample_pr, FakeForge};
+use orochi_forge::{
+    ChecksConclusion, ChecksSummary, Forge, IssueComment, PrRef, Review, ReviewState,
+};
+use orochi_harness::fake::FakeHarness;
+use orochi_store::Store;
+use serde_json::{json, Value};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+const TOKEN: &str = "testtoken";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Remote with `main` and a PR head at `refs/pull/1/head`; returns (path, pr head sha).
+fn make_remote_with_pr(base: &Path) -> (PathBuf, String) {
+    let remote = base.join("origin").join("proj");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "main"]);
+    std::fs::write(remote.join("README.md"), "# proj\n").unwrap();
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "init"]);
+    git(&remote, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(remote.join("pr_file.rs"), "fn from_pr() {}\n").unwrap();
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "pr change"]);
+    let sha = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["update-ref", "refs/pull/1/head", &sha]);
+    git(&remote, &["switch", "-q", "main"]);
+    git(&remote, &["branch", "-q", "-D", "feature"]);
+    (remote, sha)
+}
+
+#[tokio::test]
+async fn open_review_task_responds_while_starting() {
+    let e = setup().await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "carol", Utc::now());
+    d.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(d);
+    e.poll().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    // Hold the background start so the `starting` phase can be observed.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.start_gate.lock().unwrap() = Some(gate.clone());
+
+    let url = "/api/prs/github/origin/proj/1/task";
+    let (st, t) = e.post(url, json!({"kind": "review"})).await;
+    assert_eq!(st, 201, "{t}");
+    assert_eq!(t["starting"], "worktree", "{t}");
+    assert_eq!(t["turn"], "agent", "starting is the agent's turn: {t}");
+    assert!(t["agent_state"].is_null());
+    let tid = t["id"].as_str().unwrap().to_string();
+    // The PR lists the task at once, and no slot exists yet.
+    let (_, pr) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(pr["task_ids"], json!([tid]));
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    assert!(slots
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["leased_task"] != tid.as_str()));
+    assert_eq!(
+        e.get(&format!("/api/tasks/{tid}")).await.1["starting"],
+        "worktree"
+    );
+
+    // A message sent while starting waits for the start (it is not lost, nor a rival session).
+    let msg_url = format!("/api/tasks/{tid}/messages");
+    let (sent, ()) = tokio::join!(e.post(&msg_url, json!({"text": "hello"})), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        gate.add_permits(1);
+    });
+    assert!(sent.0 < 300, "{}", sent.0);
+    let v = wait_task_idle(&e, &tid).await;
+    assert!(v.get("starting").is_none(), "{v}");
+    assert!(v["slot_id"].is_string());
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let texts = tr.to_string();
+    assert!(texts.contains("getting a worktree"), "{texts}");
+    assert!(!texts.contains("could not start"), "{texts}");
+}
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    state: Arc<AppState>,
+    base: String,
+    http: reqwest::Client,
+    fake_harness: FakeHarness,
+    forge: FakeForge,
+    remote: PathBuf,
+    pr_sha: String,
+}
+
+fn connector(forge: FakeForge) -> Connector {
+    Arc::new(move || {
+        let f = forge.clone();
+        Box::pin(async move {
+            let me = f.me();
+            Ok((Arc::new(f) as Arc<dyn Forge>, me))
+        })
+    })
+}
+
+async fn setup() -> Env {
+    setup_with(FakeHarness::new()).await
+}
+
+async fn setup_with(fake_harness: FakeHarness) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let (remote, pr_sha) = make_remote_with_pr(tmp.path());
+    let config = Config {
+        repos_root: tmp.path().join("src"),
+        data_dir: Some(tmp.path().join("data")),
+        pool_size: 2,
+        branch_prefix: "tester".into(),
+        ..Config::default()
+    };
+    let store = Store::open_in_memory().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("data"),
+        token_path: tmp.path().join("data/token"),
+        socket_path: tmp.path().join("data/orochi.sock"),
+        url: base.clone(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        config,
+        store,
+        Arc::new(fake_harness.clone()),
+        TOKEN.into(),
+        info,
+    );
+    tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
+    let forge = FakeForge::new("me");
+    state.register_forge(excluding_forge(), connector(forge.clone()));
+    Env {
+        _tmp: tmp,
+        state,
+        base,
+        http: reqwest::Client::new(),
+        fake_harness,
+        forge,
+        remote,
+        pr_sha,
+    }
+}
+
+impl Env {
+    async fn req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut rb = self
+            .http
+            .request(m, format!("{}{path}", self.base))
+            .bearer_auth(TOKEN);
+        if let Some(b) = body {
+            rb = rb.json(&b);
+        }
+        let r = rb.send().await.unwrap();
+        let status = r.status().as_u16();
+        let bytes = r.bytes().await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn get(&self, p: &str) -> (u16, Value) {
+        self.req("GET", p, None).await
+    }
+
+    async fn post(&self, p: &str, b: Value) -> (u16, Value) {
+        self.req("POST", p, Some(b)).await
+    }
+
+    async fn poll(&self) -> Value {
+        let (st, v) = self.post("/api/forge/poll", json!({})).await;
+        assert_eq!(st, 200, "{v}");
+        v
+    }
+
+    async fn inbox(&self) -> Vec<Value> {
+        let (st, v) = self.get("/api/inbox").await;
+        assert_eq!(st, 200);
+        v.as_array().unwrap().clone()
+    }
+
+    async fn inbox_prs(&self) -> Vec<(String, u64)> {
+        self.inbox()
+            .await
+            .iter()
+            .filter(|i| !i["pr"].is_null())
+            .map(|i| {
+                (
+                    i["group"].as_str().unwrap().to_string(),
+                    i["pr"]["number"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    async fn add_repo(&self) -> Value {
+        let (st, v) = self
+            .post(
+                "/api/repos",
+                json!({"remote_url": self.remote.display().to_string()}),
+            )
+            .await;
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["repo"]["clone"]["state"], "cloning");
+        self.wait_repo_ready(v["repo"]["id"].as_str().unwrap())
+            .await
+    }
+
+    /// Wait for the background clone of `id` to finish; the repo and its slots.
+    async fn wait_repo_ready(&self, id: &str) -> Value {
+        for _ in 0..400 {
+            let (_, list) = self.get("/api/repos").await;
+            let repo = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap()
+                .clone();
+            match repo["clone"]["state"].as_str() {
+                None => {
+                    let (_, slots) = self.get(&format!("/api/repos/{id}/slots")).await;
+                    return json!({"repo": repo, "slots": slots});
+                }
+                Some("failed") => panic!("clone failed: {repo}"),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        panic!("timed out waiting for the clone of {id}");
+    }
+}
+
+async fn wait_for<F, Fut>(what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    for _ in 0..200 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn review(id: u64, who: &str, state: ReviewState) -> Review {
+    Review {
+        id,
+        author: who.into(),
+        state,
+        body: "please fix".into(),
+        submitted_at: Some(Utc::now()),
+        commit_id: None,
+    }
+}
+
+/// #1 mine (changes requested + failing CI), #2 review requested of me, #3 by erin (not involved).
+fn seed_forge(f: &FakeForge) {
+    let now = Utc::now();
+    let mut mine = sample_pr(PrRef::new("acme", "widgets", 1), "me", now);
+    mine.reviews = vec![review(10, "bob", ReviewState::ChangesRequested)];
+    mine.checks = ChecksSummary {
+        total: 2,
+        passed: 1,
+        failed: 1,
+        pending: 0,
+        conclusion: ChecksConclusion::Failure,
+        failed_names: vec!["ci/test".into()],
+        ..Default::default()
+    };
+    f.set_pr(mine);
+    let mut rr = sample_pr(
+        PrRef::new("acme", "widgets", 2),
+        "carol",
+        now - CD::hours(2),
+    );
+    rr.requested_reviewers = vec!["me".into()];
+    f.set_pr(rr);
+    f.set_pr(sample_pr(PrRef::new("acme", "widgets", 3), "erin", now));
+}
+
+#[tokio::test]
+async fn no_forge_means_empty_everything() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("d"),
+        token_path: tmp.path().join("d/token"),
+        socket_path: tmp.path().join("d/s"),
+        url: base.clone(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        Config::default(),
+        store,
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    state.start_forges(); // nothing configured: nothing starts
+    tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
+    let c = reqwest::Client::new();
+    for p in [
+        "/api/prs",
+        "/api/forge/status",
+        "/api/people",
+        "/api/reports/ignoring",
+    ] {
+        let v: Value = c
+            .get(format!("{base}{p}"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(v, json!([]), "{p}");
+    }
+    let r = c
+        .post(format!("{base}/api/forge/poll"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"forge": "nope"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+}
+
+#[tokio::test]
+async fn poll_populates_prs_inbox_groups_and_detail() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let mut ws_rx = e.state.bus.subscribe();
+
+    let st = e.poll().await;
+    assert_eq!(st[0]["id"], "github");
+    assert_eq!(st[0]["me"], "me");
+    assert_eq!(st[0]["last_poll_ok"], true);
+    assert_eq!(st[0]["pr_count"], 2, "erin's PR is not discovered yet");
+    assert_eq!(st[0]["polling"], false);
+    let (_, st2) = e.get("/api/forge/status").await;
+    assert_eq!(st2[0]["last_poll_ok"], true);
+
+    // PR list + filters.
+    let (st, prs) = e.get("/api/prs").await;
+    assert_eq!(st, 200);
+    assert_eq!(prs.as_array().unwrap().len(), 2);
+    let (_, mine) = e.get("/api/prs?group=my_prs").await;
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    assert_eq!(mine[0]["number"], 1);
+    assert_eq!(mine[0]["my_role"], "author");
+    assert_eq!(mine[0]["review_state"], "changes_requested");
+    assert_eq!(mine[0]["ci_state"], "failure");
+    assert_eq!(mine[0]["group"], "my_prs");
+    assert_eq!(mine[0]["unseen"], true);
+    assert_eq!(mine[0]["repo_id"], Value::Null);
+    let (_, rr) = e.get("/api/prs?role=reviewer").await;
+    assert_eq!(rr.as_array().unwrap().len(), 1);
+    assert_eq!(rr[0]["number"], 2);
+    assert_eq!(rr[0]["review_requested"], true);
+    assert_eq!(rr[0]["group"], "review_requests");
+    assert_eq!(e.get("/api/prs?group=bogus").await.0, 400);
+
+    // Inbox groups and order (agent group first would be tasks; none here). My own PR is in
+    // (failing CI wins over the requested changes), then the review request.
+    assert_eq!(
+        e.inbox_prs().await,
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
+    );
+    let inbox = e.inbox().await;
+    assert_eq!(inbox.len(), 2);
+    assert_eq!(inbox[0]["kind"], "pr_activity");
+    assert_eq!(inbox[0]["reason"], "ci_failed");
+    assert_eq!(inbox[1]["kind"], "review_request");
+    assert_eq!(inbox[1]["author"], "carol");
+
+    // Detail: reviews, threads, checks and the event log.
+    let (st, d) = e.get("/api/prs/github/acme/widgets/1").await;
+    assert_eq!(st, 200);
+    assert_eq!(d["detail"]["reviews"][0]["author"], "bob");
+    assert_eq!(d["detail"]["checks"]["failed_names"][0], "ci/test");
+    assert_eq!(d["detail"]["head_ref"], "branch-1");
+    assert!(
+        d["events"].as_array().unwrap().is_empty(),
+        "first sight emits no events"
+    );
+    let (_, rr_d) = e.get("/api/prs/GitHub/ACME/Widgets/2").await;
+    assert_eq!(rr_d["number"], Value::Null, "forge id is exact");
+    let (st, _) = e.get("/api/prs/github/ACME/Widgets/2").await;
+    assert_eq!(st, 200, "owner/repo are case-insensitive");
+    let (_, rr_d) = e.get("/api/prs/github/acme/widgets/2").await;
+    assert_eq!(rr_d["events"][0]["kind"], "review_requested");
+    assert_eq!(e.get("/api/prs/github/acme/widgets/99").await.0, 404);
+    assert_eq!(e.get("/api/prs/github/acme/widgets/abc").await.0, 400);
+
+    // Events were emitted on the bus.
+    let mut kinds = vec![];
+    while let Ok(ev) = ws_rx.try_recv() {
+        kinds.push(
+            serde_json::to_value(&ev).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    assert!(kinds.contains(&"pr_updated".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"inbox_changed".to_string()));
+    assert!(kinds.contains(&"forge_status".to_string()));
+
+    // Tag erin as watched -> the poller now searches her PRs -> watching group.
+    let (st, p) = e
+        .req("PUT", "/api/people/Erin", Some(json!({"tags": ["watch"]})))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(p, json!({"login": "erin", "tags": ["watch"]}));
+    assert_eq!(
+        e.get("/api/people").await.1,
+        json!([{"login": "erin", "tags": ["watch"]}])
+    );
+    e.poll().await;
+    // Watched PRs are on the PRs list but not in the inbox.
+    assert!(!e.inbox_prs().await.iter().any(|(_, n)| *n == 3));
+    let (_, w) = e.get("/api/prs?group=watching").await;
+    assert_eq!(w[0]["author_tags"], json!(["watch"]));
+    assert_eq!(w[0]["my_role"], "watching");
+
+    // Mute hides it again; bad tag is a 400.
+    let (_, _) = e
+        .req(
+            "PUT",
+            "/api/people/erin",
+            Some(json!({"tags": ["watch", "mute"]})),
+        )
+        .await;
+    assert!(!e.inbox_prs().await.iter().any(|(_, n)| *n == 3));
+    assert!(e
+        .get("/api/prs?group=watching")
+        .await
+        .1
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let (st, _) = e
+        .req("PUT", "/api/people/erin", Some(json!({"tags": ["nope"]})))
+        .await;
+    assert_eq!(st, 400);
+    let (_, p) = e
+        .req("PUT", "/api/people/erin", Some(json!({"tags": []})))
+        .await;
+    assert_eq!(p["tags"], json!([]));
+    assert_eq!(e.get("/api/people").await.1, json!([]));
+}
+
+#[tokio::test]
+async fn priority_authors_sort_review_requests_first() {
+    let e = setup().await;
+    let now = Utc::now();
+    for (n, who, age) in [(1, "carol", 5), (2, "dave", 1), (3, "gina", 3)] {
+        let mut d = sample_pr(PrRef::new("acme", "widgets", n), who, now - CD::hours(age));
+        d.requested_reviewers = vec!["me".into()];
+        e.forge.set_pr(d);
+    }
+    e.req(
+        "PUT",
+        "/api/people/dave",
+        Some(json!({"tags": ["priority"]})),
+    )
+    .await;
+    e.poll().await;
+    let order: Vec<u64> = e.inbox_prs().await.iter().map(|(_, n)| *n).collect();
+    // dave (priority) first; then by age: carol (oldest), gina.
+    assert_eq!(order, vec![2, 1, 3]);
+}
+
+#[tokio::test]
+async fn seen_snooze_and_wake_on_activity() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    assert_eq!(e.inbox_prs().await.len(), 2);
+
+    // seen clears the PRs view's my_prs group, but my PR stays in the inbox while it needs me
+    // (failing CI); the review request stays too.
+    let (st, v) = e
+        .post("/api/prs/github/acme/widgets/1/seen", json!({}))
+        .await;
+    assert_eq!(st, 200);
+    assert!(v["last_seen"].is_string());
+    assert_eq!(v["unseen"], false);
+    assert_eq!(
+        e.inbox_prs().await,
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
+    );
+
+    // New comment from bob on my PR -> attention again, even though seen before.
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.comments.push(IssueComment {
+            id: 77,
+            author: "bob".into(),
+            body: "ping".into(),
+            created_at: Utc::now(),
+        });
+        d.updated_at = Utc::now() + CD::seconds(5);
+    });
+    e.poll().await;
+    assert_eq!(
+        e.inbox_prs().await,
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
+    );
+    let (_, mine) = e.get("/api/prs?group=my_prs").await;
+    assert_eq!(mine[0]["number"], 1, "attention again, on the PRs view");
+    let (_, d) = e.get("/api/prs/github/acme/widgets/1").await;
+    assert_eq!(d["events"][0]["kind"], "comment_added");
+
+    // Snooze validation.
+    let url = "/api/prs/github/acme/widgets/2/snooze";
+    assert_eq!(e.post(url, json!({})).await.0, 400);
+    assert_eq!(
+        e.post(
+            url,
+            json!({"until": (Utc::now() - CD::hours(1)).to_rfc3339()})
+        )
+        .await
+        .0,
+        400
+    );
+    // Time snooze hides; DELETE brings it back.
+    let until = (Utc::now() + CD::hours(1)).to_rfc3339();
+    let (st, v) = e.post(url, json!({"until": until})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["snoozed"], true);
+    assert!(!e.inbox_prs().await.iter().any(|(_, n)| *n == 2));
+    let (_, snoozed_only) = e.get("/api/prs?snoozed=only").await;
+    assert_eq!(snoozed_only.as_array().unwrap().len(), 1);
+    let (_, excl) = e.get("/api/prs?snoozed=exclude").await;
+    assert_eq!(excl.as_array().unwrap().len(), 1);
+    let (st, v) = e.req("DELETE", url, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(v["snoozed"], false);
+    assert!(e.inbox_prs().await.iter().any(|(_, n)| *n == 2));
+
+    // Snooze until activity: a poll with no change keeps it hidden...
+    let (st, v) = e.post(url, json!({"until_activity": true})).await;
+    assert_eq!(st, 200);
+    assert_eq!(v["snooze_until_activity"], true);
+    e.poll().await;
+    assert!(!e.inbox_prs().await.iter().any(|(_, n)| *n == 2));
+    // ...a new comment wakes it.
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 2), |d| {
+        d.comments.push(IssueComment {
+            id: 5,
+            author: "carol".into(),
+            body: "ready now".into(),
+            created_at: Utc::now(),
+        });
+        d.updated_at = Utc::now() + CD::seconds(10);
+    });
+    e.poll().await;
+    assert!(e.inbox_prs().await.iter().any(|(_, n)| *n == 2));
+    let (_, v) = e.get("/api/prs/github/acme/widgets/2").await;
+    assert_eq!(v["snooze_until_activity"], false);
+    assert_eq!(v["snoozed"], false);
+}
+
+#[tokio::test]
+async fn ignoring_report_lists_unopened_review_requests_oldest_first() {
+    let e = setup().await;
+    let now = Utc::now();
+    for (n, who, age) in [(1, "carol", 30), (2, "dave", 100), (3, "gina", 2)] {
+        let mut d = sample_pr(PrRef::new("acme", "widgets", n), who, now - CD::hours(age));
+        d.requested_reviewers = vec!["me".into()];
+        e.forge.set_pr(d);
+    }
+    e.poll().await;
+    let (st, rep) = e.get("/api/reports/ignoring").await;
+    assert_eq!(st, 200);
+    let nums: Vec<u64> = rep
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["pr"]["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(nums, vec![2, 1, 3]);
+    assert!(rep[0]["age_secs"].as_i64().unwrap() >= 100 * 3600 - 5);
+    assert!(rep[0]["requested_since"].is_string());
+    // Opening one removes it from the report (but it stays in the inbox).
+    e.post("/api/prs/github/acme/widgets/2/seen", json!({}))
+        .await;
+    let (_, rep) = e.get("/api/reports/ignoring").await;
+    assert_eq!(rep.as_array().unwrap().len(), 2);
+    assert_eq!(e.inbox_prs().await.len(), 3);
+}
+
+#[tokio::test]
+async fn forge_failure_is_reported_and_recovers() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.forge.set_failure(Some("bad credentials"));
+    let st = e.poll().await;
+    assert_eq!(st[0]["last_poll_ok"], false);
+    assert!(st[0]["last_error"]
+        .as_str()
+        .unwrap()
+        .contains("bad credentials"));
+    assert_eq!(e.get("/api/prs").await.1, json!([]));
+    e.forge.set_failure(None);
+    let st = e.poll().await;
+    assert_eq!(st[0]["last_poll_ok"], true);
+    assert_eq!(st[0]["last_error"], Value::Null);
+    assert_eq!(e.get("/api/prs").await.1.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn forge_events_feed_lists_recent_events_with_titles() {
+    let e = setup().await;
+    let (st, v) = e.get("/api/forge/events").await;
+    assert_eq!((st, v), (200, json!([])));
+    seed_forge(&e.forge);
+    e.poll().await;
+    let (st, v) = e.get("/api/forge/events?limit=5&forge=github").await;
+    assert_eq!(st, 200, "{v}");
+    let items = v.as_array().unwrap();
+    assert!(!items.is_empty());
+    let rr = items.iter().find(|i| i["number"] == 2).unwrap();
+    assert_eq!(rr["kind"], "review_requested");
+    assert_eq!(rr["forge"], "github");
+    assert_eq!(rr["owner"], "acme");
+    assert_eq!(rr["repo"], "widgets");
+    assert!(rr["title"].is_string());
+    assert_eq!(rr["event"]["type"], "review_requested");
+    assert!(rr["at"].is_string() && rr["id"].is_i64());
+    assert_eq!(e.get("/api/forge/events?forge=nope").await.1, json!([]));
+    assert_eq!(e.get("/api/forge/events?limit=abc").await.0, 400);
+    assert_eq!(
+        e.get("/api/forge/events?limit=1")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn restart_does_not_replay_events() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let key = orochi_core::PrKey::new("github", "acme", "widgets", 2);
+    assert_eq!(
+        e.state
+            .store
+            .list_forge_events(&key, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // "Restart": a new daemon state on the same database, same forge id. The baseline comes from
+    // the mirror, so the standing review request is neither re-logged nor pushed.
+    let info = DaemonInfo {
+        data_dir: e._tmp.path().join("data"),
+        token_path: e._tmp.path().join("data/token"),
+        socket_path: e._tmp.path().join("data/orochi.sock"),
+        url: e.base.clone(),
+        web_dir: None,
+    };
+    let state2 = AppState::new(
+        (*e.state.config()).clone(),
+        e.state.store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    let rec = RecordingNotifier::new();
+    state2.set_notifier(NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(20),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    ));
+    let rt = state2.register_forge(ForgeConfig::default(), connector(e.forge.clone()));
+    state2.poll_forge(&rt).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rec.sent().is_empty(), "{:?}", rec.sent());
+    assert_eq!(
+        state2
+            .store
+            .list_forge_events(&key, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(rt.status().last_poll_ok, Some(true));
+
+    // A brand-new forge id has no baseline: first sync, mirrored separately, still no push.
+    let rt2 = state2.register_forge(
+        ForgeConfig {
+            id: "other".into(),
+            ..ForgeConfig::default()
+        },
+        connector(e.forge.clone()),
+    );
+    state2.poll_forge(&rt2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rec.sent().is_empty());
+    let (_, all) = e.get("/api/prs?state=all").await;
+    assert_eq!(
+        all.as_array().unwrap().len(),
+        4,
+        "2 PRs under each forge id"
+    );
+}
+
+#[tokio::test]
+async fn notifications_for_review_requests_changes_and_ci() {
+    let e = setup().await;
+    let rec = RecordingNotifier::new();
+    e.state.set_notifier(NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: Some("http://web:7878".into()),
+            window: Duration::from_millis(150),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    ));
+    let now = Utc::now();
+    let mut mine = sample_pr(PrRef::new("acme", "widgets", 1), "me", now);
+    mine.checks.conclusion = ChecksConclusion::Pending;
+    e.forge.set_pr(mine);
+    let mut rr = sample_pr(PrRef::new("acme", "widgets", 2), "carol", now);
+    rr.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(rr);
+    // First sync: existing request is not announced.
+    e.poll().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rec.sent().is_empty());
+
+    // A new review request arrives -> one push with a deep link.
+    let mut r3 = sample_pr(PrRef::new("acme", "widgets", 3), "dave", now);
+    r3.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(r3);
+    e.poll().await;
+    wait_for("review request push", || async { rec.sent().len() == 1 }).await;
+    let p = &rec.sent()[0];
+    assert_eq!(p.title, "Review requested: acme/widgets#3");
+    assert_eq!(
+        p.click.as_deref(),
+        Some("http://web:7878/#/pr/github/acme/widgets/3")
+    );
+    assert_eq!(p.priority, 3);
+    assert_eq!(p.route, "#/pr/github/acme/widgets/3");
+    assert_eq!(p.kind, "review_requested");
+
+    // Changes requested + CI failure on my PR in the same poll -> coalesced into one push.
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.reviews
+            .push(review(50, "bob", ReviewState::ChangesRequested));
+        d.checks.conclusion = ChecksConclusion::Failure;
+        d.checks.failed = 1;
+        d.checks.failed_names = vec!["ci/test".into()];
+        d.head_sha = "newsha".into();
+        d.updated_at = Utc::now() + CD::seconds(3);
+    });
+    e.poll().await;
+    wait_for("summary push", || async { rec.sent().len() == 2 }).await;
+    let p = &rec.sent()[1];
+    assert_eq!(p.title, "2 items need you");
+    assert!(p.body.contains("Changes requested: acme/widgets#1"));
+    assert!(p.body.contains("CI failed: acme/widgets#1"));
+    assert_eq!(p.click.as_deref(), Some("http://web:7878/#/inbox"));
+    assert_eq!((p.kind.as_str(), p.route.as_str()), ("summary", "#/inbox"));
+}
+
+/// Every delivered push is also an `Event::Notification` on the bus, even when the backend fails
+/// and with no `web_base_url`.
+#[tokio::test]
+async fn delivered_notifications_are_broadcast_on_the_bus() {
+    struct Failing;
+    #[async_trait::async_trait]
+    impl orochi_daemon::notify::Notifier for Failing {
+        async fn send(&self, _: &orochi_daemon::notify::Push) -> Result<(), String> {
+            Err("backend down".into())
+        }
+    }
+    let e = setup().await;
+    let mut rx = e.state.bus.subscribe();
+    e.state.set_notifier(NotifyHub::spawn(
+        Arc::new(orochi_daemon::notify::TeeNotifier::new(
+            Arc::new(Failing),
+            e.state.bus.clone(),
+        )),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(100),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    ));
+    let now = Utc::now();
+    e.poll().await;
+    let mut r = sample_pr(PrRef::new("acme", "widgets", 3), "dave", now);
+    r.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(r);
+    e.poll().await;
+    let got = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.recv().await {
+                Ok(Event::Notification {
+                    kind,
+                    title,
+                    route,
+                    priority,
+                    ..
+                }) => return (kind, title, route, priority),
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => panic!("bus closed"),
+            }
+        }
+    })
+    .await
+    .expect("notification event");
+    assert_eq!(got.0, "review_requested");
+    assert_eq!(got.1, "Review requested: acme/widgets#3");
+    assert_eq!(got.2, "#/pr/github/acme/widgets/3");
+    assert_eq!(got.3, 3);
+}
+
+async fn wait_task_idle(e: &Env, id: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = e.get(&format!("/api/tasks/{id}")).await.1;
+        if last["agent_state"] == "idle" && last["turn_count"].as_u64() >= Some(1) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("task never idle: {last}");
+}
+
+async fn wait_task_waiting_input(e: &Env, id: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = e.get(&format!("/api/tasks/{id}")).await.1;
+        if last["agent_state"] == "waiting_input" && last["turn_count"].as_u64() >= Some(1) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("task never waiting for input: {last}");
+}
+
+#[tokio::test]
+async fn task_notifications_and_task_snooze() {
+    use orochi_core::Usage;
+    use orochi_harness::HarnessEvent;
+    let needs_input = || {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: "\norochi-status: needs_input \u{2014} wants a go-ahead\n".into(),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ]
+    };
+    let e = setup_with(FakeHarness::scripted(vec![needs_input(), needs_input()])).await;
+    let rec = RecordingNotifier::new();
+    let hub = NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: Some("http://web:7878".into()),
+            window: Duration::from_millis(100),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    );
+    e.state.set_notifier(hub.clone());
+    orochi_daemon::notify::spawn_task_watcher(e.state.clone(), hub, Duration::ZERO);
+
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (_, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "Do the thing", "worktree": true}),
+        )
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = wait_task_waiting_input(&e, &tid).await;
+    assert_eq!(v["snooze_until_activity"], false);
+    wait_for("needs input push", || async { !rec.sent().is_empty() }).await;
+    let p = &rec.sent()[0];
+    assert!(
+        p.title.starts_with("Needs input: Do the thing"),
+        "{}",
+        p.title
+    );
+    assert_eq!(
+        p.click.as_deref(),
+        Some(format!("http://web:7878/#/task/{tid}").as_str())
+    );
+
+    // Inbox item is in agent_needs_me; snoozing until activity hides it...
+    let inbox = e.inbox().await;
+    assert_eq!(inbox[0]["group"], "agent_needs_me");
+    assert_eq!(inbox[0]["pr"], Value::Null);
+    assert_eq!(inbox[0]["author_tags"], json!([]));
+    assert_eq!(
+        e.post(&format!("/api/tasks/{tid}/snooze"), json!({}))
+            .await
+            .0,
+        400
+    );
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/snooze"),
+            json!({"until_activity": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["snooze_until_activity"], true);
+    assert!(e.inbox().await.is_empty());
+    // ...and sending a message (agent activity) wakes it; after the turn it is back.
+    e.post(
+        &format!("/api/tasks/{tid}/messages"),
+        json!({"text": "more"}),
+    )
+    .await;
+    wait_for("task back in inbox", || async {
+        e.inbox().await.len() == 1
+    })
+    .await;
+    let v = e.get(&format!("/api/tasks/{tid}")).await.1;
+    assert_eq!(v["snooze_until_activity"], false);
+    // Time snooze + DELETE.
+    let until = (Utc::now() + CD::hours(2)).to_rfc3339();
+    let (st, v) = e
+        .post(&format!("/api/tasks/{tid}/snooze"), json!({"until": until}))
+        .await;
+    assert_eq!(st, 200);
+    assert!(v["snoozed_until"].is_string());
+    assert!(e.inbox().await.is_empty());
+    let (st, _) = e
+        .req("DELETE", &format!("/api/tasks/{tid}/snooze"), None)
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(e.inbox().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_archived_repo_pr_leaves_the_inbox_even_with_a_task() {
+    let e = setup().await;
+    // My PR #1 of origin/proj (the local repo registered below), with changes requested.
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now());
+    d.reviews = vec![review(10, "bob", ReviewState::ChangesRequested)];
+    e.forge.set_pr(d.clone());
+    e.poll().await;
+    assert_eq!(e.inbox_prs().await, vec![("my_prs".to_string(), 1)]);
+    e.add_repo().await;
+    let (st, t) = e
+        .post(
+            "/api/prs/github/origin/proj/1/task",
+            json!({"kind": "review"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+
+    // The repo is archived (read-only): searches skip it, the PR is kept for its task but
+    // stored with its last state, and leaves the inbox.
+    d.repo_archived = true;
+    e.forge.set_pr(d);
+    e.poll().await;
+    assert_eq!(e.inbox_prs().await, vec![]);
+    let (st, pr) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(st, 200, "kept for the task: {pr}");
+}
+
+#[tokio::test]
+async fn open_review_task_checks_out_pr_head() {
+    let e = setup().await;
+    // PR #1 of origin/proj (the local repo registered below, full_name "origin/proj").
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "carol", Utc::now());
+    d.requested_reviewers = vec!["me".into()];
+    d.title = "Add pr_file".into();
+    e.forge.set_pr(d);
+    e.poll().await;
+
+    // Repo not registered yet.
+    let url = "/api/prs/github/origin/proj/1/task";
+    let (st, v) = e.post(url, json!({"kind": "review"})).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("POST /api/repos"));
+
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (_, pr) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(pr["repo_id"], rid.as_str());
+    assert_eq!(e.post(url, json!({"kind": "scratch"})).await.0, 400);
+    assert_eq!(
+        e.post(
+            "/api/prs/github/origin/proj/9/task",
+            json!({"kind": "review"})
+        )
+        .await
+        .0,
+        404
+    );
+
+    let (st, t) = e.post(url, json!({"kind": "review"})).await;
+    assert_eq!(st, 201, "{t}");
+    assert_eq!(t["kind"], "review");
+    assert_eq!(t["pr_number"], 1);
+    assert_eq!(t["title"], "Review origin/proj#1: Add pr_file");
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = wait_task_idle(&e, &tid).await;
+    assert!(
+        v["branch"]
+            .as_str()
+            .unwrap()
+            .starts_with("tester/review-origin-proj-1"),
+        "{v}"
+    );
+
+    // The slot has the PR head checked out.
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    let slot = slots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == v["slot_id"])
+        .unwrap();
+    let path = PathBuf::from(slot["path"].as_str().unwrap());
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), e.pr_sha);
+    assert!(path.join("pr_file.rs").is_file());
+    assert!(v["base_commit"].is_string());
+
+    // Read-only permission mode for review tasks.
+    let specs = e.fake_harness.specs();
+    assert_eq!(specs.last().unwrap().permission_mode, "auto");
+    let prompt = specs.last().unwrap().initial_prompt.clone().unwrap();
+    // No `[pr_commands] review`: orochi's built-in review prompt.
+    assert!(
+        prompt.starts_with("Review pull request origin/proj#1"),
+        "{prompt}"
+    );
+
+    // The PR now lists the task; a second review task is a conflict, a work task is fine.
+    let (_, pr) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(pr["task_ids"], json!([tid]));
+    let (st, v) = e.post(url, json!({"kind": "review"})).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v["error"]["message"].as_str().unwrap().contains(&tid));
+    let (st, w) = e
+        .post(
+            url,
+            json!({"kind": "work", "prompt": "address the feedback"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{w}");
+    assert_eq!(w["kind"], "work");
+    let wid = w["id"].as_str().unwrap();
+    let wv = wait_task_idle(&e, wid).await;
+    // Work tasks use the PR's head branch name.
+    assert_eq!(wv["branch"], "branch-1");
+}
+
+fn sign(secret: &str, body: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    m.update(body);
+    let hex: String = m
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256={hex}")
+}
+
+async fn ci(e: &Env) -> Value {
+    e.get("/api/prs?group=my_prs").await.1[0]["ci_state"].clone()
+}
+
+#[tokio::test]
+async fn signed_webhook_triggers_targeted_repoll_and_unsigned_is_rejected() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(orochi_daemon::webhook::serve_webhook(
+        e.state.clone(),
+        l,
+        "whsec".into(),
+    ));
+
+    // PR #1 gets green CI on the forge; nothing re-polls yet.
+    let now = Utc::now();
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.checks = ChecksSummary {
+            total: 2,
+            passed: 2,
+            failed: 0,
+            pending: 0,
+            conclusion: ChecksConclusion::Success,
+            failed_names: vec![],
+            ..Default::default()
+        };
+        d.updated_at = now + CD::minutes(1);
+    });
+    assert_eq!(ci(&e).await, "failure");
+
+    let payload = json!({
+        "action": "completed",
+        "check_run": {"pull_requests": [{"number": 1}]},
+        "repository": {"name": "widgets", "owner": {"login": "acme"}, "html_url": "https://github.com/acme/widgets"}
+    })
+    .to_string();
+    let c = reqwest::Client::new();
+    let send = |sig: Option<String>, ev: &'static str, path: &'static str| {
+        let mut rb = c
+            .post(format!("{hook}{path}"))
+            .header("x-github-event", ev)
+            .body(payload.clone());
+        if let Some(s) = sig {
+            rb = rb.header("x-hub-signature-256", s);
+        }
+        async move { rb.send().await.unwrap().status().as_u16() }
+    };
+    // Unsigned, wrongly signed and tampered deliveries are rejected and change nothing.
+    assert_eq!(send(None, "check_run", "/webhook/github").await, 401);
+    assert_eq!(
+        send(
+            Some(sign("wrong", payload.as_bytes())),
+            "check_run",
+            "/webhook/github"
+        )
+        .await,
+        401
+    );
+    assert_eq!(
+        send(
+            Some(sign("whsec", b"other body")),
+            "check_run",
+            "/webhook/github"
+        )
+        .await,
+        401
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ci(&e).await, "failure");
+    // Only one route exists, and ordinary API paths are not served on this listener.
+    let good = sign("whsec", payload.as_bytes());
+    assert_eq!(send(Some(good.clone()), "check_run", "/api/prs").await, 404);
+    assert_eq!(
+        c.get(format!("{hook}/webhook/github"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        405
+    );
+    assert_eq!(
+        c.get(format!("{hook}/api/prs"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    // ping and unrelated events are acknowledged without work.
+    assert_eq!(
+        send(Some(good.clone()), "ping", "/webhook/github").await,
+        200
+    );
+    assert_eq!(
+        send(Some(good.clone()), "push", "/webhook/github").await,
+        202
+    );
+
+    // A valid delivery re-polls PR #1 right away (no full poll cycle).
+    assert_eq!(send(Some(good), "check_run", "/webhook/github").await, 202);
+    wait_for("ci to turn green via webhook", || async {
+        ci(&e).await == "success"
+    })
+    .await;
+}
+
+/// Forge wrapper with a scripted ETag cache, to observe persistence across a "restart".
+#[derive(Clone)]
+struct CachingForge {
+    inner: FakeForge,
+    cache: Arc<std::sync::Mutex<Vec<orochi_forge::CachedResponse>>>,
+}
+
+#[async_trait::async_trait]
+impl Forge for CachingForge {
+    async fn search_prs(
+        &self,
+        q: orochi_forge::PrQuery,
+    ) -> orochi_forge::Result<Vec<orochi_forge::PrSummary>> {
+        self.inner.search_prs(q).await
+    }
+    async fn pr_detail(&self, pr: &PrRef) -> orochi_forge::Result<orochi_forge::PrDetail> {
+        self.inner.pr_detail(pr).await
+    }
+    async fn notifications(
+        &self,
+        since: orochi_core::Timestamp,
+    ) -> orochi_forge::Result<Vec<orochi_forge::Notification>> {
+        self.inner.notifications(since).await
+    }
+    async fn post_review(
+        &self,
+        pr: &PrRef,
+        r: orochi_forge::DraftReview,
+    ) -> orochi_forge::Result<()> {
+        self.inner.post_review(pr, r).await
+    }
+    async fn post_reply(
+        &self,
+        pr: &PrRef,
+        to: Option<u64>,
+        body: &str,
+    ) -> orochi_forge::Result<()> {
+        self.inner.post_reply(pr, to, body).await
+    }
+    async fn open_pr(&self, spec: orochi_forge::PrSpec) -> orochi_forge::Result<PrRef> {
+        self.inner.open_pr(spec).await
+    }
+    fn export_cache(&self) -> Vec<orochi_forge::CachedResponse> {
+        self.cache.lock().unwrap().clone()
+    }
+    fn import_cache(&self, entries: Vec<orochi_forge::CachedResponse>) {
+        self.cache.lock().unwrap().extend(entries);
+    }
+}
+
+#[tokio::test]
+async fn etags_persist_across_restart() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let entry = orochi_forge::CachedResponse {
+        url: "https://api.example.test/search/issues?q=x".into(),
+        etag: "\"abc\"".into(),
+        body: json!({"items": [1, 2]}),
+        next: Some("https://api.example.test/search/issues?page=2".into()),
+    };
+    let first = CachingForge {
+        inner: e.forge.clone(),
+        cache: Arc::new(std::sync::Mutex::new(vec![entry.clone()])),
+    };
+    let conn = |f: CachingForge| -> Connector {
+        Arc::new(move || {
+            let f = f.clone();
+            Box::pin(async move {
+                let me = f.inner.me();
+                Ok((Arc::new(f) as Arc<dyn Forge>, me))
+            })
+        })
+    };
+    let state1 = &e.state;
+    let rt = state1.register_forge(
+        ForgeConfig {
+            id: "cached".into(),
+            ..ForgeConfig::default()
+        },
+        conn(first),
+    );
+    state1.poll_forge(&rt).await;
+    let rows = state1.store.list_forge_etags("cached").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].etag, "\"abc\"");
+    assert_eq!(rows[0].body, json!({"items": [1, 2]}));
+
+    // "Restart": a fresh client starts with an empty cache and gets the stored one on connect.
+    let second = CachingForge {
+        inner: e.forge.clone(),
+        cache: Arc::new(std::sync::Mutex::new(vec![])),
+    };
+    let info = DaemonInfo {
+        data_dir: e._tmp.path().join("data"),
+        token_path: e._tmp.path().join("data/token"),
+        socket_path: e._tmp.path().join("data/orochi.sock"),
+        url: e.base.clone(),
+        web_dir: None,
+    };
+    let state2 = AppState::new(
+        (*e.state.config()).clone(),
+        e.state.store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    let rt2 = state2.register_forge(
+        ForgeConfig {
+            id: "cached".into(),
+            ..ForgeConfig::default()
+        },
+        conn(second.clone()),
+    );
+    state2.poll_forge(&rt2).await;
+    assert_eq!(second.export_cache(), vec![entry]);
+}
+
+// ---- exclude_owners (no real GitHub is ever contacted; fakes only) ----
+
+/// Forge that records the owner of every per-repo call and every connect.
+#[derive(Clone)]
+struct SpyForge {
+    inner: FakeForge,
+    detail_owners: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Forge for SpyForge {
+    async fn search_prs(
+        &self,
+        q: orochi_forge::PrQuery,
+    ) -> orochi_forge::Result<Vec<orochi_forge::PrSummary>> {
+        self.inner.search_prs(q).await
+    }
+    async fn pr_detail(&self, pr: &PrRef) -> orochi_forge::Result<orochi_forge::PrDetail> {
+        self.detail_owners.lock().unwrap().push(pr.owner.clone());
+        self.inner.pr_detail(pr).await
+    }
+    async fn notifications(
+        &self,
+        since: orochi_core::Timestamp,
+    ) -> orochi_forge::Result<Vec<orochi_forge::Notification>> {
+        self.inner.notifications(since).await
+    }
+    async fn post_review(
+        &self,
+        pr: &PrRef,
+        r: orochi_forge::DraftReview,
+    ) -> orochi_forge::Result<()> {
+        self.inner.post_review(pr, r).await
+    }
+    async fn post_reply(
+        &self,
+        pr: &PrRef,
+        to: Option<u64>,
+        body: &str,
+    ) -> orochi_forge::Result<()> {
+        self.inner.post_reply(pr, to, body).await
+    }
+    async fn open_pr(&self, spec: orochi_forge::PrSpec) -> orochi_forge::Result<PrRef> {
+        self.inner.open_pr(spec).await
+    }
+}
+
+fn spy_connector(spy: SpyForge, connects: Arc<std::sync::atomic::AtomicUsize>) -> Connector {
+    Arc::new(move || {
+        let f = spy.clone();
+        let connects = connects.clone();
+        Box::pin(async move {
+            connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let me = f.inner.me();
+            Ok((Arc::new(f) as Arc<dyn Forge>, me))
+        })
+    })
+}
+
+#[tokio::test]
+async fn poll_never_fetches_or_mirrors_excluded_owner_and_webhook_is_ignored() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let mut t = sample_pr(PrRef::new("Example-Org", "secret", 7), "me", Utc::now());
+    t.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(t);
+    let spy = SpyForge {
+        inner: e.forge.clone(),
+        detail_owners: Arc::default(),
+    };
+    let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // `excluding_forge` excludes "example-org" (case-insensitive).
+    let rt = e.state.register_forge(
+        ForgeConfig {
+            id: "spy".into(),
+            ..excluding_forge()
+        },
+        spy_connector(spy.clone(), connects.clone()),
+    );
+    e.state.poll_forge(&rt).await;
+    {
+        let owners = spy.detail_owners.lock().unwrap();
+        assert!(!owners.is_empty());
+        assert!(owners
+            .iter()
+            .all(|o| !o.eq_ignore_ascii_case("example-org")));
+    }
+    let all = e.state.store.list_prs(&Default::default()).await.unwrap();
+    assert!(all.iter().any(|p| p.forge == "spy" && p.owner == "acme"));
+    assert!(all
+        .iter()
+        .all(|p| !p.owner.eq_ignore_ascii_case("example-org")));
+
+    // A webhook for the excluded owner is dropped before any connect or re-poll.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(orochi_daemon::webhook::serve_webhook(
+        e.state.clone(),
+        l,
+        "whsec".into(),
+    ));
+    let before_connects = connects.load(std::sync::atomic::Ordering::SeqCst);
+    let before_calls = spy.detail_owners.lock().unwrap().len();
+    let payload = json!({
+        "action": "opened",
+        "pull_request": {"number": 7},
+        "repository": {"name": "secret", "owner": {"login": "example-org"}, "html_url": "https://github.com/example-org/secret"}
+    })
+    .to_string();
+    let r = reqwest::Client::new()
+        .post(format!("{hook}/webhook/github"))
+        .header("x-github-event", "pull_request")
+        .header("x-hub-signature-256", sign("whsec", payload.as_bytes()))
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 202);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        connects.load(std::sync::atomic::Ordering::SeqCst),
+        before_connects
+    );
+    assert_eq!(spy.detail_owners.lock().unwrap().len(), before_calls);
+    // Direct refresh is a no-op too.
+    e.state
+        .refresh_pr("spy", PrRef::new("example-org", "secret", 7))
+        .await;
+    assert_eq!(spy.detail_owners.lock().unwrap().len(), before_calls);
+}
+
+#[tokio::test]
+async fn forge_client_refuses_excluded_owner_on_post_and_detail() {
+    let e = setup().await;
+    let c = e.state.forge_client("github").await.unwrap();
+    let pr = PrRef::new("EXAMPLE-ORG", "x", 1);
+    assert!(matches!(
+        c.pr_detail(&pr).await,
+        Err(orochi_forge::ForgeError::Excluded(_))
+    ));
+    assert!(matches!(
+        c.post_reply(&pr, None, "hi").await,
+        Err(orochi_forge::ForgeError::Excluded(_))
+    ));
+    assert!(e.forge.replies().is_empty());
+}
+
+#[tokio::test]
+async fn repo_add_refuses_excluded_owner_for_configured_forge_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = Config {
+        repos_root: tmp.path().join("src"),
+        data_dir: Some(tmp.path().join("data")),
+        forges: vec![excluding_forge()],
+        ..Config::default()
+    };
+    let store = Store::open_in_memory().await.unwrap();
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("data"),
+        token_path: tmp.path().join("data/token"),
+        socket_path: tmp.path().join("data/orochi.sock"),
+        url: "http://127.0.0.1:0".into(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        config,
+        store,
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    for url in [
+        "https://github.com/example-org/foo.git",
+        "git@github.com:Example-Org/foo.git",
+    ] {
+        let err = state.add_repo(url, None).await.unwrap_err().to_string();
+        assert!(err.contains("excluded"), "{url}: {err}");
+    }
+    assert!(state.store.list_repos().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn startup_purge_removes_excluded_owner_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = Config {
+        data_dir: Some(tmp.path().join("data")),
+        forges: vec![excluding_forge()],
+        ..Config::default()
+    };
+    let store = Store::open_in_memory().await.unwrap();
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("data"),
+        token_path: tmp.path().join("data/token"),
+        socket_path: tmp.path().join("data/orochi.sock"),
+        url: "http://127.0.0.1:0".into(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        config,
+        store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    // Seed through a normal poll with no exclusion, then add a cached search body.
+    let f = FakeForge::new("me");
+    for (o, n) in [("Example-Org", 1), ("acme", 2)] {
+        let mut d = sample_pr(PrRef::new(o, "r", n), "carol", Utc::now());
+        d.requested_reviewers = vec!["me".into()];
+        f.set_pr(d);
+    }
+    let rt = state.register_forge(
+        ForgeConfig {
+            exclude_owners: vec![],
+            ..ForgeConfig::default()
+        },
+        connector(f),
+    );
+    state.poll_forge(&rt).await;
+    let tkey = orochi_core::PrKey::new("github", "example-org", "r", 1);
+    assert!(store.find_pr(&tkey).await.unwrap().is_some());
+    assert_eq!(store.list_forge_events(&tkey, 10).await.unwrap().len(), 1);
+    store
+        .replace_forge_etags(
+            "github",
+            &[
+                orochi_store::EtagRow {
+                    url: "https://x/search?q=a".into(),
+                    etag: "\"1\"".into(),
+                    body: json!({"items": [{"repository_url": "https://x/repos/EXAMPLE-ORG/r"}]}),
+                    next: None,
+                },
+                orochi_store::EtagRow {
+                    url: "https://x/search?q=b".into(),
+                    etag: "\"2\"".into(),
+                    body: json!({"items": []}),
+                    next: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert!(state.purge_excluded().await >= 3);
+    assert!(store.find_pr(&tkey).await.unwrap().is_none());
+    assert!(store.list_forge_events(&tkey, 10).await.unwrap().is_empty());
+    let akey = orochi_core::PrKey::new("github", "acme", "r", 2);
+    assert!(store.find_pr(&akey).await.unwrap().is_some());
+    let etags = store.list_forge_etags("github").await.unwrap();
+    assert_eq!(etags.len(), 1);
+    assert_eq!(etags[0].etag, "\"2\"");
+}
+
+// ---- inbox fleshing out (docs/api-inbox.md) ----
+
+#[tokio::test]
+async fn pr_views_carry_signals_and_unseen_resets_new_comments() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.labels = vec!["bug".into()];
+        d.comments = vec![IssueComment {
+            id: 1,
+            author: "bob".into(),
+            body: "hm".into(),
+            created_at: Utc::now() - CD::minutes(10),
+        }];
+        d.checks.items = vec![orochi_forge::CheckItem {
+            name: "ci/test".into(),
+            status: orochi_forge::CheckStatus::Failed,
+            detail: "failure".into(),
+            url: Some("https://ci.example/1".into()),
+        }];
+    });
+    e.poll().await;
+    let (_, prs) = e.get("/api/prs?group=my_prs").await;
+    let sig = &prs[0]["signals"];
+    assert_eq!(sig["labels"], json!(["bug"]));
+    assert_eq!(sig["failed_checks"], json!(["ci/test"]));
+    assert_eq!(sig["changes_requested_by"], json!(["bob"]));
+    // bob's review ("please fix") and his comment are new: never seen.
+    assert_eq!(sig["new_comments"], 2);
+    assert_eq!(
+        sig["reasons"],
+        json!(["changes_requested", "ci_failed", "new_comments"])
+    );
+    // The detail endpoint carries the checks list.
+    let (_, d) = e.get("/api/prs/github/acme/widgets/1").await;
+    assert_eq!(
+        d["detail"]["checks"]["items"][0]["url"],
+        "https://ci.example/1"
+    );
+
+    // Seen zeroes new comments; DELETE .../seen brings them back.
+    let (st, v) = e
+        .post("/api/prs/github/acme/widgets/1/seen", json!({}))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(v["signals"]["new_comments"], 0);
+    let (st, v) = e
+        .req("DELETE", "/api/prs/github/acme/widgets/1/seen", None)
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["last_seen"], Value::Null);
+    assert_eq!(v["unseen"], true);
+    assert_eq!(v["signals"]["new_comments"], 2);
+    assert_eq!(
+        e.req("DELETE", "/api/prs/github/acme/widgets/99/seen", None)
+            .await
+            .0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn pr_diff_is_served_from_forge_files_and_cached_per_head() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let pr = PrRef::new("acme", "widgets", 1);
+    e.forge.set_files(
+        pr.clone(),
+        vec![
+            orochi_forge::PrFile {
+                path: "src/a.rs".into(),
+                old_path: None,
+                status: "modified".into(),
+                additions: 1,
+                deletions: 1,
+                patch: Some("@@ -1,2 +1,2 @@ fn a\n keep\n-old\n+new".into()),
+            },
+            orochi_forge::PrFile {
+                path: "logo.png".into(),
+                old_path: None,
+                status: "added".into(),
+                additions: 0,
+                deletions: 0,
+                patch: None,
+            },
+        ],
+    );
+    e.poll().await;
+    let (st, d) = e.get("/api/prs/github/acme/widgets/1/diff").await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(
+        d["stats"],
+        json!({"files": 2, "additions": 1, "deletions": 1})
+    );
+    assert_eq!(d["truncated"], false);
+    assert_eq!(d["files"][0]["path"], "src/a.rs");
+    assert_eq!(d["files"][0]["language"], "rust");
+    assert_eq!(d["files"][0]["hunks"][0]["lines"][1]["kind"], "del");
+    assert_eq!(d["files"][0]["hunks"][0]["lines"][2]["new"], 2);
+    assert_eq!(d["head_sha"], "sha1");
+
+    // Cached while the head sha is unchanged, even if the forge's files change.
+    e.forge.set_files(pr.clone(), vec![]);
+    let (_, again) = e.get("/api/prs/github/acme/widgets/1/diff").await;
+    assert_eq!(again["files"].as_array().unwrap().len(), 2);
+    // A new head sha invalidates it.
+    e.forge.update_pr(&pr, |d| {
+        d.head_sha = "sha1b".into();
+        d.updated_at = Utc::now() + CD::seconds(5);
+    });
+    e.poll().await;
+    let (_, fresh) = e.get("/api/prs/github/acme/widgets/1/diff").await;
+    assert_eq!(fresh["files"].as_array().unwrap().len(), 0);
+    assert_eq!(fresh["head_sha"], "sha1b");
+
+    assert_eq!(e.get("/api/prs/github/acme/widgets/404/diff").await.0, 404);
+    assert_eq!(e.get("/api/prs/nope/acme/widgets/1/diff").await.0, 404);
+}
+
+#[tokio::test]
+async fn pr_refresh_repolls_just_that_pr() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let pr = PrRef::new("acme", "widgets", 1);
+    e.forge.update_pr(&pr, |d| {
+        d.title = "Renamed upstream".into();
+        d.updated_at = Utc::now() + CD::seconds(30);
+    });
+    let (_, before) = e.get("/api/prs/github/acme/widgets/1").await;
+    assert_ne!(before["title"], "Renamed upstream");
+    let (st, v) = e
+        .post("/api/prs/github/acme/widgets/1/refresh", json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["title"], "Renamed upstream");
+    assert_eq!(
+        e.post("/api/prs/github/acme/widgets/404/refresh", json!({}))
+            .await
+            .0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn a_pr_whose_repo_is_deleted_leaves_the_inbox() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    assert_eq!(
+        e.inbox_prs().await,
+        vec![
+            ("my_prs".to_string(), 1),
+            ("review_requests".to_string(), 2)
+        ]
+    );
+    // The repo is deleted: the review request falls out of the searches and its fetch 404s.
+    e.forge
+        .remove_pr(&orochi_forge::PrRef::new("acme", "widgets", 2));
+    let st = e.poll().await;
+    assert_eq!(st[0]["last_poll_ok"], true, "{st}");
+    assert_eq!(e.inbox_prs().await, vec![("my_prs".to_string(), 1)]);
+    assert_eq!(e.get("/api/prs/github/acme/widgets/2").await.0, 404);
+    // And it stays gone (no error on the next cycle).
+    let st = e.poll().await;
+    assert!(
+        st[0]["errors"].as_array().is_none_or(|a| a.is_empty()),
+        "{st}"
+    );
+}
+
+fn team(slug: &str) -> orochi_core::TeamRef {
+    orochi_core::TeamRef {
+        org: "acme".into(),
+        slug: slug.into(),
+    }
+}
+
+fn team_pr(f: &FakeForge, n: u64, author: &str, teams: &[&str]) {
+    let mut d = sample_pr(PrRef::new("acme", "widgets", n), author, Utc::now());
+    d.requested_teams = teams.iter().map(|t| t.to_string()).collect();
+    f.set_pr(d);
+}
+
+/// (group, pr number, from_teammate, teams) of the PR items of the inbox.
+async fn team_items(e: &Env) -> Vec<(String, u64, bool, Vec<String>)> {
+    e.inbox()
+        .await
+        .iter()
+        .filter(|i| !i["pr"].is_null())
+        .map(|i| {
+            (
+                i["group"].as_str().unwrap().to_string(),
+                i["pr"]["number"].as_u64().unwrap(),
+                i["from_teammate"].as_bool().unwrap_or(false),
+                i["teams"]
+                    .as_array()
+                    .map(|a| a.iter().map(|t| t.as_str().unwrap().to_string()).collect())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn team_requests_split_into_teammates_and_others() {
+    let e = setup().await;
+    team_pr(&e.forge, 10, "Tina", &["core"]); // author is on my team
+    team_pr(&e.forge, 11, "stranger", &["core"]);
+    team_pr(&e.forge, 12, "bigfish", &["huge"]); // member of a team over the cap
+    team_pr(&e.forge, 13, "stranger", &["notmine"]); // a team I'm not in
+                                                     // Tina shares `core` with me, but this PR requests `huge` (also mine): not a teammate PR.
+    team_pr(&e.forge, 14, "Tina", &["huge"]);
+    // Tina is on `core`, not `ops`: PR 15 (requests ops) is not from a teammate; Olga is on ops.
+    team_pr(&e.forge, 15, "Tina", &["ops"]);
+    team_pr(&e.forge, 16, "olga", &["ops"]);
+    e.forge
+        .set_teams(Some(vec![team("core"), team("huge"), team("ops")]));
+    e.forge
+        .set_team_members("acme", "ops", vec!["olga".into(), "me".into()]);
+    e.forge
+        .set_team_members("acme", "core", vec!["tina".into(), "me".into()]);
+    e.forge.set_team_members(
+        "acme",
+        "huge",
+        (0..201)
+            .map(|i| format!("user{i}"))
+            .chain(["bigfish".into()])
+            .collect(),
+    );
+    e.poll().await;
+    let grp = "team_review_requests".to_string();
+    assert_eq!(
+        team_items(&e).await,
+        vec![
+            (grp.clone(), 10, true, vec!["core".to_string()]),
+            (grp.clone(), 16, true, vec!["ops".to_string()]),
+            (grp.clone(), 11, false, vec!["core".to_string()]),
+            (grp.clone(), 12, false, vec!["huge".to_string()]),
+            (grp.clone(), 14, false, vec!["huge".to_string()]),
+            (grp.clone(), 15, false, vec!["ops".to_string()]),
+        ]
+    );
+    let inbox = e.inbox().await;
+    assert_eq!(inbox[0]["reason"], "team_review_requested");
+    // The PRs view agrees: the PR from a team I'm not in has no inbox group.
+    let (_, v) = e.get("/api/prs/github/acme/widgets/13").await;
+    assert!(v["group"].is_null(), "{v}");
+    let (_, v) = e.get("/api/prs/github/acme/widgets/10").await;
+    assert_eq!(v["group"], "team_review_requests");
+}
+
+#[tokio::test]
+async fn teams_endpoint_lists_my_teams_with_members() {
+    let e = setup().await;
+    let (st, v) = e.get("/api/teams").await;
+    assert_eq!((st, v), (200, json!([])), "empty before any fetch");
+    let other = orochi_core::TeamRef {
+        org: "example-org".into(),
+        slug: "secret".into(),
+    };
+    e.forge
+        .set_teams(Some(vec![team("ops"), team("core"), team("huge"), other]));
+    e.forge
+        .set_team_members("acme", "core", vec!["Tina".into(), "me".into()]);
+    e.forge
+        .set_team_members("acme", "ops", vec!["olga".into(), "tina".into()]);
+    e.forge.set_team_members(
+        "acme",
+        "huge",
+        (0..201).map(|i| format!("user{i}")).collect(),
+    );
+    e.forge
+        .set_team_members("example-org", "secret", vec!["spy".into()]);
+    e.poll().await;
+    let (st, v) = e.get("/api/teams").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        v,
+        json!([
+            {"forge": "github", "org": "acme", "slug": "core", "members": ["tina"]},
+            {"forge": "github", "org": "acme", "slug": "huge", "members": []},
+            {"forge": "github", "org": "acme", "slug": "ops", "members": ["olga", "tina"]},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn team_requests_fall_back_to_everything_without_membership() {
+    let e = setup().await;
+    team_pr(&e.forge, 10, "tina", &["core"]);
+    team_pr(&e.forge, 13, "stranger", &["notmine"]);
+    // Membership can't be fetched (no read:org): every requested team counts, nobody is a
+    // teammate.
+    e.forge.set_teams(None);
+    e.poll().await;
+    let grp = "team_review_requests".to_string();
+    assert_eq!(
+        team_items(&e).await,
+        vec![
+            (grp.clone(), 10, false, vec!["core".to_string()]),
+            (grp, 13, false, vec!["notmine".to_string()]),
+        ]
+    );
+}
+
+const RM: &str = "/api/prs/github/acme/widgets/{n}/review-request/remove";
+
+fn rm_path(n: u64) -> String {
+    RM.replace("{n}", &n.to_string())
+}
+
+#[tokio::test]
+async fn decline_review_removes_me_and_the_pr_leaves_review_requests() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let groups = |items: Vec<Value>| -> Vec<(u64, String)> {
+        items
+            .iter()
+            .filter(|i| !i["pr"].is_null())
+            .map(|i| {
+                (
+                    i["pr"]["number"].as_u64().unwrap(),
+                    i["group"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    assert!(groups(e.inbox().await).contains(&(2, "review_requests".to_string())));
+    // Validation: neither / both / not requested / team not requested.
+    let (st, _) = e.post(&rm_path(2), json!({})).await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .post(&rm_path(2), json!({"me": true, "team": "core"}))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e.post(&rm_path(1), json!({"me": true})).await;
+    assert_eq!(st, 409);
+    let (st, _) = e.post(&rm_path(2), json!({"team": "core"})).await;
+    assert_eq!(st, 409);
+    assert!(e.forge.removed_requests().is_empty());
+
+    let (st, v) = e.post(&rm_path(2), json!({"me": true})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["review_requested"], false, "{v}");
+    let calls = e.forge.removed_requests();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, vec!["me".to_string()]);
+    assert!(!groups(e.inbox().await).iter().any(|(n, _)| *n == 2));
+    // A second decline is now a conflict.
+    let (st, _) = e.post(&rm_path(2), json!({"me": true})).await;
+    assert_eq!(st, 409);
+}
+
+#[tokio::test]
+async fn remove_team_request_only_for_my_requested_teams() {
+    let e = setup().await;
+    team_pr(&e.forge, 10, "stranger", &["core", "notmine"]);
+    e.forge.set_teams(Some(vec![team("core")]));
+    e.poll().await;
+    let grp = "team_review_requests".to_string();
+    assert_eq!(team_items(&e).await.len(), 1);
+    // Not one of my teams, even though requested.
+    let (st, _) = e.post(&rm_path(10), json!({"team": "notmine"})).await;
+    assert_eq!(st, 409);
+    // Not requested at all.
+    let (st, _) = e.post(&rm_path(10), json!({"team": "other"})).await;
+    assert_eq!(st, 409);
+    let (st, v) = e.post(&rm_path(10), json!({"team": "core"})).await;
+    assert_eq!(st, 200, "{v}");
+    let calls = e.forge.removed_requests();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].2, vec!["core".to_string()]);
+    assert!(calls[0].1.is_empty());
+    // "notmine" remains requested but isn't mine: the PR leaves the team group.
+    assert!(
+        !team_items(&e)
+            .await
+            .iter()
+            .any(|(g, n, ..)| g == &grp && *n == 10),
+        "{:?}",
+        team_items(&e).await
+    );
+    let (_, v) = e.get("/api/prs/github/acme/widgets/10").await;
+    assert!(v["group"].is_null(), "{v}");
+}
+
+#[tokio::test]
+async fn remove_team_request_with_unknown_membership_allows_any_requested_team() {
+    let e = setup().await;
+    team_pr(&e.forge, 13, "stranger", &["notmine"]);
+    e.forge.set_teams(None);
+    e.poll().await;
+    let (st, v) = e.post(&rm_path(13), json!({"team": "notmine"})).await;
+    assert_eq!(st, 200, "{v}");
+    assert!(team_items(&e).await.is_empty());
+}
+
+/// The default forge config with `example-org` on its exclude list.
+fn excluding_forge() -> ForgeConfig {
+    ForgeConfig {
+        exclude_owners: vec!["example-org".into()],
+        ..ForgeConfig::default()
+    }
+}

@@ -2,7 +2,7 @@
 
 export const TREE_MIN = 160;
 export const TREE_DEFAULT = 230;
-const KEY = 'orch.treeWidth';
+const KEY = 'orochi.treeWidth';
 
 /** Clamp to [TREE_MIN, 50% of the container] (the minimum wins in a tiny container). */
 export function clampTreeWidth(w: number, container: number): number {

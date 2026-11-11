@@ -5,7 +5,7 @@
   const on = $derived(desktop.enabled && sup.state === 'granted');
   const tip = $derived(
     on
-      ? 'Desktop notifications: On (shown while orch is in the background). Click to turn off.'
+      ? 'Desktop notifications: On (shown while orochi is in the background). Click to turn off.'
       : sup.state === 'default' || sup.state === 'granted'
         ? 'Desktop notifications: Enable'
         : `Desktop notifications unavailable. ${sup.note}`,

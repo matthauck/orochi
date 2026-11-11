@@ -1,7 +1,7 @@
-# orch developer/user entry points. `make` lists the targets.
+# orochi developer/user entry points. `make` lists the targets.
 SHELL := /bin/bash
 PREFIX ?= $(HOME)/.local
-ORCH := ./target/debug/orch
+OROCHI := ./target/debug/orochi
 
 WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) $(wildcard web/index.html web/package.json web/vite.config.ts web/svelte.config.js web/tsconfig*.json)
 
@@ -12,18 +12,18 @@ help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | awk -F'\t' '{printf "  make %-10s %s\n", $$1, $$2}'
 
 run: web build ## Build everything, run the daemon in the foreground (Ctrl-C stops it) and open the UI
-	@$(ORCH) daemon --foreground --open
+	@$(OROCHI) daemon --foreground --open
 
-stop: build ## Gracefully stop a running orch daemon (detached or foreground)
-	@$(ORCH) stop
+stop: build ## Gracefully stop a running orochi daemon (detached or foreground)
+	@$(OROCHI) stop
 
 dev: web/node_modules build ## Daemon + Vite hot-reload dev server (proxied to the daemon), opened with the token
 	@set -e; \
-	ORCH_NO_OPEN=1 $(ORCH) daemon --foreground & D=$$!; \
+	OROCHI_NO_OPEN=1 $(OROCHI) daemon --foreground & D=$$!; \
 	trap 'kill $$D 2>/dev/null || true; wait $$D 2>/dev/null || true' EXIT INT TERM; \
-	TOKEN_URL=$$($(ORCH) token --url); BASE=$${TOKEN_URL%%/?token=*}; TOKEN=$${TOKEN_URL##*token=}; \
+	TOKEN_URL=$$($(OROCHI) token --url); BASE=$${TOKEN_URL%%/?token=*}; TOKEN=$${TOKEN_URL##*token=}; \
 	for i in $$(seq 1 100); do curl -s -o /dev/null "$$BASE/api/health" && break; sleep 0.2; done; \
-	cd web && ORCH_DAEMON_URL="$$BASE" npm run dev -- $$([ -z "$$ORCH_NO_OPEN" ] && echo --open "/?token=$$TOKEN")
+	cd web && OROCHI_DAEMON_URL="$$BASE" npm run dev -- $$([ -z "$$OROCHI_NO_OPEN" ] && echo --open "/?token=$$TOKEN")
 
 mock: web/node_modules ## The web UI with mock data, no daemon
 	cd web && npm run dev:mock
@@ -37,27 +37,27 @@ web/node_modules: web/package.json
 web/dist/index.html: web/node_modules $(WEB_SOURCES)
 	cd web && npm run build
 
-build: ## Build the orch binary (debug)
+build: ## Build the orochi binary (debug)
 	cargo build
 
-install: web ## Install `orch` and the web assets under $(PREFIX) (default ~/.local)
-	cargo install --path crates/orch-cli --root "$(PREFIX)" --locked
-	mkdir -p "$(PREFIX)/share/orch/web"
-	rsync -a --delete web/dist/ "$(PREFIX)/share/orch/web/"
-	@echo "Installed $(PREFIX)/bin/orch with web assets in $(PREFIX)/share/orch/web (found automatically)."
+install: web ## Install `orochi` and the web assets under $(PREFIX) (default ~/.local)
+	cargo install --path crates/orochi-cli --root "$(PREFIX)" --locked
+	mkdir -p "$(PREFIX)/share/orochi/web"
+	rsync -a --delete web/dist/ "$(PREFIX)/share/orochi/web/"
+	@echo "Installed $(PREFIX)/bin/orochi with web assets in $(PREFIX)/share/orochi/web (found automatically)."
 	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; *) echo "Add $(PREFIX)/bin to your PATH.";; esac
 
-update: install ## Install, wait for running sub-work (orch drain), restart the daemon (launchd/systemd service or detached); open clients reload themselves
-	@if launchctl print "gui/$$(id -u)/dev.orch.daemon" >/dev/null 2>&1 || systemctl --user is-active --quiet orch.service 2>/dev/null; then \
-		"$(PREFIX)/bin/orch" drain || { echo "Restart cancelled; the daemon keeps running."; exit 1; }; \
+update: install ## Install, wait for running sub-work (orochi drain), restart the daemon (launchd/systemd service or detached); open clients reload themselves
+	@if launchctl print "gui/$$(id -u)/dev.orochi.daemon" >/dev/null 2>&1 || systemctl --user is-active --quiet orochi.service 2>/dev/null; then \
+		"$(PREFIX)/bin/orochi" drain || { echo "Restart cancelled; the daemon keeps running."; exit 1; }; \
 	fi
-	@if launchctl print "gui/$$(id -u)/dev.orch.daemon" >/dev/null 2>&1; then \
-		launchctl kickstart -k "gui/$$(id -u)/dev.orch.daemon" && echo "Restarted the launchd service."; \
-	elif systemctl --user is-active --quiet orch.service 2>/dev/null; then \
-		systemctl --user restart orch.service && echo "Restarted the systemd service."; \
+	@if launchctl print "gui/$$(id -u)/dev.orochi.daemon" >/dev/null 2>&1; then \
+		launchctl kickstart -k "gui/$$(id -u)/dev.orochi.daemon" && echo "Restarted the launchd service."; \
+	elif systemctl --user is-active --quiet orochi.service 2>/dev/null; then \
+		systemctl --user restart orochi.service && echo "Restarted the systemd service."; \
 	else \
-		"$(PREFIX)/bin/orch" stop >/dev/null 2>&1 || true; \
-		"$(PREFIX)/bin/orch" daemon && echo "Daemon restarted (detached)."; \
+		"$(PREFIX)/bin/orochi" stop >/dev/null 2>&1 || true; \
+		"$(PREFIX)/bin/orochi" daemon && echo "Daemon restarted (detached)."; \
 	fi
 
 test: ## Rust workspace tests and web unit tests
@@ -69,10 +69,10 @@ check: web/node_modules ## fmt check, clippy, svelte-check, vitest
 	cargo clippy --workspace --all-targets -- -D warnings
 	cd web && npm run check && npm test
 
-mac-app: ## Build the native macOS app at target/Orch.app (Xcode CLT only)
+mac-app: ## Build the native macOS app at target/Orochi.app (Xcode CLT only)
 	apps/macos/build.sh target
 
-install-mac-app: mac-app ## Copy Orch.app to ~/Applications
+install-mac-app: mac-app ## Copy Orochi.app to ~/Applications
 	mkdir -p "$(HOME)/Applications"
-	rm -rf "$(HOME)/Applications/Orch.app"
-	cp -R target/Orch.app "$(HOME)/Applications/Orch.app"
+	rm -rf "$(HOME)/Applications/Orochi.app"
+	cp -R target/Orochi.app "$(HOME)/Applications/Orochi.app"

@@ -1,7 +1,7 @@
 // Browser (desktop) notifications for daemon `notification` events. Pure helpers; the wiring
 // (permission prompt, Notification objects, navigation) lives in app.svelte.ts.
 
-export const STORAGE_KEY = 'orch.desktopNotify';
+export const STORAGE_KEY = 'orochi.desktopNotify';
 
 export type Permission = 'default' | 'granted' | 'denied';
 
@@ -34,7 +34,7 @@ export function writeEnabled(on: boolean, storage: KV | null = defaultStorage())
 }
 
 /** Same kind + route replaces the earlier notification instead of stacking. */
-export const notifyTag = (kind: string, route: string) => `orch:${kind}:${route}`;
+export const notifyTag = (kind: string, route: string) => `orochi:${kind}:${route}`;
 
 export interface ShowInput {
   enabled: boolean;

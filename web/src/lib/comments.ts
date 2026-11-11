@@ -83,7 +83,7 @@ export function commentChipLabel(c: Pick<Comment, 'anchor'> | undefined): string
 }
 
 /** Tool names (with or without the MCP prefix) of the agent's comment reply tool. */
-export const isCommentReplyTool = (name: string) => name === 'comment_reply' || name === 'mcp__orch__comment_reply';
+export const isCommentReplyTool = (name: string) => name === 'comment_reply' || name === 'mcp__orochi__comment_reply';
 
 // ---------- re-anchoring ----------
 

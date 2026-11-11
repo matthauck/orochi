@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "orch",
-  "short_name": "orch",
+  "name": "orochi",
+  "short_name": "orochi",
   "description": "Control plane for Claude Code sessions, worktrees and your PR inbox",
   "start_url": "/",
   "scope": "/",

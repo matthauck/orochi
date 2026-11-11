@@ -29,7 +29,7 @@ function pair(path: string, o: string | undefined, n: string | undefined): DiffF
 /** docs PR (#482): two review threads point at docs/api.md lines 214 and 230. */
 function docsFiles(): DiffFile[] {
   const edits: Record<number, string> = {};
-  for (let i = 208; i <= 232; i++) edits[i] = i === 214 ? '  curl -H "Authorization: Bearer $TOKEN" https://orch.local/api/tasks' : `docs line ${i}: updated example ${i}`;
+  for (let i = 208; i <= 232; i++) edits[i] = i === 214 ? '  curl -H "Authorization: Bearer $TOKEN" https://orochi.local/api/tasks' : `docs line ${i}: updated example ${i}`;
   edits[230] = '  "title": "retreive the task list",';
   return [
     pair('docs/api.md', lines(260, 'docs'), lines(260, 'docs', edits)),
@@ -39,15 +39,15 @@ function docsFiles(): DiffFile[] {
 
 function configFiles(): DiffFile[] {
   return [
-    pair('crates/orch-core/src/config.rs', CONFIG_V0, CONFIG_V1),
-    pair('crates/orch-core/src/lib.rs', lines(30, 'lib'), lines(30, 'lib', { 12: 'pub mod config;' }, { 12: ['pub mod paths;'] })),
+    pair('crates/orochi-core/src/config.rs', CONFIG_V0, CONFIG_V1),
+    pair('crates/orochi-core/src/lib.rs', lines(30, 'lib'), lines(30, 'lib', { 12: 'pub mod config;' }, { 12: ['pub mod paths;'] })),
   ].filter(Boolean) as DiffFile[];
 }
 
 function ciFiles(): DiffFile[] {
   return [
-    pair('crates/orch-daemon/src/scheduler.rs', lines(80, 'sched'), lines(80, 'sched', { 40: '    wait_idle(&sessions).await;', 41: null, 42: '    assert!(sessions.is_idle());' })),
-    pair('crates/orch-daemon/tests/scheduler.rs', undefined, lines(24, 'test')),
+    pair('crates/orochi-daemon/src/scheduler.rs', lines(80, 'sched'), lines(80, 'sched', { 40: '    wait_idle(&sessions).await;', 41: null, 42: '    assert!(sessions.is_idle());' })),
+    pair('crates/orochi-daemon/tests/scheduler.rs', undefined, lines(24, 'test')),
   ].filter(Boolean) as DiffFile[];
 }
 

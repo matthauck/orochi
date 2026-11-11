@@ -55,7 +55,7 @@ describe('mock PR data exercises every inbox state', () => {
 
   it('serves detail with a checks list, labels and a big diff', async () => {
     const { api } = mockApi();
-    const d = await api.getPr!(ref(77, 'mhauck', 'orch'));
+    const d = await api.getPr!(ref(77, 'mhauck', 'orochi'));
     expect(d.detail.checks.items?.[0]).toMatchObject({ status: 'failed', url: expect.stringContaining('https://') });
     expect(d.detail.checks.failed_names.length).toBe(3);
     const big = await api.prDiff!(ref(501));

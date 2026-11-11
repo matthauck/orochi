@@ -15,7 +15,7 @@
   const running = $derived(task.agent_state === 'running');
 
   // Drafts survive switching tasks and reloads (per task, best effort).
-  const draftKey = (id: string) => `orch.draft.${id}`;
+  const draftKey = (id: string) => `orochi.draft.${id}`;
   function loadDraft(id: string): string {
     try { return localStorage.getItem(draftKey(id)) ?? ''; } catch { return ''; }
   }

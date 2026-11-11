@@ -24,7 +24,7 @@ import type {
   RemoveReviewRequestBody,
   SnoozeBody,
   NewComment,
-  OrchEvent,
+  OrochiEvent,
   PendingPermission,
   Repo,
   RuleFiring,
@@ -40,8 +40,8 @@ import type {
   UsageResponse,
 } from './types';
 
-const TOKEN_KEY = 'orch.token';
-const MOCK_KEY = 'orch.mock';
+const TOKEN_KEY = 'orochi.token';
+const MOCK_KEY = 'orochi.mock';
 
 export class ApiError extends Error {
   constructor(
@@ -241,7 +241,7 @@ export interface Api {
 }
 
 export interface EventHandlers {
-  onEvent(e: OrchEvent): void;
+  onEvent(e: OrochiEvent): void;
   /** Called on every (re)connect, after the socket opens: refetch state here. */
   onOpen(): void;
   onClose(): void;
@@ -348,7 +348,7 @@ function connectWs(h: EventHandlers): () => void {
     };
     ws.onmessage = (m) => {
       try {
-        h.onEvent(JSON.parse(String(m.data)) as OrchEvent);
+        h.onEvent(JSON.parse(String(m.data)) as OrochiEvent);
       } catch (e) {
         console.warn('bad event frame', e);
       }

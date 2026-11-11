@@ -1,0 +1,231 @@
+//! orochi-store: SQLite persistence (sqlx runtime query API, embedded migrations).
+//!
+//! `Store` is a cheap-to-clone handle around a `SqlitePool`; share it as
+//! `Store` or `Arc<Store>`. Each area lives in its own module as `impl Store`.
+//!
+//! Conventions: ids are ULID strings, timestamps are RFC 3339 UTC TEXT with a
+//! fixed nanosecond (lossless) format (so they sort lexicographically), enums are
+//! snake_case TEXT, JSON payloads are TEXT.
+
+mod audit;
+mod comments;
+mod inbox;
+mod permissions;
+mod pr;
+mod repos;
+mod rules;
+mod sessions;
+mod slots;
+mod task_delete;
+mod tasks;
+mod transcript;
+mod turns;
+mod usage;
+mod util;
+
+use std::path::Path;
+use std::str::FromStr;
+use std::time::Duration;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::SqlitePool;
+
+pub use audit::AuditEntry;
+pub use permissions::{AllowRule, PermissionRecord};
+pub use pr::{EtagRow, ForgeEventRow, ForgeState, PrFilter, PrRow, RecentForgeEvent};
+pub use rules::NewFiring;
+pub use task_delete::TaskRowCounts;
+pub use tasks::{ArchivedFilter, NewTask, TaskFilter, TaskPatch};
+pub use usage::{DailyUsage, UsageReport};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("migration error: {0}")]
+    Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// State conflict, e.g. permission already resolved.
+    #[error("conflict: {0}")]
+    Conflict(String),
+    /// Stored data could not be decoded (bad JSON / enum / timestamp).
+    #[error("corrupt data: {0}")]
+    Corrupt(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// Handle to the database.
+#[derive(Clone)]
+pub struct Store {
+    pub pool: SqlitePool,
+    /// Config used to fill `TaskView::effective`; attached once by the daemon.
+    settings_cfg: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<orochi_core::Config>>>>,
+    /// In-memory sub-work (subagents / background tasks) per task, served as `TaskView.activity`.
+    /// Persisted to `task_subwork` by [`Store::save_subwork`]; reloaded at daemon start.
+    subwork: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<orochi_core::TaskId, orochi_core::SubWorkTracker>,
+        >,
+    >,
+    /// In-memory start phase per task still being started, served as `TaskView.starting`.
+    starting: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<orochi_core::TaskId, orochi_core::StartPhase>>,
+    >,
+}
+
+impl Store {
+    /// Open (creating if needed) the database at `path`: WAL mode, foreign
+    /// keys on, migrations applied.
+    pub async fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(10));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(opts)
+            .await?;
+        Self::from_pool(pool).await
+    }
+
+    /// Attach the config used to resolve each task's effective permission mode / model /
+    /// effort into [`orochi_core::event::TaskView`]. The latest call wins.
+    pub fn set_settings_config(&self, cfg: orochi_core::Config) {
+        if let Ok(mut g) = self.settings_cfg.write() {
+            *g = Some(std::sync::Arc::new(cfg));
+        }
+    }
+
+    /// Run `f` on the task's sub-work tracker (created on demand).
+    pub fn with_subwork<R>(
+        &self,
+        task_id: &orochi_core::TaskId,
+        f: impl FnOnce(&mut orochi_core::SubWorkTracker) -> R,
+    ) -> R {
+        let mut g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        f(g.entry(task_id.clone()).or_default())
+    }
+
+    /// Persist the task's sub-work tracker (call after `with_subwork` reports a change).
+    pub async fn save_subwork(&self, task_id: &orochi_core::TaskId) -> Result<()> {
+        let json = {
+            let g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+            match g.get(task_id) {
+                Some(t) => {
+                    serde_json::to_string(t).map_err(|e| StoreError::Corrupt(e.to_string()))?
+                }
+                None => return Ok(()),
+            }
+        };
+        sqlx::query(
+            "INSERT INTO task_subwork (task_id, state, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(task_id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
+        )
+        .bind(task_id.as_str())
+        .bind(json)
+        .bind(util::ts(&orochi_core::now()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Load every persisted tracker into memory (daemon start); returns the task ids loaded.
+    /// Rows that no longer parse are skipped.
+    pub async fn load_subwork(&self) -> Result<Vec<orochi_core::TaskId>> {
+        use sqlx::Row;
+        let rows = sqlx::query("SELECT task_id, state FROM task_subwork")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut ids = Vec::new();
+        let mut g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        for r in rows {
+            let id = orochi_core::TaskId(r.try_get::<String, _>("task_id")?);
+            let state: String = r.try_get("state")?;
+            match serde_json::from_str::<orochi_core::SubWorkTracker>(&state) {
+                Ok(t) => {
+                    g.insert(id.clone(), t);
+                    ids.push(id);
+                }
+                Err(e) => tracing::warn!(task = %id, error = %e, "bad persisted sub-work state"),
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Ids of every task with a tracked sub-work entry in memory.
+    pub fn subwork_task_ids(&self) -> Vec<orochi_core::TaskId> {
+        let g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        g.keys().cloned().collect()
+    }
+
+    /// Current sub-work of a task (empty when none).
+    pub fn subwork_activity(&self, task_id: &orochi_core::TaskId) -> orochi_core::SubWorkActivity {
+        let g = self.subwork.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(task_id).map(|t| t.snapshot()).unwrap_or_default()
+    }
+
+    /// Record (or with `None` clear) the start phase of a task.
+    pub fn set_starting(
+        &self,
+        task_id: &orochi_core::TaskId,
+        phase: Option<orochi_core::StartPhase>,
+    ) {
+        let mut g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        match phase {
+            Some(p) => {
+                g.insert(task_id.clone(), p);
+            }
+            None => {
+                g.remove(task_id);
+            }
+        }
+    }
+
+    /// The task's current start phase, if it is still starting.
+    pub fn starting_phase(&self, task_id: &orochi_core::TaskId) -> Option<orochi_core::StartPhase> {
+        let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(task_id).copied()
+    }
+
+    pub(crate) fn settings_config(&self) -> Option<std::sync::Arc<orochi_core::Config>> {
+        self.settings_cfg.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Private in-memory database (single connection) for tests.
+    pub async fn open_in_memory() -> Result<Self> {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(opts)
+            .await?;
+        Self::from_pool(pool).await
+    }
+
+    async fn from_pool(pool: SqlitePool) -> Result<Self> {
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        Ok(Self {
+            pool,
+            settings_cfg: Default::default(),
+            subwork: Default::default(),
+            starting: Default::default(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

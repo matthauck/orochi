@@ -1,0 +1,2047 @@
+//! Session supervisor: one tokio task per harness session, turning `HarnessEvent`s into
+//! transcript entries, agent-state changes, usage and turn snapshots.
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::{lock, AppState};
+use futures::StreamExt;
+use orochi_core::transcript::{RestoredMessage, SystemLevel, WithdrawReason};
+use orochi_core::{
+    AgentState, AgentStatus, Event, Session, SessionId, Task, TaskId, TranscriptEntry,
+    TranscriptKind, Usage,
+};
+use orochi_harness::{HarnessEvent, HarnessSession, SessionSpec, UserMessage};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+
+/// Why a session process is being shut down (decides what happens to its DB state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitMode {
+    /// Idle timeout / capacity: process goes away, state stays as is, resumable.
+    Reap,
+    /// Task done: session becomes `stopped`.
+    Done,
+    /// Daemon shutdown: leave everything marked active so it resumes on restart.
+    Daemon,
+}
+
+pub(crate) enum Cmd {
+    Send {
+        text: String,
+        attachments: Vec<orochi_harness::Attachment>,
+        /// Written into a running turn ("steer now"): not a new turn.
+        steer: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Interrupt,
+    /// Stop one running sub-work entry (`tool_use` id) via the harness (`stop_task`).
+    StopTask {
+        subwork_id: String,
+        reply: oneshot::Sender<ApiResult<()>>,
+    },
+    /// Deliver held messages now if no turn is running (closes the race where a message was
+    /// held just as the turn ended).
+    DeliverHeld,
+    Shutdown {
+        mode: ExitMode,
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// Handle to a live session actor.
+pub struct SessionHandle {
+    pub session_id: SessionId,
+    pub task_id: TaskId,
+    pub(crate) tx: mpsc::UnboundedSender<Cmd>,
+    /// Turns sent but not yet ended (initial prompt + messages).
+    pending_turns: AtomicUsize,
+    last_activity: Mutex<Instant>,
+    exit_mode: Mutex<Option<ExitMode>>,
+    /// Task settings changed mid-turn: recycle the process when the turn ends.
+    restart_pending: AtomicBool,
+    /// Messages the user sent while a turn was running, `(transcript seq, text)`. They are not
+    /// written to claude (its stdin queue cannot be taken back, and survives an interrupt, see
+    /// PROTOCOL.md), so interrupt / withdraw can return them. Delivered when the turn ends.
+    held: Mutex<Vec<(u64, String)>>,
+    /// Verdict the agent reported this turn with the `set_status` MCP tool (last call wins).
+    /// Takes precedence over the `orochi-status:` line when the turn ends; cleared when a new
+    /// turn begins or a steered message is written mid-turn.
+    tool_status: Mutex<Option<(AgentStatus, String)>>,
+}
+
+impl SessionHandle {
+    /// Remember the `set_status` tool's verdict for the current turn.
+    pub(crate) fn set_tool_status(&self, status: AgentStatus, reason: String) {
+        *lock(&self.tool_status) = Some((status, reason));
+    }
+
+    /// Forget the pending tool verdict (a new turn began, or a steered message made it stale).
+    pub(crate) fn clear_tool_status(&self) {
+        *lock(&self.tool_status) = None;
+    }
+
+    fn take_tool_status(&self) -> Option<(AgentStatus, String)> {
+        lock(&self.tool_status).take()
+    }
+
+    pub fn running(&self) -> bool {
+        self.pending_turns.load(Ordering::SeqCst) > 0
+    }
+
+    pub(crate) fn has_held(&self) -> bool {
+        !lock(&self.held).is_empty()
+    }
+
+    fn take_held(&self) -> Vec<(u64, String)> {
+        std::mem::take(&mut *lock(&self.held))
+    }
+
+    /// Ask the runner to recycle the process (new flags) once the running turn ends.
+    pub(crate) fn request_restart(&self) {
+        self.restart_pending.store(true, Ordering::SeqCst);
+    }
+
+    fn begin_turn(&self) {
+        self.clear_tool_status();
+        self.pending_turns.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+    }
+
+    /// Returns the number of turns still pending.
+    fn end_turn(&self) -> usize {
+        self.touch();
+        let prev = self
+            .pending_turns
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                Some(n.saturating_sub(1))
+            })
+            .unwrap_or(0);
+        prev.saturating_sub(1)
+    }
+
+    fn touch(&self) {
+        *lock(&self.last_activity) = Instant::now();
+    }
+
+    pub fn idle_for(&self) -> Duration {
+        lock(&self.last_activity).elapsed()
+    }
+}
+
+fn summarize(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut s: String = t.chars().take(200).collect();
+    if t.chars().count() > 200 {
+        s.push('…');
+    }
+    Some(s)
+}
+
+impl AppState {
+    /// `set_status` MCP tool: remember the verdict of `session_id`'s current turn. `404` when
+    /// the session is not live (no running process to report for).
+    pub async fn record_tool_status(
+        &self,
+        session_id: &SessionId,
+        status: AgentStatus,
+        reason: String,
+    ) -> ApiResult<()> {
+        let session = self.store.get_session(session_id).await?;
+        let handle = self
+            .session_handle(&session.task_id)
+            .filter(|h| h.session_id == *session_id)
+            .ok_or_else(|| ApiError::NotFound("session is not live".into()))?;
+        handle.set_tool_status(status, reason);
+        Ok(())
+    }
+
+    /// Persist and broadcast an agent state change for a session.
+    pub async fn set_agent_state(&self, session_id: &SessionId, task_id: &TaskId, st: AgentState) {
+        if let Err(e) = self.store.update_session_state(session_id, st).await {
+            tracing::warn!(%session_id, error = %e, "update session state failed");
+            return;
+        }
+        if let Err(e) = self.store.wake_task_snooze(task_id).await {
+            tracing::warn!(%task_id, error = %e, "wake task snooze failed");
+        }
+        if st == AgentState::Running {
+            // A new turn: the previous end-of-turn verdict no longer applies.
+            if let Err(e) = self.store.set_agent_status(task_id, None).await {
+                tracing::warn!(%task_id, error = %e, "clear agent status failed");
+            }
+        }
+        match self.store.get_task_view(task_id).await {
+            Ok(view) => {
+                self.publish(Event::SessionStateChanged {
+                    task_id: task_id.clone(),
+                    session_id: session_id.clone(),
+                    state: st,
+                    turn: view.turn,
+                });
+                self.publish(Event::TaskUpdated { task: view });
+                self.publish(Event::InboxChanged);
+            }
+            Err(e) => tracing::warn!(%task_id, error = %e, "task view failed"),
+        }
+    }
+
+    /// Start (or resume) a harness process for `session` and register its actor.
+    pub(crate) async fn spawn_session(
+        self: &Arc<Self>,
+        task: &Task,
+        cwd: &std::path::Path,
+        session: &Session,
+        resume_id: Option<&str>,
+        initial_prompt: Option<String>,
+        extra_system: Option<&str>,
+    ) -> ApiResult<Arc<SessionHandle>> {
+        self.enforce_capacity().await;
+        let mut spec = SessionSpec::new(cwd.to_path_buf(), session.id.clone(), task.id.clone());
+        let in_slot = self.store.slot_for_task(&task.id).await?.is_some();
+        spec.append_system_prompt = Some(format!(
+            "{}\n\n{}\n\n{}",
+            crate::worktrees::worktree_prompt(in_slot),
+            crate::worktrees::status_prompt(),
+            crate::worktrees::COMMENT_HELP
+        ));
+        if let (Some(extra), Some(p)) = (extra_system, spec.append_system_prompt.as_mut()) {
+            p.push_str("\n\n");
+            p.push_str(extra);
+        }
+        spec.initial_prompt = initial_prompt.clone();
+        let (mode, model, effort) = self.session_settings(task)?;
+        spec.permission_mode = mode;
+        spec.model = model;
+        spec.effort = effort;
+        // The clone's WorktreeCreate hook tells orochi sessions apart from plain `claude` runs
+        // by OROCHI_SESSION_ID; (re)install it so the session's cwd always has it.
+        if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
+            self.install_clone_hooks(&repo, cwd);
+        }
+        spec.env = vec![
+            ("OROCHI_SESSION_ID".into(), session.id.as_str().to_string()),
+            ("OROCHI_DAEMON_URL".into(), self.info.url.clone()),
+            (
+                "OROCHI_TOKEN_FILE".into(),
+                self.info.agent_token_path().display().to_string(),
+            ),
+            (
+                "OROCHI_SOCKET".into(),
+                self.info.socket_path.display().to_string(),
+            ),
+        ];
+        let harness = self.harness_for(&session.harness)?;
+        let hs = match resume_id {
+            Some(id) => harness.resume(spec, id).await?,
+            None => harness.start(spec).await?,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let handle = Arc::new(SessionHandle {
+            session_id: session.id.clone(),
+            task_id: task.id.clone(),
+            tx,
+            pending_turns: AtomicUsize::new(usize::from(initial_prompt.is_some())),
+            last_activity: Mutex::new(Instant::now()),
+            exit_mode: Mutex::new(None),
+            restart_pending: AtomicBool::new(false),
+            held: Mutex::new(Vec::new()),
+            tool_status: Mutex::new(None),
+        });
+        lock(&self.sessions).insert(task.id.clone(), handle.clone());
+        let runner = Runner {
+            state: self.clone(),
+            handle: handle.clone(),
+            cur: None,
+            dirty: false,
+            think_started: None,
+            turn_errored: false,
+            last_text: String::new(),
+            last_final: None,
+            deliver_held: false,
+            ordered_stream: session.harness != orochi_harness::tmux::HARNESS_NAME,
+            open_tools: Vec::new(),
+            interrupted: false,
+        };
+        tokio::spawn(runner.run(hs, rx));
+        Ok(handle)
+    }
+
+    /// Make sure the task has a live session process, resuming it if it was reaped/stopped.
+    pub(crate) async fn ensure_session(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+    ) -> ApiResult<Arc<SessionHandle>> {
+        // A task still starting up gets its first prompt from that start, not from a second
+        // session spawned here; wait before taking the spawn lock (startup needs it).
+        self.wait_activation(task_id).await;
+        let _g = self.spawn_lock.lock().await;
+        if let Some(h) = self.session_handle(task_id) {
+            return Ok(h);
+        }
+        let mut task = self.task_not_done(task_id).await?;
+        // An unarchived task that worked on a branch comes back with a fresh session (made by
+        // `unarchive_task`, no Claude id yet) and no worktree: lease one on its branch. Claude
+        // Code keeps sessions per working directory, so the old session cannot be resumed from
+        // the new slot; the fresh one starts with a recap of the old conversation instead.
+        let mut recap = None;
+        if task.branch.is_some() && self.store.slot_for_task(task_id).await?.is_none() {
+            if let Some(session) = self
+                .store
+                .latest_session_for_task(task_id)
+                .await?
+                .filter(|s| s.harness_session_id.is_none())
+            {
+                let (_slot, note) = self.reattach_task_worktree(&task).await?;
+                task = self.store.get_task(task_id).await?;
+                self.system_note(task_id, Some(&session.id), SystemLevel::Info, note)
+                    .await;
+                recap = Some((session, self.continuation_prompt(&task).await));
+            }
+        }
+        let cwd = self.task_cwd(&task).await?;
+        if let Some((session, recap)) = recap {
+            return self
+                .spawn_session(&task, &cwd, &session, None, None, Some(&recap))
+                .await;
+        }
+        let session = match self.store.latest_session_for_task(task_id).await? {
+            Some(s) => s,
+            None => {
+                let harness = self.harness_name_for(&task).await;
+                self.store.create_session(task_id, &harness).await?
+            }
+        };
+        let resume = session.harness_session_id.clone();
+        if resume.is_some() {
+            tracing::info!(%task_id, "resuming session");
+        }
+        self.spawn_session(&task, &cwd, &session, resume.as_deref(), None, None)
+            .await
+    }
+
+    /// Send a user message to a task's agent (resuming the session if needed).
+    pub async fn send_message(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        self.send_message_opts(task_id, text, false).await
+    }
+
+    /// Like [`send_message`](Self::send_message). With `steer`, a message sent while a turn
+    /// runs is written to the agent's stdin right away instead of being held: claude takes it
+    /// at its next tool boundary and answers it within the same turn (PROTOCOL.md, "Queued
+    /// messages"). The transcript entry is `steered` and cannot be withdrawn. Without a
+    /// running turn `steer` makes no difference.
+    pub async fn send_message_opts(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        self.send_message_full(task_id, text, steer, &[]).await
+    }
+
+    /// [`send_message_opts`](Self::send_message_opts) with uploaded images
+    /// (`POST /api/tasks/:id/attachments`) attached. The text may be empty when there is at
+    /// least one attachment.
+    pub async fn send_message_full(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+        attachment_ids: &[String],
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        self.send_message_inner(task_id, text, steer, attachment_ids, false)
+            .await
+    }
+
+    /// A message orochi sends on its own (a rule firing), not one a user typed. While the daemon
+    /// is draining it never starts a turn: it is recorded as queued and held (also for an
+    /// idle session) and delivered once the drain ends or after the restart.
+    pub async fn send_message_automated(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        self.send_message_inner(task_id, text, false, &[], true)
+            .await
+    }
+
+    async fn send_message_inner(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+        attachment_ids: &[String],
+        hold_for_drain: bool,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        if text.trim().is_empty() && attachment_ids.is_empty() {
+            return Err(ApiError::BadRequest("text must not be empty".into()));
+        }
+        self.store.get_task(task_id).await?;
+        let (att_refs, att_files) = self.resolve_attachments(task_id, attachment_ids).await?;
+        let handle = self.ensure_session(task_id).await?;
+        // Held while a turn runs (or while earlier held messages are about to be delivered, to
+        // keep the order); delivered when the turn ends.
+        let steered = steer && handle.running();
+        // While draining, an explicit send to an idle session starts its turn even if drain-held
+        // messages are waiting (the user is in charge); an automated one is held.
+        let draining = self.is_draining();
+        let queued = !steered
+            && (handle.running()
+                || (handle.has_held() && !draining)
+                || (hold_for_drain && draining));
+        let entry = self
+            .store
+            .append_transcript(
+                task_id,
+                Some(&handle.session_id),
+                TranscriptKind::UserMessage {
+                    text: text.clone(),
+                    queued,
+                    withdrawn: false,
+                    steered,
+                    attachments: att_refs,
+                },
+            )
+            .await?;
+        self.publish(Event::TranscriptAppended {
+            entry: entry.clone(),
+        });
+        if queued {
+            lock(&handle.held).push((entry.seq, text));
+            // The turn may have ended between the check above and the push.
+            if !handle.running() && !self.is_draining() {
+                let _ = handle.tx.send(Cmd::DeliverHeld);
+            }
+            self.emit_task_updated_quiet(task_id).await;
+            return Ok((true, entry));
+        }
+        if !steered {
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                .await;
+        }
+        if steered {
+            // The agent may change course: a verdict reported so far could be stale.
+            handle.clear_tool_status();
+        }
+        let (reply, rx) = oneshot::channel();
+        if handle
+            .tx
+            .send(Cmd::Send {
+                text,
+                attachments: att_files,
+                steer: steered,
+                reply,
+            })
+            .is_err()
+        {
+            if !steered {
+                handle.end_turn();
+            }
+            return Err(ApiError::Conflict("session is shutting down".into()));
+        }
+        match rx.await {
+            Ok(Ok(())) => {}
+            Ok(Err(msg)) => {
+                if !steered {
+                    handle.end_turn();
+                }
+                self.system_note(
+                    task_id,
+                    Some(&handle.session_id),
+                    SystemLevel::Error,
+                    format!("failed to send message: {msg}"),
+                )
+                .await;
+                self.set_agent_state(&handle.session_id, task_id, AgentState::Errored)
+                    .await;
+                return Err(ApiError::Internal(msg));
+            }
+            Err(_) => return Err(ApiError::Conflict("session ended".into())),
+        }
+        if steered && !handle.running() {
+            // The turn ended just before the write: claude runs the message as a new turn.
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                .await;
+        }
+        Ok((false, entry))
+    }
+
+    /// Mark held messages as withdrawn (the agent never saw them), broadcast, and return their
+    /// texts so the caller can hand them back to the user.
+    pub(crate) async fn withdraw_entries(
+        &self,
+        task_id: &TaskId,
+        items: Vec<(u64, String)>,
+        reason: WithdrawReason,
+    ) -> Vec<RestoredMessage> {
+        let mut restored = Vec::with_capacity(items.len());
+        for (seq, text) in items {
+            let mut attachments = Vec::new();
+            match self.store.get_transcript_entry(task_id, seq).await {
+                Ok(Some(mut e)) => {
+                    if let TranscriptKind::UserMessage {
+                        queued,
+                        withdrawn,
+                        attachments: atts,
+                        ..
+                    } = &mut e.kind
+                    {
+                        *queued = false;
+                        *withdrawn = true;
+                        attachments = atts.clone();
+                    }
+                    match self.store.upsert_transcript(&e).await {
+                        Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
+                        Err(err) => tracing::warn!(error = %err, "withdraw: upsert failed"),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => tracing::warn!(error = %err, "withdraw: lookup failed"),
+            }
+            restored.push(RestoredMessage {
+                seq,
+                text,
+                attachments,
+            });
+        }
+        if !restored.is_empty() {
+            self.publish(Event::MessagesWithdrawn {
+                task_id: task_id.clone(),
+                restored: restored.clone(),
+                reason,
+            });
+        }
+        restored
+    }
+
+    /// Mark a held message as delivered (no longer `queued`).
+    async fn mark_delivered(&self, task_id: &TaskId, seq: u64) {
+        if let Ok(Some(mut e)) = self.store.get_transcript_entry(task_id, seq).await {
+            if let TranscriptKind::UserMessage { queued, .. } = &mut e.kind {
+                *queued = false;
+            }
+            match self.store.upsert_transcript(&e).await {
+                Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
+                Err(err) => tracing::warn!(error = %err, "mark delivered: upsert failed"),
+            }
+        }
+    }
+
+    /// Re-send messages held by a session that was recycled for new settings. Boxed: it is
+    /// reached from the runner task that `spawn_session` spawns.
+    fn redeliver_held(
+        self: Arc<Self>,
+        task_id: TaskId,
+        items: Vec<(u64, String)>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if items.is_empty() {
+                return;
+            }
+            let handle = match self.ensure_session(&task_id).await {
+                Ok(h) => h,
+                Err(e) => {
+                    tracing::warn!(%task_id, error = %e, "redeliver held messages failed");
+                    self.withdraw_entries(&task_id, items, WithdrawReason::SessionEnded)
+                        .await;
+                    return;
+                }
+            };
+            let text = items
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .filter(|t| !t.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let seqs: Vec<u64> = items.iter().map(|(s, _)| *s).collect();
+            let attachments = self.held_attachments(&task_id, &seqs).await;
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, &task_id, AgentState::Running)
+                .await;
+            let (reply, rx) = oneshot::channel();
+            let ok = handle
+                .tx
+                .send(Cmd::Send {
+                    text,
+                    attachments,
+                    steer: false,
+                    reply,
+                })
+                .is_ok()
+                && matches!(rx.await, Ok(Ok(())));
+            if ok {
+                for (seq, _) in &items {
+                    self.mark_delivered(&task_id, *seq).await;
+                }
+            } else {
+                handle.end_turn();
+                self.withdraw_entries(&task_id, items, WithdrawReason::SessionEnded)
+                    .await;
+                self.set_agent_state(&handle.session_id, &task_id, AgentState::Errored)
+                    .await;
+            }
+        })
+    }
+
+    /// Interrupt the running turn (no-op when idle or no process). Messages queued behind the
+    /// turn that the agent has not seen are withdrawn and returned, so they are not delivered.
+    pub async fn interrupt(&self, task_id: &TaskId) -> ApiResult<Vec<RestoredMessage>> {
+        self.store.get_task(task_id).await?;
+        let Some(h) = self.session_handle(task_id) else {
+            return Ok(vec![]);
+        };
+        // Take the held messages first so the turn end that the interrupt causes finds none.
+        let restored = self
+            .withdraw_entries(task_id, h.take_held(), WithdrawReason::Interrupt)
+            .await;
+        // Also when idle: background jobs outlive the turn and an interrupt stops them.
+        let bg = self
+            .store
+            .with_subwork(task_id, |t| !t.running_background_refs().is_empty());
+        if h.running() || bg {
+            let _ = h.tx.send(Cmd::Interrupt);
+        }
+        Ok(restored)
+    }
+
+    /// Stop one running subagent / background job (`id` = its `tool_use` id). `404` when the
+    /// task or entry is unknown or no longer running; `409` when the harness cannot stop it
+    /// (claude-tmux, no live session, a claude without `stop_task`).
+    pub async fn stop_activity(&self, task_id: &TaskId, subwork_id: &str) -> ApiResult<()> {
+        self.store.get_task(task_id).await?;
+        if !self
+            .store
+            .with_subwork(task_id, |t| t.is_running(subwork_id))
+        {
+            return Err(ApiError::NotFound(format!(
+                "no running activity {subwork_id}"
+            )));
+        }
+        let h = self
+            .session_handle(task_id)
+            .ok_or_else(|| ApiError::Conflict("the task has no live session".into()))?;
+        let (reply, rx) = oneshot::channel();
+        h.tx.send(Cmd::StopTask {
+            subwork_id: subwork_id.to_string(),
+            reply,
+        })
+        .map_err(|_| ApiError::Conflict("the task has no live session".into()))?;
+        rx.await
+            .map_err(|_| ApiError::Conflict("the session ended".into()))?
+    }
+
+    /// Take back one queued message that has not been delivered yet.
+    pub async fn withdraw_message(&self, task_id: &TaskId, seq: u64) -> ApiResult<RestoredMessage> {
+        self.store.get_task(task_id).await?;
+        let taken = self.session_handle(task_id).and_then(|h| {
+            let mut held = lock(&h.held);
+            let i = held.iter().position(|(s, _)| *s == seq)?;
+            Some(held.remove(i))
+        });
+        let Some(item) = taken else {
+            return Err(ApiError::Conflict(
+                "message is not queued (already delivered or withdrawn)".into(),
+            ));
+        };
+        let mut r = self
+            .withdraw_entries(task_id, vec![item], WithdrawReason::Withdraw)
+            .await;
+        self.emit_task_updated_quiet(task_id).await;
+        r.pop()
+            .ok_or_else(|| ApiError::Internal("withdraw failed".into()))
+    }
+
+    /// "Steer now" for a message that was queued (held) while the turn runs: take it out of the
+    /// held queue and write it to the agent right away, like a `steer: true` send. The
+    /// transcript entry flips to `queued: false, steered: true` (same seq). `409` when the
+    /// message is not held any more (delivered, withdrawn, or the turn ended and the run loop
+    /// already delivered it as the next turn).
+    pub async fn steer_queued_message(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        seq: u64,
+    ) -> ApiResult<TranscriptEntry> {
+        self.store.get_task(task_id).await?;
+        let not_held =
+            || ApiError::Conflict("message is not queued (already delivered or withdrawn)".into());
+        let handle = self.session_handle(task_id).ok_or_else(not_held)?;
+        let (_, text) = {
+            let mut held = lock(&handle.held);
+            let i = held
+                .iter()
+                .position(|(s, _)| *s == seq)
+                .ok_or_else(not_held)?;
+            held.remove(i)
+        };
+        let attachments = self.held_attachments(task_id, &[seq]).await;
+        handle.clear_tool_status();
+        let (reply, rx) = oneshot::channel();
+        let sent = handle
+            .tx
+            .send(Cmd::Send {
+                text: text.clone(),
+                attachments,
+                steer: true,
+                reply,
+            })
+            .is_ok();
+        let result = if sent {
+            match rx.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(msg)) => Err(ApiError::Internal(msg)),
+                Err(_) => Err(ApiError::Conflict("session ended".into())),
+            }
+        } else {
+            Err(ApiError::Conflict("session is shutting down".into()))
+        };
+        if let Err(e) = result {
+            // Never written: hand it back to the user rather than losing it.
+            self.withdraw_entries(task_id, vec![(seq, text)], WithdrawReason::Withdraw)
+                .await;
+            self.emit_task_updated_quiet(task_id).await;
+            return Err(e);
+        }
+        if !handle.running() {
+            // The turn ended just before the write: claude runs the message as a new turn.
+            handle.begin_turn();
+            self.set_agent_state(&handle.session_id, task_id, AgentState::Running)
+                .await;
+        }
+        let mut entry = self
+            .store
+            .get_transcript_entry(task_id, seq)
+            .await?
+            .ok_or_else(|| ApiError::Internal("queued message entry missing".into()))?;
+        if let TranscriptKind::UserMessage {
+            queued, steered, ..
+        } = &mut entry.kind
+        {
+            *queued = false;
+            *steered = true;
+        }
+        self.store.upsert_transcript(&entry).await?;
+        self.publish(Event::TranscriptAppended {
+            entry: entry.clone(),
+        });
+        self.emit_task_updated_quiet(task_id).await;
+        Ok(entry)
+    }
+
+    /// Shut one session process down and wait for it.
+    pub(crate) async fn shutdown_session(&self, handle: &Arc<SessionHandle>, mode: ExitMode) {
+        let (reply, rx) = oneshot::channel();
+        if handle.tx.send(Cmd::Shutdown { mode, reply }).is_err() {
+            let mut s = lock(&self.sessions);
+            if s.get(&handle.task_id)
+                .is_some_and(|h| Arc::ptr_eq(h, handle))
+            {
+                s.remove(&handle.task_id);
+            }
+            return;
+        }
+        if tokio::time::timeout(Duration::from_secs(20), rx)
+            .await
+            .is_err()
+        {
+            tracing::warn!(session = %handle.session_id, "session shutdown timed out");
+        }
+    }
+
+    /// Reap sessions idle longer than `idle` (process goes away; state stays resumable).
+    pub async fn reap_idle(&self, idle: Duration) -> usize {
+        let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        let mut n = 0;
+        for h in handles {
+            if h.running()
+                || h.has_held()
+                || h.idle_for() < idle
+                || self.has_running_subwork(&h.task_id)
+            {
+                continue;
+            }
+            match self
+                .store
+                .list_pending_permissions_for_task(&h.task_id)
+                .await
+            {
+                Ok(p) if p.is_empty() => {}
+                _ => continue,
+            }
+            tracing::info!(task = %h.task_id, "reaping idle session");
+            self.shutdown_session(&h, ExitMode::Reap).await;
+            n += 1;
+        }
+        n
+    }
+
+    /// Background tasks / subagents still running in the task's session (reaping the process
+    /// would kill them).
+    fn has_running_subwork(&self, task_id: &TaskId) -> bool {
+        self.store.with_subwork(task_id, |t| t.any_running())
+    }
+
+    /// Keep at most `max_sessions` processes: reap the longest-idle non-running one if full.
+    async fn enforce_capacity(&self) {
+        let max = self.config().max_sessions as usize;
+        if max == 0 {
+            return;
+        }
+        let candidate = {
+            let s = lock(&self.sessions);
+            if s.len() < max {
+                return;
+            }
+            s.values()
+                .filter(|h| !h.running() && !self.has_running_subwork(&h.task_id))
+                .max_by_key(|h| h.idle_for())
+                .cloned()
+        };
+        match candidate {
+            Some(h) => {
+                tracing::info!(task = %h.task_id, "reaping idle session to stay under max_sessions");
+                self.shutdown_session(&h, ExitMode::Reap).await;
+            }
+            None => tracing::warn!("max_sessions reached and all sessions are busy"),
+        }
+    }
+
+    /// Graceful daemon shutdown: stop every process, leave DB state marked active.
+    pub async fn shutdown_all(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        // Tells the next start that turns cut off now were stopped on purpose (resume them),
+        // not by a crash (mark them errored). Written first: a slow shutdown still counts.
+        let marker = self.clean_shutdown_marker();
+        if let Some(dir) = marker.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&marker, b"") {
+            tracing::warn!(error = %e, "could not write clean-shutdown marker");
+        }
+        let handles: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        futures::future::join_all(
+            handles
+                .iter()
+                .map(|h| self.shutdown_session(h, ExitMode::Daemon)),
+        )
+        .await;
+        for (_, w) in lock(&self.watchers).drain() {
+            w.abort();
+        }
+    }
+
+    /// `<data_dir>/clean-shutdown`: present iff the previous daemon stopped via
+    /// [`shutdown_all`](Self::shutdown_all).
+    fn clean_shutdown_marker(&self) -> std::path::PathBuf {
+        self.info.data_dir.join("clean-shutdown")
+    }
+
+    /// On startup: resolve stale permissions and bring active sessions back with `--resume`.
+    /// A turn that was running when the daemon stopped is continued after a clean shutdown
+    /// (restart / upgrade) and marked errored after a crash (it might be what crashed it).
+    pub async fn recover(self: &Arc<Self>) -> ApiResult<()> {
+        let clean = std::fs::remove_file(self.clean_shutdown_marker()).is_ok();
+        self.deny_stale_permissions().await;
+        let killed = self.stop_subwork_after_restart().await;
+        let mut to_continue: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
+        let mut idle_queued: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
+        let mut latest: std::collections::HashMap<TaskId, Session> = Default::default();
+        for s in self.store.list_active_sessions().await? {
+            latest.insert(s.task_id.clone(), s);
+        }
+        let active: std::collections::HashSet<TaskId> = latest.keys().cloned().collect();
+        let mut sessions: Vec<_> = latest.into_values().collect();
+        sessions.sort_by_key(|s| s.started_at);
+        for s in sessions {
+            let Ok(task) = self.store.get_task(&s.task_id).await else {
+                continue;
+            };
+            let slot = self.store.slot_for_task(&task.id).await.ok().flatten();
+            if let Some(slot) = &slot {
+                self.start_watcher(&task, slot).await;
+            }
+            if matches!(s.state, AgentState::Running | AgentState::WaitingPermission) {
+                let (level, note) = if clean {
+                    (
+                        SystemLevel::Warning,
+                        "daemon restarted while a turn was in progress; resuming the turn",
+                    )
+                } else {
+                    (
+                        SystemLevel::Error,
+                        "daemon stopped unexpectedly while a turn was in progress; the turn was interrupted",
+                    )
+                };
+                self.system_note(&task.id, Some(&s.id), level, note).await;
+                // Messages queued behind that turn only lived in memory.
+                let stale = self.queued_entries(&task.id).await;
+                if clean {
+                    // Continued below; the queued messages stay queued behind it.
+                    to_continue.push((task.id.clone(), stale));
+                } else {
+                    self.withdraw_entries(&task.id, stale, WithdrawReason::SessionEnded)
+                        .await;
+                    // The turn died unfinished: show it as an error (badge + inbox), not idle.
+                    self.set_agent_state(&s.id, &task.id, AgentState::Errored)
+                        .await;
+                }
+            } else {
+                // Idle at shutdown with messages held back (drain): deliver them after the
+                // restart; after a crash they only lived in memory.
+                let q = self.queued_entries(&task.id).await;
+                if !q.is_empty() {
+                    if clean {
+                        idle_queued.push((task.id.clone(), q));
+                    } else {
+                        self.withdraw_entries(&task.id, q, WithdrawReason::SessionEnded)
+                            .await;
+                    }
+                }
+            }
+            let Some(hid) = s.harness_session_id.clone() else {
+                continue;
+            };
+            if lock(&self.sessions).len() >= self.config().max_sessions as usize {
+                continue; // resumed lazily on the next message
+            }
+            let cwd = match &slot {
+                Some(slot) => slot.path.clone(),
+                None => match self.task_cwd(&task).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(task = %task.id, error = %e, "no checkout to resume in");
+                        continue;
+                    }
+                },
+            };
+            let _g = self.spawn_lock.lock().await;
+            if let Err(e) = self
+                .spawn_session(&task, &cwd, &s, Some(&hid), None, None)
+                .await
+            {
+                tracing::warn!(task = %task.id, error = %e, "resume failed");
+                self.system_note(
+                    &task.id,
+                    Some(&s.id),
+                    SystemLevel::Error,
+                    format!("failed to resume session: {e}"),
+                )
+                .await;
+                self.set_agent_state(&s.id, &task.id, AgentState::Errored)
+                    .await;
+            }
+        }
+        let mut killed = killed;
+        let to_continue_ids: Vec<TaskId> = to_continue.iter().map(|(t, _)| t.clone()).collect();
+        for (task_id, stale) in to_continue {
+            let mut msg = CONTINUE_AFTER_RESTART.to_string();
+            if let Some(list) = killed.remove(&task_id) {
+                msg.push_str("\n\n");
+                msg.push_str(&subwork_lost_continue(&list));
+            }
+            match self.send_message(&task_id, msg).await {
+                Ok(_) => {
+                    // Still `queued` in the transcript: hold them again behind the new turn.
+                    if let Some(h) = self.session_handle(&task_id) {
+                        lock(&h.held).extend(stale);
+                        if !h.running() {
+                            let _ = h.tx.send(Cmd::DeliverHeld);
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(task = %task_id, error = %e, "continue after restart failed");
+                    self.withdraw_entries(&task_id, stale, WithdrawReason::SessionEnded)
+                        .await;
+                    if let Ok(Some(s)) = self.store.latest_session_for_task(&task_id).await {
+                        self.system_note(
+                            &task_id,
+                            Some(&s.id),
+                            SystemLevel::Error,
+                            format!("could not resume the interrupted turn: {e}"),
+                        )
+                        .await;
+                        self.set_agent_state(&s.id, &task_id, AgentState::Errored)
+                            .await;
+                    }
+                }
+            }
+        }
+        let continuing: std::collections::HashSet<TaskId> = to_continue_ids.into_iter().collect();
+        // Held-back messages of idle sessions start their turn now.
+        for (task_id, q) in idle_queued {
+            match self.ensure_session(&task_id).await {
+                Ok(h) => {
+                    lock(&h.held).extend(q);
+                    let _ = h.tx.send(Cmd::DeliverHeld);
+                }
+                Err(e) => {
+                    tracing::warn!(task = %task_id, error = %e, "delivering held messages failed");
+                    self.withdraw_entries(&task_id, q, WithdrawReason::SessionEnded)
+                        .await;
+                }
+            }
+        }
+        // Agents that were steered to wrap up for the drain and ended their turn: tell them to
+        // continue. Not those already continued above, or told what the restart killed below.
+        let steered = self.take_steered();
+        if clean {
+            for t in steered {
+                if continuing.contains(&t)
+                    || killed.contains_key(&t)
+                    || !active.contains(&t)
+                    || !self.task_wants_continue(&t).await
+                {
+                    continue;
+                }
+                if let Err(e) = self
+                    .send_message(&t, crate::drain::CONTINUE_AFTER_DRAIN.to_string())
+                    .await
+                {
+                    tracing::warn!(task = %t, error = %e, "continue after drain failed");
+                }
+            }
+        }
+        // Idle sessions (typically waiting for backgrounded work to report back) hear about
+        // what the restart killed, but only after a clean shutdown: after a crash we do not
+        // start unprompted turns (a mid-turn session is marked errored above; keep that
+        // consistent) and the transcript note is all there is.
+        if clean {
+            for (task_id, list) in killed {
+                if !active.contains(&task_id) {
+                    continue;
+                }
+                if let Err(e) = self
+                    .send_message(&task_id, subwork_lost_message(&list))
+                    .await
+                {
+                    tracing::warn!(task = %task_id, error = %e, "telling agent about lost sub-work failed");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Messages still `queued` in the task's transcript: `(seq, text)`.
+    async fn queued_entries(&self, task_id: &TaskId) -> Vec<(u64, String)> {
+        self.store
+            .list_transcript(task_id, 0, None)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                TranscriptKind::UserMessage {
+                    text,
+                    queued: true,
+                    withdrawn: false,
+                    ..
+                } => Some((e.seq, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Load the persisted sub-work trackers and mark what was still running `stopped` (the
+    /// restart killed it). Notes each affected task in its transcript; returns what was
+    /// stopped per task.
+    async fn stop_subwork_after_restart(
+        &self,
+    ) -> std::collections::HashMap<TaskId, Vec<(orochi_core::SubWorkKind, orochi_core::SubWork)>>
+    {
+        let mut out = std::collections::HashMap::new();
+        let ids = match self.store.load_subwork().await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!(error = %e, "loading persisted sub-work failed");
+                return out;
+            }
+        };
+        for id in ids {
+            // A tmux session outlives the daemon (it is reattached), and so does its sub-work.
+            if let Ok(Some(s)) = self.store.latest_session_for_task(&id).await {
+                if s.harness == orochi_harness::tmux::HARNESS_NAME {
+                    continue;
+                }
+            }
+            let stopped = self
+                .store
+                .with_subwork(&id, |t| t.stop_all_after_restart(orochi_core::now()));
+            if stopped.is_empty() {
+                continue;
+            }
+            self.subwork_changed(&id).await;
+            self.system_note(
+                &id,
+                None,
+                SystemLevel::Warning,
+                format!("daemon restart stopped {}", subwork_summary(&stopped)),
+            )
+            .await;
+            out.insert(id, stopped);
+        }
+        out
+    }
+}
+
+fn subwork_item(w: &orochi_core::SubWork) -> String {
+    match w.detail.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => format!("{} ({d})", w.label),
+        None => w.label.clone(),
+    }
+}
+
+/// `2 subagents and 1 background job: a, b, c`
+fn subwork_summary(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)]) -> String {
+    let n = |k| list.iter().filter(|(kind, _)| *kind == k).count();
+    let (a, b) = (
+        n(orochi_core::SubWorkKind::Subagent),
+        n(orochi_core::SubWorkKind::Background),
+    );
+    let mut parts = Vec::new();
+    if a > 0 {
+        parts.push(format!("{a} subagent{}", if a == 1 { "" } else { "s" }));
+    }
+    if b > 0 {
+        parts.push(format!(
+            "{b} background job{}",
+            if b == 1 { "" } else { "s" }
+        ));
+    }
+    let labels: Vec<String> = list.iter().map(|(_, w)| w.label.clone()).collect();
+    format!("{}: {}", parts.join(" and "), labels.join(", "))
+}
+
+fn subwork_bullets(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)]) -> String {
+    list.iter()
+        .map(|(_, w)| format!("- {}", subwork_item(w)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Sentence(s) appended to the continue message when the interrupted turn also had sub-work.
+fn subwork_lost_continue(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)]) -> String {
+    format!(
+        "The restart also stopped these subagents / background jobs before they reported back:\n{}\nTheir results will not arrive. Check what they got done (files, output) and restart the ones you still need.",
+        subwork_bullets(list)
+    )
+}
+
+/// Sent to an idle agent whose subagents / background jobs a clean restart killed.
+fn subwork_lost_message(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)]) -> String {
+    format!(
+        "The orochi daemon restarted, which stopped these subagents / background jobs before they reported back:\n{}\nTheir results will not arrive. Check what they got done (files, output) and restart the ones you still need.",
+        subwork_bullets(list)
+    )
+}
+
+/// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).
+const CONTINUE_AFTER_RESTART: &str = "The orochi daemon restarted while you were working, which \
+    interrupted your turn. Continue where you left off; check the state of anything you were in \
+    the middle of (a command, a push) before redoing it.";
+
+struct Runner {
+    state: Arc<AppState>,
+    handle: Arc<SessionHandle>,
+    /// The assistant message currently streaming.
+    cur: Option<TranscriptEntry>,
+    dirty: bool,
+    /// When the streaming `Thinking` entry in `cur` started (for `duration_ms`).
+    think_started: Option<std::time::Instant>,
+    turn_errored: bool,
+    /// Text of the current turn's assistant output (for the turn summary).
+    last_text: String,
+    /// The last assistant text entry closed in the current turn (a later tool call clears it):
+    /// where the end-of-turn status line is looked for.
+    last_final: Option<TranscriptEntry>,
+    /// The turn just ended with held messages waiting: the run loop delivers them next.
+    deliver_held: bool,
+    /// The harness streams events in order (stream-json), so main-stream output after a
+    /// `result` is certainly new activity. False for `claude-tmux`, whose transcript tail also
+    /// sees turns the human typed in the pane, which are intentionally not shown as running.
+    ordered_stream: bool,
+    /// Top-level `tool_use` ids of the current turn that have no `tool_result` yet.
+    open_tools: Vec<String>,
+    /// An interrupt was sent for the running turn.
+    interrupted: bool,
+}
+
+impl Runner {
+    fn sid(&self) -> &SessionId {
+        &self.handle.session_id
+    }
+
+    fn tid(&self) -> &TaskId {
+        &self.handle.task_id
+    }
+
+    async fn run(
+        mut self,
+        mut session: Box<dyn HarnessSession>,
+        mut rx: mpsc::UnboundedReceiver<Cmd>,
+    ) {
+        let mut events = session.events();
+        let mut tick = tokio::time::interval(Duration::from_millis(150));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut shutdown_reply: Option<oneshot::Sender<()>> = None;
+        let mut code = None;
+        loop {
+            tokio::select! {
+                cmd = rx.recv() => {
+                    let Some(cmd) = cmd else { break };
+                    match cmd {
+                        Cmd::Send { text, attachments, steer, reply } => {
+                            if !steer {
+                                self.turn_errored = false;
+                            }
+                            let msg = UserMessage::text(text).with_attachments(attachments);
+                            let r = session.send(msg).await.map_err(|e| e.to_string());
+                            let _ = reply.send(r);
+                        }
+                        Cmd::DeliverHeld => {
+                            if !self.handle.running() && !self.state.is_draining() {
+                                self.deliver_held(session.as_mut()).await;
+                            }
+                        }
+                        Cmd::Interrupt => {
+                            if self.handle.running() {
+                                self.interrupted = true;
+                                if let Err(e) = session.interrupt().await {
+                                    self.state.system_note(self.tid(), Some(self.sid()), SystemLevel::Warning,
+                                        format!("interrupt failed: {e}")).await;
+                                }
+                            }
+                            self.stop_background(session.as_mut()).await;
+                        }
+                        Cmd::StopTask { subwork_id, reply } => {
+                            let r = self.stop_one(session.as_mut(), &subwork_id).await;
+                            let _ = reply.send(r);
+                        }
+                        Cmd::Shutdown { mode, reply } => {
+                            *lock(&self.handle.exit_mode) = Some(mode);
+                            shutdown_reply = Some(reply);
+                            if let Err(e) = session.shutdown().await {
+                                tracing::warn!(error = %e, "session shutdown error");
+                            }
+                            // keep draining events until Exited (bounded)
+                            let drain = async {
+                                while let Some(ev) = events.next().await {
+                                    if let HarnessEvent::Exited { code: c } = ev {
+                                        return c;
+                                    }
+                                    self.on_event(ev).await;
+                                }
+                                None
+                            };
+                            code = tokio::time::timeout(Duration::from_secs(15), drain)
+                                .await
+                                .unwrap_or(None);
+                            break;
+                        }
+                    }
+                }
+                ev = events.next() => {
+                    match ev {
+                        Some(HarnessEvent::Exited { code: c }) => { code = c; break; }
+                        Some(ev) => {
+                            self.on_event(ev).await;
+                            if std::mem::take(&mut self.deliver_held) {
+                                self.deliver_held(session.as_mut()).await;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                _ = tick.tick() => {
+                    if self.dirty {
+                        self.flush(false).await;
+                    }
+                }
+            }
+        }
+        self.finish(code).await;
+        if let Some(r) = shutdown_reply {
+            let _ = r.send(());
+        }
+    }
+
+    /// Persist + broadcast the streaming assistant message; `final_` closes it.
+    async fn flush(&mut self, final_: bool) {
+        let Some(mut e) = self.cur.take() else { return };
+        if !self.dirty && !final_ {
+            self.cur = Some(e);
+            return;
+        }
+        match &mut e.kind {
+            TranscriptKind::AssistantText { partial, .. } => *partial = !final_,
+            TranscriptKind::Thinking {
+                partial,
+                duration_ms,
+                ..
+            } => {
+                *partial = !final_;
+                if final_ {
+                    if let Some(t0) = self.think_started.take() {
+                        *duration_ms = Some(t0.elapsed().as_millis() as u64);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.dirty = false;
+        match self.state.store.upsert_transcript(&e).await {
+            Ok(()) => self
+                .state
+                .publish(Event::TranscriptAppended { entry: e.clone() }),
+            Err(err) => tracing::warn!(error = %err, "upsert transcript failed"),
+        }
+        if !final_ {
+            self.cur = Some(e);
+        } else if matches!(e.kind, TranscriptKind::AssistantText { .. }) {
+            // A newer text supersedes the previous one as the turn's final reply.
+            let prev = self.last_final.replace(e);
+            self.strip_status_line(prev).await;
+        }
+    }
+
+    async fn append(&self, kind: TranscriptKind) {
+        match self
+            .state
+            .store
+            .append_transcript(self.tid(), Some(self.sid()), kind)
+            .await
+        {
+            Ok(entry) => self.state.publish(Event::TranscriptAppended { entry }),
+            Err(e) => tracing::warn!(error = %e, "append transcript failed"),
+        }
+    }
+
+    async fn on_event(&mut self, ev: HarnessEvent) {
+        self.handle.touch();
+        match ev {
+            HarnessEvent::Init {
+                harness_id,
+                model,
+                slash_commands,
+                skills,
+                ..
+            } => {
+                self.state
+                    .record_init_commands(
+                        self.tid(),
+                        orochi_core::InitCommands {
+                            slash_commands,
+                            skills,
+                        },
+                    )
+                    .await;
+                if let Err(e) = self
+                    .state
+                    .store
+                    .set_harness_session_id(self.sid(), &harness_id)
+                    .await
+                {
+                    tracing::warn!(error = %e, "store harness id failed");
+                }
+                if let Some(m) = &model {
+                    self.state.pin_default_model(self.tid(), m).await;
+                }
+                let text = match model {
+                    Some(m) => format!("session started (model {m})"),
+                    None => "session started".to_string(),
+                };
+                self.state
+                    .system_note(self.tid(), Some(self.sid()), SystemLevel::Info, text)
+                    .await;
+            }
+            HarnessEvent::Effort { level } => {
+                self.state.pin_default_effort(self.tid(), &level).await;
+            }
+            HarnessEvent::Thinking { delta } => {
+                self.resume_unprompted_turn().await;
+                if matches!(
+                    self.cur.as_ref().map(|e| &e.kind),
+                    Some(TranscriptKind::AssistantText { .. })
+                ) {
+                    self.flush(true).await;
+                }
+                if let Some(TranscriptEntry {
+                    kind: TranscriptKind::Thinking { text, .. },
+                    ..
+                }) = self.cur.as_mut()
+                {
+                    if !delta.is_empty() {
+                        text.push_str(&delta);
+                        self.dirty = true;
+                    }
+                } else {
+                    let kind = TranscriptKind::Thinking {
+                        text: delta,
+                        partial: true,
+                        duration_ms: None,
+                    };
+                    match self
+                        .state
+                        .store
+                        .append_transcript(self.tid(), Some(self.sid()), kind)
+                        .await
+                    {
+                        Ok(entry) => {
+                            self.state.publish(Event::TranscriptAppended {
+                                entry: entry.clone(),
+                            });
+                            self.cur = Some(entry);
+                            self.think_started = Some(std::time::Instant::now());
+                            self.dirty = false;
+                        }
+                        Err(e) => tracing::warn!(error = %e, "append thinking failed"),
+                    }
+                }
+            }
+            HarnessEvent::AssistantText { delta } => {
+                self.resume_unprompted_turn().await;
+                if matches!(
+                    self.cur.as_ref().map(|e| &e.kind),
+                    Some(TranscriptKind::Thinking { .. })
+                ) {
+                    self.flush(true).await;
+                }
+                self.last_text.push_str(&delta);
+                if let Some(TranscriptEntry {
+                    kind: TranscriptKind::AssistantText { text, .. },
+                    ..
+                }) = self.cur.as_mut()
+                {
+                    text.push_str(&delta);
+                    self.dirty = true;
+                } else {
+                    let kind = TranscriptKind::AssistantText {
+                        message_id: format!("msg_{}", ulid::Ulid::new()),
+                        text: delta,
+                        partial: true,
+                    };
+                    match self
+                        .state
+                        .store
+                        .append_transcript(self.tid(), Some(self.sid()), kind)
+                        .await
+                    {
+                        Ok(entry) => {
+                            self.state.publish(Event::TranscriptAppended {
+                                entry: entry.clone(),
+                            });
+                            self.cur = Some(entry);
+                            self.dirty = false;
+                        }
+                        Err(e) => tracing::warn!(error = %e, "append assistant failed"),
+                    }
+                }
+            }
+            HarnessEvent::ToolUse {
+                id,
+                name,
+                input,
+                parent,
+            } => {
+                // A subagent's own call is appended without closing the main stream's text.
+                if parent.is_none() {
+                    self.resume_unprompted_turn().await;
+                    self.flush(true).await;
+                    // More work follows: not the final reply, but hide a premature status line.
+                    let e = self.last_final.take();
+                    self.strip_status_line(e).await;
+                    self.open_tools.push(id.clone());
+                }
+                self.append(TranscriptKind::ToolUse {
+                    tool_use_id: id,
+                    name,
+                    input,
+                    parent_tool_use_id: parent,
+                })
+                .await;
+            }
+            HarnessEvent::ToolResult {
+                id,
+                ok,
+                summary,
+                parent,
+            } => {
+                if parent.is_none() {
+                    self.flush(true).await;
+                    self.open_tools.retain(|t| *t != id);
+                }
+                self.append(TranscriptKind::ToolResult {
+                    tool_use_id: id,
+                    ok,
+                    summary,
+                    parent_tool_use_id: parent,
+                })
+                .await;
+            }
+            HarnessEvent::SubWork(ev) => {
+                let tid = self.tid().clone();
+                let changed = self
+                    .state
+                    .store
+                    .with_subwork(&tid, |t| t.apply(ev, orochi_core::now()));
+                if changed {
+                    self.state.subwork_changed(&tid).await;
+                }
+            }
+            HarnessEvent::PermissionRequest {
+                id,
+                tool,
+                input,
+                reply,
+            } => {
+                self.flush(true).await;
+                let state = self.state.clone();
+                let sid = self.sid().clone();
+                tokio::spawn(async move {
+                    match state
+                        .request_permission(&sid, &tool, Some(&id), input)
+                        .await
+                    {
+                        Ok(res) => {
+                            reply.send(res.decision);
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "permission request failed");
+                            reply.send(orochi_core::Decision::Deny);
+                        }
+                    }
+                });
+            }
+            HarnessEvent::Context { tokens, window } => {
+                match self
+                    .state
+                    .store
+                    .set_session_context(self.sid(), tokens, window)
+                    .await
+                {
+                    Ok(true) => {
+                        let tid = self.tid().clone();
+                        self.state.emit_task_updated_quiet(&tid).await;
+                    }
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(error = %e, "store context failed"),
+                }
+            }
+            HarnessEvent::TurnEnd { stop_reason, usage } => self.turn_end(stop_reason, usage).await,
+            HarnessEvent::Error { message } => {
+                self.flush(true).await;
+                self.turn_errored = true;
+                self.state
+                    .system_note(self.tid(), Some(self.sid()), SystemLevel::Error, message)
+                    .await;
+                let (sid, tid) = (self.sid().clone(), self.tid().clone());
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Errored)
+                    .await;
+            }
+            HarnessEvent::Exited { .. } => {}
+        }
+    }
+
+    /// Output arrived while no turn is pending: claude started a turn on its own, which it does
+    /// when a background task or subagent finishes (it is told, and answers). Show the task as
+    /// running again; the `result` that follows ends this turn like any other. Besides the
+    /// sub-work case, claude also keeps going on its own after an interrupt (it runs a message
+    /// that was already on its stdin as a new turn). With an ordered stream (stream-json) any
+    /// main-stream output after a `result` is new activity; for tmux (transcript tail, may
+    /// include turns typed in the pane) it is only trusted once sub-work has been seen.
+    async fn resume_unprompted_turn(&mut self) {
+        if self.handle.running() {
+            return;
+        }
+        let tid = self.tid().clone();
+        if !self.ordered_stream && !self.state.store.with_subwork(&tid, |t| t.seen_any()) {
+            return;
+        }
+        self.handle.begin_turn();
+        self.turn_errored = false;
+        let sid = self.sid().clone();
+        self.state
+            .set_agent_state(&sid, &tid, AgentState::Running)
+            .await;
+    }
+
+    /// Stop every running backgrounded sub-work entry that has a harness task id. Failures are
+    /// logged, not surfaced: an unsupported harness (tmux, old claude) just leaves them running.
+    async fn stop_background(&self, session: &mut dyn HarnessSession) {
+        let refs = self
+            .state
+            .store
+            .with_subwork(self.tid(), |t| t.running_background_refs());
+        for (id, task_ref) in refs {
+            match session.stop_task(&task_ref).await {
+                Ok(()) => tracing::debug!(%id, "stop_task sent"),
+                Err(orochi_harness::HarnessError::Unsupported(m)) => {
+                    tracing::debug!(%id, "stop_task unsupported: {m}");
+                    break;
+                }
+                Err(e) => tracing::warn!(%id, error = %e, "stop_task failed"),
+            }
+        }
+    }
+
+    async fn stop_one(&self, session: &mut dyn HarnessSession, subwork_id: &str) -> ApiResult<()> {
+        let task_ref = self
+            .state
+            .store
+            .with_subwork(self.tid(), |t| {
+                t.is_running(subwork_id)
+                    .then(|| t.task_ref(subwork_id).map(str::to_string))
+            })
+            .ok_or_else(|| ApiError::NotFound(format!("no running activity {subwork_id}")))?
+            .ok_or_else(|| ApiError::Conflict("the harness reported no task id for it".into()))?;
+        session.stop_task(&task_ref).await.map_err(|e| match e {
+            orochi_harness::HarnessError::Unsupported(m) => ApiError::Conflict(m),
+            e => ApiError::Internal(e.to_string()),
+        })
+    }
+
+    /// The turn ended by interrupt: give every top-level tool call that never got a result a
+    /// synthetic failed `tool_result` ("interrupted") so clients stop showing it as running.
+    /// Backgrounded sub-work (its call already returned a launch ack) is left alone.
+    async fn close_open_tools(&mut self) {
+        let open = std::mem::take(&mut self.open_tools);
+        for id in open {
+            self.append(TranscriptKind::ToolResult {
+                tool_use_id: id,
+                ok: false,
+                summary: "interrupted".into(),
+                parent_tool_use_id: None,
+            })
+            .await;
+        }
+    }
+
+    async fn turn_end(&mut self, stop_reason: String, usage: Usage) {
+        self.flush(true).await;
+        let interrupted =
+            std::mem::take(&mut self.interrupted) || stop_reason == "aborted_streaming";
+        if interrupted {
+            self.close_open_tools().await;
+        } else {
+            self.open_tools.clear();
+        }
+        let remaining = self.handle.end_turn();
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        // Foreground subagents cannot outlive their turn (an interrupt ends them without a
+        // notification); background work keeps going.
+        if self
+            .state
+            .store
+            .with_subwork(&tid, |t| t.end_foreground(orochi_core::now()))
+        {
+            self.state.subwork_changed(&tid).await;
+        }
+        if let Err(e) = self.state.store.add_session_usage(&sid, &usage).await {
+            tracing::warn!(error = %e, "add usage failed");
+        }
+        if stop_reason == "aborted_streaming" {
+            self.state
+                .system_note(&tid, Some(&sid), SystemLevel::Info, "turn interrupted")
+                .await;
+        }
+        let summary = summarize(&self.last_text);
+        self.last_text.clear();
+        if remaining == 0 {
+            if self.handle.has_held()
+                && !self.handle.restart_pending.load(Ordering::SeqCst)
+                && !self.state.is_draining()
+            {
+                // Messages were queued behind this turn: the run loop sends them next, so the
+                // task stays running.
+                self.deliver_held = true;
+                // The queued messages start another turn: no verdict yet, but hide the line.
+                let e = self.last_final.take();
+                self.strip_status_line(e).await;
+                self.state.emit_task_updated_quiet(&tid).await;
+            } else {
+                self.settle_idle().await;
+            }
+        } else {
+            self.state.emit_task_updated_quiet(&tid).await;
+        }
+        // Last: git can take seconds in a big repo, and the status line / idle state must not
+        // wait for it.
+        if let Err(e) = self
+            .state
+            .take_turn_snapshot(&tid, Some(sid.clone()), usage, summary)
+            .await
+        {
+            tracing::warn!(%tid, error = %e, "turn snapshot failed");
+            self.state
+                .system_note(
+                    &tid,
+                    Some(&sid),
+                    SystemLevel::Warning,
+                    format!("snapshot failed: {e}"),
+                )
+                .await;
+        }
+    }
+
+    /// No turn is running and nothing is waiting: mark the session idle (or errored).
+    async fn settle_idle(&mut self) {
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        let mut st = if self.turn_errored {
+            AgentState::Errored
+        } else {
+            AgentState::Idle
+        };
+        let final_text = self.last_final.take();
+        let tool_status = self.handle.take_tool_status();
+        if st == AgentState::Idle {
+            if let Some(status) = self.apply_status(&tid, final_text, tool_status).await {
+                // `waiting` (on CI, a reviewer...) is not the user's turn: the session stays Idle.
+                if status == AgentStatus::NeedsInput {
+                    st = AgentState::WaitingInput;
+                }
+                if status == AgentStatus::Done {
+                    self.record_ship_state(&tid).await;
+                }
+            }
+        }
+        self.state.set_agent_state(&sid, &tid, st).await;
+        if self.handle.restart_pending.swap(false, Ordering::SeqCst) {
+            // Settings changed during the turn: recycle the process so the next message
+            // resumes with the new flags. Off the runner task (shutdown waits for it). Messages
+            // held meanwhile are re-sent to the fresh process.
+            let held = self.handle.take_held();
+            let (state, handle) = (self.state.clone(), self.handle.clone());
+            tokio::spawn(async move {
+                state.shutdown_session(&handle, ExitMode::Reap).await;
+                state.redeliver_held(handle.task_id.clone(), held).await;
+            });
+        }
+    }
+
+    /// A non-review task that ended a turn `done`: record whether its work still has to reach
+    /// GitHub (uncommitted/unpushed changes, or pushed but no PR). Local git only; any error
+    /// leaves no ship state ("ready for review").
+    async fn record_ship_state(&self, tid: &TaskId) {
+        let store = &self.state.store;
+        let ship = match self.compute_ship_state(tid).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::debug!(%tid, error = %e, "ship state check failed");
+                None
+            }
+        };
+        if let Err(e) = store.set_ship_state(tid, ship).await {
+            tracing::warn!(%tid, error = %e, "store ship state failed");
+        }
+    }
+
+    async fn compute_ship_state(
+        &self,
+        tid: &TaskId,
+    ) -> Result<Option<orochi_core::ShipState>, Box<dyn std::error::Error + Send + Sync>> {
+        use orochi_core::ShipState;
+        let store = &self.state.store;
+        let task = store.get_task(tid).await?;
+        if task.kind == orochi_core::TaskKind::Review {
+            return Ok(None);
+        }
+        // Only slot tasks have a worktree of their own to inspect.
+        let Some(slot) = store.slot_for_task(tid).await? else {
+            return Ok(None);
+        };
+        let status = orochi_git::slot_status(&slot.path).await?;
+        if !status.is_clean() {
+            return Ok(Some(ShipState::Unpushed));
+        }
+        let repo = store.get_repo(&task.repo_id).await?;
+        let ahead = orochi_git::commits_ahead_of_default(&slot.path, &repo.default_branch).await?;
+        let mut has_pr = task.pr_number.is_some();
+        if !has_pr && ahead > 0 {
+            // The agent may have opened the PR after the last forge poll (or the forge never
+            // links it): look in the synced PRs, then in what the agent said.
+            if let Some(n) = self.detect_pr(&task, &repo, status.branch.as_deref()).await {
+                let patch = orochi_store::TaskPatch {
+                    pr_number: Some(Some(n)),
+                    ..Default::default()
+                };
+                store.update_task(tid, &patch).await?;
+                has_pr = true;
+            }
+        }
+        if has_pr {
+            return Ok(Some(ShipState::InReview));
+        }
+        Ok((ahead > 0).then_some(ShipState::NoPr))
+    }
+
+    /// The PR number of an open PR of the task's branch: a synced PR whose head matches the
+    /// slot's branch or the task's, else the last PR URL of the task's repo in its transcript.
+    async fn detect_pr(
+        &self,
+        task: &orochi_core::Task,
+        repo: &orochi_core::Repo,
+        slot_branch: Option<&str>,
+    ) -> Option<u64> {
+        let store = &self.state.store;
+        let full = repo.full_name.as_deref()?.to_ascii_lowercase();
+        let prs = store
+            .list_prs(&orochi_store::PrFilter {
+                forge: repo.forge_id.clone(),
+                state: Some(orochi_core::PrState::Open),
+            })
+            .await
+            .unwrap_or_default();
+        let synced = prs.iter().find(|p| {
+            format!("{}/{}", p.owner, p.repo).to_ascii_lowercase() == full
+                && !p.head_ref.is_empty()
+                && (Some(p.head_ref.as_str()) == slot_branch
+                    || Some(p.head_ref.as_str()) == task.branch.as_deref())
+        });
+        if let Some(p) = synced {
+            return Some(p.number);
+        }
+        let entries = store.list_transcript(&task.id, 0, None).await.ok()?;
+        // Prefer the output of the call that created the PR (`gh pr create`, a
+        // create_pull_request tool): a URL elsewhere may be some other PR the agent looked at.
+        let creates: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                TranscriptKind::ToolUse {
+                    tool_use_id,
+                    name,
+                    input,
+                    ..
+                } if name.to_ascii_lowercase().contains("create_pull_request")
+                    || input.to_string().contains("pr create") =>
+                {
+                    Some(tool_use_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        let created = entries.iter().rev().find_map(|e| match &e.kind {
+            TranscriptKind::ToolResult {
+                tool_use_id,
+                summary,
+                ..
+            } if creates.contains(tool_use_id.as_str()) => {
+                orochi_core::last_pr_number_in_text(summary, &full)
+            }
+            _ => None,
+        });
+        if created.is_some() {
+            return created;
+        }
+        entries.iter().rev().find_map(|e| match &e.kind {
+            TranscriptKind::ToolResult { summary, .. } => {
+                orochi_core::last_pr_number_in_text(summary, &full)
+            }
+            TranscriptKind::AssistantText { text, .. } => {
+                orochi_core::last_pr_number_in_text(text, &full)
+            }
+            _ => None,
+        })
+    }
+
+    /// End-of-turn verdict: the `set_status` tool's call if there was one (the final text is
+    /// then only stripped of any `orochi-status:` line), else [`Self::apply_status_line`].
+    async fn apply_status(
+        &self,
+        tid: &TaskId,
+        entry: Option<TranscriptEntry>,
+        tool_status: Option<(AgentStatus, String)>,
+    ) -> Option<AgentStatus> {
+        let Some((status, reason)) = tool_status else {
+            return self.apply_status_line(tid, entry).await;
+        };
+        self.strip_status_line(entry).await;
+        let reason = Some(reason.trim()).filter(|r| !r.is_empty());
+        if let Err(e) = self
+            .state
+            .store
+            .set_agent_status(tid, Some((status, reason)))
+            .await
+        {
+            tracing::warn!(%tid, error = %e, "store agent status failed");
+        }
+        Some(status)
+    }
+
+    /// Read the turn's final assistant text for the `orochi-status:` line (else the trailing-`?`
+    /// heuristic), store the verdict on the task and rewrite the entry without the line.
+    async fn apply_status_line(
+        &self,
+        tid: &TaskId,
+        entry: Option<TranscriptEntry>,
+    ) -> Option<AgentStatus> {
+        let mut entry = entry?;
+        let TranscriptKind::AssistantText { text, .. } = &entry.kind else {
+            return None;
+        };
+        let (status, reason, stripped) = orochi_core::classify_final_text(text)?;
+        if stripped != *text {
+            if let TranscriptKind::AssistantText { text, .. } = &mut entry.kind {
+                *text = stripped;
+            }
+            self.rewrite_entry(entry).await;
+        }
+        if let Err(e) = self
+            .state
+            .store
+            .set_agent_status(tid, Some((status, reason.as_deref())))
+            .await
+        {
+            tracing::warn!(%tid, error = %e, "store agent status failed");
+        }
+        Some(status)
+    }
+
+    /// Remove an `orochi-status:` line from an assistant text that turned out not to be the
+    /// turn's final reply (a tool call or queued messages follow). The status is not applied.
+    async fn strip_status_line(&self, entry: Option<TranscriptEntry>) {
+        let Some(mut entry) = entry else { return };
+        let TranscriptKind::AssistantText { text, .. } = &mut entry.kind else {
+            return;
+        };
+        let Some((_, _, stripped)) = orochi_core::parse_status_line(text) else {
+            return;
+        };
+        *text = stripped;
+        self.rewrite_entry(entry).await;
+    }
+
+    async fn rewrite_entry(&self, entry: TranscriptEntry) {
+        match self.state.store.upsert_transcript(&entry).await {
+            Ok(()) => self.state.publish(Event::TranscriptAppended { entry }),
+            Err(e) => tracing::warn!(error = %e, "rewrite transcript without status line failed"),
+        }
+    }
+
+    /// Send the held messages to the agent as one user turn (they were typed while it worked).
+    async fn deliver_held(&mut self, session: &mut dyn HarnessSession) {
+        let items = self.handle.take_held();
+        if items.is_empty() {
+            self.settle_idle().await;
+            return;
+        }
+        let text = items
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        let seqs: Vec<u64> = items.iter().map(|(s, _)| *s).collect();
+        let attachments = self.state.held_attachments(&tid, &seqs).await;
+        self.handle.begin_turn();
+        self.turn_errored = false;
+        self.state
+            .set_agent_state(&sid, &tid, AgentState::Running)
+            .await;
+        match session
+            .send(UserMessage::text(text).with_attachments(attachments))
+            .await
+        {
+            Ok(()) => {
+                for (seq, _) in &items {
+                    self.state.mark_delivered(&tid, *seq).await;
+                }
+            }
+            Err(e) => {
+                self.handle.end_turn();
+                self.state
+                    .system_note(
+                        &tid,
+                        Some(&sid),
+                        SystemLevel::Error,
+                        format!("failed to send queued message: {e}"),
+                    )
+                    .await;
+                self.state
+                    .withdraw_entries(&tid, items, WithdrawReason::SessionEnded)
+                    .await;
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Errored)
+                    .await;
+            }
+        }
+    }
+
+    /// Process is gone: clean up registry, permissions and (if unexpected) state.
+    async fn finish(&mut self, code: Option<i32>) {
+        self.flush(true).await;
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        // On a daemon shutdown the held messages stay `queued` in the transcript: `recover`
+        // holds them again behind the resumed session (after a crash it withdraws them).
+        let held = if *lock(&self.handle.exit_mode) == Some(ExitMode::Daemon) {
+            self.handle.take_held();
+            Vec::new()
+        } else {
+            self.handle.take_held()
+        };
+        if !held.is_empty() {
+            let n = held.len();
+            self.state
+                .withdraw_entries(&tid, held, WithdrawReason::SessionEnded)
+                .await;
+            self.state
+                .system_note(
+                    &tid,
+                    Some(&sid),
+                    SystemLevel::Warning,
+                    format!("agent process ended; {n} queued message(s) were not delivered"),
+                )
+                .await;
+        }
+        let mode = *lock(&self.handle.exit_mode);
+        // The process is gone, and with it everything it was running. Except on a daemon
+        // shutdown: the persisted state keeps those entries `running` so the next start's
+        // `recover` can tell the agent what the restart killed.
+        if mode != Some(ExitMode::Daemon)
+            && self
+                .state
+                .store
+                .with_subwork(&tid, |t| t.end_all(orochi_core::now()))
+        {
+            self.state.subwork_changed(&tid).await;
+        }
+        {
+            let mut s = lock(&self.state.sessions);
+            if s.get(&tid).is_some_and(|h| Arc::ptr_eq(h, &self.handle)) {
+                s.remove(&tid);
+            }
+        }
+        self.state
+            .deny_session_permissions(&sid, "agent session ended")
+            .await;
+        match mode {
+            Some(ExitMode::Reap) | Some(ExitMode::Daemon) => {}
+            Some(ExitMode::Done) => {
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Stopped)
+                    .await;
+            }
+            None => {
+                self.state
+                    .system_note(
+                        &tid,
+                        Some(&sid),
+                        SystemLevel::Warning,
+                        format!("agent process exited (code {code:?})"),
+                    )
+                    .await;
+                self.state
+                    .set_agent_state(&sid, &tid, AgentState::Stopped)
+                    .await;
+            }
+        }
+    }
+}

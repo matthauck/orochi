@@ -1,8 +1,8 @@
 # Configuration reference
 
-The config file is optional. `orch init` writes a commented starter to `~/.config/orch/config.toml` (override the path with `ORCH_CONFIG`, or `--config`); data lives in `~/.local/share/orch` (`ORCH_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself). A restart kills running subagents and background jobs of the stream-json backend, so `orch stop` and `make update` wait for them first (`orch drain`; `orch stop --now` skips the wait). While waiting the daemon is *draining*: running agents are asked to wrap up, new subagents / background jobs are refused, and rules do not start new turns (see `docs/api.md`, `/api/drain`). `orch drain` leaves it on until the restart clears it, or `orch drain --cancel` turns it off; `claude-tmux` sessions survive restarts anyway.
+The config file is optional. `orochi init` writes a commented starter to `~/.config/orochi/config.toml` (override the path with `OROCHI_CONFIG`, or `--config`); data lives in `~/.local/share/orochi` (`OROCHI_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself). A restart kills running subagents and background jobs of the stream-json backend, so `orochi stop` and `make update` wait for them first (`orochi drain`; `orochi stop --now` skips the wait). While waiting the daemon is *draining*: running agents are asked to wrap up, new subagents / background jobs are refused, and rules do not start new turns (see `docs/api.md`, `/api/drain`). `orochi drain` leaves it on until the restart clears it, or `orochi drain --cancel` turns it off; `claude-tmux` sessions survive restarts anyway.
 
-Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orch tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orch-core/src/config.rs`.
+Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orochi tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orochi-core/src/config.rs`.
 
 `pool_size` is the number of free worktree slots kept warm per repo; with more than `pool_size / 2` slots leased, twice the leased count is kept free instead (`max(pool_size, 2 × leased)`), and only free slots beyond that are trimmed.
 
@@ -19,21 +19,21 @@ review = "plan"                 # e.g. keep reviews read-only
 review = "medium"
 ```
 
-Each task can override all three at creation (`orch task new --mode/--model/--effort`, the web dialog) and change them later (`orch task set`, header chips in the web client, `space m` / `space M` / `space E`). Resolution is task, then the per-kind table, then the global key, then claude's default; the task JSON reports the winner and its source. `default` is accepted as an alias of `manual` (claude treats them the same). Invalid values make the config fail to load.
+Each task can override all three at creation (`orochi task new --mode/--model/--effort`, the web dialog) and change them later (`orochi task set`, header chips in the web client, `space m` / `space M` / `space E`). Resolution is task, then the per-kind table, then the global key, then claude's default; the task JSON reports the winner and its source. `default` is accepted as an alias of `manual` (claude treats them the same). Invalid values make the config fail to load.
 
-`auto` lets Claude's classifier approve or block actions itself; orch's approval inbox is mostly bypassed (see `crates/orch-harness/PROTOCOL.md`). `bypassPermissions` disables all checks including orch's, so it is refused (config load and API) unless `allow_bypass_permissions = true`.
+`auto` lets Claude's classifier approve or block actions itself; orochi's approval inbox is mostly bypassed (see `crates/orochi-harness/PROTOCOL.md`). `bypassPermissions` disables all checks including orochi's, so it is refused (config load and API) unless `allow_bypass_permissions = true`.
 
 ## Archiving done tasks
 
-`archive_done_after_days = 0` (default: off). When set above 0, the hourly retention sweep archives tasks that were marked done at least that many days ago. Archiving is reversible (`orch task unarchive`, or `g a` then `U` in the clients) and only hides the task from lists, board, tree and the palette. orch never deletes tasks by itself; `orch task rm` / the delete key do that on request. Snapshot refs follow `snapshot_retention_days` independently.
+`archive_done_after_days = 0` (default: off). When set above 0, the hourly retention sweep archives tasks that were marked done at least that many days ago. Archiving is reversible (`orochi task unarchive`, or `g a` then `U` in the clients) and only hides the task from lists, board, tree and the palette. orochi never deletes tasks by itself; `orochi task rm` / the delete key do that on request. Snapshot refs follow `snapshot_retention_days` independently.
 
 ## Web assets
 
-The daemon serves the built web client at `/`. It looks, in order, at `ORCH_WEB_DIR`, the `web_dir` config key, `<exe dir>/../share/orch/web` (where `make install` puts them), `web/dist` in a parent of the executable (a repo checkout running `target/debug/orch`) or of the current directory, then `~/.local/share/orch/web` and `<data dir>/web`. Without assets `/` shows a page explaining how to build them. `orch doctor` reports what was found.
+The daemon serves the built web client at `/`. It looks, in order, at `OROCHI_WEB_DIR`, the `web_dir` config key, `<exe dir>/../share/orochi/web` (where `make install` puts them), `web/dist` in a parent of the executable (a repo checkout running `target/debug/orochi`) or of the current directory, then `~/.local/share/orochi/web` and `<data dir>/web`. Without assets `/` shows a page explaining how to build them. `orochi doctor` reports what was found.
 
 ## Interactive harness (`claude-tmux`)
 
-By default each task runs headless `claude -p` (stream-json). With `default_harness = "claude-tmux"` (global), `[harnesses] review = "claude-tmux"` (per task kind), `default_harness = "claude-tmux"` in a repo's `.orch/repo.toml`, or `orch task new --harness claude-tmux`, the session instead runs interactive `claude` in a detached tmux session `orch-<session id>` in the slot, and `orch attach <task>` drops you into that pane. Needs `tmux` (a task that selects it without tmux fails with a clear error). Events come from tailing claude's transcript file; permission prompts still go to orch through a `PermissionRequest` hook. Known limits (turns you type yourself are not tracked as running, no streaming text, start-up takes a few seconds, orch accepts claude's folder-trust prompt for the slot) are in [`crates/orch-harness/PROTOCOL.md`](crates/orch-harness/PROTOCOL.md).
+By default each task runs headless `claude -p` (stream-json). With `default_harness = "claude-tmux"` (global), `[harnesses] review = "claude-tmux"` (per task kind), `default_harness = "claude-tmux"` in a repo's `.orochi/repo.toml`, or `orochi task new --harness claude-tmux`, the session instead runs interactive `claude` in a detached tmux session `orochi-<session id>` in the slot, and `orochi attach <task>` drops you into that pane. Needs `tmux` (a task that selects it without tmux fails with a clear error). Events come from tailing claude's transcript file; permission prompts still go to orochi through a `PermissionRequest` hook. Known limits (turns you type yourself are not tracked as running, no streaming text, start-up takes a few seconds, orochi accepts claude's folder-trust prompt for the slot) are in [`crates/orochi-harness/PROTOCOL.md`](crates/orochi-harness/PROTOCOL.md).
 
 ## PR inbox and notifications
 
@@ -56,14 +56,14 @@ endpoint = "https://octobot.example.com"
 # username = "mylogin"                          # default: your login on this forge
 # ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"    # default: $SSH_AUTH_SOCK
 # key = "ssh-ed25519 AAAA..."                   # with an agent: only try this key
-# key_file = "~/.config/orch/octobot_ed25519"   # unencrypted key file instead of an agent
+# key_file = "~/.config/orochi/octobot_ed25519"   # unencrypted key file instead of an agent
 # fallback_poll_secs = 1800
 # enabled = true
 
 [notifications]
 backend = "ntfy"             # "none" (default) | "ntfy" | "macos"
 ntfy_url = "https://ntfy.sh" # or your self-hosted server
-topic = "orch-some-long-random-topic"
+topic = "orochi-some-long-random-topic"
 # token = "tk_..."           # for protected topics
 quiet_hours = "22:00-07:00"  # local time; pushes in this window are held and sent as one digest when it ends
 web_base_url = "http://my-box.tailnet.ts.net:7878"  # deep links: /#/task/<id>, /#/pr/<forge>/<owner>/<repo>/<n>
@@ -82,7 +82,7 @@ team_review_requested = false  # default false: a review requested of one of you
 No push service? Two native routes:
 
 - `backend = "macos"` on a daemon that runs on your Mac: native notifications via `terminal-notifier` (if installed; clicking opens `web_base_url`) or else `osascript`. On other platforms it warns once and does nothing.
-- Independently of the backend, the web client and TUI receive every delivered notification as a `notification` event. In the web client click the bell in the top bar (or run "Toggle desktop notifications") to allow browser notifications; they show as macOS notifications while orch is in the background, and clicking one opens the task. Browsers only allow this on https or localhost (an ssh tunnel, or Tailscale serve, works for a remote daemon). `orch tui` has the same command (`notify.desktop`, remembered in `~/.config/orch/tui-desktop-notify`) and writes an OSC 9 notification, which iTerm2, Ghostty and WezTerm show as a macOS notification.
+- Independently of the backend, the web client and TUI receive every delivered notification as a `notification` event. In the web client click the bell in the top bar (or run "Toggle desktop notifications") to allow browser notifications; they show as macOS notifications while orochi is in the background, and clicking one opens the task. Browsers only allow this on https or localhost (an ssh tunnel, or Tailscale serve, works for a remote daemon). `orochi tui` has the same command (`notify.desktop`, remembered in `~/.config/orochi/tui-desktop-notify`) and writes an OSC 9 notification, which iTerm2, Ghostty and WezTerm show as a macOS notification.
 
 Optional webhook accelerator (a separate listener, only `POST /webhook/github`, HMAC-verified; polling remains the baseline):
 
@@ -90,22 +90,22 @@ Optional webhook accelerator (a separate listener, only `POST /webhook/github`, 
 [webhook]
 enabled = true
 bind = "127.0.0.1:7879"
-secret = "a long random string"   # or ORCH_WEBHOOK_SECRET; same value as in the GitHub webhook
+secret = "a long random string"   # or OROCHI_WEBHOOK_SECRET; same value as in the GitHub webhook
 ```
 
 ### Octobot change events
 
-If your team runs [octobot](https://github.com/tanium/octobot), `[forge.octobot]` subscribes to its event stream so orch refetches a PR within seconds of a review, comment or update instead of waiting for the next poll. Polling remains the baseline: while the stream is connected orch polls every `fallback_poll_secs` (default 1800, also when `poll_interval_secs = 0`), because hints do not cover CI checks, team review requests, watched authors or repos octobot does not see; when the stream is down the normal `poll_interval_secs` applies again, and every (re)connect triggers one full poll. Details: `docs/api-m4.md`.
+If your team runs [octobot](https://github.com/tanium/octobot), `[forge.octobot]` subscribes to its event stream so orochi refetches a PR within seconds of a review, comment or update instead of waiting for the next poll. Polling remains the baseline: while the stream is connected orochi polls every `fallback_poll_secs` (default 1800, also when `poll_interval_secs = 0`), because hints do not cover CI checks, team review requests, watched authors or repos octobot does not see; when the stream is down the normal `poll_interval_secs` applies again, and every (re)connect triggers one full poll. Details: `docs/api-m4.md`.
 
-orch proves who you are by signing a challenge with an ssh key; the **public key must be on your GitHub account**. Any ssh-agent works: by default `$SSH_AUTH_SOCK`, or set `ssh_auth_sock` to an explicit socket (1Password, Secretive, gpg-agent, ...). A launchd/systemd service usually has no `SSH_AUTH_SOCK`, so `orch service install` copies it from your environment, or set `ssh_auth_sock` explicitly. With `key` (an OpenSSH public key line) only that agent key is used; otherwise each agent key is tried. On a server without an agent, use `key_file` for a dedicated **unencrypted** OpenSSH private key (mode 0600; orch refuses encrypted or group/other-readable files); it cannot be combined with `ssh_auth_sock` or `key`. One example for gpg-agent users: `ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"` with `enable-ssh-support` in `gpg-agent.conf`. `username` defaults to your login on the forge.
+orochi proves who you are by signing a challenge with an ssh key; the **public key must be on your GitHub account**. Any ssh-agent works: by default `$SSH_AUTH_SOCK`, or set `ssh_auth_sock` to an explicit socket (1Password, Secretive, gpg-agent, ...). A launchd/systemd service usually has no `SSH_AUTH_SOCK`, so `orochi service install` copies it from your environment, or set `ssh_auth_sock` explicitly. With `key` (an OpenSSH public key line) only that agent key is used; otherwise each agent key is tried. On a server without an agent, use `key_file` for a dedicated **unencrypted** OpenSSH private key (mode 0600; orochi refuses encrypted or group/other-readable files); it cannot be combined with `ssh_auth_sock` or `key`. One example for gpg-agent users: `ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"` with `enable-ssh-support` in `gpg-agent.conf`. `username` defaults to your login on the forge.
 
 `GET /api/forge/status` shows the stream under `octobot` (state, last error and cause, retry time, hints received); the web client's forge chip shows "live", "reconnecting", or "fix config". Changes to `[[forge]]` need a restart.
 
-`POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orch repo add` for the PRs' `owner/repo` to open review tasks from a PR.
+`POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orochi repo add` for the PRs' `owner/repo` to open review tasks from a PR.
 
 ## Rules
 
-Rules map forge events to actions in `~/.config/orch/rules.toml` (path: `[rules] path`; nothing is created for you). Examples that ship **disabled** are in `docs/examples/` (`rules.toml` plus `prompts/pre-review.md`, `address-feedback.md`, `ci-triage.md`); copy what you want and enable it per rule.
+Rules map forge events to actions in `~/.config/orochi/rules.toml` (path: `[rules] path`; nothing is created for you). Examples that ship **disabled** are in `docs/examples/` (`rules.toml` plus `prompts/pre-review.md`, `address-feedback.md`, `ci-triage.md`); copy what you want and enable it per rule.
 
 ```toml
 [[rule]]
@@ -117,11 +117,11 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 
 ### PR commands (built-in rules)
 
-`[pr_commands]` says what orch types into PR sessions for you: plain prompts, or slash commands such as `"/review-pr {{pr.url}}"` if you have skills of your own. These are the defaults:
+`[pr_commands]` says what orochi types into PR sessions for you: plain prompts, or slash commands such as `"/review-pr {{pr.url}}"` if you have skills of your own. These are the defaults:
 
 ```toml
 [pr_commands]
-review = ""      # what "Start review" (space v) sends; "" = orch's own review prompt
+review = ""      # what "Start review" (space v) sends; "" = orochi's own review prompt
 respond = "Someone reviewed {{pr.url}}. Address the open review feedback: make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
 re_review = "New commits were pushed to {{pr.url}} and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
 ci_finished = "CI finished on {{pr.url}}: {{checks.conclusion}}. Failed checks: {{checks.failed}}. Continue where you left off."  # CI done on a PR whose agent said `waiting`
@@ -132,7 +132,7 @@ debounce_secs = 120                     # quiet period: a burst of reviews / pus
 
 - **respond to reviews on my PRs**: on `ReviewSubmitted` (changes requested or commented, not plain approvals) on a PR you authored, after `debounce_secs` without another review, it sends `respond` to the PR's newest open work task, or starts one on the PR branch. Come back to a session that has already worked through the review.
 - **re-review after new pushes**: on `PushedToPr` on an open PR you review, it moves your open review task's worktree to the new head (when the agent is idle and the worktree has no uncommitted changes) and sends `re_review` in that same session. It never starts a review by itself; with no open review task the firing is `skipped_no_task`. A review task you archived is not reopened.
-- **resume after CI finishes**: on `ChecksCompleted` for a PR you authored, if the PR's open work task ended its last turn with `orch-status: waiting` (the agent pushed and said it was waiting on CI), it sends `ci_finished` to that task. Tasks with any other status are left alone, and it never starts a task. The default is a plain prompt, not a slash command.
+- **resume after CI finishes**: on `ChecksCompleted` for a PR you authored, if the PR's open work task ended its last turn with `orochi-status: waiting` (the agent pushed and said it was waiting on CI), it sends `ci_finished` to that task. Tasks with any other status are left alone, and it never starts a task. The default is a plain prompt, not a slash command.
 
 An empty string turns one off. A rule with the same name in `rules.toml` replaces the built-in one. They share the rule limits (built-ins allow at least 20 firings an hour) and skip events while `max_sessions` sessions are busy. A prompt starting with `/` is sent as written, without the rule safety preamble, so it may only use trusted variables (`{{pr.url}}`, `{{repo}}`, `{{pr.number}}`, ...; not titles, bodies or review text). The command decides what it does; the session's permission mode still applies.
 
@@ -142,10 +142,10 @@ Rules never touch the forge themselves: they start or wake agent sessions (which
 
 ## Reloading
 
-`orch config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]` and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
+`orochi config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]` and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
 
 ## Environment of agent sessions
 
-Sessions inherit the daemon's environment, minus one thing: if the daemon was started from inside a Claude Code host (the Claude desktop app's Code tab or terminal panel, an IDE extension, another `claude`), orch removes that host's session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_AGENT_SDK_*`, `ANTHROPIC_BASE_URL`, `MCP_CONNECTION_NONBLOCKING`, ...) before starting `claude`. Otherwise the session acts like one embedded in that host (its auth, its MCP setup), and MCP servers you signed into with the CLI show as needing authentication. Nothing is removed when the daemon wasn't started from such a host. To keep specific names anyway, list them in `ORCH_KEEP_CLAUDE_ENV` (comma separated) in the daemon's environment.
+Sessions inherit the daemon's environment, minus one thing: if the daemon was started from inside a Claude Code host (the Claude desktop app's Code tab or terminal panel, an IDE extension, another `claude`), orochi removes that host's session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_AGENT_SDK_*`, `ANTHROPIC_BASE_URL`, `MCP_CONNECTION_NONBLOCKING`, ...) before starting `claude`. Otherwise the session acts like one embedded in that host (its auth, its MCP setup), and MCP servers you signed into with the CLI show as needing authentication. Nothing is removed when the daemon wasn't started from such a host. To keep specific names anyway, list them in `OROCHI_KEEP_CLAUDE_ENV` (comma separated) in the daemon's environment.
 
 MCP servers in sessions are the CLI's: user-scoped servers (`claude mcp add -s user ...`) work in every task; local-scoped ones are tied to the folder you added them from, so they don't load in worktree slots. Sign-ins come from the CLI too (`claude`, then `/mcp`).

@@ -5,7 +5,7 @@ import type {
   DrainStatus,
   ForgeStatus,
   InboxItem,
-  OrchEvent,
+  OrochiEvent,
   Person,
   Team,
   PendingPermission,
@@ -122,7 +122,7 @@ export interface Effects {
   repoFailed?: Repo;
 }
 
-export function applyEvent(s: State, ev: OrchEvent): Effects {
+export function applyEvent(s: State, ev: OrochiEvent): Effects {
   switch (ev.type) {
     case 'hello':
       s.version = ev.version;

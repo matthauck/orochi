@@ -5,7 +5,7 @@
 export type ThemePref = 'system' | 'light' | 'dark';
 export type Theme = 'light' | 'dark';
 
-export const THEME_KEY = 'orch.theme';
+export const THEME_KEY = 'orochi.theme';
 const ORDER: ThemePref[] = ['system', 'light', 'dark'];
 
 export function parseThemePref(v: unknown): ThemePref {

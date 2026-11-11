@@ -1,0 +1,1519 @@
+//! `orochi` command-line entry point. Thin: logic lives in `orochi-daemon` / `orochi-core`.
+
+mod doctor;
+mod open;
+mod service;
+
+use anyhow::{bail, Context};
+use clap::{Parser, Subcommand};
+use orochi_core::Config;
+use orochi_daemon::client::DaemonClient;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "orochi", version, about = "Agent workflow orchestrator")]
+struct Cli {
+    /// Config file (default: $OROCHI_CONFIG or ~/.config/orochi/config.toml).
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Re-read config.toml in the running daemon (no restart).
+    Reload,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the daemon (detached unless --foreground).
+    Daemon {
+        /// Bind address, overriding the config (e.g. 127.0.0.1:7878).
+        #[arg(long)]
+        bind: Option<String>,
+        /// Stay in the foreground (what launchd/systemd want).
+        #[arg(long)]
+        foreground: bool,
+        /// Open the web UI in your browser once the daemon is listening (implies nothing about
+        /// --foreground; with a detached start it opens right after spawning).
+        #[arg(long)]
+        open: bool,
+        /// Stop the running daemon instead (same as `orochi stop`).
+        #[arg(long, conflicts_with_all = ["foreground", "open", "bind"])]
+        stop: bool,
+        /// With --stop: do not wait for running subagents / background jobs first.
+        #[arg(long, requires = "stop")]
+        now: bool,
+    },
+    /// Gracefully stop the running daemon (detached or foreground) and wait for it to exit.
+    /// Waits first (up to 10 minutes) for running subagents and background jobs, since a
+    /// restart kills them; `--now` skips the wait. Sessions of the claude-tmux backend survive
+    /// a restart anyway and are not waited on.
+    Stop {
+        /// Stop immediately instead of waiting for running subagents / background jobs.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Wait until no subagent or background job is running (a daemon restart would kill them).
+    /// Exits 0 when drained, after the cap, or when the daemon is not running; 130 on Ctrl-C.
+    /// Sessions of the claude-tmux backend survive restarts and are not waited on.
+    ///
+    /// Also puts the daemon in a "draining" state: running agents are asked to wrap up, new
+    /// subagents / background jobs are refused, and rules do not start new turns. On success or
+    /// after the cap the daemon is left draining (the restart comes next; a restart clears
+    /// it). Ctrl-C and `--cancel` turn it off again.
+    Drain {
+        /// Turn draining off and exit (for a drain that was left on, e.g. after the cap).
+        #[arg(long)]
+        cancel: bool,
+        /// Give up waiting after this many seconds (the exit code is still 0).
+        #[arg(long, default_value_t = DEFAULT_DRAIN_SECS)]
+        max_wait: u64,
+    },
+    /// Config file operations on the running daemon.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+    /// Open the web UI (with the token) in your browser. The daemon must already be running.
+    Open {
+        /// Open it in its own app window (Chrome/Edge/Brave `--app` mode: no tabs or address
+        /// bar, its own Dock/Cmd-Tab entry), falling back to the normal browser.
+        #[arg(long)]
+        app: bool,
+        /// Print the full UI URL (with the token) instead of opening it; used by the Mac app.
+        #[arg(long, conflicts_with = "app")]
+        print_url: bool,
+    },
+    /// Write a commented starter config (never overwrites an existing file).
+    Init,
+    /// Check git, claude, tmux, GitHub auth, web assets, config and the daemon.
+    Doctor,
+    /// Print the bearer token (or the web URL with it).
+    Token {
+        /// Print `http://<bind>/?token=<token>` instead of the bare token.
+        #[arg(long)]
+        url: bool,
+    },
+    /// Repo commands.
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
+    /// Task commands.
+    Task {
+        #[command(subcommand)]
+        command: TaskCommand,
+    },
+    /// Record a turn snapshot for a task (called from claude hooks; never fails).
+    Snapshot {
+        #[arg(long)]
+        task: String,
+        #[arg(long, default_value = "stop")]
+        reason: String,
+    },
+    /// Stdio MCP server exposing the `approve` permission tool (spawned by claude).
+    McpApprove {
+        #[arg(long)]
+        session: String,
+        #[arg(
+            long,
+            env = "OROCHI_DAEMON_URL",
+            default_value = "http://127.0.0.1:7878"
+        )]
+        daemon: String,
+        #[arg(long)]
+        token_file: PathBuf,
+    },
+    /// `PermissionRequest` hook for interactive (`claude-tmux`) sessions: asks the daemon and
+    /// prints the hook decision (spawned by claude).
+    HookPermission {
+        #[arg(long)]
+        session: String,
+        #[arg(
+            long,
+            env = "OROCHI_DAEMON_URL",
+            default_value = "http://127.0.0.1:7878"
+        )]
+        daemon: String,
+        #[arg(long)]
+        token_file: PathBuf,
+    },
+    /// `PreToolUse` hook for stream-json sessions: while the daemon is draining for a restart,
+    /// refuses to start new subagents / background jobs. Fails open (spawned by claude).
+    HookPreToolUse {
+        #[arg(long)]
+        session: String,
+        #[arg(
+            long,
+            env = "OROCHI_DAEMON_URL",
+            default_value = "http://127.0.0.1:7878"
+        )]
+        daemon: String,
+        #[arg(long)]
+        token_file: PathBuf,
+    },
+    /// `Stop` hook (installed in each clone's `.claude/settings.local.json`): asks the agent to
+    /// report its end-of-turn status (the `set_status` tool, or a trailing `orochi-status:` line)
+    /// when it forgot. No-op outside orochi sessions.
+    HookStopStatus,
+    /// `WorktreeCreate` / `WorktreeRemove` hook (installed in each clone's
+    /// `.claude/settings.local.json`): `create` prints the path of a pooled worktree for the
+    /// session; `remove` releases it unless it holds work.
+    HookWorktree {
+        /// `create` or `remove`.
+        action: String,
+        /// orochi session id; unset for a plain `claude` run in a clone.
+        #[arg(long, env = "OROCHI_SESSION_ID")]
+        session: Option<String>,
+        #[arg(
+            long,
+            env = "OROCHI_DAEMON_URL",
+            default_value = "http://127.0.0.1:7878"
+        )]
+        daemon: String,
+        #[arg(long, env = "OROCHI_TOKEN_FILE")]
+        token_file: PathBuf,
+    },
+    /// Attach to a task's interactive session (`claude-tmux` harness): `tmux attach`, or
+    /// `switch-client` when already inside tmux.
+    Attach {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+    },
+    /// Terminal UI (ratatui): inbox, board, tree, task transcripts, approvals, diffs.
+    Tui {
+        /// Render one frame as plain text to stdout and exit (connects to the live daemon; for
+        /// debugging and scripting).
+        #[arg(long, visible_alias = "once")]
+        dump: bool,
+        /// With --dump: frame width.
+        #[arg(long, default_value_t = 120)]
+        width: u16,
+        /// With --dump: frame height.
+        #[arg(long, default_value_t = 40)]
+        height: u16,
+        /// With --dump: list view to show (inbox, board, tree, tasks).
+        #[arg(long)]
+        view: Option<String>,
+        /// With --dump: open this task (id or title substring).
+        #[arg(long)]
+        task: Option<String>,
+        /// With --dump: key tokens to feed before rendering, e.g. "space b" or "j enter 2".
+        #[arg(long)]
+        keys: Option<String>,
+        /// Colour theme: auto (default; follows COLORFGBG and NO_COLOR), dark, light or mono.
+        /// Overrides `OROCHI_TUI_THEME` and the config's `tui_theme`.
+        #[arg(long)]
+        theme: Option<String>,
+        /// Do not capture the mouse (keeps the terminal's native text selection).
+        #[arg(long)]
+        no_mouse: bool,
+    },
+    /// Install the daemon as a user service (does not load it).
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum RepoCommand {
+    /// Clone a repo (bare + worktree pool) and register it.
+    Add {
+        url: String,
+        #[arg(long)]
+        pool_size: Option<u32>,
+    },
+    /// List registered repos.
+    List,
+}
+
+#[derive(Subcommand)]
+enum TaskCommand {
+    /// Create a new task.
+    New {
+        /// Repo name or id.
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// work | review | triage | scratch
+        #[arg(long)]
+        kind: Option<String>,
+        /// Harness: claude | claude-tmux (default: repo.toml / config `default_harness`).
+        #[arg(long)]
+        harness: Option<String>,
+        /// Permission mode: manual | acceptEdits | plan | auto | dontAsk | bypassPermissions
+        /// (default: config; bypassPermissions needs `allow_bypass_permissions`).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Model alias (fable, opus, sonnet, haiku) or a full model name (default: config).
+        #[arg(long)]
+        model: Option<String>,
+        /// Effort: low | medium | high | xhigh | max (default: config / claude's).
+        #[arg(long)]
+        effort: Option<String>,
+        /// Lease a worktree (own branch) up front instead of starting in the repo's shared
+        /// main checkout; the agent can also enter one itself with EnterWorktree.
+        #[arg(long)]
+        worktree: bool,
+        /// Initial prompt.
+        prompt: String,
+    },
+    /// Change a task's permission mode / model / effort. Applies from the next turn (the idle
+    /// session restarts with `--resume`; a running turn finishes first).
+    Set {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        /// Go back to the configured default for `mode`, `model` or `effort` (repeatable).
+        #[arg(long, value_name = "FIELD")]
+        clear: Vec<String>,
+    },
+    /// List tasks.
+    List {
+        /// Include done tasks.
+        #[arg(long)]
+        all: bool,
+        /// List archived tasks instead.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
+    },
+    /// Archive a task: stop its session, release its worktree slot and hide it from lists, board
+    /// and inbox (reversible with `unarchive`). `done` is an alias.
+    #[command(alias = "done")]
+    Archive {
+        /// Task id, or a unique part of its id or title.
+        #[arg(required_unless_present = "done", conflicts_with = "done")]
+        task: Option<String>,
+        /// Discard unsaved work in the worktree.
+        #[arg(long)]
+        force: bool,
+        /// Archive every already-finished task instead.
+        #[arg(long)]
+        done: bool,
+        /// With --done: only tasks of this repo (name or id).
+        #[arg(long, requires = "done")]
+        repo: Option<String>,
+    },
+    /// Restore an archived task.
+    Unarchive {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+    },
+    /// Delete a done or archived task and everything it owns (irreversible). Shows what will be
+    /// removed first and asks; the local branch is only deleted when it is fully pushed or
+    /// merged. Never touches the remote.
+    Rm {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Rename a task. Only the title changes; the branch name and slot stay as they are.
+    Rename {
+        /// Task id, or a unique part of its id or title.
+        task: String,
+        /// The new title (several words are joined with spaces).
+        #[arg(required = true, num_args = 1..)]
+        title: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCommand {
+    /// Write a launchd plist (macOS) or systemd user unit (Linux).
+    Install {
+        /// Print the file instead of writing it.
+        #[arg(long)]
+        print: bool,
+    },
+}
+
+struct Ctx {
+    config: Config,
+}
+
+impl Ctx {
+    fn load(path: Option<PathBuf>) -> anyhow::Result<Self> {
+        let path = path.unwrap_or_else(Config::default_path);
+        let config = Config::load(&path).with_context(|| format!("loading {}", path.display()))?;
+        Ok(Self { config })
+    }
+
+    fn url(&self) -> String {
+        if let Ok(u) = std::env::var("OROCHI_DAEMON_URL") {
+            return u;
+        }
+        let b = &self.config.bind;
+        let b = b.replace("0.0.0.0", "127.0.0.1");
+        format!("http://{b}")
+    }
+
+    fn token_path(&self) -> PathBuf {
+        std::env::var_os("OROCHI_TOKEN_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.config.token_path())
+    }
+
+    fn socket(&self) -> PathBuf {
+        std::env::var_os("OROCHI_SOCKET")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.config.data_dir().join("orochi.sock"))
+    }
+
+    fn token(&self) -> anyhow::Result<String> {
+        if let Ok(t) = std::env::var("OROCHI_TOKEN") {
+            return Ok(t);
+        }
+        orochi_daemon::auth::load_or_create_token(&self.token_path()).context("reading token")
+    }
+
+    fn client(&self) -> anyhow::Result<DaemonClient> {
+        Ok(DaemonClient::new(
+            self.url(),
+            self.token()?,
+            Some(self.socket()),
+        ))
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // Hooks must be silent and never fail.
+    let quiet = matches!(
+        cli.command,
+        Command::Snapshot { .. }
+            | Command::McpApprove { .. }
+            | Command::HookPermission { .. }
+            | Command::HookWorktree { .. }
+            | Command::HookStopStatus
+            | Command::Tui { .. }
+    );
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(if matches!(cli.command, Command::Tui { .. }) {
+            "off" // stderr would corrupt the screen
+        } else if quiet {
+            "warn"
+        } else {
+            "info"
+        })
+    });
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("orochi: cannot start runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match rt.block_on(run(cli)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.is::<Cancelled>() => {
+            eprintln!("{e}");
+            ExitCode::from(130)
+        }
+        Err(e) => {
+            eprintln!("orochi: {e:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
+    match cli.command {
+        Command::Snapshot { task, reason } => {
+            // Runs inside claude's Stop hook: be quick, quiet, and always exit 0.
+            let _ = snapshot(cli.config, &task, &reason).await;
+            Ok(())
+        }
+        Command::McpApprove {
+            session,
+            daemon,
+            token_file,
+        } => orochi_daemon::mcp_approve(session, daemon, &token_file).await,
+        Command::HookStopStatus => {
+            orochi_daemon::hook_stop_status();
+            Ok(())
+        }
+        Command::HookPermission {
+            session,
+            daemon,
+            token_file,
+        } => orochi_daemon::hook_permission(session, daemon, &token_file).await,
+        Command::HookPreToolUse {
+            session,
+            daemon,
+            token_file,
+        } => {
+            orochi_daemon::hook_pre_tool_use(session, daemon, &token_file).await;
+            Ok(())
+        }
+        Command::HookWorktree {
+            action,
+            session,
+            daemon,
+            token_file,
+        } => match orochi_daemon::hook_worktree(&action, session, daemon, &token_file).await {
+            Ok(out) => {
+                if !out.is_empty() {
+                    println!("{out}");
+                }
+                Ok(())
+            }
+            Err(e) => bail!("{e}"),
+        },
+        Command::Attach { task } => attach(Ctx::load(cli.config)?, &task).await,
+        Command::Daemon {
+            bind,
+            foreground,
+            open,
+            stop,
+            now,
+        } => {
+            if stop {
+                return stop_daemon(Ctx::load(cli.config)?, now).await;
+            }
+            let mut ctx = Ctx::load(cli.config.clone())?;
+            if let Some(b) = bind {
+                ctx.config.bind = b;
+            }
+            if foreground {
+                if daemon_running(&ctx).await {
+                    println!(
+                        "orochi is already running at {} (stop it with `orochi stop` or `make stop`, or Ctrl-C in the terminal that started it).",
+                        ctx.url()
+                    );
+                    if open {
+                        open_ui(&ctx)?;
+                    }
+                    return Ok(());
+                }
+                if open {
+                    let wait = Ctx {
+                        config: ctx.config.clone(),
+                    };
+                    tokio::spawn(async move {
+                        for _ in 0..150 {
+                            if daemon_running(&wait).await {
+                                let _ = open_ui(&wait);
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                    });
+                }
+                orochi_daemon::run(ctx.config).await
+            } else {
+                spawn_detached(&ctx, cli.config).await?;
+                if open {
+                    for _ in 0..150 {
+                        if daemon_running(&ctx).await {
+                            return open_ui(&ctx);
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    bail!(
+                        "daemon did not start listening; see {}",
+                        ctx.config.data_dir().join("daemon.log").display()
+                    );
+                }
+                Ok(())
+            }
+        }
+        Command::Stop { now } => stop_daemon(Ctx::load(cli.config)?, now).await,
+        Command::Drain { max_wait, cancel } => {
+            let ctx = Ctx::load(cli.config)?;
+            if cancel {
+                drain_cancel(&ctx).await
+            } else {
+                drain(&ctx, max_wait, "orochi drain").await
+            }
+        }
+        Command::Config {
+            command: ConfigCommand::Reload,
+        } => {
+            let ctx = Ctx::load(cli.config)?;
+            let (status, v) = ctx
+                .client()?
+                .request("POST", "/api/config/reload", Some(json!({})), None)
+                .await?;
+            if !(200..300).contains(&status) {
+                bail!(
+                    "reload failed (HTTP {status}): {}",
+                    v.pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error")
+                );
+            }
+            let restart = v["restart_required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if restart.is_empty() {
+                println!("config reloaded");
+            } else {
+                let names: Vec<&str> = restart.iter().filter_map(Value::as_str).collect();
+                println!("config reloaded; restart needed for: {}", names.join(", "));
+            }
+            Ok(())
+        }
+        Command::Open { app, print_url } => {
+            let ctx = Ctx::load(cli.config)?;
+            if print_url {
+                println!("{}/?token={}", ctx.url(), ctx.token()?);
+                return Ok(());
+            }
+            if !daemon_running(&ctx).await {
+                bail!(
+                    "the daemon is not running at {}. Start it with `orochi daemon` (detached) or `make run` (from the repo), then retry",
+                    ctx.url()
+                );
+            }
+            if app {
+                open_ui_app(&ctx)
+            } else {
+                open_ui(&ctx)
+            }
+        }
+        Command::Init => init(cli.config),
+        Command::Doctor => doctor(cli.config).await,
+        Command::Token { url } => {
+            let ctx = Ctx::load(cli.config)?;
+            let token = ctx.token()?;
+            if url {
+                println!("{}/?token={token}", ctx.url());
+            } else {
+                println!("{token}");
+            }
+            Ok(())
+        }
+        Command::Repo { command } => repo(Ctx::load(cli.config)?, command).await,
+        Command::Task { command } => task(Ctx::load(cli.config)?, command).await,
+        Command::Tui {
+            dump,
+            width,
+            height,
+            view,
+            task,
+            keys,
+            theme,
+            no_mouse,
+        } => {
+            let ctx = Ctx::load(cli.config)?;
+            let theme = {
+                let raw = theme
+                    .or_else(|| std::env::var("OROCHI_TUI_THEME").ok())
+                    .or_else(|| ctx.config.tui_theme.clone());
+                match raw {
+                    None => orochi_tui::theme::Pref::Auto,
+                    Some(t) => orochi_tui::theme::Pref::parse(&t).ok_or_else(|| {
+                        anyhow::anyhow!("unknown theme {t:?} (auto, dark, light, mono)")
+                    })?,
+                }
+            };
+            let conn = orochi_tui::Connection {
+                base: ctx.url(),
+                token: ctx.token()?,
+                socket: Some(ctx.socket()),
+                web_base: ctx
+                    .config
+                    .notifications
+                    .web_base_url
+                    .clone()
+                    .unwrap_or_else(|| ctx.url()),
+            };
+            if dump {
+                let opts = orochi_tui::DumpOpts {
+                    width,
+                    height,
+                    view,
+                    task,
+                    keys,
+                    theme,
+                };
+                print!("{}", orochi_tui::dump(conn, opts).await?);
+                Ok(())
+            } else {
+                orochi_tui::run(
+                    conn,
+                    orochi_tui::RunOpts {
+                        theme,
+                        mouse: !no_mouse && std::env::var_os("OROCHI_TUI_NO_MOUSE").is_none(),
+                    },
+                )
+                .await
+            }
+        }
+        Command::Service { command } => {
+            let ctx = Ctx::load(cli.config)?;
+            match command {
+                ServiceCommand::Install { print } => service_install(&ctx, print),
+            }
+        }
+    }
+}
+
+async fn snapshot(config: Option<PathBuf>, task: &str, reason: &str) -> anyhow::Result<()> {
+    let ctx = Ctx::load(config).or_else(|_| Ctx::load(Some(PathBuf::from("/nonexistent"))))?;
+    let client = ctx.client()?;
+    let body = json!({"task_id": task, "reason": reason});
+    client
+        .request(
+            "POST",
+            "/internal/snapshot",
+            Some(body),
+            Some(Duration::from_secs(10)),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn daemon_running(ctx: &Ctx) -> bool {
+    let Ok(client) = ctx.client() else {
+        return false;
+    };
+    matches!(
+        client
+            .request("GET", "/api/health", None, Some(Duration::from_secs(1)))
+            .await,
+        Ok((200, _))
+    )
+}
+
+/// Like [`open_ui`], but in a chromeless app window when a Chromium browser is installed.
+fn open_ui_app(ctx: &Ctx) -> anyhow::Result<()> {
+    let url = format!("{}/?token={}", ctx.url(), ctx.token()?);
+    match open::open_app(&url) {
+        Some(browser) => println!("opened {} as an app window ({browser})", ctx.url()),
+        None if open::open_url(&url) => println!(
+            "no Chrome, Edge or Brave found; opened {} in your browser instead",
+            ctx.url()
+        ),
+        None => println!("open this URL in a browser: {url}"),
+    }
+    Ok(())
+}
+
+/// Open `<url>/?token=<token>`; when no browser can be launched (or `OROCHI_NO_OPEN` is set) print
+/// the URL instead.
+fn open_ui(ctx: &Ctx) -> anyhow::Result<()> {
+    let url = format!("{}/?token={}", ctx.url(), ctx.token()?);
+    if open::open_url(&url) {
+        println!("opened {} in your browser", ctx.url());
+    } else {
+        println!("open this URL in a browser: {url}");
+    }
+    Ok(())
+}
+
+/// `orochi init`: write the starter config unless a file already exists.
+fn init(config: Option<PathBuf>) -> anyhow::Result<()> {
+    use std::io::Write;
+    let path = config.unwrap_or_else(Config::default_path);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut f) => {
+            f.write_all(orochi_core::config::STARTER_CONFIG.as_bytes())?;
+            println!("wrote {}", path.display());
+            println!("everything in it is commented out; edit it to enable the PR inbox etc.");
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            println!("{} already exists; left untouched", path.display());
+            Ok(())
+        }
+        Err(e) => Err(e).with_context(|| format!("writing {}", path.display())),
+    }
+}
+
+async fn doctor(config: Option<PathBuf>) -> anyhow::Result<()> {
+    let path = config.unwrap_or_else(Config::default_path);
+    let loaded = Config::load(&path);
+    let parse = loaded.as_ref().map(|_| ()).map_err(|e| e.to_string());
+    let cfg = loaded.unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let ctx = Ctx {
+        config: cfg.clone(),
+    };
+    let running = daemon_running(&ctx).await;
+    let checks = vec![
+        doctor::check_git(),
+        doctor::check_claude(&cfg.claude_bin),
+        doctor::check_tmux(&cfg.tmux_bin),
+        doctor::check_github(home.as_deref()),
+        doctor::check_web(orochi_daemon::resolve_web_dir(&cfg).as_deref()),
+        doctor::check_config(&path, parse),
+        doctor::check_daemon(&ctx.url(), running),
+    ];
+    if doctor::report(&checks) {
+        Ok(())
+    } else {
+        bail!("some checks failed (see fix hints above)")
+    }
+}
+
+async fn spawn_detached(ctx: &Ctx, config: Option<PathBuf>) -> anyhow::Result<()> {
+    let client = ctx.client()?;
+    if let Ok((200, _)) = client
+        .request("GET", "/api/health", None, Some(Duration::from_secs(1)))
+        .await
+    {
+        println!("daemon already running at {}", ctx.url());
+        return Ok(());
+    }
+    let data_dir = ctx.config.data_dir();
+    std::fs::create_dir_all(&data_dir)?;
+    let log_path = data_dir.join("daemon.log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("daemon")
+        .arg("--foreground")
+        .arg("--bind")
+        .arg(&ctx.config.bind);
+    if let Some(c) = config {
+        cmd.arg("--config").arg(c);
+    }
+    use std::os::unix::process::CommandExt;
+    let child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .process_group(0)
+        .spawn()
+        .context("spawning daemon")?;
+    println!(
+        "daemon started (pid {}), logging to {}",
+        child.id(),
+        log_path.display()
+    );
+    Ok(())
+}
+
+async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
+    let client = ctx.client()?;
+    match cmd {
+        RepoCommand::Add { url, pool_size } => {
+            let mut body = json!({"remote_url": url});
+            if let Some(p) = pool_size {
+                body["pool_size"] = json!(p);
+            }
+            let v = client.call("POST", "/api/repos", Some(body)).await?;
+            println!(
+                "added {} ({}), cloning in the background to {} (see `orochi repo list`)",
+                v["repo"]["name"].as_str().unwrap_or("?"),
+                v["repo"]["id"].as_str().unwrap_or("?"),
+                v["repo"]["root_path"].as_str().unwrap_or("?"),
+            );
+        }
+        RepoCommand::List => {
+            let v = client.call("GET", "/api/repos", None).await?;
+            for r in v.as_array().into_iter().flatten() {
+                let status = match r["clone"]["state"].as_str() {
+                    Some("cloning") => format!(
+                        " [cloning {}]",
+                        r["clone"]["percent"]
+                            .as_u64()
+                            .map_or(String::new(), |p| format!("{p}%"))
+                    ),
+                    Some(_) => " [clone failed]".to_string(),
+                    None => String::new(),
+                };
+                println!(
+                    "{}  {:<20} {:<12} {}{status}",
+                    r["id"].as_str().unwrap_or(""),
+                    r["name"].as_str().unwrap_or(""),
+                    r["default_branch"].as_str().unwrap_or(""),
+                    r["remote_url"].as_str().unwrap_or(""),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn resolve_repo(client: &DaemonClient, name_or_id: &str) -> anyhow::Result<String> {
+    let v = client.call("GET", "/api/repos", None).await?;
+    let repos = v.as_array().cloned().unwrap_or_default();
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+    if let Some(r) = repos.iter().find(|r| s(r, "id") == name_or_id) {
+        return Ok(s(r, "id"));
+    }
+    let matches: Vec<_> = repos
+        .iter()
+        .filter(|r| s(r, "name") == name_or_id || s(r, "full_name") == name_or_id)
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(s(one, "id")),
+        [] => bail!("no repo named {name_or_id:?} (see `orochi repo list`)"),
+        many => bail!(
+            "repo name {name_or_id:?} is ambiguous; use one of: {}",
+            many.iter()
+                .map(|r| s(r, "id"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Resolve a task by id or a unique substring of its id/title among open tasks.
+async fn resolve_task(client: &DaemonClient, needle: &str) -> anyhow::Result<String> {
+    resolve_task_in(client, needle, "/api/tasks", "open").await
+}
+
+/// Resolve against the task list at `path` (`what` names the list in the error message).
+async fn resolve_task_in(
+    client: &DaemonClient,
+    needle: &str,
+    path: &str,
+    what: &str,
+) -> anyhow::Result<String> {
+    let v = client.call("GET", path, None).await?;
+    let tasks = v.as_array().cloned().unwrap_or_default();
+    let s = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
+    if let Some(t) = tasks.iter().find(|t| s(t, "id") == needle) {
+        return Ok(s(t, "id"));
+    }
+    let lower = needle.to_lowercase();
+    let hits: Vec<_> = tasks
+        .iter()
+        .filter(|t| {
+            s(t, "id").to_lowercase().contains(&lower)
+                || s(t, "title").to_lowercase().contains(&lower)
+        })
+        .collect();
+    match hits.as_slice() {
+        [one] => Ok(s(one, "id")),
+        [] => bail!("no {what} task matches {needle:?} (see `orochi task list`)"),
+        many => bail!(
+            "{needle:?} matches {} tasks; use an id: {}",
+            many.len(),
+            many.iter()
+                .map(|t| s(t, "id"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// `orochi attach <task>`: exec `tmux attach`, or `switch-client` inside tmux.
+async fn attach(ctx: Ctx, needle: &str) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let client = ctx.client()?;
+    let id = resolve_task(&client, needle).await?;
+    let v = client
+        .call("GET", &format!("/api/tasks/{id}/attach"), None)
+        .await?;
+    if v["kind"] != "tmux" {
+        bail!("unsupported attach kind {}", v["kind"]);
+    }
+    let target = orochi_harness::tmux::AttachTarget {
+        target: v["target"].as_str().unwrap_or_default().to_string(),
+        socket: v["socket"].as_str().map(str::to_string),
+    };
+    let tmux = v["tmux_bin"].as_str().unwrap_or("tmux");
+    // Inside tmux on the same server, switch instead of nesting a client. (A different server,
+    // `-L`, cannot be switched to, so nesting is unavoidable there.)
+    let argv = if std::env::var_os("TMUX").is_some() && target.socket.is_none() {
+        target.switch_argv(tmux)
+    } else {
+        target.attach_argv(tmux)
+    };
+    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
+    bail!("cannot run {}: {err}", argv.join(" "))
+}
+
+/// One line: the effective mode / model / effort of a task view and where each came from.
+fn describe_settings(v: &serde_json::Value) -> String {
+    let part = |name: &str, key: &str| {
+        let e = &v["effective"][key];
+        format!(
+            "{name} {} ({})",
+            e["value"].as_str().unwrap_or("claude default"),
+            e["source"].as_str().unwrap_or("?")
+        )
+    };
+    format!(
+        "{}  {}, {}, {}",
+        v["id"].as_str().unwrap_or("?"),
+        part("mode", "permission_mode"),
+        part("model", "model"),
+        part("effort", "effort")
+    )
+}
+
+async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
+    let client = ctx.client()?;
+    match cmd {
+        TaskCommand::New {
+            repo,
+            title,
+            kind,
+            harness,
+            mode,
+            model,
+            effort,
+            worktree,
+            prompt,
+        } => {
+            let repo_id = resolve_repo(&client, &repo).await?;
+            let mut body = json!({"repo_id": repo_id, "prompt": prompt});
+            for (k, v) in [
+                ("permission_mode", mode),
+                ("model", model),
+                ("effort", effort),
+            ] {
+                if let Some(v) = v {
+                    body[k] = json!(v);
+                }
+            }
+            if let Some(t) = title {
+                body["title"] = json!(t);
+            }
+            if let Some(k) = kind {
+                body["kind"] = json!(k);
+            }
+            if worktree {
+                body["worktree"] = json!(true);
+            }
+            if let Some(h) = harness {
+                body["harness"] = json!(h);
+            }
+            let v = client.call("POST", "/api/tasks", Some(body)).await?;
+            println!(
+                "{}  {}  [{}]",
+                v["id"].as_str().unwrap_or("?"),
+                v["title"].as_str().unwrap_or(""),
+                if let Some(s) = v["slot_name"].as_str() {
+                    format!("worktree {s}")
+                } else {
+                    "at clone root; takes a worktree when it edits".to_string()
+                }
+            );
+        }
+        TaskCommand::Set {
+            task,
+            mode,
+            model,
+            effort,
+            clear,
+        } => {
+            let id = resolve_task(&client, &task).await?;
+            let mut body = json!({});
+            for (k, v) in [
+                ("permission_mode", mode),
+                ("model", model),
+                ("effort", effort),
+            ] {
+                if let Some(v) = v {
+                    body[k] = json!(v);
+                }
+            }
+            for c in clear {
+                let key = match c.as_str() {
+                    "mode" | "permission_mode" => "permission_mode",
+                    "model" => "model",
+                    "effort" => "effort",
+                    other => bail!("--clear takes mode, model or effort (got {other:?})"),
+                };
+                body[key] = serde_json::Value::Null;
+            }
+            if body.as_object().is_none_or(|o| o.is_empty()) {
+                bail!("nothing to change: pass --mode, --model, --effort or --clear");
+            }
+            let v = client
+                .call("PATCH", &format!("/api/tasks/{id}"), Some(body))
+                .await?;
+            println!("{}", describe_settings(&v));
+        }
+        TaskCommand::Rename { task, title } => {
+            let id = resolve_task(&client, &task).await?;
+            let title = orochi_core::settings::clean_title(&title.join(" "))
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let v = client
+                .call(
+                    "PATCH",
+                    &format!("/api/tasks/{id}"),
+                    Some(json!({ "title": title })),
+                )
+                .await?;
+            println!(
+                "renamed {id}: {}",
+                v["title"].as_str().unwrap_or(title.as_str())
+            );
+        }
+        TaskCommand::Archive {
+            task,
+            force,
+            done,
+            repo,
+        } => {
+            if done {
+                let mut body = json!({});
+                if let Some(r) = repo {
+                    body["repo_id"] = json!(resolve_repo(&client, &r).await?);
+                }
+                let v = client
+                    .call("POST", "/api/tasks/archive_done", Some(body))
+                    .await?;
+                println!(
+                    "archived {} done task(s)",
+                    v["archived"].as_u64().unwrap_or(0)
+                );
+            } else {
+                let needle = task.unwrap_or_default();
+                let id = resolve_task_in(
+                    &client,
+                    &needle,
+                    "/api/tasks?include_done=true",
+                    "unarchived",
+                )
+                .await?;
+                let path = format!(
+                    "/api/tasks/{id}/archive{}",
+                    if force { "?force=true" } else { "" }
+                );
+                let v = client.call("POST", &path, None).await?;
+                println!("archived  {}  {}", id, v["title"].as_str().unwrap_or(""));
+            }
+        }
+        TaskCommand::Unarchive { task } => {
+            let id =
+                resolve_task_in(&client, &task, "/api/tasks?archived=true", "archived").await?;
+            let v = client
+                .call("POST", &format!("/api/tasks/{id}/unarchive"), None)
+                .await?;
+            println!("unarchived  {}  {}", id, v["title"].as_str().unwrap_or(""));
+        }
+        TaskCommand::Rm { task, yes } => {
+            let id = resolve_task_in(&client, &task, "/api/tasks?archived=all", "known").await?;
+            let dry = client
+                .call("DELETE", &format!("/api/tasks/{id}?dry_run=true"), None)
+                .await?;
+            print!("{}", format_delete_summary(&dry));
+            if !yes {
+                use std::io::{IsTerminal, Write};
+                if !std::io::stdin().is_terminal() {
+                    bail!("refusing to delete without confirmation: stdin is not a terminal (pass --yes)");
+                }
+                print!("Delete this task permanently? [y/N] ");
+                std::io::stdout().flush().ok();
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+                    println!("aborted; nothing deleted");
+                    return Ok(());
+                }
+            }
+            let done = client
+                .call("DELETE", &format!("/api/tasks/{id}"), None)
+                .await?;
+            println!("deleted. {}", branch_line(&done["branch"]));
+        }
+        TaskCommand::List { all, archived } => {
+            let path = if archived {
+                "/api/tasks?archived=true"
+            } else if all {
+                "/api/tasks?include_done=true"
+            } else {
+                "/api/tasks"
+            };
+            let v = client.call("GET", path, None).await?;
+            for t in v.as_array().into_iter().flatten() {
+                println!(
+                    "{}  {:<7} {:<18} {:<12} {}",
+                    t["id"].as_str().unwrap_or(""),
+                    t["turn"].as_str().unwrap_or(""),
+                    t["agent_state"].as_str().unwrap_or("-"),
+                    t["repo_name"].as_str().unwrap_or(""),
+                    t["title"].as_str().unwrap_or(""),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn branch_line(b: &Value) -> String {
+    let name = b["name"].as_str().unwrap_or("-");
+    let why = b["reason"]
+        .as_str()
+        .map(|r| format!(" ({r})"))
+        .unwrap_or_default();
+    match b["action"].as_str() {
+        Some("deleted") => format!("branch {name} deleted{why}"),
+        Some("kept") => format!("kept branch {name}{why}"),
+        _ => "no local branch to delete".to_string(),
+    }
+}
+
+/// Human summary of a `DELETE /api/tasks/:id` (dry-run or real) response.
+fn format_delete_summary(v: &Value) -> String {
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let verb = if v["dry_run"] == true {
+        "Will delete"
+    } else {
+        "Deleted"
+    };
+    format!(
+        "{verb} task {} ({})\n  sessions {}, turns {}, transcript entries {}, comments {}, permissions {}\n  snapshot refs {}\n  {}\n  audit log entries are kept (history)\n",
+        v["task_id"].as_str().unwrap_or("?"),
+        v["title"].as_str().unwrap_or(""),
+        n("sessions"),
+        n("turns"),
+        n("transcript_entries"),
+        n("comments"),
+        n("permissions"),
+        n("snapshot_refs"),
+        match v["branch"]["action"].as_str() {
+            Some("deleted") if v["dry_run"] == true => format!(
+                "will delete branch {}{}",
+                v["branch"]["name"].as_str().unwrap_or("-"),
+                v["branch"]["reason"]
+                    .as_str()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default()
+            ),
+            _ => branch_line(&v["branch"]),
+        },
+    )
+}
+
+fn pid_path(ctx: &Ctx) -> PathBuf {
+    ctx.config.data_dir().join(orochi_daemon::PID_FILE)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Is `pid` an orochi process (guards against a stale pid file naming a reused pid)?
+fn pid_is_orochi(pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("orochi"))
+}
+
+async fn wait_gone(ctx: &Ctx, pid: Option<u32>, secs: u64) -> bool {
+    for _ in 0..secs * 10 {
+        if !daemon_running(ctx).await && !pid.is_some_and(pid_alive) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+const DEFAULT_DRAIN_SECS: u64 = 600;
+
+/// Ctrl-C while draining: the daemon was left running. `main` exits 130 for it.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled; the daemon keeps running")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// `2 subagents and 1 background job` for `GET /api/subwork/running` items.
+fn drain_counts(items: &[Value]) -> String {
+    let n = |k: &str| items.iter().filter(|i| i["kind"] == k).count();
+    let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    let mut parts = Vec::new();
+    if n("subagent") > 0 {
+        parts.push(plural(n("subagent"), "subagent"));
+    }
+    let other = items.len() - n("subagent");
+    if other > 0 {
+        parts.push(plural(other, "background job"));
+    }
+    parts.join(" and ")
+}
+
+/// The "waiting for ..." block printed by `orochi drain`.
+fn drain_message(items: &[Value]) -> String {
+    let mut out = format!(
+        "waiting for {} to finish (Ctrl-C to cancel):",
+        drain_counts(items)
+    );
+    for i in items {
+        out.push_str(&format!(
+            "\n  - {}: {}",
+            i["task_title"].as_str().unwrap_or("?"),
+            i["label"].as_str().unwrap_or("?")
+        ));
+    }
+    out
+}
+
+fn fmt_wait(secs: u64) -> String {
+    if secs >= 60 && secs % 60 == 0 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// `orochi drain --cancel`: turn the daemon's draining state off.
+async fn drain_cancel(ctx: &Ctx) -> anyhow::Result<()> {
+    if !daemon_running(ctx).await {
+        println!("orochi is not running.");
+        return Ok(());
+    }
+    let (status, _) = ctx
+        .client()?
+        .request("DELETE", "/api/drain", None, Some(Duration::from_secs(5)))
+        .await?;
+    match status {
+        200..=299 => println!("draining turned off."),
+        404 => println!("note: this daemon predates `orochi drain`; nothing to cancel."),
+        s => bail!("DELETE /api/drain failed (HTTP {s})"),
+    }
+    Ok(())
+}
+
+/// `orochi drain` (and the first half of `orochi stop`): put the daemon in its draining state,
+/// then poll `GET /api/subwork/running` until nothing runs or `max_wait` passes. Draining is
+/// left on when it returns `Ok` (a restart follows); Ctrl-C turns it off again. Returns `Ok`
+/// when drained, when the cap passes, when the daemon is not running or is too old to know
+/// the endpoint; `Err(Cancelled)` on Ctrl-C.
+async fn drain(ctx: &Ctx, max_wait: u64, reason: &str) -> anyhow::Result<()> {
+    let client = match ctx.client() {
+        Ok(c) if daemon_running(ctx).await => c,
+        _ => return Ok(()),
+    };
+    // A 404 is an older daemon without the draining state: poll as before.
+    let (status, _) = client
+        .request(
+            "POST",
+            "/api/drain",
+            Some(json!({"reason": reason})),
+            Some(Duration::from_secs(5)),
+        )
+        .await?;
+    if !(200..300).contains(&status) && status != 404 {
+        bail!("POST /api/drain failed (HTTP {status})");
+    }
+    let drain_on = status != 404;
+    let cancelled = || async {
+        if drain_on {
+            let _ = client
+                .request("DELETE", "/api/drain", None, Some(Duration::from_secs(5)))
+                .await;
+        }
+        anyhow::Error::from(Cancelled)
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(max_wait);
+    let mut shown: Option<Vec<(String, String)>> = None;
+    loop {
+        let (status, v) = client
+            .request(
+                "GET",
+                "/api/subwork/running",
+                None,
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+        if status == 404 {
+            println!("note: this daemon predates `orochi drain`; not waiting for sub-work.");
+            return Ok(());
+        }
+        if !(200..300).contains(&status) {
+            bail!("GET /api/subwork/running failed (HTTP {status})");
+        }
+        let items = v["items"].as_array().cloned().unwrap_or_default();
+        if items.is_empty() {
+            if shown.is_some() {
+                println!("all sub-work finished.");
+            }
+            return Ok(());
+        }
+        let key: Vec<(String, String)> = items
+            .iter()
+            .map(|i| {
+                (
+                    i["task_id"].as_str().unwrap_or("").to_string(),
+                    i["id"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        if shown.as_ref() != Some(&key) {
+            println!("{}", drain_message(&items));
+            shown = Some(key);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            println!(
+                "gave up waiting after {}; {} still running (the daemon stays draining; `orochi drain --cancel` undoes it)",
+                fmt_wait(max_wait),
+                items.len()
+            );
+            return Ok(());
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = tokio::signal::ctrl_c() => return Err(cancelled().await),
+        }
+    }
+}
+
+/// `orochi stop`: ask the daemon to shut down over the authenticated API, wait for it to exit,
+/// and fall back to SIGTERM on the pid file's process when the API does not answer.
+async fn stop_daemon(ctx: Ctx, now: bool) -> anyhow::Result<()> {
+    let pid_file = pid_path(&ctx);
+    let pid: Option<u32> = std::fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .filter(|p| pid_alive(*p) && pid_is_orochi(*p));
+    let api_up = daemon_running(&ctx).await;
+    if !api_up && pid.is_none() {
+        let _ = std::fs::remove_file(&pid_file);
+        println!(
+            "orochi is not running (nothing listening at {}).",
+            ctx.url()
+        );
+        return Ok(());
+    }
+    let shown = pid.map_or(String::new(), |p| format!(" (pid {p})"));
+    if api_up {
+        if !now {
+            drain(&ctx, DEFAULT_DRAIN_SECS, "orochi stop").await?;
+        }
+        let client = ctx.client()?;
+        let (status, v) = client
+            .request("POST", "/api/shutdown", None, Some(Duration::from_secs(5)))
+            .await?;
+        if !(200..300).contains(&status) {
+            bail!(
+                "the daemon at {} refused to stop: {} (HTTP {status})",
+                ctx.url(),
+                v.pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown error")
+            );
+        }
+        let pid = pid.or_else(|| v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()));
+        if wait_gone(&ctx, pid, 20).await {
+            println!("orochi stopped{shown}.");
+            return Ok(());
+        }
+        eprintln!("daemon still running after 20s; sending SIGTERM");
+        if let Some(p) = pid {
+            let _ = std::process::Command::new("kill")
+                .arg(p.to_string())
+                .status();
+            if wait_gone(&ctx, Some(p), 10).await {
+                println!("orochi stopped (pid {p}).");
+                return Ok(());
+            }
+        }
+        bail!(
+            "the daemon did not exit; see {}",
+            ctx.config.data_dir().join("daemon.log").display()
+        );
+    }
+    // The API does not answer but the recorded process is alive (wrong bind/config, or hung).
+    let Some(p) = pid else { return Ok(()) };
+    eprintln!(
+        "daemon (pid {p}) is not answering at {}; sending SIGTERM",
+        ctx.url()
+    );
+    let _ = std::process::Command::new("kill")
+        .arg(p.to_string())
+        .status();
+    if wait_gone(&ctx, Some(p), 20).await {
+        println!("orochi stopped (pid {p}).");
+        Ok(())
+    } else {
+        bail!("process {p} did not exit after SIGTERM")
+    }
+}
+
+fn service_install(ctx: &Ctx, print: bool) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let plan = service::plan(&exe, &ctx.config.data_dir())?;
+    if print {
+        println!("# {}\n{}", plan.path.display(), plan.contents);
+        return Ok(());
+    }
+    if let Some(parent) = plan.path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&plan.path, &plan.contents)?;
+    println!("wrote {}", plan.path.display());
+    println!("load it with:\n  {}", plan.load_cmd);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_message_counts_and_lists() {
+        let items = vec![
+            json!({"kind": "subagent", "task_title": "T1", "label": "audit"}),
+            json!({"kind": "subagent", "task_title": "T2", "label": "scan"}),
+            json!({"kind": "background", "task_title": "T1", "label": "make all"}),
+        ];
+        assert_eq!(
+            drain_message(&items),
+            "waiting for 2 subagents and 1 background job to finish (Ctrl-C to cancel):\n  - T1: audit\n  - T2: scan\n  - T1: make all"
+        );
+        assert_eq!(fmt_wait(600), "10m");
+        assert_eq!(fmt_wait(90), "90s");
+    }
+
+    #[test]
+    fn delete_summary_mentions_kept_branch() {
+        let v = json!({"task_id": "T1", "title": "fix it", "dry_run": true, "sessions": 2,
+            "turns": 3, "snapshot_refs": 3,
+            "branch": {"name": "me/fix-it", "action": "kept", "reason": "has unpushed commits"}});
+        let s = format_delete_summary(&v);
+        assert!(s.starts_with("Will delete task T1 (fix it)"));
+        assert!(s.contains("kept branch me/fix-it (has unpushed commits)"));
+        assert!(s.contains("snapshot refs 3"));
+        let v = json!({"dry_run": false, "branch": {"name": "b", "action": "deleted", "reason": "merged"}});
+        assert!(format_delete_summary(&v).contains("Deleted task"));
+        let v = json!({"dry_run": true, "branch": {"name": "b", "action": "deleted", "reason": "merged"}});
+        assert!(format_delete_summary(&v).contains("will delete branch b (merged)"));
+        assert_eq!(
+            branch_line(&json!({"action": "none"})),
+            "no local branch to delete"
+        );
+    }
+}

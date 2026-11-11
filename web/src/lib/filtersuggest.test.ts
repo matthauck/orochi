@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applySuggestion, suggestData, suggestFilter, type SuggestData } from './filtersuggest';
 import type { PrView } from './types';
 
-const data: SuggestData = { hosts: ['github.com', 'ghe.corp.example'], repos: ['acme/webapp', 'mhauck/orch'], authors: ['alice', 'bob'], labels: ['bug', 'work'] };
+const data: SuggestData = { hosts: ['github.com', 'ghe.corp.example'], repos: ['acme/webapp', 'mhauck/orochi'], authors: ['alice', 'bob'], labels: ['bug', 'work'] };
 const at = (s: string, caret = s.length) => suggestFilter(s, caret, data);
 
 describe('suggestFilter', () => {
@@ -30,7 +30,7 @@ describe('suggestFilter', () => {
   });
   it('suggests hosts, repos and authors from the data', () => {
     expect(at('host:')!.items.map((i) => i.label)).toEqual(['github.com', 'ghe.corp.example']);
-    expect(at('repo:orc')!.items[0].label).toBe('mhauck/orch');
+    expect(at('repo:orc')!.items[0].label).toBe('mhauck/orochi');
     expect(at('author:@al')!.items[0].label).toBe('alice');
     expect(at('label:b')!.items[0].label).toBe('bug');
     expect(at('role:')!.items.map((i) => i.label)).toContain('reviewer');

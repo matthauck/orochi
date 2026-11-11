@@ -189,7 +189,7 @@
       title={ui.listHidden ? 'Show the list (⌘B)' : 'Hide the list (⌘B)'} aria-label={ui.listHidden ? 'Show the list' : 'Hide the list'} aria-pressed={!ui.listHidden}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" /><path d="M6 3v10" />{#if !ui.listHidden}<path class="fill" d="M2.5 3.5h3v9h-3z" />{/if}</svg>
     </button>
-    <span class="logo">orch</span>
+    <span class="logo">orochi</span>
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
@@ -237,7 +237,7 @@
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">
     <h3>Access token required</h3>
-    <p class="dim">The daemon rejected the request (401). Paste the token from <code>orch token</code>, or open the URL with <code>?token=…</code>.</p>
+    <p class="dim">The daemon rejected the request (401). Paste the token from <code>orochi token</code>, or open the URL with <code>?token=…</code>.</p>
     <form onsubmit={(e) => { e.preventDefault(); if (tokenInput.trim()) saveToken(tokenInput); else toast('Enter a token', 'error'); }}>
       <input type="text" bind:value={tokenInput} placeholder="token" style="width:100%" />
       <div class="row end"><button class="primary" type="submit">Save</button></div>
