@@ -10,13 +10,13 @@ Orochi is an orchestrator for Claude Code agents: a long-running daemon that own
 
 ## Why
 
-- **Diff and chat, together.** Review what the agent changed, the whole change or any single turn, right beside its chat session. Comment on lines, including on a PR's diff, and the comments go straight to Claude in that session. It stays local, so your review chatter stays out of GitHub.
-- **Keyboard everything.** Helix-style keys and a command palette (`⌘K`), everywhere in the app.
-- **Status at a glance.** Every task shows where it stands: running, needs approval, waiting for you, blocked, waiting on CI or a review, ready for review. No clicking through sessions to find out.
-- **One inbox.** Permission prompts, agents waiting on you, failing CI, review requests and feedback on your PRs in a single list.
-- **Tasks, not folders.** Start from a repo and an intent; Orochi leases a worktree from a managed pool, and archiving a finished session is one key.
-- **Reacts as things happen.** Reviews and responses start themselves. When someone reviews your PR, a PR you are reviewing gets new commits, or CI finishes, the right session picks it up with the right prompt, without you kicking it off. Review requests and webhook-style feeds (such as octobot) can do the same.
-- **Run it anywhere.** One daemon on a dedicated, always-on machine, with the clients connecting to it, so work continues with the laptop closed.
+- **Diff and chat, together.** Review the whole change or any single turn beside the agent's chat. Comment on lines, even on a PR's diff, and the comments go straight to Claude, not to GitHub.
+- **Status at a glance.** Every task shows its state (running, needs approval, waiting for you, blocked, waiting on CI or review, ready for review). No clicking through sessions.
+- **One inbox.** Permission prompts, waiting agents, failing CI, review requests and PR feedback in a single list.
+- **Reacts as things happen.** A review on your PR, new commits on one you review, or finished CI wake the right session with the right prompt. Review requests and webhook-style feeds (such as octobot) can too.
+- **Tasks, not folders.** Start from a repo and an intent; worktrees come from a managed pool, and archiving is one key.
+- **Keyboard everything.** Helix-style keys and a command palette (`⌘K`).
+- **Run it anywhere.** One daemon on an always-on machine, so work continues with the laptop closed.
 
 <p align="center">
   <img src="docs/screenshots/diff-review.png" alt="Reviewing a diff, with an inline comment and the agent's reply" width="900">
