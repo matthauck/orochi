@@ -6,6 +6,16 @@ Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `pe
 
 `pool_size` is the number of free worktree slots kept warm per repo; with more than `pool_size / 2` slots leased, twice the leased count is kept free instead (`max(pool_size, 2 × leased)`), and only free slots beyond that are trimmed.
 
+## Where repos live
+
+```toml
+repos_root = "~/src"            # default
+```
+
+`orochi repo add` clones each repo to `<repos_root>/<host>/<owner>/<repo>` (a bare clone in `.bare/` plus the worktree pool under `wt/`); `~` is expanded. The value is read each time a repo is added, so `orochi config reload` is enough to change it.
+
+Repos already added keep the path they were added with; changing `repos_root` does not move them. A clone still pending when you change it fails with "repos_root changed since the repo was added". To adopt existing clones under a root, `POST /api/repos/discover` scans `repos_root` (or a given path) for bare layouts and imports them ([api.md](api.md#post-apirepos-discover)).
+
 ## Permission mode, model and effort
 
 ```toml
