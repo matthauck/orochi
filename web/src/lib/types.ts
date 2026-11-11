@@ -419,6 +419,19 @@ export interface ForgeStatus {
   octobot?: OctobotStatus;
 }
 
+/** `GET /api/forge/events`: one row of the forge event log. `event.type` is the snake_case event type (same as `kind`). */
+export interface ForgeEventItem {
+  id: number;
+  forge: string;
+  owner: string;
+  repo: string;
+  number: number;
+  kind: string;
+  at: string;
+  title: string | null;
+  event: Record<string, unknown>;
+}
+
 export interface IgnoringEntry {
   pr: PrView;
   requested_since: string;

@@ -228,6 +228,16 @@ Review requests I have not opened, oldest first, so neglect is visible: open PRs
 ### `GET /api/forge/status`
 `200 -> ForgeStatus[]` (one per enabled forge; `[]` when none are configured).
 
+### `GET /api/forge/events`
+Query: `limit` (default 100, clamped to 1..=500; non-numeric is `400`), `forge` (optional forge id).
+`200 -> ForgeEventItem[]`, the newest rows of the forge event log across all PRs, newest first:
+```json
+{ "id": 42, "forge": "github", "owner": "acme", "repo": "widgets", "number": 7,
+  "kind": "checks_completed", "at": "...", "title": "Fix the thing" | null,
+  "event": { "type": "checks_completed", "conclusion": "failure", ... } }
+```
+`kind` is the stored snake_case event type (same as `event.type`); `title` is the PR's title while it is still mirrored (null once it is gone); `event` is the stored payload. Events are not pushed over the socket: clients refetch when a `forge_status` event shows a poll finished.
+
 ### `POST /api/forge/poll`
 Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs the poll(s) now and **returns when they finish** (a poll already in progress is awaited, not duplicated).
 `200 -> ForgeStatus[]` (post-poll status of the polled forges). A failed poll is not an HTTP error: look at `last_poll_ok`/`last_error`. `404` if `forge` is not an enabled forge id.

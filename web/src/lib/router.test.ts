@@ -48,6 +48,14 @@ describe('router M4', () => {
   });
 });
 
+describe('router forge', () => {
+  it('parses and formats the forge page', () => {
+    expect(parseHash('#/forge')).toEqual({ kind: 'forge' });
+    expect(parseHash('#/forge/x')).toEqual({ kind: 'none' });
+    expect(formatRoute({ kind: 'forge' })).toBe('#/forge');
+  });
+});
+
 describe('router repos', () => {
   it('parses and formats the repos page', () => {
     expect(parseHash('#/repos')).toEqual({ kind: 'repos' });

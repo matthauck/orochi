@@ -227,6 +227,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/people/{login}", put(prs::put_person))
         .route("/api/reports/ignoring", get(prs::ignoring))
         .route("/api/forge/status", get(prs::forge_status))
+        .route("/api/forge/events", get(prs::forge_events))
         .route("/api/forge/poll", post(prs::forge_poll))
         // M4: rules
         .route("/api/rules", get(rules::rules_list))

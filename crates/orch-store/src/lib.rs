@@ -32,7 +32,7 @@ use sqlx::SqlitePool;
 
 pub use audit::AuditEntry;
 pub use permissions::{AllowRule, PermissionRecord};
-pub use pr::{EtagRow, ForgeEventRow, ForgeState, PrFilter, PrRow};
+pub use pr::{EtagRow, ForgeEventRow, ForgeState, PrFilter, PrRow, RecentForgeEvent};
 pub use rules::NewFiring;
 pub use task_delete::TaskRowCounts;
 pub use tasks::{ArchivedFilter, NewTask, TaskFilter, TaskPatch};

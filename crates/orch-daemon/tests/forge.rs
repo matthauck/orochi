@@ -660,6 +660,38 @@ async fn forge_failure_is_reported_and_recovers() {
 }
 
 #[tokio::test]
+async fn forge_events_feed_lists_recent_events_with_titles() {
+    let e = setup().await;
+    let (st, v) = e.get("/api/forge/events").await;
+    assert_eq!((st, v), (200, json!([])));
+    seed_forge(&e.forge);
+    e.poll().await;
+    let (st, v) = e.get("/api/forge/events?limit=5&forge=github").await;
+    assert_eq!(st, 200, "{v}");
+    let items = v.as_array().unwrap();
+    assert!(!items.is_empty());
+    let rr = items.iter().find(|i| i["number"] == 2).unwrap();
+    assert_eq!(rr["kind"], "review_requested");
+    assert_eq!(rr["forge"], "github");
+    assert_eq!(rr["owner"], "acme");
+    assert_eq!(rr["repo"], "widgets");
+    assert!(rr["title"].is_string());
+    assert_eq!(rr["event"]["type"], "review_requested");
+    assert!(rr["at"].is_string() && rr["id"].is_i64());
+    assert_eq!(e.get("/api/forge/events?forge=nope").await.1, json!([]));
+    assert_eq!(e.get("/api/forge/events?limit=abc").await.0, 400);
+    assert_eq!(
+        e.get("/api/forge/events?limit=1")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn restart_does_not_replay_events() {
     let e = setup().await;
     seed_forge(&e.forge);

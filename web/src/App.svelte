@@ -26,7 +26,7 @@
   let lastView = '';
   $effect(() => {
     const p = ui.prRef;
-    const v = [ui.taskId, ui.tab, p ? `${p.forge}/${p.owner}/${p.repo}#${p.number}` : '', ui.prTab, ui.rulesOpen, ui.reposOpen].join('|');
+    const v = [ui.taskId, ui.tab, p ? `${p.forge}/${p.owner}/${p.repo}#${p.number}` : '', ui.prTab, ui.rulesOpen, ui.reposOpen, ui.forgeOpen].join('|');
     untrack(() => {
       if (v !== lastView && diffNav.find.open) closeFind();
       lastView = v;

@@ -12,6 +12,7 @@
   import PrDetail from './PrDetail.svelte';
   import NotFound from './NotFound.svelte';
   import ReposView from './ReposView.svelte';
+  import ForgeView from './ForgeView.svelte';
   import RulesView from './RulesView.svelte';
   import PrTable from './PrTable.svelte';
   import { tick } from 'svelte';
@@ -93,6 +94,11 @@
   <div class="wrap" class:focus={ui.focus === 'pane'}>
     {@render head('Repos', 'configured repositories')}
     <div class="body"><ReposView /></div>
+  </div>
+{:else if ui.forgeOpen}
+  <div class="wrap" class:focus={ui.focus === 'pane'}>
+    {@render head('Forge', 'status and recent events')}
+    <div class="body"><ForgeView /></div>
   </div>
 {:else if ui.prRef}
   <div class="wrap" class:focus={ui.focus === 'pane'}>

@@ -319,7 +319,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `j` `k` (or `↓` `↑`) · `gg` `ge` (or `Home` `End`) · `/` | move · top / bottom · filter |
 | `PageDown` `PageUp` | everywhere outside text fields: a page of list rows (list focus), a screenful of the pane's scroller (pane focus; half a page in the diff), a page of files in the focused file tree (`Home` `End` there: first / last file); also pages the palette, pickers and help |
 | `←` · `→` | web: focus the list · focus the open pane |
-| `g` + `i` `t` `p` `u` `o` | **go** (navigation only): inbox · tasks · PRs · rules · open the current PR on the forge |
+| `g` + `i` `t` `p` `r` `s` `u` `o` | **go** (navigation only): inbox · tasks · PRs · repos · forge status and recent events · rules · open the current PR on the forge |
 | `space space` / `ctrl-k` | command palette |
 | `space t` · `space p` | **pick**: task finder · PR finder (on the Diff and PR Files tabs `space f` finds a file) |
 | `space r` `m` `M` `E` | **act** on the current task: rename (inline in the web header, a one-line input in the TUI) · permission mode · model · effort  |

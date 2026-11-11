@@ -9,6 +9,7 @@ import type {
   Decision,
   CommitsResponse,
   DiffResponse,
+  ForgeEventItem,
   ForgeStatus,
   IgnoringEntry,
   InboxItem,
@@ -224,6 +225,7 @@ export interface Api {
   ignoring(): Promise<IgnoringEntry[]>;
   forgeStatus(): Promise<ForgeStatus[]>;
   forgePoll(forge?: string): Promise<ForgeStatus[]>;
+  forgeEvents(opts?: { limit?: number; forge?: string }): Promise<ForgeEventItem[]>;
   // M4: rules (docs/api-m4.md)
   listRules(): Promise<RuleView[]>;
   rulesStatus(): Promise<RulesStatus>;
@@ -433,6 +435,13 @@ export function createHttpApi(): Api {
     ignoring: () => req('GET', '/api/reports/ignoring'),
     forgeStatus: () => req('GET', '/api/forge/status'),
     forgePoll: (forge) => req('POST', '/api/forge/poll', forge ? { forge } : {}),
+    forgeEvents: (o = {}) => {
+      const q = new URLSearchParams();
+      if (o.limit) q.set('limit', String(o.limit));
+      if (o.forge) q.set('forge', o.forge);
+      const s = q.toString();
+      return req('GET', `/api/forge/events${s ? `?${s}` : ''}`);
+    },
     listRules: () => req('GET', '/api/rules'),
     rulesStatus: () => req('GET', '/api/rules/status'),
     reloadRules: () => req('POST', '/api/rules/reload'),

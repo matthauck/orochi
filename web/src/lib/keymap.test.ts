@@ -157,12 +157,13 @@ describe('g = go', () => {
     expect(feedSeq(undefined, 'g', 'p')).toMatchObject({ command: 'view.prs' });
     expect(feedSeq(undefined, 'g', 'u')).toMatchObject({ command: 'rules.open' });
     expect(feedSeq(undefined, 'g', 'r')).toMatchObject({ command: 'view.repos' });
+    expect(feedSeq(undefined, 'g', 's')).toMatchObject({ command: 'view.forge' });
     expect(feedSeq(undefined, 'g', 'o')).toMatchObject({ command: 'pr.forge' });
     expect(feedSeq(undefined, 'g', 'g')).toMatchObject({ command: 'nav.top' });
     expect(feedSeq(undefined, 'g', 'e')).toMatchObject({ command: 'nav.bottom' });
   });
   it('every g binding is navigation', () => {
-    const nav = new Set(['diff.tree.focus', 'view.inbox', 'view.tasks', 'view.prs', 'view.repos', 'rules.open', 'pr.forge', 'nav.top', 'nav.bottom']);
+    const nav = new Set(['diff.tree.focus', 'view.inbox', 'view.tasks', 'view.prs', 'view.repos', 'view.forge', 'rules.open', 'pr.forge', 'nav.top', 'nav.bottom']);
     for (const b of DEFAULT_BINDINGS.filter((x) => x.keys.startsWith('g '))) expect(nav.has(b.command), b.keys).toBe(true);
   });
 });

@@ -447,6 +447,36 @@ pub async fn forge_status(State(s): State<Arc<AppState>>) -> Json<Vec<ForgeStatu
     Json(s.forge_runtimes().iter().map(|f| f.status()).collect())
 }
 
+/// `GET /api/forge/events?limit=N&forge=ID`: the newest rows of the forge event log across all PRs.
+pub async fn forge_events(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Vec<Value>>> {
+    let limit = match q.get("limit").filter(|l| !l.is_empty()) {
+        Some(l) => l
+            .parse::<u32>()
+            .map_err(|_| ApiError::BadRequest(format!("bad limit {l:?}")))?
+            .clamp(1, 500),
+        None => 100,
+    };
+    let forge = q.get("forge").filter(|f| !f.is_empty());
+    let rows = s
+        .store
+        .list_recent_forge_events(forge.map(String::as_str), limit)
+        .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|e| {
+                json!({
+                    "id": e.row.id, "forge": e.row.pr.forge, "owner": e.row.pr.owner,
+                    "repo": e.row.pr.repo, "number": e.row.pr.number, "kind": e.row.kind,
+                    "at": e.row.at, "title": e.title, "event": e.row.event,
+                })
+            })
+            .collect(),
+    ))
+}
+
 #[derive(Deserialize, Default)]
 struct PollReq {
     forge: Option<String>,

@@ -855,6 +855,33 @@ async fn forge_state_and_event_log() {
 }
 
 #[tokio::test]
+async fn recent_forge_events_across_prs() {
+    let (s, _) = setup().await;
+    let a = PrKey::new("github", "o", "r", 3);
+    let b = PrKey::new("ghe", "o2", "r2", 9);
+    s.append_forge_event(&a, "ReviewRequested", &json!({"type": "review_requested"}))
+        .await
+        .unwrap();
+    s.append_forge_event(&b, "PrMerged", &json!({"type": "pr_merged"}))
+        .await
+        .unwrap();
+    s.append_forge_event(&a, "PrClosed", &json!({"type": "pr_closed"}))
+        .await
+        .unwrap();
+    let all = s.list_recent_forge_events(None, 10).await.unwrap();
+    let kinds: Vec<_> = all.iter().map(|e| e.row.kind.as_str()).collect();
+    assert_eq!(kinds, ["PrClosed", "PrMerged", "ReviewRequested"]);
+    assert_eq!(all[0].title, None, "PR not mirrored");
+    assert_eq!(all[1].row.pr, b);
+    let gh = s
+        .list_recent_forge_events(Some("github"), 10)
+        .await
+        .unwrap();
+    assert_eq!(gh.len(), 2);
+    assert_eq!(s.list_recent_forge_events(None, 1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn inbox_pr_groups_order_and_snooze() {
     let (s, repo) = setup().await;
     let t = now();

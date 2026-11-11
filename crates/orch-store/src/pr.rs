@@ -52,6 +52,13 @@ pub struct ForgeEventRow {
     pub at: Timestamp,
 }
 
+/// A forge event with its PR's title when the PR is still mirrored (recent-events feed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecentForgeEvent {
+    pub row: ForgeEventRow,
+    pub title: Option<String>,
+}
+
 pub(crate) fn pr_from_row(r: &SqliteRow) -> Result<PullRequest> {
     Ok(PullRequest {
         forge: r.try_get("forge")?,
@@ -648,6 +655,45 @@ impl Store {
                     kind: r.try_get("kind")?,
                     event: parse_json(&r.try_get::<String, _>("event")?)?,
                     at: parse_ts(&r.try_get::<String, _>("at")?)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Most recent events across all PRs (optionally one forge), newest first, with PR titles.
+    pub async fn list_recent_forge_events(
+        &self,
+        forge: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<RecentForgeEvent>> {
+        let rows = sqlx::query(
+            "SELECT e.*, p.title AS pr_title FROM forge_events e
+             LEFT JOIN prs p ON p.forge = e.forge AND p.owner = e.owner
+                AND p.repo = e.repo AND p.number = e.number
+             WHERE (? IS NULL OR e.forge = ?)
+             ORDER BY e.id DESC LIMIT ?",
+        )
+        .bind(forge)
+        .bind(forge)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(RecentForgeEvent {
+                    row: ForgeEventRow {
+                        id: r.try_get("id")?,
+                        pr: PrKey::new(
+                            r.try_get::<String, _>("forge")?,
+                            r.try_get::<String, _>("owner")?,
+                            r.try_get::<String, _>("repo")?,
+                            r.try_get::<i64, _>("number")? as u64,
+                        ),
+                        kind: r.try_get("kind")?,
+                        event: parse_json(&r.try_get::<String, _>("event")?)?,
+                        at: parse_ts(&r.try_get::<String, _>("at")?)?,
+                    },
+                    title: r.try_get("pr_title")?,
                 })
             })
             .collect()

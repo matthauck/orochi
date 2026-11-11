@@ -62,7 +62,7 @@
       : [],
   );
   /** Empty query, all-scope: pages and New task first, then whatever applies here, then the rest. */
-  const TOP = ['view.inbox', 'view.tasks', 'view.prs', 'view.repos', 'rules.open', 'task.new'];
+  const TOP = ['view.inbox', 'view.tasks', 'view.prs', 'view.repos', 'view.forge', 'rules.open', 'task.new'];
   const topCommands = $derived.by(() => {
     const top = TOP.map((id) => commandEntries.find((e) => e.id === id)).filter((e): e is Entry => !!e);
     const ctx = COMMANDS.filter((c) => c.when && !TOP.includes(c.id)).map((c) => commandEntries.find((e) => e.id === c.id)).filter((e): e is Entry => !!e);

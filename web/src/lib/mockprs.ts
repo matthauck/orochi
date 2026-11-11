@@ -7,7 +7,7 @@ import { isSnoozed } from './snooze';
 import { mockPrFiles } from './mockprfiles';
 import { computeSignals } from './prsignals';
 import type {
-  ForgeStatus, InboxItem, InboxReason, OrchEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
+  ForgeEventItem, ForgeStatus, InboxItem, InboxReason, OrchEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
   Repo, SnoozeBody, TaskKind, TaskView,
 } from './types';
 
@@ -470,6 +470,25 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     },
     async forgeStatus() {
       return [structuredClone(forge), structuredClone(gheForge)];
+    },
+    async forgeEvents(o = {}) {
+      const mk = (id: number, secs: number, p: [string, string, number, string | null], kind: string, extra: Record<string, unknown> = {}): ForgeEventItem => ({
+        id, forge: 'github', owner: p[0], repo: p[1], number: p[2], title: p[3], kind, at: ago(secs), event: { type: kind, ...extra },
+      });
+      const a: [string, string, number, string | null] = ['acme', 'webapp', 482, 'Docs: API examples for tasks endpoint'];
+      const b: [string, string, number, string | null] = ['acme', 'webapp', 471, 'Retry cap for the sync client'];
+      const c: [string, string, number, string | null] = ['vendor', 'sdk', 3, null];
+      const all = [
+        mk(9, 120, a, 'comment_added', { author: 'bob', comment_id: 1, inline: true }),
+        mk(8, 50 * 60, a, 'review_submitted', { author: 'bob', state: 'changes_requested', review_id: 1 }),
+        mk(7, 2 * H, b, 'checks_completed', { conclusion: 'failure', head_sha: 'abc1234' }),
+        mk(6, 3 * H, b, 'pushed_to_pr', { head_sha: 'abc1234' }),
+        mk(5, 5 * H, a, 'review_requested'),
+        mk(4, 8 * H, a, 'checks_completed', { conclusion: 'success', head_sha: 'def5678' }),
+        mk(3, D, c, 'pr_merged'),
+        mk(2, 2 * D, c, 'pr_closed'),
+      ];
+      return all.filter((e) => !o.forge || e.forge === o.forge).slice(0, o.limit ?? 100);
     },
     async forgePoll(id) {
       if (id && id !== forge.id && id !== gheForge.id) throw new ApiError(404, 'not_found', `forge ${id} not found`);

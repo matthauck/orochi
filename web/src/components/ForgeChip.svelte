@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pollNow, store, ui } from '../lib/app.svelte';
+  import { openForge, store, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { agoText, rateInfo, syncSummary } from '../lib/forgesync';
 
@@ -17,31 +17,19 @@
   const last = $derived(forges.map((f) => f.last_poll_at).filter((x): x is string => !!x).sort().pop() ?? null);
   const sync = $derived(syncSummary(forges));
   const rate = $derived(rateInfo(forges));
-  function octobotTip(f: (typeof forges)[number]): string {
-    const o = f.octobot;
-    if (!o) return 'octobot: not configured (no [forge.octobot])';
-    if (o.state === 'disabled') return `octobot: disabled (enabled = false; ${o.endpoint})`;
-    if (o.state === 'connected') return `octobot: live via ${o.endpoint} (${o.changes_received} change hints; polling every ${f.interval_secs}s as a safety net)`;
-    if (o.state === 'connecting') return `octobot: connecting to ${o.endpoint}`;
-    const why = o.last_error ? `: ${o.last_error}` : '';
-    if (o.last_cause === 'config') return `octobot: needs fixing${why} (check [forge.octobot] and the key on your GitHub account; polling normally)`;
-    return `octobot: reconnecting${why}${o.retry_at ? `, retry ${new Date(o.retry_at).toLocaleTimeString()}` : ''}; polling normally`;
-  }
   const tip = $derived(
-    forges
-      .map((f) => [
-        `${f.id} (${f.host})${f.me ? ` as @${f.me}` : ''}: ${f.pr_count} open PRs, ${f.interval_secs === 0 ? 'manual sync (Refresh)' : `every ${f.interval_secs}s`}`,
-        f.rate_limit ? `rate limit ${f.rate_limit.remaining}/${f.rate_limit.limit}${f.rate_limit.reset ? `, resets ${new Date(f.rate_limit.reset).toLocaleTimeString()}` : ''}` : '',
-        f.last_error ? `last error: ${f.last_error}` : '',
-        octobotTip(f),
-        ...f.poll_errors.map((e) => `${e.pr}: ${e.message}`),
-      ].filter(Boolean).join('\n'))
-      .join('\n\n') + '\n\nClick to poll now',
+    [
+      sync.syncedAt ? `Synced ${agoText(relTime(sync.syncedAt, ui.now))}` : sync.neverSynced ? 'Not synced yet' : '',
+      rate ? `${rate.remaining.toLocaleString()}/${rate.limit.toLocaleString()} API calls left` : '',
+    ].filter(Boolean).join(' · ')
+    + (errors ? `\n${errors} sync error${errors === 1 ? '' : 's'}` : '')
+    + (octoConfig ? '\noctobot: needs config fix' : octoDown ? '\noctobot: reconnecting' : '')
+    + '\nClick for forge status and recent events',
   );
 </script>
 
 {#if forges.length}
-  <button class="fc ghost" class:bad class:warn={!bad && errors > 0} title={tip} onclick={() => void pollNow()} aria-label="Forge status; click to poll now">
+  <button class="fc ghost" class:bad class:warn={!bad && errors > 0} title={tip} onclick={openForge} aria-label="Forge status and recent events">
     <span class="d" class:spin={polling}></span>
     {#if full}
       <span>{forges.map((f) => f.id).join(', ')}</span>

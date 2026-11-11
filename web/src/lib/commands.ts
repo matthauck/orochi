@@ -2,7 +2,7 @@
 
 import { stepTargets } from './comments';
 import {
-  api, cancelEditor, currentTask, openRules, openRepos, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
+  api, cancelEditor, currentTask, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
@@ -77,7 +77,7 @@ export const fileCtl = () => (inDiff() ? diffCtl : inPrFiles() ? prFilesCtl : nu
  * Decided from the tab state, not from the diff handlers, so it is stable while a diff view is still mounting.
  */
 export const inDomFindView = () => {
-  if (!(ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen)) return false;
+  if (!(ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen || ui.forgeOpen)) return false;
   if (inDiff()) return false;
   if (inPrView() && ui.prTab === 'files') return false;
   return true;
@@ -103,7 +103,7 @@ export function activeScopes(): Scope[] {
   if (ui.reposOpen) s.push('repos');
   if (ui.focus === 'list') s.push('list');
   if (ui.prRef && !ui.taskId) s.push('pr');
-  if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen)) {
+  if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen || ui.forgeOpen)) {
     if (ui.taskId && ui.tab === 'diff') s.push('diff');
     s.push('pane');
   }
@@ -299,6 +299,7 @@ export const COMMANDS: Command[] = [
   { id: 'author.mute', title: 'Mute / unmute PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'mute') },
   { id: 'author.priority', title: 'Toggle priority for PR author', category: 'Inbox', when: () => !!focusedAuthor(), run: () => void toggleTag(focusedAuthor()!, 'priority') },
   // ---- M4: rules ----
+  { id: 'view.forge', title: 'Go to Forge', label: 'Forge', category: 'Forge', run: openForge },
   { id: 'view.repos', title: 'Go to Repos', label: 'Repos', category: 'Repos', run: openRepos },
   { id: 'rules.open', title: 'Go to Rules', label: 'Rules', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },

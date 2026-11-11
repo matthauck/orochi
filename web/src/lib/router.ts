@@ -1,5 +1,5 @@
 // Hash routes for deep links (also used by ntfy notifications, docs/api-m3.md "Notifications").
-//   #/inbox   #/task/<id>[/diff|/pr]   #/pr/<forge>/<owner>/<repo>/<number>   #/rules   #/repos
+//   #/inbox   #/task/<id>[/diff|/pr]   #/pr/<forge>/<owner>/<repo>/<number>   #/rules   #/repos   #/forge
 
 import type { Tab } from './tabs';
 import type { PrRef } from './types';
@@ -11,6 +11,7 @@ export type Route =
   | { kind: 'pr'; ref: PrRef }
   | { kind: 'rules' }
   | { kind: 'repos' }
+  | { kind: 'forge' }
   | { kind: 'none' };
 
 export function parseHash(hash: string): Route {
@@ -30,6 +31,7 @@ export function parseHash(hash: string): Route {
   }
   if (seg[0] === 'rules' && seg.length === 1) return { kind: 'rules' };
   if (seg[0] === 'repos' && seg.length === 1) return { kind: 'repos' };
+  if (seg[0] === 'forge' && seg.length === 1) return { kind: 'forge' };
   if (seg[0] === 'pr' && seg.length === 5) {
     const number = Number(seg[4]);
     if (seg[1] && seg[2] && seg[3] && Number.isInteger(number) && number > 0) {
@@ -45,6 +47,7 @@ export function formatRoute(r: Route): string {
     case 'inbox': return '#/inbox';
     case 'rules': return '#/rules';
     case 'repos': return '#/repos';
+    case 'forge': return '#/forge';
     case 'task': return r.tab === 'diff' || r.tab === 'pr' ? `#/task/${e(r.id)}/${r.tab}` : `#/task/${e(r.id)}`;
     case 'pr': return `#/pr/${e(r.ref.forge)}/${e(r.ref.owner)}/${e(r.ref.repo)}/${r.ref.number}`;
     default: return '';

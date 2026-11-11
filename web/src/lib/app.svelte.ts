@@ -87,6 +87,8 @@ export const ui = $state({
   reposOpen: false,
   /** Set by `repo.add`; the Repos page opens and focuses its add-by-URL input, then clears it. */
   reposAdd: false,
+  /** The Forge page is open in the pane. */
+  forgeOpen: false,
   /** M3: show the "Snoozed" section in the inbox. */
   showSnoozed: lsGet('orch.showSnoozed') === '1',
   /** M3: snooze picker modal. */
@@ -679,6 +681,7 @@ export async function refetchIgnoring() {
 export function currentRoute(): Route {
   if (ui.rulesOpen) return { kind: 'rules' };
   if (ui.reposOpen) return { kind: 'repos' };
+  if (ui.forgeOpen) return { kind: 'forge' };
   if (ui.prRef) return { kind: 'pr', ref: ui.prRef };
   if (ui.taskId) return { kind: 'task', id: ui.taskId, tab: ui.tab };
   return { kind: 'none' };
@@ -710,7 +713,7 @@ export function applyRoute(r: Route) {
 
 /** Pick a list mode that actually contains the opened item (deep links, history). */
 function revealRoute(r: Route) {
-  if (r.kind === 'none' || r.kind === 'inbox' || r.kind === 'rules' || r.kind === 'repos') return;
+  if (r.kind === 'none' || r.kind === 'inbox' || r.kind === 'rules' || r.kind === 'repos' || r.kind === 'forge') return;
   if (indexForRoute(items(), r) >= 0) return;
   const candidates: ListMode[] = r.kind === 'task' ? ['inbox', 'tasks'] : ['inbox', 'prs'];
   for (const m of candidates) {
@@ -739,6 +742,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
   ui.prRef = null;
   ui.rulesOpen = false;
   ui.reposOpen = false;
+  ui.forgeOpen = false;
   switch (r.kind) {
     case 'task':
       if (prev.kind !== 'task' || prev.id !== r.id) {
@@ -767,13 +771,16 @@ export function navigate(r: Route, opts: NavOpts = {}) {
       ui.reposOpen = true;
       void refreshRepos();
       break;
+    case 'forge':
+      ui.forgeOpen = true;
+      break;
     case 'inbox':
       setListMode('inbox');
       break;
     default:
       break;
   }
-  const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'rules' || r.kind === 'repos';
+  const pane = r.kind === 'task' || r.kind === 'pr' || r.kind === 'rules' || r.kind === 'repos' || r.kind === 'forge';
   ui.mobilePane = pane;
   ui.focus = pane && (opts.focusPane ?? true) ? 'pane' : 'list';
   if (opts.reveal) revealRoute(r);
@@ -1426,6 +1433,7 @@ function onRepoFailed(repo: Repo) {
 }
 
 export const openRepos = () => navigate({ kind: 'repos' });
+export const openForge = () => navigate({ kind: 'forge' });
 /** Reload the repo list (the Repos page does this on open; live updates come over the socket). */
 export async function refreshRepos() {
   try {
