@@ -28,13 +28,15 @@ You need Rust (recent stable), Node 20+, `git`, `make`, and [Claude Code](https:
 
 ```sh
 git clone https://github.com/matthauck/orochi && cd orochi
-make install          # puts `orochi` in ~/.local/bin and the web UI under ~/.local/share/orochi
-orochi doctor         # checks your setup
-orochi daemon         # start the daemon in the background
-make install-mac-app  # macOS: builds Orochi.app and copies it to ~/Applications
+make install               # puts `orochi` in ~/.local/bin and the web UI under ~/.local/share/orochi
+orochi service install     # then run the command it prints: starts the daemon now and at every login
+orochi doctor              # checks your setup
+make install-mac-app       # macOS: builds Orochi.app and copies it to ~/Applications
 ```
 
-Open **Orochi** from Spotlight or the Dock; it finds the daemon and signs in by itself. Not on a Mac? `orochi open --app` opens the web UI in its own chromeless Chrome, Edge or Brave window, and plain `orochi open` uses your browser. To have the daemon start at login, run `orochi service install` and the command it prints. More in [docs/apps.md](docs/apps.md).
+Open **Orochi** from Spotlight or the Dock; it finds the daemon and signs in by itself. Not on a Mac? `orochi open --app` opens the web UI in its own chromeless Chrome, Edge or Brave window, and plain `orochi open` uses your browser. More in [docs/apps.md](docs/apps.md).
+
+**Updating:** `git pull --rebase && make update` reinstalls and restarts the daemon, first waiting for running sub-work to finish. Open windows reload themselves.
 
 Then add a repo and give it work:
 
