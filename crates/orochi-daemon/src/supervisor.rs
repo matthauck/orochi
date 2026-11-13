@@ -68,21 +68,34 @@ pub struct SessionHandle {
     /// Takes precedence over the `orochi-status:` line when the turn ends; cleared when a new
     /// turn begins or a steered message is written mid-turn.
     tool_status: Mutex<Option<(AgentStatus, String)>>,
+    /// `findings` of that `set_status` call (review tasks: how many problems were reported).
+    tool_findings: Mutex<Option<u64>>,
 }
 
 impl SessionHandle {
     /// Remember the `set_status` tool's verdict for the current turn.
-    pub(crate) fn set_tool_status(&self, status: AgentStatus, reason: String) {
+    pub(crate) fn set_tool_status(
+        &self,
+        status: AgentStatus,
+        reason: String,
+        findings: Option<u64>,
+    ) {
         *lock(&self.tool_status) = Some((status, reason));
+        *lock(&self.tool_findings) = findings;
     }
 
     /// Forget the pending tool verdict (a new turn began, or a steered message made it stale).
     pub(crate) fn clear_tool_status(&self) {
         *lock(&self.tool_status) = None;
+        *lock(&self.tool_findings) = None;
     }
 
     fn take_tool_status(&self) -> Option<(AgentStatus, String)> {
         lock(&self.tool_status).take()
+    }
+
+    fn take_tool_findings(&self) -> Option<u64> {
+        lock(&self.tool_findings).take()
     }
 
     pub fn running(&self) -> bool {
@@ -157,13 +170,14 @@ impl AppState {
         session_id: &SessionId,
         status: AgentStatus,
         reason: String,
+        findings: Option<u64>,
     ) -> ApiResult<()> {
         let session = self.store.get_session(session_id).await?;
         let handle = self
             .session_handle(&session.task_id)
             .filter(|h| h.session_id == *session_id)
             .ok_or_else(|| ApiError::NotFound("session is not live".into()))?;
-        handle.set_tool_status(status, reason);
+        handle.set_tool_status(status, reason, findings);
         Ok(())
     }
 
@@ -262,6 +276,7 @@ impl AppState {
             restart_pending: AtomicBool::new(false),
             held: Mutex::new(Vec::new()),
             tool_status: Mutex::new(None),
+            tool_findings: Mutex::new(None),
         });
         lock(&self.sessions).insert(task.id.clone(), handle.clone());
         let runner = Runner {
@@ -1713,6 +1728,7 @@ impl Runner {
         };
         let final_text = self.last_final.take();
         let tool_status = self.handle.take_tool_status();
+        let findings = self.handle.take_tool_findings();
         if st == AgentState::Idle {
             // The linked PR follows the branch the worktree has checked out now.
             if let Err(e) = self.state.follow_branch(&tid).await {
@@ -1724,7 +1740,7 @@ impl Runner {
                     st = AgentState::WaitingInput;
                 }
                 if status == AgentStatus::Done {
-                    self.record_ship_state(&tid).await;
+                    self.record_ship_state(&tid, findings).await;
                 }
             }
         }
@@ -1745,9 +1761,9 @@ impl Runner {
     /// A non-review task that ended a turn `done`: record whether its work still has to reach
     /// GitHub (uncommitted/unpushed changes, or pushed but no PR). Local git only; any error
     /// leaves no ship state ("ready for review").
-    async fn record_ship_state(&self, tid: &TaskId) {
+    async fn record_ship_state(&self, tid: &TaskId, findings: Option<u64>) {
         let store = &self.state.store;
-        let ship = match self.compute_ship_state(tid).await {
+        let ship = match self.compute_ship_state(tid, findings).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::debug!(%tid, error = %e, "ship state check failed");
@@ -1762,12 +1778,16 @@ impl Runner {
     async fn compute_ship_state(
         &self,
         tid: &TaskId,
+        findings: Option<u64>,
     ) -> Result<Option<orochi_core::ShipState>, Box<dyn std::error::Error + Send + Sync>> {
         use orochi_core::ShipState;
         let store = &self.state.store;
         let task = store.get_task(tid).await?;
         if task.kind == orochi_core::TaskKind::Review {
-            return Ok(None);
+            // A review that found nothing: the PR waits for my approval (the task view drops
+            // this once I have approved).
+            return Ok((findings == Some(0) && task.pr_number.is_some())
+                .then_some(ShipState::ReadyToApprove));
         }
         // Only slot tasks have a worktree of their own to inspect.
         let Some(slot) = store.slot_for_task(tid).await? else {

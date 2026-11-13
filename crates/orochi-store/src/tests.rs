@@ -1452,6 +1452,74 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
 }
 
 #[tokio::test]
+async fn ready_to_approve_holds_until_i_approve_and_stays_in_the_inbox() {
+    let (s, repo) = setup().await;
+    let mut nt = NewTask::new(repo.id.clone(), "review", TaskKind::Review);
+    nt.pr_number = Some(9);
+    let t = s.create_task(&nt).await.unwrap();
+    let sess = s.create_session(&t.id, "claude").await.unwrap();
+    s.update_session_state(&sess.id, AgentState::Idle)
+        .await
+        .unwrap();
+    s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
+        .await
+        .unwrap();
+    s.set_ship_state(&t.id, Some(ShipState::ReadyToApprove))
+        .await
+        .unwrap();
+    s.set_forge_state(&ForgeState {
+        forge: "github".into(),
+        me: Some("Me".into()),
+        notifications_since: None,
+    })
+    .await
+    .unwrap();
+    let name = repo.full_name.clone().unwrap();
+    let (owner, rname) = name.split_once('/').unwrap();
+    let p = mk_pr(owner, rname, 9, "alice", PrRole::Reviewer);
+    let put = |detail: serde_json::Value| {
+        let (s, p) = (s.clone(), p.clone());
+        async move {
+            s.upsert_pr_from_poll(&PrRow { pr: p, detail }, false)
+                .await
+                .unwrap();
+        }
+    };
+    let review = |author: &str, state: &str, at: &str| json!({"id": 1, "author": author, "state": state, "body": "", "submitted_at": at, "commit_id": null});
+    // My earlier change request, and someone else's approval: still mine to approve.
+    put(json!({"reviews": [
+        review("me", "changes_requested", "2026-01-01T00:00:00Z"),
+        review("bob", "approved", "2026-01-03T00:00:00Z"),
+    ]}))
+    .await;
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.ship_state, Some(ShipState::ReadyToApprove));
+    assert_eq!(
+        serde_json::to_value(&v).unwrap()["ship_state"],
+        "ready_to_approve"
+    );
+    let inbox = s.inbox().await.unwrap();
+    let item = inbox
+        .iter()
+        .find(|i| i.task_id.as_ref() == Some(&t.id))
+        .expect("in the inbox");
+    assert_eq!(item.reason.as_deref(), Some("ready_to_approve"));
+    // I approved: nothing left to do.
+    put(json!({"reviews": [
+        review("me", "changes_requested", "2026-01-01T00:00:00Z"),
+        review("ME", "approved", "2026-01-04T00:00:00Z"),
+    ]}))
+    .await;
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+    assert!(s
+        .inbox()
+        .await
+        .unwrap()
+        .iter()
+        .all(|i| i.task_id.as_ref() != Some(&t.id) || i.pr.is_some()));
+}
+
+#[tokio::test]
 async fn ship_state_roundtrips_and_clears_with_status() {
     let (s, repo) = setup().await;
     let t = mk_task(&s, &repo, "t").await;

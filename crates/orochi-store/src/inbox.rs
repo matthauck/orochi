@@ -113,9 +113,17 @@ impl Store {
                 continue;
             }
             let v = r.view;
-            // Only things I must act on: a pending permission, a question, or an error.
-            // Idle / stopped / no-session tasks stay on the task list, not the inbox.
+            // Only things I must act on: a pending permission, a question, an error, or a
+            // review with no findings whose PR waits for my approval. Other idle / stopped /
+            // no-session tasks stay on the task list, not the inbox.
+            let to_approve = v.ship_state == Some(orochi_core::ShipState::ReadyToApprove)
+                && v.agent_status == Some(orochi_core::AgentStatus::Done)
+                && matches!(
+                    v.agent_state,
+                    Some(AgentState::Idle) | Some(AgentState::Stopped)
+                );
             if v.pending_permissions == 0
+                && !to_approve
                 && !matches!(
                     v.agent_state,
                     Some(AgentState::WaitingInput) | Some(AgentState::Errored)
@@ -158,13 +166,17 @@ impl Store {
                 InboxKind::TurnFinished
             };
             let since: Timestamp = v.waiting_since.unwrap_or(v.task.updated_at);
-            items.push(base(
+            let mut item = base(
                 InboxId(v.task.id.0.clone()),
                 kind,
                 None,
                 v.task.title.clone(),
                 since,
-            ));
+            );
+            if to_approve {
+                item.reason = Some("ready_to_approve".into());
+            }
+            items.push(item);
         }
         Ok(items)
     }

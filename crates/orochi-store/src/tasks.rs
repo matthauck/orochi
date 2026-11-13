@@ -206,7 +206,16 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
   (SELECT p.ci_state FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
-     LIMIT 1) AS pr_ci
+     LIMIT 1) AS pr_ci,
+  -- My latest decisive review (approved / changes requested / dismissed) of the linked PR.
+  (SELECT json_extract(j.value, '$.state') FROM prs p
+     JOIN forge_state f ON f.forge = p.forge, json_each(p.detail, '$.reviews') j
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND f.me IS NOT NULL AND lower(json_extract(j.value, '$.author')) = lower(f.me)
+       AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested', 'dismissed')
+     ORDER BY json_extract(j.value, '$.submitted_at') DESC
+     LIMIT 1) AS pr_my_review
 FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
@@ -257,6 +266,16 @@ fn view_from_row(
                 // A merged PR ends the task's story, whatever was stored.
                 _ if r.try_get::<Option<String>, _>("pr_state")?.as_deref() == Some("merged") => {
                     Some(orochi_core::ShipState::Merged)
+                }
+                // A review with no findings waits for my approval until I approve (or the PR
+                // closes).
+                Some(orochi_core::ShipState::ReadyToApprove)
+                    if r.try_get::<Option<String>, _>("pr_state")?
+                        .is_some_and(|st| st != "open")
+                        || r.try_get::<Option<String>, _>("pr_my_review")?.as_deref()
+                            == Some("approved") =>
+                {
+                    None
                 }
                 // Waiting on review: merge conflicts come first, then failing CI, then
                 // requested changes, then an approval.

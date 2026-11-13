@@ -78,7 +78,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 42 } ,   // null for task items
   "author": "alice",                    // PR author, null for task items
   "author_tags": ["priority"],          // [] for task items
-  "reason": "changes_requested"         // PR items only: changes_requested | ci_failed | approved | activity | review_requested | team_review_requested | new_activity ; null for task items
+  "reason": "changes_requested"         // PR items: changes_requested | ci_failed | approved | activity | review_requested | team_review_requested | new_activity ; task items: null, or ready_to_approve (docs/api.md "Ready to approve")
   "from_teammate": true,                // team_review_requests only, omitted when false: the PR author is a member of one of the requested teams that I am also in
   "teams": ["core"],                    // team_review_requests only, omitted when empty: the requested teams that are mine (sorted)
   "draft": true                         // PR items only, omitted when false: the PR is a draft (clients hide these unless the filter has `is:draft`)

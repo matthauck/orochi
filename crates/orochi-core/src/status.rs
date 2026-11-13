@@ -43,6 +43,10 @@ pub enum ShipState {
     /// The task's linked PR is merged. Derived like `approved`, whatever the stored state or the
     /// agent's status: it is the end of the line.
     Merged,
+    /// A review task whose agent finished with no findings (`set_status` `findings: 0`): the
+    /// PR is waiting for my approval. Stored at the turn end; cleared in the task view once my
+    /// latest decisive review of the PR is an approval, or the PR is no longer open.
+    ReadyToApprove,
 }
 
 impl ShipState {
@@ -56,6 +60,7 @@ impl ShipState {
             "changes_requested" => Some(Self::ChangesRequested),
             "conflicts" => Some(Self::Conflicts),
             "merged" => Some(Self::Merged),
+            "ready_to_approve" => Some(Self::ReadyToApprove),
             _ => None,
         }
     }
@@ -70,6 +75,7 @@ impl ShipState {
             Self::ChangesRequested => "changes_requested",
             Self::Conflicts => "conflicts",
             Self::Merged => "merged",
+            Self::ReadyToApprove => "ready_to_approve",
         }
     }
 }

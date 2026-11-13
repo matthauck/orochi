@@ -48,6 +48,8 @@ describe('taskSignal', () => {
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'conflicts' }))).toMatchObject({ text: 'merge conflict', tone: 'err' });
     expect(taskSignal(t({ agent_status: 'done', ship_state: 'changes_requested' }))).toMatchObject({ text: 'changes requested', tone: 'warn' });
     expect(taskSignal(t({ agent_status: 'done', kind: 'review', ship_state: 'unpushed' }))!.text).toBe('review submitted');
+    // A review with no findings: approving is up to me.
+    expect(taskSignal(t({ agent_status: 'done', kind: 'review', ship_state: 'ready_to_approve' }))).toMatchObject({ text: 'ready to approve', tone: 'warn' });
     expect(taskSignal(t({ agent_status: 'needs_input', ship_state: 'no_pr', agent_state: 'waiting_input' }))!.text).toBe('waiting for you');
     expect(taskSignal(t({ agent_status: 'needs_input', kind: 'review' }))!.text).toBe('waiting for you');
     expect(taskSignal(t({ agent_status: 'done', pending_permissions: 1 }))!.text).toBe('needs approval');

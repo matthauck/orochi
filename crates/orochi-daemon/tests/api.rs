@@ -3769,6 +3769,60 @@ async fn set_status_pending_is_cleared_by_a_steered_message() {
     assert!(e.task(&tid).await.get("agent_status").is_none());
 }
 
+/// A review that reports no findings leaves its task "ready to approve".
+#[tokio::test]
+async fn review_with_no_findings_is_ready_to_approve() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let probe = fake.clone();
+    let e = setup_with(fake, 2).await;
+    let r = e.add_repo().await;
+    let rid = r["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "review it", "kind": "review"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("task running", || async {
+        e.task(&tid).await["agent_state"] == "running" && !probe.sent().is_empty()
+    })
+    .await;
+    e.store
+        .update_task(
+            &TaskId(tid.clone()),
+            &orochi_store::TaskPatch {
+                pr_number: Some(Some(3)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    // Lenient about the type: a numeric string counts.
+    let (st, v) = e
+        .post(
+            "/internal/status",
+            json!({"session_id": session.id, "status": "done", "reason": "looks good", "findings": "0"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    probe.end_turns();
+    wait_for("turn settled", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let v = e.task(&tid).await;
+    assert_eq!(v["agent_status"], "done", "{v}");
+    assert_eq!(v["ship_state"], "ready_to_approve", "{v}");
+}
+
 fn working_turn() -> Vec<HarnessEvent> {
     // Streams some text and never ends on its own: the turn stays "running" until the test
     // calls `fake.end_turns()` or interrupts.

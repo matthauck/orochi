@@ -10,7 +10,9 @@ export type AgentState =
   | 'stopped';
 export type AgentStatus = 'needs_input' | 'done' | 'blocked' | 'waiting';
 /** On a `done` work task: the work is not on GitHub yet. */
-export type ShipState = 'unpushed' | 'no_pr' | 'in_review' | 'approved' | 'ci_failed' | 'changes_requested' | 'conflicts' | 'merged';
+export type ShipState = 'unpushed' | 'no_pr' | 'in_review' | 'approved' | 'ci_failed' | 'changes_requested' | 'conflicts' | 'merged'
+  /** A review task with no findings: the PR waits for my approval (dropped once I approve). */
+  | 'ready_to_approve';
 export type TaskKind = 'work' | 'review' | 'triage' | 'scratch';
 export type SlotState = 'free' | 'leased' | 'dirty';
 export type Decision = 'allow' | 'deny';
