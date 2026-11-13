@@ -27,3 +27,4 @@ chrono.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+orochi-store.workspace = true

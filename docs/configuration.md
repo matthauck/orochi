@@ -15,7 +15,15 @@ repos_layout = "host"            # default; or "flat"
 
 `orochi repo add` clones each repo to `<repos_root>/<host>/<owner>/<repo>` (a bare clone in `.bare/` plus the worktree pool under `wt/`); `~` is expanded. With `repos_layout = "flat"` it clones to `<repos_root>/<repo>` instead; when that directory already belongs to another repo (a registered repo of a different remote, or any directory that is not a clone of this remote) it uses `<repos_root>/<repo>-<owner>`, and `<repos_root>/<repo>-<owner>-<host>` if that is taken too (a `/` in a nested owner becomes `-`). Both values are read each time a repo is added, so `orochi config reload` is enough to change them.
 
-Repos already added keep the path they were added with; changing `repos_root` or `repos_layout` does not move them. A clone still pending when you change `repos_root` so that its path is no longer under it fails with "repos_root changed since the repo was added". To adopt existing clones under a root, `POST /api/repos/discover` scans `repos_root` (or a given path) for bare layouts of either kind and imports them ([api.md](api.md#post-apirepos-discover)): `<host>/<owner>/<repo>` takes the name from the path, a flat `<dir>` from the bare repo's `origin` remote.
+Repos already added keep the path they were added with; changing `repos_root` or `repos_layout` does not move them by itself, but `orochi repo move` does:
+
+- **Switching `repos_layout`** (e.g. to `"flat"`): `orochi repo move <name>` moves one repo to where the current layout puts it; `orochi repo move --all` does every repo.
+- **Changing `repos_root`**: edit it, run `orochi config reload`, then `orochi repo move --all --dry-run` to see the plan and `orochi repo move --all` to carry it out. Each repo goes to its place under the *new* root (with the current `repos_layout`); where it is now does not matter, only the destination has to be inside `repos_root`. Repos are moved one at a time; a repo that cannot move right now (a session at work, still cloning, the destination taken, another filesystem) is skipped with the reason, and the run stops at the first move that fails. Repos already in place are left alone, so the command can simply be run again.
+- `orochi repo move <name> <path>` picks the directory yourself (inside `repos_root`).
+
+The clone is renamed, never copied: a destination on another filesystem (a different volume than the repo's current directory) is refused up front, before anything is touched; move such a repo by hand or pick a root on the same volume. The move repairs git's worktree links, updates the paths orochi stores and renames Claude Code's per-directory session history, so tasks resume in the new place. It is refused while one of the repo's sessions is at work; idle session processes are stopped first and resume on their next message ([api.md](api.md#post-apirepos-idmove)).
+
+A clone still pending when you change `repos_root` so that its path is no longer under it fails with "repos_root changed since the repo was added". To adopt existing clones under a root, `POST /api/repos/discover` scans `repos_root` (or a given path) for bare layouts of either kind and imports them ([api.md](api.md#post-apirepos-discover)): `<host>/<owner>/<repo>` takes the name from the path, a flat `<dir>` from the bare repo's `origin` remote.
 
 ## Permission mode, model and effort
 

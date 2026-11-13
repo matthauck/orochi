@@ -9,6 +9,8 @@ orochi daemon                             # start in the background (logs: <data
 orochi open                               # open the web UI with your token (--app: in its own app window)
 orochi token --url                        # print the UI URL with the token
 orochi repo add <git-url>                 # register a repo; orochi repo list; orochi repo remove <name>
+orochi repo move <name> [<path>]          # move its clone under repos_root (default: where repos_layout puts it)
+orochi repo move --all [--dry-run]        # after changing repos_root / repos_layout: move every repo not in its place
 orochi task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] [--worktree] "<prompt>"
 orochi task set <task> [--mode <m>] [--model <m>] [--effort <e>] [--clear mode|model|effort]   # applies from the next turn
 orochi task list [--all | --archived]

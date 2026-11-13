@@ -304,6 +304,27 @@ enum RepoCommand {
         #[arg(long)]
         delete_files: bool,
     },
+    /// Move a repo's clone (bare repo + worktrees) to another directory under repos_root.
+    /// Without a path: where the current `repos_layout` puts it (e.g. to switch to "flat").
+    /// Refused while one of its sessions is at work; idle ones are stopped and resume there.
+    Move {
+        /// Repo name, owner/name or id.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        repo: Option<String>,
+        /// New directory (absolute, or relative to the current directory; `~/` is expanded by
+        /// the daemon).
+        #[arg(conflicts_with = "all")]
+        path: Option<String>,
+        /// Move every repo that is not where `repos_layout` puts it.
+        #[arg(long)]
+        all: bool,
+        /// Only show where it would go.
+        #[arg(long)]
+        dry_run: bool,
+        /// Move even when slots are leased by plain `claude` sessions.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1087,6 +1108,37 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
                 println!("removed {repo} ({id}); its clone is still on disk");
             }
         }
+        RepoCommand::Move {
+            repo,
+            path,
+            all,
+            dry_run,
+            force,
+        } => {
+            if all {
+                return move_all_repos(&client, dry_run, force).await;
+            }
+            let Some(repo) = repo else {
+                bail!("name a repo, or pass --all");
+            };
+            let id = resolve_repo(&client, &repo).await?;
+            let mut body = json!({"force": force, "dry_run": dry_run});
+            if let Some(p) = path {
+                let p = if !p.starts_with('~') && !std::path::Path::new(&p).is_absolute() {
+                    std::env::current_dir()?
+                        .join(p)
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    p
+                };
+                body["path"] = json!(p);
+            }
+            let v = client
+                .call("POST", &format!("/api/repos/{id}/move"), Some(body))
+                .await?;
+            print_move(&v, &move_label(&v["repo"]));
+        }
         RepoCommand::List => {
             let v = client.call("GET", "/api/repos", None).await?;
             for r in v.as_array().into_iter().flatten() {
@@ -1107,6 +1159,94 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
                     r["default_branch"].as_str().unwrap_or(""),
                     r["remote_url"].as_str().unwrap_or(""),
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn move_label(r: &Value) -> String {
+    r["full_name"]
+        .as_str()
+        .or(r["name"].as_str())
+        .unwrap_or("?")
+        .to_string()
+}
+
+/// One `RepoMove` answer: moved, would move (dry run) or already in place; plus its warnings.
+fn print_move(v: &Value, name: &str) {
+    let (from, to) = (
+        v["from"].as_str().unwrap_or("?"),
+        v["to"].as_str().unwrap_or("?"),
+    );
+    if v["moved"].as_bool() == Some(true) {
+        println!("moved {name}: {from} -> {to}");
+    } else if from != to {
+        println!("would move {name}: {from} -> {to}");
+    } else {
+        println!("{name} is already at {from}");
+    }
+    for w in v["warnings"].as_array().into_iter().flatten() {
+        eprintln!("  warning: {}", w.as_str().unwrap_or(""));
+    }
+}
+
+/// `orochi repo move --all`: plan every repo with a dry run (repos that cannot move, e.g. busy
+/// or cross-device, are skipped with the reason), then move the planned ones one at a time,
+/// stopping at the first failure.
+async fn move_all_repos(client: &DaemonClient, dry_run: bool, force: bool) -> anyhow::Result<()> {
+    let repos = client.call("GET", "/api/repos", None).await?;
+    let mut plan: Vec<(String, String)> = Vec::new();
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut in_place = 0;
+    for r in repos.as_array().into_iter().flatten() {
+        let name = move_label(r);
+        let Some(id) = r["id"].as_str() else { continue };
+        if let Some(state) = r["clone"]["state"].as_str() {
+            skipped.push((name, format!("clone {state}")));
+            continue;
+        }
+        let body = json!({"dry_run": true, "force": force});
+        match client
+            .call("POST", &format!("/api/repos/{id}/move"), Some(body))
+            .await
+        {
+            Ok(v) if v["from"] == v["to"] => in_place += 1,
+            Ok(v) => {
+                print_move(&v, &name);
+                plan.push((id.to_string(), name));
+            }
+            Err(e) => skipped.push((name, format!("{e:#}"))),
+        }
+    }
+    for (name, why) in &skipped {
+        println!("skip {name}: {why}");
+    }
+    if in_place > 0 {
+        println!(
+            "{in_place} repo{} already in place",
+            if in_place == 1 { "" } else { "s" }
+        );
+    }
+    if dry_run || plan.is_empty() {
+        if plan.is_empty() {
+            println!("nothing to move");
+        }
+        return Ok(());
+    }
+    for (i, (id, name)) in plan.iter().enumerate() {
+        let body = json!({"force": force});
+        match client
+            .call("POST", &format!("/api/repos/{id}/move"), Some(body))
+            .await
+        {
+            Ok(v) => print_move(&v, name),
+            Err(e) => {
+                let rest: Vec<&str> = plan[i + 1..].iter().map(|(_, n)| n.as_str()).collect();
+                if !rest.is_empty() {
+                    println!("not attempted: {}", rest.join(", "));
+                }
+                bail!("moving {name} failed: {e:#}");
             }
         }
     }

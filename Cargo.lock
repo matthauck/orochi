@@ -2262,6 +2262,7 @@ dependencies = [
  "orochi-core",
  "orochi-daemon",
  "orochi-harness",
+ "orochi-store",
  "orochi-tui",
  "reqwest",
  "serde",
