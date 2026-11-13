@@ -69,6 +69,25 @@ pub async fn rules_firings(
     ))
 }
 
+/// `GET /api/config/pr_commands` (docs/api.md).
+pub async fn pr_commands_get(
+    State(s): State<Arc<AppState>>,
+) -> ApiResult<Json<crate::config_write::PrCommandsView>> {
+    Ok(Json(s.pr_commands_view()))
+}
+
+/// `PUT /api/config/pr_commands`: edit those keys in `config.toml` and reload (docs/api.md).
+pub async fn pr_commands_put(
+    State(s): State<Arc<AppState>>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let patch: crate::config_write::PrCommandsPatch = parse_body(&body)?;
+    let (view, restart) = s.set_pr_commands(patch).await?;
+    let mut v = serde_json::to_value(view).map_err(|e| ApiError::Internal(e.to_string()))?;
+    v["restart_required"] = json!(restart);
+    Ok(Json(v))
+}
+
 /// `POST /api/config/reload`: re-read `config.toml` (docs/api.md).
 pub async fn config_reload(State(s): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     let restart = s.reload_config().await?;

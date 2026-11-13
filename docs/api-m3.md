@@ -183,13 +183,14 @@ Request: `{ "until": "2026-11-06T09:00:00Z", "until_activity": false }`. At leas
 Clears both snooze fields. `200 -> PrView` (no-op if not snoozed). Emits `pr_updated`, `inbox_changed`.
 
 ### `POST /api/prs/:forge/:owner/:repo/:number/task`  -- open a task for a PR
-Request: `{ "kind": "review", "prompt": "optional" }` (`kind`: `review` | `work`; `prompt` optional).
+Request: `{ "kind": "review", "prompt": "optional", "blank": false }` (`kind`: `review` | `work`; `prompt` optional; `blank: true` starts the session with no first message, so it waits for the user's; `blank` with a non-empty `prompt` is `400`).
 
 - Requires `repo_id != null` (else `409`, message says to register the repo) and no existing not-done task of the same kind linked to the PR (`409`, message names the task id; use `task_ids` in the PR to navigate).
 - Creates a task with `pr_number` set, title `Review owner/repo#42: <pr title>` (review) or `PR owner/repo#42: <pr title>` (work), leases a slot (queued if none is free, like `POST /api/tasks`), fetches `refs/pull/<n>/head` from `origin` into `refs/orochi/pr/<n>` and switches the slot to a local branch at that commit:
   - `review`: branch `<branch_prefix>/review-pr-<n>-<slug>`-style unique name (see `branch_prefix`), permission mode = `permission_modes.review`, else the global `permission_mode` (default `auto`).
   - `work`: branch = the PR's `head_ref` when it is a branch of the same repo, so pushes update the PR; permission mode = `permission_modes.work`/`permission_mode`.
-- Default prompt when none is given: for `review`, `[pr_commands] review` rendered for the PR (default `/review-pr <pr url>`, sent as a slash command); when that is set to `""`, a read-only review instruction that names the PR, base ref, and says to produce review findings without modifying files or posting anything; for `work` an instruction to continue work on the PR and address feedback. If the PR has open review feedback it is summarised into the prompt only for `work`.
+- Default prompt when none is given (and not `blank`): for `review`, `[pr_commands] review` with the PR URL (default `Review this PR: <pr url>`; `""` means that default); for `work`, `[pr_commands] respond` (default `Consider reviewer feedback in this PR: <pr url>`). Nothing from the PR (title, body, threads) is put in the message; see docs/api-m4.md "Agent prompts are static" for how the URL is appended. Sessions linked to a PR get the untrusted-input guidance in their system prompt.
+- `blank: true`: no first message. The transcript starts with a `system` note instead of a `user_message`; the session is spawned on the PR head and waits; the user's first `POST /api/tasks/:id/messages` is its first turn. The web/TUI `space w` ("work on this PR") uses `kind: "work", blank: true` when the PR has no open session.
 - `201 -> TaskView` (`pr_number` set, `kind` as requested). `404` unknown PR. `400` bad kind. A checkout failure (e.g. the ref is missing) is reported as a `system` transcript error entry and the session is `errored`, like other activation failures.
 
 ## People (author tags)

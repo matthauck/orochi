@@ -1369,6 +1369,18 @@ impl AppState {
     }
 }
 
+/// First message of a task opened for a PR ([`AppState::open_pr_task`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrTaskPrompt {
+    /// The `[pr_commands]` one-liner for the kind: `review` for review tasks, `respond` for
+    /// work tasks, with the PR URL.
+    Default,
+    /// This text, sent as is (empty = [`PrTaskPrompt::Default`]).
+    Text(String),
+    /// No first message: the session starts and waits for the user's.
+    Blank,
+}
+
 /// Who has a branch checked out in a repo's worktrees.
 pub(crate) enum BranchHolder {
     Nobody,
@@ -1384,7 +1396,7 @@ impl AppState {
         self: &Arc<Self>,
         key: &PrKey,
         kind: orochi_core::TaskKind,
-        prompt: Option<String>,
+        prompt: PrTaskPrompt,
     ) -> ApiResult<orochi_core::event::TaskView> {
         let row = self.store.get_pr_row(key).await?;
         let view = self.pr_view(row.pr.clone()).await?;
@@ -1409,59 +1421,52 @@ impl AppState {
         let pr = &row.pr;
         let name = format!("{}/{}#{}", key.owner, key.repo, key.number);
         let url = &pr.html_url;
-        // Prompts are static: nothing from the forge (title, body, threads) is spliced in; the
-        // agent reads it with `gh` (see `rules::agent_prompt`).
-        let (title, default_prompt) = match kind {
-            orochi_core::TaskKind::Review | orochi_core::TaskKind::Triage => (
-                format!("Review {name}: {}", pr.title),
-                crate::rules::agent_prompt(
-                    "Review this pull request. Its head is checked out in this worktree. Use `gh pr diff` \
-                     (or `git diff` against the base branch from `gh pr view --json baseRefName`) to see the change, \
-                     read the surrounding code, and look for bugs, risky changes and missing tests. \
-                     Report your findings with file and line references. This is a read-only review: \
-                     do not modify files, commit, push or post anything to the forge.",
-                    url,
-                    None,
-                    false,
-                ),
-            ),
-            _ => (
-                format!("PR {name}: {}", pr.title),
-                crate::rules::agent_prompt(
-                    "Continue work on this pull request. Its head is checked out on this branch. \
-                     Read the open review feedback with `gh`, address it and finish the change; \
-                     commit locally but do not push, the user will review the diff first.",
-                    url,
-                    None,
-                    false,
-                ),
-            ),
-        };
-        // `[pr_commands] review` (e.g. `/review-pr`) replaces the built-in review prompt when
-        // the user starts a review without one.
-        let review_cmd = self.config().pr_commands.review.clone();
-        let default_prompt = match kind {
-            orochi_core::TaskKind::Review if !review_cmd.trim().is_empty() => {
-                crate::rules::check_static_prompt(&review_cmd)
-                    .map_err(|e| ApiError::BadRequest(format!("[pr_commands] review: {e}")))?;
-                crate::rules::agent_prompt(&review_cmd, url, None, false)
+        let title = match kind {
+            orochi_core::TaskKind::Review | orochi_core::TaskKind::Triage => {
+                format!("Review {name}: {}", pr.title)
             }
-            _ => default_prompt,
+            _ => format!("PR {name}: {}", pr.title),
         };
-        let task = self
-            .create_task(crate::CreateTask {
-                repo_id,
-                title: Some(title),
-                prompt: prompt
-                    .filter(|p| !p.trim().is_empty())
-                    .unwrap_or(default_prompt),
-                kind: Some(kind),
-                pr_number: Some(key.number),
-                harness: None,
-                settings: Default::default(),
-                worktree: true,
-            })
-            .await?;
+        // Prompts are static: nothing from the forge (title, body, threads) is spliced in; the
+        // agent reads it with `gh` (see `rules::agent_prompt`). The defaults are the
+        // `[pr_commands]` one-liners (`Review this PR: <url>`).
+        let blank = matches!(prompt, PrTaskPrompt::Blank);
+        let first = match prompt {
+            PrTaskPrompt::Text(p) if !p.trim().is_empty() => p,
+            PrTaskPrompt::Blank => String::new(),
+            PrTaskPrompt::Text(_) | PrTaskPrompt::Default => {
+                let cmds = self.config().pr_commands.clone();
+                let (what, cmd) = match kind {
+                    orochi_core::TaskKind::Review | orochi_core::TaskKind::Triage => {
+                        ("review", cmds.review)
+                    }
+                    _ => ("respond", cmds.respond),
+                };
+                let cmd = match cmd.trim() {
+                    "" if what == "review" => orochi_core::config::DEFAULT_REVIEW.to_string(),
+                    "" => orochi_core::config::PrCommandsConfig::default().respond,
+                    _ => cmd,
+                };
+                crate::rules::check_static_prompt(&cmd)
+                    .map_err(|e| ApiError::BadRequest(format!("[pr_commands] {what}: {e}")))?;
+                crate::rules::agent_prompt(&cmd, url)
+            }
+        };
+        let req = crate::CreateTask {
+            repo_id,
+            title: Some(title),
+            prompt: first,
+            kind: Some(kind),
+            pr_number: Some(key.number),
+            harness: None,
+            settings: Default::default(),
+            worktree: true,
+        };
+        let task = if blank {
+            self.create_task_blank(req).await?
+        } else {
+            self.create_task(req).await?
+        };
         self.audit(
             "pr_task_opened",
             Some(task.task.id.as_str()),

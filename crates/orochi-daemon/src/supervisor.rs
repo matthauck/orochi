@@ -216,6 +216,14 @@ impl AppState {
             crate::worktrees::status_prompt(),
             crate::worktrees::COMMENT_HELP
         ));
+        if task.pr_number.is_some() {
+            // The first message is just `Review this PR: <url>`; the standing guidance for
+            // forge text lives here instead.
+            if let Some(p) = spec.append_system_prompt.as_mut() {
+                p.push_str("\n\n");
+                p.push_str(crate::worktrees::PR_SESSION_PROMPT);
+            }
+        }
         if let (Some(extra), Some(p)) = (extra_system, spec.append_system_prompt.as_mut()) {
             p.push_str("\n\n");
             p.push_str(extra);

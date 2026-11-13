@@ -66,6 +66,8 @@ pub struct AppState {
     pub(crate) queue_lock: tokio::sync::Mutex<()>,
     /// Serializes creating / updating the shared main checkouts.
     pub(crate) main_lock: tokio::sync::Mutex<()>,
+    /// One `PUT /api/config/pr_commands` edits config.toml at a time.
+    pub(crate) config_write_lock: tokio::sync::Mutex<()>,
     /// Serializes enter/exit-worktree calls (idempotent per task).
     pub(crate) enter_lock: tokio::sync::Mutex<()>,
     /// Serializes session process spawning.
@@ -146,6 +148,7 @@ impl AppState {
             snapshot_locks: Mutex::new(HashMap::new()),
             queue_lock: tokio::sync::Mutex::new(()),
             main_lock: tokio::sync::Mutex::new(()),
+            config_write_lock: tokio::sync::Mutex::new(()),
             enter_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),
             activating: Mutex::new(HashMap::new()),

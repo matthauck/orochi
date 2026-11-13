@@ -216,6 +216,10 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 
 `POST /api/config/reload` re-reads the config file the daemon started with (`OROCHI_CONFIG` / default path), validates it and swaps it in, rebuilds the notification hub and reloads rules. `200 -> { "applied": true, "restart_required": ["bind", ...] }`; `restart_required` names changed fields that only take effect after a restart (see docs/configuration.md "Reloading"). A parse or validation error returns `400` and the running config is kept. SIGHUP does the same.
 
+`GET /api/config/pr_commands` -> `{ "review": "Review this PR", "re_review": "...", "respond": "...", "ci_finished": "...", "defaults": { same four keys }, "path": "/home/me/.config/orochi/config.toml" | null }`: the running `[pr_commands]` values (docs/configuration.md), their defaults, and the file a `PUT` edits.
+
+`PUT /api/config/pr_commands` with any of `{ "review", "re_review", "respond", "ci_finished" }` (strings; other keys are `400`) sets those keys under `[pr_commands]` in the config file, keeping everything else in it (comments, order, other keys; the table is created when missing; the file keeps its permissions, a new file is `0600`), then reloads the config like `POST /api/config/reload`. Values are trimmed; `{{...}}` or a newline is `400`, as is an empty body. `""` turns a built-in rule off (`review`: back to the default). `409` when the daemon has no config file path. A reload error restores the old file and returns that error. `200 ->` the `GET` shape plus `restart_required`.
+
 ## Health
 
 ### `GET /api/health` (no auth)

@@ -70,6 +70,7 @@ struct Env {
     forge: FakeForge,
     remote: PathBuf,
     cfg_dir: PathBuf,
+    fake: Arc<FakeHarness>,
 }
 
 fn connector(forge: FakeForge) -> Connector {
@@ -132,13 +133,8 @@ async fn setup_with(rules_toml: &str, pr_commands: PrCommandsConfig) -> Env {
         url: base.clone(),
         web_dir: None,
     };
-    let state = AppState::new(
-        config,
-        store,
-        Arc::new(FakeHarness::new()),
-        TOKEN.into(),
-        info,
-    );
+    let fake = Arc::new(FakeHarness::new());
+    let state = AppState::new(config, store, fake.clone(), TOKEN.into(), info);
     tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
     let forge = FakeForge::new("me");
     state.register_forge(ForgeConfig::default(), connector(forge.clone()));
@@ -152,6 +148,7 @@ async fn setup_with(rules_toml: &str, pr_commands: PrCommandsConfig) -> Env {
         forge,
         remote,
         cfg_dir,
+        fake,
     }
 }
 
@@ -316,19 +313,24 @@ async fn rule_starts_review_agent_with_static_prompt() {
     let e = setup(PRE_REVIEW).await;
     let (tid, sid) = review_task_from_rule(&e).await;
 
-    // The static prompt reached the agent behind the safety preamble, with the PR's URL and the
-    // event, and none of the PR's own text.
+    // The static prompt reached the agent as a one-liner with the PR's URL and none of the
+    // PR's own text; the safety guidance is in the session's system prompt.
     let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
     let first = tr["entries"][0]["text"].as_str().unwrap();
-    assert!(first.contains("untrusted"), "{first}");
-    assert!(
-        first.contains("Please review this PR.\n\nPR: https://example.test/origin/proj/pull/1\nEvent: review_requested (open)"),
-        "{first}"
+    assert_eq!(
+        first,
+        "Please review this PR. https://example.test/origin/proj/pull/1"
     );
-    assert!(
-        !first.contains("PR 1") && !first.contains("carol"),
-        "{first}"
-    );
+    wait_for("session spawn", || async { !e.fake.specs().is_empty() }).await;
+    let system = e
+        .fake
+        .specs()
+        .last()
+        .unwrap()
+        .append_system_prompt
+        .clone()
+        .unwrap();
+    assert!(system.contains("untrusted"), "{system}");
     // Review tasks stay read-only.
     let (_, rules) = e.get("/api/rules").await;
     assert_eq!(rules[0]["fired_last_hour"], 1);
@@ -705,7 +707,7 @@ async fn builtin_ci_finished_wakes_only_a_task_whose_status_is_waiting() {
         user_messages(&e, &tid)
             .await
             .iter()
-            .any(|m| m.contains("CI finished on") && m.contains("failure"))
+            .any(|m| m == &format!("CI finished on this PR: {PR_URL}"))
     })
     .await;
 }
@@ -951,22 +953,31 @@ do = { notify = { title = "{{pr.title}}" } }
     use orochi_daemon::rules::agent_prompt;
     let url = "https://x/o/r/pull/7";
     assert_eq!(
-        agent_prompt(" /re-review-pr ", url, Some("pushed_to_pr"), true),
+        agent_prompt(" /re-review-pr ", url),
         "/re-review-pr https://x/o/r/pull/7"
     );
-    let plain = agent_prompt("Review it.", url, Some("review_submitted (approved)"), true);
-    assert!(plain.starts_with("You were started"), "{plain}");
-    assert!(
-        plain.contains(
-            "Review it.\n\nPR: https://x/o/r/pull/7\nEvent: review_submitted (approved)\n"
-        ),
-        "{plain}"
+    // One-liners: nothing but the text and the URL.
+    assert_eq!(
+        agent_prompt("Review this PR", url),
+        "Review this PR: https://x/o/r/pull/7"
     );
-    assert!(
-        plain.contains("gh pr view https://x/o/r/pull/7 --comments"),
-        "{plain}"
+    assert_eq!(
+        agent_prompt("Consider reviewer feedback in this PR", url),
+        "Consider reviewer feedback in this PR: https://x/o/r/pull/7"
     );
-    assert!(!agent_prompt("Review it.", url, None, false).starts_with("You were started"));
+    assert_eq!(
+        agent_prompt("Please review:", url),
+        "Please review: https://x/o/r/pull/7"
+    );
+    assert_eq!(
+        agent_prompt("Review it.", url),
+        "Review it. https://x/o/r/pull/7"
+    );
+    // A multi-line prompt file gets the URL on its own line.
+    assert_eq!(
+        agent_prompt("Line one.\nLine two.\n", url),
+        "Line one.\nLine two.\n\nhttps://x/o/r/pull/7"
+    );
 }
 
 #[tokio::test]
@@ -1092,4 +1103,82 @@ async fn respond_skips_when_the_branch_is_checked_out_outside_orochi() {
     );
     let (_, all) = e.get("/api/tasks").await;
     assert_eq!(all.as_array().unwrap().len(), 0, "{all}");
+}
+
+#[tokio::test]
+async fn pr_commands_are_edited_in_config_toml_and_reloaded() {
+    let e = setup_with("", PrCommandsConfig::default()).await;
+    // Without a config file there is nothing to edit.
+    let (st, v) = e.get("/api/config/pr_commands").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["review"], "Review this PR");
+    assert_eq!(
+        v["defaults"]["respond"],
+        "Consider reviewer feedback in this PR"
+    );
+    assert!(v["path"].is_null());
+    let (st, _) = e
+        .req(
+            "PUT",
+            "/api/config/pr_commands",
+            Some(json!({"review": "/x"})),
+        )
+        .await;
+    assert_eq!(st, 409);
+
+    // A config file of the test's own (never the user's real one).
+    let path = e.cfg_dir.join("config.toml");
+    let cur = e.state.config();
+    let text = format!(
+        "# mine\nrepos_root = {:?}\ndata_dir = {:?}\npool_size = 2\nbranch_prefix = \"tester\"\n\n[pr_commands]\nrespond = \"old\"  # keep this comment\ndebounce_secs = 7\n\n[rules]\nmax_per_hour = 5\nwatch_file = false\n",
+        cur.repos_root.display().to_string(),
+        cur.data_dir().display().to_string(),
+    );
+    std::fs::write(&path, &text).unwrap();
+    e.state
+        .set_config(orochi_core::Config::load(&path).unwrap());
+
+    // Bad values are refused and leave the file alone.
+    for bad in [
+        json!({}),
+        json!({"review": "{{pr.title}}"}),
+        json!({"review": "a\nb"}),
+        json!({"debounce_secs": 3}),
+    ] {
+        let (st, v) = e
+            .req("PUT", "/api/config/pr_commands", Some(bad.clone()))
+            .await;
+        assert_eq!(st, 400, "{bad} -> {v}");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    let (st, v) = e
+        .req(
+            "PUT",
+            "/api/config/pr_commands",
+            Some(json!({"respond": " /respond-pr ", "re_review": "Look again"})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["respond"], "/respond-pr");
+    assert_eq!(v["re_review"], "Look again");
+    assert_eq!(v["review"], "Review this PR");
+    assert_eq!(v["restart_required"], json!([]));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.starts_with("# mine\n"), "{saved}");
+    assert!(
+        saved.contains("respond = \"/respond-pr\"  # keep this comment"),
+        "{saved}"
+    );
+    assert!(saved.contains("debounce_secs = 7"), "{saved}");
+    // The built-in rules use the new values right away.
+    let (_, rules) = e.get("/api/rules").await;
+    let respond = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "respond to reviews on my PRs")
+        .unwrap();
+    assert_eq!(respond["do"]["wake_task"]["prompt"], "/respond-pr");
+    assert_eq!(e.state.config().pr_commands.debounce_secs, 7);
 }

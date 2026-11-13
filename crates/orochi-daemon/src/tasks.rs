@@ -90,6 +90,22 @@ impl AppState {
         if req.prompt.trim().is_empty() {
             return Err(ApiError::BadRequest("prompt must not be empty".into()));
         }
+        self.create_task_inner(req).await
+    }
+
+    /// [`Self::create_task`] without a first message (`req.prompt` is ignored): the session
+    /// starts and waits for the user's. Needs a title.
+    pub async fn create_task_blank(self: &Arc<Self>, mut req: CreateTask) -> ApiResult<TaskView> {
+        if req.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            return Err(ApiError::BadRequest(
+                "a task without a first message needs a title".into(),
+            ));
+        }
+        req.prompt = String::new();
+        self.create_task_inner(req).await
+    }
+
+    async fn create_task_inner(self: &Arc<Self>, req: CreateTask) -> ApiResult<TaskView> {
         let repo = self.store.get_repo(&req.repo_id).await?;
         if repo.clone.as_ref().map(|c| c.state) == Some(orochi_core::CloneState::Failed) {
             return Err(ApiError::BadRequest(format!(
@@ -131,20 +147,23 @@ impl AppState {
         let activation = self.begin_activation(&task.id);
         let phase = self.initial_start_phase(&task.repo_id).await;
         self.store.set_starting(&task.id, Some(phase));
-        let entry = self
-            .store
-            .append_transcript(
-                &task.id,
-                None,
-                TranscriptKind::UserMessage {
-                    text: req.prompt,
-                    queued: false,
-                    withdrawn: false,
-                    steered: false,
-                    attachments: vec![],
-                },
-            )
-            .await?;
+        // The first transcript entry is the first message (`first_prompt`). A blank task starts
+        // with a note instead, so a message the user sends while it starts is not taken for one.
+        let first = if req.prompt.trim().is_empty() {
+            TranscriptKind::System {
+                level: SystemLevel::Info,
+                text: "started without a first message; the session waits for yours".into(),
+            }
+        } else {
+            TranscriptKind::UserMessage {
+                text: req.prompt,
+                queued: false,
+                withdrawn: false,
+                steered: false,
+                attachments: vec![],
+            }
+        };
+        let entry = self.store.append_transcript(&task.id, None, first).await?;
         self.audit(
             "task_created",
             Some(task.id.as_str()),
@@ -374,13 +393,13 @@ impl AppState {
             Some(n) => format!("fetching PR #{n} into a worktree"),
             None => "preparing a worktree".to_string(),
         };
-        self.system_note(
-            &task.id,
-            Some(&session.id),
-            SystemLevel::Info,
-            format!("{what}; the first message is sent once it is ready…"),
-        )
-        .await;
+        let note = if self.first_prompt(&task.id).await?.is_some() {
+            format!("{what}; the first message is sent once it is ready…")
+        } else {
+            format!("{what}…")
+        };
+        self.system_note(&task.id, Some(&session.id), SystemLevel::Info, note)
+            .await;
         let began = std::time::Instant::now();
         tracing::info!(task = %task.id, slot = %slot.name, pr = ?task.pr_number, "activate: preparing worktree");
         let prep = match task.pr_number {

@@ -120,14 +120,15 @@ impl WebhookConfig {
 }
 
 /// `[pr_commands]` section: what orochi types into a PR session for you. Each value is static
-/// text (no `{{...}}` variables): orochi appends the PR URL, as the argument of a value starting
-/// with `/` (a slash command) or as a `PR:` line otherwise, and the agent reads the rest with
-/// `gh`. An empty string turns that automation off.
+/// text (no `{{...}}` variables) and the message is that text plus the PR URL, nothing else:
+/// `/cmd <url>` for a slash command, `<text> <url>` when the text ends in punctuation, else
+/// `<text>: <url>` (`Review this PR: <url>`). The agent reads the rest with `gh`. An empty string
+/// turns that automation off (`review`: falls back to the default).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrCommandsConfig {
-    /// First message of a review task started from the UI ("Start review", `space v`).
-    /// Empty = orochi's built-in review prompt.
+    /// First message of a review task started from the UI ("Start review"). Empty = the
+    /// default.
     pub review: String,
     /// Built-in rule "respond to reviews on my PRs": sent to the PR's work task (started if
     /// there is none) when someone reviews a PR I authored.
@@ -147,18 +148,21 @@ pub struct PrCommandsConfig {
 impl Default for PrCommandsConfig {
     fn default() -> Self {
         Self {
-            // "" = orochi's built-in review prompt (see `Supervisor::open_pr_task`).
-            review: String::new(),
-            respond: "Someone reviewed this PR. Read the new review and the open review threads with `gh`, make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why.".into(),
-            re_review: "New commits were pushed to this PR and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review.".into(),
-            ci_finished: "CI finished on this PR. Check the results with `gh pr checks` (failed job logs: `gh run view --log-failed`), then continue where you left off.".into(),
+            // One-liners, so a phrase can trigger the user's own skills; see `rules::agent_prompt`.
+            review: DEFAULT_REVIEW.into(),
+            respond: "Consider reviewer feedback in this PR".into(),
+            re_review: "Re-review this PR".into(),
+            ci_finished: "CI finished on this PR".into(),
             debounce_secs: 120,
         }
     }
 }
 
+/// `[pr_commands] review` default, also used when it is set to `""`.
+pub const DEFAULT_REVIEW: &str = "Review this PR";
+
 impl PrCommandsConfig {
-    /// Everything off (orochi's built-in review prompt, no built-in rules).
+    /// Everything off (the default review prompt, no built-in rules).
     pub fn off() -> Self {
         Self {
             review: String::new(),
@@ -497,16 +501,17 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 
 ## ---- PR commands (these are the defaults; "" turns one off) ----
 ## Static plain prompts or slash commands (e.g. "/review-pr" to run a skill of yours). No
-## {{...}} variables: orochi appends the PR URL (a slash command gets it as its argument).
-## review: what "Start review" sends ("" = orochi's built-in review prompt). respond: sent to
-## your PR's work session when someone reviews your PR. re_review: sent to your open review
-## session when the PR gets new commits. ci_finished: sent to your PR's work session when CI
-## finishes, if the agent said it was waiting (orochi-status: waiting).
+## {{...}} variables. The message is the value plus the PR URL and nothing else: "/cmd <url>",
+## "<text> <url>" when the text ends in punctuation, else "<text>: <url>".
+## review: what "Start review" sends ("" = the default). respond: sent to your PR's work
+## session when someone reviews your PR. re_review: sent to your open review session when the
+## PR gets new commits. ci_finished: sent to your PR's work session when CI finishes, if the
+## agent said it was waiting (orochi-status: waiting). Also editable in Settings.
 # [pr_commands]
-# review = ""
-# respond = "Someone reviewed this PR. Read the new review and the open review threads with `gh`, make the changes that are needed and commit locally (do not push). Then summarize what you changed, and what you left as is and why."
-# re_review = "New commits were pushed to this PR and this worktree is now at the new head. Review what changed since your last review: report new findings and say which earlier findings are resolved. This is a read-only review."
-# ci_finished = "CI finished on this PR. Check the results with `gh pr checks` (failed job logs: `gh run view --log-failed`), then continue where you left off."
+# review = "Review this PR"
+# respond = "Consider reviewer feedback in this PR"
+# re_review = "Re-review this PR"
+# ci_finished = "CI finished on this PR"
 # debounce_secs = 120
 "##;
 
@@ -706,26 +711,22 @@ ci_failed = false
     #[test]
     fn pr_commands_section() {
         let d = Config::default().pr_commands;
-        assert!(d.respond.starts_with("Someone reviewed this PR."));
+        assert_eq!(d.review, "Review this PR");
+        assert_eq!(d.respond, "Consider reviewer feedback in this PR");
+        assert_eq!(d.re_review, "Re-review this PR");
+        assert_eq!(d.ci_finished, "CI finished on this PR");
         assert!(
             !d.respond.contains("{{")
                 && !d.re_review.contains("{{")
                 && !d.ci_finished.contains("{{")
         );
-        assert!(d.review.is_empty());
         assert_eq!(d.debounce_secs, 120);
         let c = Config::from_toml("[pr_commands]\nrespond = \"\"\ndebounce_secs = 5").unwrap();
         assert!(c.pr_commands.respond.is_empty());
-        assert!(c
-            .pr_commands
-            .re_review
-            .starts_with("New commits were pushed"));
+        assert_eq!(c.pr_commands.re_review, "Re-review this PR");
         assert_eq!(c.pr_commands.debounce_secs, 5);
         // Configs written before `ci_finished` existed get the default.
-        assert!(c
-            .pr_commands
-            .ci_finished
-            .starts_with("CI finished on this PR."));
+        assert_eq!(c.pr_commands.ci_finished, "CI finished on this PR");
         assert!(!c.pr_commands.ci_finished.starts_with('/'));
         let c = Config::from_toml("[pr_commands]\nci_finished = \"\"").unwrap();
         assert!(c.pr_commands.ci_finished.is_empty());

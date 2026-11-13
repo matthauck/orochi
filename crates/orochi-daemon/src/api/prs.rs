@@ -326,6 +326,9 @@ pub async fn remove_review_request(
 struct OpenTaskReq {
     kind: TaskKind,
     prompt: Option<String>,
+    /// Start the session without a first message (the user types it).
+    #[serde(default)]
+    blank: bool,
 }
 
 pub async fn open_task(
@@ -340,7 +343,18 @@ pub async fn open_task(
             "kind must be `review` or `work`".into(),
         ));
     }
-    let view = s.open_pr_task(&key, req.kind, req.prompt).await?;
+    use crate::forge::PrTaskPrompt;
+    let prompt = match (req.blank, req.prompt) {
+        (true, Some(p)) if !p.trim().is_empty() => {
+            return Err(ApiError::BadRequest(
+                "`blank` starts without a first message; drop `prompt` or `blank`".into(),
+            ))
+        }
+        (true, _) => PrTaskPrompt::Blank,
+        (false, Some(p)) => PrTaskPrompt::Text(p),
+        (false, None) => PrTaskPrompt::Default,
+    };
+    let view = s.open_pr_task(&key, req.kind, prompt).await?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 

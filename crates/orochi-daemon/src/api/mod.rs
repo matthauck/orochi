@@ -238,6 +238,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rules/status", get(rules::rules_status))
         .route("/api/rules/reload", post(rules::rules_reload))
         .route("/api/config/reload", post(rules::config_reload))
+        .route(
+            "/api/config/pr_commands",
+            get(rules::pr_commands_get).put(rules::pr_commands_put),
+        )
         .route("/api/rules/firings", get(rules::rules_firings))
         .route("/api/rules/{name}", patch(rules::rules_patch))
         .route("/api/subwork/running", get(misc::subwork_running))

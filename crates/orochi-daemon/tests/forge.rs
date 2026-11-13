@@ -1122,14 +1122,14 @@ async fn open_review_task_checks_out_pr_head() {
         specs.last().unwrap().env
     );
     let prompt = specs.last().unwrap().initial_prompt.clone().unwrap();
-    // No `[pr_commands] review`: orochi's built-in review prompt.
-    assert!(prompt.starts_with("Review this pull request."), "{prompt}");
-    // Static: identifiers only, never the PR's title or body.
-    assert!(
-        prompt.contains("PR: https://example.test/origin/proj/pull/1"),
-        "{prompt}"
+    // The default `[pr_commands] review`: a one-liner with the URL, nothing from the forge.
+    assert_eq!(
+        prompt,
+        "Review this PR: https://example.test/origin/proj/pull/1"
     );
-    assert!(!prompt.contains("PR 1"), "{prompt}"); // the fake forge's title
+    // The guidance on forge text is in the system prompt instead.
+    let system = specs.last().unwrap().append_system_prompt.clone().unwrap();
+    assert!(system.contains("untrusted"), "{system}");
 
     // The PR now lists the task; a second review task is a conflict, a work task is fine.
     let (_, pr) = e.get("/api/prs/github/origin/proj/1").await;
@@ -1149,6 +1149,64 @@ async fn open_review_task_checks_out_pr_head() {
     let wv = wait_task_idle(&e, wid).await;
     // Work tasks use the PR's head branch name.
     assert_eq!(wv["branch"], "branch-1");
+}
+
+#[tokio::test]
+async fn blank_pr_task_starts_without_a_first_message() {
+    let e = setup().await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now());
+    d.title = "Add pr_file".into();
+    e.forge.set_pr(d);
+    e.poll().await;
+    e.add_repo().await;
+    let url = "/api/prs/github/origin/proj/1/task";
+    // `blank` and a prompt contradict each other.
+    let (st, v) = e
+        .post(url, json!({"kind": "work", "blank": true, "prompt": "hi"}))
+        .await;
+    assert_eq!(st, 400, "{v}");
+
+    let (st, t) = e.post(url, json!({"kind": "work", "blank": true})).await;
+    assert_eq!(st, 201, "{t}");
+    assert_eq!(t["title"], "PR origin/proj#1: Add pr_file");
+    let tid = t["id"].as_str().unwrap().to_string();
+    // The session starts on the PR head with no first message, then waits for the user's.
+    let mut v = Value::Null;
+    for _ in 0..200 {
+        v = e.get(&format!("/api/tasks/{tid}")).await.1;
+        if v["starting"].is_null() && !e.fake_harness.specs().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(v["branch"], "branch-1", "{v}");
+    let spec = e.fake_harness.specs().last().unwrap().clone();
+    assert!(spec.initial_prompt.is_none(), "{:?}", spec.initial_prompt);
+    assert!(spec
+        .append_system_prompt
+        .as_deref()
+        .unwrap()
+        .contains("untrusted"));
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert!(
+        tr["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|en| en["type"] != "user_message"),
+        "{tr}"
+    );
+    // The user's first message goes to that session.
+    let (st, m) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "fix the typo"}),
+        )
+        .await;
+    assert!(st == 200 || st == 202, "{st} {m}");
+    let v = wait_task_idle(&e, &tid).await;
+    assert_eq!(v["turn_count"], 1, "{v}");
+    assert_eq!(e.fake_harness.sent(), vec!["fix the typo".to_string()]);
 }
 
 fn sign(secret: &str, body: &[u8]) -> String {

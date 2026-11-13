@@ -515,13 +515,11 @@ impl AppState {
                         format!("no registered repo for {}/{}", n.key.owner, n.key.repo),
                     ));
                 }
-                let text = rules::agent_prompt(
-                    prompt,
-                    &n.detail.html_url,
-                    Some(&rules::event_label(&n.event, &n.detail)),
-                    true,
-                );
-                match self.open_pr_task(&n.key, *kind, Some(text)).await {
+                let text = rules::agent_prompt(prompt, &n.detail.html_url);
+                match self
+                    .open_pr_task(&n.key, *kind, crate::forge::PrTaskPrompt::Text(text))
+                    .await
+                {
                     Ok(t) => fired(
                         Some(t.task.id.clone()),
                         format!("started {} task", kind_str(*kind)),
@@ -538,12 +536,7 @@ impl AppState {
                 start_if_missing,
             } => {
                 let view = self.pr_view(self.store.get_pr(&n.key).await?).await?;
-                let text = rules::agent_prompt(
-                    prompt,
-                    &n.detail.html_url,
-                    Some(&rules::event_label(&n.event, &n.detail)),
-                    true,
-                );
+                let text = rules::agent_prompt(prompt, &n.detail.html_url);
                 let mut found = None;
                 // The agent may have opened the PR itself: the fallback is the task working on
                 // the PR's head branch (possibly archived: bring it back rather than start
@@ -611,7 +604,10 @@ impl AppState {
                         format!("no registered repo for {}/{}", n.key.owner, n.key.repo),
                     ));
                 }
-                match self.open_pr_task(&n.key, k, Some(text)).await {
+                match self
+                    .open_pr_task(&n.key, k, crate::forge::PrTaskPrompt::Text(text))
+                    .await
+                {
                     Ok(t) => fired(
                         Some(t.task.id.clone()),
                         format!("started {} task", kind_str(k)),

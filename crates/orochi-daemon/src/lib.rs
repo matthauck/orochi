@@ -10,6 +10,7 @@ pub mod client;
 mod comments;
 mod completions;
 mod config_reload;
+pub mod config_write;
 mod drain;
 pub mod drain_hook;
 pub mod error;
