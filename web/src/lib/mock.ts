@@ -714,6 +714,21 @@ export function createMockApi(): Api {
       repos.splice(repos.indexOf(r), 1);
       emit({ type: 'repo_removed', repo_id: rid });
     },
+    async moveRepo(rid, opts = {}) {
+      const r = repos.find((x) => x.id === rid);
+      if (!r) throw new ApiError(404, 'not_found', 'no such repo');
+      if (r.clone) throw new ApiError(409, 'conflict', 'the repo is cloning (or its clone failed); it can only be moved once ready');
+      const from = r.root_path;
+      const to = opts.path ?? `~/code/${r.name}`;
+      if (repos.some((x) => x.id !== rid && x.root_path === to)) throw new ApiError(409, 'conflict', `${to} overlaps the directory of another repo`);
+      const moved = !opts.dry_run && to !== from;
+      if (moved) {
+        r.root_path = to;
+        r.bare_path = `${to}/.bare`;
+        emit({ type: 'repo_updated', repo: { ...r } });
+      }
+      return { repo: { ...r }, from, to, moved, dry_run: !!opts.dry_run, claude_projects_moved: 0, warnings: [] };
+    },
     async discoverRepos() { return { imported: [], already_known: repos.length }; },
     async listSlots(rid) {
       return [0, 1, 2].map((i) => ({ id: `S${rid}${i}`, repo_id: rid, name: `0${i}`, path: `/wt/0${i}`, state: 'free' as const, leased_task: null, last_reset: null }));

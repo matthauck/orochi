@@ -1487,6 +1487,28 @@ export async function removeRepo(
   toast(`Removed ${r ? repoLabel(r) : 'repo'}${opts.delete_files ? ' and deleted its files' : ''}`);
   return { ok: true };
 }
+/** Where `repos_layout` would put the repo (`POST /api/repos/:id/move` dry run); `null` on error. */
+export async function planRepoMove(id: string): Promise<string | null> {
+  try {
+    return (await api.moveRepo(id, { dry_run: true })).to;
+  } catch {
+    return null;
+  }
+}
+/** Move a repo's clone (`POST /api/repos/:id/move`). True when it moved or already was there. */
+export async function moveRepo(id: string, path: string): Promise<boolean> {
+  try {
+    const r = await api.moveRepo(id, { path });
+    upsertRepo(r.repo);
+    const name = repoLabel(r.repo);
+    toast(r.moved ? `Moved ${name} to ${r.to}` : `${name} is already at ${r.to}`);
+    for (const w of r.warnings) toast(w, 'error');
+    return true;
+  } catch (e) {
+    toast(errMsg(e), 'error');
+    return false;
+  }
+}
 function onRepoReady(repo: Repo) {
   toast(`${repoLabel(repo)} is cloned and ready`, 'info', { sticky: true, action: { label: 'New task', run: () => startNewTask(repo.id) } });
 }

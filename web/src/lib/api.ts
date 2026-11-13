@@ -131,6 +131,17 @@ export interface DiffQuery {
   paths?: string[];
 }
 
+/** Result of `POST /api/repos/:id/move`. */
+export interface RepoMove {
+  repo: Repo;
+  from: string;
+  to: string;
+  moved: boolean;
+  dry_run: boolean;
+  claude_projects_moved: number;
+  warnings: string[];
+}
+
 export interface Api {
   health(): Promise<{ ok: boolean; version: string }>;
   listRepos(): Promise<Repo[]>;
@@ -139,6 +150,9 @@ export interface Api {
    * `force`) when it has archived tasks, which `force` deletes with it. The clone stays on disk
    * unless `delete_files`. */
   deleteRepo(id: string, opts?: { force?: boolean; delete_files?: boolean }): Promise<void>;
+  /** Move a repo's clone under `repos_root` (`POST /api/repos/:id/move`); without `path` to
+   * where `repos_layout` puts it. `dry_run` only reports the target. */
+  moveRepo(id: string, opts?: { path?: string; dry_run?: boolean; force?: boolean }): Promise<RepoMove>;
   discoverRepos(path?: string): Promise<{ imported: Repo[]; already_known: number }>;
   listSlots(repoId: string): Promise<Slot[]>;
   listTasks(q?: TaskQuery): Promise<TaskView[]>;
@@ -388,6 +402,7 @@ export function createHttpApi(): Api {
     addRepo: (remote_url, pool_size) => req('POST', '/api/repos', { remote_url, pool_size }),
     deleteRepo: (id, opts) =>
       req('DELETE', `/api/repos/${id}${qs({ force: opts?.force ? 'true' : undefined, delete_files: opts?.delete_files ? 'true' : undefined })}`),
+    moveRepo: (id, opts = {}) => req('POST', `/api/repos/${id}/move`, opts),
     discoverRepos: (path) => req('POST', '/api/repos/discover', path ? { path } : {}),
     listSlots: (id) => req('GET', `/api/repos/${id}/slots`),
     listTasks: (q = {}) =>

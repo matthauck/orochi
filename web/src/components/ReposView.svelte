@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import TrustNote from './TrustNote.svelte';
-  import { addRepo, api, discoverRepos, refreshRepos, removeRepo, startNewTask, store, ui } from '../lib/app.svelte';
+  import { addRepo, api, discoverRepos, moveRepo, planRepoMove, refreshRepos, removeRepo, startNewTask, store, ui } from '../lib/app.svelte';
   import { cloneText } from '../lib/repoclone';
   import { repoRows, slotText } from '../lib/repos';
   import type { Slot } from '../lib/types';
@@ -46,6 +46,26 @@
     if (r.ok) confirming = null;
     else if (r.needsForce) needsForce = r.needsForce;
     else confirming = null;
+  }
+
+  // Inline Move form: prefilled with where `repos_layout` puts the repo (a dry run).
+  let movingId = $state<string | null>(null);
+  let movePath = $state('');
+  let moveBusy = $state(false);
+  async function askMove(id: string, current: string) {
+    confirming = null;
+    movingId = id;
+    movePath = current;
+    const planned = await planRepoMove(id);
+    if (movingId === id && planned) movePath = planned;
+  }
+  async function doMove(id: string) {
+    const p = movePath.trim();
+    if (!p || moveBusy) return;
+    moveBusy = true;
+    const ok = await moveRepo(id, p);
+    moveBusy = false;
+    if (ok) movingId = null;
   }
 
   async function discover() {
@@ -110,7 +130,8 @@
           <button class="ghost" onclick={() => void addRepo(r.repo.remote_url)}>Retry</button>
           <button class="ghost danger" onclick={() => askRemove(r.repo.id)}>Remove</button>
         {:else}
-          <button class="ghost danger" onclick={() => askRemove(r.repo.id)} title="Unregister this repo">Remove</button>
+          <button class="ghost" onclick={() => void askMove(r.repo.id, r.repo.root_path)} title="Move its clone to another directory under repos_root">Move…</button>
+          <button class="ghost danger" onclick={() => { movingId = null; askRemove(r.repo.id); }} title="Unregister this repo">Remove</button>
         {/if}
       </div>
       {#if confirming === r.repo.id}
@@ -129,6 +150,16 @@
           {/if}
           <button class="ghost" onclick={() => (confirming = null)}>Cancel</button>
         </div>
+      {/if}
+      {#if movingId === r.repo.id}
+        <form class="confirm" aria-label="Move {r.label}" onsubmit={(e) => { e.preventDefault(); void doMove(r.repo.id); }}>
+          <span>Move to</span>
+          <input class="mono move" bind:value={movePath} spellcheck="false" autocomplete="off" title="Default: where repos_layout puts it"
+            onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); movingId = null; } }} />
+          <button type="submit" disabled={moveBusy || !movePath.trim() || movePath.trim() === r.repo.root_path}>Move</button>
+          <button type="button" class="ghost" onclick={() => (movingId = null)}>Cancel</button>
+          <span class="dim">from <span class="mono">{r.repo.root_path}</span>; refused while one of its sessions is at work.</span>
+        </form>
       {/if}
       {#if failed}
         <div class="err" role="alert">{cloneText(r.repo.clone)}: {r.repo.clone?.error ?? 'unknown error'}</div>
@@ -163,5 +194,6 @@
   .stats { margin-top: 4px; display: flex; gap: 14px; flex-wrap: wrap; }
   .err { color: var(--err); font-size: var(--fs-sm); margin-top: 4px; }
   .danger { color: var(--err); }
+  .move { flex: 1; min-width: 12em; }
   .confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-sm); }
 </style>
