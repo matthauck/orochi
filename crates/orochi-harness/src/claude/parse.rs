@@ -27,6 +27,47 @@ pub struct StreamParser {
     /// Set when claude rejects `stop_task` as an unknown control subtype (old CLI).
     stop_unsupported: Option<Arc<AtomicBool>>,
     stop_warned: bool,
+    /// Partial mode: text streamed as deltas for the current top-level message, so its whole
+    /// `assistant` text blocks can be matched against it (see [`Streamed`]).
+    streamed: Streamed,
+}
+
+/// Text deltas streamed for one API message (`id`), and how much of it whole `assistant` text
+/// blocks have already accounted for. Claude Code sends some text only as a whole block, with
+/// no deltas (synthetic messages such as a usage-limit notice, a reply after a non-streaming
+/// fallback): in partial mode such text used to be dropped, so the turn showed no reply.
+#[derive(Debug, Default)]
+struct Streamed {
+    id: String,
+    text: String,
+    used: usize,
+}
+
+impl Streamed {
+    fn reset(&mut self, id: &str) {
+        if self.id != id {
+            self.id = id.to_string();
+            self.text.clear();
+            self.used = 0;
+        }
+    }
+
+    /// The part of a whole text block of message `id` that was not streamed as deltas.
+    fn unstreamed<'a>(&mut self, id: &str, block: &'a str) -> &'a str {
+        self.reset(id);
+        let rest = self.text.get(self.used..).unwrap_or_default();
+        if rest.starts_with(block) {
+            self.used += block.len();
+            return "";
+        }
+        if let Some(tail) = block.strip_prefix(rest) {
+            // Only a prefix (or nothing) streamed: the remainder is new.
+            self.used = self.text.len();
+            return tail;
+        }
+        // Streamed text that does not match the block: trust the stream (no duplicates).
+        ""
+    }
 }
 
 impl StreamParser {
@@ -43,6 +84,7 @@ impl StreamParser {
             bg_commands: HashMap::new(),
             stop_unsupported: None,
             stop_warned: false,
+            streamed: Streamed::default(),
         }
     }
 
@@ -262,6 +304,11 @@ impl StreamParser {
             return Vec::new();
         }
         let ev = &v["event"];
+        if ev["type"] == "message_start" {
+            if let Some(id) = ev["message"]["id"].as_str() {
+                self.streamed.reset(id);
+            }
+        }
         if ev["type"] == "content_block_start"
             && matches!(
                 ev["content_block"]["type"].as_str(),
@@ -286,6 +333,10 @@ impl StreamParser {
         if ev["type"] == "content_block_delta" && ev["delta"]["type"] == "text_delta" {
             if let Some(t) = ev["delta"]["text"].as_str() {
                 if !t.is_empty() {
+                    if let Some(id) = v["api_message_id"].as_str() {
+                        self.streamed.reset(id);
+                    }
+                    self.streamed.text.push_str(t);
                     return vec![HarnessEvent::AssistantText {
                         delta: t.to_string(),
                     }];
@@ -310,6 +361,17 @@ impl StreamParser {
                     if let Some(t) = b["text"].as_str().filter(|t| !t.is_empty()) {
                         out.push(HarnessEvent::AssistantText {
                             delta: t.to_string(),
+                        });
+                    }
+                }
+                // Partial mode: the text came as deltas, unless this block was never streamed.
+                Some("text") => {
+                    let id = v["message"]["id"].as_str().unwrap_or_default();
+                    let t = b["text"].as_str().unwrap_or_default();
+                    let rest = self.streamed.unstreamed(id, t);
+                    if !rest.is_empty() {
+                        out.push(HarnessEvent::AssistantText {
+                            delta: rest.to_string(),
                         });
                     }
                 }

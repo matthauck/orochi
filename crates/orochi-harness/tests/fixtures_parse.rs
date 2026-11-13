@@ -523,3 +523,41 @@ fn repeated_results_are_not_summed_twice() {
         .sum();
     assert!((total - 0.007898994999999999).abs() < 1e-12, "{total}");
 }
+
+/// Partial mode reads text from deltas, but a message that never streamed (here claude 2.1.322's
+/// synthetic usage-limit notice, `model: "<synthetic>"`, no `stream_event` at all) still shows.
+#[test]
+fn unstreamed_assistant_text_is_kept_in_partial_mode() {
+    let evs = parse("synthetic_unstreamed.jsonl", true);
+    assert!(
+        text(&evs).starts_with("You've hit your monthly spend limit"),
+        "{evs:?}"
+    );
+    assert!(matches!(evs.last(), Some(HarnessEvent::TurnEnd { .. })));
+}
+
+/// Streamed text is not repeated from the whole `assistant` blocks; text with only a streamed
+/// prefix gets its remainder.
+#[test]
+fn whole_text_blocks_add_only_what_was_not_streamed() {
+    for (name, want) in [
+        ("tool_partial.jsonl", "The output is `orochi-ok`."),
+        ("status_text_tool_text.jsonl", "I'm starting now.Clouds are"),
+        ("status_tool_then_text.jsonl", "Clouds are"),
+        ("status_stop_hook_nudge.jsonl", "Clouds are"),
+    ] {
+        let t = text(&parse(name, true));
+        assert!(t.starts_with(want), "{name}: {t:?}");
+        let whole = text(&parse(name, false));
+        assert_eq!(t, whole, "{name}");
+    }
+    let mut p = StreamParser::new(true);
+    let lines = [
+        r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello "}},"parent_tool_use_id":null,"api_message_id":"m1"}"#,
+        r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello world"}]},"parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Second block"}]},"parent_tool_use_id":null}"#,
+    ];
+    let evs: Vec<HarnessEvent> = lines.iter().flat_map(|l| p.parse_line(l)).collect();
+    assert_eq!(text(&evs), "Hello worldSecond block");
+}
