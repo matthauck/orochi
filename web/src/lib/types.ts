@@ -208,6 +208,8 @@ export interface InboxItem {
   from_teammate?: boolean;
   /** `team_review_requests` items: the requested teams that are mine. */
   teams?: string[];
+  /** PR items: the PR is a draft (hidden unless the filter has `is:draft`). Omitted when false. */
+  draft?: boolean;
 }
 
 // ---------- M3: PR inbox (docs/api-m3.md) ----------

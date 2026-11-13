@@ -334,7 +334,7 @@ describe('group by repo', () => {
     expect(s.map((x) => [x.id, x.label, x.items.map((i) => i.taskId).sort()])).toEqual([
       ['repo:o/alpha', 'o/alpha', ['2']], ['repo:o/zeta', 'o/zeta', ['1', '3']], ['other', 'Other', ['4']],
     ]);
-    expect(buildSections('tasks', ts, [], repos).map((x) => x.id)).toEqual(['all']);
+    expect(buildSections('tasks', ts, [], repos).map((x) => x.id)).toEqual(['tasks:mine']);
   });
   it('tasks: filter drops emptied sections', () => {
     const ts = { 1: t('1', 'A'), 2: t('2', 'B') };
@@ -346,5 +346,92 @@ describe('group by repo', () => {
     const s = buildSections('prs', {}, [], [], '', false, { prs, groupByRepo: true });
     expect(s.map((x) => [x.id, x.items.map((i) => i.pr?.number).sort()])).toEqual([['repo:o/alpha', [2]], ['repo:o/beta', [1, 3]]]);
     expect(flatItems(applyCollapsed(s, ['repo:o/beta'])).map((i) => i.pr?.number)).toEqual([2]);
+  });
+});
+
+// ---------- row titles, drafts in the inbox, task sections and terms ----------
+import { rowTitle, stripPrRef, taskIsMine, wantsArchived, wantsDrafts } from './lists';
+
+describe('stripPrRef / rowTitle', () => {
+  it('drops a leading reference to the same PR', () => {
+    expect(stripPrRef('acme/w#42: Fix it', 42)).toBe('Fix it');
+    expect(stripPrRef('w#42: Fix it', 42)).toBe('Fix it');
+    expect(stripPrRef('Review acme/w#42: Fix: it', 42)).toBe('Fix: it');
+    expect(stripPrRef('PR acme/w#42: Fix it', 42)).toBe('Fix it');
+    expect(stripPrRef('acme/w#43: Fix it', 42)).toBe('acme/w#43: Fix it');
+    expect(stripPrRef('Fix it #42', 42)).toBe('Fix it #42');
+    expect(stripPrRef('acme/w#42: Fix it', null)).toBe('acme/w#42: Fix it');
+  });
+  it('uses the task title, else the inbox title', () => {
+    const t = { ...task('t', false), title: 'Review o/r#7: Add x', pr_number: 7 } as TaskView;
+    expect(rowTitle({ task: t, inbox: null, pr: null })).toBe('Add x');
+    expect(rowTitle({ task: null, inbox: item('i', { title: 'o/r#7: Add x' }), pr: ref(7) })).toBe('Add x');
+  });
+});
+
+describe('drafts in the inbox', () => {
+  const inbox = [
+    item('a', { kind: 'review_request', group: 'review_requests', pr: ref(1), title: 'ready' }),
+    item('b', { kind: 'review_request', group: 'review_requests', pr: ref(2), title: 'wip', draft: true }),
+    item('c', { kind: 'permission', group: 'agent_needs_me', task_id: null }),
+  ];
+  const prs = { [`github/o/r#1`]: pr(1, { task_ids: [] }), [`github/o/r#2`]: pr(2, { draft: true, task_ids: [] }) };
+  const all = (f: string) => flatItems(buildSections('inbox', {}, inbox, [], f, false, { prs })).map((i) => i.inbox?.id);
+  it('hides drafts by default and with -is:draft', () => {
+    expect(all('')).toEqual(['c', 'a']);
+    expect(all('-is:draft')).toEqual(['c', 'a']);
+  });
+  it('is:draft brings drafts in (and keeps only them)', () => {
+    expect(wantsDrafts('x is:draft')).toBe(true);
+    expect(wantsDrafts('-is:draft')).toBe(false);
+    expect(all('is:draft')).toEqual(['b']);
+  });
+  it('the PRs view shows drafts unless filtered out', () => {
+    const v = (f: string) => flatItems(buildSections('prs', {}, [], [], f, false, { prs })).map((i) => i.pr?.number).sort();
+    expect(v('')).toEqual([1, 2]);
+    expect(v('-is:draft')).toEqual([1]);
+    expect(v('is:draft')).toEqual([2]);
+  });
+});
+
+describe('tasks: Mine / Others\' PRs and is: terms', () => {
+  const mk = (id: string, over: Partial<TaskView> = {}) => ({ ...task(id, false), kind: 'work', ...over }) as TaskView;
+  const ts = {
+    own: mk('own'),
+    rev: mk('rev', { kind: 'review', title: 'Review o/r#5: Theirs', pr_number: 5 }),
+    work: mk('work', { pr_number: 6 }),
+    myrev: mk('myrev', { kind: 'review', pr_number: 7 }),
+    arch: mk('arch', { archived_at: 'z', done_at: 'z' }),
+  };
+  const prs = {
+    a: pr(6, { author: 'bob', my_role: 'reviewer', task_ids: ['work'] }),
+    b: pr(7, { author: 'Me', my_role: 'watching', task_ids: ['myrev'] }),
+  };
+  const me = { github: 'me' };
+  it('decides by the linked PR author, else review => others', () => {
+    expect(taskIsMine(ts.own, prs, me)).toBe(true);
+    expect(taskIsMine(ts.rev, prs, me)).toBe(false);
+    expect(taskIsMine(ts.work, prs, me)).toBe(false);
+    expect(taskIsMine(ts.myrev, prs, me)).toBe(true);
+    expect(taskIsMine(ts.myrev, prs, {})).toBe(false);
+  });
+  it('splits into two sections', () => {
+    const s = buildSections('tasks', ts, [], [], '', false, { prs, me });
+    expect(s.map((x) => [x.id, x.label, x.items.map((i) => i.taskId).sort()])).toEqual([
+      ['tasks:mine', 'Mine', ['myrev', 'own']],
+      ['tasks:others', "Others' PRs", ['rev', 'work']],
+    ]);
+  });
+  it('is:mine / is:others / is:archived (alias is:archive)', () => {
+    const ids = (f: string, extra = {}) => flatItems(buildSections('tasks', ts, [], [], f, false, { prs, me, ...extra })).map((i) => i.taskId).sort();
+    expect(ids('is:others')).toEqual(['rev', 'work']);
+    expect(ids('-is:others')).toEqual(['myrev', 'own']);
+    expect(ids('is:mine')).toEqual(['myrev', 'own']);
+    expect(ids('is:archived')).toEqual(['arch']);
+    expect(ids('is:archive')).toEqual(['arch']);
+    expect(ids('', { showArchived: true })).toContain('arch');
+    expect(ids('-is:archived', { showArchived: true })).not.toContain('arch');
+    expect(wantsArchived('is:archive')).toBe(true);
+    expect(wantsArchived('-is:archived')).toBe(false);
   });
 });

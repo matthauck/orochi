@@ -2,11 +2,11 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleGroupByRepo, toggleShowArchived, ui,
+    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks,
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
-  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, parseFilter, setTerm, type ListMode } from '../lib/lists';
+  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, parseFilter, rowTitle, setTerm, TASK_IS_VALUES, wantsArchived, type ListMode } from '../lib/lists';
   import { applySuggestion, suggestData, suggestFilter, type Suggestion } from '../lib/filtersuggest';
   import { indexForKey, isOpenRow, openTarget } from '../lib/nav';
   import { isQuestionTool } from '../lib/questions';
@@ -22,7 +22,7 @@
   /** The unopened-review-requests report belongs to no tab. */
   const group = $derived<Primary | null>(ui.listMode === 'ignoring' ? null : (ui.listMode as Primary));
   const counts = $derived.by(() => ({
-    inbox: store.inbox.filter((i) => !i.snoozed_until).length,
+    inbox: store.inbox.filter((i) => !i.snoozed_until && !i.draft).length,
     prs: Object.values(store.prs).filter((p) => p.state === 'open' && !(p.snoozed || isSnoozed(p, ui.now))).length,
     tasks: Object.values(store.tasks).filter((t) => !t.done_at && !t.archived_at).length,
   }));
@@ -43,6 +43,11 @@
   function goPrimary(p: Primary) {
     setListMode(p);
   }
+
+  // `is:archived` lists archived tasks: fetch them when the filter asks.
+  $effect(() => {
+    if (wantsArchived(ui.filter)) void ensureArchivedTasks();
+  });
 
   // Warm the caches for the row the cursor rests on (debounced), so opening it is instant.
   $effect(() => {
@@ -130,7 +135,8 @@
   let acFocus = $state(false);
   const acData = $derived({
     ...suggestData(store.prs, store.repos, store.forge.filter((f) => f.enabled).map((f) => f.host)),
-    keys: prMode || report ? undefined : ['host'],
+    keys: prMode || report ? undefined : ['host', 'is'],
+    isValues: prMode || report ? undefined : TASK_IS_VALUES,
   });
   const ac = $derived(acFocus && !acOff ? suggestFilter(ui.filter, caret, acData) : null);
   $effect(() => {
@@ -165,10 +171,17 @@
   let menuOpen = $state(false);
   let menuBtn: HTMLButtonElement | undefined = $state();
   const hosts = $derived([...new Set(store.forge.filter((f) => f.enabled).map((f) => f.host.toLowerCase()))]);
-  const dMode = $derived(draftMode(ui.filter));
+  // The inbox hides drafts unless the filter says `is:draft`, so there "no term" means hide.
+  const inboxDrafts = $derived(ui.listMode === 'inbox');
+  const dMode = $derived.by(() => {
+    const m = draftMode(ui.filter);
+    return inboxDrafts && m === 'show' ? 'hide' : m;
+  });
+  const draftChoices = $derived<Array<[string, string]>>(inboxDrafts ? [['hide', 'Hide'], ['only', 'Only']] : [['show', 'Show'], ['hide', 'Hide'], ['only', 'Only']]);
   const curHost = $derived(activeHost(ui.filter));
   function setDrafts(m: 'show' | 'hide' | 'only') {
-    ui.filter = setTerm(ui.filter, 'is', 'draft', m === 'only' ? 'pos' : m === 'hide' ? 'neg' : null);
+    // In the inbox hiding is the default: no term rather than `-is:draft`.
+    ui.filter = setTerm(ui.filter, 'is', 'draft', m === 'only' ? 'pos' : m === 'hide' && !inboxDrafts ? 'neg' : null);
   }
   function setHost(h: string | null) {
     const rest = ui.filter.trim().split(/\s+/).filter((w) => w && !/^-?host:/i.test(w)).join(' ');
@@ -238,9 +251,9 @@
 
   <div class="tools">
     <div class="fwrap">
-      <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? 'Filter…  is:failing -is:draft host:ghe' : 'Filter…  host:github.com'} bind:value={ui.filter} bind:this={filterEl}
+      <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? (ui.listMode === 'inbox' ? 'Filter…  is:failing is:draft host:ghe' : 'Filter…  is:failing -is:draft host:ghe') : 'Filter…  is:archived is:others host:github.com'} bind:value={ui.filter} bind:this={filterEl}
         role="combobox" aria-expanded={!!ac} aria-controls="filter-ac" aria-autocomplete="list" aria-activedescendant={ac ? `filter-ac-${acSel}` : undefined} autocomplete="off" spellcheck="false"
-        title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:, host:. Prefix with - to negate (-is:draft hides drafts). Tab completes.' : '/ to focus. host: filters by the repo remote host (host:github.com).'}
+        title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:, host:. Prefix with - to negate (-is:draft hides drafts; the inbox hides them unless is:draft). Tab completes.' : '/ to focus. is:archived (or is:archive) lists archived tasks, is:mine / is:others your own work or work on others\' PRs, host: the repo remote host (host:github.com). Prefix with - to negate.'}
         oninput={() => { acOff = false; syncCaret(); }} onkeyup={syncCaret} onclick={syncCaret}
         onfocus={() => { acFocus = true; syncCaret(); }} onblur={() => (acFocus = false)}
         onkeydown={filterKey} />
@@ -281,7 +294,7 @@
           {#snippet draftsRow()}
             <div class="opt" role="group" aria-label="Draft PRs"><span class="olbl">Drafts</span>
               <span class="seg">
-                {#each [['show', 'Show'], ['hide', 'Hide'], ['only', 'Only']] as [m, l]}
+                {#each draftChoices as [m, l]}
                   <button class="sb" class:on={dMode === m} aria-pressed={dMode === m} onclick={() => setDrafts(m as 'show' | 'hide' | 'only')}>{l}</button>
                 {/each}
               </span>
@@ -399,8 +412,8 @@
           onclick={() => open(it)}>
           <span class="l1">
             {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
-            <span class="title" class:unseen={p?.unseen}>{it.task?.title ?? it.inbox?.title ?? ''}</span>
-            {#if p?.draft}<span class="draftb" title="Draft pull request">Draft</span>{/if}
+            <span class="title" class:unseen={p?.unseen} title={it.task?.title ?? it.inbox?.title ?? ''}>{rowTitle(it)}</span>
+            {#if p?.draft || it.inbox?.draft}<span class="draftb" title="Draft pull request">Draft</span>{/if}
             <span class="age" title={it.since ?? ''}>{ageOf(it.since)}</span>
           </span>
           <span class="l2">

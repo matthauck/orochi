@@ -300,9 +300,9 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     return 'activity';
   }
 
-  /** Like the daemon (`PullRequest::author_attention`): why my own open, non-draft PR needs me. */
+  /** Like the daemon (`PullRequest::author_attention`): why my own open PR (draft or not) needs me. */
   function authorAttention(v: PrView): InboxReason | null {
-    if (v.my_role !== 'author' || v.state !== 'open' || v.draft) return null;
+    if (v.my_role !== 'author' || v.state !== 'open') return null;
     if (v.signals?.mergeable === false || v.signals?.mergeable_state === 'dirty') return 'conflicts';
     if (v.ci_state === 'failure') return 'ci_failed';
     if (v.review_state === 'changes_requested') return 'changes_requested';
@@ -315,8 +315,8 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     for (const p of prs) {
       const v = view(p);
       const mine = authorAttention(v);
-      // Like the daemon: my PRs that need me, and review requests (personal or via my teams); never drafts.
-      if (v.snoozed || v.draft) continue;
+      // Like the daemon: my PRs that need me, and review requests (personal or via my teams); drafts flagged.
+      if (v.snoozed) continue;
       if (!mine && v.group !== 'review_requests' && v.group !== 'team_review_requests') continue;
       const group = mine ? 'my_prs' : v.group!;
       const since = v.attention_since ?? v.last_activity;
@@ -326,7 +326,7 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
         // A review-requested PR with a linked task is one row that opens that task (docs/api.md inbox).
         task_id: group === 'review_requests' || group === 'my_prs' ? (v.task_ids[0] ?? null) : null, permission_id: null, title: v.title, since, snoozed_until: null, group,
         pr: { forge: v.forge, owner: v.owner, repo: v.repo, number: v.number },
-        author: v.author, author_tags: v.author_tags, reason: mine ?? reasonOf(v),
+        author: v.author, author_tags: v.author_tags, reason: mine ?? reasonOf(v), ...(v.draft ? { draft: true } : {}),
         ...(group === 'team_review_requests' ? { teams: [...(v.requested_teams ?? [])].sort(), ...(MOCK_TEAMMATES.includes(v.author.toLowerCase()) ? { from_teammate: true } : {}) } : {}),
       });
     }

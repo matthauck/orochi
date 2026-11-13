@@ -57,6 +57,12 @@ describe('suggestFilter key restriction', () => {
     expect(suggestFilter('re', 2, d)).toBeNull();
     expect(suggestFilter('is:', 3, d)).toBeNull();
   });
+  it('offers the Tasks list its own is: values', () => {
+    const d = { ...data, keys: ['host', 'is'], isValues: ['archived', 'archive', 'mine', 'others'] };
+    expect(suggestFilter('is:arch', 7, d)!.items.map((i) => i.label).sort()).toEqual(['archive', 'archived']);
+    expect(suggestFilter('-is:ot', 6, d)!.items[0].insert).toBe('-is:others ');
+    expect(suggestFilter('is:fail', 7, d)).toBeNull();
+  });
 });
 
 describe('suggestData', () => {

@@ -25,8 +25,10 @@ export interface SuggestData {
   repos: string[];
   authors: string[];
   labels: string[];
-  /** Qualifier keys on offer (default: all; the Tasks list only filters by host). */
+  /** Qualifier keys on offer (default: all; the Tasks list filters by host and `is:`). */
   keys?: readonly string[];
+  /** `is:` values on offer (default: the PR ones; the Tasks list has its own). */
+  isValues?: readonly string[];
 }
 
 const KEY_HINT: Record<string, string> = {
@@ -37,7 +39,10 @@ const IS_HINT: Record<string, string> = {
   draft: 'draft PRs', failing: 'CI failing', passing: 'CI passing', pending: 'CI running', approved: 'approved', changes: 'changes requested',
   unseen: 'unseen activity', seen: 'seen', mine: 'you are the author', review: 'review requested of you', snoozed: 'snoozed',
   conflicts: 'merge conflicts', ready: 'ready to merge', new: 'new comments', muted: 'muted authors',
+  archived: 'archived tasks', archive: 'archived tasks', others: "tasks on others' PRs",
 };
+/** Hints that read differently for tasks. */
+const TASK_IS_HINT: Record<string, string> = { mine: 'your own work (no PR, or your PR)' };
 
 /** Distinct, sorted lists of hosts, repos, authors and labels in the loaded PRs / repos / forges. */
 export function suggestData(prs: Record<string, PrView>, repos: readonly Repo[], forgeHosts: readonly string[]): SuggestData {
@@ -97,7 +102,7 @@ export function suggestFilter(raw: string, caret: number, data: SuggestData, lim
     if (!allKeys.includes(key)) return null;
     const v = (m[3] ?? '').toLowerCase().replace(/^@/, '');
     const pool: Array<[string, string | undefined]> =
-      key === 'is' ? IS_VALUES.map((x) => [x, IS_HINT[x]])
+      key === 'is' ? (data.isValues ?? IS_VALUES).map((x) => [x, (data.isValues && TASK_IS_HINT[x]) || IS_HINT[x]])
       : key === 'role' ? ROLE_VALUES.map((x) => [x, undefined])
       : key === 'host' ? data.hosts.map((x) => [x, undefined])
       : key === 'repo' ? data.repos.map((x) => [x, undefined])

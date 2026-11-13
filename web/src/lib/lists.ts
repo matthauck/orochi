@@ -88,6 +88,8 @@ export interface ListExtras {
   colSort?: PrColSort | null;
   /** Tasks and PRs lists: one section per repo instead of the default sections. */
   groupByRepo?: boolean;
+  /** My login per forge id (`ForgeStatus.me`): decides which tasks are on my own PRs. */
+  me?: Record<string, string | null>;
 }
 
 /** Lists that can be grouped by repo. */
@@ -134,6 +136,50 @@ export const IS_VALUES = [
   'draft', 'failing', 'passing', 'pending', 'approved', 'changes', 'unseen', 'seen', 'mine', 'review',
   'snoozed', 'conflicts', 'ready', 'new', 'muted',
 ];
+/** `is:` values of the Tasks list (`archive` is an alias of `archived`). */
+export const TASK_IS_VALUES = ['archived', 'archive', 'mine', 'others'];
+
+/** Does the filter ask for archived tasks (`is:archived` / `is:archive`, not negated)? */
+export const wantsArchived = (raw: string): boolean =>
+  parseFilter(raw).terms.some((t) => t.key === 'is' && !t.neg && (t.value === 'archived' || t.value === 'archive'));
+/** Does the filter ask for drafts (`is:draft`, not negated)? The inbox hides drafts otherwise. */
+export const wantsDrafts = (raw: string): boolean => parseFilter(raw).terms.some((t) => t.key === 'is' && !t.neg && t.value === 'draft');
+
+/**
+ * `title` without a leading reference to PR `number` that the row's meta line already shows:
+ * `owner/repo#42: Fix it`, `repo#42: Fix it`, `Review owner/repo#42: Fix it` and `PR owner/repo#42: Fix it`
+ * all become `Fix it`. Anything else is returned unchanged.
+ */
+export function stripPrRef(title: string, number: number | null | undefined): string {
+  if (number == null) return title;
+  const m = /^(?:(?:Review|PR) )?(\S+): (.+)$/s.exec(title);
+  if (!m) return title;
+  const tag = `#${number}`;
+  const rest = m[2].trimStart();
+  return m[1].length > tag.length && m[1].endsWith(tag) && rest ? rest : title;
+}
+
+/** Main line of a list row: the task title, else the inbox title, without the PR reference the meta line repeats. */
+export function rowTitle(it: Pick<ListItem, 'task' | 'inbox' | 'pr'>): string {
+  if (it.task) return stripPrRef(it.task.title, it.task.pr_number);
+  return stripPrRef(it.inbox?.title ?? '', it.pr?.number);
+}
+
+/** Tasks list sections: my own work (no PR, or a PR I authored), then work on other people's PRs. */
+export const TASK_SECTIONS = [
+  { id: 'tasks:mine', label: 'Mine' },
+  { id: 'tasks:others', label: "Others' PRs" },
+] as const;
+
+/**
+ * Is `t` on my own work? A linked PR decides (I am its author: my role, or my login on its forge);
+ * without one, review tasks are on someone else's PR and everything else is mine.
+ */
+export function taskIsMine(t: TaskView, prs: Record<string, PrView>, me: Record<string, string | null> = {}): boolean {
+  const p = Object.values(prs).find((x) => x.task_ids?.includes(t.id));
+  if (p) return p.my_role === 'author' || (!!me[p.forge] && me[p.forge]!.toLowerCase() === p.author.toLowerCase());
+  return t.kind !== 'review';
+}
 
 export function parseFilter(raw: string): ParsedFilter {
   const words: string[] = [];
@@ -290,16 +336,24 @@ export function buildSections(
     prView: i.pr ? (prs[prKey(i.pr)] ?? null) : null,
     since: i.since,
   });
-  const all = Object.values(tasks).filter((t) => (t.archived_at ? !!extra.showArchived : showDone || !t.done_at));
   const pf = parseFilter(filter);
+  const isTerm = (v: string, neg: boolean) => pf.terms.some((t) => t.key === 'is' && t.neg === neg && (t.value === v || (v === 'archived' && t.value === 'archive')));
+  // `is:archived` lists archived tasks (only them); `-is:archived` hides them even with "show archived" on.
+  const onlyArchived = isTerm('archived', false);
+  const all = Object.values(tasks).filter((t) =>
+    onlyArchived ? !!t.archived_at : t.archived_at ? !!extra.showArchived && !isTerm('archived', true) : showDone || !t.done_at,
+  );
+  const mineOf = (t: TaskView) => taskIsMine(t, prs, extra.me);
   const match = (t: TaskView) =>
     !pf.text ||
     `${t.title} ${t.branch ?? ''} ${t.repo_name ?? ''} ${t.pr_number ?? ''}`.toLowerCase().includes(pf.text);
 
   let sections: Section[];
   if (mode === 'inbox') {
+    // Drafts are hidden unless the filter asks for them (`is:draft`; the term then keeps only drafts).
+    const drafts = wantsDrafts(filter);
     sections = GROUP_ORDER.flatMap((g) => {
-      const rows = inbox.filter((i) => groupOf(i) === g && !i.snoozed_until).sort((a, b) => compareInbox(g, a, b));
+      const rows = inbox.filter((i) => groupOf(i) === g && !i.snoozed_until && (drafts || !i.draft)).sort((a, b) => compareInbox(g, a, b));
       return g === 'team_review_requests' ? teamSections(rows).map((s) => ({ ...s, items: s.items.map(rowOf) })) : [{ id: g, label: GROUP_LABEL[g], items: rows.map(rowOf) }];
     });
     sections = sections.map((sec) => ({ ...sec, items: sortPrRows(sec.items, extra.sort) }));
@@ -344,15 +398,24 @@ export function buildSections(
       },
     ];
   } else {
-    sections = [{ id: 'all', label: 'Tasks', items: all.sort(byUpdated).map(taskItem) }];
+    const sorted = all.sort(byUpdated);
+    sections = TASK_SECTIONS.map(({ id, label }) => ({
+      id,
+      label,
+      items: sorted.filter((t) => mineOf(t) === (id === 'tasks:mine')).map(taskItem),
+    }));
   }
   if (extra.groupByRepo && GROUPABLE.includes(mode)) sections = groupRows(mode, sections, repos);
   const repoHost = new Map(repos.map((r) => [r.id, remoteHost(r.remote_url)]));
-  // Tasks only carry a host (via their repo's remote); other term kinds never match a task (unless negated).
+  // Tasks carry a host (via their repo's remote) and `is:archived|mine|others`; other terms never match a task (unless negated).
   const taskMatches = (t: TaskView) =>
     match(t) && pf.terms.every((term) => {
-      if (term.key !== 'host') return term.neg;
-      const hit = (repoHost.get(t.repo_id) ?? '').includes(term.value);
+      let hit: boolean;
+      if (term.key === 'host') hit = (repoHost.get(t.repo_id) ?? '').includes(term.value);
+      else if (term.key === 'is' && (term.value === 'archived' || term.value === 'archive')) hit = !!t.archived_at;
+      else if (term.key === 'is' && term.value === 'mine') hit = mineOf(t);
+      else if (term.key === 'is' && term.value === 'others') hit = !mineOf(t);
+      else return term.neg;
       return term.neg ? !hit : hit;
     });
   if (pf.text || pf.terms.length) {
@@ -401,6 +464,8 @@ export const TEAM_SECTIONS: Array<{ id: 'teammates' | 'others'; label: string }>
   { id: 'others', label: 'Team requests' },
 ];
 export const INBOX_COLLAPSIBLE: readonly string[] = TEAM_SECTIONS.map((s) => s.id);
+/** Collapsible sections of the Tasks list (when not grouped by repo). */
+export const TASK_COLLAPSIBLE: readonly string[] = TASK_SECTIONS.map((s) => s.id);
 
 /** Split `team_review_requests` items into "From your teammates" then "Team requests" (order within kept; empty ones omitted). */
 export function teamSections<T extends InboxItem>(rows: T[]): Array<{ id: string; label: string; items: T[] }> {

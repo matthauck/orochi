@@ -8,7 +8,7 @@ import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
-import { applyCollapsed, buildSections, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
+import { wantsArchived, applyCollapsed, buildSections, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { createMockApi } from './mock';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
@@ -393,12 +393,13 @@ export async function refetchInbox() {
 export async function refetchAll() {
   try {
     const [tasks, repos, inbox, perms, prs, people, forge, drain] = await Promise.all([
-      api.listTasks({ archived: ui.showArchived ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
+      api.listTasks({ archived: archivedWanted() ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
       api.drainStatus().catch(() => null),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
+    archivedLoaded = archivedWanted();
     // Keep the open task (e.g. an archived one while "show archived" is off) instead of letting it vanish.
     if (open) store.tasks[open.id] = open;
     store.repos = repos;
@@ -514,6 +515,7 @@ export function sections(mode: ListMode = ui.listMode): Section[] {
   return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, false, {
     prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
     groupByRepo: isGrouped(mode),
+    me: Object.fromEntries(store.forge.map((f) => [f.id, f.me])),
   });
 }
 /** Is this list (Tasks or PRs) currently grouped by repo? */
@@ -527,9 +529,9 @@ export function toggleGroupByRepo() {
   resetCursor();
   toast(ui.groupRepo[m] ? 'Grouped by repo' : 'Not grouped');
 }
-/** Collapsing applies to the PRs view with the table on (not while sorting by column), and to any list grouped by repo; never while filtering. */
+/** Collapsing applies to the PRs view with the table on (not while sorting by column), to the Tasks list (Mine / Others' PRs, or by repo) and to any list grouped by repo; never while filtering. */
 export const collapseActive = (): boolean =>
-  !ui.filter.trim() && ((ui.listMode === 'prs' && ((ui.prTable && !ui.prColSort) || ui.groupRepo.prs)) || (ui.listMode === 'tasks' && ui.groupRepo.tasks));
+  !ui.filter.trim() && ((ui.listMode === 'prs' && ((ui.prTable && !ui.prColSort) || ui.groupRepo.prs)) || ui.listMode === 'tasks');
 export function visibleSections(): Section[] {
   const s = sections();
   if (inboxCollapseActive()) return applyCollapsed(s, ui.inboxCollapsed.filter((x) => INBOX_COLLAPSIBLE.includes(x)));
@@ -613,6 +615,20 @@ export function setShowArchived(v: boolean) {
   void refetchAll();
 }
 export const toggleShowArchived = () => setShowArchived(!ui.showArchived);
+/** Archived tasks are fetched while "show archived" is on or the filter has `is:archived`. */
+export const archivedWanted = (): boolean => ui.showArchived || wantsArchived(ui.filter);
+let archivedLoaded = false;
+/** Fetch archived tasks once the filter asks for them (`is:archived`), merging them into the store. */
+export async function ensureArchivedTasks() {
+  if (archivedLoaded || ui.showArchived) return;
+  archivedLoaded = true;
+  try {
+    const all = await api.listTasks({ archived: 'all' });
+    for (const t of all) if (!store.tasks[t.id]) store.tasks[t.id] = t;
+  } catch {
+    archivedLoaded = false;
+  }
+}
 
 /** Set once the user picks a list, so the first-load reveal never overrides their choice. */
 let listPickedByUser = false;

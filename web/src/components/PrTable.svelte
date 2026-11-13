@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { cursorIndex, isCollapsed, items, navigate, sections, setCursor, sortTableBy, store, toggleSection, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
-  import { prHost, type PrCol } from '../lib/lists';
+  import { prHost, rowTitle, type PrCol } from '../lib/lists';
   import { openTarget } from '../lib/nav';
   import RefreshButton from './RefreshButton.svelte';
   import { prSignal } from '../lib/rowsignal';
@@ -97,7 +97,7 @@
           <tr class:cursor={cursorKey === it.key} data-key={it.key} aria-selected={cursorKey === it.key} onclick={() => open(idx)}>
             <td class="ttl"><div class="tc">
               {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
-              <span class="t" class:unseen={p?.unseen}>{it.inbox?.title ?? ''}</span>
+              <span class="t" class:unseen={p?.unseen}>{rowTitle(it)}</span>
               {#if p?.draft}<span class="draft" title="Draft pull request">Draft</span>{/if}
             </div></td>
             <td class="dim">{#if p}{p.owner}/{p.repo}#{p.number}{:else}{it.pr?.repo}{/if}{#if multiHost && p}<span class="host">{prHost(p)}</span>{/if}</td>
