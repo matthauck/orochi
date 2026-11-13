@@ -39,7 +39,11 @@ pub(crate) fn parse_body_or_empty<T: DeserializeOwned>(b: &Bytes) -> ApiResult<T
 }
 
 async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
+    Json(serde_json::json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+    }))
 }
 
 /// `POST /api/shutdown`: graceful stop (what `orochi stop` calls). Replies first, then the daemon

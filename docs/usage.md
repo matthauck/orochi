@@ -17,7 +17,10 @@ orochi task archive <task> [--force]      # finish and hide: stop the session, f
 orochi task unarchive <task>
 orochi task rm <task> [--yes]             # delete a done/archived task for good: shows what goes, asks first
 orochi config reload                      # re-read config.toml in the running daemon (see configuration.md)
-orochi stop [--now]                       # gracefully stop the daemon (also `make stop`, `orochi daemon --stop`); first waits up to 10 min for running subagents / background jobs, --now skips that
+orochi stop [--now] [--force] [--timeout <secs>]   # gracefully stop the daemon (also `make stop`, `orochi daemon --stop`); first waits up to 10 min for running subagents / background jobs, --now skips that
+                                          # a launchd/systemd service (`orochi service install`) is stopped through launchd/systemd so it is not restarted
+                                          # --timeout: wait this long for the exit before escalating (default 20s); --force: skip the wait, SIGTERM, then SIGKILL after the timeout (default 5s)
+orochi start                              # start the daemon: the installed launchd/systemd service if any, else detached (`orochi daemon`)
 orochi drain [--max-wait <secs>]          # put the daemon in draining mode (agents asked to wrap up, no new subagents/jobs, left on until restart or `orochi drain --cancel`) and wait for running subagents / background jobs to finish (a restart kills them; claude-tmux sessions survive restarts and are not waited on)
 orochi task rename <task> <new title...>  # rename a task (branch and slot are unchanged)
 orochi attach <task>                      # tmux attach, for tasks using the claude-tmux harness

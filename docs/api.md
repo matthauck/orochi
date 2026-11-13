@@ -219,10 +219,10 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 ## Health
 
 ### `GET /api/health` (no auth)
-`200` -> `{ "ok": true, "version": "0.1.0" }`
+`200` -> `{ "ok": true, "version": "0.1.0", "pid": 1234 }` (`pid`: the daemon process, so `orochi stop` can tell the daemon it stopped from one a supervisor started again; older daemons omit it).
 
 ### `POST /api/shutdown`  (`orochi stop`)
-Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_dir>/daemon.pid` removed). Empty body. `202 -> { "ok": true, "pid": 1234 }`; the reply is sent before the daemon exits. While running, the daemon writes its pid to `<data_dir>/daemon.pid`; `orochi stop` falls back to SIGTERM on that pid when the API does not answer.
+Graceful stop, same as SIGTERM (sessions are shut down, sockets closed, `<data_dir>/daemon.pid` removed). Empty body. `202 -> { "ok": true, "pid": 1234 }`; the reply is sent before the daemon exits. While running, the daemon writes its pid to `<data_dir>/daemon.pid`; `orochi stop` falls back to SIGTERM on that pid when the API does not answer. `orochi stop` only ever signals the process it looked at first (same pid and start time, an `orochi daemon` command line), never a pid that has exited. When the daemon runs as the launchd agent / systemd user unit of `orochi service install`, `orochi stop` does not call this endpoint: it drains, then stops the service (`launchctl bootout gui/<uid>/dev.orochi.daemon`, `systemctl --user stop orochi.service`; both send SIGTERM) so `KeepAlive` does not start a new daemon; `orochi start` loads it again.
 
 ### `GET /api/subwork/running`  (`orochi drain`)
 Every running subagent / background job across tasks, so a restart can wait for them (a restart kills the claude processes and with them their sub-work). `200 -> { "items": [ { "task_id", "task_title", "kind": "subagent"|"background", "id", "label", "detail"?, "started_at" } ] }`, oldest first; empty when nothing runs. Tasks whose latest session uses the tmux backend are left out: those sessions outlive the daemon, so their sub-work is not at risk. `orochi drain [--max-wait <secs>]` polls this until empty (default cap 600s); `orochi stop` / `orochi daemon --stop` drain first unless given `--now`. An older daemon answers `404`.

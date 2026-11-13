@@ -61,7 +61,7 @@ update: install ## Install, wait for running sub-work (orochi drain), restart th
 		systemctl --user restart orochi.service && echo "Restarted the systemd service."; \
 	else \
 		"$(PREFIX)/bin/orochi" stop >/dev/null 2>&1 || true; \
-		"$(PREFIX)/bin/orochi" daemon && echo "Daemon restarted (detached)."; \
+		"$(PREFIX)/bin/orochi" start; \
 	fi
 
 test: ## Rust workspace tests and web unit tests

@@ -3,6 +3,7 @@
 mod doctor;
 mod open;
 mod service;
+mod stop;
 mod tunnel;
 
 use anyhow::{bail, Context};
@@ -55,15 +56,28 @@ enum Command {
         #[arg(long, requires = "stop")]
         now: bool,
     },
-    /// Gracefully stop the running daemon (detached or foreground) and wait for it to exit.
-    /// Waits first (up to 10 minutes) for running subagents and background jobs, since a
-    /// restart kills them; `--now` skips the wait. Sessions of the claude-tmux backend survive
-    /// a restart anyway and are not waited on.
+    /// Gracefully stop the running daemon (detached, foreground or the launchd/systemd
+    /// service) and wait for it to exit. Waits first (up to 10 minutes) for running subagents
+    /// and background jobs, since a restart kills them; `--now` skips the wait. Sessions of the
+    /// claude-tmux backend survive a restart anyway and are not waited on. A daemon installed
+    /// with `orochi service install` is stopped through launchd/systemd so it is not restarted;
+    /// `orochi start` starts it again.
     Stop {
         /// Stop immediately instead of waiting for running subagents / background jobs.
         #[arg(long)]
         now: bool,
+        /// Skip the wait for sub-work, send SIGTERM and, if the daemon is still running after
+        /// the timeout (default 5s), SIGKILL.
+        #[arg(long)]
+        force: bool,
+        /// Seconds to wait for the daemon to exit before escalating (default 20, 5 with
+        /// --force).
+        #[arg(long)]
+        timeout: Option<u64>,
     },
+    /// Start the daemon: through its launchd/systemd service when one is installed (`orochi
+    /// service install`), else detached like `orochi daemon`.
+    Start,
     /// Wait until no subagent or background job is running (a daemon restart would kill them).
     /// Exits 0 when drained, after the cap, or when the daemon is not running; 130 on Ctrl-C.
     /// Sessions of the claude-tmux backend survive restarts and are not waited on.
@@ -666,7 +680,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             now,
         } => {
             if stop {
-                return stop_daemon(Ctx::load(cli.config)?, now).await;
+                let opts = StopOpts {
+                    now,
+                    force: false,
+                    timeout: None,
+                };
+                return stop_daemon(Ctx::load(cli.config)?, opts).await;
             }
             let mut ctx = Ctx::load(cli.config.clone())?;
             if let Some(b) = bind {
@@ -715,7 +734,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 Ok(())
             }
         }
-        Command::Stop { now } => stop_daemon(Ctx::load(cli.config)?, now).await,
+        Command::Stop {
+            now,
+            force,
+            timeout,
+        } => {
+            let opts = StopOpts {
+                now,
+                force,
+                timeout,
+            };
+            stop_daemon(Ctx::load(cli.config)?, opts).await
+        }
+        Command::Start => start_daemon(Ctx::load(cli.config.clone())?, cli.config).await,
         Command::Drain { max_wait, cancel } => {
             let ctx = Ctx::load(cli.config)?;
             if cancel {
@@ -760,7 +791,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             if !daemon_running(&ctx).await {
                 bail!(
-                    "the daemon is not running at {}. Start it with `orochi daemon` (detached) or `make run` (from the repo), then retry",
+                    "the daemon is not running at {}. Start it with `orochi start` (detached or the installed service) or `make run` (from the repo), then retry",
                     ctx.url()
                 );
             }
@@ -1407,32 +1438,6 @@ fn pid_path(ctx: &Ctx) -> PathBuf {
     ctx.config.data_dir().join(orochi_daemon::PID_FILE)
 }
 
-fn pid_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// Is `pid` an orochi process (guards against a stale pid file naming a reused pid)?
-fn pid_is_orochi(pid: u32) -> bool {
-    std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("orochi"))
-}
-
-async fn wait_gone(ctx: &Ctx, pid: Option<u32>, secs: u64) -> bool {
-    for _ in 0..secs * 10 {
-        if !daemon_running(ctx).await && !pid.is_some_and(pid_alive) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    false
-}
-
 const DEFAULT_DRAIN_SECS: u64 = 600;
 
 /// Ctrl-C while draining: the daemon was left running. `main` exits 130 for it.
@@ -1588,30 +1593,147 @@ async fn drain(ctx: &Ctx, max_wait: u64, reason: &str) -> anyhow::Result<()> {
     }
 }
 
-/// `orochi stop`: ask the daemon to shut down over the authenticated API, wait for it to exit,
-/// and fall back to SIGTERM on the pid file's process when the API does not answer.
-async fn stop_daemon(ctx: Ctx, now: bool) -> anyhow::Result<()> {
-    let pid_file = pid_path(&ctx);
-    let pid: Option<u32> = std::fs::read_to_string(&pid_file)
+/// `orochi stop` flags.
+struct StopOpts {
+    now: bool,
+    force: bool,
+    timeout: Option<u64>,
+}
+
+/// `None` when nothing answers `/api/health`; else `Some(the pid it reports)` (`Some(None)`
+/// for a daemon too old to report one).
+async fn health_pid(ctx: &Ctx) -> Option<Option<u32>> {
+    let client = ctx.client().ok()?;
+    match client
+        .request("GET", "/api/health", None, Some(Duration::from_secs(1)))
+        .await
+    {
+        Ok((200, v)) => Some(v["pid"].as_u64().and_then(|p| u32::try_from(p).ok())),
+        _ => None,
+    }
+}
+
+/// Poll until the stop settles (gone, or restarted by a supervisor) or `secs` pass.
+async fn wait_stopped(
+    ctx: &Ctx,
+    proc_: Option<&stop::ProcInfo>,
+    old_pid: Option<u32>,
+    secs: u64,
+) -> stop::StopState {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        let alive = proc_.map(stop::still_running);
+        let state = stop::classify(old_pid, alive, health_pid(ctx).await);
+        if state != stop::StopState::Running || tokio::time::Instant::now() >= deadline {
+            return state;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Remove `<data_dir>/daemon.pid` when the process it names is no longer an orochi daemon
+/// (left behind by a SIGKILL).
+fn remove_stale_pid_file(ctx: &Ctx) {
+    let path = pid_path(ctx);
+    let live = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| t.trim().parse().ok())
-        .filter(|p| pid_alive(*p) && pid_is_orochi(*p));
-    let api_up = daemon_running(&ctx).await;
-    if !api_up && pid.is_none() {
-        let _ = std::fs::remove_file(&pid_file);
+        .and_then(stop::ps)
+        .is_some_and(|p| stop::is_orochi_daemon(&p.command));
+    if !live {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+fn start_hint(service: &stop::Service) -> String {
+    format!(
+        "start it again with `orochi start` (the {} also starts at your next login)",
+        service.describe()
+    )
+}
+
+/// `orochi stop`. Stops through launchd/systemd when the daemon is installed as a service
+/// (else the service manager would just start a new one), otherwise asks the daemon over the
+/// authenticated API (`--force`: SIGTERM). Waits for the process to exit; escalates only to
+/// the very process it saw at the start (same pid and start time, see [`stop`]), and reports a
+/// daemon that a supervisor restarted instead of signalling a pid that is already gone.
+async fn stop_daemon(ctx: Ctx, opts: StopOpts) -> anyhow::Result<()> {
+    let remote = is_remote();
+    let timeout = opts.timeout.unwrap_or(if opts.force { 5 } else { 20 });
+    let api = health_pid(&ctx).await;
+    let service = if remote { None } else { stop::detect() };
+    // The daemon process: the pid the API reports, else the pid file's.
+    let proc_ = if remote {
+        None
+    } else {
+        let pid_file = std::fs::read_to_string(pid_path(&ctx))
+            .ok()
+            .and_then(|t| t.trim().parse::<u32>().ok());
+        [api.flatten(), pid_file]
+            .into_iter()
+            .flatten()
+            .find_map(|p| stop::ps(p).filter(|i| stop::is_orochi_daemon(&i.command)))
+    };
+    // Stop through the service only when it runs this very daemon (not another config's).
+    let managed = service.as_ref().filter(|s| {
+        s.managing() && stop::service_owns(stop::service_pid(s), proc_.as_ref().map(|p| p.pid))
+    });
+    if api.is_none() && proc_.is_none() {
+        if !remote {
+            let _ = std::fs::remove_file(pid_path(&ctx));
+        }
         println!(
             "orochi is not running (nothing listening at {}).",
             ctx.url()
         );
         return Ok(());
     }
-    let shown = pid.map_or(String::new(), |p| format!(" (pid {p})"));
-    if api_up {
-        if !now {
-            drain(&ctx, DEFAULT_DRAIN_SECS, "orochi stop").await?;
+    if api.is_some() && !opts.now && !opts.force {
+        drain(&ctx, DEFAULT_DRAIN_SECS, "orochi stop").await?;
+    }
+    let shown = |p: Option<u32>| p.map_or(String::new(), |p| format!(" (pid {p})"));
+
+    if let Some(s) = managed {
+        let old_pid = proc_.as_ref().map(|p| p.pid);
+        println!("stopping the {}{}", s.describe(), shown(old_pid));
+        // A failure (e.g. launchd already unloading it) is judged by the wait below.
+        if let Err(e) = stop::service_stop(s) {
+            eprintln!("warning: {e}");
         }
-        let client = ctx.client()?;
-        let (status, v) = client
+        let mut state = wait_stopped(&ctx, proc_.as_ref(), old_pid, timeout).await;
+        if state == stop::StopState::Running && opts.force {
+            if let Some(p) = &proc_ {
+                eprintln!(
+                    "still running after {timeout}s; sending SIGKILL to pid {}",
+                    p.pid
+                );
+                stop::signal_verified(p, "KILL");
+                state = wait_stopped(&ctx, proc_.as_ref(), old_pid, 5).await;
+            }
+        }
+        return match state {
+            stop::StopState::Gone => {
+                remove_stale_pid_file(&ctx);
+                println!("orochi stopped{}; {}.", shown(old_pid), start_hint(s));
+                Ok(())
+            }
+            stop::StopState::Restarted { new_pid } => {
+                bail!("{}", stop::restarted_message(new_pid, Some(s)))
+            }
+            stop::StopState::Running => bail!(
+                "the daemon is still running {timeout}s after stopping the {} (`orochi stop --force` kills it); see {}",
+                s.describe(),
+                ctx.config.data_dir().join("daemon.log").display()
+            ),
+        };
+    }
+
+    // Not under a service manager: ask over the API (or SIGTERM with --force / no API).
+    let mut old_pid = proc_.as_ref().map(|p| p.pid);
+    let mut termed = false;
+    if api.is_some() && !(opts.force && proc_.is_some()) {
+        let (status, v) = ctx
+            .client()?
             .request("POST", "/api/shutdown", None, Some(Duration::from_secs(5)))
             .await?;
         if !(200..300).contains(&status) {
@@ -1623,41 +1745,118 @@ async fn stop_daemon(ctx: Ctx, now: bool) -> anyhow::Result<()> {
                     .unwrap_or("unknown error")
             );
         }
-        let pid = pid.or_else(|| v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()));
-        if wait_gone(&ctx, pid, 20).await {
-            println!("orochi stopped{shown}.");
-            return Ok(());
+        old_pid = old_pid.or_else(|| v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()));
+    } else if let Some(p) = &proc_ {
+        if api.is_none() {
+            eprintln!(
+                "daemon (pid {}) is not answering at {}; sending SIGTERM",
+                p.pid,
+                ctx.url()
+            );
         }
-        eprintln!("daemon still running after 20s; sending SIGTERM");
-        if let Some(p) = pid {
-            let _ = std::process::Command::new("kill")
-                .arg(p.to_string())
-                .status();
-            if wait_gone(&ctx, Some(p), 10).await {
-                println!("orochi stopped (pid {p}).");
-                return Ok(());
+        termed = stop::signal_verified(p, "TERM");
+    }
+    let mut state = wait_stopped(&ctx, proc_.as_ref(), old_pid, timeout).await;
+    if state == stop::StopState::Running {
+        if let Some(p) = &proc_ {
+            if opts.force {
+                eprintln!(
+                    "still running after {timeout}s; sending SIGKILL to pid {}",
+                    p.pid
+                );
+                stop::signal_verified(p, "KILL");
+                state = wait_stopped(&ctx, proc_.as_ref(), old_pid, 5).await;
+            } else if !termed {
+                eprintln!(
+                    "still running after {timeout}s; sending SIGTERM to pid {}",
+                    p.pid
+                );
+                stop::signal_verified(p, "TERM");
+                state = wait_stopped(&ctx, proc_.as_ref(), old_pid, 10).await;
             }
         }
-        bail!(
-            "the daemon did not exit; see {}",
+    }
+    if state == stop::StopState::Gone {
+        // A supervisor (KeepAlive, Restart=, a shell loop) may start a new daemon a moment
+        // later; watch briefly so that is reported instead of "stopped".
+        for _ in 0..15 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if let Some(new_pid) = health_pid(&ctx).await {
+                state = stop::StopState::Restarted { new_pid };
+                break;
+            }
+        }
+    }
+    match state {
+        stop::StopState::Gone => {
+            if !remote {
+                remove_stale_pid_file(&ctx);
+            }
+            println!("orochi stopped{}.", shown(old_pid));
+            Ok(())
+        }
+        stop::StopState::Restarted { new_pid } => {
+            // Blame the installed service only when it is what runs the new daemon.
+            let by = service
+                .as_ref()
+                .filter(|s| stop::service_owns(stop::service_pid(s), new_pid));
+            bail!("{}", stop::restarted_message(new_pid, by))
+        }
+        stop::StopState::Running if remote => bail!(
+            "the daemon at {} is still answering {timeout}s after the shutdown request",
+            ctx.url()
+        ),
+        stop::StopState::Running => bail!(
+            "the daemon did not exit (`orochi stop --force` kills it); see {}",
             ctx.config.data_dir().join("daemon.log").display()
+        ),
+    }
+}
+
+/// `orochi start`: start this machine's daemon through its launchd/systemd service when one is
+/// installed, else detached.
+async fn start_daemon(ctx: Ctx, config: Option<PathBuf>) -> anyhow::Result<()> {
+    if is_remote() {
+        bail!(
+            "`orochi start` starts this machine's daemon; start the daemon of profile {} on its host",
+            active_profile()
         );
     }
-    // The API does not answer but the recorded process is alive (wrong bind/config, or hung).
-    let Some(p) = pid else { return Ok(()) };
-    eprintln!(
-        "daemon (pid {p}) is not answering at {}; sending SIGTERM",
-        ctx.url()
-    );
-    let _ = std::process::Command::new("kill")
-        .arg(p.to_string())
-        .status();
-    if wait_gone(&ctx, Some(p), 20).await {
-        println!("orochi stopped (pid {p}).");
-        Ok(())
-    } else {
-        bail!("process {p} did not exit after SIGTERM")
+    if daemon_running(&ctx).await {
+        println!("orochi is already running at {}.", ctx.url());
+        return Ok(());
     }
+    // The service runs with the environment it was installed with; use it only when that is
+    // the config / data dir this command was pointed at.
+    let config_env = config
+        .as_ref()
+        .map(|c| c.display().to_string())
+        .or_else(|| std::env::var("OROCHI_CONFIG").ok());
+    let data_env = std::env::var("OROCHI_DATA_DIR").ok();
+    let service = stop::detect().filter(|s| {
+        stop::service_matches_env(&s.unit_text(), config_env.as_deref(), data_env.as_deref())
+    });
+    let Some(s) = service else {
+        return spawn_detached(&ctx, config).await;
+    };
+    stop::service_start(&s)?;
+    for _ in 0..150 {
+        if daemon_running(&ctx).await {
+            println!(
+                "started the {}; orochi is listening at {}.",
+                s.describe(),
+                ctx.url()
+            );
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    bail!(
+        "started the {} but nothing answers at {} yet; see {}",
+        s.describe(),
+        ctx.url(),
+        ctx.config.data_dir().join("daemon.log").display()
+    )
 }
 
 fn service_install(ctx: &Ctx, print: bool) -> anyhow::Result<()> {
@@ -1817,7 +2016,7 @@ fn profile_cmd(
                 if !tunnel::healthy(&url) {
                     let e = tunnel::ConnectError {
                         title: format!("The local daemon is not running at {url}"),
-                        hint: "Start it with `orochi daemon` (or `orochi service install`).".into(),
+                        hint: "Start it with `orochi start` (or `orochi service install`).".into(),
                         detail: String::new(),
                         log: None,
                     };

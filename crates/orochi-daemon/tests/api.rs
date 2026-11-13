@@ -255,6 +255,7 @@ async fn auth_and_errors() {
     assert_eq!(r.status(), 200);
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["ok"], true);
+    assert_eq!(v["pid"], std::process::id());
 
     let r = e
         .http
