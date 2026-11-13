@@ -56,6 +56,8 @@ async fn setup(fake: FakeHarness) -> Env {
         data_dir: Some(tmp.path().join("data")),
         pool_size: 2,
         branch_prefix: "tester".into(),
+        // Repos start in the host layout; the tests move them to flat.
+        repos_layout: orochi_core::config::ReposLayout::Host,
         ..Config::default()
     };
     let store = Store::open_in_memory().await.unwrap();

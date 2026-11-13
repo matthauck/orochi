@@ -346,7 +346,11 @@ fn make_owned_remote(base: &Path, owner: &str) -> PathBuf {
 #[tokio::test]
 async fn flat_repos_layout_and_discover_both_layouts() {
     let e = setup().await;
-    // Added under the default layout first: keeps its path.
+    // Added under the host layout first: keeps its path.
+    e.state.set_config(Config {
+        repos_layout: orochi_core::config::ReposLayout::Host,
+        ..e.config.clone()
+    });
     let host = e.add_repo().await;
     let root = e.config.repos_root.clone();
     assert_eq!(

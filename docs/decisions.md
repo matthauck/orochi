@@ -14,7 +14,7 @@ One line each; add new ones at the bottom with a date.
 - **Logging: tracing** + tracing-subscriber (env-filter).
 - **Web client: Svelte 5 + Vite + TypeScript in `/web`**: small, fast, good fit for keyboard-heavy UI; built by a separate agent.
 - **Permission routing via stdio MCP**: claude is started with `--mcp-config <generated.json>` that runs `orochi mcp-approve --session <id> --daemon <url>`; it speaks MCP JSON-RPC on stdio, exposes tool `approve` (seen as `mcp__orochi__approve`), and forwards each call to the daemon with a blocking long-poll `POST /internal/permissions` until the user decides.
-- **Config/data locations**: config `~/.config/orochi/config.toml` (`OROCHI_CONFIG`), data `~/.local/share/orochi` (`OROCHI_DATA_DIR`) holding the sqlite db; repos under `~/code/<forge-host>/<owner>/<repo>/`; default bind `127.0.0.1:7878`.
+- **Config/data locations**: config `~/.config/orochi/config.toml` (`OROCHI_CONFIG`), data `~/.local/share/orochi` (`OROCHI_DATA_DIR`) holding the sqlite db; repos under `~/code/<repo>/` (`repos_layout = "host"`: `~/code/<forge-host>/<owner>/<repo>/`); default bind `127.0.0.1:7878`.
 - **Bearer token auth**: generated on first start (then reused across restarts), stored 0600 in the data dir (itself 0700, tightened on start); web client takes it once via `?token=` and stores it. Simple and adequate for a single-user, localhost/tailnet daemon.
 - **Transcript entries are stored by the daemon in SQLite** (with per-task `seq`), in a harness-agnostic shape (`TranscriptEntry`): lets the API serve and replay transcripts without parsing harness files.
 - **`docs/api.md` is the contract** between daemon and web client; change it first, then code.

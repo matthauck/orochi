@@ -385,10 +385,10 @@ impl Default for NotifyKinds {
 #[serde(rename_all = "snake_case")]
 pub enum ReposLayout {
     /// `<repos_root>/<host>/<owner>/<repo>`.
-    #[default]
     Host,
     /// `<repos_root>/<repo>`; `<repo>-<owner>` (then `<repo>-<owner>-<host>`) when another
-    /// repo already has that directory.
+    /// repo already has that directory. The default.
+    #[default]
     Flat,
 }
 
@@ -440,10 +440,10 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## Address of the web UI / API. Keep it on loopback unless you know why not.
 # bind = "127.0.0.1:7878"
 
-## Where `orochi repo add` puts clones: <repos_root>/<host>/<owner>/<repo>.
+## Where `orochi repo add` puts clones: <repos_root>/<repo> (<repo>-<owner> when that name is taken).
 # repos_root = "~/code"
-## "flat" puts them at <repos_root>/<repo> instead (<repo>-<owner> when that name is taken).
-# repos_layout = "host"
+## "host" puts them at <repos_root>/<host>/<owner>/<repo> instead.
+# repos_layout = "flat"
 
 ## Worktree slots per repo (= tasks that can run in parallel per repo).
 # pool_size = 3
@@ -604,9 +604,9 @@ mod tests {
     #[test]
     fn repos_layout_parses() {
         use super::ReposLayout;
-        assert_eq!(Config::default().repos_layout, ReposLayout::Host);
-        let c = Config::from_toml("repos_layout = \"flat\"").unwrap();
-        assert_eq!(c.repos_layout, ReposLayout::Flat);
+        assert_eq!(Config::default().repos_layout, ReposLayout::Flat);
+        let c = Config::from_toml("repos_layout = \"host\"").unwrap();
+        assert_eq!(c.repos_layout, ReposLayout::Host);
         assert!(Config::from_toml("repos_layout = \"deep\"").is_err());
     }
 

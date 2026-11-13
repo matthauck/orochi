@@ -10,10 +10,10 @@ Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `pe
 
 ```toml
 repos_root = "~/code"            # default
-repos_layout = "host"            # default; or "flat"
+repos_layout = "flat"            # default; or "host"
 ```
 
-`orochi repo add` clones each repo to `<repos_root>/<host>/<owner>/<repo>` (a bare clone in `.bare/` plus the worktree pool under `wt/`); `~` is expanded. With `repos_layout = "flat"` it clones to `<repos_root>/<repo>` instead; when that directory already belongs to another repo (a registered repo of a different remote, or any directory that is not a clone of this remote) it uses `<repos_root>/<repo>-<owner>`, and `<repos_root>/<repo>-<owner>-<host>` if that is taken too (a `/` in a nested owner becomes `-`). Both values are read each time a repo is added, so `orochi config reload` is enough to change them.
+`orochi repo add` clones each repo to `<repos_root>/<repo>` (a bare clone in `.bare/` plus the worktree pool under `wt/`); `~` is expanded. When that directory already belongs to another repo (a registered repo of a different remote, or any directory that is not a clone of this remote) it uses `<repos_root>/<repo>-<owner>`, and `<repos_root>/<repo>-<owner>-<host>` if that is taken too (a `/` in a nested owner becomes `-`). With `repos_layout = "host"` it clones to `<repos_root>/<host>/<owner>/<repo>` instead (the default before flat; set it to keep adding repos next to ones cloned that way). Both values are read each time a repo is added, so `orochi config reload` is enough to change them.
 
 Repos already added keep the path they were added with; changing `repos_root` or `repos_layout` does not move them by itself, but `orochi repo move` does:
 
