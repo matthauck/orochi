@@ -5,8 +5,15 @@
 
 use crate::error::ApiResult;
 use crate::state::AppState;
-use orochi_core::{now, PrState, PullRequest, Repo, Task, TaskId, TaskKind, Timestamp};
+use orochi_core::{
+    now, PrState, PullRequest, Repo, Task, TaskId, TaskKind, Timestamp, TranscriptKind,
+};
 use serde::Serialize;
+use std::path::Path;
+use std::sync::Arc;
+
+/// How many of a task's latest transcript entries are searched for the URL of a PR it opened.
+const PR_HINT_ENTRIES: u64 = 2000;
 
 /// One row of `GET /api/tasks/:id/branches`.
 #[derive(Debug, Clone, Serialize)]
@@ -54,14 +61,99 @@ fn follows_branch(t: &Task) -> bool {
     !matches!(t.kind, TaskKind::Review | TaskKind::Triage)
 }
 
+/// What ties a worktree's work to a PR: the branch checked out, the remote branch it tracks
+/// (the agent may push under another name: `git push -u origin HEAD:other`) and its commit.
+pub(crate) struct WorkHead {
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub sha: Option<String>,
+}
+
+impl WorkHead {
+    pub(crate) async fn of(slot: &Path, branch: String) -> Self {
+        let upstream = orochi_git::upstream_branch(slot)
+            .await
+            .ok()
+            .flatten()
+            .filter(|u| *u != branch);
+        let sha = orochi_git::head_commit(slot)
+            .await
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        WorkHead {
+            branch,
+            upstream,
+            sha,
+        }
+    }
+
+    /// Whether `p` is a PR of this work: its head is the branch (or the branch it pushes to),
+    /// or, for an open PR, the very commit checked out.
+    pub(crate) fn owns(&self, p: &PullRequest) -> bool {
+        let by_name = !p.head_ref.is_empty()
+            && (p.head_ref == self.branch || self.upstream.as_deref() == Some(p.head_ref.as_str()));
+        let by_commit = p.state == PrState::Open
+            && !p.head_sha.is_empty()
+            && self.sha.as_deref() == Some(p.head_sha.as_str());
+        by_name || by_commit
+    }
+}
+
+/// The PR of `full_name` (`owner/repo`) in the transcript: the output of the latest call that
+/// created a PR (`gh pr create`, a `create_pull_request` tool), else, with `any`, the latest
+/// PR URL anywhere in tool output or the agent's text.
+pub(crate) fn pr_in_transcript(
+    entries: &[orochi_core::TranscriptEntry],
+    full_name: &str,
+    any: bool,
+) -> Option<u64> {
+    // Prefer the output of the call that created the PR: a URL elsewhere may be some other
+    // PR the agent looked at.
+    let creates: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| match &e.kind {
+            TranscriptKind::ToolUse {
+                tool_use_id,
+                name,
+                input,
+                ..
+            } if name.to_ascii_lowercase().contains("create_pull_request")
+                || input.to_string().contains("pr create") =>
+            {
+                Some(tool_use_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let created = entries.iter().rev().find_map(|e| match &e.kind {
+        TranscriptKind::ToolResult {
+            tool_use_id,
+            summary,
+            ..
+        } if creates.contains(tool_use_id.as_str()) => {
+            orochi_core::last_pr_number_in_text(summary, full_name)
+        }
+        _ => None,
+    });
+    if created.is_some() || !any {
+        return created;
+    }
+    entries.iter().rev().find_map(|e| match &e.kind {
+        TranscriptKind::ToolResult { summary, .. } => {
+            orochi_core::last_pr_number_in_text(summary, full_name)
+        }
+        TranscriptKind::AssistantText { text, .. } => {
+            orochi_core::last_pr_number_in_text(text, full_name)
+        }
+        _ => None,
+    })
+}
+
 impl AppState {
-    /// Synced PRs of `repo` whose head is `branch`: open before merged, newest first. Closed
-    /// (unmerged) PRs do not count.
-    pub(crate) async fn synced_prs_for_branch(
-        &self,
-        repo: &Repo,
-        branch: &str,
-    ) -> Vec<PullRequest> {
+    /// Synced PRs of `repo` that `head` owns ([`WorkHead::owns`]): open before merged, newest
+    /// first. Closed (unmerged) PRs do not count.
+    pub(crate) async fn synced_prs_for(&self, repo: &Repo, head: &WorkHead) -> Vec<PullRequest> {
         let Some(full) = repo.full_name.as_deref().map(str::to_ascii_lowercase) else {
             return vec![];
         };
@@ -76,8 +168,8 @@ impl AppState {
             .into_iter()
             .filter(|p| {
                 p.key().full_repo().to_ascii_lowercase() == full
-                    && p.head_ref == branch
                     && p.state != PrState::Closed
+                    && head.owns(p)
             })
             .collect();
         prs.sort_by_key(|p| (p.state != PrState::Open, std::cmp::Reverse(p.last_activity)));
@@ -100,21 +192,26 @@ impl AppState {
     }
 
     /// Turn end: record the branch the task's worktree has checked out, and relink the task to
-    /// that branch's PR (open, else merged). When the agent moved to another branch that has
-    /// no PR yet, the old link is dropped (it stays in the related list). Review/triage tasks
-    /// and tasks without a worktree are left alone; detached HEAD changes nothing.
-    pub(crate) async fn follow_branch(&self, tid: &TaskId) -> ApiResult<()> {
+    /// that branch's PR (open, else merged; matched by branch, the branch it pushes to, or
+    /// the commit). When the agent moved to another branch that has no PR yet, the old link
+    /// is dropped (it stays in the related list). Review/triage tasks and tasks without a
+    /// worktree are left alone; detached HEAD changes nothing.
+    ///
+    /// Returns the number of a PR the agent created (its URL is in the output of `gh pr
+    /// create`) that is not mirrored yet: the caller fetches it ([`Self::link_created_pr`]).
+    pub(crate) async fn follow_branch(&self, tid: &TaskId) -> ApiResult<Option<u64>> {
         let store = &self.store;
         let task = store.get_task(tid).await?;
         if !follows_branch(&task) || task.done_at.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let Some(slot) = store.slot_for_task(tid).await? else {
-            return Ok(());
+            return Ok(None);
         };
         let Ok(Some(branch)) = orochi_git::current_branch(&slot.path).await else {
-            return Ok(());
+            return Ok(None);
         };
+        let head = WorkHead::of(&slot.path, branch.clone()).await;
         let repo = store.get_repo(&task.repo_id).await?;
         let at = now();
         // The branch the task had before (and its PR), if it was never recorded.
@@ -123,12 +220,12 @@ impl AppState {
                 .record_task_branch(tid, old, task.pr_number, &task.created_at)
                 .await?;
         }
-        let found = self
-            .synced_prs_for_branch(&repo, &branch)
-            .await
-            .into_iter()
-            .next();
+        let found = self.synced_prs_for(&repo, &head).await.into_iter().next();
         let on_default = branch == repo.default_branch;
+        let unsynced = match (&found, task.pr_number, on_default) {
+            (None, None, false) => self.unsynced_created_pr(&task, &repo, &branch).await,
+            _ => None,
+        };
         let mut patch = orochi_store::TaskPatch::default();
         let mut relinked = None;
         if !on_default && task.branch.as_deref() != Some(branch.as_str()) {
@@ -147,7 +244,7 @@ impl AppState {
                     let moved = self
                         .repo_pr(&repo, n)
                         .await
-                        .is_some_and(|p| !p.head_ref.is_empty() && p.head_ref != branch);
+                        .is_some_and(|p| !p.head_ref.is_empty() && !head.owns(&p));
                     if moved {
                         patch.pr_number = Some(None);
                         relinked = Some(None);
@@ -160,7 +257,7 @@ impl AppState {
             .record_task_branch(tid, &branch, found.as_ref().map(|p| p.number), &at)
             .await?;
         if patch.branch.is_none() && patch.pr_number.is_none() {
-            return Ok(());
+            return Ok(unsynced);
         }
         store.update_task(tid, &patch).await?;
         if let Some(new) = relinked {
@@ -175,7 +272,79 @@ impl AppState {
             }
         }
         self.emit_task_updated_quiet(tid).await;
-        Ok(())
+        Ok(unsynced)
+    }
+
+    /// The PR the agent created on this branch (from its transcript) when the mirror does not
+    /// have it yet. A PR some other branch of the task already recorded is not this one's.
+    async fn unsynced_created_pr(&self, task: &Task, repo: &Repo, branch: &str) -> Option<u64> {
+        let full = repo.full_name.as_deref()?.to_ascii_lowercase();
+        let last = self.store.last_transcript_seq(&task.id).await.ok()?;
+        let entries = self
+            .store
+            .list_transcript(&task.id, last.saturating_sub(PR_HINT_ENTRIES), None)
+            .await
+            .ok()?;
+        let n = pr_in_transcript(&entries, &full, false)?;
+        if self.repo_pr(repo, n).await.is_some() {
+            return None;
+        }
+        let elsewhere = self
+            .store
+            .task_branches(&task.id)
+            .await
+            .ok()?
+            .iter()
+            .any(|b| b.pr_number == Some(n) && b.branch != branch);
+        (!elsewhere).then_some(n)
+    }
+
+    /// The agent created PR `n` (its URL is in the agent's output) but the mirror does not have
+    /// it yet (searches run on their own schedule and lag behind new PRs): fetch that PR now
+    /// and follow the branch again, which links it. Without a forge for the repo the number
+    /// is linked as is.
+    pub(crate) async fn link_created_pr(self: &Arc<Self>, tid: &TaskId, n: u64) {
+        let Ok(task) = self.store.get_task(tid).await else {
+            return;
+        };
+        let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
+            return;
+        };
+        let Some((owner, name)) = repo.full_name.as_deref().and_then(|f| f.split_once('/')) else {
+            return;
+        };
+        let pr = orochi_forge::PrRef::new(owner, name, n);
+        let forge = self.forge_for_repo(&repo);
+        if let Some(rt) = &forge {
+            self.fetch_pr_now(&rt.cfg.id, pr).await;
+        }
+        if let Err(e) = self.follow_branch(tid).await {
+            tracing::debug!(task = %tid, error = %e, "following the task's branch failed");
+        }
+        if forge.is_some() {
+            return;
+        }
+        let Ok(task) = self.store.get_task(tid).await else {
+            return;
+        };
+        if task.pr_number.is_some() || task.done_at.is_some() {
+            return;
+        }
+        let patch = orochi_store::TaskPatch {
+            pr_number: Some(Some(n)),
+            ..Default::default()
+        };
+        if let Err(e) = self.store.update_task(tid, &patch).await {
+            tracing::warn!(task = %tid, error = %e, "linking the created PR failed");
+            return;
+        }
+        if let Some(b) = task.branch.as_deref() {
+            if let Err(e) = self.store.record_task_branch(tid, b, Some(n), &now()).await {
+                tracing::warn!(task = %tid, error = %e, "recording the task branch failed");
+            }
+        }
+        tracing::info!(task = %tid, pr = n, "linked the PR the agent created (no forge to check it)");
+        self.emit_task_updated_quiet(tid).await;
     }
 
     /// `GET /api/tasks/:id/branches`.

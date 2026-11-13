@@ -545,6 +545,46 @@ pub async fn checked_out_branches(dir: &Path) -> Result<Vec<(PathBuf, String)>> 
         .collect())
 }
 
+/// Every worktree of the repo (from the bare repo or any worktree) with a commit checked out,
+/// as `(path, HEAD sha)`. One `worktree list` call.
+pub async fn worktree_heads(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
+    let out = run(dir, &["worktree", "list", "--porcelain"]).await?;
+    Ok(parse_worktree_porcelain(&out)
+        .into_iter()
+        .filter(|e| !e.bare)
+        .filter_map(|e| e.head.map(|h| (e.path, h)))
+        .collect())
+}
+
+/// The remote branch the checked-out branch of `dir` tracks (`git push -u origin HEAD:other`
+/// makes it `other`), without the remote's name; `None` when there is no upstream.
+pub async fn upstream_branch(dir: &Path) -> Result<Option<String>> {
+    let full = match run(
+        dir,
+        &[
+            "rev-parse",
+            "--symbolic-full-name",
+            "--verify",
+            "-q",
+            "@{upstream}",
+        ],
+    )
+    .await
+    {
+        Ok(s) => s,
+        // No upstream (or detached HEAD).
+        Err(GitError::Command { .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // refs/remotes/<remote>/<branch>; the remote name has no slash.
+    Ok(full
+        .trim()
+        .strip_prefix("refs/remotes/")
+        .and_then(|r| r.split_once('/'))
+        .map(|(_, b)| b.to_string())
+        .filter(|b| !b.is_empty()))
+}
+
 /// The branch checked out in `dir` (short name); `None` when HEAD is detached.
 pub async fn current_branch(dir: &Path) -> Result<Option<String>> {
     match run(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await {

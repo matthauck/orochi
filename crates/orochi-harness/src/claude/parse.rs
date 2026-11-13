@@ -480,7 +480,7 @@ impl StreamParser {
             .map(|b| HarnessEvent::ToolResult {
                 id: b["tool_use_id"].as_str().unwrap_or_default().to_string(),
                 ok: !b["is_error"].as_bool().unwrap_or(false),
-                summary: truncate(&content_text(&b["content"]), SUMMARY_MAX),
+                summary: crate::result_summary(&content_text(&b["content"]), SUMMARY_MAX),
                 parent: parent.clone(),
             })
             .collect()

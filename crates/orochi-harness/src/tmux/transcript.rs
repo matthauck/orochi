@@ -376,7 +376,7 @@ impl TranscriptParser {
                     out.push(HarnessEvent::ToolResult {
                         id,
                         ok,
-                        summary: truncate(&content_text(&b["content"]), SUMMARY_MAX),
+                        summary: crate::result_summary(&content_text(&b["content"]), SUMMARY_MAX),
                         parent: None,
                     });
                 }

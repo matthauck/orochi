@@ -2408,3 +2408,142 @@ async fn new_inbox_pr_pushes_can_be_turned_off() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rec.sent().is_empty(), "{:?}", rec.sent());
 }
+
+// ---- linking the PR an agent opened ----
+
+fn waiting_turn(extra: Vec<orochi_harness::HarnessEvent>) -> Vec<orochi_harness::HarnessEvent> {
+    use orochi_harness::HarnessEvent;
+    let mut v = extra;
+    v.push(HarnessEvent::AssistantText {
+        delta: "Opened the PR.\norochi-status: waiting \u{2014} on review\n".into(),
+    });
+    v.push(HarnessEvent::TurnEnd {
+        stop_reason: "end_turn".into(),
+        usage: orochi_core::Usage::default(),
+    });
+    v
+}
+
+/// `gh pr create` as the agent runs it, printing the new PR's URL.
+fn gh_pr_create(url: &str) -> Vec<orochi_harness::HarnessEvent> {
+    use orochi_harness::HarnessEvent;
+    vec![
+        HarnessEvent::ToolUse {
+            id: "tu1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "git push -u origin HEAD && gh pr create --fill"}),
+            parent: None,
+        },
+        HarnessEvent::ToolResult {
+            id: "tu1".into(),
+            ok: true,
+            summary: format!("Creating pull request for agent-feature into main\n\n{url}\n"),
+            parent: None,
+        },
+    ]
+}
+
+/// A plain task whose first turn has ended; returns (task id, slot path).
+async fn started_task(e: &Env) -> (String, PathBuf) {
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "Do the thing", "worktree": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_task_idle(e, &tid).await;
+    let slot = e
+        .state
+        .store
+        .slot_for_task(&orochi_core::TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap()
+        .path;
+    (tid, slot)
+}
+
+async fn send_and_wait_turns(e: &Env, tid: &str, n: u64) -> Value {
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/messages"), json!({"text": "go"}))
+        .await;
+    assert_eq!(st, 202);
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = e.get(&format!("/api/tasks/{tid}")).await.1;
+        if last["agent_state"] == "idle" && last["turn_count"].as_u64() >= Some(n) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("turn {n} never ended: {last}");
+}
+
+async fn task_pr(e: &Env, tid: &str) -> Value {
+    e.get(&format!("/api/tasks/{tid}")).await.1["pr_number"].clone()
+}
+
+/// The agent switched to a branch of its own, pushed and ran `gh pr create`, then ended the
+/// turn "waiting on review". The PR is not mirrored yet (searches lag and run on their own
+/// schedule): the URL `gh` printed is fetched directly and linked right away.
+#[tokio::test]
+async fn pr_the_agent_opened_is_linked_at_turn_end_without_a_poll() {
+    let url = "https://github.com/origin/proj/pull/7";
+    let e = setup_with(FakeHarness::scripted(vec![
+        waiting_turn(vec![]),
+        waiting_turn(gh_pr_create(url)),
+    ]))
+    .await;
+    let (tid, slot) = started_task(&e).await;
+    git(&slot, &["switch", "-q", "-c", "agent-feature"]);
+    std::fs::write(slot.join("a.txt"), "work").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "work"]);
+    git(&slot, &["push", "-q", "origin", "agent-feature"]);
+    let mut d = sample_pr(PrRef::new("origin", "proj", 7), "me", Utc::now());
+    d.head_ref = "agent-feature".into();
+    d.head_sha = git(&slot, &["rev-parse", "HEAD"]);
+    e.forge.set_pr(d);
+
+    send_and_wait_turns(&e, &tid, 2).await;
+    wait_for("the PR linked", || async { task_pr(&e, &tid).await == 7 }).await;
+    let (st, pr) = e.get("/api/prs/github/origin/proj/7").await;
+    assert_eq!(st, 200, "mirrored: {pr}");
+    assert_eq!(pr["task_ids"], json!([tid]), "{pr}");
+    assert_eq!(pr["my_role"], "author", "{pr}");
+}
+
+/// The agent pushed its branch under another name (`git push origin HEAD:other`), so no
+/// branch name matches: the PR whose head is the worktree's commit is still the task's, on
+/// the poll that discovers it and at later turn ends.
+#[tokio::test]
+async fn pr_pushed_under_another_branch_name_is_linked_by_its_head_commit() {
+    let e = setup_with(FakeHarness::scripted(vec![
+        waiting_turn(vec![]),
+        waiting_turn(vec![]),
+        waiting_turn(vec![]),
+    ]))
+    .await;
+    let (tid, slot) = started_task(&e).await;
+    std::fs::write(slot.join("a.txt"), "work").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "work"]);
+    git(
+        &slot,
+        &["push", "-q", "origin", "HEAD:refs/heads/renamed-on-push"],
+    );
+    send_and_wait_turns(&e, &tid, 2).await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 8), "me", Utc::now());
+    d.head_ref = "renamed-on-push".into();
+    d.head_sha = git(&slot, &["rev-parse", "HEAD"]);
+    e.forge.set_pr(d);
+    e.poll().await;
+    wait_for("the PR linked", || async { task_pr(&e, &tid).await == 8 }).await;
+    // The next turn end does not drop it as "another branch's PR".
+    send_and_wait_turns(&e, &tid, 3).await;
+    assert_eq!(task_pr(&e, &tid).await, 8);
+}

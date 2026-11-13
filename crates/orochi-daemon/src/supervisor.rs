@@ -1837,8 +1837,15 @@ impl Runner {
         let tool_status = self.handle.take_tool_status();
         if st == AgentState::Idle {
             // The linked PR follows the branch the worktree has checked out now.
-            if let Err(e) = self.state.follow_branch(&tid).await {
-                tracing::debug!(%tid, error = %e, "following the task's branch failed");
+            match self.state.follow_branch(&tid).await {
+                Ok(Some(n)) => {
+                    // The agent created a PR the mirror does not have yet: fetch and link it
+                    // off the turn's path (a forge round trip).
+                    let (state, tid) = (self.state.clone(), tid.clone());
+                    tokio::spawn(async move { state.link_created_pr(&tid, n).await });
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!(%tid, error = %e, "following the task's branch failed"),
             }
             if let Some(status) = self.apply_status(&tid, final_text, tool_status).await {
                 // `waiting` (on CI, a reviewer...) is not the user's turn: the session stays Idle.
@@ -1955,45 +1962,7 @@ impl Runner {
             return Some(p.number);
         }
         let entries = store.list_transcript(&task.id, 0, None).await.ok()?;
-        // Prefer the output of the call that created the PR (`gh pr create`, a
-        // create_pull_request tool): a URL elsewhere may be some other PR the agent looked at.
-        let creates: std::collections::HashSet<&str> = entries
-            .iter()
-            .filter_map(|e| match &e.kind {
-                TranscriptKind::ToolUse {
-                    tool_use_id,
-                    name,
-                    input,
-                    ..
-                } if name.to_ascii_lowercase().contains("create_pull_request")
-                    || input.to_string().contains("pr create") =>
-                {
-                    Some(tool_use_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        let created = entries.iter().rev().find_map(|e| match &e.kind {
-            TranscriptKind::ToolResult {
-                tool_use_id,
-                summary,
-                ..
-            } if creates.contains(tool_use_id.as_str()) => {
-                orochi_core::last_pr_number_in_text(summary, &full)
-            }
-            _ => None,
-        });
-        let found = created.or_else(|| {
-            entries.iter().rev().find_map(|e| match &e.kind {
-                TranscriptKind::ToolResult { summary, .. } => {
-                    orochi_core::last_pr_number_in_text(summary, &full)
-                }
-                TranscriptKind::AssistantText { text, .. } => {
-                    orochi_core::last_pr_number_in_text(text, &full)
-                }
-                _ => None,
-            })
-        })?;
+        let found = crate::branches::pr_in_transcript(&entries, &full, true)?;
         // A PR the forge knows to be of another branch is an earlier branch's PR (the agent
         // has switched branches since), not this one's.
         if let Some(p) = self.state.repo_pr(repo, found).await {

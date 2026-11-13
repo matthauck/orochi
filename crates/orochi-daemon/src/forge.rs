@@ -909,6 +909,37 @@ impl AppState {
     /// Webhook-triggered refresh of one PR through the poller (the same normalization path as
     /// polling). A PR the poller has not seen yet falls back to a full poll cycle.
     pub async fn refresh_pr(self: &Arc<Self>, forge_id: &str, pr: orochi_forge::PrRef) {
+        self.refresh_one(forge_id, pr, false).await
+    }
+
+    /// Fetch one PR now through the poller, also one it has not seen (no full poll): a PR we
+    /// know exists, like the one an agent just created, before any search lists it.
+    pub(crate) async fn fetch_pr_now(self: &Arc<Self>, forge_id: &str, pr: orochi_forge::PrRef) {
+        self.refresh_one(forge_id, pr, true).await
+    }
+
+    /// The configured forge serving `repo`: the one whose host is the remote's, else the only
+    /// one. `None` when its owner is excluded there.
+    pub(crate) fn forge_for_repo(&self, repo: &Repo) -> Option<Arc<ForgeRuntime>> {
+        let rts = self.forge_runtimes();
+        let host = orochi_git::parse_remote_url(&repo.remote_url)
+            .ok()
+            .map(|s| s.host);
+        let rt = host
+            .and_then(|h| {
+                rts.iter()
+                    .find(|r| r.cfg.host.eq_ignore_ascii_case(&h))
+                    .cloned()
+            })
+            .or_else(|| match rts.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            })?;
+        let owner = repo.full_name.as_deref()?.split_once('/')?.0;
+        (!rt.cfg.is_excluded(owner)).then_some(rt)
+    }
+
+    async fn refresh_one(self: &Arc<Self>, forge_id: &str, pr: orochi_forge::PrRef, direct: bool) {
         let Some(rt) = self.forge_runtime(forge_id) else {
             return;
         };
@@ -923,7 +954,7 @@ impl AppState {
         let known = conn
             .as_ref()
             .is_some_and(|c| c.poller.state.seen.contains_key(&pr));
-        if !known {
+        if !known && !direct {
             drop(conn);
             self.fallback_poll(&rt).await;
             return;
@@ -1553,6 +1584,15 @@ impl AppState {
                 }
             }
         }
+        // Or pushed it under another name (`git push origin HEAD:other`): the task whose
+        // worktree has the PR's head commit checked out.
+        if tasks.is_empty() && pr.state == PrState::Open && !pr.head_sha.is_empty() {
+            if let Some(id) = self.commit_holder(repo_id, &pr.head_sha).await {
+                if let Some(t) = all.iter().find(|t| t.id == id && is_work(t)) {
+                    tasks.push(t.clone());
+                }
+            }
+        }
         tasks.sort_by_key(|t| {
             (
                 t.archived_at.is_some(),
@@ -1561,6 +1601,29 @@ impl AppState {
             )
         });
         Ok(tasks)
+    }
+
+    /// The task whose leased slot has commit `sha` checked out (one `worktree list`).
+    async fn commit_holder(
+        &self,
+        repo_id: &orochi_core::RepoId,
+        sha: &str,
+    ) -> Option<orochi_core::TaskId> {
+        let repo = self.store.get_repo(repo_id).await.ok()?;
+        let heads = orochi_git::worktree_heads(&repo.bare_path).await.ok()?;
+        let canon =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let slots = self.store.list_slots(repo_id).await.ok()?;
+        heads
+            .into_iter()
+            .filter(|(_, h)| h == sha)
+            .find_map(|(path, _)| {
+                let c = canon(&path);
+                slots
+                    .iter()
+                    .find(|s| canon(&s.path) == c)
+                    .and_then(|s| s.leased_task.clone())
+            })
     }
 
     /// Who has `branch` checked out in one of the repo's worktrees (one `worktree list`).

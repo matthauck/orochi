@@ -270,6 +270,51 @@ pub trait HarnessSession: Send {
     async fn shutdown(&mut self) -> Result<()>;
 }
 
+/// The `summary` of a tool result: its first `max` characters (then `…`). PR URLs
+/// (`…/pull/<n>`) in the part cut off are appended, so the daemon still sees the PR a
+/// `git push && gh pr create` opened when the push output alone fills the summary.
+pub fn result_summary(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut = text.char_indices().nth(max).map_or(text.len(), |(i, _)| i);
+    let mut out = text[..cut].to_string();
+    out.push('…');
+    let mut urls: Vec<&str> = Vec::new();
+    for word in text[cut..].split(|c: char| c.is_whitespace() || "()[]<>\"'`,".contains(c)) {
+        let is_pr = (word.starts_with("https://") || word.starts_with("http://"))
+            && word
+                .rsplit_once("/pull/")
+                .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        if is_pr && !urls.contains(&word) {
+            urls.push(word);
+        }
+    }
+    for u in urls {
+        out.push('\n');
+        out.push_str(u);
+    }
+    out
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::result_summary;
+
+    #[test]
+    fn long_results_keep_pr_urls_from_the_cut_tail() {
+        assert_eq!(result_summary("short", 10), "short");
+        let push = "remote: x\n".repeat(20);
+        let text = format!(
+            "{push}remote: https://ghe.example/o/r/pull/new/feat\nhttps://ghe.example/o/r/pull/12\n"
+        );
+        let s = result_summary(&text, 50);
+        assert!(s.starts_with("remote: x\n"), "{s}");
+        assert!(s.ends_with("…\nhttps://ghe.example/o/r/pull/12"), "{s}");
+        assert!(!s.contains("pull/new"), "{s}");
+    }
+}
+
 #[cfg(test)]
 mod attachment_tests {
     use super::*;

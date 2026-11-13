@@ -529,3 +529,45 @@ async fn branch_cleanup_assessment() {
     ));
     assert!(assess_branch(bare, "--bad", "main").await.is_err());
 }
+
+#[tokio::test]
+async fn upstream_branch_and_worktree_heads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(&format!("file://{}", remote.display()), &root, 1)
+        .await
+        .unwrap();
+    let slot = repo.slot_path("00");
+    prepare_slot(&slot, "me/x", "main", &repo.config)
+        .await
+        .unwrap();
+    // A fresh local branch tracks nothing.
+    assert_eq!(upstream_branch(&slot).await.unwrap(), None);
+    write(&slot.join("n.txt"), "n");
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "n"]);
+    git(
+        &slot,
+        &[
+            "push",
+            "-q",
+            "-u",
+            "origin",
+            "HEAD:refs/heads/pushed/as-other",
+        ],
+    );
+    assert_eq!(
+        upstream_branch(&slot).await.unwrap().as_deref(),
+        Some("pushed/as-other")
+    );
+    let head = git(&slot, &["rev-parse", "HEAD"]);
+    let heads = worktree_heads(&repo.bare_path).await.unwrap();
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+    assert!(
+        heads
+            .iter()
+            .any(|(p, h)| canon(p) == canon(&slot) && *h == head),
+        "{heads:?}"
+    );
+}
