@@ -59,7 +59,8 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // while the task's repo is still cloning (the start waits for it; if the clone fails the task ends errored with a
 // "could not start task: cloning the repo failed: ..." note; creating a task on a repo whose clone already failed is
 // `400`), then `worktree` while a slot is leased or created and the branch (the PR head) is checked out, then `agent` while the session is
-// spawned; it is omitted otherwise. In memory only (a restart starts unstarted tasks again). Every change publishes
+// spawned; it is omitted otherwise. A plain task (no slot up front) goes straight to `agent`: it starts at the clone root
+// and the fast-forward of `wt/main` from origin runs beside the start, never before the first message. In memory only (a restart starts unstarted tasks again). Every change publishes
 // `task_updated`. While `starting` is set and the task has no session, `turn` is `agent`. Progress notes
 // ("getting a worktree…", "creating a new worktree…") land in the transcript; a failure ends as an errored session with
 // a "could not start task" note. Messages sent meanwhile wait for the start and are delivered after it.

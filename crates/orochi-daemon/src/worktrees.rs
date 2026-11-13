@@ -83,7 +83,7 @@ impl AppState {
             }
         }
         // A repo that is still being cloned: wait for it (`starting = clone`).
-        if !self.await_repo_ready(&task).await {
+        if !self.await_repo_ready(&task, want_slot).await {
             return;
         }
         if !want_slot {
@@ -154,7 +154,7 @@ impl AppState {
                 Ok(None) => {
                     let want = task.kind == TaskKind::Review || task.pr_number.is_some();
                     let activation = self.begin_activation(&task.id);
-                    let phase = self.initial_start_phase(&task.repo_id).await;
+                    let phase = self.initial_start_phase(&task.repo_id, want).await;
                     self.store.set_starting(&task.id, Some(phase));
                     let this = self.clone();
                     tokio::spawn(async move {
@@ -437,34 +437,44 @@ impl AppState {
         });
     }
 
-    /// Start a task at the clone root: create the shared `wt/main` checkout lazily, fast-forward
-    /// it from origin when clean (never reset when dirty; warn instead), then start the session
-    /// in the root folder.
+    /// Start a task at the clone root: create the shared `wt/main` checkout lazily (local, no
+    /// network), then start the session in the root folder. Fast-forwarding `wt/main` from
+    /// origin (a fetch, slow on a big repo) runs beside the start instead of before it, so the
+    /// first message is not held for it; a dirty checkout is never reset (a note says so).
     async fn activate_main(self: &Arc<Self>, task: &Task, session: &Session) -> ApiResult<()> {
         let repo = self.store.get_repo(&task.repo_id).await?;
-        let cwd = {
+        let path = {
             let _g = self.main_lock.lock().await;
             let wt = repo.root_path.join("wt");
-            let path = orochi_git::ensure_main(&repo.bare_path, &wt, &repo.default_branch).await?;
-            match orochi_git::refresh_main(&path, &repo.default_branch).await {
-                Ok(
-                    orochi_git::MainRefresh::Dirty { reason }
-                    | orochi_git::MainRefresh::Skipped { reason },
-                ) => {
-                    self.system_note(
-                        &task.id,
-                        Some(&session.id),
-                        SystemLevel::Warning,
-                        format!("the main checkout was not updated from origin: {reason}"),
-                    )
-                    .await;
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!(error = %e, "refreshing the main checkout failed"),
-            }
-            drop(path);
-            repo.root_path.clone()
+            orochi_git::ensure_main(&repo.bare_path, &wt, &repo.default_branch).await?
         };
+        let cwd = repo.root_path.clone();
+        {
+            let (this, task_id, session_id) = (self.clone(), task.id.clone(), session.id.clone());
+            let default_branch = repo.default_branch.clone();
+            tokio::spawn(async move {
+                let refreshed = {
+                    let _g = this.main_lock.lock().await;
+                    orochi_git::refresh_main(&path, &default_branch).await
+                };
+                match refreshed {
+                    Ok(
+                        orochi_git::MainRefresh::Dirty { reason }
+                        | orochi_git::MainRefresh::Skipped { reason },
+                    ) => {
+                        this.system_note(
+                            &task_id,
+                            Some(&session_id),
+                            SystemLevel::Warning,
+                            format!("the main checkout was not updated from origin: {reason}"),
+                        )
+                        .await;
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "refreshing the main checkout failed"),
+                }
+            });
+        }
         self.install_clone_hooks(&repo, &cwd);
         self.set_start_phase(&task.id, Some(orochi_core::StartPhase::Agent))
             .await;

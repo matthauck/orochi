@@ -473,17 +473,36 @@ impl AppState {
         Ok(())
     }
 
-    /// The `starting` phase of a task created now on `repo_id`.
-    pub(crate) async fn initial_start_phase(&self, repo_id: &RepoId) -> StartPhase {
+    /// The `starting` phase of a task created now on `repo_id`: `clone` while the repo clones,
+    /// else `worktree` for a task that leases a slot up front, else `agent` (a plain task starts
+    /// at the clone root; there is no worktree to prepare).
+    pub(crate) async fn initial_start_phase(
+        &self,
+        repo_id: &RepoId,
+        want_slot: bool,
+    ) -> StartPhase {
         match self.store.find_repo(repo_id).await {
             Ok(Some(r)) if r.clone.is_some() => StartPhase::Clone,
-            _ => StartPhase::Worktree,
+            _ => Self::ready_start_phase(want_slot),
+        }
+    }
+
+    /// The phase after the repo is ready (see [`Self::initial_start_phase`]).
+    pub(crate) fn ready_start_phase(want_slot: bool) -> StartPhase {
+        if want_slot {
+            StartPhase::Worktree
+        } else {
+            StartPhase::Agent
         }
     }
 
     /// Wait until the task's repo has finished cloning. False (after recording the start
     /// failure) when the clone failed or the repo is gone.
-    pub(crate) async fn await_repo_ready(self: &Arc<Self>, task: &orochi_core::Task) -> bool {
+    pub(crate) async fn await_repo_ready(
+        self: &Arc<Self>,
+        task: &orochi_core::Task,
+        want_slot: bool,
+    ) -> bool {
         loop {
             let repo = match self.store.find_repo(&task.repo_id).await {
                 Ok(Some(r)) => r,
@@ -499,7 +518,7 @@ impl AppState {
                 }
             };
             let Some(clone) = repo.clone else {
-                self.set_start_phase(&task.id, Some(StartPhase::Worktree))
+                self.set_start_phase(&task.id, Some(Self::ready_start_phase(want_slot)))
                     .await;
                 return true;
             };

@@ -2319,14 +2319,20 @@ async fn main_checkout_fast_forwards_when_clean_and_warns_when_dirty() {
     let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
     let main = root.join("wt").join("main");
     let t = new_task_main(&e, &rid, "first").await;
+    // A plain task has no worktree to prepare: it goes straight to starting the agent.
+    assert_eq!(t["starting"], "agent", "{t}");
     e.wait_turns(t["id"].as_str().unwrap(), 1).await;
-    // New commit upstream: a clean main is fast-forwarded at the next task start.
+    // New commit upstream: a clean main is fast-forwarded at the next task start (beside
+    // the start, not before it).
     std::fs::write(e.remote.join("new.txt"), "n").unwrap();
     git(&e.remote, &["add", "-A"]);
     git(&e.remote, &["commit", "-q", "-m", "more"]);
     let t = new_task_main(&e, &rid, "second").await;
     e.wait_turns(t["id"].as_str().unwrap(), 1).await;
-    assert!(main.join("new.txt").exists());
+    wait_for("main to fast-forward", || async {
+        main.join("new.txt").exists()
+    })
+    .await;
     // Dirty main is never reset; the task gets a warning.
     std::fs::write(e.remote.join("newer.txt"), "n").unwrap();
     git(&e.remote, &["add", "-A"]);
@@ -2335,15 +2341,15 @@ async fn main_checkout_fast_forwards_when_clean_and_warns_when_dirty() {
     let t = new_task_main(&e, &rid, "third").await;
     let tid = t["id"].as_str().unwrap().to_string();
     e.wait_turns(&tid, 1).await;
+    wait_for("the dirty-main warning", || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        tr.to_string().contains("main checkout was not updated")
+    })
+    .await;
     assert!(!main.join("newer.txt").exists());
     assert_eq!(
         std::fs::read_to_string(main.join("README.md")).unwrap(),
         "local edit"
-    );
-    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
-    assert!(
-        tr.to_string().contains("main checkout was not updated"),
-        "{tr}"
     );
 }
 

@@ -145,7 +145,11 @@ impl AppState {
         let task = self.store.create_task(&new).await?;
         // Held from here (the task becomes visible below) until its session has been spawned.
         let activation = self.begin_activation(&task.id);
-        let phase = self.initial_start_phase(&task.repo_id).await;
+        // Review and PR tasks check out a PR head, so they need a slot of their own now; others
+        // start at the clone root (no worktree until the agent enters one) unless a worktree
+        // was asked for.
+        let want_slot = req.worktree || task.kind == TaskKind::Review || task.pr_number.is_some();
+        let phase = self.initial_start_phase(&task.repo_id, want_slot).await;
         self.store.set_starting(&task.id, Some(phase));
         // The first transcript entry is the first message (`first_prompt`). A blank task starts
         // with a note instead, so a message the user sends while it starts is not taken for one.
@@ -173,9 +177,6 @@ impl AppState {
         self.emit_task_updated(&task.id).await?;
         self.publish(Event::TranscriptAppended { entry });
         self.publish(Event::InboxChanged);
-        // Review and PR tasks check out a PR head, so they need a slot of their own now; others
-        // start in the shared main checkout unless a worktree was asked for.
-        let want_slot = req.worktree || task.kind == TaskKind::Review || task.pr_number.is_some();
         // The git work (worktree lease / PR checkout) and the session spawn run in the
         // background: the caller gets the task now, with `starting` set. A failure becomes an
         // errored session plus a transcript note (`fail_start`).
