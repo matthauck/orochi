@@ -246,6 +246,7 @@ impl AppState {
         if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
             self.install_clone_hooks(&repo, cwd);
         }
+        spec.base_env = self.user_env.get().await;
         spec.env = vec![
             ("OROCHI_SESSION_ID".into(), session.id.as_str().to_string()),
             ("OROCHI_DAEMON_URL".into(), self.info.url.clone()),

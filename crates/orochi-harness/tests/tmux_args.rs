@@ -152,3 +152,30 @@ fn attach_target() {
         "tmux -L 'orochi test' attach-session -t orochi-01ABC"
     );
 }
+
+#[test]
+fn login_shell_environment_is_the_base_under_orochi_vars() {
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.env = vec![("OROCHI_SOCKET".into(), "/d/orochi.sock".into())];
+    spec.base_env = Some(std::sync::Arc::new(vec![
+        ("PATH".into(), "/opt/bin:/usr/bin".into()),
+        ("OROCHI_SOCKET".into(), "/stale".into()),
+        ("GOPATH".into(), "/go".into()),
+        ("CLAUDECODE".into(), "1".into()),
+    ]));
+    let a = adapter();
+    let args = a.new_session_args_with(&spec, "orochi-sess1", &[], &["CLAUDECODE".into()]);
+    let envs: Vec<&str> = args
+        .windows(2)
+        .filter(|w| w[0] == "-e")
+        .map(|w| w[1].as_str())
+        .collect();
+    assert_eq!(
+        envs,
+        [
+            "PATH=/opt/bin:/usr/bin",
+            "GOPATH=/go",
+            "OROCHI_SOCKET=/d/orochi.sock"
+        ]
+    );
+}

@@ -52,8 +52,11 @@ pub struct SessionSpec {
     pub effort: Option<String>,
     /// `--append-system-prompt`.
     pub append_system_prompt: Option<String>,
-    /// Extra environment variables for the child process.
+    /// Extra environment variables for the child process (layered on top of `base_env`).
     pub env: Vec<(String, String)>,
+    /// The environment to start from instead of the daemon's own: the user's login-shell
+    /// environment (`[env] login_shell`). `None` = inherit the daemon's.
+    pub base_env: Option<std::sync::Arc<Vec<(String, String)>>>,
     /// `--add-dir` directories the agent may read without asking (e.g. the task's attachments).
     pub add_dirs: Vec<PathBuf>,
 }
@@ -70,6 +73,7 @@ impl SessionSpec {
             effort: None,
             append_system_prompt: None,
             env: Vec::new(),
+            base_env: None,
             add_dirs: Vec::new(),
         }
     }

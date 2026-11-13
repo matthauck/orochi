@@ -409,3 +409,75 @@ async fn needs_a_worktree_and_a_command() {
         .await;
     assert_eq!(st, 404);
 }
+
+/// A `$SHELL` stand-in: as a login shell (`-l -i -c SCRIPT`) it prints rc noise and exports
+/// FAKE_LOGIN_VAR before running the script; otherwise (`-c CMD`) it is plain `/bin/sh`.
+fn fake_shell(dir: &Path, name: &str, body: &str) -> String {
+    let sh = dir.join(name);
+    std::fs::write(&sh, body).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sh.display().to_string()
+}
+
+#[tokio::test]
+async fn commands_get_the_login_shell_environment() {
+    let e = setup(|_| {}).await;
+    let sh = fake_shell(
+        e._tmp.path(),
+        "fake-login-sh",
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"-l\" ]; then\n\
+           echo 'welcome from .zshrc'\n\
+           export FAKE_LOGIN_VAR=hello\n\
+           export TERM_SESSION_ID=w0t0p0\n\
+           exec /bin/sh -c \"$4\"\n\
+         fi\n\
+         exec /bin/sh \"$@\"\n",
+    );
+    e.state.user_env.set_shell(sh);
+    e.state.user_env.activate(true);
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let r = e
+        .run(
+            &tid,
+            "echo login=$FAKE_LOGIN_VAR term=${TERM_SESSION_ID:-unset} prompt=$GIT_TERMINAL_PROMPT",
+        )
+        .await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(15))
+        .await;
+    assert_eq!(
+        done["output"], "login=hello term=unset prompt=0\n",
+        "{done}"
+    );
+
+    // Turned off by a config reload: the daemon's own environment again.
+    e.state.user_env.set_enabled(false);
+    let r = e.run(&tid, "echo login=${FAKE_LOGIN_VAR:-unset}").await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    assert_eq!(done["output"], "login=unset\n", "{done}");
+}
+
+#[tokio::test]
+async fn a_failing_login_shell_falls_back_to_the_daemon_environment() {
+    let e = setup(|_| {}).await;
+    // Never prints its environment as a login shell; runs commands fine otherwise.
+    let sh = fake_shell(
+        e._tmp.path(),
+        "broken-sh",
+        "#!/bin/sh\nif [ \"$1\" = \"-l\" ]; then echo oops; exit 1; fi\nexec /bin/sh \"$@\"\n",
+    );
+    e.state.user_env.set_shell(sh);
+    e.state.user_env.activate(true);
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let r = e.run(&tid, "echo home=${HOME:+set}").await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(15))
+        .await;
+    assert_eq!(done["output"], "home=set\n", "{done}");
+}

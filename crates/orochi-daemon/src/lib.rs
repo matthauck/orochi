@@ -33,6 +33,7 @@ pub mod stop_hook;
 mod supervisor;
 mod task_settings;
 mod tasks;
+pub mod userenv;
 pub mod webhook;
 mod worktrees;
 
@@ -305,6 +306,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             Arc::new(TmuxClaudeAdapter::new(tc)),
         );
     }
+    // Resolve the login-shell environment in the background; the first spawn waits for it.
+    state.user_env.activate(state.config().env.login_shell);
     state.recover().await.context("recovering sessions")?;
     state.install_all_clone_hooks().await;
     // Before tasks start, so tasks of a repo still cloning find its clone and wait for it.

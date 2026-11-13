@@ -81,6 +81,8 @@ pub struct Config {
     pub webhook: WebhookConfig,
     /// `!` shell commands run from the message box (`[shell]`).
     pub shell: ShellConfig,
+    /// The environment agent sessions and `!` commands start from (`[env]`).
+    pub env: EnvConfig,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
@@ -88,6 +90,22 @@ pub struct Config {
     /// Full path of the file this config was loaded from (for reloads).
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
+}
+
+/// `[env]` section: the environment agent sessions and `!` commands start from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnvConfig {
+    /// Resolve the user's login-shell environment (`$SHELL -l -i`) and use it as the base
+    /// environment, as if the agent were launched from the user's terminal. When off (or when
+    /// resolving fails) the daemon's own environment is used.
+    pub login_shell: bool,
+}
+
+impl Default for EnvConfig {
+    fn default() -> Self {
+        Self { login_shell: true }
+    }
 }
 
 /// `[shell]` section: `!` commands the user runs in a task's worktree from the message box.
@@ -453,6 +471,7 @@ impl Default for Config {
             pr_commands: PrCommandsConfig::default(),
             webhook: WebhookConfig::default(),
             shell: ShellConfig::default(),
+            env: EnvConfig::default(),
             source_dir: None,
             source_path: None,
         }
@@ -552,6 +571,13 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # [shell]
 # timeout_secs = 600
 # max_output_bytes = 262144
+
+## ---- Environment for agent sessions and `!` commands ----
+## By default orochi runs `$SHELL -l -i` once (refreshed every 10 minutes and on reload) and
+## starts agents and `!` commands from that environment, as if launched from your terminal.
+## Set login_shell = false to use the daemon's own environment instead.
+# [env]
+# login_shell = true
 "##;
 
 fn home() -> PathBuf {

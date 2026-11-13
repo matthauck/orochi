@@ -55,23 +55,19 @@ fn signal_group(pgid: i32, sig: libc::c_int) {
     }
 }
 
-/// The user's shell: `$SHELL`, else `/bin/sh`.
-fn user_shell() -> String {
-    std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/bin/sh".into())
-}
-
 fn spawn_shell(
     shell: &str,
     command: &str,
     cwd: &Path,
+    base_env: Option<&[(String, String)]>,
 ) -> std::io::Result<(tokio::process::Child, tokio::net::unix::pipe::Receiver)> {
     let (tx, rx) = tokio::net::unix::pipe::pipe()?;
     let out = tx.into_blocking_fd()?;
     let err = out.try_clone()?;
     let mut cmd = tokio::process::Command::new(shell);
+    if let Some(base) = base_env {
+        cmd.env_clear().envs(base.iter().map(|(k, v)| (k, v)));
+    }
     cmd.arg("-c")
         .arg(command)
         .current_dir(cwd)
@@ -217,8 +213,15 @@ impl AppState {
         mut stop_rx: watch::Receiver<bool>,
         pgid: Arc<AtomicI32>,
     ) {
-        let shell = user_shell();
-        let (mut child, mut rd) = match spawn_shell(&shell, &live.run.command, &cwd) {
+        let shell = self.user_env.shell();
+        let base = self.user_env.get().await;
+        let spawned = spawn_shell(
+            &shell,
+            &live.run.command,
+            &cwd,
+            base.as_deref().map(|v| &v[..]),
+        );
+        let (mut child, mut rd) = match spawned {
             Ok(x) => x,
             Err(e) => {
                 let msg = format!("orochi: could not start {shell}: {e}\n");

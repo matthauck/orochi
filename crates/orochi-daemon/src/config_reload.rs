@@ -55,7 +55,9 @@ impl AppState {
             &self.info.data_dir,
             self.bus.clone(),
         );
+        let login_shell = new.env.login_shell;
         self.set_config(new);
+        self.user_env.set_enabled(login_shell);
         self.set_notifier(hub);
         self.retire_removed_forges(&old).await;
         self.reload_rules().await;

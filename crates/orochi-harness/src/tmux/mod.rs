@@ -252,7 +252,10 @@ impl TmuxClaudeAdapter {
         name: &str,
         claude_args: &[String],
     ) -> Vec<String> {
-        let remove = crate::hostenv::current_host_vars_to_remove();
+        let remove = match &spec.base_env {
+            Some(base) => crate::hostenv::host_vars_to_remove(base.iter().cloned()),
+            None => crate::hostenv::current_host_vars_to_remove(),
+        };
         self.new_session_args_with(spec, name, claude_args, &remove)
     }
 
@@ -276,7 +279,15 @@ impl TmuxClaudeAdapter {
             "-c".into(),
             spec.cwd.display().to_string(),
         ];
-        let mut env: Vec<(String, String)> = spec.env.clone();
+        // The login-shell environment (if resolved) first, then orochi's own vars over it.
+        let mut env: Vec<(String, String)> = spec
+            .base_env
+            .iter()
+            .flat_map(|b| b.iter())
+            .filter(|(k, _)| !remove_env.contains(k) && !spec.env.iter().any(|(sk, _)| sk == k))
+            .cloned()
+            .collect();
+        env.extend(spec.env.iter().cloned());
         if !env.iter().any(|(k, _)| k == "PATH") {
             if let Some(p) = std::env::var_os("PATH") {
                 env.push(("PATH".into(), p.to_string_lossy().into_owned()));

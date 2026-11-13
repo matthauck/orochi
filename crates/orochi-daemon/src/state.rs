@@ -130,6 +130,9 @@ pub struct AppState {
     pub agent_token: String,
     /// Running `!` shell commands.
     pub(crate) shell_runs: Mutex<HashMap<orochi_core::ShellRunId, crate::shell::ShellHandle>>,
+    /// The user's login-shell environment, the base for agent sessions and `!` commands.
+    /// Inactive until [`crate::run`] activates it, so tests stay hermetic.
+    pub user_env: Arc<crate::userenv::UserEnv>,
     /// Draining: a restart is pending (`POST /api/drain`). In memory only.
     pub(crate) drain: Mutex<Option<crate::drain::DrainInfo>>,
     pub shutting_down: AtomicBool,
@@ -185,6 +188,7 @@ impl AppState {
             repo_commands: Mutex::new(HashMap::new()),
             agent_token: crate::auth::random_token(),
             shell_runs: Mutex::new(HashMap::new()),
+            user_env: Arc::new(crate::userenv::UserEnv::new()),
             drain: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,

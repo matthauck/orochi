@@ -171,7 +171,7 @@ Rules never touch the forge themselves: they start or wake agent sessions (which
 
 ## Shell commands (`!`)
 
-A message starting with `!` in the web or TUI message box runs the rest as a shell command in the task's worktree instead of going to the agent (`POST /api/tasks/:id/shell`, see `docs/api.md`). It runs as `$SHELL -c` with the daemon's environment, without a terminal and with stdin closed, so prompts (sudo, git credentials) fail instead of hanging. The agent never sees the command or its output unless you use "Send to agent" on it, which puts the command, output and exit status into your message.
+A message starting with `!` in the web or TUI message box runs the rest as a shell command in the task's worktree instead of going to the agent (`POST /api/tasks/:id/shell`, see `docs/api.md`). It runs as `$SHELL -c` with your login-shell environment (see [Environment of agent sessions](#environment-of-agent-sessions)), without a terminal and with stdin closed, so prompts (sudo, git credentials) fail instead of hanging. The agent never sees the command or its output unless you use "Send to agent" on it, which puts the command, output and exit status into your message.
 
 ```toml
 [shell]
@@ -181,10 +181,19 @@ max_output_bytes = 262144  # beyond this the head and tail are kept
 
 ## Reloading
 
-`orochi config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]`, `[shell]` (for commands started afterwards) and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
+`orochi config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]`, `[shell]` (for commands started afterwards), `[env]` (the login-shell environment is resolved again) and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
 
 ## Environment of agent sessions
 
-Sessions inherit the daemon's environment, minus one thing: if the daemon was started from inside a Claude Code host (the Claude desktop app's Code tab or terminal panel, an IDE extension, another `claude`), orochi removes that host's session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_AGENT_SDK_*`, `ANTHROPIC_BASE_URL`, `MCP_CONNECTION_NONBLOCKING`, ...) before starting `claude`. Otherwise the session acts like one embedded in that host (its auth, its MCP setup), and MCP servers you signed into with the CLI show as needing authentication. Nothing is removed when the daemon wasn't started from such a host. To keep specific names anyway, list them in `OROCHI_KEEP_CLAUDE_ENV` (comma separated) in the daemon's environment.
+Agent sessions and `!` commands start from your login-shell environment, as if launched from your terminal, even when the daemon runs under launchd/systemd or was started from a non-login shell: `PATH` additions, version-manager shims and variables exported in your rc files all apply. The daemon runs `$SHELL -l -i -c` (or `/bin/sh`) once at startup in the background, with no terminal, stdin closed and a 10 s limit, and captures its `env -0` output between unique markers, so anything your rc files print is ignored. Terminal- and session-specific variables are dropped (`PWD`, `OLDPWD`, `SHLVL`, `_`, `TERM`, `TERM_SESSION_ID`, `TERM_PROGRAM*`, `COLORTERM`, `TMUX`, `PS1`, `ITERM_*`, `VSCODE_*`, ...). orochi's own variables (`OROCHI_SESSION_ID`, ...) are layered on top. The result is cached: it is resolved again on config reload, and when older than 10 minutes, in the background at the next spawn (that spawn uses the cached value). Only the first spawn after startup waits for it, at most 10 s. If resolving fails (timeout, the shell does not print its environment) the daemon logs a warning and uses its own environment, retrying after 10 minutes. `claude-tmux` sessions get the variables via `tmux new-session -e` on top of the tmux server's environment.
+
+```toml
+[env]
+login_shell = true   # false: use the daemon's own environment
+```
+
+Interactive rc files run without a terminal, so keep slow or interactive steps in them behind a check such as `[[ -t 0 ]]`.
+
+Sessions otherwise inherit that environment, minus one thing: if the daemon was started from inside a Claude Code host (the Claude desktop app's Code tab or terminal panel, an IDE extension, another `claude`), orochi removes that host's session variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_AGENT_SDK_*`, `ANTHROPIC_BASE_URL`, `MCP_CONNECTION_NONBLOCKING`, ...) before starting `claude`. Otherwise the session acts like one embedded in that host (its auth, its MCP setup), and MCP servers you signed into with the CLI show as needing authentication. Nothing is removed when the daemon wasn't started from such a host. To keep specific names anyway, list them in `OROCHI_KEEP_CLAUDE_ENV` (comma separated) in the daemon's environment.
 
 MCP servers in sessions are the CLI's: user-scoped servers (`claude mcp add -s user ...`) work in every task; local-scoped ones are tied to the folder you added them from, so they don't load in worktree slots. Sign-ins come from the CLI too (`claude`, then `/mcp`).
