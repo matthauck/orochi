@@ -75,6 +75,7 @@ Keys are Helix-flavored and use the same command ids and the same scheme as the 
 | `n`, `ctrl-n` | new task (repo picker, then prompt) |
 | `enter` | open; on a collapsible inbox section header, collapse / expand it |
 | `i` | message the agent (`enter` sends or queues; `alt-enter` steers now, on an empty draft it steers every queued message; while the agent runs the first `esc` interrupts: queued messages come back into the input after your draft, or, with nothing queued and no answer yet, your last prompt does; a second `esc` leaves and keeps the draft; `ctrl-c` also interrupts; `←` in an empty input leaves it) |
+| `i` then `!cmd` | shell mode (the input turns yellow): `enter` runs `cmd` in the task's worktree instead of messaging the agent; the run shows in the transcript (`$ cmd`, the last output lines, `e` expands, exit status) and the agent never sees it. Palette: "Send the last shell output to the agent" (`shell.send_last`) puts the command, output and status into the input as a fenced block; "Stop running shell commands" (`shell.stop`) |
 | `y` `Y` `x` | approve, approve and remember, deny the permission |
 | `ctrl-c` | interrupt (never quits) |
 | `space a` | archive (stops the agent, frees the worktree; asks to force on a 409), or unarchive when the task is already archived (`task.archiveToggle`) |

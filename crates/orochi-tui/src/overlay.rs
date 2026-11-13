@@ -258,10 +258,22 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
         Overlay::Input(st) => match &st.kind {
             InputKind::Filter => {}
             InputKind::Message(task) => {
+                let r = dock(area, m, 3);
+                // `!command`: shell mode, like Claude Code's bash mode.
+                if crate::update::shell_command(&st.buf).is_some() {
+                    popup(
+                        f,
+                        r,
+                        "! shell · runs in the worktree",
+                        Some("enter run · the agent does not see it · esc keep draft"),
+                        t.warn,
+                        input_lines(&st.buf, (r.width as usize).saturating_sub(4)),
+                    );
+                    return;
+                }
                 let title = m.task(task).map_or("Message".to_string(), |t| {
                     format!("Message · {}", truncate(&t.task.title, 40))
                 });
-                let r = dock(area, m, 3);
                 popup(
                     f,
                     r,

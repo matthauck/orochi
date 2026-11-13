@@ -272,6 +272,24 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 "sent"
             })
         }
+        Effect::RunShell { task, command } => {
+            env.send(
+                "POST",
+                &format!("/api/tasks/{task}/shell"),
+                Some(json!({"command": command})),
+            )
+            .await?;
+            note("running in the worktree (not sent to the agent)")
+        }
+        Effect::KillShell { task, run_id } => {
+            env.send(
+                "POST",
+                &format!("/api/tasks/{task}/shell/{run_id}/kill"),
+                None,
+            )
+            .await?;
+            note("shell command stopped")
+        }
         Effect::Interrupt(task) => {
             let v = env
                 .send("POST", &format!("/api/tasks/{task}/interrupt"), None)

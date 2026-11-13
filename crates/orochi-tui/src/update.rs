@@ -124,6 +124,16 @@ pub enum Effect {
         steer: bool,
     },
     Interrupt(String),
+    /// Run a `!` command in the task's worktree (`POST /api/tasks/:id/shell`).
+    RunShell {
+        task: String,
+        command: String,
+    },
+    /// Stop a running `!` command.
+    KillShell {
+        task: String,
+        run_id: String,
+    },
     /// "Steer now" for messages the daemon is holding (`POST .../messages/:seq/steer`), in order.
     SteerQueued {
         task: String,
@@ -1367,6 +1377,51 @@ pub fn snap_back_prompt(entries: &[TranscriptEntry]) -> Option<String> {
     }
 }
 
+/// The command of a `!` message (leading whitespace allowed; empty for a bare `!`), else `None`.
+/// Same rule as the web client's `shellCommand`.
+pub fn shell_command(text: &str) -> Option<&str> {
+    text.trim_start().strip_prefix('!').map(str::trim)
+}
+
+/// The task's latest finished `!` run (for `shell.send_last`).
+pub fn last_finished_run(m: &Model, task: &str) -> Option<orochi_core::ShellRun> {
+    m.transcripts
+        .get(task)?
+        .iter()
+        .rev()
+        .find_map(|e| match &e.kind {
+            TranscriptKind::ShellRun(r) if !r.status.is_running() => Some(r.clone()),
+            _ => None,
+        })
+}
+
+/// Ids of the task's running `!` commands.
+pub fn running_runs(m: &Model, task: &str) -> Vec<String> {
+    m.transcripts
+        .get(task)
+        .map(|v| {
+            v.iter()
+                .filter_map(|e| match &e.kind {
+                    TranscriptKind::ShellRun(r) if r.status.is_running() => {
+                        Some(r.run_id.0.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `block` after the draft `cur`, separated by a blank line.
+fn append_block(cur: &str, block: &str) -> String {
+    let cur = cur.trim_end();
+    if cur.is_empty() {
+        block.to_string()
+    } else {
+        format!("{cur}\n\n{block}")
+    }
+}
+
 /// Sequence numbers of messages the daemon holds for the task (queued, not withdrawn), oldest first.
 pub fn queued_seqs(m: &Model, task: &str) -> Vec<u64> {
     m.transcripts
@@ -1903,6 +1958,33 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 }));
             }
         }
+        "shell.send_last" => {
+            if let Some(t) = task_id {
+                if let Some(run) = last_finished_run(m, &t) {
+                    let body = orochi_core::shell::send_text(&run);
+                    let cur = match &m.overlay {
+                        Some(Overlay::Input(st)) if matches!(&st.kind, InputKind::Message(x) if *x == t) => {
+                            st.buf.clone()
+                        }
+                        _ => m.composers.get(&t).cloned().unwrap_or_default(),
+                    };
+                    m.overlay = Some(Overlay::Input(InputState {
+                        kind: InputKind::Message(t),
+                        buf: append_block(&cur, &body),
+                    }));
+                }
+            }
+        }
+        "shell.stop" => {
+            if let Some(t) = task_id {
+                for run_id in running_runs(m, &t) {
+                    fx.push(Effect::KillShell {
+                        task: t.clone(),
+                        run_id,
+                    });
+                }
+            }
+        }
         "transcript.tools" => {
             if let Screen::Task(p) = &mut m.screen {
                 p.expand_tools = !p.expand_tools;
@@ -2182,6 +2264,19 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 task: t,
                                 seqs: queued,
                             });
+                        } else if let Some(command) = shell_command(&text) {
+                            // `!command` runs in the worktree; the agent never sees it.
+                            if !command.is_empty() {
+                                let command = command.to_string();
+                                m.composers.remove(&t);
+                                if let Screen::Task(p) = &mut m.screen {
+                                    p.tab = Tab::Transcript;
+                                    p.follow = true;
+                                }
+                                fx.push(Effect::RunShell { task: t, command });
+                            } else {
+                                m.overlay = Some(Overlay::Input(st));
+                            }
                         } else if !text.is_empty() {
                             m.composers.remove(&t);
                             if let Screen::Task(p) = &mut m.screen {
@@ -4926,5 +5021,109 @@ pub(crate) mod tests {
         press(&mut m, "g i");
         assert!(press(&mut m, "e").is_empty());
         assert!(press(&mut m, "R").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::tests::{press, sample_model, type_text};
+    use super::*;
+    use crate::model::Model;
+    use serde_json::json;
+
+    fn shell_entry(seq: u64, run_id: &str, status: &str, output: &str) -> TranscriptEntry {
+        serde_json::from_value(json!({
+            "seq": seq, "task_id": "T1", "session_id": null, "ts": "2026-11-05T12:00:00Z",
+            "type": "shell_run", "run_id": run_id, "command": "cargo test", "cwd": "/w",
+            "status": status, "started_at": "2026-11-05T12:00:00Z",
+            "finished_at": if status == "running" { serde_json::Value::Null } else { json!("2026-11-05T12:00:02Z") },
+            "exit_code": if status == "exited" { json!(1) } else { serde_json::Value::Null },
+            "signal": null, "output": output, "output_bytes": output.len(), "omitted_bytes": 0
+        }))
+        .unwrap()
+    }
+
+    fn with_runs(m: &mut Model) {
+        m.transcripts.insert(
+            "T1".into(),
+            vec![
+                shell_entry(1, "A", "exited", "boom\n"),
+                shell_entry(2, "B", "running", ""),
+            ],
+        );
+    }
+
+    #[test]
+    fn shell_command_detection() {
+        assert_eq!(shell_command("!ls -la"), Some("ls -la"));
+        assert_eq!(shell_command("  ! git status "), Some("git status"));
+        assert_eq!(shell_command("!"), Some(""));
+        assert_eq!(shell_command("hi !ls"), None);
+    }
+
+    #[test]
+    fn bang_message_runs_a_shell_command_instead_of_messaging_the_agent() {
+        let mut m = sample_model();
+        press(&mut m, "enter i");
+        type_text(&mut m, "!git status");
+        let fx = press(&mut m, "enter");
+        assert!(
+            matches!(&fx[..], [Effect::RunShell { task, command }] if task == "T1" && command == "git status"),
+            "{fx:?}"
+        );
+        assert!(m.overlay.is_none() && m.composers.is_empty());
+        // A bare `!` runs nothing and keeps the input open.
+        press(&mut m, "i");
+        type_text(&mut m, "!");
+        assert!(press(&mut m, "enter").is_empty());
+        assert!(matches!(m.overlay, Some(Overlay::Input(_))));
+    }
+
+    #[test]
+    fn send_last_puts_the_run_in_the_composer_and_stop_kills_running_ones() {
+        let mut m = sample_model();
+        press(&mut m, "enter");
+        assert!(!crate::commands::enabled(&m, "shell.send_last"));
+        with_runs(&mut m);
+        assert!(crate::commands::enabled(&m, "shell.send_last"));
+        assert!(crate::commands::enabled(&m, "shell.stop"));
+        m.composers.insert("T1".into(), "look:".into());
+        let mut fx = vec![];
+        run_command(&mut m, "shell.send_last", &mut fx);
+        let Some(Overlay::Input(st)) = &m.overlay else {
+            panic!("composer not open")
+        };
+        assert_eq!(
+            st.buf,
+            "look:\n\n```console\n$ cargo test\nboom\n[exit 1]\n```"
+        );
+        m.overlay = None;
+        let mut fx = vec![];
+        run_command(&mut m, "shell.stop", &mut fx);
+        assert!(
+            matches!(&fx[..], [Effect::KillShell { task, run_id }] if task == "T1" && run_id == "B"),
+            "{fx:?}"
+        );
+    }
+
+    #[test]
+    fn live_output_is_applied_to_the_run() {
+        let mut m = sample_model();
+        with_runs(&mut m);
+        update(
+            &mut m,
+            Msg::Server(Event::ShellOutput {
+                task_id: "T1".into(),
+                seq: 2,
+                run_id: "B".into(),
+                offset: 0,
+                data: "ok\n".into(),
+                output_bytes: 3,
+            }),
+        );
+        let TranscriptKind::ShellRun(r) = &m.transcripts["T1"][1].kind else {
+            panic!()
+        };
+        assert_eq!(r.output, "ok\n");
     }
 }

@@ -1448,3 +1448,45 @@ mod builtin_summary_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod shell_render_tests {
+    use super::*;
+    use orochi_core::{ShellRun, ShellStatus};
+
+    #[test]
+    fn shell_run_shows_command_tail_of_output_and_status() {
+        let t0 = orochi_core::now();
+        let output: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        let mut run = ShellRun {
+            run_id: "R".into(),
+            command: "cargo test".into(),
+            cwd: "/w".into(),
+            status: ShellStatus::Exited,
+            started_at: t0,
+            finished_at: Some(t0 + chrono::Duration::seconds(3)),
+            exit_code: Some(2),
+            signal: None,
+            output,
+            output_bytes: 0,
+            omitted_bytes: 0,
+        };
+        let text = |l: &[Line]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let lines = text(&shell_lines(&run, 60, false, t0));
+        assert_eq!(lines[0], "▎ $ cargo test");
+        assert_eq!(lines[1], "▎ … 8 more lines (e expands)");
+        assert_eq!(lines[2], "▎ line 9");
+        assert!(lines.last().unwrap().contains("✗ exit 2 · 3s"), "{lines:?}");
+        assert!(lines.last().unwrap().contains("not sent to the agent"));
+        assert_eq!(text(&shell_lines(&run, 60, true, t0)).len(), 22);
+        run.status = ShellStatus::Running;
+        run.finished_at = None;
+        let last = text(&shell_lines(
+            &run,
+            60,
+            false,
+            t0 + chrono::Duration::seconds(5),
+        ));
+        assert!(last.last().unwrap().contains("running 5s"));
+    }
+}

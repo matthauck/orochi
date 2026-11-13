@@ -242,6 +242,18 @@ pub static COMMANDS: &[Command] = &[
     ),
     c("task.openHelix", "Open slot / file in Helix", "Task"),
     c("task.openWeb", "Open in web client", "Task"),
+    l(
+        "shell.send_last",
+        "Send the last shell output to the agent",
+        "Send shell output",
+        "Task",
+    ),
+    l(
+        "shell.stop",
+        "Stop running shell commands",
+        "Stop shell",
+        "Task",
+    ),
     c(
         "transcript.tools",
         "Transcript: expand / collapse tool calls",
@@ -327,6 +339,13 @@ pub fn enabled(m: &Model, id: &str) -> bool {
             open_task_id(m).is_some_and(|t| !m.pending_comments(&t).is_empty())
         }
         "comments.tray" => in_task(m),
+        "shell.send_last" => open_task_id(m).is_some_and(|t| {
+            m.task(&t).is_some_and(|x| x.task.done_at.is_none())
+                && crate::update::last_finished_run(m, &t).is_some()
+        }),
+        "shell.stop" => {
+            open_task_id(m).is_some_and(|t| !crate::update::running_runs(m, &t).is_empty())
+        }
         "rules.toggle" => m.focused_rule().is_some(),
         "composer.focus" => target_task(m).is_some_and(|t| t.task.done_at.is_none()) && in_task(m),
         "permission.allow" | "permission.allowAlways" | "permission.deny" => {
