@@ -12,7 +12,7 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
-  import { hideStreamingStatus, isOrochiToolLoad, isSetStatusTool, statusCall } from '../lib/agentstatus';
+  import { hideStreamingStatus, holdVerdicts, inTurn, isOrochiToolLoad, isSetStatusTool, statusCall } from '../lib/agentstatus';
   import { statsText, turnEnds } from '../lib/turnlabel';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
@@ -40,32 +40,23 @@
   const blocks = $derived.by(() => {
     const out: Block[] = [];
     const used = new Set<string>();
-    // The agent calls set_status before its final reply (it is a tool call), but the verdict
-    // reads as the turn's last word: hold its chip until the turn ends (the next user message,
-    // or the end of the transcript).
-    let verdict: Block | null = null;
-    const flush = () => {
-      if (verdict) out.push(verdict);
-      verdict = null;
-    };
     for (const e of entries) {
       if (parentOf(e)) continue; // a subagent's own call: drawn inside its Agent block
       if (e.type === 'user_message' && e.queued && !e.withdrawn) continue; // held: shown above the composer until delivered
-      if (e.type === 'user_message') flush();
       if (e.type === 'tool_use') {
         used.add(e.tool_use_id);
         if (isOrochiToolLoad(e.name, e.input)) continue; // loading set_status: plumbing
-        const b: Block = { kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) };
-        if (isSetStatusTool(e.name)) {
-          flush();
-          verdict = b;
-        } else out.push(b);
+        out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) });
       } else if (e.type === 'tool_result') {
         if (!used.has(e.tool_use_id)) out.push({ kind: 'entry', e }); // orphan result
       } else out.push({ kind: 'entry', e });
     }
-    flush();
-    return out;
+    // The set_status chip goes at the end of its turn, and only once that turn is over.
+    return holdVerdicts(
+      out,
+      (b) => (b.kind === 'tool' && isSetStatusTool(b.use.name) ? 'verdict' : b.kind === 'entry' && b.e.type === 'user_message' ? 'user' : 'other'),
+      inTurn(task.agent_state),
+    );
   });
 
   // Where each turn ends (its snapshot time), for a "Turn N · 4 files +30 −5" link to that turn's diff.

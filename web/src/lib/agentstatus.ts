@@ -4,6 +4,36 @@ import type { AgentStatus } from './types';
 
 export const isSetStatusTool = (name: string) => name === 'mcp__orochi__set_status' || name === 'set_status';
 
+/** True while a turn is in progress (the agent is working or waiting on a permission). */
+export const inTurn = (state: string | null | undefined) => state === 'running' || state === 'waiting_permission';
+
+/**
+ * The agent calls set_status before its final reply (it is a tool call), but the verdict reads as
+ * the turn's last word: hold each one until its turn ends (the next user message, or the end of
+ * the list once the turn is over) and place it there. While the turn runs, a trailing verdict is
+ * hidden rather than drawn above text that is still streaming in.
+ */
+export function holdVerdicts<T>(items: T[], kind: (t: T) => 'verdict' | 'user' | 'other', running: boolean): T[] {
+  const out: T[] = [];
+  let held: T | null = null;
+  const flush = () => {
+    if (held !== null) out.push(held);
+    held = null;
+  };
+  for (const it of items) {
+    const k = kind(it);
+    if (k === 'verdict') {
+      flush();
+      held = it;
+      continue;
+    }
+    if (k === 'user') flush();
+    out.push(it);
+  }
+  if (!running) flush();
+  return out;
+}
+
 /**
  * A `ToolSearch` call that only loads orochi's own MCP tools (Claude Code defers MCP tools, so the
  * agent loads `set_status` before calling it). Plumbing: the transcript hides it.

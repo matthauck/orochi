@@ -1,10 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { hideStreamingStatus, isOrochiToolLoad, isSetStatusTool, statusCall } from './agentstatus';
+import { hideStreamingStatus, holdVerdicts, inTurn, isOrochiToolLoad, isSetStatusTool, statusCall } from './agentstatus';
 
 describe('agent status', () => {
   it('recognises the tool', () => {
     expect(isSetStatusTool('mcp__orochi__set_status')).toBe(true);
     expect(isSetStatusTool('Bash')).toBe(false);
+  });
+  it('holds the verdict until its turn is over', () => {
+    const kind = (s: string) => (s.startsWith('V') ? 'verdict' : s.startsWith('U') ? 'user' : 'other') as 'verdict' | 'user' | 'other';
+    // Mid-turn the trailing verdict stays hidden; once the turn ends it follows the final reply.
+    expect(holdVerdicts(['U1', 'V1', 'reply'], kind, true)).toEqual(['U1', 'reply']);
+    expect(holdVerdicts(['U1', 'V1', 'reply'], kind, false)).toEqual(['U1', 'reply', 'V1']);
+    // The next user message closes the earlier turn, even while the new one runs.
+    expect(holdVerdicts(['V1', 'a', 'U2', 'b', 'V2'], kind, true)).toEqual(['a', 'V1', 'U2', 'b']);
+    expect(inTurn('running')).toBe(true);
+    expect(inTurn('waiting_permission')).toBe(true);
+    expect(inTurn('idle')).toBe(false);
+    expect(inTurn(null)).toBe(false);
   });
   it('reads a call', () => {
     expect(statusCall({ status: 'done', reason: 'tests pass' })).toEqual({ status: 'done', label: 'Ready for review', reason: 'tests pass' });
