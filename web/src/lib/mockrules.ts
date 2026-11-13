@@ -50,7 +50,7 @@ function seedFirings(): RuleFiring[] {
 export function createMockRules() {
   const rules: RuleView[] = seedRules();
   const firings: RuleFiring[] = seedFirings();
-  const defaults = { review: 'Review this PR', re_review: 'Re-review this PR', respond: 'Consider reviewer feedback in this PR', ci_finished: 'CI finished on this PR' };
+  const defaults = { review: 'Review this PR', re_review: 'Re-review this PR', respond: 'Triage review feedback on this PR', ci_finished: 'CI finished on this PR' };
   const prCommands: PrCommands = { ...defaults, review: '/review-pr', defaults, path: '~/.config/orochi/config.toml' };
   const api: Partial<Api> = {
     async listRules() {

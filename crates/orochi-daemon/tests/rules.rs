@@ -962,8 +962,8 @@ do = { notify = { title = "{{pr.title}}" } }
         "Review this PR: https://x/o/r/pull/7"
     );
     assert_eq!(
-        agent_prompt("Consider reviewer feedback in this PR", url),
-        "Consider reviewer feedback in this PR: https://x/o/r/pull/7"
+        agent_prompt("Triage review feedback on this PR", url),
+        "Triage review feedback on this PR: https://x/o/r/pull/7"
     );
     assert_eq!(
         agent_prompt("Please review:", url),
@@ -1114,7 +1114,7 @@ async fn pr_commands_are_edited_in_config_toml_and_reloaded() {
     assert_eq!(v["review"], "Review this PR");
     assert_eq!(
         v["defaults"]["respond"],
-        "Consider reviewer feedback in this PR"
+        "Triage review feedback on this PR"
     );
     assert!(v["path"].is_null());
     let (st, _) = e

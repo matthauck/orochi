@@ -151,7 +151,7 @@ The agent reads titles, descriptions, reviews and checks itself with `gh`, so ot
 ```toml
 [pr_commands]
 review = "Review this PR"                        # what "Start review" sends; "" = this default
-respond = "Consider reviewer feedback in this PR"
+respond = "Triage review feedback on this PR"
 re_review = "Re-review this PR"
 ci_finished = "CI finished on this PR"           # CI done on a PR whose agent said `waiting`
 debounce_secs = 30                      # quiet period: a burst of reviews / pushes on one PR becomes one message (fires at most 4x this after the first)

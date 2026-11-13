@@ -153,7 +153,7 @@ impl Default for PrCommandsConfig {
         Self {
             // One-liners, so a phrase can trigger the user's own skills; see `rules::agent_prompt`.
             review: DEFAULT_REVIEW.into(),
-            respond: "Consider reviewer feedback in this PR".into(),
+            respond: "Triage review feedback on this PR".into(),
             re_review: "Re-review this PR".into(),
             ci_finished: "CI finished on this PR".into(),
             debounce_secs: 30,
@@ -517,7 +517,7 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## agent said it was waiting (orochi-status: waiting). Also editable in Settings.
 # [pr_commands]
 # review = "Review this PR"
-# respond = "Consider reviewer feedback in this PR"
+# respond = "Triage review feedback on this PR"
 # re_review = "Re-review this PR"
 # ci_finished = "CI finished on this PR"
 # debounce_secs = 30
@@ -720,7 +720,7 @@ ci_failed = false
     fn pr_commands_section() {
         let d = Config::default().pr_commands;
         assert_eq!(d.review, "Review this PR");
-        assert_eq!(d.respond, "Consider reviewer feedback in this PR");
+        assert_eq!(d.respond, "Triage review feedback on this PR");
         assert_eq!(d.re_review, "Re-review this PR");
         assert_eq!(d.ci_finished, "CI finished on this PR");
         assert!(

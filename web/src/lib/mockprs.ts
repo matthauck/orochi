@@ -432,7 +432,7 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       const title = req.kind === 'review' ? `Review ${p.v.owner}/${p.v.repo}#${p.v.number}: ${p.v.title}` : `PR ${p.v.owner}/${p.v.repo}#${p.v.number}: ${p.v.title}`;
       if (req.blank && req.prompt) throw new ApiError(400, 'bad_request', '`blank` starts without a first message; drop `prompt` or `blank`');
       const url = p.v.html_url;
-      const prompt = req.blank ? '' : req.prompt || (req.kind === 'review' ? `Review this PR: ${url}` : `Consider reviewer feedback in this PR: ${url}`);
+      const prompt = req.blank ? '' : req.prompt || (req.kind === 'review' ? `Review this PR: ${url}` : `Triage review feedback on this PR: ${url}`);
       const t = deps.startTask(req.kind, title, repo.id, p.v.number, prompt);
       emitPr(p);
       return t;
