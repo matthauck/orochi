@@ -113,7 +113,7 @@ impl Store {
                snoozed_until = CASE WHEN ?24 AND prs.snooze_until_activity = 1 THEN NULL ELSE prs.snoozed_until END,
                snooze_until_activity = CASE WHEN ?24 THEN 0 ELSE prs.snooze_until_activity END,
                detail = excluded.detail, updated_at = excluded.updated_at,
-               requested_teams = excluded.requested_teams",
+               requested_teams = excluded.requested_teams, dirty = 0",
         )
         .bind(&p.forge)
         .bind(&p.owner)
@@ -616,6 +616,90 @@ impl Store {
         .rows_affected();
         tx.commit().await?;
         Ok((prs, events, etags))
+    }
+
+    /// Mark a mirrored PR dirty (a change hint was deferred) or clean. False when no such PR.
+    pub async fn set_pr_dirty(&self, key: &PrKey, dirty: bool) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE prs SET dirty = ? WHERE forge = ? AND owner = ? AND repo = ? AND number = ?",
+        )
+        .bind(dirty)
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// Whether a mirrored PR is marked dirty (false when unknown).
+    pub async fn pr_dirty(&self, key: &PrKey) -> Result<bool> {
+        let v: Option<i64> = sqlx::query_scalar(
+            "SELECT dirty FROM prs WHERE forge = ? AND owner = ? AND repo = ? AND number = ?",
+        )
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(v.unwrap_or(0) != 0)
+    }
+
+    /// Dirty PRs of a forge.
+    pub async fn dirty_prs(&self, forge: &str) -> Result<Vec<PrKey>> {
+        let rows =
+            sqlx::query("SELECT forge, owner, repo, number FROM prs WHERE forge = ? AND dirty = 1")
+                .bind(forge)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(PrKey::new(
+                    r.try_get::<String, _>("forge")?,
+                    r.try_get::<String, _>("owner")?,
+                    r.try_get::<String, _>("repo")?,
+                    r.try_get::<i64, _>("number")? as u64,
+                ))
+            })
+            .collect()
+    }
+
+    /// Forge ids that have any mirrored data (PRs, events, poll cursor, ETags, teams).
+    pub async fn mirrored_forges(&self) -> Result<Vec<String>> {
+        let v: Vec<String> = sqlx::query_scalar(
+            "SELECT forge FROM prs UNION SELECT forge FROM forge_events
+             UNION SELECT forge FROM forge_state UNION SELECT forge FROM forge_etags
+             UNION SELECT forge FROM forge_teams ORDER BY 1",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(v)
+    }
+
+    /// Delete everything mirrored from `forge` (PRs, forge events, poll cursor, ETags, team
+    /// info): the forge is no longer configured. Tasks, comments and rule firings stay. Returns
+    /// the rows deleted.
+    pub async fn purge_forge(&self, forge: &str) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let mut n = 0;
+        for table in [
+            "prs",
+            "forge_events",
+            "forge_state",
+            "forge_etags",
+            "forge_teams",
+        ] {
+            n += sqlx::query(&format!("DELETE FROM {table} WHERE forge = ?"))
+                .bind(forge)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        }
+        tx.commit().await?;
+        Ok(n)
     }
 
     /// Test support: set an event's timestamp.

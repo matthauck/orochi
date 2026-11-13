@@ -1,16 +1,16 @@
 //! Optional GitHub webhook ingest (`[webhook]`): a separate listener whose only route is
 //! `POST /webhook/github`. Deliveries must carry a valid `X-Hub-Signature-256`; a valid delivery
-//! only triggers an immediate targeted re-poll of the PR it mentions, so there is a single
-//! normalization path (the poller). Polling stays the baseline.
+//! only triggers a targeted re-poll of the PR it mentions (coalesced per PR, see
+//! [`crate::refresh`]), so there is a single normalization path (the poller). Polling stays the
+//! baseline.
 
-use crate::state::{lock, AppState};
+use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::Router;
 use hmac::{Hmac, Mac};
-use orochi_forge::PrRef;
 use serde_json::Value;
 use sha2::Sha256;
 use std::sync::Arc;
@@ -48,13 +48,16 @@ pub fn verify_signature(secret: &[u8], body: &[u8], header: &str) -> bool {
     mac.verify_slice(&sig).is_ok()
 }
 
-/// What a delivery refers to: forge host, repo and the PR numbers to refresh.
+/// What a delivery refers to: forge host, repo and the PR numbers to refresh, plus the GitHub
+/// event name and action (what kind of change it was; empty when unknown).
 #[derive(Debug, PartialEq)]
 pub struct Target {
     pub host: Option<String>,
     pub owner: String,
     pub repo: String,
     pub numbers: Vec<u64>,
+    pub event: String,
+    pub action: String,
 }
 
 /// Events that can change what the poller normalizes.
@@ -126,6 +129,8 @@ pub fn target_of(event: &str, p: &Value) -> Option<Target> {
         owner,
         repo: name,
         numbers,
+        event: event.to_string(),
+        action: p["action"].as_str().unwrap_or("").to_string(),
     })
 }
 
@@ -147,42 +152,13 @@ impl AppState {
         }
     }
 
-    /// Queue a targeted re-poll per PR; a PR already waiting for one is not queued twice.
+    /// Queue a targeted re-poll per PR (coalesced: see [`crate::refresh`]).
     pub(crate) fn queue_webhook_refresh(self: &Arc<Self>, t: Target) -> usize {
         let Some(forge) = self.webhook_forge(t.host.as_deref()) else {
             tracing::warn!(repo = %format!("{}/{}", t.owner, t.repo), "webhook: no matching forge");
             return 0;
         };
         self.queue_forge_refresh(&forge, t)
-    }
-
-    /// Like [`Self::queue_webhook_refresh`] for a known forge (octobot hints are per forge).
-    pub(crate) fn queue_forge_refresh(self: &Arc<Self>, forge: &str, t: Target) -> usize {
-        let forge = forge.to_string();
-        if self
-            .forge_runtime(&forge)
-            .is_some_and(|rt| rt.cfg.is_excluded(&t.owner))
-        {
-            tracing::debug!("webhook: owner excluded; ignored");
-            return 0;
-        }
-        let mut queued = 0;
-        for n in t.numbers {
-            let pr = PrRef::new(&t.owner, &t.repo, n);
-            let key = (forge.clone(), pr.clone());
-            if !lock(&self.webhook_pending).insert(key.clone()) {
-                continue;
-            }
-            queued += 1;
-            let this = self.clone();
-            let forge = forge.clone();
-            tokio::spawn(async move {
-                // Forget the marker first so deliveries arriving mid-fetch queue another pass.
-                lock(&this.webhook_pending).remove(&key);
-                this.refresh_pr(&forge, pr).await;
-            });
-        }
-        queued
     }
 }
 

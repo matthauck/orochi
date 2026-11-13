@@ -68,6 +68,10 @@ pub struct Poller {
     pub watched_authors: Vec<String>,
     /// Owners that are never fetched, tracked or reported (defence in depth over the forge).
     pub exclude: ExcludeSet,
+    /// Tracked PRs to refetch on the next [`Poller::poll`] even if their search `updated_at`
+    /// did not move (state GitHub changes without bumping it, e.g. a dismissed review or a
+    /// finished check, and PRs whose change hints were deferred). Cleared by the poll.
+    pub force: HashSet<PrRef>,
 }
 
 /// Cap on `author:` searches per cycle (each costs a search request).
@@ -82,6 +86,7 @@ impl Poller {
             initial_lookback: Duration::days(1),
             concurrency: 4,
             watched_authors: Vec::new(),
+            force: HashSet::new(),
             exclude: ExcludeSet::default(),
         }
     }
@@ -162,6 +167,12 @@ impl Poller {
                 && !self.exclude.contains(&pr.owner)
             {
                 cands.insert(pr.clone(), None);
+            }
+        }
+
+        for pr in std::mem::take(&mut self.force) {
+            if self.state.seen.contains_key(&pr) && cands.contains_key(&pr) {
+                cands.insert(pr, None);
             }
         }
 

@@ -163,7 +163,13 @@ async fn setup_with(fake_harness: FakeHarness) -> Env {
     );
     tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
     let forge = FakeForge::new("me");
-    state.register_forge(excluding_forge(), connector(forge.clone()));
+    let rt = state.register_forge(excluding_forge(), connector(forge.clone()));
+    // Hint coalescing in milliseconds, not the production 15s / 60s.
+    rt.set_timing(orochi_daemon::forge::Timing {
+        refresh_quiet: Duration::from_millis(50),
+        refresh_max_wait: Duration::from_millis(300),
+        ..Default::default()
+    });
     Env {
         _tmp: tmp,
         state,
@@ -2153,4 +2159,97 @@ fn excluding_forge() -> ForgeConfig {
         exclude_owners: vec!["example-org".into()],
         ..ForgeConfig::default()
     }
+}
+
+#[tokio::test]
+async fn a_removed_forge_disappears_on_reload_and_at_startup() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    let rt = e.state.forge_runtimes()[0].clone();
+    let mut cfg = (*e.state.config()).clone();
+    cfg.forges = vec![rt.cfg.clone()];
+    e.state.set_config(cfg.clone());
+    e.poll().await;
+    assert_eq!(e.get("/api/prs").await.1.as_array().unwrap().len(), 2);
+    let mut rx = e.state.bus.subscribe();
+
+    // Reload without the forge: stopped, its PRs and status gone, clients told.
+    let old = e.state.config();
+    let mut new = cfg.clone();
+    new.forges.clear();
+    e.state.set_config(new.clone());
+    assert_eq!(
+        e.state.retire_removed_forges(&old).await,
+        vec![rt.cfg.id.clone()]
+    );
+    assert!(rt.is_retired());
+    assert!(e.get("/api/prs").await.1.as_array().unwrap().is_empty());
+    assert!(e
+        .get("/api/forge/status")
+        .await
+        .1
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(e.inbox_prs().await.is_empty());
+    let mut removed = false;
+    while let Ok(ev) = rx.try_recv() {
+        removed |= matches!(ev, Event::ForgeRemoved { ref forge } if *forge == rt.cfg.id);
+    }
+    assert!(removed);
+
+    // Startup: data mirrored by a forge the config no longer lists is purged too.
+    let info = DaemonInfo {
+        data_dir: e._tmp.path().join("data"),
+        token_path: e._tmp.path().join("data/token"),
+        socket_path: e._tmp.path().join("data/orochi.sock"),
+        url: e.base.clone(),
+        web_dir: None,
+    };
+    let s1 = AppState::new(
+        cfg.clone(),
+        e.state.store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info.clone(),
+    );
+    let r1 = s1.register_forge(rt.cfg.clone(), connector(e.forge.clone()));
+    s1.poll_forge(&r1).await;
+    assert_eq!(
+        s1.store.list_prs(&Default::default()).await.unwrap().len(),
+        2
+    );
+    let s2 = AppState::new(
+        new,
+        e.state.store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    assert!(s2.purge_unconfigured_forges().await > 0);
+    assert!(s2
+        .store
+        .list_prs(&Default::default())
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(s2.store.mirrored_forges().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn opening_a_dirty_pr_refetches_it() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    let forge = e.state.forge_runtimes()[0].cfg.id.clone();
+    let key = orochi_core::PrKey::new(&forge, "acme", "widgets", 2);
+    assert!(e.state.store.set_pr_dirty(&key, true).await.unwrap());
+    // Changed on the forge without a new updated_at (nothing would refetch it on its own).
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 2), |d| {
+        d.title = "retitled".into()
+    });
+    let (st, v) = e.get(&format!("/api/prs/{forge}/acme/widgets/2")).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["title"], "retitled", "{v}");
+    assert!(!e.state.store.pr_dirty(&key).await.unwrap());
 }

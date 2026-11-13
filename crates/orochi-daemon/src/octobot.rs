@@ -1,7 +1,7 @@
 //! Octobot change hints (`[forge.octobot]`): a per-user accelerator on top of polling.
 //!
-//! octobot pushes thin `Change` hints; each one that names a PR triggers the same targeted
-//! refresh as a webhook ([`AppState::queue_forge_refresh`]). The stream is not complete (CI
+//! octobot pushes thin `Change` hints; each one that names a PR triggers the same coalesced
+//! targeted refresh as a webhook (`AppState::queue_forge_refresh`, see [`crate::refresh`]). The stream is not complete (CI
 //! checks, team review requests, watched authors and repos octobot does not see are not
 //! hinted), so polling stays the safety net: slow while the stream is connected, normal when it
 //! is not, and one full poll on every (re)connect because changes may have been missed.
@@ -38,29 +38,40 @@ fn cause_of(c: DisconnectCause) -> OctobotCause {
     }
 }
 
-/// The PR (or issue) number of a change worth refetching, if any. Pushes arrive as
-/// `pull_request`/`synchronize`; commit comments are not PR-visible.
-fn refetchable(c: &Change) -> Option<u64> {
-    c.number.filter(|_| {
-        matches!(
-            c.kind,
-            Kind::PullRequest
-                | Kind::PullRequestReview
-                | Kind::PullRequestReviewComment
-                | Kind::IssueComment
-        )
-    })
+/// The PR (or issue) number and GitHub event name of a change worth refetching, if any.
+/// Pushes arrive as `pull_request`/`synchronize`; commit comments are not PR-visible.
+fn refetchable(c: &Change) -> Option<(u64, &'static str)> {
+    let event = match c.kind {
+        Kind::PullRequest => "pull_request",
+        Kind::PullRequestReview => "pull_request_review",
+        Kind::PullRequestReviewComment => "pull_request_review_comment",
+        Kind::IssueComment => "issue_comment",
+        Kind::CommitComment | Kind::Push => return None,
+    };
+    c.number.map(|n| (n, event))
 }
 
 impl AppState {
     /// Run the octobot subscription of `rt` until shutdown.
     pub fn spawn_octobot(self: &Arc<Self>, rt: Arc<ForgeRuntime>, source: OctobotSource) {
         let state = self.clone();
-        let mut stop = state.shutdown.subscribe();
+        let stop = state.shutdown.subscribe();
         tokio::spawn(async move {
             let Some(ocfg) = rt.cfg.octobot.clone().filter(|o| o.enabled) else {
                 return;
             };
+            // A forge removed by a config reload stops its stream.
+            let rt2 = rt.clone();
+            let mut stop = stop.clone();
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = rt2.retired() => {}
+                    _ = stop.wait_for(|v| *v) => {}
+                }
+                let _ = tx.send(true);
+            });
+            let mut stop = rx;
             let sleep = |d: Duration, stop: &mut tokio::sync::watch::Receiver<bool>| {
                 let mut stop = stop.clone();
                 async move {
@@ -192,7 +203,9 @@ impl AppState {
                     o.last_cause = None;
                     o.retry_at = None;
                 });
-                // Changes may have been missed: resync fully, then go to the slow cadence.
+                // Changes may have been missed: resync fully (refetching the PRs that matter
+                // even where GitHub did not bump `updated_at`), then go to the slow cadence.
+                rt.request_resync();
                 self.poll_forge(rt).await;
                 rt.octobot_live.store(true, Ordering::SeqCst);
                 rt.wake.notify_one();
@@ -242,7 +255,7 @@ impl AppState {
                     o.changes_received += 1;
                     o.last_change_at = Some(now());
                 });
-                let Some(number) = refetchable(&c) else {
+                let Some((number, event)) = refetchable(&c) else {
                     tracing::debug!(forge = %rt.cfg.id, kind = ?c.kind, "octobot: change ignored");
                     return;
                 };
@@ -253,6 +266,8 @@ impl AppState {
                         owner: c.owner,
                         repo: c.repo,
                         numbers: vec![number],
+                        event: event.to_string(),
+                        action: c.action,
                     },
                 );
             }

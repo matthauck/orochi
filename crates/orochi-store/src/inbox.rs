@@ -88,6 +88,27 @@ impl Store {
             .collect())
     }
 
+    /// The PRs currently in the inbox (as [`Store::inbox`] lists them, before the task dedupe)
+    /// with their group.
+    pub async fn inbox_pr_keys(&self) -> Result<Vec<(PrKey, InboxGroup)>> {
+        Ok(self
+            .pr_inbox_items(now())
+            .await?
+            .into_iter()
+            .filter_map(|i| Some((i.pr?, i.group)))
+            .collect())
+    }
+
+    /// Those of `keys` that a live task is linked to (see [`Store::task_for_pr`]).
+    pub async fn prs_with_live_tasks(&self, keys: &[PrKey]) -> Result<HashSet<PrKey>> {
+        let links = self.pr_task_links().await?;
+        Ok(keys
+            .iter()
+            .filter(|k| links.iter().any(|l| link_matches(l, k)))
+            .cloned()
+            .collect())
+    }
+
     /// The non-archived, non-done task linked to a PR (task repo `owner/name` and
     /// `pr_number` match; a repo with a `forge_id` must match the PR's forge). With several, the
     /// most recently updated one.

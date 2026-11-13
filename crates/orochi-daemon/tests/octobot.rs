@@ -4,12 +4,12 @@
 use chrono::Utc;
 use futures::StreamExt;
 use orochi_core::config::{ForgeConfig, OctobotConfig};
-use orochi_core::{Config, OctobotCause, OctobotState};
+use orochi_core::{Config, OctobotCause, OctobotState, PrKey, ReviewDecision};
 use orochi_daemon::forge::{Connector, Timing};
 use orochi_daemon::octobot::OctobotSource;
 use orochi_daemon::{AppState, DaemonInfo};
 use orochi_forge::fake::{sample_pr, FakeForge};
-use orochi_forge::{Forge, PrQuery, PrRef};
+use orochi_forge::{Forge, PrQuery, PrRef, Review, ReviewState};
 use orochi_harness::fake::FakeHarness;
 use orochi_octobot::{Change, DisconnectCause, Kind, Settings, Update};
 use orochi_store::Store;
@@ -67,6 +67,9 @@ impl Forge for Counting {
     async fn open_pr(&self, spec: orochi_forge::PrSpec) -> orochi_forge::Result<PrRef> {
         self.inner.open_pr(spec).await
     }
+    fn api_calls(&self) -> orochi_forge::ApiCalls {
+        self.inner.api_calls()
+    }
 }
 
 struct Env {
@@ -94,10 +97,20 @@ fn octobot_cfg(poll_interval_secs: u64, fallback_poll_secs: u64, exclude: &[&str
 /// Registers the forge and the octobot task (and, with `loop_`, the poll loop). Timing is
 /// shrunk: no minimum interval, `window` for the unknown-PR fallback debounce.
 async fn setup(cfg: ForgeConfig, loop_: bool, window: Duration) -> Env {
+    setup_full(cfg, loop_, window, None).await
+}
+
+/// [`setup`], with a `rules.toml` and the rule engine running when `rules` is given.
+async fn setup_full(cfg: ForgeConfig, loop_: bool, window: Duration, rules: Option<&str>) -> Env {
     let tmp = tempfile::tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("rules.toml"), rules.unwrap_or("")).unwrap();
     let config = Config {
         repos_root: tmp.path().join("src"),
         data_dir: Some(tmp.path().join("data")),
+        source_dir: Some(cfg_dir),
+        pr_commands: orochi_core::config::PrCommandsConfig::off(),
         ..Config::default()
     };
     let info = DaemonInfo {
@@ -133,6 +146,9 @@ async fn setup(cfg: ForgeConfig, loop_: bool, window: Duration) -> Env {
     rt.set_timing(Timing {
         min_interval: Duration::ZERO,
         fallback_window: window,
+        refresh_quiet: Duration::from_millis(100),
+        refresh_max_wait: Duration::from_millis(400),
+        resync_min_gap: Duration::ZERO,
     });
     let (tx, rx) = mpsc::unbounded_channel();
     let rx = Arc::new(Mutex::new(Some(rx)));
@@ -143,6 +159,10 @@ async fn setup(cfg: ForgeConfig, loop_: bool, window: Duration) -> Env {
         let rx = rx.lock().unwrap().take().ok_or("already subscribed")?;
         Ok(tokio_stream::wrappers::UnboundedReceiverStream::new(rx).boxed())
     });
+    if rules.is_some() {
+        state.reload_rules().await;
+        state.start_rule_engine();
+    }
     if loop_ {
         state.spawn_forge_loop(rt.clone());
     }
@@ -168,13 +188,24 @@ impl Env {
         self.tx.send(u).unwrap();
     }
     fn change(&self, owner: &str, number: u64, kind: Kind) {
+        self.change_action(owner, number, kind, "opened");
+    }
+    fn change_action(&self, owner: &str, number: u64, kind: Kind, action: &str) {
         self.send(Update::Change(Change {
             owner: owner.into(),
             repo: "r".into(),
             kind,
-            action: "opened".into(),
+            action: action.into(),
             number: (number > 0).then_some(number),
         }));
+    }
+    async fn review_state(&self, n: u64) -> orochi_core::ReviewDecision {
+        self.state
+            .store
+            .get_pr(&PrKey::new(&self.rt.cfg.id, "acme", "r", n))
+            .await
+            .unwrap()
+            .review_state
     }
     fn octobot(&self) -> orochi_core::OctobotStatus {
         self.rt.status().octobot.expect("octobot status")
@@ -248,9 +279,15 @@ async fn unknown_pr_fallback_poll_is_debounced_with_one_trailing_poll() {
     e.forge.inner.set_pr(pr("acme", 1));
     e.state.poll_forge(&e.rt).await;
     let base = e.full();
-    // Three hints for PRs we do not track, in quick succession.
+    // Comments on PRs we do not track can never make them mine: no poll at all.
+    for n in [40, 41] {
+        e.change_action("acme", n, Kind::IssueComment, "created");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(e.full(), base, "comments on untracked PRs are dropped");
+    // Three hints for PRs we do not track that could be mine, in quick succession.
     for n in [50, 51, 52] {
-        e.change("acme", n, Kind::IssueComment);
+        e.change("acme", n, Kind::PullRequest);
     }
     wait_for("immediate poll", || async { e.full() == base + 1 }).await;
     // Still inside the window: nothing more yet, then exactly one trailing poll.
@@ -396,4 +433,235 @@ async fn disabled_octobot_reports_disabled_and_absent_has_no_status() {
     assert!(e.rt.status().octobot.is_none());
     let json = serde_json::to_value(e.rt.status()).unwrap();
     assert!(json.get("octobot").is_none());
+}
+
+fn review(id: u64, who: &str, state: ReviewState) -> Review {
+    Review {
+        id,
+        author: who.into(),
+        state,
+        ..Default::default()
+    }
+}
+
+/// My own PR, approved by bob (review id 5).
+fn approved_mine(n: u64) -> orochi_forge::PrDetail {
+    let mut d = sample_pr(PrRef::new("acme", "r", n), "me", Utc::now());
+    d.reviews = vec![review(5, "bob", ReviewState::Approved)];
+    d
+}
+
+#[tokio::test]
+async fn a_burst_of_hints_is_one_refresh_and_counted() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    e.forge.inner.set_pr(pr("acme", 1));
+    e.state.poll_forge(&e.rt).await;
+    let details = e.details();
+    for _ in 0..10 {
+        e.change_action("acme", 1, Kind::IssueComment, "created");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    wait_for("the refresh", || async { e.details() == details + 1 }).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(e.details(), details + 1, "ten hints, one refetch");
+    let a = e.rt.status().activity;
+    assert_eq!(a.hints, 10);
+    assert_eq!(a.hints_coalesced, 9);
+    assert_eq!(a.refreshes, 1);
+    assert_eq!(a.refreshes_last_hour, 1);
+    assert_eq!(a.polls, 1);
+    assert!(
+        a.api_requests >= 1 && a.api_requests_last_hour >= 1,
+        "{a:?}"
+    );
+    let json = serde_json::to_value(e.rt.status()).unwrap();
+    assert_eq!(json["activity"]["hints_coalesced"], 9);
+}
+
+#[tokio::test]
+async fn a_constant_stream_still_refreshes_after_the_max_wait() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    e.forge.inner.set_pr(pr("acme", 1));
+    e.state.poll_forge(&e.rt).await;
+    let details = e.details();
+    let start = std::time::Instant::now();
+    // A hint every 50ms (the quiet window is 100ms) for a second.
+    while start.elapsed() < Duration::from_millis(1000) {
+        e.change_action("acme", 1, Kind::IssueComment, "created");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Max wait 400ms: at least two refreshes during the stream, far fewer than 20.
+    let n = e.details() - details;
+    assert!((2..=4).contains(&n), "{n} refreshes");
+}
+
+#[tokio::test]
+async fn label_hints_and_prs_nobody_needs_only_mark_dirty() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    e.forge.inner.set_pr(pr("acme", 1));
+    // #2: I am only assigned (role mentioned): not in the inbox, no task.
+    let mut other = sample_pr(PrRef::new("acme", "r", 2), "carol", Utc::now());
+    other.assignees = vec!["me".into()];
+    e.forge.inner.set_pr(other);
+    e.state.poll_forge(&e.rt).await;
+    let details = e.details();
+    let k1 = PrKey::new(&e.rt.cfg.id, "acme", "r", 1);
+    let k2 = PrKey::new(&e.rt.cfg.id, "acme", "r", 2);
+    e.change_action("acme", 1, Kind::PullRequest, "labeled");
+    e.change_action("acme", 2, Kind::IssueComment, "created");
+    wait_for("both dirty", || async {
+        e.state.store.pr_dirty(&k1).await.unwrap() && e.state.store.pr_dirty(&k2).await.unwrap()
+    })
+    .await;
+    assert_eq!(e.details(), details, "nothing refetched");
+    let a = e.rt.status().activity;
+    assert_eq!((a.hints_ignored, a.hints_deferred, a.dirty_prs), (1, 1, 2));
+    // The next poll refetches both even though their updated_at did not move, and cleans them.
+    e.state.poll_forge(&e.rt).await;
+    assert_eq!(e.details(), details + 2);
+    assert!(!e.state.store.pr_dirty(&k1).await.unwrap());
+    assert!(!e.state.store.pr_dirty(&k2).await.unwrap());
+    assert_eq!(e.rt.status().activity.dirty_prs, 0);
+}
+
+#[tokio::test]
+async fn a_dismissal_hint_refetches_and_clears_the_approval() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    e.forge.inner.set_pr(approved_mine(1));
+    e.state.poll_forge(&e.rt).await;
+    assert_eq!(e.review_state(1).await, ReviewDecision::Approved);
+    // GitHub flips the same review to DISMISSED in place and does not bump updated_at.
+    e.forge.inner.update_pr(&PrRef::new("acme", "r", 1), |d| {
+        d.reviews[0].state = ReviewState::Dismissed;
+    });
+    // A plain poll does not see it (search updated_at unchanged) ...
+    e.state.poll_forge(&e.rt).await;
+    assert_eq!(e.review_state(1).await, ReviewDecision::Approved);
+    // ... the `pull_request_review` / `dismissed` hint does.
+    e.change_action("acme", 1, Kind::PullRequestReview, "dismissed");
+    wait_for("approval gone", || async {
+        e.review_state(1).await == ReviewDecision::None
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn githubs_review_decision_wins_over_the_review_list() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    let mut d = approved_mine(1);
+    d.review_decision = Some(orochi_forge::GhReviewDecision::ReviewRequired);
+    e.forge.inner.set_pr(d);
+    e.state.poll_forge(&e.rt).await;
+    assert_eq!(e.review_state(1).await, ReviewDecision::None);
+}
+
+#[tokio::test]
+async fn a_push_to_an_approved_pr_is_checked_again_for_dismissed_approvals() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    e.forge.inner.set_pr(approved_mine(1));
+    e.state.poll_forge(&e.rt).await;
+    let key = PrRef::new("acme", "r", 1);
+    e.forge.inner.update_pr(&key, |d| {
+        d.head_sha = "pushed".into();
+        d.updated_at = Utc::now() + chrono::Duration::seconds(5);
+    });
+    e.change_action("acme", 1, Kind::PullRequest, "synchronize");
+    wait_for("push seen", || async {
+        e.state
+            .store
+            .get_pr(&PrKey::new(&e.rt.cfg.id, "acme", "r", 1))
+            .await
+            .unwrap()
+            .head_sha
+            == "pushed"
+    })
+    .await;
+    assert_eq!(e.review_state(1).await, ReviewDecision::Approved);
+    // "Dismiss stale approvals" lands a moment later, with no hint and no updated_at bump.
+    e.forge.inner.update_pr(&key, |d| {
+        d.reviews[0].state = ReviewState::Dismissed;
+    });
+    wait_for("follow-up refresh", || async {
+        e.review_state(1).await == ReviewDecision::None
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reconnect_resync_catches_state_github_does_not_date() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    e.send(Update::Connected);
+    wait_for("first resync", || async { e.full() == 1 }).await;
+    e.forge.inner.set_pr(approved_mine(1));
+    e.state.poll_forge(&e.rt).await;
+    assert_eq!(e.review_state(1).await, ReviewDecision::Approved);
+    e.send(Update::Disconnected {
+        cause: DisconnectCause::Ended,
+        error: "gone".into(),
+        retry_in: Duration::from_secs(1),
+    });
+    // Missed while down: the approval was dismissed (no hint arrives, updated_at unchanged).
+    e.forge.inner.update_pr(&PrRef::new("acme", "r", 1), |d| {
+        d.reviews[0].state = ReviewState::Dismissed;
+    });
+    e.send(Update::Connected);
+    wait_for("resync", || async {
+        e.review_state(1).await == ReviewDecision::None
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn re_review_fires_a_debounce_after_the_push_despite_unrelated_hints() {
+    let rules = r#"
+[[rule]]
+name = "rereview"
+on = "PushedToPr"
+debounce_secs = 1
+when = { role = "reviewer" }
+do = { notify = { title = "re-review", body = "x" } }
+"#;
+    let e = setup_full(
+        octobot_cfg(0, 3600, &[]),
+        false,
+        Duration::from_secs(30),
+        Some(rules),
+    )
+    .await;
+    e.forge.inner.set_pr(pr("acme", 1));
+    e.state.poll_forge(&e.rt).await;
+    let pushed_at = std::time::Instant::now();
+    e.forge.inner.update_pr(&PrRef::new("acme", "r", 1), |d| {
+        d.head_sha = "pushed".into();
+        d.updated_at = Utc::now() + chrono::Duration::seconds(5);
+    });
+    e.change_action("acme", 1, Kind::PullRequest, "synchronize");
+    // Comments and reviews keep arriving on the same PR: they neither hold the refresh past
+    // the max wait (400ms) nor restart the rule's debounce (only pushes do).
+    let mut fired_after = None;
+    while pushed_at.elapsed() < Duration::from_secs(4) {
+        e.change_action("acme", 1, Kind::IssueComment, "created");
+        let f = e
+            .state
+            .store
+            .list_firings(Some("rereview"), 10)
+            .await
+            .unwrap();
+        if !f.is_empty() {
+            fired_after = Some(pushed_at.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let after = fired_after.expect("the rule fired");
+    // Refresh within ~0.4s, then the 1s debounce.
+    assert!(after >= Duration::from_millis(1000), "{after:?}");
+    assert!(after < Duration::from_millis(2500), "{after:?}");
+    let f = e
+        .state
+        .store
+        .list_firings(Some("rereview"), 10)
+        .await
+        .unwrap();
+    assert_eq!(f.len(), 1);
 }

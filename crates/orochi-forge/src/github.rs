@@ -49,6 +49,20 @@ impl GitHubConfig {
 
 /// Most ETag entries kept (search URLs carry a moving `since`, so the key space grows).
 const MAX_CACHE: usize = 200;
+/// Most entries of the in-memory (never persisted) cache of PR detail sub-resources.
+const MAX_DETAIL_CACHE: usize = 1000;
+
+/// Which conditional-request cache a GET uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cache {
+    /// No `If-None-Match`.
+    Off,
+    /// The persisted cache (searches, notifications): exported to the store.
+    Persisted,
+    /// In memory only (PR detail parts: pull, reviews, comments, checks). A `304` costs no
+    /// rate-limit budget; these bodies are too many and too big to persist on every poll.
+    Detail,
+}
 
 struct CacheEntry {
     etag: String,
@@ -72,7 +86,10 @@ pub struct GitHubForge {
     exclude: ExcludeSet,
     rate: Mutex<Option<RateLimit>>,
     cache: Mutex<HashMap<String, CacheEntry>>,
+    detail_cache: Mutex<HashMap<String, CacheEntry>>,
     clock: std::sync::atomic::AtomicU64,
+    requests: std::sync::atomic::AtomicU64,
+    not_modified: std::sync::atomic::AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -117,7 +134,10 @@ impl GitHubForge {
             exclude: ExcludeSet::default(),
             rate: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
+            detail_cache: Mutex::new(HashMap::new()),
             clock: std::sync::atomic::AtomicU64::new(1),
+            requests: std::sync::atomic::AtomicU64::new(0),
+            not_modified: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -185,24 +205,43 @@ impl GitHubForge {
         }
     }
 
-    async fn get_page(&self, url: &str, cached: bool) -> Result<Page> {
+    fn cache_of(&self, c: Cache) -> Option<(&Mutex<HashMap<String, CacheEntry>>, usize)> {
+        match c {
+            Cache::Off => None,
+            Cache::Persisted => Some((&self.cache, MAX_CACHE)),
+            Cache::Detail => Some((&self.detail_cache, MAX_DETAIL_CACHE)),
+        }
+    }
+
+    fn count_request(&self) {
+        self.requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    async fn get_page(&self, url: &str, cached: Cache) -> Result<Page> {
+        let cache = self.cache_of(cached);
         let mut req = self.client.get(url);
-        if cached {
-            if let Some(e) = lock(&self.cache).get(url) {
+        if let Some((c, _)) = cache {
+            if let Some(e) = lock(c).get(url) {
                 req = req.header(IF_NONE_MATCH, e.etag.clone());
             }
         }
+        self.count_request();
         let resp = self.apply(req).send().await?;
         self.record_rate(resp.headers());
         let status = resp.status();
         if status == StatusCode::NOT_MODIFIED {
+            self.not_modified
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let used = self.tick();
-            if let Some(e) = lock(&self.cache).get_mut(url) {
-                e.used = used;
-                return Ok(Page {
-                    body: e.body.clone(),
-                    next: e.next.clone(),
-                });
+            if let Some((c, _)) = cache {
+                if let Some(e) = lock(c).get_mut(url) {
+                    e.used = used;
+                    return Ok(Page {
+                        body: e.body.clone(),
+                        next: e.next.clone(),
+                    });
+                }
             }
             return Err(ForgeError::Parse(format!(
                 "304 without cached body for {url}"
@@ -220,36 +259,34 @@ impl GitHubForge {
         }
         let body: Value =
             serde_json::from_slice(&bytes).map_err(|e| ForgeError::Parse(format!("{url}: {e}")))?;
-        if cached {
-            if let Some(etag) = etag {
-                let used = self.tick();
-                let mut cache = lock(&self.cache);
-                cache.insert(
-                    url.to_string(),
-                    CacheEntry {
-                        etag,
-                        body: body.clone(),
-                        next: next.clone(),
-                        used,
-                    },
-                );
-                while cache.len() > MAX_CACHE {
-                    let Some(oldest) = cache
-                        .iter()
-                        .min_by_key(|(_, e)| e.used)
-                        .map(|(k, _)| k.clone())
-                    else {
-                        break;
-                    };
-                    cache.remove(&oldest);
-                }
+        if let (Some((c, max)), Some(etag)) = (cache, etag) {
+            let used = self.tick();
+            let mut cache = lock(c);
+            cache.insert(
+                url.to_string(),
+                CacheEntry {
+                    etag,
+                    body: body.clone(),
+                    next: next.clone(),
+                    used,
+                },
+            );
+            while cache.len() > max {
+                let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, e)| e.used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                cache.remove(&oldest);
             }
         }
         Ok(Page { body, next })
     }
 
     /// Follow `Link: rel="next"`; flatten arrays (or the array under `key`).
-    async fn get_all(&self, url: &str, key: Option<&str>, cached: bool) -> Result<Vec<Value>> {
+    async fn get_all(&self, url: &str, key: Option<&str>, cached: Cache) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut next = Some(url.to_string());
         let mut pages = 0;
@@ -279,6 +316,7 @@ impl GitHubForge {
     }
 
     async fn delete_json(&self, url: &str, body: &Value) -> Result<Value> {
+        self.count_request();
         let resp = self
             .apply(self.client.delete(url).json(body))
             .send()
@@ -296,6 +334,7 @@ impl GitHubForge {
     }
 
     async fn post_json(&self, url: &str, body: &Value) -> Result<Value> {
+        self.count_request();
         let resp = self.apply(self.client.post(url).json(body)).send().await?;
         self.record_rate(resp.headers());
         let status = resp.status();
@@ -322,7 +361,7 @@ impl GitHubForge {
     /// Login of the authenticated user.
     pub async fn current_user(&self) -> Result<String> {
         let url = self.url("/user", &[])?;
-        let page = self.get_page(&url, false).await?;
+        let page = self.get_page(&url, Cache::Off).await?;
         page.body
             .get("login")
             .and_then(Value::as_str)
@@ -330,9 +369,14 @@ impl GitHubForge {
             .ok_or_else(|| ForgeError::Parse("missing login in /user".into()))
     }
 
-    async fn review_threads(&self, pr: &PrRef) -> Result<Vec<ReviewThread>> {
-        const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line originalLine comments(first:100){nodes{databaseId body createdAt author{login} pullRequestReview{databaseId}}}}}}}}";
+    /// Review threads plus GitHub's own `reviewDecision` (one GraphQL call per page).
+    async fn review_threads(
+        &self,
+        pr: &PrRef,
+    ) -> Result<(Vec<ReviewThread>, Option<GhReviewDecision>)> {
+        const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewDecision reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line originalLine comments(first:100){nodes{databaseId body createdAt author{login} pullRequestReview{databaseId}}}}}}}}";
         let mut threads = Vec::new();
+        let mut decision = None;
         let mut after: Option<String> = None;
         for _ in 0..self.max_pages {
             let resp = self
@@ -346,6 +390,12 @@ impl GitHubForge {
             if let Some(errs) = resp.get("errors") {
                 return Err(ForgeError::Graphql(errs.to_string()));
             }
+            if after.is_none() {
+                decision = resp
+                    .pointer("/data/repository/pullRequest/reviewDecision")
+                    .and_then(Value::as_str)
+                    .and_then(GhReviewDecision::parse);
+            }
             let conn = resp
                 .pointer("/data/repository/pullRequest/reviewThreads")
                 .cloned()
@@ -358,7 +408,7 @@ impl GitHubForge {
                 break;
             }
         }
-        Ok(threads)
+        Ok((threads, decision))
     }
 
     async fn checks(&self, pr: &PrRef, sha: &str) -> Result<ChecksSummary> {
@@ -366,20 +416,12 @@ impl GitHubForge {
             return Ok(ChecksSummary::default());
         }
         let base = format!("/repos/{}/{}/commits/{}", pr.owner, pr.repo, sha);
-        let runs = self
-            .get_all(
-                &self.url(&format!("{base}/check-runs"), &[("per_page", "100")])?,
-                Some("check_runs"),
-                false,
-            )
-            .await?;
-        let statuses = self
-            .get_all(
-                &self.url(&format!("{base}/status"), &[("per_page", "100")])?,
-                Some("statuses"),
-                false,
-            )
-            .await?;
+        let runs_url = self.url(&format!("{base}/check-runs"), &[("per_page", "100")])?;
+        let status_url = self.url(&format!("{base}/status"), &[("per_page", "100")])?;
+        let (runs, statuses) = tokio::try_join!(
+            self.get_all(&runs_url, Some("check_runs"), Cache::Detail),
+            self.get_all(&status_url, Some("statuses"), Cache::Detail),
+        )?;
         let mut s = ChecksSummary::default();
         let mut add = |name: String, class: CheckClass, detail: String, url: Option<String>| {
             s.total += 1;
@@ -450,7 +492,7 @@ impl Forge for GitHubForge {
                 ("per_page", "100"),
             ],
         )?;
-        let items = self.get_all(&url, Some("items"), true).await?;
+        let items = self.get_all(&url, Some("items"), Cache::Persisted).await?;
         let all = items
             .into_iter()
             .map(|v| parse::<RawSearchItem>(v).and_then(RawSearchItem::into_summary))
@@ -477,7 +519,7 @@ impl Forge for GitHubForge {
                 ("per_page", "100"),
             ],
         )?;
-        let items = self.get_all(&url, Some("items"), true).await?;
+        let items = self.get_all(&url, Some("items"), Cache::Persisted).await?;
         let all = items
             .into_iter()
             .map(|v| parse::<RawSearchItem>(v).and_then(RawSearchItem::into_summary))
@@ -498,9 +540,9 @@ impl Forge for GitHubForge {
             &[("per_page", "100")],
         )?;
         let (pull, reviews, comments, threads) = tokio::try_join!(
-            self.get_page(&pull_url, false),
-            self.get_all(&reviews_url, None, false),
-            self.get_all(&comments_url, None, false),
+            self.get_page(&pull_url, Cache::Detail),
+            self.get_all(&reviews_url, None, Cache::Detail),
+            self.get_all(&comments_url, None, Cache::Detail),
             self.review_threads(pr),
         )?;
         let pull: RawPull = parse(pull.body)?;
@@ -514,7 +556,8 @@ impl Forge for GitHubForge {
             .into_iter()
             .map(|v| parse::<RawComment>(v).map(RawComment::into_comment))
             .collect::<Result<_>>()?;
-        d.threads = threads;
+        d.threads = threads.0;
+        d.review_decision = threads.1;
         d.checks = checks;
         Ok(d)
     }
@@ -525,7 +568,7 @@ impl Forge for GitHubForge {
             &format!("/repos/{}/{}/pulls/{}/files", pr.owner, pr.repo, pr.number),
             &[("per_page", "100")],
         )?;
-        self.get_all(&url, None, false)
+        self.get_all(&url, None, Cache::Off)
             .await?
             .into_iter()
             .map(|v| {
@@ -547,7 +590,7 @@ impl Forge for GitHubForge {
             "/notifications",
             &[("all", "true"), ("since", &since), ("per_page", "50")],
         )?;
-        let items = self.get_all(&url, None, true).await?;
+        let items = self.get_all(&url, None, Cache::Persisted).await?;
         let all = items
             .into_iter()
             .map(|v| parse::<RawNotification>(v).map(RawNotification::into_notification))
@@ -655,7 +698,7 @@ impl Forge for GitHubForge {
 
     async fn my_teams(&self) -> Result<Vec<TeamRef>> {
         let url = self.url("/user/teams", &[("per_page", "100")])?;
-        let items = self.get_all(&url, None, false).await?;
+        let items = self.get_all(&url, None, Cache::Off).await?;
         let mut out = Vec::new();
         for v in items {
             let slug = v.get("slug").and_then(Value::as_str);
@@ -689,7 +732,7 @@ impl Forge for GitHubForge {
             &format!("/orgs/{org}/teams/{slug}/members"),
             &[("per_page", "100")],
         )?;
-        let items = self.get_all(&url, None, false).await?;
+        let items = self.get_all(&url, None, Cache::Off).await?;
         Ok(items
             .iter()
             .filter_map(|v| v.get("login").and_then(Value::as_str).map(str::to_string))
@@ -698,6 +741,14 @@ impl Forge for GitHubForge {
 
     fn rate_limit(&self) -> Option<RateLimit> {
         lock(&self.rate).clone()
+    }
+
+    fn api_calls(&self) -> ApiCalls {
+        use std::sync::atomic::Ordering::Relaxed;
+        ApiCalls {
+            requests: self.requests.load(Relaxed),
+            not_modified: self.not_modified.load(Relaxed),
+        }
     }
 
     fn export_cache(&self) -> Vec<CachedResponse> {

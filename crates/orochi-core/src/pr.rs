@@ -429,6 +429,39 @@ pub struct ForgeStatus {
     /// Octobot change-event stream; absent when the forge has none configured and enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub octobot: Option<OctobotStatus>,
+    /// How much forge traffic the daemon causes (since start, and over the last hour).
+    #[serde(default)]
+    pub activity: ForgeActivity,
+}
+
+/// Forge traffic counters (`ForgeStatus.activity`). Totals are since daemon start; the
+/// `*_last_hour` fields are a sliding hour.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForgeActivity {
+    /// Full poll cycles (searches + notifications + changed details).
+    pub polls: u64,
+    pub polls_last_hour: u32,
+    /// Targeted single-PR refetches (change hints, webhooks, `refresh`, opening a dirty PR).
+    pub refreshes: u64,
+    pub refreshes_last_hour: u32,
+    /// HTTP requests to the forge API (REST + GraphQL).
+    pub api_requests: u64,
+    pub api_requests_last_hour: u32,
+    /// Of `api_requests`, conditional requests answered `304 Not Modified` (no rate-limit cost).
+    pub api_not_modified: u64,
+    /// Change hints received (octobot changes and webhook deliveries naming a PR).
+    pub hints: u64,
+    /// Hints folded into a refresh that was already waiting for the PR to go quiet.
+    pub hints_coalesced: u64,
+    /// Hints whose action cannot change inbox or rule state (labels, assignees, ...): the PR
+    /// is only marked dirty.
+    pub hints_ignored: u64,
+    /// Hints for PRs nothing depends on right now (not in the inbox, no task, not mine): the
+    /// PR is marked dirty and refetched when opened or at the next poll.
+    pub hints_deferred: u64,
+    /// PRs currently marked dirty.
+    pub dirty_prs: u32,
 }
 
 /// `disabled` | `connecting` | `connected` | `disconnected`.

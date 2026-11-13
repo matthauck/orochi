@@ -57,6 +57,12 @@ pub struct Timing {
     /// At most one "unknown PR -> full poll" fallback per this window; a request inside it
     /// schedules one trailing poll at its end.
     pub fallback_window: Duration,
+    /// A change hint's refresh waits until the PR has had no hint for this long ...
+    pub refresh_quiet: Duration,
+    /// ... but never longer than this after the burst's first hint.
+    pub refresh_max_wait: Duration,
+    /// At most one full resync (refetching every PR that matters) per this window.
+    pub resync_min_gap: Duration,
 }
 
 impl Default for Timing {
@@ -64,6 +70,9 @@ impl Default for Timing {
         Timing {
             min_interval: Duration::from_secs(5),
             fallback_window: Duration::from_secs(30),
+            refresh_quiet: Duration::from_secs(15),
+            refresh_max_wait: Duration::from_secs(60),
+            resync_min_gap: Duration::from_secs(600),
         }
     }
 }
@@ -100,11 +109,65 @@ pub struct ForgeRuntime {
     client: Mutex<Option<Arc<dyn Forge>>>,
     /// Last fetched `GET .../diff` per PR, valid while the head sha is unchanged.
     pub(crate) files_cache: Mutex<HashMap<orochi_forge::PrRef, (String, Arc<serde_json::Value>)>>,
+    /// Traffic counters behind `status.activity`.
+    pub(crate) activity: Mutex<crate::refresh::ActivityState>,
+    /// Flips to true when a config reload removed the forge: its loops stop.
+    retire: tokio::sync::watch::Sender<bool>,
+    /// The next poll also refetches every PR that matters (octobot reconnected).
+    resync: std::sync::atomic::AtomicBool,
+    last_resync: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl ForgeRuntime {
     pub fn status(&self) -> ForgeStatus {
         lock(&self.status).clone()
+    }
+
+    pub(crate) fn timing(&self) -> Timing {
+        *lock(&self.timing)
+    }
+
+    /// Mutate the status without publishing it.
+    pub(crate) fn with_status(&self, f: impl FnOnce(&mut ForgeStatus)) {
+        f(&mut lock(&self.status));
+    }
+
+    /// Request counters of the connected client (zero before the first connect).
+    pub(crate) fn client_api_calls(&self) -> orochi_forge::ApiCalls {
+        lock(&self.client)
+            .as_ref()
+            .map(|c| c.api_calls())
+            .unwrap_or_default()
+    }
+
+    /// Stop this forge's loops (it was removed from the config).
+    pub(crate) fn retire(&self) {
+        self.retire.send_replace(true);
+        self.wake.notify_waiters();
+    }
+
+    pub fn is_retired(&self) -> bool {
+        *self.retire.borrow()
+    }
+
+    /// Resolves once the forge is retired.
+    pub(crate) async fn retired(&self) {
+        let mut rx = self.retire.subscribe();
+        let _ = rx.wait_for(|v| *v).await;
+    }
+
+    /// Ask the next poll to refetch every PR that matters, not just those whose search
+    /// `updated_at` moved (missed hints may have changed state GitHub does not date, like a
+    /// dismissed review or finished checks). At most once per `Timing::resync_min_gap`.
+    pub(crate) fn request_resync(&self) {
+        let gap = lock(&self.timing).resync_min_gap;
+        let now = tokio::time::Instant::now();
+        let mut last = lock(&self.last_resync);
+        if last.is_some_and(|l| now < l + gap) {
+            return;
+        }
+        *last = Some(now);
+        self.resync.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Override the poll-loop timing (tests).
@@ -226,7 +289,17 @@ fn map_state(s: orochi_forge::PrState) -> orochi_core::PrState {
 }
 
 /// Latest decisive review per reviewer; any `changes_requested` wins over `approved`.
+/// GitHub's own `reviewDecision` wins when the forge reports one (it applies dismissals,
+/// CODEOWNERS and required-review counts exactly as the PR page shows them).
 pub fn review_decision(d: &PrDetail) -> ReviewDecision {
+    match d.review_decision {
+        Some(orochi_forge::GhReviewDecision::Approved) => return ReviewDecision::Approved,
+        Some(orochi_forge::GhReviewDecision::ChangesRequested) => {
+            return ReviewDecision::ChangesRequested
+        }
+        Some(orochi_forge::GhReviewDecision::ReviewRequired) => return ReviewDecision::None,
+        None => {}
+    }
     let mut latest: HashMap<String, ReviewState> = HashMap::new();
     let mut reviews: Vec<_> = d.reviews.iter().collect();
     reviews.sort_by_key(|r| r.id);
@@ -463,6 +536,7 @@ impl AppState {
                 last_change_at: None,
                 changes_received: 0,
             }),
+            activity: Default::default(),
         };
         // Whatever client the connector builds is wrapped so excluded owners never reach it.
         let owners = cfg.exclude_owners.clone();
@@ -492,6 +566,10 @@ impl AppState {
             status: Mutex::new(status),
             client: Mutex::new(None),
             files_cache: Mutex::new(HashMap::new()),
+            activity: Mutex::new(Default::default()),
+            retire: tokio::sync::watch::channel(false).0,
+            resync: std::sync::atomic::AtomicBool::new(false),
+            last_resync: Mutex::new(None),
         });
         lock(&self.forges).push(rt.clone());
         rt
@@ -543,6 +621,85 @@ impl AppState {
         total
     }
 
+    /// Forge ids the config has enabled.
+    fn configured_forge_ids(&self) -> std::collections::HashSet<String> {
+        self.config()
+            .forges
+            .iter()
+            .filter(|f| f.enabled)
+            .map(|f| f.id.clone())
+            .collect()
+    }
+
+    /// Delete the mirrored data (PRs, events, poll cursor, ETags, teams) of every forge the
+    /// config no longer has (removed or disabled), so its PRs, hosts and events vanish from
+    /// every view. Tasks stay. Run at startup after [`AppState::start_forges`].
+    pub async fn purge_unconfigured_forges(&self) -> u64 {
+        let keep: std::collections::HashSet<String> = self
+            .forge_runtimes()
+            .iter()
+            .map(|r| r.cfg.id.clone())
+            .chain(self.configured_forge_ids())
+            .collect();
+        let mut total = 0;
+        for forge in self.store.mirrored_forges().await.unwrap_or_default() {
+            if keep.contains(&forge) {
+                continue;
+            }
+            total += self.purge_forge_data(&forge).await;
+        }
+        total
+    }
+
+    async fn purge_forge_data(&self, forge: &str) -> u64 {
+        match self.store.purge_forge(forge).await {
+            Ok(n) => {
+                if n > 0 {
+                    tracing::info!(%forge, rows = n, "purged the data of a forge no longer configured");
+                }
+                self.publish(Event::ForgeRemoved {
+                    forge: forge.to_string(),
+                });
+                self.publish(Event::InboxChanged);
+                n
+            }
+            Err(e) => {
+                tracing::warn!(%forge, error = %e, "purging a removed forge failed");
+                0
+            }
+        }
+    }
+
+    /// After a config reload from `old`: stop the forges the new config removed or disabled
+    /// and purge their data. Returns their ids.
+    pub async fn retire_removed_forges(&self, old: &orochi_core::Config) -> Vec<String> {
+        let keep = self.configured_forge_ids();
+        let removed: std::collections::HashSet<&str> = old
+            .forges
+            .iter()
+            .filter(|f| f.enabled && !keep.contains(&f.id))
+            .map(|f| f.id.as_str())
+            .collect();
+        let gone: Vec<Arc<ForgeRuntime>> = {
+            let mut list = lock(&self.forges);
+            let (gone, stay): (Vec<_>, Vec<_>) = list
+                .drain(..)
+                .partition(|r| removed.contains(r.cfg.id.as_str()));
+            *list = stay;
+            gone
+        };
+        let mut ids = Vec::new();
+        for rt in gone {
+            rt.retire();
+            // Wait for a poll or refresh in flight so nothing writes after the purge.
+            drop(rt.conn.lock().await);
+            tracing::info!(forge = %rt.cfg.id, "forge removed from the config; stopped");
+            self.purge_forge_data(&rt.cfg.id).await;
+            ids.push(rt.cfg.id.clone());
+        }
+        ids
+    }
+
     /// Register the forges from config and start one poll loop each.
     pub fn start_forges(self: &Arc<Self>) {
         for cfg in self.config().forges.iter().filter(|f| f.enabled) {
@@ -581,6 +738,9 @@ impl AppState {
         tokio::spawn(async move {
             let mut published: Option<(Option<TInstant>, u64)> = None;
             loop {
+                if rt.is_retired() {
+                    break;
+                }
                 let due = rt.next_due(TInstant::now());
                 let interval = rt.cadence().map_or(0, |d| d.as_secs());
                 if published != Some((due, interval)) {
@@ -602,10 +762,12 @@ impl AppState {
                     Some(d) => tokio::select! {
                         _ = tokio::time::sleep_until(d) => {}
                         _ = rt.wake.notified() => {}
+                        _ = rt.retired() => break,
                         _ = stop.wait_for(|v| *v) => break,
                     },
                     None => tokio::select! {
                         _ = rt.wake.notified() => {}
+                        _ = rt.retired() => break,
                         _ = stop.wait_for(|v| *v) => break,
                     },
                 }
@@ -673,6 +835,9 @@ impl AppState {
         }
         *lock(&rt.last_poll) = Some(tokio::time::Instant::now());
         *lock(&rt.hold_until) = retry.map(|r| tokio::time::Instant::now() + r);
+        drop(conn);
+        self.note_activity(rt, crate::refresh::Traffic::Poll);
+        self.publish_dirty_count(rt).await;
         retry
     }
 
@@ -742,7 +907,7 @@ impl AppState {
         let Some(rt) = self.forge_runtime(forge_id) else {
             return;
         };
-        if rt.cfg.is_excluded(&pr.owner) {
+        if rt.cfg.is_excluded(&pr.owner) || rt.is_retired() {
             return;
         }
         let mut conn = rt.conn.lock().await;
@@ -759,7 +924,9 @@ impl AppState {
             return;
         }
         let Some(c) = conn.as_mut() else { return };
-        let res = match c.poller.poll_pr(&pr).await {
+        let res = c.poller.poll_pr(&pr).await;
+        self.note_activity(&rt, crate::refresh::Traffic::Refresh);
+        let res = match res {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(forge = forge_id, %pr, error = %e, "webhook refresh failed");
@@ -770,6 +937,14 @@ impl AppState {
         let me = c.me.clone();
         if let Err(e) = self.apply_poll(&rt, &me, res, false).await {
             tracing::warn!(forge = forge_id, %pr, error = %e, "webhook refresh: apply failed");
+            return;
+        }
+        drop(conn);
+        // Fresh now even when nothing changed (an unchanged refetch writes no row).
+        let key = PrKey::new(forge_id, &pr.owner, &pr.repo, pr.number);
+        if let Ok(true) = self.store.pr_dirty(&key).await {
+            let _ = self.store.set_pr_dirty(&key, false).await;
+            self.publish_dirty_count(&rt).await;
         }
     }
 
@@ -827,6 +1002,33 @@ impl AppState {
             .collect();
         watched.sort();
         c.poller.watched_authors = watched;
+        // Deferred hints, and after a reconnect every PR that matters, are refetched even
+        // when their search `updated_at` did not move.
+        let mut force: std::collections::HashSet<orochi_forge::PrRef> = self
+            .store
+            .dirty_prs(&rt.cfg.id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| orochi_forge::PrRef::new(k.owner, k.repo, k.number))
+            .collect();
+        if rt.resync.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let open = self
+                .store
+                .list_prs(&orochi_store::PrFilter {
+                    forge: Some(rt.cfg.id.clone()),
+                    state: Some(PrState::Open),
+                })
+                .await
+                .unwrap_or_default();
+            let live = self.live_prs(&open).await;
+            force.extend(
+                open.iter()
+                    .filter(|p| live.contains(&p.key()))
+                    .map(|p| orochi_forge::PrRef::new(&p.owner, &p.repo, p.number)),
+            );
+        }
+        c.poller.force = force;
         let res = match c.poller.poll().await {
             Ok(r) => r,
             Err(ForgeError::RateLimited { reset }) => {
@@ -1030,6 +1232,20 @@ impl AppState {
             let key = PrKey::new(&forge_id, &d.pr.owner, &d.pr.repo, d.pr.number);
             let prev = self.store.find_pr(&key).await?;
             let evs = by_pr.remove(&d.pr).unwrap_or_default();
+            // A push to an approved PR may get its approvals dismissed a moment later ("dismiss
+            // stale approvals"), and GitHub does not always hint or date that: look again.
+            let pushed = evs
+                .iter()
+                .any(|e| matches!(e, ForgeEvent::PushedToPr { .. }));
+            if pushed
+                && prev
+                    .as_ref()
+                    .is_some_and(|p| p.review_state == ReviewDecision::Approved)
+            {
+                if let Some(rt) = self.forge_runtime(&forge_id) {
+                    self.schedule_followup(&rt, d.pr.clone());
+                }
+            }
             let role = map_role(orochi_forge::my_role(d, me));
             let review_state = review_decision(d);
             let ci = ci_state(d);

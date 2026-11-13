@@ -626,3 +626,68 @@ async fn excluded_owner_never_produces_a_request() {
         .iter()
         .all(|h| !h.path.to_ascii_lowercase().contains("example-org")));
 }
+
+#[tokio::test]
+async fn pr_detail_revalidates_its_parts_and_counts_requests() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    // ETags on the REST parts: the second fetch sends If-None-Match and gets 304s.
+    m.on(
+        "GET",
+        "/repos/acme/widgets/pulls/42",
+        Reply::json(&fx("pull.json")).etag("\"p1\""),
+    );
+    m.on(
+        "GET",
+        "/repos/acme/widgets/pulls/42/reviews",
+        Reply::json(&fx("reviews.json")).etag("\"r1\""),
+    );
+    let f = forge(&m);
+    let pr = PrRef::new("acme", "widgets", 42);
+    let a = f.pr_detail(&pr).await.unwrap();
+    // pull + reviews + comments + graphql + check-runs + status.
+    assert_eq!(f.api_calls().requests, 6);
+    assert_eq!(f.api_calls().not_modified, 0);
+    let b = f.pr_detail(&pr).await.unwrap();
+    assert_eq!(a, b);
+    assert_eq!(f.api_calls().requests, 12);
+    assert_eq!(f.api_calls().not_modified, 2);
+    let hits = m.hits();
+    let pulls: Vec<_> = hits
+        .iter()
+        .filter(|h| h.path == "/repos/acme/widgets/pulls/42")
+        .collect();
+    assert_eq!(pulls[1].if_none_match.as_deref(), Some("\"p1\""));
+    // The detail cache is never exported with the persisted (search) cache.
+    assert!(f.export_cache().is_empty());
+}
+
+#[tokio::test]
+async fn pr_detail_carries_githubs_review_decision() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    let pr = PrRef::new("acme", "widgets", 42);
+    assert_eq!(
+        forge(&m).pr_detail(&pr).await.unwrap().review_decision,
+        None
+    );
+    let gql = fx("graphql_threads.json");
+    let with = gql.replacen(
+        "\"pullRequest\": {",
+        "\"pullRequest\": {\"reviewDecision\": \"REVIEW_REQUIRED\",",
+        1,
+    );
+    assert_ne!(gql, with, "fixture shape changed");
+    m.on("POST", "/graphql", Reply::json(&with));
+    assert_eq!(
+        forge(&m).pr_detail(&pr).await.unwrap().review_decision,
+        Some(GhReviewDecision::ReviewRequired)
+    );
+    let q = m
+        .hits()
+        .into_iter()
+        .rev()
+        .find(|h| h.path == "/graphql")
+        .unwrap();
+    assert!(q.body.contains("reviewDecision"), "{}", q.body);
+}

@@ -268,7 +268,12 @@ impl AppState {
             if r.debounce_secs > 0 {
                 self.debounce_rule(r, n);
             } else {
-                self.fire_rule(r, n).await;
+                // Off the engine's queue: an action can take minutes (a task start fetches
+                // and prepares a worktree) and must not delay the events behind it, such as
+                // the push that arms a re-review's debounce. Dedupe is claimed in the store.
+                let me = self.clone();
+                let (r, n) = (r.clone(), n.clone());
+                tokio::spawn(async move { me.fire_rule(&r, &n).await });
             }
         }
     }
@@ -320,7 +325,7 @@ impl AppState {
     /// fire once with the latest event (a burst of reviews or pushes becomes one action).
     fn debounce_rule(self: &Arc<Self>, r: &CompiledRule, n: &ForgeNote) {
         let key = format!("{}|{}", r.name, n.key);
-        let due = std::time::Instant::now() + Duration::from_secs(r.debounce_secs);
+        let due = tokio::time::Instant::now() + Duration::from_secs(r.debounce_secs);
         let first = lock(&self.rule_pending)
             .insert(key.clone(), (n.clone(), due))
             .is_none();
@@ -335,12 +340,11 @@ impl AppState {
                 let Some(due) = lock(&me.rule_pending).get(&key).map(|(_, d)| *d) else {
                     return;
                 };
-                let now = std::time::Instant::now();
-                if due <= now {
+                if due <= tokio::time::Instant::now() {
                     break;
                 }
                 tokio::select! {
-                    _ = tokio::time::sleep(due - now) => {}
+                    _ = tokio::time::sleep_until(due) => {}
                     _ = async { let _ = stop.wait_for(|v| *v).await; } => return,
                 }
             }

@@ -100,12 +100,14 @@ pub struct AppState {
     /// Feed of forge events to the rule engine, once started.
     /// Debounced rule firings waiting for a quiet period: key `rule|PR` -> (latest event, due).
     pub(crate) rule_pending: Mutex<
-        std::collections::HashMap<String, (crate::rule_engine::ForgeNote, std::time::Instant)>,
+        std::collections::HashMap<String, (crate::rule_engine::ForgeNote, tokio::time::Instant)>,
     >,
     pub(crate) rule_tx:
         Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::rule_engine::ForgeNote>>>,
-    /// Webhook-triggered PR refreshes waiting to run, keyed (forge id, PR).
-    pub(crate) webhook_pending: Mutex<std::collections::HashSet<(String, orochi_forge::PrRef)>>,
+    /// Hint bursts (octobot, webhooks) waiting to go quiet before their PR refresh, keyed
+    /// (forge id, case-folded PR). See [`crate::refresh`].
+    pub(crate) webhook_pending:
+        Mutex<std::collections::HashMap<(String, orochi_forge::PrRef), crate::refresh::Pending>>,
     /// Skill / slash-command names from the latest `init`, per task and per repo (for tasks that
     /// have no session yet). In memory; a restart falls back to a scan of `.claude` dirs.
     pub(crate) task_commands: Mutex<HashMap<TaskId, orochi_core::InitCommands>>,

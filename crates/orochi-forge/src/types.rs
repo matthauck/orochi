@@ -325,6 +325,40 @@ pub struct PrDetail {
     pub threads: Vec<ReviewThread>,
     pub comments: Vec<IssueComment>,
     pub checks: ChecksSummary,
+    /// GitHub's own review decision (GraphQL `reviewDecision`): what the PR page shows, with
+    /// dismissals, CODEOWNERS and required-review counts applied. `None` when the repo requires
+    /// no reviews (or the forge does not say); then it is derived from `reviews`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_decision: Option<GhReviewDecision>,
+}
+
+/// GitHub's PR-level `reviewDecision`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GhReviewDecision {
+    Approved,
+    ChangesRequested,
+    /// Reviews are required and not (yet) given, e.g. an approval was dismissed.
+    ReviewRequired,
+}
+
+impl GhReviewDecision {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_uppercase().as_str() {
+            "APPROVED" => Some(Self::Approved),
+            "CHANGES_REQUESTED" => Some(Self::ChangesRequested),
+            "REVIEW_REQUIRED" => Some(Self::ReviewRequired),
+            _ => None,
+        }
+    }
+}
+
+/// Requests a forge client made so far (for the forge status' API rate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ApiCalls {
+    pub requests: u64,
+    /// Of those, conditional requests answered `304 Not Modified` (free on GitHub).
+    pub not_modified: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

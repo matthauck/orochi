@@ -83,6 +83,16 @@ pub async fn detail(
     Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> ApiResult<Json<Value>> {
     let key = parse_key(forge, owner, repo, number)?;
+    // A PR whose change hints were deferred (dirty) is refetched now that someone looks at it.
+    // The refresh runs on its own task (never cancelled half-applied); after a few seconds the
+    // stored state is served and the fresh one follows as `pr_updated`.
+    if s.store.pr_dirty(&key).await.unwrap_or(false) {
+        let st = s.clone();
+        let pr = orochi_forge::PrRef::new(&key.owner, &key.repo, key.number);
+        let forge = key.forge.clone();
+        let job = tokio::spawn(async move { st.refresh_pr(&forge, pr).await });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), job).await;
+    }
     detail_value(&s, &key).await.map(Json)
 }
 

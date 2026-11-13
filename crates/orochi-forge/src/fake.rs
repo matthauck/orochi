@@ -23,6 +23,8 @@ struct Inner {
     /// `None`: membership unsupported (the calls fail).
     teams: Option<Vec<TeamRef>>,
     members: HashMap<(String, String), Vec<String>>,
+    /// Reads served (searches, details, notifications), as `api_calls().requests`.
+    calls: u64,
 }
 
 /// A scripted forge: set PR details, the searches derive from them relative to `me`.
@@ -107,7 +109,9 @@ impl FakeForge {
     }
 
     fn check(&self) -> Result<()> {
-        match &lock(&self.inner).fail {
+        let mut g = lock(&self.inner);
+        g.calls += 1;
+        match &g.fail {
             Some(m) => Err(ForgeError::Auth(m.clone())),
             None => Ok(()),
         }
@@ -222,6 +226,13 @@ impl Forge for FakeForge {
             .get(&(org.to_ascii_lowercase(), slug.to_ascii_lowercase()))
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn api_calls(&self) -> ApiCalls {
+        ApiCalls {
+            requests: lock(&self.inner).calls,
+            not_modified: 0,
+        }
     }
 
     async fn post_review(&self, pr: &PrRef, review: DraftReview) -> Result<()> {

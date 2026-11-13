@@ -107,8 +107,23 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
     "retry_at": null,                   // when octobot's client retries (disconnected only)
     "last_change_at": "...|null",       // last change hint received
     "changes_received": 0               // hints received since the daemon started
+  },
+  "activity": {                         // forge traffic the daemon causes; totals since start, *_last_hour a sliding hour
+    "polls": 3, "polls_last_hour": 2,             // full poll cycles
+    "refreshes": 41, "refreshes_last_hour": 12,   // single-PR refetches (hints, webhooks, refresh, opening a dirty PR)
+    "api_requests": 420, "api_requests_last_hour": 96,   // HTTP requests (REST + GraphQL)
+    "api_not_modified": 150,            // of those, conditional requests answered 304 (no rate-limit cost)
+    "hints": 300,                       // change hints received (octobot + webhooks), per PR named
+    "hints_coalesced": 240,             // folded into a refresh already waiting for the PR to go quiet
+    "hints_ignored": 20,                // actions that change nothing the inbox or rules look at (labels, assignees, ...): PR only marked dirty
+    "hints_deferred": 5,                // PR nothing depends on now: marked dirty instead of refetched
+    "dirty_prs": 3                      // PRs marked dirty right now
   }
 }
+A single-PR refetch costs six requests (pull, reviews, conversation comments, GraphQL review threads plus `reviewDecision`, check runs, commit statuses); the REST ones are conditional (`If-None-Match`, an in-memory ETag cache that is not persisted), so an unchanged PR mostly costs `304`s.
+
+`review_state` uses GitHub's own `reviewDecision` (GraphQL, fetched with the review threads) when the repo reports one: it applies dismissals ("dismiss stale approvals" on push, manual dismissal), CODEOWNERS and required-review counts like the PR page. `review_required` maps to `none`. Without one (no review requirement) it is derived from the reviews as before.
+
 `interval_secs` is the interval in effect now (0 = manual): while an octobot stream is connected it is the fallback interval, so it changes on connect and disconnect (see "Octobot change events" in `docs/api-m4.md`); `next_poll_at` follows it.
 
 // TaskView gains (additive):
@@ -230,6 +245,8 @@ Review requests I have not opened, oldest first, so neglect is visible: open PRs
 ### `GET /api/forge/status`
 `200 -> ForgeStatus[]` (one per enabled forge; `[]` when none are configured).
 
+Removing a `[[forge]]` (or setting `enabled = false`) and reloading the config (`POST /api/config/reload`, SIGHUP) stops that forge at once: its poll loop and octobot stream end, its mirrored PRs, forge events, poll cursor, ETag cache and team info are deleted and `forge_removed` + `inbox_changed` are published, so its PRs and host leave every view and the `host:` suggestions. Tasks stay. At startup the same purge runs for any forge id with stored data that the config no longer enables. Adding or changing a forge still needs a restart (`restart_required: ["forge"]`).
+
 ### `GET /api/forge/events`
 Query: `limit` (default 100, clamped to 1..=500; non-numeric is `400`), `forge` (optional forge id).
 `200 -> ForgeEventItem[]`, the newest rows of the forge event log across all PRs, newest first:
@@ -250,6 +267,7 @@ Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs
 |---|---|
 | `pr_updated` | `{ "pr": PrView }` — PR created/changed by a poll, seen, snoozed, retagged. Clients upsert by `(forge, owner, repo, number)`. |
 | `forge_status` | `{ "status": ForgeStatus }` — poll started/finished, errors, rate limit changes |
+| `forge_removed` | `{ "forge": "<id>" }` — a config reload removed or disabled the forge: drop its status and its PRs (`pr.forge`). |
 | `inbox_changed` | `{}` (existing) — also emitted whenever PR inbox membership may have changed |
 | `notification` | `{ "kind", "title", "body", "route", "priority" }` — every push the notification hub delivers (see "Notifications"), for any backend |
 

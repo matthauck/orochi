@@ -669,6 +669,10 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             Some(f) => *f = status,
             None => m.forges.push(status),
         },
+        Event::ForgeRemoved { forge } => {
+            m.forges.retain(|f| f.id != forge);
+            m.prs.retain(|p| p.pr.forge != forge);
+        }
         Event::Notification { title, body, .. } => {
             if m.opts.desktop_notify {
                 fx.push(Effect::DesktopNotify { title, body });

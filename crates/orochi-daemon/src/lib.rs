@@ -21,6 +21,7 @@ pub mod notify;
 pub mod octobot;
 mod permissions;
 pub mod pr_signals;
+pub mod refresh;
 mod repos;
 pub mod rule_engine;
 pub mod rules;
@@ -314,6 +315,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.start_rule_engine();
     state.purge_excluded().await;
     state.start_forges();
+    state.purge_unconfigured_forges().await;
 
     if unix.is_some() {
         tracing::info!(

@@ -1,0 +1,441 @@
+//! Targeted PR refreshes from change hints (octobot changes, webhook deliveries): what a hint is
+//! worth, per-PR coalescing, lazy (dirty) refresh of PRs nothing depends on, and the forge
+//! traffic counters shown in `ForgeStatus.activity`.
+//!
+//! A hint never refetches at once. It opens (or extends) a per-PR burst; the refresh runs once
+//! the PR has been quiet for `Timing::refresh_quiet`, or `Timing::refresh_max_wait` after the
+//! burst began when hints keep coming. Hints arriving while that refresh runs open the next
+//! burst, so at most one refresh per PR waits at any time.
+
+use crate::forge::ForgeRuntime;
+use crate::state::{lock, AppState};
+use crate::webhook::Target;
+use orochi_core::{ForgeActivity, InboxGroup, PrKey, PrRole, PrState, PullRequest};
+use orochi_forge::{ApiCalls, PrRef};
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
+use tokio::time::Instant;
+
+/// What a hint is worth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintClass {
+    /// May change inbox, rule or review state: refetch (coalesced).
+    Refresh,
+    /// Only changes things the inbox and the rules never look at (labels, assignees,
+    /// milestones, ...): mark the PR dirty, refetch when it is opened or at the next poll.
+    Dirty,
+}
+
+/// Classify a hint by its GitHub event name and action. Unknown actions refresh.
+pub fn classify(event: &str, action: &str) -> HintClass {
+    match (event, action) {
+        (
+            "pull_request",
+            "labeled"
+            | "unlabeled"
+            | "assigned"
+            | "unassigned"
+            | "milestoned"
+            | "demilestoned"
+            | "locked"
+            | "unlocked"
+            | "auto_merge_enabled"
+            | "auto_merge_disabled"
+            | "enqueued"
+            | "dequeued",
+        ) => HintClass::Dirty,
+        // Every check run fires `created` then `completed`; only completion can finish CI.
+        ("check_run" | "check_suite", a) if !a.is_empty() && a != "completed" => HintClass::Dirty,
+        _ => HintClass::Refresh,
+    }
+}
+
+/// Whether a hint about a PR we do not mirror could make it one of mine (only the searches
+/// pull PRs in: author, assignee, review requested, reviewed by me). Anything else about an
+/// untracked PR (comments, labels, CI) is dropped instead of costing a full poll.
+pub fn may_involve_me(event: &str, action: &str) -> bool {
+    matches!(
+        (event, action),
+        (
+            "pull_request",
+            "opened" | "reopened" | "review_requested" | "ready_for_review" | "assigned" | ""
+        ) | ("pull_request_review", "submitted" | "")
+    )
+}
+
+/// A per-minute sliding hour of counts.
+#[derive(Debug, Default)]
+pub(crate) struct HourWindow {
+    buckets: VecDeque<(u64, u32)>,
+}
+
+impl HourWindow {
+    fn prune(&mut self, minute: u64) {
+        while self.buckets.front().is_some_and(|(m, _)| m + 60 <= minute) {
+            self.buckets.pop_front();
+        }
+    }
+
+    pub(crate) fn add(&mut self, minute: u64, n: u32) {
+        self.prune(minute);
+        match self.buckets.back_mut() {
+            Some((m, c)) if *m == minute => *c = c.saturating_add(n),
+            _ => self.buckets.push_back((minute, n)),
+        }
+    }
+
+    pub(crate) fn total(&mut self, minute: u64) -> u32 {
+        self.prune(minute);
+        self.buckets.iter().map(|(_, c)| *c).sum()
+    }
+}
+
+/// Counters behind `ForgeStatus.activity` (the hour windows need more than the wire type).
+#[derive(Debug)]
+pub(crate) struct ActivityState {
+    start: Instant,
+    polls: HourWindow,
+    refreshes: HourWindow,
+    api: HourWindow,
+    /// The client's counters at the last reading.
+    last_api: ApiCalls,
+}
+
+impl Default for ActivityState {
+    fn default() -> Self {
+        Self {
+            start: Instant::now(),
+            polls: HourWindow::default(),
+            refreshes: HourWindow::default(),
+            api: HourWindow::default(),
+            last_api: ApiCalls::default(),
+        }
+    }
+}
+
+/// What happened, for [`AppState::note_activity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Traffic {
+    Poll,
+    Refresh,
+}
+
+impl ActivityState {
+    fn minute(&self) -> u64 {
+        Instant::now()
+            .saturating_duration_since(self.start)
+            .as_secs()
+            / 60
+    }
+}
+
+/// A burst of hints for one PR, waiting to go quiet.
+#[derive(Debug, Clone)]
+pub(crate) struct Pending {
+    first: Instant,
+    last: Instant,
+    /// Some hint of the burst asked for a refetch (not just "mark dirty").
+    refresh: bool,
+    /// Some hint could make an untracked PR one of mine.
+    involve: bool,
+    /// Refetch even if nothing depends on the PR (a follow-up after a push).
+    force: bool,
+}
+
+/// Coalescing key: forge plus the PR, case-folded (hints and the store may disagree on case).
+fn queue_key(forge: &str, pr: &PrRef) -> (String, PrRef) {
+    (
+        forge.to_string(),
+        PrRef::new(
+            pr.owner.to_ascii_lowercase(),
+            pr.repo.to_ascii_lowercase(),
+            pr.number,
+        ),
+    )
+}
+
+impl AppState {
+    /// Update `rt`'s activity counters (and the API request rate from its client) and publish
+    /// the status.
+    pub(crate) fn note_activity(&self, rt: &ForgeRuntime, what: Traffic) {
+        let calls = rt.client_api_calls();
+        let mut a = lock(&rt.activity);
+        let minute = a.minute();
+        let delta = calls.requests.saturating_sub(a.last_api.requests);
+        a.last_api = calls;
+        a.api.add(minute, delta.min(u32::MAX as u64) as u32);
+        match what {
+            Traffic::Poll => a.polls.add(minute, 1),
+            Traffic::Refresh => a.refreshes.add(minute, 1),
+        }
+        let (polls, refreshes, api) = (
+            a.polls.total(minute),
+            a.refreshes.total(minute),
+            a.api.total(minute),
+        );
+        drop(a);
+        self.set_forge_status(rt, |s| {
+            let x = &mut s.activity;
+            match what {
+                Traffic::Poll => x.polls += 1,
+                Traffic::Refresh => x.refreshes += 1,
+            }
+            x.polls_last_hour = polls;
+            x.refreshes_last_hour = refreshes;
+            x.api_requests += delta;
+            x.api_requests_last_hour = api;
+            x.api_not_modified = calls.not_modified.max(x.api_not_modified);
+        });
+    }
+
+    /// Bump hint counters without publishing (they ride along with the next status event).
+    fn count_hint(rt: &ForgeRuntime, f: impl FnOnce(&mut ForgeActivity)) {
+        rt.with_status(|s| f(&mut s.activity));
+    }
+
+    /// Queue a coalesced refresh for each PR of a hint. Returns how many PRs started a new burst.
+    pub(crate) fn queue_forge_refresh(self: &Arc<Self>, forge: &str, t: Target) -> usize {
+        let Some(rt) = self.forge_runtime(forge) else {
+            return 0;
+        };
+        if rt.cfg.is_excluded(&t.owner) {
+            tracing::debug!("refresh hint: owner excluded; ignored");
+            return 0;
+        }
+        let class = classify(&t.event, &t.action);
+        let involve = may_involve_me(&t.event, &t.action);
+        let mut started = 0;
+        for n in &t.numbers {
+            Self::count_hint(&rt, |a| a.hints += 1);
+            let pr = PrRef::new(&t.owner, &t.repo, *n);
+            if class == HintClass::Dirty {
+                Self::count_hint(&rt, |a| a.hints_ignored += 1);
+            }
+            if self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false) {
+                started += 1;
+            } else {
+                Self::count_hint(&rt, |a| a.hints_coalesced += 1);
+            }
+        }
+        started
+    }
+
+    /// Re-check a PR after `delay` even if no hint arrives (state GitHub may change a moment
+    /// after a push without telling anyone, like dismissing stale approvals).
+    pub(crate) fn schedule_followup(self: &Arc<Self>, rt: &Arc<ForgeRuntime>, pr: PrRef) {
+        let delay = rt.timing().refresh_max_wait;
+        let state = self.clone();
+        let rt = rt.clone();
+        let mut stop = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = stop.wait_for(|v| *v) => return,
+            }
+            state.enqueue(&rt, pr, true, false, true);
+        });
+    }
+
+    /// Add a hint to the PR's burst; true when it started a new one (and its waiter).
+    fn enqueue(
+        self: &Arc<Self>,
+        rt: &Arc<ForgeRuntime>,
+        pr: PrRef,
+        refresh: bool,
+        involve: bool,
+        force: bool,
+    ) -> bool {
+        let key = queue_key(&rt.cfg.id, &pr);
+        let now = Instant::now();
+        {
+            let mut q = lock(&self.webhook_pending);
+            if let Some(p) = q.get_mut(&key) {
+                p.last = now;
+                p.refresh |= refresh;
+                p.involve |= involve;
+                p.force |= force;
+                return false;
+            }
+            q.insert(
+                key.clone(),
+                Pending {
+                    first: now,
+                    last: now,
+                    refresh,
+                    involve,
+                    force,
+                },
+            );
+        }
+        let state = self.clone();
+        let rt = rt.clone();
+        let mut stop = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            let t = rt.timing();
+            loop {
+                let Some(p) = lock(&state.webhook_pending).get(&key).cloned() else {
+                    return;
+                };
+                let due = (p.last + t.refresh_quiet).min(p.first + t.refresh_max_wait);
+                if Instant::now() >= due {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep_until(due) => {}
+                    _ = stop.wait_for(|v| *v) => return,
+                    _ = rt.retired() => return,
+                }
+            }
+            // Forget the burst first so hints arriving mid-fetch open the next one.
+            let Some(p) = lock(&state.webhook_pending).remove(&key) else {
+                return;
+            };
+            state.run_refresh(&rt, pr, p).await;
+        });
+        true
+    }
+
+    /// The end of a burst: refetch, mark dirty, fall back to a full poll, or drop it.
+    async fn run_refresh(self: &Arc<Self>, rt: &Arc<ForgeRuntime>, pr: PrRef, p: Pending) {
+        let key = PrKey::new(&rt.cfg.id, &pr.owner, &pr.repo, pr.number);
+        let row = match self.store.find_pr(&key).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "refresh: reading the PR failed");
+                return;
+            }
+        };
+        let Some(row) = row else {
+            // Not mirrored: only worth a (gated) full poll when it could become mine.
+            if p.involve {
+                self.refresh_pr(&rt.cfg.id, pr).await;
+            } else {
+                tracing::debug!(%pr, "refresh hint for an untracked PR dropped");
+            }
+            return;
+        };
+        // The store's spelling is the poller's.
+        let canon = PrRef::new(&row.owner, &row.repo, row.number);
+        let live = p.force
+            || self
+                .live_prs(std::slice::from_ref(&row))
+                .await
+                .contains(&row.key());
+        if !p.refresh || !live {
+            if p.refresh {
+                Self::count_hint(rt, |a| a.hints_deferred += 1);
+            }
+            if let Err(e) = self.store.set_pr_dirty(&row.key(), true).await {
+                tracing::warn!(error = %e, "marking the PR dirty failed");
+            }
+            self.publish_dirty_count(rt).await;
+            return;
+        }
+        self.refresh_pr(&rt.cfg.id, canon).await;
+    }
+
+    /// Refresh the `dirty_prs` count in the forge status.
+    pub(crate) async fn publish_dirty_count(&self, rt: &ForgeRuntime) {
+        let n = self
+            .store
+            .dirty_prs(&rt.cfg.id)
+            .await
+            .map(|v| v.len() as u32)
+            .unwrap_or_default();
+        self.set_forge_status(rt, |s| s.activity.dirty_prs = n);
+    }
+
+    /// Those of `prs` something depends on right now, so a change must be refetched at once:
+    /// mine or reviewed by me (respond / re-review rules), my review requested, in the inbox
+    /// (team requests, my PRs that need me), or linked to a live task (rules wake it).
+    pub(crate) async fn live_prs(&self, prs: &[PullRequest]) -> HashSet<PrKey> {
+        let mut out: HashSet<PrKey> = prs
+            .iter()
+            .filter(|p| {
+                p.state == PrState::Open
+                    && (matches!(p.my_role, PrRole::Author | PrRole::Reviewer)
+                        || p.review_requested)
+            })
+            .map(PullRequest::key)
+            .collect();
+        let rest: Vec<PrKey> = prs
+            .iter()
+            .map(PullRequest::key)
+            .filter(|k| !out.contains(k))
+            .collect();
+        if rest.is_empty() {
+            return out;
+        }
+        match self.store.inbox_pr_keys().await {
+            Ok(inbox) => {
+                let inbox: HashSet<PrKey> = inbox
+                    .into_iter()
+                    .filter(|(_, g)| *g != InboxGroup::Watching)
+                    .map(|(k, _)| k)
+                    .collect();
+                out.extend(rest.iter().filter(|k| inbox.contains(k)).cloned());
+            }
+            // Unknown: refetch rather than miss something.
+            Err(_) => out.extend(rest.iter().cloned()),
+        }
+        let rest: Vec<PrKey> = rest.into_iter().filter(|k| !out.contains(k)).collect();
+        match self.store.prs_with_live_tasks(&rest).await {
+            Ok(t) => out.extend(t),
+            Err(_) => out.extend(rest),
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hint_classes() {
+        for a in [
+            "labeled",
+            "unlabeled",
+            "assigned",
+            "unassigned",
+            "milestoned",
+        ] {
+            assert_eq!(classify("pull_request", a), HintClass::Dirty, "{a}");
+        }
+        for a in [
+            "opened",
+            "synchronize",
+            "edited",
+            "closed",
+            "review_requested",
+            "ready_for_review",
+            "",
+        ] {
+            assert_eq!(classify("pull_request", a), HintClass::Refresh, "{a}");
+        }
+        assert_eq!(
+            classify("pull_request_review", "dismissed"),
+            HintClass::Refresh
+        );
+        assert_eq!(classify("issue_comment", "created"), HintClass::Refresh);
+        assert_eq!(classify("check_run", "created"), HintClass::Dirty);
+        assert_eq!(classify("check_run", "completed"), HintClass::Refresh);
+        assert!(may_involve_me("pull_request", "review_requested"));
+        assert!(may_involve_me("pull_request_review", "submitted"));
+        assert!(!may_involve_me("issue_comment", "created"));
+        assert!(!may_involve_me("pull_request", "labeled"));
+        assert!(!may_involve_me("pull_request", "synchronize"));
+    }
+
+    #[test]
+    fn hour_window_slides() {
+        let mut w = HourWindow::default();
+        w.add(0, 5);
+        w.add(0, 1);
+        w.add(30, 2);
+        assert_eq!(w.total(30), 8);
+        assert_eq!(w.total(59), 8);
+        assert_eq!(w.total(60), 2);
+        assert_eq!(w.total(90), 0);
+    }
+}

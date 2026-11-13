@@ -96,6 +96,11 @@ pub enum Event {
     ForgeStatus {
         status: crate::pr::ForgeStatus,
     },
+    /// A forge was removed from (or disabled in) the config: its status, PRs and events are
+    /// gone. Clients drop them (PRs with `pr.forge == forge`).
+    ForgeRemoved {
+        forge: String,
+    },
     /// The daemon started or stopped draining (`POST/DELETE /api/drain`). `running` is the
     /// count when the event was emitted; clients poll `GET /api/drain` to keep it fresh.
     DrainStatus {

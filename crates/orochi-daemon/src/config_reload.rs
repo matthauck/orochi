@@ -19,7 +19,16 @@ pub fn restart_required(old: &Config, new: &Config) -> Vec<&'static str> {
     chk("tmux_bin", old.tmux_bin != new.tmux_bin);
     chk("tmux_socket", old.tmux_socket != new.tmux_socket);
     chk("web_dir", old.web_dir != new.web_dir);
-    chk("forge", old.forges != new.forges);
+    // Removing or disabling a forge applies at once (see `retire_removed_forges`); adding
+    // or changing one needs a restart.
+    let enabled = |c: &Config| -> Vec<orochi_core::config::ForgeConfig> {
+        c.forges.iter().filter(|f| f.enabled).cloned().collect()
+    };
+    let old_forges = enabled(old);
+    chk(
+        "forge",
+        enabled(new).iter().any(|f| !old_forges.contains(f)),
+    );
     chk("webhook", old.webhook != new.webhook);
     chk(
         "notifications.long_run_secs",
@@ -48,6 +57,7 @@ impl AppState {
         );
         self.set_config(new);
         self.set_notifier(hub);
+        self.retire_removed_forges(&old).await;
         self.reload_rules().await;
         tracing::info!(path = %path.display(), ?restart, "config reloaded");
         self.audit(
@@ -73,4 +83,35 @@ pub fn spawn_sighup(state: Arc<AppState>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orochi_core::config::ForgeConfig;
+
+    #[test]
+    fn removing_a_forge_needs_no_restart_adding_one_does() {
+        let a = ForgeConfig::default();
+        let b = ForgeConfig {
+            id: "ghe".into(),
+            ..ForgeConfig::default()
+        };
+        let both = Config {
+            forges: vec![a.clone(), b.clone()],
+            ..Config::default()
+        };
+        let one = Config {
+            forges: vec![a.clone()],
+            ..Config::default()
+        };
+        assert!(restart_required(&both, &one).is_empty());
+        let mut disabled = both.clone();
+        disabled.forges[1].enabled = false;
+        assert!(restart_required(&both, &disabled).is_empty());
+        assert_eq!(restart_required(&one, &both), vec!["forge"]);
+        let mut changed = one.clone();
+        changed.forges[0].poll_interval_secs += 1;
+        assert_eq!(restart_required(&one, &changed), vec!["forge"]);
+    }
 }

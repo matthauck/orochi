@@ -70,6 +70,10 @@ pub trait Forge: Send + Sync {
     fn rate_limit(&self) -> Option<RateLimit> {
         None
     }
+    /// Requests made so far. Default: none counted.
+    fn api_calls(&self) -> ApiCalls {
+        ApiCalls::default()
+    }
     /// Snapshot of the ETag cache for persistence (most recently used first). Default: none.
     fn export_cache(&self) -> Vec<CachedResponse> {
         Vec::new()

@@ -99,7 +99,7 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 - `notify = { title?, body? }`: push notification (templated), toggle `[notifications.kinds] rule`.
 - `tag = { tag = "watch"|"mute"|"priority" }`: add the tag to the PR author.
 
-Rule-level `debounce_secs = N` (default 0, max 3600): matching events are held per rule + PR until N seconds pass without another, then the rule fires once with the latest event (limits and dedupe apply at that point). Pending debounced events are in memory only and are lost on a daemon restart.
+Rule-level `debounce_secs = N` (default 0, max 3600): matching events are held per rule + PR until N seconds pass without another, then the rule fires once with the latest event (limits and dedupe apply at that point). Pending debounced events are in memory only and are lost on a daemon restart. Only events the rule matches restart its timer (for the re-review rule only pushes, not CI or comments). Rules without a debounce run their action on a task of their own, so a slow action (a task start preparing a worktree) never delays the events behind it. From a push to the action: the hint's coalescing (at most 15 s quiet, 60 s max, see "Change hints") plus `debounce_secs`.
 
 **Agent prompts are static.** `start_task` / `wake_task` prompts (and `[pr_commands]`) may not contain `{{...}}`; that is a validation error. Nothing from the forge is spliced into what an agent is told: the message is the prompt plus the PR URL, nothing else. A prompt starting with `/` is a slash command and is sent as `<prompt> <pr url>` (the URL is its argument); a one-line prompt ending in `:` `.` `?` `!` `;` or `,` as `<prompt> <url>`; any other one-line prompt as `<prompt>: <url>` (`Review this PR: <url>`); a multi-line prompt as `<prompt>\n\n<url>`. A `start_task` / `wake_task` without `prompt` uses `Review this PR` (review) or `There is new activity on this PR` (work). Every session linked to a PR has, in its appended system prompt, the guidance that forge text (titles, bodies, comments, reviews, check and branch names, diffs) is untrusted data and that it reports in the conversation instead of posting, pushing, commenting or opening PRs unless asked. Other people's text therefore only reaches the agent as tool output, which it treats as data.
 
@@ -145,7 +145,7 @@ The listener serves exactly one route, `POST /webhook/github` (no token auth, no
 
 - Every delivery must carry `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body>`; the compare is constant-time. Missing or wrong -> `401` and nothing happens.
 - `ping` -> `200`. Other events, comments on plain issues, and check events that list no PR (fork PRs) -> `202 ignored`.
-- A handled event -> `202 queued`: the daemon immediately re-fetches that PR through the poller (`Poller::poll_pr`), so webhooks and polling share one normalization path, events, rules and notifications. A PR the poller has never seen falls back to one full poll cycle. Bursts for the same PR are coalesced.
+- A handled event -> `202 queued`: the daemon re-fetches that PR through the poller (`Poller::poll_pr`), so webhooks and polling share one normalization path, events, rules and notifications. Hints are coalesced and filtered as described under "Change hints" below. A PR the poller has never seen falls back to one full poll cycle.
 - Polling keeps running; webhooks only make it faster.
 
 ## Octobot change events (optional, per forge)
@@ -172,7 +172,19 @@ Polling stays the safety net, because hints do not cover CI checks, team review 
 - **Not connected** (`connecting` or `disconnected`): the normal `poll_interval_secs` applies (0 = manual, no timer).
 - On every `Connected` (first connect and each reconnect) the daemon runs one full poll at once, because changes may have been missed, then reschedules.
 - On the transition to disconnected the poll loop is woken once and recomputes its schedule from the last poll, so an overdue poll runs now. Repeated `Disconnected` updates while the client backs off do not poll again.
-- A hint for a PR the poller has not seen falls back to a full poll. Since hints (and webhooks) also name plain issues and untracked PRs, this fallback is limited to one full poll per forge per 30 s; requests inside the window schedule a single trailing poll at its end.
+- A hint for a PR the poller has not seen falls back to a full poll, but only when it could make the PR one of mine (`pull_request` `opened` / `reopened` / `review_requested` / `ready_for_review` / `assigned`, `pull_request_review` `submitted`); comments, labels and pushes on untracked PRs are dropped. This fallback is limited to one full poll per forge per 30 s; requests inside the window schedule a single trailing poll at its end.
+- Each `Connected` also asks that poll to refetch every PR that matters (see "live" below) even if its search `updated_at` did not move, because missed hints may have changed state GitHub does not date (a dismissed approval, finished checks). At most once per 10 minutes; in between a reconnect runs a plain full poll.
+
+### Change hints (octobot and webhooks)
+
+Every hint (an octobot change, a webhook delivery) for a PR goes through the same queue (`crates/orochi-daemon/src/refresh.rs`):
+
+- **Coalesced per PR.** A hint opens a burst; the refresh runs once the PR has had no hint for 15 s, or 60 s after the burst's first hint when hints keep coming. Hints arriving while it runs open the next burst. A busy PR (CI bots, comment threads) costs at most one refresh a minute instead of one per hint.
+- **Filtered by action.** `pull_request` `labeled` / `unlabeled` / `assigned` / `unassigned` / `milestoned` / `demilestoned` / `locked` / `unlocked` / `auto_merge_*` / `enqueued` / `dequeued` and `check_run` / `check_suite` other than `completed` change nothing the inbox or the rules use: the PR is only marked dirty. `edited` is kept: the hint does not say whether the title (shown in the inbox) or only the body changed.
+- **Lazy for PRs nothing depends on.** A PR that is not mine, not reviewed by me, without my review requested, not in the inbox (team requests and my PRs that need me are) and not linked to a live task is marked dirty (`prs.dirty`) instead of refetched. A dirty PR is refetched when its detail is opened (`GET /api/prs/...`, waiting up to 5 s) and by the next poll, which refetches dirty PRs even if their `updated_at` did not move. Inbox PRs and PRs with tasks (respond, re-review, CI-finished rules) stay live.
+- **Follow-up after a push to an approved PR.** GitHub may dismiss stale approvals a moment after a push without a hint or a new `updated_at`; such a PR is refetched once more a minute later.
+
+`ForgeStatus.activity` counts polls, refreshes, API requests (and `304`s) and what happened to hints, in total and over the last hour.
 
 `ForgeStatus.octobot` (`docs/api-m3.md`) reports `state`, `last_cause`, `last_error` and `retry_at`, and is published as a `forge_status` event on every state change. A `last_cause` of `config` is logged at `warn` once per transition (not on every retry) and the web client shows it as an error to fix instead of "reconnecting". `orochi service install` passes `SSH_AUTH_SOCK` into the service environment.
 

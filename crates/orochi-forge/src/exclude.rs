@@ -98,6 +98,10 @@ impl Forge for ExcludingForge {
         self.inner.rate_limit()
     }
 
+    fn api_calls(&self) -> ApiCalls {
+        self.inner.api_calls()
+    }
+
     fn export_cache(&self) -> Vec<CachedResponse> {
         self.inner.export_cache()
     }
