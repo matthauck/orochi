@@ -249,7 +249,7 @@ While draining:
 
 ### `POST /api/repos`  -- add by remote URL (bare clone + pool, in the background)
 Request: `{ "remote_url": "git@github.com:owner/repo.git", "pool_size": 3 }` (`pool_size` optional; default from config).
-Validates, inserts the repo row at once and returns; the daemon then clones bare into `<repos_root>/<host>/<owner>/<repo>/.bare`, writes the `.git` pointer file and creates `pool_size` worktree slots under `wt/00..` in a detached task (a client disconnect does not cancel it; a daemon restart restarts it). Progress arrives as `repo_clone_progress`; the end as `repo_updated` (ready: `clone` absent, real `default_branch`, slots exist; or failed: `clone.state = failed` with `clone.error`) plus a `notification` ("Repo ready: <full_name>" / "Repo clone failed: ..."; route `#/inbox`). Tasks may be created meanwhile and wait (`starting = clone`).
+Validates, inserts the repo row at once and returns; the daemon then clones bare into `<repos_root>/<host>/<owner>/<repo>/.bare` (with config `repos_layout = "flat"`: `<repos_root>/<repo>`, or `<repo>-<owner>` / `<repo>-<owner>-<host>` on a name clash; see configuration.md), writes the `.git` pointer file and creates `pool_size` worktree slots under `wt/00..` in a detached task (a client disconnect does not cancel it; a daemon restart restarts it). Progress arrives as `repo_clone_progress`; the end as `repo_updated` (ready: `clone` absent, real `default_branch`, slots exist; or failed: `clone.state = failed` with `clone.error`) plus a `notification` ("Repo ready: <full_name>" / "Repo clone failed: ..."; route `#/inbox`). Tasks may be created meanwhile and wait (`starting = clone`).
 `202` -> `{ "repo": Repo, "slots": [] }` with `repo.clone.state = "cloning"`. `409` if the remote is already registered and not failed. If it is registered with a *failed* clone, the clone is retried (same repo id, `clone` reset to cloning) and the answer is `202` with that repo. `400` on unparseable URL.
 A partial directory (no `.orochi/repo.toml`) left by an interrupted clone is removed before cloning; a complete layout on disk without a row is `409` (use discover).
 
@@ -257,7 +257,7 @@ A partial directory (no `.orochi/repo.toml`) left by an interrupted clone is rem
 Only allowed while the repo's clone is `failed` (else `409` "only a failed clone can be removed"); `409` too when any task references the repo. Removes the row and the partial directory, publishes `repo_removed`. `204`. `404` for an unknown id.
 
 ### `POST /api/repos/discover`
-Scan `repos_root` for existing bare layouts (`.bare/` or bare repos), import them and adopt slots via `git worktree list`.
+Scan `repos_root` for existing bare layouts (`.bare/` or bare repos), import them and adopt slots via `git worktree list`. Both layouts are found: `<host>/<owner>/<repo>` (named from the path) and flat `<dir>` (named from the bare repo's `origin` URL; skipped when it has none that parses).
 Request: `{ "path": "/optional/override/root" }` (body may be `{}`).
 `200` -> `{ "imported": Repo[], "already_known": 2 }`
 

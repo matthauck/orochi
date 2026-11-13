@@ -333,6 +333,90 @@ async fn repo_add_duplicate_and_discover() {
     assert_eq!(v["imported"].as_array().unwrap().len(), 0);
 }
 
+/// A remote `<base>/<owner>/proj` (host `local`, owner `<owner>`).
+fn make_owned_remote(base: &Path, owner: &str) -> PathBuf {
+    let dir = base.join(format!("{owner}-tmp"));
+    let made = make_remote(&dir);
+    let remote = base.join(owner).join("proj");
+    std::fs::create_dir_all(remote.parent().unwrap()).unwrap();
+    std::fs::rename(&made, &remote).unwrap();
+    remote
+}
+
+#[tokio::test]
+async fn flat_repos_layout_and_discover_both_layouts() {
+    let e = setup().await;
+    // Added under the default layout first: keeps its path.
+    let host = e.add_repo().await;
+    let root = e.config.repos_root.clone();
+    assert_eq!(
+        PathBuf::from(host["repo"]["root_path"].as_str().unwrap()),
+        root.join("local/origin/proj")
+    );
+    e.state.set_config(Config {
+        repos_layout: orochi_core::config::ReposLayout::Flat,
+        ..e.config.clone()
+    });
+    let base = e.remote.parent().unwrap().parent().unwrap().to_path_buf();
+    let mut paths = Vec::new();
+    for owner in ["alice", "bob"] {
+        let remote = make_owned_remote(&base, owner);
+        let (st, v) = e
+            .post(
+                "/api/repos",
+                json!({"remote_url": remote.display().to_string()}),
+            )
+            .await;
+        assert_eq!(st, 202, "{v}");
+        let ready = e.wait_repo_ready(v["repo"]["id"].as_str().unwrap()).await;
+        assert_eq!(ready["repo"]["name"], "proj");
+        assert_eq!(ready["slots"].as_array().unwrap().len(), 2);
+        paths.push(PathBuf::from(ready["repo"]["root_path"].as_str().unwrap()));
+    }
+    // The first takes `<root>/proj`; the second clashes and gets `-<owner>`.
+    assert_eq!(paths, vec![root.join("proj"), root.join("proj-bob")]);
+    assert!(root.join("proj/.bare").is_dir());
+
+    // A fresh daemon discovers both layouts.
+    let e2 = setup().await;
+    let (st, v) = e2
+        .post(
+            "/api/repos/discover",
+            json!({"path": root.display().to_string()}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let mut found: Vec<(String, String)> = v["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["full_name"].as_str().unwrap_or("").to_string(),
+                r["root_path"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            (
+                "alice/proj".to_string(),
+                root.join("proj").display().to_string()
+            ),
+            (
+                "bob/proj".to_string(),
+                root.join("proj-bob").display().to_string()
+            ),
+            (
+                "origin/proj".to_string(),
+                root.join("local/origin/proj").display().to_string()
+            ),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn task_flow_snapshots_and_diff() {
     let e = setup().await;

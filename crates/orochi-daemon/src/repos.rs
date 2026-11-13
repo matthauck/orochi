@@ -7,6 +7,7 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::{lock, AppState};
+use orochi_core::config::ReposLayout;
 use orochi_core::{
     now, CloneState, Event, Repo, RepoClone, RepoId, Slot, SlotId, SlotState, StartPhase,
 };
@@ -143,6 +144,29 @@ impl AppState {
         Ok(())
     }
 
+    /// Where a new clone of `remote_url` goes, per `repos_layout`. The flat layout skips a
+    /// directory that another registered repo owns or that holds anything but a clone of this
+    /// very remote (an interrupted or complete clone of it is handled by the caller as before).
+    async fn plan_layout(&self, remote_url: &str) -> ApiResult<orochi_git::RepoLayout> {
+        let root = self.repos_root();
+        match self.config().repos_layout {
+            ReposLayout::Host => Ok(orochi_git::plan_repo(remote_url, &root)?),
+            ReposLayout::Flat => {
+                let known = self.store.list_repos().await?;
+                let taken = |p: &Path| {
+                    let other_row = known
+                        .iter()
+                        .any(|r| r.root_path == p && r.remote_url != remote_url);
+                    let other_dir = p.exists()
+                        && orochi_git::bare_origin_url(&p.join(".bare")).as_deref()
+                            != Some(remote_url);
+                    other_row || other_dir
+                };
+                Ok(orochi_git::plan_repo_flat(remote_url, &root, taken)?)
+            }
+        }
+    }
+
     /// Register `remote_url` and start cloning it in the background; returns at once with the
     /// repo (`clone.state = cloning`) and no slots. A URL whose earlier clone failed is retried.
     pub async fn add_repo(
@@ -155,7 +179,7 @@ impl AppState {
             return Err(ApiError::BadRequest("remote_url must not be empty".into()));
         }
         self.check_remote_not_excluded(remote_url)?;
-        let layout = orochi_git::plan_repo(remote_url, &self.repos_root())?;
+        let layout = self.plan_layout(remote_url).await?;
         if let Some(existing) = self.store.find_repo_by_remote(remote_url).await? {
             let failed = existing.clone.as_ref().map(|c| c.state) == Some(CloneState::Failed);
             if !failed || lock(&self.clones).contains_key(&existing.id) {
@@ -269,18 +293,20 @@ impl AppState {
             }
         }
         let root = self.repos_root();
-        let layout = orochi_git::plan_repo(&repo.remote_url, &root).map_err(|e| e.to_string())?;
-        if layout.root_path != repo.root_path {
+        // The path was chosen when the repo was added (per `repos_layout`); it only has to
+        // still be under `repos_root`.
+        if !repo.root_path.starts_with(&root) {
             return Err(format!(
-                "repos_root changed since the repo was added ({} is not {})",
+                "repos_root changed since the repo was added ({} is not under {})",
                 repo.root_path.display(),
-                layout.root_path.display()
+                root.display()
             ));
         }
+        let root_path = &repo.root_path;
         let pool = repo.pool_size.max(1);
-        if orochi_git::is_complete_layout(&layout.root_path) && layout.bare_path.is_dir() {
+        if orochi_git::is_complete_layout(root_path) && root_path.join(".bare").is_dir() {
             let spec = orochi_git::parse_remote_url(&repo.remote_url).map_err(|e| e.to_string())?;
-            let mut info = RepoInfo::load(&layout.root_path, &spec)
+            let mut info = RepoInfo::load(root_path, &spec)
                 .await
                 .map_err(|e| e.to_string())?;
             info.slots = orochi_git::ensure_pool(&info, pool)
@@ -288,12 +314,12 @@ impl AppState {
                 .map_err(|e| e.to_string())?;
             return Ok(info);
         }
-        orochi_git::cleanup_partial(&layout.root_path);
+        orochi_git::cleanup_partial(root_path);
         let this = self.clone();
         let id = repo.id.clone();
         let last: std::sync::Mutex<(Option<Instant>, Option<orochi_core::ClonePhase>)> =
             std::sync::Mutex::new((None, None));
-        orochi_git::add_repo_with_progress(&repo.remote_url, &root, pool, move |p| {
+        orochi_git::add_repo_at(&repo.remote_url, root_path, pool, move |p| {
             this.on_clone_progress(&id, p, &last)
         })
         .await

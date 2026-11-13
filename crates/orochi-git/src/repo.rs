@@ -211,6 +211,58 @@ pub fn plan_repo(remote_url: &str, root: &Path) -> Result<RepoLayout> {
     })
 }
 
+/// The flat layout (`repos_layout = "flat"`): `<root>/<repo>`, or `<root>/<repo>-<owner>` when
+/// that is `taken` (a directory of another repo already sits there), or
+/// `<root>/<repo>-<owner>-<host>` when that is taken too. When all three are taken the last one
+/// is returned (adding it then reports the conflict).
+pub fn plan_repo_flat(
+    remote_url: &str,
+    root: &Path,
+    taken: impl Fn(&Path) -> bool,
+) -> Result<RepoLayout> {
+    let spec = parse_remote_url(remote_url)?;
+    let owner = spec.owner.replace('/', "-");
+    let candidates = [
+        spec.repo.clone(),
+        format!("{}-{owner}", spec.repo),
+        format!("{}-{owner}-{}", spec.repo, spec.host),
+    ];
+    let root_path = candidates
+        .iter()
+        .map(|c| root.join(c))
+        .find(|p| !taken(p))
+        .unwrap_or_else(|| root.join(&candidates[2]));
+    Ok(RepoLayout {
+        bare_path: root_path.join(".bare"),
+        root_path,
+        full_name: spec.full_name(),
+        host: spec.host,
+        owner: spec.owner,
+        name: spec.repo,
+    })
+}
+
+/// `remote.origin.url` of a bare repo, read from its `config` file (no git process).
+pub fn bare_origin_url(bare: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(bare.join("config")).ok()?;
+    let mut in_origin = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_origin = l == "[remote \"origin\"]";
+            continue;
+        }
+        if in_origin {
+            if let Some((k, v)) = l.split_once('=') {
+                if k.trim() == "url" {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// True when `repo_root` holds a complete orochi layout (`add_repo` writes `.orochi/repo.toml`
 /// last, so a clone interrupted before that has none).
 pub fn is_complete_layout(repo_root: &Path) -> bool {
@@ -265,7 +317,19 @@ pub async fn add_repo_with_progress(
     on: impl Fn(CloneProgress) + Send + Sync,
 ) -> Result<RepoInfo> {
     let spec = parse_remote_url(remote_url)?;
-    let repo_root = root.join(spec.rel_path());
+    add_repo_at(remote_url, &root.join(spec.rel_path()), pool_size, on).await
+}
+
+/// [`add_repo_with_progress`] into an explicit repo directory (any layout, e.g. the flat one
+/// from [`plan_repo_flat`]).
+pub async fn add_repo_at(
+    remote_url: &str,
+    repo_root: &Path,
+    pool_size: u32,
+    on: impl Fn(CloneProgress) + Send + Sync,
+) -> Result<RepoInfo> {
+    let spec = parse_remote_url(remote_url)?;
+    let repo_root = repo_root.to_path_buf();
     let bare = repo_root.join(".bare");
     if bare.exists() {
         return Err(GitError::AlreadyExists(repo_root.display().to_string()));
@@ -381,14 +445,22 @@ pub async fn discover(root: &Path) -> Result<Vec<RepoInfo>> {
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
-        if comps.len() < 3 {
-            tracing::warn!(path = %dir.display(), "skipping repo not at <host>/<owner>/<repo>");
-            continue;
-        }
-        let spec = RemoteSpec {
-            host: comps[0].clone(),
-            owner: comps[1..comps.len() - 1].join("/"),
-            repo: comps[comps.len() - 1].clone(),
+        let spec = if comps.len() >= 3 {
+            // `<host>/<owner>/<repo>` (the default layout).
+            RemoteSpec {
+                host: comps[0].clone(),
+                owner: comps[1..comps.len() - 1].join("/"),
+                repo: comps[comps.len() - 1].clone(),
+            }
+        } else {
+            // Flat layout (`<repo>`, `<repo>-<owner>`, ...): the name comes from the remote.
+            match bare_origin_url(&dir.join(".bare")).map(|u| parse_remote_url(&u)) {
+                Some(Ok(spec)) => spec,
+                _ => {
+                    tracing::warn!(path = %dir.display(), "skipping repo without a parseable origin remote");
+                    continue;
+                }
+            }
         };
         match RepoInfo::load(&dir, &spec).await {
             Ok(r) => out.push(r),
@@ -566,6 +638,40 @@ pub async fn ensure_pool_with_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_layout_avoids_clashes() {
+        let root = Path::new("/r");
+        let url = "git@github.com:acme/tools.git";
+        let l = plan_repo_flat(url, root, |_| false).unwrap();
+        assert_eq!(l.root_path, Path::new("/r/tools"));
+        assert_eq!(l.bare_path, Path::new("/r/tools/.bare"));
+        assert_eq!(l.full_name, "acme/tools");
+        let l = plan_repo_flat(url, root, |p| p == Path::new("/r/tools")).unwrap();
+        assert_eq!(l.root_path, Path::new("/r/tools-acme"));
+        let l = plan_repo_flat(url, root, |p| p != Path::new("/r/tools-acme-github.com")).unwrap();
+        assert_eq!(l.root_path, Path::new("/r/tools-acme-github.com"));
+        let l = plan_repo_flat("https://gitlab.com/a/b/tools", root, |p| {
+            p == Path::new("/r/tools")
+        })
+        .unwrap();
+        assert_eq!(l.root_path, Path::new("/r/tools-a-b"));
+    }
+
+    #[test]
+    fn reads_origin_url_from_bare_config() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config"),
+            "[core]\n\tbare = true\n[remote \"upstream\"]\n\turl = x\n[remote \"origin\"]\n\turl = git@github.com:a/b.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+        )
+        .unwrap();
+        assert_eq!(
+            bare_origin_url(d.path()).as_deref(),
+            Some("git@github.com:a/b.git")
+        );
+        assert_eq!(bare_origin_url(&d.path().join("nope")), None);
+    }
 
     #[test]
     fn porcelain() {

@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// Bind address for HTTP/WS.
     pub bind: String,
-    /// Root of the repo tree, default `~/code`. Layout: `<root>/<host>/<owner>/<repo>/`.
+    /// Root of the repo tree, default `~/code`. Layout: see `repos_layout`.
     pub repos_root: PathBuf,
+    /// Where new clones go under `repos_root`: `host` (default, `<host>/<owner>/<repo>`) or
+    /// `flat` (`<repo>`, `<repo>-<owner>` on a clash). Existing repos keep their paths.
+    pub repos_layout: ReposLayout,
     /// Default worktree pool size per repo.
     pub pool_size: u32,
     /// Branch prefix, `<prefix>/<task-slug>`. Empty = no prefix.
@@ -369,11 +372,24 @@ impl Default for NotifyKinds {
     }
 }
 
+/// `repos_layout`: how clones are arranged under `repos_root`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReposLayout {
+    /// `<repos_root>/<host>/<owner>/<repo>`.
+    #[default]
+    Host,
+    /// `<repos_root>/<repo>`; `<repo>-<owner>` (then `<repo>-<owner>-<host>`) when another
+    /// repo already has that directory.
+    Flat,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:7878".into(),
             repos_root: home().join("code"),
+            repos_layout: ReposLayout::default(),
             pool_size: 3,
             branch_prefix: String::new(),
             max_sessions: 6,
@@ -418,6 +434,8 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 
 ## Where `orochi repo add` puts clones: <repos_root>/<host>/<owner>/<repo>.
 # repos_root = "~/code"
+## "flat" puts them at <repos_root>/<repo> instead (<repo>-<owner> when that name is taken).
+# repos_layout = "host"
 
 ## Worktree slots per repo (= tasks that can run in parallel per repo).
 # pool_size = 3
@@ -574,6 +592,15 @@ pub enum ConfigError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repos_layout_parses() {
+        use super::ReposLayout;
+        assert_eq!(Config::default().repos_layout, ReposLayout::Host);
+        let c = Config::from_toml("repos_layout = \"flat\"").unwrap();
+        assert_eq!(c.repos_layout, ReposLayout::Flat);
+        assert!(Config::from_toml("repos_layout = \"deep\"").is_err());
+    }
+
     #[test]
     fn octobot_defaults_and_validation() {
         let c = Config::from_toml(
