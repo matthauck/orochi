@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PASTE_MAX_CHARS, PASTE_MAX_LINES, expandPastes, expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, splitPasted, trimWithSpans } from './pastes';
+import { PASTE_MAX_CHARS, PASTE_MAX_LINES, expandPastes, expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, splitPasted, trimWithSpans, displayParts } from './pastes';
 
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n');
 
@@ -62,5 +62,21 @@ describe('trimWithSpans', () => {
       ],
     });
     expect(trimWithSpans(' x ', [{ start: 0, len: 1 }])).toEqual({ text: 'x', spans: [] });
+  });
+});
+
+describe('displayParts', () => {
+  it('drops fences and newlines typed around a paste', () => {
+    const { text, spans } = expandPastesWithSpans('found:\n```\n[Pasted text #1 +1 lines]\n```', { 1: 'a\nb' });
+    expect(displayParts(text, spans)).toEqual([
+      { pasted: false, text: 'found:' },
+      { pasted: true, text: 'a\nb', lines: 1 },
+    ]);
+    const r = expandPastesWithSpans('log:\n[Pasted text #1 +1 lines]\nwhy?\n```sh\nls\n```', { 1: 'a\nb' });
+    expect(displayParts(r.text, r.spans)).toEqual([
+      { pasted: false, text: 'log:' },
+      { pasted: true, text: 'a\nb', lines: 1 },
+      { pasted: false, text: 'why?\n```sh\nls\n```' },
+    ]);
   });
 });

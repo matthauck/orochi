@@ -86,6 +86,26 @@ export function splitPasted(text: string, spans: readonly TextSpan[] | undefined
   return out;
 }
 
+/** Fence lines (```lang / ```) right around a pasted part: the user wrapped the paste in a
+ *  code block. */
+const FENCE_TAIL = /(?:^|\n) {0,3}```[^`\n]*\n?$/;
+const FENCE_HEAD = /^\n? {0,3}```[ \t]*(?:\n|$)/;
+
+/** `splitPasted` for display: a pasted block sits on its own line, so the newlines around it
+ *  and fences typed around it are dropped from the neighbouring typed parts (empty ones go). */
+export function displayParts(text: string, spans: readonly TextSpan[] | undefined): PastePart[] {
+  const parts = splitPasted(text, spans);
+  const out: PastePart[] = [];
+  parts.forEach((p, k) => {
+    if (p.pasted) return out.push(p);
+    let t = p.text;
+    if (parts[k + 1]?.pasted) t = t.replace(FENCE_TAIL, '').replace(/\n+$/, '');
+    if (parts[k - 1]?.pasted) t = t.replace(FENCE_HEAD, '').replace(/^\n+/, '');
+    if (t.trim()) out.push({ pasted: false, text: t });
+  });
+  return out;
+}
+
 /** `text.trim()` with `spans` moved and clipped to match (spans left empty are dropped). */
 export function trimWithSpans(text: string, spans: readonly TextSpan[]): { text: string; spans: TextSpan[] } {
   const t = text.trim();

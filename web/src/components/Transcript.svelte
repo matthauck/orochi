@@ -6,7 +6,7 @@
   import AttachmentFile from './AttachmentFile.svelte';
   import { isInlineImage } from '../lib/attachments';
   import { splitFences } from '../lib/usertext';
-  import { splitPasted } from '../lib/pastes';
+  import { displayParts, splitPasted } from '../lib/pastes';
   import { decide, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
@@ -235,7 +235,7 @@
         {:else}
           {@const e = b.e}
           {#if e.type === 'user_message'}
-            {@const parts = splitPasted(e.text, e.pasted)}
+            {@const parts = displayParts(e.text, e.pasted)}
             {@const long = typedLines(parts) > LONG_USER_LINES}
             <div class="user" class:withdrawn={e.withdrawn}>
               <div class="bubble" class:clamped={long && !expanded[e.seq]}>{#each parts as p, i}{#if p.pasted}{@const k = `${e.seq}:${i}`}<span class="paste" class:open={pasteOpen[k]}><button type="button" class="pasteTag" aria-expanded={!!pasteOpen[k]} onclick={() => (pasteOpen[k] = !pasteOpen[k])} title={pasteOpen[k] ? 'Collapse the pasted text' : 'Show the pasted text'}><span class="caret" aria-hidden="true">▸</span>Pasted text · {p.lines + 1} {p.lines ? 'lines' : 'line'}</button>{#if pasteOpen[k]}<span class="pasteBody">{@render userText(p.text)}</span>{/if}</span>{:else}{@render userText(p.text)}{/if}{/each}{#if long}<button type="button" class="more" onclick={() => (expanded[e.seq] = !expanded[e.seq])}>{expanded[e.seq] ? 'Show less' : `Show all ${typedLines(parts)} lines`}</button>{/if}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}{#if isInlineImage(a.media_type)}<AttachmentImg taskId={task.id} att={a} />{:else}<AttachmentFile taskId={task.id} att={a} />{/if}{/each}</div>{/if}</div>
@@ -379,8 +379,9 @@
   .bubble .more { position: absolute; z-index: 1; left: var(--sp-3); bottom: var(--sp-2); padding: 2px 8px; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
   .bubble:not(.clamped) .more { position: static; display: block; margin-top: var(--sp-2); }
   .bubble .more:hover { color: var(--fg); border-color: var(--accent); }
-  .paste { display: inline; }
-  .paste.open { display: block; margin: var(--sp-1) 0; }
+  .paste { display: block; margin: var(--sp-1) 0; }
+  .paste:first-child { margin-top: 0; }
+  .paste:last-child { margin-bottom: 0; }
   .pasteTag { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; font: inherit; font-size: var(--fs-sm); color: var(--fg-dim); background: var(--ctl); border: 1px solid var(--border); border-radius: var(--r-pill); cursor: pointer; vertical-align: baseline; white-space: nowrap; }
   .pasteTag:hover { color: var(--fg); border-color: var(--accent); }
   .pasteTag .caret { font-size: 0.8em; transition: transform 120ms; }

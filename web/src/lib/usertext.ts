@@ -27,6 +27,12 @@ export function splitFences(src: string): UserPart[] {
     i = j; // the closing fence (or past the end)
   }
   flushText();
+  // A fence with nothing inside shows as an empty bar; drop it. This also covers fences typed
+  // around a collapsed paste, which end up apart from the pasted text.
+  for (let k = out.length - 1; k >= 0; k--) {
+    const p = out[k];
+    if (p.kind === 'code' && !p.code.trim()) out.splice(k, 1);
+  }
   // Blank lines around a block are spacing the block already gives.
   const trimmed: UserPart[] = [];
   out.forEach((p, k) => {
@@ -34,7 +40,7 @@ export function splitFences(src: string): UserPart[] {
     let t = p.text;
     if (out[k - 1]?.kind === 'code') t = t.replace(/^\n+/, '');
     if (out[k + 1]?.kind === 'code') t = t.replace(/\n+$/, '');
-    if (t) trimmed.push({ kind: 'text', text: t });
+    if (t.trim()) trimmed.push({ kind: 'text', text: t });
   });
   return trimmed;
 }
