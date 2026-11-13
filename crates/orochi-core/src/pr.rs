@@ -251,11 +251,11 @@ impl PullRequest {
         snooze_active(self.snoozed_until, self.snooze_until_activity, at)
     }
 
-    /// Why my own open, non-draft PR needs me, most urgent first (the inbox `reason` of a
-    /// `my_prs` item): `conflicts` (see [`pr_has_conflicts`]), `ci_failed`, `changes_requested`,
+    /// Why my own open PR (draft or not) needs me, most urgent first (the inbox `reason` of a
+    /// `my_prs` item; draft items are flagged and hidden by clients unless asked for): `conflicts` (see [`pr_has_conflicts`]), `ci_failed`, `changes_requested`,
     /// `approved` (ready to merge). `None` when it is just waiting on review, or not mine.
     pub fn author_attention(&self, conflicts: bool) -> Option<&'static str> {
-        if self.my_role != PrRole::Author || self.state != PrState::Open || self.draft {
+        if self.my_role != PrRole::Author || self.state != PrState::Open {
             return None;
         }
         if conflicts {

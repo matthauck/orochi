@@ -1234,7 +1234,7 @@ async fn inbox_lists_my_prs_that_need_me() {
                 .unwrap();
         }
     };
-    // Just waiting on review, and a draft with failing CI: not inbox items.
+    // Just waiting on review: not an inbox item. A draft with failing CI is one, flagged `draft`.
     put(mk_pr("o", "a", 1, "me", PrRole::Author), json!(null)).await;
     let mut draft = mk_pr("o", "a", 2, "me", PrRole::Author);
     draft.draft = true;
@@ -1265,6 +1265,7 @@ async fn inbox_lists_my_prs_that_need_me() {
     assert_eq!(
         got,
         vec![
+            (2, "ci_failed".into()),
             (3, "ci_failed".into()),
             (4, "approved".into()),
             (5, "changes_requested".into()),
@@ -1275,6 +1276,14 @@ async fn inbox_lists_my_prs_that_need_me() {
         .iter()
         .filter(|i| i.group == InboxGroup::MyPrs)
         .all(|i| i.kind == InboxKind::PrActivity));
+    let drafts: Vec<u64> = inbox
+        .iter()
+        .filter(|i| i.draft)
+        .map(|i| i.pr.as_ref().unwrap().number)
+        .collect();
+    assert_eq!(drafts, vec![2], "only the draft is flagged");
+    // The title is the PR title alone; repo#number lives in `pr`.
+    assert!(inbox.iter().all(|i| !i.title.contains('#')));
 }
 
 #[tokio::test]
@@ -1653,7 +1662,7 @@ async fn inbox_team_review_requests() {
 }
 
 #[tokio::test]
-async fn inbox_hides_draft_review_requests() {
+async fn inbox_flags_draft_review_requests() {
     let (s, _repo) = setup().await;
     let key = put_review_pr(&s, 9).await;
     assert_eq!(s.inbox().await.unwrap().len(), 1);
@@ -1668,7 +1677,12 @@ async fn inbox_hides_draft_review_requests() {
     )
     .await
     .unwrap();
-    assert!(s.inbox().await.unwrap().is_empty());
+    // Still listed, flagged: clients hide drafts unless the filter asks for `is:draft`.
+    let inbox = s.inbox().await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert!(inbox[0].draft);
+    let v = serde_json::to_value(&inbox[0]).unwrap();
+    assert_eq!(v["draft"], true);
 }
 
 #[tokio::test]

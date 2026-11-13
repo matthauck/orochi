@@ -24,9 +24,10 @@ fn link_matches(l: &PrTaskLink, key: &PrKey) -> bool {
 impl Store {
     /// Only things I must act on (docs/api-m3.md "Inbox"): `agent_needs_me` (one item per
     /// pending permission, plus one per task whose agent is waiting for input or errored and
-    /// that has no pending permission), then `my_prs` (my open non-draft PRs with conflicts,
+    /// that has no pending permission), then `my_prs` (my open PRs with conflicts,
     /// failing CI, changes requested or an approval), then `review_requests` and `team_review_requests` (requested of one of my teams, not me; first "From your teammates" - author shares a team with me - then the rest). Idle/stopped tasks, other own PRs and
-    /// watched PRs are not inbox items. Snoozed items are excluded. `agent_needs_me` sorts by
+    /// watched PRs are not inbox items. Snoozed items are excluded. Draft PRs are included with
+    /// `draft: true` (clients hide them unless the filter asks for `is:draft`). `agent_needs_me` sorts by
     /// `since` ascending, `review_requests` by author rank then `since` ascending.
     ///
     /// Dedupe: a `my_prs` / `review_requests` PR with a linked live task (see [`Store::task_for_pr`]) gets
@@ -137,6 +138,7 @@ impl Store {
                 reason: None,
                 from_teammate: false,
                 teams: vec![],
+                draft: false,
             };
             if v.pending_permissions > 0 {
                 for p in self.list_pending_permissions_for_task(&v.task.id).await? {
@@ -204,8 +206,9 @@ impl Store {
                     _ => continue,
                 }
             };
-            // Drafts are not ready for review: they wait on the PRs view until marked ready.
-            if p.snoozed(at) || p.draft {
+            // Drafts are not ready for review: they are returned flagged (`draft`), and clients
+            // hide them unless the filter asks for drafts (`is:draft`).
+            if p.snoozed(at) {
                 continue;
             }
             let mut teams = Vec::new();
@@ -245,7 +248,8 @@ impl Store {
                 kind,
                 task_id,
                 permission_id: None,
-                title: format!("{}/{}#{}: {}", p.owner, p.repo, p.number, p.title),
+                // The PR title alone; clients show `pr` (repo#number) on the meta line.
+                title: p.title.clone(),
                 since: since.unwrap_or(p.last_activity),
                 snoozed_until: p.snoozed_until,
                 group,
@@ -255,6 +259,7 @@ impl Store {
                 pr: Some(key),
                 from_teammate,
                 teams,
+                draft: p.draft,
             });
         }
         Ok(items)

@@ -72,7 +72,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 // InboxItem (extended; old fields unchanged)
 {
   "id": "...", "kind": "permission|turn_finished|error|pr_activity|review_request|watching",
-  "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null,
+  "task_id": "...|null", "permission_id": "...|null", "title": "...", "since": "...", "snoozed_until": null,   // PR items: `title` is the PR title alone (repo#number is in `pr`)
   // new in M3:
   "group": "agent_needs_me",            // agent_needs_me | my_prs | review_requests | team_review_requests | watching
   "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 42 } ,   // null for task items
@@ -80,7 +80,8 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "author_tags": ["priority"],          // [] for task items
   "reason": "changes_requested"         // PR items only: changes_requested | ci_failed | approved | activity | review_requested | team_review_requested | new_activity ; null for task items
   "from_teammate": true,                // team_review_requests only, omitted when false: the PR author is a member of one of the requested teams that I am also in
-  "teams": ["core"]                     // team_review_requests only, omitted when empty: the requested teams that are mine (sorted)
+  "teams": ["core"],                    // team_review_requests only, omitted when empty: the requested teams that are mine (sorted)
+  "draft": true                         // PR items only, omitted when false: the PR is a draft (clients hide these unless the filter has `is:draft`)
 }
 
 // ForgeStatus
@@ -119,7 +120,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
 ### `GET /api/inbox`
 `200 -> InboxItem[]`. Same endpoint as M1; also contains review-request PR items. The inbox holds only things I must act on. Snoozed items are excluded. Order:
 
-Draft PRs are never inbox items (they stay on the PRs view until marked ready).
+Draft PRs are listed like any other PR (same groups and rules) but flagged `draft: true`. Clients hide them by default and show them when the list filter asks for drafts (`is:draft`; see `docs/api-inbox.md`). Before this flag existed the daemon dropped them; clients treat a missing `draft` as `false`.
 
 1. By group: `agent_needs_me`, `my_prs`, `review_requests`, `team_review_requests`.
 2. Within a group:
@@ -136,7 +137,7 @@ Only `open` PRs. `snoozed` PRs/tasks are excluded. The inbox holds `my_prs` item
 |---|---|---|---|
 | `review_requests` | `review_requested == true` (stays until I submit a review or the request is removed, even after I open it) | `attention_since` (when requested) | `review_request` |
 | `team_review_requests` | not mine (`my_role != author`), `review_requested == false` (a personal request wins: the PR is in `review_requests` only), and at least one requested team is one of mine (see below) | `attention_since` | `review_request` (`reason: team_review_requested`) |
-| `my_prs` (inbox) | `my_role == author`, not a draft, and it needs me: merge conflicts (stored detail `mergeable: false` or `mergeable_state: "dirty"`), `ci_state == failure`, `review_state == changes_requested`, or `review_state == approved` (ready to merge). `reason` is the first that applies, in that order: `conflicts`, `ci_failed`, `changes_requested`, `approved`. Stays while the state holds, seen or not. | `attention_since`, else `last_activity` | `pr_activity` |
+| `my_prs` (inbox) | `my_role == author` (a draft too, flagged `draft`) and it needs me: merge conflicts (stored detail `mergeable: false` or `mergeable_state: "dirty"`), `ci_state == failure`, `review_state == changes_requested`, or `review_state == approved` (ready to merge). `reason` is the first that applies, in that order: `conflicts`, `ci_failed`, `changes_requested`, `approved`. Stays while the state holds, seen or not. | `attention_since`, else `last_activity` | `pr_activity` |
 | `my_prs` (`PrView.group`, PRs view) | `my_role == author` and `attention_since` is set and (`last_seen` is null or `< attention_since`) | n/a | n/a |
 | `watching` (PRs view only) | not mine, not review-requested, author has tag `watch` and not `mute`, and (`last_seen` null or `< last_activity`) | n/a | n/a |
 

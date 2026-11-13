@@ -257,6 +257,10 @@ pub struct InboxItem {
     /// `team_review_requests` items: the requested teams that are mine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<String>,
+    /// PR items: the PR is a draft. Clients hide these unless the filter asks for drafts
+    /// (`is:draft`); omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
