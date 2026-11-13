@@ -547,10 +547,40 @@ fn chosen_profile(
     })
 }
 
+/// File naming the profile `orochi tui` last ran against: without `--profile` / OROCHI_PROFILE the
+/// TUI reopens it (switching profiles from the palette re-runs with `--profile`, which records it).
+fn last_tui_profile_path(ctx: &Ctx) -> std::path::PathBuf {
+    ctx.config.data_dir().join("tui-last-profile")
+}
+
+/// The remembered profile, if it still exists.
+fn remembered_profile(
+    raw: Option<&str>,
+    profiles: &orochi_core::profiles::Profiles,
+) -> Option<String> {
+    let name = raw?.trim();
+    profiles.get(name).map(|p| p.name.clone())
+}
+
 fn apply_profile(cli: &Cli) -> anyhow::Result<()> {
     let ctx = Ctx::load(cli.config.clone())?;
     let profiles = tunnel::load(&ctx.config.config_dir())?;
-    let p = chosen_profile(cli.profile.as_deref(), &profiles)?;
+    let tui = matches!(cli.command, Command::Tui { dump: false, .. });
+    let last_path = last_tui_profile_path(&ctx);
+    let remembered = if tui && cli.profile.as_deref().is_none_or(str::is_empty) {
+        let raw = std::fs::read_to_string(&last_path).ok();
+        remembered_profile(raw.as_deref(), &profiles)
+    } else {
+        None
+    };
+    let p = chosen_profile(cli.profile.as_deref().or(remembered.as_deref()), &profiles)?;
+    if tui {
+        // Best effort: a read-only data dir only loses the memory.
+        if let Some(dir) = last_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&last_path, &p.name);
+    }
     std::env::set_var(ACTIVE_PROFILE, &p.name);
     if p.target == orochi_core::profiles::Target::Local {
         return Ok(());
@@ -1838,6 +1868,29 @@ fn profile_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_profile_must_still_exist() {
+        let h = std::path::Path::new("/home/me");
+        let ps = orochi_core::profiles::Profiles::parse(
+            "[[profile]]\nname = \"devbox\"\nssh = \"devbox\"\n",
+            h,
+        )
+        .unwrap();
+        assert_eq!(
+            remembered_profile(Some("devbox\n"), &ps).as_deref(),
+            Some("devbox")
+        );
+        assert_eq!(
+            remembered_profile(Some("local"), &ps).as_deref(),
+            Some("local")
+        );
+        assert_eq!(remembered_profile(Some("gone"), &ps), None);
+        assert_eq!(remembered_profile(None, &ps), None);
+        // An unknown remembered name falls back to the file's default instead of failing.
+        let p = chosen_profile(remembered_profile(Some("gone"), &ps).as_deref(), &ps).unwrap();
+        assert_eq!(p.name, ps.default);
+    }
 
     #[test]
     fn drain_message_counts_and_lists() {

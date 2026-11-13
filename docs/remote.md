@@ -54,6 +54,7 @@ on the same port are an error until one sets `local_port`.
 | Command | What it does |
 |---|---|
 | `orochi --profile <name> <command>` (or `OROCHI_PROFILE`) | Run any client command (`tui`, `task new`, `open`, ...) against that profile. SSH profiles bring their tunnel up first. |
+| `orochi tui` | Without `--profile` / `OROCHI_PROFILE`, reopens the profile the TUI last ran against (`<data_dir>/tui-last-profile`; switching from the palette updates it), else the default. Other commands always use the default. |
 | `orochi profile list [--json]` | Profiles, and whether each SSH profile's tunnel is up. |
 | `orochi profile path` | Path of `profiles.toml` (creates the template if missing). |
 | `orochi profile connect [<name>] [--json] [--refresh]` | Make the profile reachable (tunnel up, health check, token) and print its URL, or JSON. `--refresh` re-reads the token over SSH. |
@@ -111,7 +112,7 @@ still works skips step 4).
 
 ### Mac app
 
-One window per profile. On launch it opens the default profile's window. Window menu: one item
+One window per profile. On launch it reopens the window of the profile you used last (kept in the app's defaults), or the default profile's when that profile no longer exists. Window menu: one item
 per profile (⌘1..⌘9 in `profile list` order) that focuses or opens its window, and "Edit
 Profiles…" (opens `orochi profile path` in the default editor). Until its page loads, a window shows a status page: a
 progress bar fed by the `progress` lines, or the `error` with Try Again, Edit Profiles… and Show

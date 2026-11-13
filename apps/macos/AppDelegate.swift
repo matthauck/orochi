@@ -29,8 +29,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         ])
         buildMenu()
         UNUserNotificationCenter.current().delegate = self
+        // Remember the profile whose window was used last, so a relaunch reopens it.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] n in
+            guard let self = self, let w = n.object as? NSWindow,
+                  let name = self.windows.first(where: { $0.value.window === w })?.key else { return }
+            self.lastProfileName = name
+        }
         refreshProfiles { [weak self] in
-            self?.openProfile(self?.defaultProfileName ?? "local")
+            self?.openProfile(self?.launchProfileName ?? "local")
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -41,12 +49,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let w = windows.values.first(where: { $0.window.isVisible }) {
             w.show()
         } else {
-            openProfile(defaultProfileName)
+            openProfile(launchProfileName)
         }
         return true
     }
 
     // MARK: Profiles
+
+    private static let lastProfileKey = "lastProfile"
+
+    /// The profile whose window was last focused (UserDefaults), kept across launches.
+    var lastProfileName: String? {
+        get { UserDefaults.standard.string(forKey: Self.lastProfileKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.lastProfileKey) }
+    }
+
+    /// The profile to open at launch (and on a Dock click with no window): the last one used if it
+    /// still exists, else the default.
+    var launchProfileName: String {
+        if let last = lastProfileName, profiles.contains(where: { $0.name == last }) { return last }
+        return defaultProfileName
+    }
 
     /// The profile marked default, else `local`, else the first one.
     var defaultProfileName: String {
