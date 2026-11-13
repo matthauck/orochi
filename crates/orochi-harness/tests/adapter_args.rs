@@ -35,7 +35,19 @@ fn args_pin_required_flags() {
     );
     assert!(has(&["--model", "haiku"]));
     assert!(has(&["--effort", "low"]));
-    assert!(has(&["--append-system-prompt", "be brief"]));
+    let prompt_file = std::env::temp_dir()
+        .join("orochi-harness")
+        .join("sess1.system-prompt.md");
+    assert!(has(&[
+        "--append-system-prompt-file",
+        prompt_file.to_str().unwrap()
+    ]));
+    assert!(
+        !args
+            .iter()
+            .any(|a| a == "be brief" || a == "--append-system-prompt"),
+        "the prompt text stays off the command line"
+    );
     assert!(has(&["--permission-mode", "manual"]));
     assert!(args.contains(&"--verbose".to_string()));
     assert!(args.contains(&"--include-partial-messages".to_string()));

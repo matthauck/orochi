@@ -105,3 +105,53 @@ async fn an_old_cli_rejecting_stop_task_is_remembered() {
     assert!(unsupported, "later stop_task calls fail as unsupported");
     s.shutdown().await.unwrap();
 }
+
+/// The appended system prompt goes to claude as a private file (`--append-system-prompt-file`),
+/// not as argv text, and the file is removed once claude exits.
+#[tokio::test]
+async fn system_prompt_is_passed_as_a_private_file() {
+    use orochi_harness::claude::write_system_prompt;
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen.txt");
+    let bin = dir.path().join("fake-claude");
+    // Copy the file named after --append-system-prompt-file, record argv, then exit.
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nprev=\nfor a in \"$@\"; do\n  if [ \"$prev\" = --append-system-prompt-file ]; then cat \"$a\" > '{seen}'; fi\n  prev=\"$a\"\ndone\necho \"$@\" > '{args}'\n",
+            seen = seen.display(),
+            args = dir.path().join("args.txt").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1", dir.path().join("token"));
+    cfg.binary = bin;
+    cfg.runtime_dir = dir.path().join("run");
+    cfg.claude_config_dir = Some(dir.path().join("claude-config"));
+    let cwd = dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut spec = SessionSpec::new(&cwd, "sess1".into(), "task1".into());
+    spec.append_system_prompt = Some("a long system prompt\nwith lines".into());
+
+    // The file is private.
+    let path = write_system_prompt(&cfg, &spec).await.unwrap().unwrap();
+    assert_eq!(path, cfg.system_prompt_path("sess1"));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let mut s = ClaudeAdapter::new(cfg).start(spec).await.unwrap();
+    let mut events = s.events();
+    while let Some(ev) = events.next().await {
+        if matches!(ev, HarnessEvent::Exited { .. }) {
+            break;
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "a long system prompt\nwith lines"
+    );
+    let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+    assert!(!args.contains("a long system prompt"));
+    assert!(!path.exists(), "removed after claude exited");
+}

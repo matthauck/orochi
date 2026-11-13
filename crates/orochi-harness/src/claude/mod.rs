@@ -49,7 +49,7 @@ pub struct ClaudeConfig {
     /// Read/Edit tools are denied: the daemon's main token, database and config. Not a sandbox
     /// (Bash runs as the same user), but it keeps the agent from stumbling onto credentials.
     pub protected_paths: Vec<String>,
-    /// Directory for generated per-session files (MCP config).
+    /// Directory for generated per-session files (MCP config, appended system prompt).
     pub runtime_dir: PathBuf,
     /// How long `shutdown` waits for a clean exit before killing the process group.
     pub shutdown_timeout: Duration,
@@ -75,6 +75,46 @@ impl ClaudeConfig {
             runtime_dir: std::env::temp_dir().join("orochi-harness"),
             shutdown_timeout: Duration::from_secs(5),
             claude_config_dir: None,
+        }
+    }
+
+    /// Where a session's appended system prompt is written (`--append-system-prompt-file`):
+    /// `<runtime_dir>/<session id>.system-prompt.md`. Passing a file instead of the text keeps
+    /// the `ps` line short. Written with mode 0600 at each launch, removed when the session ends.
+    pub fn system_prompt_path(&self, session_id: &str) -> PathBuf {
+        self.runtime_dir
+            .join(format!("{session_id}.system-prompt.md"))
+    }
+}
+
+/// Write `spec.append_system_prompt` to its private file (see
+/// [`ClaudeConfig::system_prompt_path`]); `None` when the spec has none (a stale file from an
+/// earlier launch is removed then).
+pub async fn write_system_prompt(
+    cfg: &ClaudeConfig,
+    spec: &SessionSpec,
+) -> Result<Option<PathBuf>> {
+    let path = cfg.system_prompt_path(spec.session_id.as_str());
+    match &spec.append_system_prompt {
+        Some(text) => {
+            tokio::fs::create_dir_all(&cfg.runtime_dir).await?;
+            write_private(&path, text.as_bytes()).await?;
+            Ok(Some(path))
+        }
+        None => {
+            remove_system_prompt(&path).await;
+            Ok(None)
+        }
+    }
+}
+
+/// Remove a session's system prompt file; a missing file is fine.
+pub async fn remove_system_prompt(path: &std::path::Path) {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "removing system prompt file failed")
         }
     }
 }
@@ -145,8 +185,13 @@ impl ClaudeAdapter {
         if let Some(e) = &spec.effort {
             a.extend(["--effort".into(), e.clone()]);
         }
-        if let Some(p) = &spec.append_system_prompt {
-            a.extend(["--append-system-prompt".into(), p.clone()]);
+        if spec.append_system_prompt.is_some() {
+            // The text is written to this file at launch (`write_system_prompt`).
+            let path = self.cfg.system_prompt_path(spec.session_id.as_str());
+            a.extend([
+                "--append-system-prompt-file".into(),
+                path.display().to_string(),
+            ]);
         }
         a.extend(["--settings".into(), self.hooks_settings(spec).to_string()]);
         a.extend(self.cfg.default_args.iter().cloned());
@@ -208,6 +253,7 @@ impl ClaudeAdapter {
             &serde_json::to_vec_pretty(&self.mcp_config_json(&spec))?,
         )
         .await?;
+        let system_prompt = write_system_prompt(&self.cfg, &spec).await?;
 
         let args = self.build_args(&spec, resume, &mcp_path);
         let mut cmd = Command::new(&self.cfg.binary);
@@ -277,6 +323,7 @@ impl ClaudeAdapter {
             harness_id.clone(),
             stderr_tail,
             shutting_down.clone(),
+            system_prompt,
             EffortLookup {
                 config_dir,
                 cwd: spec.cwd.clone(),
@@ -372,6 +419,7 @@ async fn monitor(
     harness_id: Arc<OnceLock<String>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     shutting_down: Arc<AtomicBool>,
+    system_prompt: Option<PathBuf>,
     effort: EffortLookup,
 ) {
     let mut effort_done = false;
@@ -413,6 +461,10 @@ async fn monitor(
         }
     }
     let status = child.wait().await.ok();
+    // Claude read its system prompt file at startup; the next launch writes a fresh one.
+    if let Some(p) = &system_prompt {
+        remove_system_prompt(p).await;
+    }
     let code = status.and_then(|s| s.code());
     let ok = status.map(|s| s.success()).unwrap_or(false);
     if !ok && !parser.error_seen() && !shutting_down.load(Ordering::SeqCst) {

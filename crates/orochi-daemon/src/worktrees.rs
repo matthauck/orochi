@@ -1205,7 +1205,7 @@ pub(crate) fn merge_hooks(
     std::fs::write(&path, text + "\n").map_err(|e| e.to_string())
 }
 
-/// Add-on to the session system prompt (`--append-system-prompt`).
+/// Add-on to the session system prompt (`--append-system-prompt-file`).
 pub(crate) fn worktree_prompt(in_slot: bool) -> String {
     if in_slot {
         "You are working in your own git worktree on your own branch; commit there as usual.\n\

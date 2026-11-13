@@ -205,8 +205,13 @@ impl TmuxClaudeAdapter {
         if let Some(e) = &spec.effort {
             a.extend(["--effort".into(), e.clone()]);
         }
-        if let Some(p) = &spec.append_system_prompt {
-            a.extend(["--append-system-prompt".into(), p.clone()]);
+        if spec.append_system_prompt.is_some() {
+            // Written at launch (`write_system_prompt`); the text would make `ps` lines huge.
+            let path = self.cfg.claude.system_prompt_path(spec.session_id.as_str());
+            a.extend([
+                "--append-system-prompt-file".into(),
+                path.display().to_string(),
+            ]);
         }
         a.extend(["--settings".into(), self.hooks_settings(spec).to_string()]);
         a.extend(self.cfg.claude.default_args.iter().cloned());
@@ -352,6 +357,7 @@ impl TmuxClaudeAdapter {
                 .join(format!("{}.mcp.json", spec.session_id));
             let mcp = ClaudeAdapter::new(self.cfg.claude.clone()).mcp_config_json(&spec);
             write_private(&mcp_path, &serde_json::to_vec_pretty(&mcp)?).await?;
+            crate::claude::write_system_prompt(&self.cfg.claude, &spec).await?;
             let args = self.build_args(&spec, &claude_id, resume.is_some(), &mcp_path);
             let ns = self.new_session_args(&spec, &name, &args);
             let out = tmux.run(&ns).await?;
@@ -399,6 +405,7 @@ impl TmuxClaudeAdapter {
             ready: false,
             ready_timeout: self.cfg.ready_timeout,
             shutdown_timeout: self.cfg.claude.shutdown_timeout,
+            system_prompt: self.cfg.claude.system_prompt_path(spec.session_id.as_str()),
         };
         if let Some(p) = spec.initial_prompt {
             session.send(UserMessage::text(p)).await?;
@@ -622,6 +629,8 @@ struct TmuxSession {
     ready: bool,
     ready_timeout: Duration,
     shutdown_timeout: Duration,
+    /// The session's `--append-system-prompt-file`, removed once claude has exited.
+    system_prompt: PathBuf,
 }
 
 impl TmuxSession {
@@ -726,6 +735,7 @@ impl HarnessSession for TmuxSession {
             tracing::warn!(name = %self.name, "claude did not exit after /exit; killing tmux session");
             self.tmux.kill_session(&self.name).await;
         }
+        crate::claude::remove_system_prompt(&self.system_prompt).await;
         if let Some(h) = self.tail.take() {
             if tokio::time::timeout(Duration::from_secs(5), h)
                 .await

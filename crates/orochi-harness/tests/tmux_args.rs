@@ -38,7 +38,14 @@ fn claude_args_for_interactive_mode() {
     assert!(has(&fresh, &["--mcp-config", "/run/s.mcp.json"]));
     assert!(has(&fresh, &["--model", "haiku"]));
     assert!(has(&fresh, &["--effort", "max"]));
-    assert!(has(&fresh, &["--append-system-prompt", "be brief"]));
+    let prompt_file = std::env::temp_dir()
+        .join("orochi-harness")
+        .join("sess1.system-prompt.md");
+    assert!(has(
+        &fresh,
+        &["--append-system-prompt-file", prompt_file.to_str().unwrap()]
+    ));
+    assert!(!fresh.iter().any(|a| a == "be brief"));
     for banned in [
         "-p",
         "--print",
