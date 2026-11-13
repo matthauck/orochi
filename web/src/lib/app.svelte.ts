@@ -394,7 +394,7 @@ export async function refetchAll() {
   try {
     const [tasks, repos, inbox, perms, prs, people, forge, drain] = await Promise.all([
       api.listTasks({ archived: archivedWanted() ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
-      api.listPrs().catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
+      api.listPrs({ state: 'all' }).catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
       api.drainStatus().catch(() => null),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
@@ -1076,7 +1076,7 @@ export async function pollNow() {
   if (r) {
     store.forge = r;
     // PRs that dropped out of the searches are deleted server-side; resync the list.
-    const prs = await api.listPrs().catch(() => null);
+    const prs = await api.listPrs({ state: 'all' }).catch(() => null);
     if (prs) store.prs = Object.fromEntries(prs.map((p) => [prKey(p), p]));
     toast(r.length ? 'Synced with the forge' : 'No forges configured');
   }

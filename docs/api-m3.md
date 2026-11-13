@@ -38,7 +38,7 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "group": "my_prs",                    // inbox group the PR belongs to right now, ignoring snooze: "my_prs" | "review_requests" | "team_review_requests" | "watching" | null
   "unseen": true,                       // last_seen is null or older than last_activity
   "snoozed": false,                     // snooze currently active
-  "task_ids": ["01J..."]                // not-done tasks linked to this PR (tasks.pr_number + repo)
+  "task_ids": ["01J..."]                // tasks linked to this PR (tasks.pr_number + repo), done and archived ones included
 }
 
 // PrDetailView = PrView fields plus:

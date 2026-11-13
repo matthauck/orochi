@@ -1171,9 +1171,15 @@ impl AppState {
             .iter()
             .map(|f| (f.cfg.id.clone(), f.cfg.host.clone()))
             .collect();
+        // Done and archived tasks stay linked: a merged PR is still that task's PR (its header
+        // link, PR tab and "open on forge"), and a PR with a task is kept when it drops out of
+        // the searches.
         let tasks = self
             .store
-            .list_tasks(&orochi_store::TaskFilter::default())
+            .list_tasks(&orochi_store::TaskFilter {
+                archived: orochi_store::ArchivedFilter::All,
+                ..Default::default()
+            })
             .await?
             .into_iter()
             .filter(|t| t.pr_number.is_some())

@@ -71,7 +71,7 @@ pub async fn fetch_snapshot(
         env.get::<Vec<TaskView>>(tasks_path),
         env.get::<Vec<Repo>>("/api/repos"),
         env.get::<Vec<InboxItem>>("/api/inbox"),
-        env.get::<Vec<PrView>>("/api/prs"),
+        env.get::<Vec<PrView>>("/api/prs?state=all"),
         env.get::<Vec<PendingPermission>>("/api/permissions"),
     )?;
     // Older daemons or a forge-less setup: the top bar just shows no sync state.

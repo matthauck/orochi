@@ -1045,6 +1045,52 @@ async fn an_archived_repo_pr_leaves_the_inbox_even_with_a_task() {
     assert_eq!(st, 200, "kept for the task: {pr}");
 }
 
+/// A merged PR stays linked to its (done, even archived) task: listed with `state=all`, with
+/// the task in `task_ids`, so the task's PR link and "open on forge" keep working.
+#[tokio::test]
+async fn a_merged_pr_stays_linked_to_its_done_task() {
+    let e = setup().await;
+    let d = sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now());
+    e.forge.set_pr(d.clone());
+    e.poll().await;
+    let repo = e.add_repo().await;
+    let rid = orochi_core::RepoId(repo["repo"]["id"].as_str().unwrap().to_string());
+    let store = &e.state.store;
+    let mut new = orochi_store::NewTask::new(rid, "ship it", orochi_core::TaskKind::Work);
+    new.pr_number = Some(1);
+    let t = store.create_task(&new).await.unwrap();
+    let tid = t.id.as_str().to_string();
+    // Merged, and the task finished and archived (as after landing it).
+    store
+        .update_task(
+            &t.id,
+            &orochi_store::TaskPatch {
+                done_at: Some(Some(Utc::now())),
+                archived_at: Some(Some(Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    e.forge
+        .update_pr(&d.pr, |p| p.state = orochi_forge::PrState::Merged);
+    e.poll().await;
+    let (st, pr) = e.get("/api/prs/github/origin/proj/1").await;
+    assert_eq!(st, 200, "kept for the task: {pr}");
+    assert_eq!(pr["task_ids"], json!([tid]), "{pr}");
+    let (_, all) = e.get("/api/prs?state=all").await;
+    let row = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["number"] == 1)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(row["task_ids"], json!([tid]), "{all}");
+    let (_, open) = e.get("/api/prs").await;
+    assert!(open.as_array().unwrap().iter().all(|p| p["number"] != 1));
+}
+
 #[tokio::test]
 async fn open_review_task_checks_out_pr_head() {
     let e = setup().await;
