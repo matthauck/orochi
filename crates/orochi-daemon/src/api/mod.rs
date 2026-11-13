@@ -183,6 +183,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/tasks/{id}/transcript", get(tasks::transcript))
         .route("/api/tasks/{id}/turns", get(tasks::turns))
+        .route("/api/tasks/{id}/branches", get(tasks::branches))
         .route("/api/tasks/{id}/diff", get(diff::diff))
         .route("/api/tasks/{id}/file", get(diff::file))
         .route("/api/tasks/{id}/commits", get(diff::commits))

@@ -1721,3 +1721,27 @@ async fn subwork_state_is_saved_loaded_and_deleted_with_the_task() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn task_branches_upsert_keep_the_pr_and_sort_newest_first() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    let t0 = now();
+    let t1 = t0 + chrono::Duration::seconds(5);
+    let t2 = t0 + chrono::Duration::seconds(9);
+    s.record_task_branch(&t.id, "a", Some(4), &t0)
+        .await
+        .unwrap();
+    s.record_task_branch(&t.id, "b", None, &t1).await.unwrap();
+    // Seen again without a PR: the PR stays, last_seen moves.
+    s.record_task_branch(&t.id, "a", None, &t2).await.unwrap();
+    let v = s.task_branches(&t.id).await.unwrap();
+    assert_eq!(v.len(), 2);
+    assert_eq!((v[0].branch.as_str(), v[0].pr_number), ("a", Some(4)));
+    assert_eq!((v[0].first_seen, v[0].last_seen), (t0, t2));
+    assert_eq!((v[1].branch.as_str(), v[1].pr_number), ("b", None));
+    assert!(s.pr_touched_by_task(&repo.id, 4).await.unwrap());
+    assert!(!s.pr_touched_by_task(&repo.id, 5).await.unwrap());
+    s.delete_task_rows(&t.id).await.unwrap();
+    assert!(s.task_branches(&t.id).await.unwrap().is_empty());
+}

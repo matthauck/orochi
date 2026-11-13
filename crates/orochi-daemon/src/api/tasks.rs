@@ -327,6 +327,14 @@ pub async fn turns(
     Ok(Json(s.store.list_turns(&id).await?))
 }
 
+/// Branches the task's worktree has had checked out, and their PRs (related branches / PRs).
+pub async fn branches(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<crate::branches::TaskBranchView>>> {
+    Ok(Json(s.task_branch_views(&TaskId(id)).await?))
+}
+
 pub async fn snooze(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,

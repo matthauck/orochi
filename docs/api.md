@@ -438,6 +438,21 @@ Lines of one file on a diff side, used by the web diff's "expand context" rows. 
 
 `prompt` is the first non-empty line of the first user message (not withdrawn) sent since the previous turn was recorded, trimmed, at most 200 characters (cut on a character boundary, `…` appended when cut); omitted when there is none (e.g. a turn the agent started itself). `stats` is the diff `turn:n-1` -> `turn:n` (same shape as the diff response's `stats`), computed when the snapshot is taken; omitted when it could not be computed and for older turns. Both are also in the `turn_snapshotted` event.
 
+### `GET /api/tasks/:id/branches`
+Branches the task's worktree has had checked out ("related branches / PRs"), current first, then most recently seen first.
+
+```jsonc
+[
+  { "branch": "orochi/fix-retry", "pr_number": 56, "current": true,
+    "first_seen": "...", "last_seen": "...",
+    "pr": { "forge": "github", "owner": "acme", "repo": "widgets", "number": 56, "title": "...",
+            "state": "open|merged|closed", "draft": false, "html_url": "..." } },  // null until the forge has synced it
+  { "branch": "orochi/task-1a2b3c4d", "pr_number": null, "current": false, "first_seen": "...", "last_seen": "...", "pr": null }
+]
+```
+
+The linked PR follows the worktree's branch: at each turn end of a work task with a worktree (not review/triage, not detached HEAD) the daemon records the checked-out branch, and if a synced PR of that branch exists (open preferred, else merged; closed unmerged PRs do not count) and differs from `pr_number`, the task is relinked to it (`task_updated`; `pr_updated` for both PRs so their `task_ids` change). When the agent moved to another branch (not the default branch) that has no PR yet and the linked PR is known to have another head, `pr_number` is cleared; the ship-state check then looks for the new branch's PR as before (a PR URL in the transcript that the forge knows to be of another branch is ignored). The task's `branch` follows the checked-out branch too (never the default branch). PRs a task recorded are kept when they drop out of the forge searches, like linked ones. `404` unknown task.
+
 ### `GET /api/tasks/:id/commits`
 Commits of the task's worktree for the diff view's commit picker.
 ```json

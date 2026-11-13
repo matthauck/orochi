@@ -146,6 +146,16 @@ pub struct Task {
     pub seen_turn: Option<u32>,
 }
 
+/// A branch a task's worktree has had checked out (`GET /api/tasks/:id/branches`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskBranch {
+    pub branch: String,
+    /// The PR of this branch, when one was found (a synced PR, or the agent's own output).
+    pub pr_number: Option<u64>,
+    pub first_seen: Timestamp,
+    pub last_seen: Timestamp,
+}
+
 /// One harness process run for a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {

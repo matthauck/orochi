@@ -465,6 +465,16 @@ export interface Usage {
   cost_usd: number;
 }
 
+/** `GET /api/tasks/:id/branches`: a branch the task's worktree has had checked out, and its PR. */
+export interface TaskBranch {
+  branch: string;
+  pr_number: number | null;
+  current: boolean;
+  first_seen: string;
+  last_seen: string;
+  pr: { forge: string; owner: string; repo: string; number: number; title: string; state: PrState; draft: boolean; html_url: string } | null;
+}
+
 export interface TurnRecord {
   n: number;
   task_id: string;

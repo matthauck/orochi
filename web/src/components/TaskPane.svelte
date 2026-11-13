@@ -11,6 +11,7 @@
   import DiffView from './DiffView.svelte';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
+  import RelatedBranches from './RelatedBranches.svelte';
   import NotFound from './NotFound.svelte';
   import ReposView from './ReposView.svelte';
   import ForgeView from './ForgeView.svelte';
@@ -207,6 +208,7 @@
           {#key task.id}<DiffView {task} />{/key}
         {/if}
       {:else if linkedPr}
+        {#if task.kind !== 'review'}<RelatedBranches {task} />{/if}
         {#key `${task.id}|${linkedPr.forge}/${linkedPr.owner}/${linkedPr.repo}#${linkedPr.number}`}
           <svelte:boundary onerror={(e) => console.error('PR tab failed to render', e)}>
             <PrDetail ref={{ forge: linkedPr.forge, owner: linkedPr.owner, repo: linkedPr.repo, number: linkedPr.number }} embedded />
@@ -220,6 +222,7 @@
           </svelte:boundary>
         {/key}
       {:else}
+        {#if task.kind !== 'review'}<RelatedBranches {task} />{/if}
         <div class="state">{ui.loaded ? 'No pull request is linked to this task.' : 'Loading pull request…'}</div>
       {/if}
     </div>

@@ -1714,6 +1714,10 @@ impl Runner {
         let final_text = self.last_final.take();
         let tool_status = self.handle.take_tool_status();
         if st == AgentState::Idle {
+            // The linked PR follows the branch the worktree has checked out now.
+            if let Err(e) = self.state.follow_branch(&tid).await {
+                tracing::debug!(%tid, error = %e, "following the task's branch failed");
+            }
             if let Some(status) = self.apply_status(&tid, final_text, tool_status).await {
                 // `waiting` (on CI, a reviewer...) is not the user's turn: the session stays Idle.
                 if status == AgentStatus::NeedsInput {
@@ -1785,6 +1789,11 @@ impl Runner {
                     ..Default::default()
                 };
                 store.update_task(tid, &patch).await?;
+                if let Some(b) = status.branch.as_deref() {
+                    store
+                        .record_task_branch(tid, b, Some(n), &orochi_core::now())
+                        .await?;
+                }
                 has_pr = true;
             }
         }
@@ -1849,18 +1858,25 @@ impl Runner {
             }
             _ => None,
         });
-        if created.is_some() {
-            return created;
+        let found = created.or_else(|| {
+            entries.iter().rev().find_map(|e| match &e.kind {
+                TranscriptKind::ToolResult { summary, .. } => {
+                    orochi_core::last_pr_number_in_text(summary, &full)
+                }
+                TranscriptKind::AssistantText { text, .. } => {
+                    orochi_core::last_pr_number_in_text(text, &full)
+                }
+                _ => None,
+            })
+        })?;
+        // A PR the forge knows to be of another branch is an earlier branch's PR (the agent
+        // has switched branches since), not this one's.
+        if let Some(p) = self.state.repo_pr(repo, found).await {
+            if !p.head_ref.is_empty() && slot_branch.is_some_and(|b| b != p.head_ref) {
+                return None;
+            }
         }
-        entries.iter().rev().find_map(|e| match &e.kind {
-            TranscriptKind::ToolResult { summary, .. } => {
-                orochi_core::last_pr_number_in_text(summary, &full)
-            }
-            TranscriptKind::AssistantText { text, .. } => {
-                orochi_core::last_pr_number_in_text(text, &full)
-            }
-            _ => None,
-        })
+        Some(found)
     }
 
     /// End-of-turn verdict: the `set_status` tool's call if there was one (the final text is

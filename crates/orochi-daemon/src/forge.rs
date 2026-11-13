@@ -1295,6 +1295,15 @@ impl AppState {
         let Some(repo_id) = view.repo_id else {
             return false;
         };
+        // A PR some task worked on before switching to another branch.
+        if self
+            .store
+            .pr_touched_by_task(&repo_id, pr.number)
+            .await
+            .unwrap_or(true)
+        {
+            return true;
+        }
         match self.branch_tasks(pr, &repo_id).await {
             Ok(t) => !t.is_empty(),
             Err(_) => true,
@@ -1316,6 +1325,13 @@ impl AppState {
             };
             match self.store.update_task(&t.id, &patch).await {
                 Ok(_) => {
+                    if let Err(e) = self
+                        .store
+                        .record_task_branch(&t.id, &pr.head_ref, Some(pr.number), &now())
+                        .await
+                    {
+                        tracing::warn!(task = %t.id, error = %e, "recording the task branch failed");
+                    }
                     // The PR now exists: "ready for PR" becomes "waiting on review".
                     let no_pr = self
                         .store

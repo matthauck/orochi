@@ -4723,6 +4723,124 @@ async fn done_turn_detects_a_synced_pr_by_branch() {
     assert_eq!(v["ship_state"], "in_review", "{v}");
 }
 
+/// The linked PR follows the branch checked out in the task's worktree; every branch (and
+/// its PR) is listed by `GET /api/tasks/:id/branches`.
+#[tokio::test]
+async fn linked_pr_follows_the_worktree_branch() {
+    use orochi_core::Usage;
+    let turn = || {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: "ok\norochi-status: waiting — on review\n".into(),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ]
+    };
+    let e = setup_with(
+        FakeHarness::scripted(vec![turn(), turn(), turn(), turn()]),
+        1,
+    )
+    .await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let full = repo["repo"]["full_name"].as_str().unwrap().to_string();
+    let (owner, name) = full.split_once('/').unwrap();
+    let t = e.new_task(&rid, "work").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    let first = v["branch"].as_str().unwrap().to_string();
+    let pr = |number: u64, head: &str, state: orochi_core::PrState| orochi_store::PrRow {
+        pr: orochi_core::PullRequest {
+            forge: "github".into(),
+            owner: owner.to_string(),
+            repo: name.to_string(),
+            number,
+            title: format!("PR {number}"),
+            author: "me".into(),
+            my_role: orochi_core::PrRole::Author,
+            state,
+            draft: false,
+            review_state: orochi_core::ReviewDecision::None,
+            ci_state: orochi_core::CiState::None,
+            review_requested: false,
+            requested_teams: vec![],
+            html_url: format!("https://example.test/{full}/pull/{number}"),
+            head_sha: "abc".into(),
+            head_ref: head.to_string(),
+            base_ref: "main".into(),
+            last_activity: orochi_core::now(),
+            attention_since: None,
+            last_seen: None,
+            snoozed_until: None,
+            snooze_until_activity: false,
+        },
+        detail: json!({}),
+    };
+    let next = |n: u64| {
+        let (e, tid) = (&e, tid.clone());
+        async move {
+            let (st, _) = e
+                .post(&format!("/api/tasks/{tid}/messages"), json!({"text": "go"}))
+                .await;
+            assert_eq!(st, 202);
+            e.wait_turns(&tid, n).await
+        }
+    };
+    // The first branch's PR (merged meanwhile) is linked.
+    e.store
+        .upsert_pr_from_poll(&pr(55, &first, orochi_core::PrState::Merged), false)
+        .await
+        .unwrap();
+    let v = next(2).await;
+    assert_eq!(v["pr_number"], 55, "{v}");
+
+    // The agent switched to another branch that has an open PR: relinked, branch followed.
+    git(&slot, &["switch", "-q", "-c", "second"]);
+    e.store
+        .upsert_pr_from_poll(&pr(56, "second", orochi_core::PrState::Open), false)
+        .await
+        .unwrap();
+    let v = next(3).await;
+    assert_eq!(v["pr_number"], 56, "{v}");
+    assert_eq!(v["branch"], "second", "{v}");
+    let (_, pr56) = e.get(&format!("/api/prs/github/{owner}/{name}/56")).await;
+    assert_eq!(pr56["task_ids"], json!([tid]), "{pr56}");
+
+    // A third branch with no PR yet: the old link goes (it stays in the related list).
+    git(&slot, &["switch", "-q", "-c", "third"]);
+    let v = next(4).await;
+    assert!(v.get("pr_number").is_none_or(|p| p.is_null()), "{v}");
+    let (st, list) = e.get(&format!("/api/tasks/{tid}/branches")).await;
+    assert_eq!(st, 200, "{list}");
+    let rows: Vec<(String, Value, bool)> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["branch"].as_str().unwrap().to_string(),
+                r["pr_number"].clone(),
+                r["current"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("third".to_string(), Value::Null, true),
+            ("second".to_string(), json!(56), false),
+            (first.clone(), json!(55), false),
+        ],
+        "{list}"
+    );
+    assert_eq!(list[1]["pr"]["state"], "open", "{list}");
+    assert_eq!(list[2]["pr"]["state"], "merged", "{list}");
+}
+
 // ---- background repo clone ----
 
 async fn repo_json(e: &Env, id: &str) -> Option<Value> {

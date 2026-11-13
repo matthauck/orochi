@@ -8,6 +8,7 @@
 //! snake_case TEXT, JSON payloads are TEXT.
 
 mod audit;
+mod branches;
 mod comments;
 mod inbox;
 mod permissions;

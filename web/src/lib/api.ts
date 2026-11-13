@@ -11,6 +11,7 @@ import type {
   Decision,
   CommitsResponse,
   DiffResponse,
+  TaskBranch,
   ForgeEventItem,
   DrainStatus,
   ForgeStatus,
@@ -186,6 +187,8 @@ export interface Api {
   ): Promise<{ ok: boolean }>;
   inbox(): Promise<InboxItem[]>;
   turns(id: string): Promise<TurnRecord[]>;
+  /** Branches the task's worktree has had checked out, and their PRs (docs/api.md). */
+  taskBranches(id: string): Promise<TaskBranch[]>;
   diff(id: string, q?: DiffQuery): Promise<DiffResponse>;
   commits(id: string): Promise<CommitsResponse>;
   /** Lines of one file on a diff side (expand context). */
@@ -414,6 +417,7 @@ export function createHttpApi(): Api {
     decidePermission: (id, body) => req('POST', `/api/permissions/${id}`, body),
     inbox: () => req('GET', '/api/inbox'),
     turns: (id) => req('GET', `/api/tasks/${id}/turns`),
+    taskBranches: (id) => req('GET', `/api/tasks/${id}/branches`),
     fileLines: (id, q) => req('GET', `/api/tasks/${id}/file${qs({ path: q.path, rev: q.rev, start: q.start, end: q.end })}`),
     diff: (id, q = {}) => {
       const extra = (q.paths ?? []).map((p) => `&path=${encodeURIComponent(p)}`).join('');

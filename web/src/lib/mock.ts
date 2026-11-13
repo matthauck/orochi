@@ -943,6 +943,12 @@ export function createMockApi(): Api {
     },
     async inbox() { return inbox(); },
     async turns(tid) { get(tid); return turns[tid].map((x) => ({ ...x })); },
+    async taskBranches(tid) {
+      const t = get(tid);
+      if (!t.branch) return [];
+      const at = t.updated_at;
+      return [{ branch: t.branch, pr_number: t.pr_number, current: true, first_seen: t.created_at, last_seen: at, pr: null }];
+    },
     async diff(tid, q = {}) {
       const t = get(tid);
       const from = q.from ?? 'base';
