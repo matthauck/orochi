@@ -216,7 +216,8 @@ export interface Api {
   prRemoveReviewRequest(ref: PrRef, body: RemoveReviewRequestBody): Promise<PrView>;
   prSnooze(ref: PrRef, body: SnoozeBody): Promise<PrView>;
   prUnsnooze(ref: PrRef): Promise<PrView>;
-  prTask(ref: PrRef, req: { kind: 'review' | 'work'; prompt?: string }): Promise<TaskView>;
+  /** `blank`: start the session with no first message (it waits for the user's). */
+  prTask(ref: PrRef, req: { kind: 'review' | 'work'; prompt?: string; blank?: boolean }): Promise<TaskView>;
   listPeople(): Promise<Person[]>;
   /** My teams and their members (cached by the daemon; refreshed hourly). */
   teams(): Promise<Team[]>;

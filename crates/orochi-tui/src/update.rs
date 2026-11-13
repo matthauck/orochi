@@ -179,6 +179,8 @@ pub enum Effect {
     PrTask {
         key: PrKey,
         kind: &'static str,
+        /// Start with no first message (`space w`).
+        blank: bool,
     },
     PrSeen(PrKey),
     PollForge,
@@ -1448,7 +1450,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             if let Some(k) = m.pr_target() {
                 match active_pr_task(m, &k, orochi_core::TaskKind::Work) {
                     Some(t) => open_task(m, &t, fx),
-                    None => m.set_toast("no work session on this PR (space a starts one)", false),
+                    None => m.set_toast("no work session on this PR (space w starts one)", false),
                 }
             }
         }
@@ -1539,7 +1541,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             if let Some(t) = task_id {
                 if m.task(&t).is_some_and(|v| v.task.done_at.is_none()) {
                     m.set_toast(
-                        "task is still active: archive it first (space A), then delete",
+                        "task is still active: archive it first (space a), then delete",
                         true,
                     );
                 } else {
@@ -1751,7 +1753,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 buf: String::new(),
             }));
         }
-        "pr.review" | "pr.work" | "pr.address" => {
+        "pr.review" | "pr.work" | "pr.address" | "pr.workOn" => {
             if let Some(k) = m.pr_target() {
                 let id = if id == "pr.address" { "pr.work" } else { id };
                 pr_action(m, &k, id, fx);
@@ -1955,7 +1957,32 @@ pub fn active_pr_task(m: &Model, k: &PrKey, kind: orochi_core::TaskKind) -> Opti
         .map(|t| t.task.id.as_str().to_string())
 }
 
+/// The PR's unfinished, unarchived task of any kind (newest first): what `space w` reopens.
+pub fn any_active_pr_task(m: &Model, k: &PrKey) -> Option<String> {
+    let p = m.pr(k)?;
+    p.task_ids
+        .iter()
+        .filter_map(|id| m.tasks.get(id.as_str()))
+        .filter(|t| t.task.done_at.is_none() && t.task.archived_at.is_none())
+        .max_by_key(|t| t.task.created_at)
+        .map(|t| t.task.id.as_str().to_string())
+}
+
 fn pr_action(m: &mut Model, k: &PrKey, id: &str, fx: &mut Vec<Effect>) {
+    if id == "pr.workOn" {
+        match any_active_pr_task(m, k) {
+            Some(t) => {
+                open_task(m, &t, fx);
+                m.set_toast("opened the PR's running session", false);
+            }
+            None => fx.push(Effect::PrTask {
+                key: k.clone(),
+                kind: "work",
+                blank: true,
+            }),
+        }
+        return;
+    }
     let kind = match id {
         "pr.review" => Some(("review", orochi_core::TaskKind::Review)),
         "pr.work" => Some(("work", orochi_core::TaskKind::Work)),
@@ -1970,6 +1997,7 @@ fn pr_action(m: &mut Model, k: &PrKey, id: &str, fx: &mut Vec<Effect>) {
             None => fx.push(Effect::PrTask {
                 key: k.clone(),
                 kind: name,
+                blank: false,
             }),
         }
         return;
@@ -2828,6 +2856,33 @@ pub(crate) mod tests {
         assert_eq!(active_pr_task(&m, &k, TaskKind::Review), None);
     }
 
+    #[test]
+    fn pr_work_on_opens_any_running_session_or_starts_a_blank_one() {
+        let mut m = sample_model();
+        let k = PrKey::new("github", "acme", "widgets", 42);
+        let i = m.prs.iter().position(|p| pr_key(p) == k).unwrap();
+        m.prs[i].task_ids = vec![];
+        let mut fx = vec![];
+        pr_action(&mut m, &k, "pr.workOn", &mut fx);
+        assert!(
+            fx.iter().any(|e| matches!(
+                e,
+                Effect::PrTask {
+                    kind: "work",
+                    blank: true,
+                    ..
+                }
+            )),
+            "no session yet: start a blank one"
+        );
+        // A running review session counts too: no review / work distinction.
+        m.tasks.get_mut("T2").unwrap().task.kind = TaskKind::Review;
+        m.prs[i].task_ids = vec!["T2".into()];
+        let mut fx = vec![];
+        pr_action(&mut m, &k, "pr.workOn", &mut fx);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::PrTask { .. })));
+    }
+
     fn focus_pr0(m: &mut Model) -> PrKey {
         let k = pr_key(&m.prs[0]);
         let tid = m.tasks.keys().next().unwrap().to_string();
@@ -3256,7 +3311,7 @@ pub(crate) mod tests {
     #[test]
     fn archive_conflict_asks_to_force() {
         let mut m = sample_model();
-        let fx = press(&mut m, "space A");
+        let fx = press(&mut m, "space a");
         assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
         update(
             &mut m,
@@ -3840,7 +3895,7 @@ pub(crate) mod tests {
         press(&mut m, "enter");
         let fx = cmd(&mut m, "task.delete");
         assert!(fx.is_empty(), "delete is not offered while active: {fx:?}");
-        let fx = press(&mut m, "space A");
+        let fx = press(&mut m, "space a");
         assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
     }
 
@@ -3849,13 +3904,13 @@ pub(crate) mod tests {
         let mut m = sample_model();
         finish(&mut m, "T1", false);
         press(&mut m, "enter");
-        let fx = press(&mut m, "space A");
+        let fx = press(&mut m, "space a");
         assert!(matches!(&fx[..], [Effect::Archive { task: t, force: false }] if t == "T1"));
         let fx = cmd(&mut m, "task.delete");
         assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));
         finish(&mut m, "T1", true);
-        // `space A` toggles: an archived task is unarchived.
-        let fx = press(&mut m, "space A");
+        // `space a` toggles: an archived task is unarchived.
+        let fx = press(&mut m, "space a");
         assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));
         let fx = cmd(&mut m, "task.unarchive");
         assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));

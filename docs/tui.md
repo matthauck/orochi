@@ -68,7 +68,7 @@ Keys are Helix-flavored and use the same command ids and the same scheme as the 
 | `space space`, `ctrl-k` | palette (`>` commands, `#` PRs; tasks and repos fuzzy) |
 | `space t` / `space p` | task finder / PR finder |
 | `space r` `m` `M` `e` | rename the task (one-line input; `enter` saves; inside the message box `ctrl-r` keeps the draft and renames), permission mode, model, effort |
-| `space a` / `space v` | PR contexts only (the list cursor on a PR row; an open task's linked PR does not count): address feedback (opens the running work session, else starts one; offered only on my own PR or one that already has a running work task) / review session |
+| `space w` | PR contexts only (the list cursor on a PR row; an open task's linked PR does not count): work on this PR: opens the PR's running session (review or work), else starts one on the PR head with no first message, for you to type. Review and address feedback are palette commands (`pr.review`, `pr.address`) |
 | `space a` / `space d` | Repos view: add a repo (one-line remote URL input, `POST /api/repos`) / discover repos |
 | `space c` / `space n` | pending comment tray / overall note |
 | `right` | on a PR: open its work session (in the PR card too); `left` goes back |
@@ -77,7 +77,7 @@ Keys are Helix-flavored and use the same command ids and the same scheme as the 
 | `i` | message the agent (`enter` sends or queues; `alt-enter` steers now, on an empty draft it steers every queued message; while the agent runs the first `esc` interrupts: queued messages come back into the input after your draft, or, with nothing queued and no answer yet, your last prompt does; a second `esc` leaves and keeps the draft; `ctrl-c` also interrupts; `←` in an empty input leaves it) |
 | `y` `Y` `x` | approve, approve and remember, deny the permission |
 | `ctrl-c` | interrupt (never quits) |
-| `space A` | archive (stops the agent, frees the worktree; asks to force on a 409), or unarchive when the task is already archived (`task.archiveToggle`) |
+| `space a` | archive (stops the agent, frees the worktree; asks to force on a 409), or unarchive when the task is already archived (`task.archiveToggle`) |
 | `space s` | snooze |
 | `[t ]t [f ]f [h ]h` | diff turn / file / hunk navigation |
 | `o` / `w` | open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI) / open in the web client |

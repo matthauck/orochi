@@ -446,13 +446,14 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             .await?;
             note(&format!("updated tags for @{login}"))
         }
-        Effect::PrTask { key, kind } => {
+        Effect::PrTask { key, kind, blank } => {
+            let body = if blank {
+                json!({"kind": kind, "blank": true})
+            } else {
+                json!({"kind": kind})
+            };
             let v = env
-                .send(
-                    "POST",
-                    &format!("{}/task", pr_path(&key)),
-                    Some(json!({"kind": kind})),
-                )
+                .send("POST", &format!("{}/task", pr_path(&key)), Some(body))
                 .await?;
             Ok(vec![Msg::TaskCreated(Box::new(serde_json::from_value(v)?))])
         }

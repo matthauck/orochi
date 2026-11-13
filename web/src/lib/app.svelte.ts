@@ -1,7 +1,7 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
 import { isQuestionTool } from './questions';
-import { activePrTask, withTask } from './prtasks';
+import { activePrTask, anyActivePrTask, withTask } from './prtasks';
 import { createInflight } from './inflight';
 import { checkWebBuild } from './webbuild';
 import { cleanTitle } from './rename';
@@ -936,6 +936,33 @@ export async function openOrStartPrTask(ref: PrRef, kind: 'review' | 'work') {
     return t;
   }
   return startPrTask(ref, kind);
+}
+
+/**
+ * `space w`: open the PR's unfinished session (review or work), else start a session on the PR
+ * head with no first message and put the cursor in the composer.
+ */
+export async function workOnPr(ref: PrRef) {
+  const open = anyActivePrTask(prFor(ref), store.tasks);
+  if (open) {
+    openTask(open.id);
+    setTab('transcript');
+    return open;
+  }
+  const t = await guard(api.prTask(ref, { kind: 'work', blank: true }));
+  if (t) {
+    store.tasks[t.id] = t;
+    const k = prKey(ref);
+    const cur = store.prs[k];
+    if (cur) store.prs[k] = withTask(cur, t.id);
+    toast('PR session started; type your first message');
+    openTask(t.id);
+    setTab('transcript');
+    ui.focus = 'pane';
+    ui.mobilePane = true;
+    ui.composerTick++;
+  }
+  return t;
 }
 
 export async function startPrTask(ref: PrRef, kind: 'review' | 'work', prompt?: string) {

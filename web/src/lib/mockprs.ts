@@ -430,9 +430,9 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       const dup = Object.values(deps.tasks).find((t) => !t.done_at && t.pr_number === p.v.number && t.repo_id === repo.id && t.kind === req.kind);
       if (dup) throw new ApiError(409, 'conflict', `task ${dup.id} already covers this PR`);
       const title = req.kind === 'review' ? `Review ${p.v.owner}/${p.v.repo}#${p.v.number}: ${p.v.title}` : `PR ${p.v.owner}/${p.v.repo}#${p.v.number}: ${p.v.title}`;
-      const prompt = req.prompt || (req.kind === 'review'
-        ? `Review PR #${p.v.number} (${p.v.title}) against ${p.v.base_ref}. Produce review findings; do not modify files or post anything.`
-        : `Continue work on PR #${p.v.number} and address review feedback.`);
+      if (req.blank && req.prompt) throw new ApiError(400, 'bad_request', '`blank` starts without a first message; drop `prompt` or `blank`');
+      const url = p.v.html_url;
+      const prompt = req.blank ? '' : req.prompt || (req.kind === 'review' ? `Review this PR: ${url}` : `Consider reviewer feedback in this PR: ${url}`);
       const t = deps.startTask(req.kind, title, repo.id, p.v.number, prompt);
       emitPr(p);
       return t;

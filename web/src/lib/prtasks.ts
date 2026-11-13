@@ -17,6 +17,11 @@ export function activePrTask(p: PrView | null, tasks: Record<string, TaskView>, 
   return tasksForPr(p, tasks).find((t) => t.kind === kind && !t.done_at) ?? null;
 }
 
+/** The PR's unfinished session of any kind (newest first): what `space w` reopens. */
+export function anyActivePrTask(p: PrView | null, tasks: Record<string, TaskView>): TaskView | null {
+  return tasksForPr(p, tasks).find((t) => !t.done_at) ?? null;
+}
+
 export const sessionKindLabel = (t: TaskView): string => (t.kind === 'review' ? 'Review' : 'Work');
 
 /**

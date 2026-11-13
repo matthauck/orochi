@@ -79,6 +79,12 @@ pub static COMMANDS: &[Command] = &[
     ),
     c("pr.openWork", "PR: open its work session", "PR"),
     l("pr.address", "PR: address feedback", "Address PR", "PR"),
+    l(
+        "pr.workOn",
+        "PR: work on this PR (open its session, or start one with no first message)",
+        "Work on PR",
+        "PR",
+    ),
     c("view.toggleList", "Hide / show the list", "View"),
     c("view.listNarrower", "Narrower list pane", "View"),
     c("view.listWider", "Wider list pane", "View"),
@@ -116,7 +122,7 @@ pub static COMMANDS: &[Command] = &[
     ),
     l("task.rename", "Rename task", "Rename", "Task"),
     l("task.archive", "Archive task", "Archive", "Task"),
-    // Bound to `space A`: archives, or unarchives an archived task.
+    // Bound to `space a`: archives, or unarchives an archived task.
     Command {
         label: Some("Archive / unarchive"),
         ..h("task.archiveToggle", "Archive / unarchive task", "Task")
@@ -346,7 +352,7 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),
         "pr.openWork" | "pr.forge" => m.pr_target().is_some(),
         // PR contexts only: the list cursor on a PR row (not an open task's linked PR).
-        "pr.review" | "pr.work" => m.pr_in_context().is_some(),
+        "pr.review" | "pr.work" | "pr.workOn" => m.pr_in_context().is_some(),
         // Address feedback only on my own PR, or when a running work task already exists (then it reopens it).
         "pr.address" => m.pr_in_context().is_some_and(|p| {
             p.pr.my_role == orochi_core::PrRole::Author

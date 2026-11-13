@@ -172,7 +172,7 @@ describe('space = pickers and actions', () => {
   it('pickers and the actions on the thing in front of you', () => {
     const want: Record<string, string> = {
       space: 'palette.open', t: 'palette.tasks', p: 'palette.prs', r: 'task.rename', m: 'task.set_mode', M: 'task.set_model',
-      E: 'task.set_effort', a: 'pr.address', v: 'pr.review', c: 'comments.tray', n: 'comments.note',
+      E: 'task.set_effort', w: 'pr.workOn', a: 'task.archiveToggle', c: 'comments.tray', n: 'comments.note',
     };
     for (const [key, command] of Object.entries(want)) expect(feedSeq(['list'], 'space', key), key).toMatchObject({ command });
   });
@@ -180,18 +180,20 @@ describe('space = pickers and actions', () => {
 
 describe('removed bindings stay removed', () => {
   it('are palette-only now', () => {
-    const gone = ['g b', 'space i', 'space b', 'space l', 'space o', 'space u', 'space R', 'g a', 'U', 'X', 'S', 'g R', 'z a', 'g d', 'g x', '*', 'm', 'ctrl-r'];
+    const gone = ['g b', 'space i', 'space b', 'space l', 'space o', 'space u', 'space R', 'space A', 'space v', 'g a', 'U', 'X', 'S', 'g R', 'z a', 'g d', 'g x', '*', 'm', 'ctrl-r'];
     const have = new Set(DEFAULT_BINDINGS.map((b) => b.keys));
     for (const k of gone) expect(have.has(k), k).toBe(false);
     expect(DEFAULT_BINDINGS.some((b) => b.command === 'prs.table')).toBe(false);
+    // Review / address feedback are palette commands; `space w` is the one PR session key.
+    expect(DEFAULT_BINDINGS.some((b) => b.command === 'pr.review' || b.command === 'pr.address')).toBe(false);
   });
-  it('y / x stay permission keys, archive moved to space A', () => {
+  it('y / x stay permission keys, archive is space a', () => {
     expect(m().feed('y', ['list'])).toMatchObject({ kind: 'match', command: 'permission.allow' });
     expect(m().feed('x', ['pane'])).toMatchObject({ kind: 'match', command: 'permission.deny' });
     expect(m().feed('A').kind).toBe('none');
     const k = m();
     k.feed('space');
-    expect(k.feed('A')).toMatchObject({ command: 'task.archiveToggle' });
+    expect(k.feed('a')).toMatchObject({ command: 'task.archiveToggle' });
   });
 });
 

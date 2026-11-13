@@ -593,11 +593,16 @@ export function createMockApi(): Api {
     emit, repos, tasks,
     startTask(kind, title, repoId, prNumber, prompt) {
       const tid = id('T');
-      mkTask(tid, title, repoId, kind === 'review' ? `me/review-pr-${prNumber}` : `me/pr-${prNumber}`, 'agent', 'running', 0, { kind, pr_number: prNumber });
+      const blank = !prompt;
+      mkTask(tid, title, repoId, kind === 'review' ? `me/review-pr-${prNumber}` : `me/pr-${prNumber}`, blank ? 'me' : 'agent', blank ? 'idle' : 'running', 0, { kind, pr_number: prNumber });
       versions[tid] = { '0': {}, live: {} };
       emit({ type: 'task_updated', task: { ...tasks[tid] } });
-      push(tid, { type: 'user_message', text: prompt, queued: false });
-      void startSim(tid, prompt);
+      if (blank) {
+        push(tid, { type: 'system', level: 'info', text: 'started without a first message; the session waits for yours' });
+      } else {
+        push(tid, { type: 'user_message', text: prompt, queued: false });
+        void startSim(tid, prompt);
+      }
       const t0 = { ...tasks[tid] };
       return t0;
     },

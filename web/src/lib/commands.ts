@@ -5,7 +5,7 @@ import {
   api, cancelEditor, currentTask, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
-  sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask,
+  sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
@@ -285,7 +285,7 @@ export const COMMANDS: Command[] = [
   { id: 'task.set_model', title: 'Task: set model…', label: 'Model', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
   { id: 'task.set_effort', title: 'Task: set effort…', label: 'Effort', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
   { id: 'task.archive', title: 'Archive task', label: 'Archive', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
-  // Bound to `space A`: archives, or unarchives an archived task (the two plain commands are for the palette).
+  // Bound to `space a`: archives, or unarchives an archived task (the two plain commands are for the palette).
   { id: 'task.archiveToggle', title: 'Archive / unarchive task', label: 'Archive / unarchive', category: 'Task', hidden: true, when: () => !!targetTask(), run: () => { const t = targetTask(); if (t) void (t.archived_at ? unarchiveTask(t.id) : archiveTask(t.id)); } },
   { id: 'task.unarchive', title: 'Unarchive task', label: 'Unarchive', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
   { id: 'task.delete', title: 'Delete task permanently…', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },
@@ -306,6 +306,7 @@ export const COMMANDS: Command[] = [
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'config.reload', title: 'Reload config', category: 'Config', run: () => void reloadConfig() },
   { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },
+  { id: 'pr.workOn', title: 'PR: work on this PR (open its session, or start one with no first message)', label: 'Work on PR', category: 'PR', when: () => !!currentPr(), run: () => void workOnPr(currentPr()!) },
   { id: 'pr.review', title: 'PR: review (open or start session)', label: 'Review PR', category: 'PR', when: () => !!currentPr(), run: () => void openOrStartPrTask(currentPr()!, 'review') },
   { id: 'pr.review.new', title: 'PR: start another review task', category: 'PR', when: () => !!currentPr(), run: () => void startPrTask(currentPr()!, 'review') },
   { id: 'pr.address', title: 'PR: address feedback', label: 'Address PR', category: 'PR', when: () => canAddressPr(currentPr(), store.tasks), run: () => void openOrStartPrTask(currentPr()!, 'work') },
