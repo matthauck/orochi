@@ -5693,11 +5693,13 @@ async fn drain_holds_rule_messages_but_not_user_ones() {
         e.fake.sent().iter().any(|s| s == "rule says hi")
     })
     .await;
-    let m = user_messages(&e, &tid).await;
-    assert!(
-        m.contains(&("rule says hi".to_string(), false, false)),
-        "{m:?}"
-    );
+    // The transcript entry stops reading "queued" just after the agent gets it.
+    wait_for("held message marked delivered", || async {
+        user_messages(&e, &tid)
+            .await
+            .contains(&("rule says hi".to_string(), false, false))
+    })
+    .await;
 }
 
 /// A held message survives a clean restart and is delivered by `recover`; a steered agent
