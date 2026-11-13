@@ -665,3 +665,52 @@ do = { notify = { title = "re-review", body = "x" } }
         .unwrap();
     assert_eq!(f.len(), 1);
 }
+
+#[tokio::test]
+async fn a_steady_stream_of_pushes_fires_the_rule_at_its_max_wait() {
+    let rules = r#"
+[[rule]]
+name = "rereview"
+on = "PushedToPr"
+debounce_secs = 1
+when = { role = "reviewer" }
+do = { notify = { title = "re-review", body = "x" } }
+"#;
+    let e = setup_full(
+        octobot_cfg(0, 3600, &[]),
+        false,
+        Duration::from_secs(30),
+        Some(rules),
+    )
+    .await;
+    e.forge.inner.set_pr(pr("acme", 1));
+    e.state.poll_forge(&e.rt).await;
+    // A push every 300ms, each a new head: the 1s quiet period never comes, but the rule still
+    // fires at the latest 4 × 1s after the first push event.
+    let started = std::time::Instant::now();
+    let mut fired_after = None;
+    let mut n = 0u32;
+    while started.elapsed() < Duration::from_secs(9) {
+        n += 1;
+        e.forge.inner.update_pr(&PrRef::new("acme", "r", 1), |d| {
+            d.head_sha = format!("push{n}");
+            d.updated_at = Utc::now() + chrono::Duration::seconds(i64::from(n));
+        });
+        e.change_action("acme", 1, Kind::PullRequest, "synchronize");
+        let f = e
+            .state
+            .store
+            .list_firings(Some("rereview"), 10)
+            .await
+            .unwrap();
+        if !f.is_empty() {
+            fired_after = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let after = fired_after.expect("the rule fired despite the stream of pushes");
+    // First event after the hint's coalescing (max 0.4s here), then at most 4s.
+    assert!(after >= Duration::from_secs(3), "{after:?}");
+    assert!(after < Duration::from_millis(5500), "{after:?}");
+}

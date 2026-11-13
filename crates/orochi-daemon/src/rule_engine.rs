@@ -19,6 +19,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// A debounced rule fires at the latest this many times its `debounce_secs` after the first
+/// matching event, however often new ones keep arriving.
+const DEBOUNCE_MAX_FACTOR: u32 = 4;
+
 /// A normalized forge event with the context rules need.
 #[derive(Debug, Clone)]
 pub struct ForgeNote {
@@ -322,22 +326,38 @@ impl AppState {
     }
 
     /// Hold a matching event until the PR has been quiet for the rule's `debounce_secs`, then
-    /// fire once with the latest event (a burst of reviews or pushes becomes one action).
+    /// fire once with the latest event (a burst of reviews or pushes becomes one action). A
+    /// steady stream of events cannot hold it forever: it fires at most
+    /// [`DEBOUNCE_MAX_FACTOR`] × `debounce_secs` after the first one.
     fn debounce_rule(self: &Arc<Self>, r: &CompiledRule, n: &ForgeNote) {
         let key = format!("{}|{}", r.name, n.key);
-        let due = tokio::time::Instant::now() + Duration::from_secs(r.debounce_secs);
-        let first = lock(&self.rule_pending)
-            .insert(key.clone(), (n.clone(), due))
-            .is_none();
+        let now = tokio::time::Instant::now();
+        let quiet = Duration::from_secs(r.debounce_secs);
+        let first = {
+            let mut pending = lock(&self.rule_pending);
+            match pending.get_mut(&key) {
+                Some((note, due, cap)) => {
+                    // The waiting task picks up the newer event and deadline.
+                    *note = n.clone();
+                    *due = (now + quiet).min(*cap);
+                    false
+                }
+                None => {
+                    let cap = now + quiet * DEBOUNCE_MAX_FACTOR;
+                    pending.insert(key.clone(), (n.clone(), now + quiet, cap));
+                    true
+                }
+            }
+        };
         if !first {
-            return; // the waiting task picks up the newer event and deadline
+            return;
         }
         let me = self.clone();
         let name = r.name.clone();
         let mut stop = self.shutdown.subscribe();
         tokio::spawn(async move {
             loop {
-                let Some(due) = lock(&me.rule_pending).get(&key).map(|(_, d)| *d) else {
+                let Some(due) = lock(&me.rule_pending).get(&key).map(|(_, d, _)| *d) else {
                     return;
                 };
                 if due <= tokio::time::Instant::now() {
@@ -348,7 +368,7 @@ impl AppState {
                     _ = async { let _ = stop.wait_for(|v| *v).await; } => return,
                 }
             }
-            let Some((note, _)) = lock(&me.rule_pending).remove(&key) else {
+            let Some((note, _, _)) = lock(&me.rule_pending).remove(&key) else {
                 return;
             };
             // The rule may have been edited, disabled or removed while we waited.

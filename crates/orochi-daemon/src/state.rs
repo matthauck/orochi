@@ -98,9 +98,17 @@ pub struct AppState {
     /// Loaded `rules.toml` (M4); empty until [`AppState::reload_rules`].
     pub(crate) rules: Mutex<Arc<crate::rule_engine::RuleSet>>,
     /// Feed of forge events to the rule engine, once started.
-    /// Debounced rule firings waiting for a quiet period: key `rule|PR` -> (latest event, due).
+    /// Debounced rule firings waiting for a quiet period: key `rule|PR` -> (latest event, due,
+    /// latest allowed due: the cap from the first event).
     pub(crate) rule_pending: Mutex<
-        std::collections::HashMap<String, (crate::rule_engine::ForgeNote, tokio::time::Instant)>,
+        std::collections::HashMap<
+            String,
+            (
+                crate::rule_engine::ForgeNote,
+                tokio::time::Instant,
+                tokio::time::Instant,
+            ),
+        >,
     >,
     pub(crate) rule_tx:
         Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::rule_engine::ForgeNote>>>,

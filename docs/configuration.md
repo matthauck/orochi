@@ -152,7 +152,7 @@ review = "Review this PR"                        # what "Start review" sends; ""
 respond = "Consider reviewer feedback in this PR"
 re_review = "Re-review this PR"
 ci_finished = "CI finished on this PR"           # CI done on a PR whose agent said `waiting`
-debounce_secs = 120                     # quiet period: a burst of reviews / pushes on one PR becomes one message
+debounce_secs = 30                      # quiet period: a burst of reviews / pushes on one PR becomes one message (fires at most 4x this after the first)
 ```
 
 `respond`, `re_review` and `ci_finished` become three built-in rules, listed (and toggled) in the Rules view with a `built-in` badge:

@@ -141,7 +141,7 @@ pub struct PrCommandsConfig {
     /// task by itself.
     pub ci_finished: String,
     /// Quiet period before a built-in rule acts: a burst of reviews or pushes on one PR becomes
-    /// one message.
+    /// one message. A steady stream fires at the latest 4 × this after the first event.
     pub debounce_secs: u64,
 }
 
@@ -153,7 +153,7 @@ impl Default for PrCommandsConfig {
             respond: "Consider reviewer feedback in this PR".into(),
             re_review: "Re-review this PR".into(),
             ci_finished: "CI finished on this PR".into(),
-            debounce_secs: 120,
+            debounce_secs: 30,
         }
     }
 }
@@ -516,7 +516,7 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # respond = "Consider reviewer feedback in this PR"
 # re_review = "Re-review this PR"
 # ci_finished = "CI finished on this PR"
-# debounce_secs = 120
+# debounce_secs = 30
 "##;
 
 fn home() -> PathBuf {
@@ -724,7 +724,7 @@ ci_failed = false
                 && !d.re_review.contains("{{")
                 && !d.ci_finished.contains("{{")
         );
-        assert_eq!(d.debounce_secs, 120);
+        assert_eq!(d.debounce_secs, 30);
         let c = Config::from_toml("[pr_commands]\nrespond = \"\"\ndebounce_secs = 5").unwrap();
         assert!(c.pr_commands.respond.is_empty());
         assert_eq!(c.pr_commands.re_review, "Re-review this PR");
