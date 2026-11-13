@@ -2,7 +2,7 @@ use super::{parse_body, parse_body_or_empty};
 use crate::error::ApiResult;
 use crate::state::AppState;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use orochi_core::{Repo, RepoId, Slot};
@@ -34,11 +34,27 @@ pub async fn add(
     ))
 }
 
+#[derive(Deserialize, Default)]
+pub struct RemoveQuery {
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    delete_files: bool,
+}
+
 pub async fn remove(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<RemoveQuery>,
 ) -> ApiResult<StatusCode> {
-    s.remove_failed_repo(&RepoId(id)).await?;
+    s.remove_repo(
+        &RepoId(id),
+        crate::repos::RemoveRepo {
+            force: q.force,
+            delete_files: q.delete_files,
+        },
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

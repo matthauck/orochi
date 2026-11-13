@@ -5020,9 +5020,11 @@ async fn failed_clone_can_be_retried_and_removed() {
     let (_, slots) = e.get(&format!("/api/repos/{id}/slots")).await;
     assert_eq!(slots.as_array().unwrap().len(), 2);
 
-    // Only a failed clone can be removed.
+    // A ready repo without tasks can be removed too; its clone stays on disk by default.
     let (st, v) = e.req("DELETE", &format!("/api/repos/{id}"), None).await;
-    assert_eq!(st, 409, "{v}");
+    assert_eq!(st, 204, "{v}");
+    assert!(repo_json(&e, &id).await.is_none());
+    assert!(root.join(".bare").exists(), "files are kept unless asked");
 
     // A failed one can (and its partial dir goes away).
     let bad2 = e._tmp.path().join("bogus2").join("proj");
@@ -5048,6 +5050,41 @@ async fn failed_clone_can_be_retried_and_removed() {
     assert!(removed, "no repo_removed event");
     let (st, _) = e.req("DELETE", &format!("/api/repos/{id2}"), None).await;
     assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn removing_a_repo_refuses_live_tasks_and_keeps_files_unless_asked() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let done = finished_task(&e, &rid, "finished one", false, false).await;
+    let did = done["id"].as_str().unwrap().to_string();
+    // A task that is not archived blocks the removal.
+    let (st, v) = e.req("DELETE", &format!("/api/repos/{rid}"), None).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("not archived"), "{v}");
+    let (st, _) = e
+        .post(&format!("/api/tasks/{did}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200);
+    // Archived tasks are deleted with the repo only when forced.
+    let (st, v) = e.req("DELETE", &format!("/api/repos/{rid}"), None).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("force"), "{v}");
+    // Forced, with delete_files: the archived task and the clone (inside repos_root) go too.
+    let (st, _) = e
+        .req(
+            "DELETE",
+            &format!("/api/repos/{rid}?force=true&delete_files=true"),
+            None,
+        )
+        .await;
+    assert_eq!(st, 204);
+    assert!(repo_json(&e, &rid).await.is_none());
+    let (st, _) = e.get(&format!("/api/tasks/{did}")).await;
+    assert_eq!(st, 404);
+    assert!(!root.exists(), "delete_files removes the clone");
 }
 
 #[tokio::test]

@@ -1464,13 +1464,25 @@ function upsertRepo(repo: Repo) {
   else store.repos.push(repo);
 }
 /** Remove a repo whose clone failed. */
-export async function removeRepo(id: string) {
+/** Unregister a repo (`DELETE /api/repos/:id`). Resolves `'needs_force'` (with the daemon's
+ * message) when only archived tasks stand in the way, so the caller can ask again. */
+export async function removeRepo(
+  id: string,
+  opts: { force?: boolean; delete_files?: boolean } = {},
+): Promise<{ ok: true } | { ok: false; needsForce?: string }> {
   const r = store.repos.find((x) => x.id === id);
-  const ok = await guard(api.deleteRepo(id).then(() => true));
-  if (ok) {
-    store.repos = store.repos.filter((x) => x.id !== id);
-    toast(`Removed ${r ? repoLabel(r) : 'repo'}`);
+  try {
+    await api.deleteRepo(id, opts);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && !opts.force && /archived task/.test(e.message)) {
+      return { ok: false, needsForce: e.message };
+    }
+    toast(errMsg(e), 'error');
+    return { ok: false };
   }
+  store.repos = store.repos.filter((x) => x.id !== id);
+  toast(`Removed ${r ? repoLabel(r) : 'repo'}${opts.delete_files ? ' and deleted its files' : ''}`);
+  return { ok: true };
 }
 function onRepoReady(repo: Repo) {
   toast(`${repoLabel(repo)} is cloned and ready`, 'info', { sticky: true, action: { label: 'New task', run: () => startNewTask(repo.id) } });

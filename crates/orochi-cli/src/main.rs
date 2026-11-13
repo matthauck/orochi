@@ -292,6 +292,18 @@ enum RepoCommand {
     },
     /// List registered repos.
     List,
+    /// Unregister a repo. Refused while it has tasks that are not archived. Its clone stays on
+    /// disk unless --delete-files.
+    Remove {
+        /// Repo name, owner/name or id.
+        repo: String,
+        /// Also delete the repo's archived tasks (otherwise refused when it has any).
+        #[arg(long)]
+        force: bool,
+        /// Also delete the clone directory under repos_root.
+        #[arg(long)]
+        delete_files: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1060,6 +1072,20 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
                 v["repo"]["id"].as_str().unwrap_or("?"),
                 v["repo"]["root_path"].as_str().unwrap_or("?"),
             );
+        }
+        RepoCommand::Remove {
+            repo,
+            force,
+            delete_files,
+        } => {
+            let id = resolve_repo(&client, &repo).await?;
+            let path = format!("/api/repos/{id}?force={force}&delete_files={delete_files}");
+            client.call("DELETE", &path, None).await?;
+            if delete_files {
+                println!("removed {repo} ({id}) and deleted its files");
+            } else {
+                println!("removed {repo} ({id}); its clone is still on disk");
+            }
         }
         RepoCommand::List => {
             let v = client.call("GET", "/api/repos", None).await?;

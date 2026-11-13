@@ -699,10 +699,18 @@ export function createMockApi(): Api {
       clones[r.id] = simulateClone(r, /fail/.test(url));
       return { repo: { ...r }, slots: [] };
     },
-    async deleteRepo(rid) {
+    async deleteRepo(rid, opts) {
       const r = repos.find((x) => x.id === rid);
       if (!r) throw new ApiError(404, 'not_found', 'no such repo');
-      if (r.clone?.state !== 'failed') throw new ApiError(409, 'conflict', 'only a failed clone can be removed');
+      if (r.clone?.state === 'cloning') throw new ApiError(409, 'conflict', 'the repo is still cloning; wait for it to finish');
+      const own = Object.values(tasks).filter((t) => t.repo_id === rid);
+      const live = own.filter((t) => !t.archived_at).length;
+      if (live) throw new ApiError(409, 'conflict', `the repo has ${live} task${live === 1 ? '' : 's'} that are not archived; archive or delete them first`);
+      if (own.length && !opts?.force) throw new ApiError(409, 'conflict', `the repo has ${own.length} archived tasks; removing it deletes them (pass force)`);
+      for (const t of own) {
+        delete tasks[t.id];
+        emit({ type: 'task_removed', task_id: t.id });
+      }
       repos.splice(repos.indexOf(r), 1);
       emit({ type: 'repo_removed', repo_id: rid });
     },

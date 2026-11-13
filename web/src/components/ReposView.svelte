@@ -30,6 +30,24 @@
     adding = true;
     queueMicrotask(() => urlInput?.focus());
   }
+  // Inline confirmation of a Remove: which repo, and the daemon's reason when only archived
+  // tasks stand in the way (removing then deletes them).
+  let confirming = $state<string | null>(null);
+  let needsForce = $state<string | null>(null);
+  let removing = $state(false);
+  function askRemove(id: string) {
+    confirming = id;
+    needsForce = null;
+  }
+  async function doRemove(id: string, delete_files: boolean) {
+    removing = true;
+    const r = await removeRepo(id, { delete_files, force: needsForce !== null });
+    removing = false;
+    if (r.ok) confirming = null;
+    else if (r.needsForce) needsForce = r.needsForce;
+    else confirming = null;
+  }
+
   async function discover() {
     discovering = true;
     await discoverRepos();
@@ -90,9 +108,28 @@
           <CloneChip repo={r.repo} />
         {:else if failed}
           <button class="ghost" onclick={() => void addRepo(r.repo.remote_url)}>Retry</button>
-          <button class="ghost danger" onclick={() => void removeRepo(r.repo.id)}>Remove</button>
+          <button class="ghost danger" onclick={() => askRemove(r.repo.id)}>Remove</button>
+        {:else}
+          <button class="ghost danger" onclick={() => askRemove(r.repo.id)} title="Unregister this repo">Remove</button>
         {/if}
       </div>
+      {#if confirming === r.repo.id}
+        <div class="confirm" role="alertdialog" aria-label="Remove {r.label}">
+          {#if needsForce}
+            <span>{needsForce}. Delete them with the repo?</span>
+          {:else if r.openTasks > 0}
+            <span>{r.openTasks} open task{r.openTasks === 1 ? '' : 's'}: archive or delete {r.openTasks === 1 ? 'it' : 'them'} first.</span>
+          {:else}
+            <span>Remove {r.label} from orochi? Its clone stays on disk unless you delete it.</span>
+          {/if}
+          <span class="grow"></span>
+          <button class="danger" disabled={removing} onclick={() => void doRemove(r.repo.id, false)}>{needsForce ? 'Delete tasks and remove' : 'Remove'}</button>
+          {#if !failed}
+            <button class="ghost danger" disabled={removing} onclick={() => void doRemove(r.repo.id, true)} title="Also delete {r.repo.root_path}">Remove and delete files</button>
+          {/if}
+          <button class="ghost" onclick={() => (confirming = null)}>Cancel</button>
+        </div>
+      {/if}
       {#if failed}
         <div class="err" role="alert">{cloneText(r.repo.clone)}: {r.repo.clone?.error ?? 'unknown error'}</div>
       {:else}
@@ -126,4 +163,5 @@
   .stats { margin-top: 4px; display: flex; gap: 14px; flex-wrap: wrap; }
   .err { color: var(--err); font-size: var(--fs-sm); margin-top: 4px; }
   .danger { color: var(--err); }
+  .confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-sm); }
 </style>

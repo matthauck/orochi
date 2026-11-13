@@ -17,6 +17,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+/// Options of [`AppState::remove_repo`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RemoveRepo {
+    /// Also delete the repo's archived tasks (refused otherwise).
+    pub force: bool,
+    /// Also delete the clone directory (only inside `repos_root`).
+    pub delete_files: bool,
+}
+
 /// Most `repo_clone_progress` events per repo are published at this interval (phase changes
 /// are always published).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
@@ -442,32 +451,83 @@ impl AppState {
         }
     }
 
-    /// `DELETE /api/repos/:id`: forget a repo whose clone failed and clean its partial dir.
-    pub async fn remove_failed_repo(&self, id: &RepoId) -> ApiResult<()> {
+    /// `DELETE /api/repos/:id`: unregister a repo. Refused (409) while it clones or has tasks
+    /// that are not archived; archived tasks are deleted with it only with `force`. The clone
+    /// on disk is kept unless `delete_files` (only inside `repos_root`); a failed clone's
+    /// partial directory is always cleaned.
+    pub async fn remove_repo(&self, id: &RepoId, opts: RemoveRepo) -> ApiResult<()> {
         let repo = self.store.get_repo(id).await?;
         let failed = repo.clone.as_ref().map(|c| c.state) == Some(CloneState::Failed);
-        if !failed || lock(&self.clones).contains_key(id) {
+        if lock(&self.clones).contains_key(id) || (repo.clone.is_some() && !failed) {
             return Err(ApiError::Conflict(
-                "only a failed clone can be removed".into(),
+                "the repo is still cloning; wait for it to finish".into(),
             ));
         }
-        if self.store.repo_has_tasks(id).await? {
-            return Err(ApiError::Conflict(
-                "the repo has tasks; they must be removed first".into(),
-            ));
+        let tasks = self
+            .store
+            .list_tasks(&orochi_store::TaskFilter {
+                archived: orochi_store::ArchivedFilter::All,
+                repo_id: Some(id.clone()),
+                ..Default::default()
+            })
+            .await?;
+        let active = tasks.iter().filter(|t| t.archived_at.is_none()).count();
+        if active > 0 {
+            return Err(ApiError::Conflict(format!(
+                "the repo has {active} task{} that {} not archived; archive or delete {} first",
+                if active == 1 { "" } else { "s" },
+                if active == 1 { "is" } else { "are" },
+                if active == 1 { "it" } else { "them" },
+            )));
         }
-        // Only a partial layout is ever deleted, and only inside the repo's own root.
-        if !orochi_git::is_complete_layout(&repo.root_path) {
-            orochi_git::cleanup_partial(&repo.root_path);
+        if !tasks.is_empty() && !opts.force {
+            let n = tasks.len();
+            return Err(ApiError::Conflict(format!(
+                "the repo has {n} archived task{}; removing it deletes {} (pass force)",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "it" } else { "them" },
+            )));
+        }
+        let root = self.repos_root();
+        let inside_root = |p: &Path| {
+            let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let (p, r) = (canon(p), canon(&root));
+            p != r && p.starts_with(&r)
+        };
+        if opts.delete_files && repo.root_path.exists() && !inside_root(&repo.root_path) {
+            return Err(ApiError::BadRequest(format!(
+                "{} is outside repos_root; not deleting it",
+                repo.root_path.display()
+            )));
         }
         self.store.delete_repo(id).await?;
+        // Its (archived) tasks went with the row (ON DELETE CASCADE).
+        for t in &tasks {
+            self.delete_task_attachments(&t.id).await;
+            self.publish(Event::TaskRemoved {
+                task_id: t.id.clone(),
+            });
+        }
+        let mut deleted_files = false;
+        if opts.delete_files && repo.root_path.exists() {
+            match tokio::fs::remove_dir_all(&repo.root_path).await {
+                Ok(()) => deleted_files = true,
+                Err(e) => tracing::warn!(path = %repo.root_path.display(), error = %e,
+                    "deleting the repo's files failed"),
+            }
+        } else if failed && !orochi_git::is_complete_layout(&repo.root_path) {
+            // Only a partial layout is ever deleted by default, and only inside its own root.
+            orochi_git::cleanup_partial(&repo.root_path);
+        }
         self.publish(Event::RepoRemoved {
             repo_id: id.clone(),
         });
+        self.publish(Event::InboxChanged);
         self.audit(
             "repo_removed",
             Some(id.as_str()),
-            serde_json::json!({"remote_url": repo.remote_url}),
+            serde_json::json!({"remote_url": repo.remote_url, "tasks_deleted": tasks.len(),
+                "files_deleted": deleted_files}),
         )
         .await;
         Ok(())

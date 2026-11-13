@@ -135,8 +135,10 @@ export interface Api {
   health(): Promise<{ ok: boolean; version: string }>;
   listRepos(): Promise<Repo[]>;
   addRepo(remote_url: string, pool_size?: number): Promise<{ repo: Repo; slots: Slot[] }>;
-  /** Only a repo whose background clone failed. */
-  deleteRepo(id: string): Promise<void>;
+  /** Unregister a repo: `409` while it clones or has tasks that are not archived, and (without
+   * `force`) when it has archived tasks, which `force` deletes with it. The clone stays on disk
+   * unless `delete_files`. */
+  deleteRepo(id: string, opts?: { force?: boolean; delete_files?: boolean }): Promise<void>;
   discoverRepos(path?: string): Promise<{ imported: Repo[]; already_known: number }>;
   listSlots(repoId: string): Promise<Slot[]>;
   listTasks(q?: TaskQuery): Promise<TaskView[]>;
@@ -384,7 +386,8 @@ export function createHttpApi(): Api {
     health: () => req('GET', '/api/health'),
     listRepos: () => req('GET', '/api/repos'),
     addRepo: (remote_url, pool_size) => req('POST', '/api/repos', { remote_url, pool_size }),
-    deleteRepo: (id) => req('DELETE', `/api/repos/${id}`),
+    deleteRepo: (id, opts) =>
+      req('DELETE', `/api/repos/${id}${qs({ force: opts?.force ? 'true' : undefined, delete_files: opts?.delete_files ? 'true' : undefined })}`),
     discoverRepos: (path) => req('POST', '/api/repos/discover', path ? { path } : {}),
     listSlots: (id) => req('GET', `/api/repos/${id}/slots`),
     listTasks: (q = {}) =>

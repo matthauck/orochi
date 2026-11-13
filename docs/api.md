@@ -266,8 +266,12 @@ Validates, inserts the repo row at once and returns; the daemon then clones bare
 `202` -> `{ "repo": Repo, "slots": [] }` with `repo.clone.state = "cloning"`. `409` if the remote is already registered and not failed. If it is registered with a *failed* clone, the clone is retried (same repo id, `clone` reset to cloning) and the answer is `202` with that repo. `400` on unparseable URL.
 A partial directory (no `.orochi/repo.toml`) left by an interrupted clone is removed before cloning; a complete layout on disk without a row is `409` (use discover).
 
-### `DELETE /api/repos/:id`  -- remove a failed clone
-Only allowed while the repo's clone is `failed` (else `409` "only a failed clone can be removed"); `409` too when any task references the repo. Removes the row and the partial directory, publishes `repo_removed`. `204`. `404` for an unknown id.
+### `DELETE /api/repos/:id`  -- unregister a repo
+Query: `force=true` (also delete the repo's archived tasks), `delete_files=true` (also delete the clone directory). `orochi repo remove <name> [--force] [--delete-files]` calls it.
+- `409` while the repo is cloning, and while any of its tasks is not archived ("archive or delete them first").
+- `409` when it has archived tasks and `force` is not set (they would be deleted with it: tasks cascade with their repo).
+- `400` with `delete_files` when the clone directory is not inside `repos_root` (nothing is deleted).
+Removes the row (slots and, with `force`, the archived tasks with their transcripts go with it; `task_removed` per task), publishes `repo_removed` + `inbox_changed`. The clone on disk is kept by default (`orochi repo add` or `POST /api/repos/discover` can register it again); a failed clone's partial directory is always cleaned up. Mirrored PRs of the repo stay (they belong to the forge). `204`. `404` for an unknown id.
 
 ### `POST /api/repos/discover`
 Scan `repos_root` for existing bare layouts (`.bare/` or bare repos), import them and adopt slots via `git worktree list`. Both layouts are found: `<host>/<owner>/<repo>` (named from the path) and flat `<dir>` (named from the bare repo's `origin` URL; skipped when it has none that parses).

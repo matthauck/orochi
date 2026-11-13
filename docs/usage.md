@@ -8,7 +8,7 @@ Everything here is also reachable from the web client's command palette (`⌘K` 
 orochi daemon                             # start in the background (logs: <data dir>/daemon.log); --foreground to stay attached
 orochi open                               # open the web UI with your token (--app: in its own app window)
 orochi token --url                        # print the UI URL with the token
-orochi repo add <git-url>                 # register a repo; orochi repo list
+orochi repo add <git-url>                 # register a repo; orochi repo list; orochi repo remove <name>
 orochi task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] [--worktree] "<prompt>"
 orochi task set <task> [--mode <m>] [--model <m>] [--effort <e>] [--clear mode|model|effort]   # applies from the next turn
 orochi task list [--all | --archived]
