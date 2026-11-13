@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addEntryIfAbsent, applyEvent, emptyState, prKey, upsertEntry } from './reduce';
+import { addEntryIfAbsent, applyEvent, emptyState, mergeFetched, prKey, upsertEntry } from './reduce';
 import type { TaskView, TranscriptEntry, TurnRecord } from './types';
 
 const task = (over: Partial<TaskView> = {}): TaskView => ({
@@ -57,6 +57,12 @@ describe('applyEvent', () => {
     addEntryIfAbsent(list, user(true)); // stale response
     expect(list).toHaveLength(2);
     expect((list[1] as { queued: boolean }).queued).toBe(false);
+  });
+
+  it('mergeFetched: a fetch response never undoes text a live event streamed meanwhile', () => {
+    const list: TranscriptEntry[] = [asst(1, 'a'), asst(2, 'the full reply')]; // seq 2 came live during the fetch
+    mergeFetched(list, [asst(1, 'a'), asst(2, 'the fu'), asst(3, 'c')], new Set([2]));
+    expect(list.map((e) => (e as { text: string }).text)).toEqual(['a', 'the full reply', 'c']);
   });
 
   it('permission lifecycle updates the pending map, the prompt entry and requests an inbox refetch', () => {

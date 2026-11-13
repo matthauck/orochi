@@ -16,7 +16,7 @@ import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
 import { notDoneReason } from './archive';
 import { notifyTag, readEnabled, safeRoute, shouldShow, support, writeEnabled, type Permission, type Support } from './desktopNotify';
-import { applyEvent, emptyState, prKey, upsertEntry, addEntryIfAbsent, type State } from './reduce';
+import { applyEvent, emptyState, prKey, upsertEntry, addEntryIfAbsent, mergeFetched, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
@@ -364,6 +364,7 @@ export function startSync(): () => void {
         }
       }
       const fx = applyEvent(store, e);
+      if (e.type === 'transcript_appended') liveDuringFetch.get(e.entry.task_id)?.add(e.entry.seq);
       // An archive in flight stays hidden while the daemon streams updates for the task.
       if (e.type === 'task_updated' && finishing[e.task.id] && !store.tasks[e.task.id]?.archived_at) {
         store.tasks[e.task.id] = { ...store.tasks[e.task.id], archived_at: new Date().toISOString() };
@@ -468,7 +469,11 @@ export function loadTask(id: string, force = false): Promise<void> {
   taskInflight.set(id, p);
   return p;
 }
+/** Per task with a transcript fetch in flight: seqs that live events updated meanwhile. */
+const liveDuringFetch = new Map<string, Set<number>>();
 async function fetchTask(id: string) {
+  const live = new Set<number>();
+  liveDuringFetch.set(id, live);
   try {
     store.transcripts[id] ??= [];
     const list = store.transcripts[id];
@@ -477,7 +482,7 @@ async function fetchTask(id: string) {
       fetchAllEntries((a, l) => api.transcript(id, a, l), after), api.turns(id), api.listComments(id),
     ]);
     const target = (store.transcripts[id] ??= []);
-    for (const e of entries) upsertEntry(target, e);
+    mergeFetched(target, entries, live);
     store.turns[id] = turns;
     store.comments[id] = comments;
     transcriptLoaded.add(id);
@@ -485,6 +490,8 @@ async function fetchTask(id: string) {
   } catch (e) {
     if (ui.taskId === id && e instanceof ApiError && e.status === 404) ui.missing = { what: 'task', label: id, message: errMsg(e) };
     else if (ui.taskId === id || !transcriptLoaded.has(id)) toast(errMsg(e), 'error');
+  } finally {
+    if (liveDuringFetch.get(id) === live) liveDuringFetch.delete(id);
   }
 }
 

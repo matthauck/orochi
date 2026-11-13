@@ -18,16 +18,22 @@ export function queuedOf(entries: readonly TranscriptEntry[] | undefined): Resto
 
 /**
  * `after` for an incremental transcript refresh: normally just before the last entry we have, but
- * from before the oldest message still shown as queued. Delivery and withdrawal update that older
- * entry in place, so a missed event (a dropped event stream) would otherwise leave it queued.
+ * from before the oldest entry that may still change in place: a message shown as queued (delivery
+ * and withdrawal update it), text still streaming, and the latest reply. A missed event (a dropped
+ * event stream) would otherwise leave it stale: queued, or a truncated reply.
  */
 export function refreshAfter(entries: readonly TranscriptEntry[]): number {
   let after = Math.max(0, (entries[entries.length - 1]?.seq ?? 1) - 1);
-  for (const e of entries) {
-    if (e.type === 'user_message' && e.queued && !e.withdrawn) {
-      after = Math.min(after, Math.max(0, e.seq - 1));
-      break;
-    }
+  const from = (seq: number) => (after = Math.min(after, Math.max(0, seq - 1)));
+  let lastText = true;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    // Entries that may still change: a message shown as queued, text still streaming, and the
+    // latest reply (its `orochi-status:` line is stripped once more work follows).
+    if (e.type === 'user_message' && e.queued && !e.withdrawn) from(e.seq);
+    else if ((e.type === 'assistant_text' || e.type === 'thinking') && e.partial) from(e.seq);
+    else if (e.type === 'assistant_text' && lastText) from(e.seq);
+    if (e.type === 'assistant_text') lastText = false;
   }
   return after;
 }

@@ -105,6 +105,14 @@ export function addEntryIfAbsent(list: TranscriptEntry[], e: TranscriptEntry): v
   upsertEntry(list, e);
 }
 
+/**
+ * Apply a fetched transcript page. Entries a `transcript_appended` event delivered while the
+ * fetch was in flight (`live`) are newer than the response and are kept as they are.
+ */
+export function mergeFetched(list: TranscriptEntry[], fetched: readonly TranscriptEntry[], live: ReadonlySet<number>): void {
+  for (const e of fetched) if (!live.has(e.seq)) upsertEntry(list, e);
+}
+
 function upsertBy<T>(list: T[], item: T, same: (a: T) => boolean) {
   const i = list.findIndex(same);
   if (i >= 0) list[i] = item;

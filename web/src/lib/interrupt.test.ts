@@ -66,10 +66,18 @@ describe('restoreWithSnap', () => {
 
 describe('refreshAfter', () => {
   const um = (seq: number, queued = false, withdrawn = false) => ({ seq, type: 'user_message', text: 'x', queued, withdrawn }) as never;
-  const at = (seq: number) => ({ seq, type: 'assistant_text', message_id: 'm', text: 'y', partial: false }) as never;
+  const at = (seq: number, partial = false) => ({ seq, type: 'assistant_text', message_id: 'm', text: 'y', partial }) as never;
+  const tool = (seq: number) => ({ seq, type: 'tool_use', tool_use_id: `t${seq}`, name: 'Bash', input: {} }) as never;
   it('resumes just before the last entry', () => {
     expect(refreshAfter([])).toBe(0);
     expect(refreshAfter([um(1), at(2), at(3)])).toBe(2);
+  });
+  it('re-reads from the latest reply and any text still streaming', () => {
+    // The latest reply may still lose its status line once a tool call follows.
+    expect(refreshAfter([um(1), at(2), tool(3), tool(4)])).toBe(1);
+    // A partial (truncated) text further back is re-read too.
+    expect(refreshAfter([um(1), at(2, true), tool(3), at(4), tool(5)])).toBe(1);
+    expect(refreshAfter([um(1), at(2), tool(3), at(4), tool(5)])).toBe(3);
   });
   it('re-reads from the oldest message still shown as queued', () => {
     expect(refreshAfter([um(1), at(2), um(3, true), at(4), um(5, true), at(6)])).toBe(2);
