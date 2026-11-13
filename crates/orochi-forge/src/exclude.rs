@@ -47,6 +47,11 @@ impl Forge for ExcludingForge {
         self.inner.pr_detail(pr).await
     }
 
+    async fn pr_checks(&self, pr: &PrRef, sha: &str) -> Result<Option<ChecksSummary>> {
+        self.exclude.check(&pr.owner)?;
+        self.inner.pr_checks(pr, sha).await
+    }
+
     async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
         self.exclude.check(&pr.owner)?;
         self.inner.pr_files(pr).await

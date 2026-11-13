@@ -34,7 +34,7 @@ Derived by the daemon from the stored forge detail, so list rows can say why a P
   ```json
   { "name": "ci/test", "status": "failed", "detail": "failure", "url": "https://ci.example/run/2" }
   ```
-  `status`: `failed | pending | passed | skipped` (skipped covers skipped/neutral/cancelled). `detail` is the raw forge conclusion/state (`failure`, `timed_out`, `in_progress`, ...). `url` is the details link when the forge gives one, else null. `failed_names` is unchanged. Details stored before this change lack `items` (treated as empty until the PR is next polled).
+  `status`: `failed | pending | passed | skipped` (skipped covers skipped/neutral/cancelled/stale; none of them fails `conclusion`). Only the newest run per check name (and app) is listed: re-runs replace older runs. `detail` is the raw forge conclusion/state (`failure`, `timed_out`, `in_progress`, ...). `url` is the details link when the forge gives one, else null. `failed_names` is unchanged. Details stored before this change lack `items` (treated as empty until the PR is next polled).
 
 ## New endpoints
 

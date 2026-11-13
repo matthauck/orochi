@@ -1278,6 +1278,27 @@ async fn ci(e: &Env) -> Value {
     e.get("/api/prs?group=my_prs").await.1[0]["ci_state"].clone()
 }
 
+/// CI turning green without a push (a flaky job re-run) does not move the PR's `updated_at`,
+/// and no hint may arrive (no webhook, octobot carries no check events): the next poll must
+/// still correct a red `ci_state`.
+#[tokio::test]
+async fn poll_corrects_red_ci_that_turned_green_without_activity() {
+    let e = setup().await;
+    seed_forge(&e.forge);
+    e.poll().await;
+    assert_eq!(ci(&e).await, "failure");
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.checks = ChecksSummary {
+            total: 2,
+            passed: 2,
+            conclusion: ChecksConclusion::Success,
+            ..Default::default()
+        };
+    });
+    e.poll().await;
+    assert_eq!(ci(&e).await, "success");
+}
+
 #[tokio::test]
 async fn signed_webhook_triggers_targeted_repoll_and_unsigned_is_rejected() {
     let e = setup().await;

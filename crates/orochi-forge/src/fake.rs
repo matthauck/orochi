@@ -201,6 +201,11 @@ impl Forge for FakeForge {
             })
     }
 
+    async fn pr_checks(&self, pr: &PrRef, _sha: &str) -> Result<Option<ChecksSummary>> {
+        self.check()?;
+        Ok(lock(&self.inner).prs.get(pr).map(|d| d.checks.clone()))
+    }
+
     async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
         self.check()?;
         Ok(lock(&self.inner).files.get(pr).cloned().unwrap_or_default())

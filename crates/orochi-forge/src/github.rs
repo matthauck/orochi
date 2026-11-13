@@ -441,8 +441,12 @@ impl GitHubForge {
                 url,
             });
         };
+        let runs = latest_runs(
+            runs.into_iter()
+                .map(parse::<RawCheckRun>)
+                .collect::<Result<Vec<_>>>()?,
+        );
         for r in runs {
-            let r: RawCheckRun = parse(r)?;
             let class = classify_run(&r.status, r.conclusion.as_deref());
             let detail = match (&class, r.conclusion) {
                 (CheckClass::Pending, _) | (_, None) => r.status,
@@ -560,6 +564,11 @@ impl Forge for GitHubForge {
         d.review_decision = threads.1;
         d.checks = checks;
         Ok(d)
+    }
+
+    async fn pr_checks(&self, pr: &PrRef, sha: &str) -> Result<Option<ChecksSummary>> {
+        self.exclude.check(&pr.owner)?;
+        self.checks(pr, sha).await.map(Some)
     }
 
     async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
@@ -805,23 +814,50 @@ enum CheckClass {
     Pending,
 }
 
+/// Keep only the newest run per (app, name): a re-run (or a second workflow run on the same
+/// sha, e.g. one cancelled by a concurrency group) supersedes the older ones, as on GitHub's
+/// own checks rollup. Newest = latest `started_at`, then highest id. Order of first
+/// appearance is kept.
+fn latest_runs(runs: Vec<RawCheckRun>) -> Vec<RawCheckRun> {
+    let mut best: HashMap<(Option<u64>, String), usize> = HashMap::new();
+    let mut keep: Vec<RawCheckRun> = Vec::with_capacity(runs.len());
+    for r in runs {
+        let key = (r.app.as_ref().map(|a| a.id), r.name.clone());
+        match best.get(&key).and_then(|&i| keep.get_mut(i)) {
+            Some(old) => {
+                if (r.started_at, r.id) > (old.started_at, old.id) {
+                    *old = r;
+                }
+            }
+            None => {
+                best.insert(key, keep.len());
+                keep.push(r);
+            }
+        }
+    }
+    keep
+}
+
 fn classify_run(status: &str, conclusion: Option<&str>) -> CheckClass {
     if status != "completed" {
         return CheckClass::Pending;
     }
     match conclusion.unwrap_or("") {
-        "success" | "neutral" | "skipped" => CheckClass::Passed,
+        // Cancelled (usually superseded by a newer run) and stale runs block nothing; the
+        // checks list shows them as skipped, so they must not turn the rollup red either.
+        "success" | "neutral" | "skipped" | "cancelled" | "stale" => CheckClass::Passed,
         _ => CheckClass::Failed,
     }
 }
 
-/// What the checks list shows for a run (skipped/neutral/cancelled are not "passed").
+/// What the checks list shows for a run (skipped/neutral/cancelled/stale are not "passed").
 fn item_status(class: &CheckClass, detail: &str) -> CheckStatus {
     match class {
-        CheckClass::Failed if detail == "cancelled" => CheckStatus::Skipped,
         CheckClass::Failed => CheckStatus::Failed,
         CheckClass::Pending => CheckStatus::Pending,
-        CheckClass::Passed if matches!(detail, "neutral" | "skipped") => CheckStatus::Skipped,
+        CheckClass::Passed if matches!(detail, "neutral" | "skipped" | "cancelled" | "stale") => {
+            CheckStatus::Skipped
+        }
         CheckClass::Passed => CheckStatus::Passed,
     }
 }
@@ -1031,6 +1067,12 @@ impl RawComment {
 
 #[derive(Deserialize)]
 struct RawCheckRun {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    started_at: Option<Timestamp>,
+    #[serde(default)]
+    app: Option<RawApp>,
     name: String,
     status: String,
     conclusion: Option<String>,
@@ -1038,6 +1080,11 @@ struct RawCheckRun {
     details_url: Option<String>,
     #[serde(default)]
     html_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawApp {
+    id: u64,
 }
 
 #[derive(Deserialize)]

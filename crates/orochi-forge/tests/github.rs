@@ -278,6 +278,102 @@ async fn checks_conclusion_failure_once_nothing_pending() {
     assert_eq!(d.checks.conclusion, ChecksConclusion::Failure);
 }
 
+/// Serve `runs` (check-runs JSON array) and no statuses for the fixture PR's head sha.
+async fn checks_with(runs: &str) -> ChecksSummary {
+    let m = Mock::start().await;
+    register_detail(&m);
+    let sha = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    m.on(
+        "GET",
+        &format!("/repos/acme/widgets/commits/{sha}/check-runs"),
+        Reply::json(&format!(r#"{{"total_count":0,"check_runs":{runs}}}"#)),
+    );
+    m.on(
+        "GET",
+        &format!("/repos/acme/widgets/commits/{sha}/status"),
+        Reply::json(r#"{"state":"success","total_count":0,"statuses":[]}"#),
+    );
+    forge(&m)
+        .pr_detail(&PrRef::new("acme", "widgets", 42))
+        .await
+        .unwrap()
+        .checks
+}
+
+#[tokio::test]
+async fn cancelled_run_does_not_fail_the_rollup() {
+    // A concurrency group cancelled one workflow run; everything that ran is green.
+    let c = checks_with(
+        r#"[{"id":1,"name":"build","status":"completed","conclusion":"success","app":{"id":15368}},
+            {"id":2,"name":"deploy-preview","status":"completed","conclusion":"cancelled","app":{"id":15368}},
+            {"id":3,"name":"old","status":"completed","conclusion":"stale","app":{"id":15368}}]"#,
+    )
+    .await;
+    assert_eq!(c.conclusion, ChecksConclusion::Success);
+    assert_eq!(c.failed, 0);
+    assert!(c.failed_names.is_empty());
+    let statuses: Vec<_> = c
+        .items
+        .iter()
+        .map(|i| (i.name.as_str(), i.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ("build", CheckStatus::Passed),
+            ("deploy-preview", CheckStatus::Skipped),
+            ("old", CheckStatus::Skipped),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn only_the_newest_run_per_name_counts() {
+    // A failed run re-run green, and a cancelled run superseded by a passing one (out of order).
+    let c = checks_with(
+        r#"[{"id":10,"name":"test","status":"completed","conclusion":"failure","started_at":"2026-11-01T10:00:00Z","app":{"id":1}},
+            {"id":11,"name":"test","status":"completed","conclusion":"success","started_at":"2026-11-01T11:00:00Z","app":{"id":1}},
+            {"id":21,"name":"build","status":"completed","conclusion":"success","started_at":"2026-11-01T10:05:00Z","app":{"id":1}},
+            {"id":20,"name":"build","status":"completed","conclusion":"cancelled","started_at":"2026-11-01T10:00:00Z","app":{"id":1}},
+            {"id":30,"name":"build","status":"completed","conclusion":"failure","started_at":"2026-11-01T09:00:00Z","app":{"id":2}}]"#,
+    )
+    .await;
+    // Same name from another app is a different check and still counts.
+    assert_eq!((c.total, c.passed, c.failed), (3, 2, 1));
+    assert_eq!(c.failed_names, vec!["build"]);
+    let c = checks_with(
+        r#"[{"id":10,"name":"test","status":"completed","conclusion":"failure","started_at":"2026-11-01T10:00:00Z","app":{"id":1}},
+            {"id":11,"name":"test","status":"completed","conclusion":"success","started_at":"2026-11-01T11:00:00Z","app":{"id":1}}]"#,
+    )
+    .await;
+    assert_eq!(c.conclusion, ChecksConclusion::Success);
+    assert_eq!(c.items.len(), 1);
+    // A re-run still in progress makes the rollup pending, not failed.
+    let c = checks_with(
+        r#"[{"id":10,"name":"test","status":"completed","conclusion":"failure","started_at":"2026-11-01T10:00:00Z"},
+            {"id":11,"name":"test","status":"in_progress","conclusion":null,"started_at":"2026-11-01T11:00:00Z"}]"#,
+    )
+    .await;
+    assert_eq!(c.conclusion, ChecksConclusion::Pending);
+    assert_eq!(c.failed, 0);
+}
+
+#[tokio::test]
+async fn pr_checks_fetches_only_the_checks() {
+    let m = Mock::start().await;
+    register_detail(&m);
+    let sha = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    let c = forge(&m)
+        .pr_checks(&PrRef::new("acme", "widgets", 42), sha)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.failed_names, vec!["test"]);
+    let paths: Vec<_> = m.hits().into_iter().map(|h| h.path).collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths.iter().all(|p| p.contains("/commits/")), "{paths:?}");
+}
+
 #[tokio::test]
 async fn notifications_parse_pr_subjects() {
     let m = Mock::start().await;

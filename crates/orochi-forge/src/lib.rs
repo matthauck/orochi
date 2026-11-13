@@ -30,6 +30,12 @@ pub trait Forge: Send + Sync {
     }
     /// Full detail: reviews, threads, checks, head sha.
     async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail>;
+    /// Only the checks rollup of `pr` at commit `sha` (cheaper than [`Forge::pr_detail`]; the
+    /// poller uses it to settle CI that finished without bumping the PR's `updated_at`).
+    /// Default: `None` (unsupported; the caller refetches the whole detail instead).
+    async fn pr_checks(&self, _pr: &PrRef, _sha: &str) -> Result<Option<ChecksSummary>> {
+        Ok(None)
+    }
     /// Files changed by the PR with their patches (read-only; fetched on demand, not polled).
     /// Default: none.
     async fn pr_files(&self, _pr: &PrRef) -> Result<Vec<PrFile>> {

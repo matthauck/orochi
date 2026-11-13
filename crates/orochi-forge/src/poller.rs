@@ -186,6 +186,64 @@ impl Poller {
             .collect();
         to_fetch.sort();
 
+        // Open PRs whose CI was still pending or red: a check finishing (or a failed job
+        // re-run green) does not bump `updated_at`, so look at their checks alone and adopt
+        // them when they changed. A forge without a checks call refetches the whole detail.
+        let mut settle: Vec<(PrRef, String)> = self
+            .state
+            .seen
+            .iter()
+            .filter(|(pr, d)| {
+                d.state == PrState::Open
+                    && matches!(
+                        d.checks.conclusion,
+                        ChecksConclusion::Pending | ChecksConclusion::Failure
+                    )
+                    && matched.contains(*pr)
+                    && !to_fetch.contains(pr)
+            })
+            .map(|(pr, d)| (pr.clone(), d.head_sha.clone()))
+            .collect();
+        settle.sort();
+        let forge = self.forge.clone();
+        let checked: Vec<(PrRef, Result<Option<ChecksSummary>>)> = stream::iter(settle)
+            .map(|(pr, sha)| {
+                let forge = forge.clone();
+                async move {
+                    let r = forge.pr_checks(&pr, &sha).await;
+                    (pr, r)
+                }
+            })
+            .buffered(self.concurrency.max(1))
+            .collect()
+            .await;
+        let mut result = PollResult::default();
+        for (pr, r) in checked {
+            match r {
+                Ok(None) => to_fetch.push(pr),
+                Ok(Some(checks)) => {
+                    let Some(prev) = self.state.seen.get(&pr) else {
+                        continue;
+                    };
+                    if prev.checks == checks {
+                        continue;
+                    }
+                    let mut detail = prev.clone();
+                    detail.checks = checks;
+                    result
+                        .events
+                        .extend(diff_to_events(Some(prev), &detail, &self.me));
+                    self.state.seen.insert(pr, detail.clone());
+                    result.updated.push(detail);
+                }
+                Err(e @ ForgeError::RateLimited { .. }) => return Err(e),
+                Err(e) => {
+                    tracing::warn!(%pr, error = %e, "pr_checks failed");
+                    result.errors.push((pr, e.to_string()));
+                }
+            }
+        }
+
         let forge = self.forge.clone();
         let fetched: Vec<(PrRef, Result<PrDetail>)> = stream::iter(to_fetch)
             .map(|pr| {
@@ -199,10 +257,7 @@ impl Poller {
             .collect()
             .await;
 
-        let mut result = PollResult {
-            notifications,
-            ..PollResult::default()
-        };
+        result.notifications = notifications;
         for (pr, r) in fetched {
             match r {
                 Ok(detail) => {

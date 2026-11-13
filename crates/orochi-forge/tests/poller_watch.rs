@@ -110,3 +110,50 @@ fn not_found_errors_are_recognised() {
     .is_not_found());
     assert!(!ForgeError::Graphql("boom".into()).is_not_found());
 }
+
+/// A failed job re-run green (or a check finishing) does not bump the PR's `updated_at`: the
+/// poller must still pick up the new checks of open PRs whose CI was pending or red.
+#[tokio::test]
+async fn unsettled_ci_is_rechecked_without_an_updated_at_bump() {
+    use orochi_forge::{ChecksConclusion, ForgeEvent};
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "r", 1);
+    let mut d = sample_pr(pr.clone(), "me", Utc::now());
+    d.checks.total = 1;
+    d.checks.failed = 1;
+    d.checks.conclusion = ChecksConclusion::Failure;
+    forge.set_pr(d);
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    assert_eq!(poller.poll().await.unwrap().updated.len(), 1);
+    // Unchanged: nothing applied.
+    assert!(poller.poll().await.unwrap().updated.is_empty());
+    forge.update_pr(&pr, |d| {
+        d.checks.failed = 0;
+        d.checks.passed = 1;
+        d.checks.conclusion = ChecksConclusion::Success;
+    });
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert_eq!(r.updated[0].checks.conclusion, ChecksConclusion::Success);
+    assert!(
+        r.events.iter().any(|e| matches!(
+            e,
+            ForgeEvent::ChecksCompleted {
+                conclusion: ChecksConclusion::Success,
+                ..
+            }
+        )),
+        "{:?}",
+        r.events
+    );
+    // Green is settled: no more checks requests for it.
+    let before = orochi_forge::Forge::api_calls(&forge).requests;
+    assert!(poller.poll().await.unwrap().updated.is_empty());
+    let searches_and_notifications = orochi_forge::Forge::api_calls(&forge).requests - before;
+    forge.update_pr(&pr, |d| d.checks.conclusion = ChecksConclusion::Failure);
+    assert!(poller.poll().await.unwrap().updated.is_empty());
+    assert_eq!(
+        orochi_forge::Forge::api_calls(&forge).requests - before,
+        2 * searches_and_notifications
+    );
+}
