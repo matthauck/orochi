@@ -647,6 +647,19 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         completionHandler()
     }
 
+    /// `<input type="file">` (the composer's attach button): WKWebView shows no picker unless the
+    /// app does.
+    func webView(_ w: WKWebView, runOpenPanelWith p: WKOpenPanelParameters, initiatedByFrame f: WKFrameInfo,
+                 completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = p.allowsDirectories
+        panel.allowsMultipleSelection = p.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { r in
+            completionHandler(r == .OK ? panel.urls : nil)
+        }
+    }
+
     // MARK: Script messages
 
     func permissionString(_ s: UNAuthorizationStatus) -> String {
