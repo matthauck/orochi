@@ -138,7 +138,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
                                        // otherwise the last window any session of a task with the same `model`
                                        // reported is used (both count as reported, not assumed).
   "context_pct": 42.1|null,            // context_tokens / context_window in percent, one decimal (can exceed 100)
-  "cost_usd": 0.42,                    // 0 when unknown. headless: result.total_cost_usd; tmux: transcript `cost-state`
+  "cost_usd": 0.42,                    // 0 when unknown. headless: result.total_cost_usd; tmux: transcript `cost-state` (per-turn deltas of claude's cumulative per-session figure, baselined on resume; an API list-price estimate, see usage.md)
   "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0 }  // totals (cache_write = cache creation)
 
 // SubWork (additive): subagents (the Task/Agent tool) and background tasks (Bash with run_in_background,

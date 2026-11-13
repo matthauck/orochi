@@ -46,6 +46,17 @@ impl StreamParser {
         }
     }
 
+    /// Cost already counted for this claude session before this process: a resumed process
+    /// (`--resume`) restores claude's cumulative cost, so its first `result.total_cost_usd`
+    /// includes every earlier process. Seed with the last `cost-state.totalCostUSD` of the
+    /// session transcript (what claude restores) so only new spending is reported.
+    pub fn with_cost_baseline(mut self, cost: f64) -> Self {
+        if cost.is_finite() && cost > 0.0 {
+            self.last_cost = cost;
+        }
+        self
+    }
+
     /// Flag raised when claude answers a `stop_task` request with an unsupported-subtype error.
     pub fn with_stop_unsupported_flag(mut self, flag: Arc<AtomicBool>) -> Self {
         self.stop_unsupported = Some(flag);
@@ -405,14 +416,24 @@ impl StreamParser {
                 window: Some(w),
             });
         }
-        let total = v["total_cost_usd"].as_f64().unwrap_or(0.0);
-        // `total_cost_usd` is cumulative for the process; report the per-turn delta.
-        let cost = if total >= self.last_cost {
-            total - self.last_cost
-        } else {
-            total
+        // `total_cost_usd` is cumulative for the claude session (restored on `--resume`, see
+        // `with_cost_baseline`); report the per-turn delta. A result without it leaves the
+        // baseline alone instead of resetting it to 0, which would make the next result count
+        // the whole history again.
+        let cost = match v["total_cost_usd"].as_f64().filter(|t| t.is_finite()) {
+            Some(total) => {
+                let delta = if total >= self.last_cost {
+                    total - self.last_cost
+                } else {
+                    // Below the baseline: claude did not restore the history (or the baseline
+                    // was off); it counts from 0 in this process.
+                    total
+                };
+                self.last_cost = total;
+                delta
+            }
+            None => 0.0,
         };
-        self.last_cost = total;
         let u = &v["usage"];
         let n = |k: &str| u[k].as_u64().unwrap_or(0);
         let stop_reason = if aborted {

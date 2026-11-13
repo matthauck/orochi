@@ -444,3 +444,82 @@ fn compact_boundary_resets_context() {
     let c = contexts(&evs);
     assert_eq!(c.first(), Some(&(Some(8207), None)));
 }
+
+fn costs(p: &mut StreamParser, lines: &[&str]) -> Vec<f64> {
+    lines
+        .iter()
+        .flat_map(|l| p.parse_line(l))
+        .filter_map(|e| match e {
+            HarnessEvent::TurnEnd { usage, .. } => Some(usage.cost_usd),
+            _ => None,
+        })
+        .collect()
+}
+
+fn result_line(total: Option<f64>) -> String {
+    let total = total.map_or(String::new(), |t| format!(r#","total_cost_usd":{t}"#));
+    format!(
+        r#"{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1,"output_tokens":2}}{total}}}"#
+    )
+}
+
+/// A `--resume`d claude restores the session's cumulative cost (observed with claude 2.1.3xx:
+/// the resumed process's `cost-state` keeps the first process's `startTime` and its total is
+/// the old total plus the new spending), so the first result after a resume must be measured
+/// against the transcript's last `cost-state`, not 0.
+#[test]
+fn resumed_cost_is_a_delta_against_the_restored_total() {
+    let mut p = StreamParser::new(false).with_cost_baseline(0.003);
+    let got = costs(
+        &mut p,
+        &[&result_line(Some(0.063)), &result_line(Some(0.07))],
+    );
+    assert!((got[0] - 0.060).abs() < 1e-9, "{got:?}");
+    assert!((got[1] - 0.007).abs() < 1e-9, "{got:?}");
+
+    // Without a baseline the whole restored history is counted again (the old overcount).
+    let mut p = StreamParser::new(false);
+    let got = costs(&mut p, &[&result_line(Some(0.063))]);
+    assert!((got[0] - 0.063).abs() < 1e-9);
+
+    // A claude that did not restore anything counts from 0: below the baseline is all new.
+    let mut p = StreamParser::new(false).with_cost_baseline(0.5);
+    let got = costs(&mut p, &[&result_line(Some(0.01))]);
+    assert!((got[0] - 0.01).abs() < 1e-9);
+}
+
+#[test]
+fn result_without_total_keeps_the_baseline() {
+    let mut p = StreamParser::new(false);
+    let got = costs(
+        &mut p,
+        &[
+            &result_line(Some(0.2)),
+            &result_line(None),
+            &result_line(Some(0.25)),
+        ],
+    );
+    assert_eq!(got.len(), 3);
+    assert!((got[0] - 0.2).abs() < 1e-9);
+    assert_eq!(got[1], 0.0);
+    assert!((got[2] - 0.05).abs() < 1e-9, "{got:?}");
+}
+
+/// Several results in one process (turns started by finished background work) are
+/// cumulative too: an unchanged total adds nothing.
+#[test]
+fn repeated_results_are_not_summed_twice() {
+    let mut p = StreamParser::new(false);
+    let evs: Vec<HarnessEvent> = fixture("background_agent_failed_bash.jsonl")
+        .lines()
+        .flat_map(|l| p.parse_line(l))
+        .collect();
+    let total: f64 = evs
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TurnEnd { usage, .. } => Some(usage.cost_usd),
+            _ => None,
+        })
+        .sum();
+    assert!((total - 0.007898994999999999).abs() < 1e-12, "{total}");
+}

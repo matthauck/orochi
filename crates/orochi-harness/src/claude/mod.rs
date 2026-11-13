@@ -258,21 +258,27 @@ impl ClaudeAdapter {
             });
         }
 
+        let config_dir = self
+            .cfg
+            .claude_config_dir
+            .clone()
+            .unwrap_or_else(|| crate::tmux::transcript::claude_config_dir(&spec.env));
+        let cost_baseline = match resume {
+            Some(id) => resumed_cost_baseline(&config_dir, &spec.cwd, id).await,
+            None => 0.0,
+        };
         let monitor = tokio::spawn(monitor(
             child,
             stdout,
             StreamParser::new(self.cfg.partial_messages)
+                .with_cost_baseline(cost_baseline)
                 .with_stop_unsupported_flag(stop_unsupported.clone()),
             tx,
             harness_id.clone(),
             stderr_tail,
             shutting_down.clone(),
             EffortLookup {
-                config_dir: self
-                    .cfg
-                    .claude_config_dir
-                    .clone()
-                    .unwrap_or_else(|| crate::tmux::transcript::claude_config_dir(&spec.env)),
+                config_dir,
                 cwd: spec.cwd.clone(),
             },
         ));
@@ -292,6 +298,31 @@ impl ClaudeAdapter {
             session.send(UserMessage::text(p)).await?;
         }
         Ok(Box::new(session))
+    }
+}
+
+/// The cumulative cost a `--resume`d claude process starts from: the last
+/// `cost-state.totalCostUSD` in the session transcript (0 when there is none).
+async fn resumed_cost_baseline(
+    config_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    claude_id: &str,
+) -> f64 {
+    use crate::tmux::transcript;
+    let mut path = transcript::transcript_path(config_dir, cwd, claude_id);
+    if !path.is_file() {
+        match transcript::find_transcript(config_dir, claude_id) {
+            Some(p) => path = p,
+            None => return 0.0,
+        }
+    }
+    match tokio::fs::read_to_string(&path).await {
+        Ok(text) => {
+            let c = transcript::last_cost(&text);
+            tracing::debug!(cost = c, path = %path.display(), "resume cost baseline");
+            c
+        }
+        Err(_) => 0.0,
     }
 }
 
@@ -616,6 +647,38 @@ pub(crate) fn image_block(media_type: &str, bytes: &[u8]) -> Value {
         "media_type": media_type,
         "data": base64::engine::general_purpose::STANDARD.encode(bytes),
     }})
+}
+
+#[cfg(test)]
+mod cost_baseline_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn baseline_is_the_last_cost_state_of_the_transcript() {
+        let cfg = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resumed_cost_baseline(cfg.path(), cwd.path(), "s1").await,
+            0.0
+        );
+        let path = crate::tmux::transcript::transcript_path(cfg.path(), cwd.path(), "s1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "{\"type\":\"cost-state\",\"totalCostUSD\":0.5}\n{\"type\":\"user\"}\n{\"type\":\"cost-state\",\"totalCostUSD\":1.25}\n{\"type\":\"last-prompt\"}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resumed_cost_baseline(cfg.path(), cwd.path(), "s1").await,
+            1.25
+        );
+        // Found by id when the slug does not match (moved / hashed project dir).
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resumed_cost_baseline(cfg.path(), other.path(), "s1").await,
+            1.25
+        );
+    }
 }
 
 #[cfg(test)]
