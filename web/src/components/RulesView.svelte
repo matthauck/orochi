@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api, openTask, refetchRules, reloadRules, store, toggleRule, ui } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
+  import PrCommandsEditor from './PrCommandsEditor.svelte';
   import type { RulesStatus } from '../lib/types';
 
   let status = $state<RulesStatus | null>(null);
@@ -26,6 +27,8 @@
   </p>
   {#if status?.error}<div class="err" role="alert">Last reload failed (previous rules kept): {status.error}</div>{/if}
 
+  <PrCommandsEditor />
+
   {#each store.rules as r (r.name)}
     <div class="rule" class:off={!r.enabled} class:invalid={!!r.error}>
       <div class="r1">
@@ -33,7 +36,7 @@
           <input type="checkbox" checked={r.enabled} disabled={!!r.error} onchange={() => void toggleRule(r.name)} />
           <strong>{r.name}</strong>
         </label>
-        {#if r.builtin}<span class="chip" title="From [pr_commands] in config.toml; redefine a rule with this name in rules.toml to change it">built-in</span>{/if}
+        {#if r.builtin}<span class="chip" title="From [pr_commands] in config.toml (PR commands above); redefine a rule with this name in rules.toml to change it">built-in</span>{/if}
         {#if r.overridden}<span class="chip">overridden</span>{/if}
         <span class="grow"></span>
         <span class="dim">{r.fired_last_hour}/{r.max_per_hour} per hour{#if r.last_fired_at} · last {relTime(r.last_fired_at, ui.now)} ago{/if}</span>

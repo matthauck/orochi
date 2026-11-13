@@ -630,6 +630,14 @@ export interface RuleView {
   fired_last_hour: number;
   last_fired_at: string | null;
 }
+/** `GET /api/config/pr_commands` (docs/api.md). */
+export type PrCommandKey = 'review' | 're_review' | 'respond' | 'ci_finished';
+export type PrCommands = Record<PrCommandKey, string> & {
+  defaults: Record<PrCommandKey, string>;
+  /** The config file a save edits; null when the daemon has none. */
+  path: string | null;
+};
+
 export interface RulesStatus {
   path: string;
   loaded_at: string | null;

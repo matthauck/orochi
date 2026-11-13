@@ -3,7 +3,7 @@
 import type { Api } from './api';
 import { ApiError } from './api';
 import type {
-  RuleFiring, RuleView,
+  PrCommandKey, PrCommands, RuleFiring, RuleView,
 } from './types';
 
 const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
@@ -50,6 +50,8 @@ function seedFirings(): RuleFiring[] {
 export function createMockRules() {
   const rules: RuleView[] = seedRules();
   const firings: RuleFiring[] = seedFirings();
+  const defaults = { review: 'Review this PR', re_review: 'Re-review this PR', respond: 'Consider reviewer feedback in this PR', ci_finished: 'CI finished on this PR' };
+  const prCommands: PrCommands = { ...defaults, review: '/review-pr', defaults, path: '~/.config/orochi/config.toml' };
   const api: Partial<Api> = {
     async listRules() {
       return structuredClone(rules);
@@ -68,6 +70,18 @@ export function createMockRules() {
       r.enabled = enabled;
       r.overridden = enabled !== r.file_enabled;
       return structuredClone(r);
+    },
+    async prCommands() {
+      return structuredClone(prCommands);
+    },
+    async setPrCommands(patch) {
+      await sleep(150);
+      for (const [k, v] of Object.entries(patch)) {
+        if (v.includes('{{')) throw new ApiError(400, 'bad_request', `${k}: agent prompts are static text without {{...}} variables`);
+        if (v.includes('\n')) throw new ApiError(400, 'bad_request', `${k}: one line only`);
+        prCommands[k as PrCommandKey] = v.trim() || (k === 'review' ? prCommands.defaults.review : '');
+      }
+      return { ...structuredClone(prCommands), restart_required: [] };
     },
     async ruleFirings(q = {}) {
       return structuredClone(firings.filter((f) => !q.rule || f.rule === q.rule)).slice(0, q.limit ?? 50);

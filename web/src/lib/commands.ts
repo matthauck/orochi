@@ -303,6 +303,7 @@ export const COMMANDS: Command[] = [
   { id: 'view.forge', title: 'Go to Forge', label: 'Forge', category: 'Forge', run: openForge },
   { id: 'view.repos', title: 'Go to Repos', label: 'Repos', category: 'Repos', run: openRepos },
   { id: 'rules.open', title: 'Go to Rules', label: 'Rules', category: 'Rules', run: openRules },
+  { id: 'settings.prCommands', title: 'Settings: PR commands (what orochi types into PR sessions)', category: 'Rules', run: openRules },
   { id: 'rules.reload', title: 'Rules: reload rules.toml', category: 'Rules', run: () => void reloadRules() },
   { id: 'config.reload', title: 'Reload config', category: 'Config', run: () => void reloadConfig() },
   { id: 'forge.poll', title: 'Refresh PRs: poll forges now', category: 'Forge', run: () => void pollNow() },
