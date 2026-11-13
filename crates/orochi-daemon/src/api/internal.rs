@@ -83,10 +83,6 @@ struct StatusReq {
     status: String,
     #[serde(default)]
     reason: String,
-    /// Review tasks: how many problems the agent reported (0 = ready to approve).
-    /// Lenient: a number or a numeric string; anything else counts as not given.
-    #[serde(default)]
-    findings: Option<Value>,
 }
 
 /// `POST /internal/status` (`set_status` MCP tool): the agent reports the end-of-turn verdict.
@@ -103,11 +99,7 @@ pub async fn status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Js
     if reason.is_empty() {
         return Err(ApiError::BadRequest("reason must not be blank".into()));
     }
-    let findings = req.findings.as_ref().and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-    });
-    s.record_tool_status(&SessionId(req.session_id), status, reason, findings)
+    s.record_tool_status(&SessionId(req.session_id), status, reason)
         .await?;
     Ok(Json(json!({
         "status": status,

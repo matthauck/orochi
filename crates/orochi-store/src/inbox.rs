@@ -147,9 +147,9 @@ impl Store {
             }
             let v = r.view;
             // Only things I must act on: a pending permission, a question, an error, or a
-            // review with no findings whose PR waits for my approval. Other idle / stopped /
+            // finished review whose PR waits for my verdict. Other idle / stopped /
             // no-session tasks stay on the task list, not the inbox.
-            let to_approve = v.ship_state == Some(orochi_core::ShipState::ReadyToApprove)
+            let to_approve = v.ship_state == Some(orochi_core::ShipState::YourVerdict)
                 && v.agent_status == Some(orochi_core::AgentStatus::Done)
                 && matches!(
                     v.agent_state,
@@ -207,7 +207,7 @@ impl Store {
                 since,
             );
             if to_approve {
-                item.reason = Some("ready_to_approve".into());
+                item.reason = Some("your_verdict".into());
             }
             items.push(item);
         }

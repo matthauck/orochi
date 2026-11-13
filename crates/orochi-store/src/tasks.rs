@@ -215,10 +215,33 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
        AND f.me IS NOT NULL AND lower(json_extract(j.value, '$.author')) = lower(f.me)
        AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested', 'dismissed')
      ORDER BY json_extract(j.value, '$.submitted_at') DESC
-     LIMIT 1) AS pr_my_review
+     LIMIT 1) AS pr_my_review,
+  -- When I last approved or requested changes on the linked PR (a dismissal is not a verdict).
+  (SELECT MAX(json_extract(j.value, '$.submitted_at')) FROM prs p
+     JOIN forge_state f ON f.forge = p.forge, json_each(p.detail, '$.reviews') j
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+       AND f.me IS NOT NULL AND lower(json_extract(j.value, '$.author')) = lower(f.me)
+       AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested')) AS pr_my_verdict_at,
+  (SELECT p.my_role FROM prs p
+     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
+       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
+     LIMIT 1) AS pr_my_role,
+  (SELECT MAX(u.created_at) FROM turns u WHERE u.task_id=t.id) AS last_turn_at
 FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
+
+/// Did I approve or request changes after the review's last turn? Both are RFC 3339 strings
+/// (the forge's `submitted_at`, the store's turn time), compared as instants. Unknown either
+/// way (no verdict, no recorded turn, unparsable) is "no": the review keeps waiting for me.
+fn verdict_after_review(verdict_at: Option<&str>, last_turn_at: Option<&str>) -> bool {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    match (verdict_at.and_then(parse), last_turn_at.and_then(parse)) {
+        (Some(v), Some(t)) => v > t,
+        _ => false,
+    }
+}
 
 fn view_from_row(
     r: &SqliteRow,
@@ -267,13 +290,18 @@ fn view_from_row(
                 _ if r.try_get::<Option<String>, _>("pr_state")?.as_deref() == Some("merged") => {
                     Some(orochi_core::ShipState::Merged)
                 }
-                // A review with no findings waits for my approval until I approve (or the PR
-                // closes).
-                Some(orochi_core::ShipState::ReadyToApprove)
+                // A finished review waits for my verdict until I approve or request changes
+                // after its last turn (or the PR is mine, or no longer open).
+                Some(orochi_core::ShipState::YourVerdict)
                     if r.try_get::<Option<String>, _>("pr_state")?
                         .is_some_and(|st| st != "open")
-                        || r.try_get::<Option<String>, _>("pr_my_review")?.as_deref()
-                            == Some("approved") =>
+                        || r.try_get::<Option<String>, _>("pr_my_role")?.as_deref()
+                            == Some("author")
+                        || verdict_after_review(
+                            r.try_get::<Option<String>, _>("pr_my_verdict_at")?
+                                .as_deref(),
+                            r.try_get::<Option<String>, _>("last_turn_at")?.as_deref(),
+                        ) =>
                 {
                     None
                 }

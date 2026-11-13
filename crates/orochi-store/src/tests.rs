@@ -1452,7 +1452,7 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
 }
 
 #[tokio::test]
-async fn ready_to_approve_holds_until_i_approve_and_stays_in_the_inbox() {
+async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_inbox() {
     let (s, repo) = setup().await;
     let mut nt = NewTask::new(repo.id.clone(), "review", TaskKind::Review);
     nt.pr_number = Some(9);
@@ -1464,9 +1464,24 @@ async fn ready_to_approve_holds_until_i_approve_and_stays_in_the_inbox() {
     s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
         .await
         .unwrap();
-    s.set_ship_state(&t.id, Some(ShipState::ReadyToApprove))
+    s.set_ship_state(&t.id, Some(ShipState::YourVerdict))
         .await
         .unwrap();
+    // The review's last turn ended on Jan 2.
+    s.record_turn(&TurnRecord {
+        n: 1,
+        task_id: t.id.clone(),
+        session_id: None,
+        snapshot_ref: None,
+        summary: None,
+        files_touched: vec![],
+        usage: Usage::default(),
+        created_at: "2026-01-02T00:00:00Z".parse().unwrap(),
+        prompt: None,
+        stats: None,
+    })
+    .await
+    .unwrap();
     s.set_forge_state(&ForgeState {
         forge: "github".into(),
         me: Some("Me".into()),
@@ -1486,28 +1501,30 @@ async fn ready_to_approve_holds_until_i_approve_and_stays_in_the_inbox() {
         }
     };
     let review = |author: &str, state: &str, at: &str| json!({"id": 1, "author": author, "state": state, "body": "", "submitted_at": at, "commit_id": null});
-    // My earlier change request, and someone else's approval: still mine to approve.
+    // My change request from before the review, someone else's approval and a dismissal of
+    // mine after it: still my verdict to give.
     put(json!({"reviews": [
         review("me", "changes_requested", "2026-01-01T00:00:00Z"),
         review("bob", "approved", "2026-01-03T00:00:00Z"),
+        review("me", "dismissed", "2026-01-03T12:00:00Z"),
     ]}))
     .await;
     let v = s.get_task_view(&t.id).await.unwrap();
-    assert_eq!(v.ship_state, Some(ShipState::ReadyToApprove));
+    assert_eq!(v.ship_state, Some(ShipState::YourVerdict));
     assert_eq!(
         serde_json::to_value(&v).unwrap()["ship_state"],
-        "ready_to_approve"
+        "your_verdict"
     );
     let inbox = s.inbox().await.unwrap();
     let item = inbox
         .iter()
         .find(|i| i.task_id.as_ref() == Some(&t.id))
         .expect("in the inbox");
-    assert_eq!(item.reason.as_deref(), Some("ready_to_approve"));
-    // I approved: nothing left to do.
+    assert_eq!(item.reason.as_deref(), Some("your_verdict"));
+    // I requested changes after the review: nothing left to do (an approval counts the same).
     put(json!({"reviews": [
         review("me", "changes_requested", "2026-01-01T00:00:00Z"),
-        review("ME", "approved", "2026-01-04T00:00:00Z"),
+        review("ME", "changes_requested", "2026-01-04T00:00:00Z"),
     ]}))
     .await;
     assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);

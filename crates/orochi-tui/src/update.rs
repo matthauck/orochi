@@ -2688,9 +2688,9 @@ pub(crate) mod tests {
         unpushed.ship_state = Some(orochi_core::ShipState::InReview);
         unpushed.task.kind = orochi_core::TaskKind::Review;
         assert_eq!(task_badge(&unpushed), ("reviewed".into(), Tone::Dim));
-        // A review with no findings waits for my approval.
-        unpushed.ship_state = Some(orochi_core::ShipState::ReadyToApprove);
-        assert_eq!(task_badge(&unpushed), ("approve PR".into(), Tone::Warn));
+        // A finished review waits for my verdict.
+        unpushed.ship_state = Some(orochi_core::ShipState::YourVerdict);
+        assert_eq!(task_badge(&unpushed), ("verdict".into(), Tone::Warn));
         assert_eq!(task_badge(&mk("idle", None)).0, "your turn");
         assert_eq!(task_badge(&mk("running", Some("done"))).0, "running");
     }

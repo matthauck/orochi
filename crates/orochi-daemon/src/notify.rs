@@ -847,8 +847,8 @@ fn status_body(
     use orochi_core::ShipState;
     let head = match status {
         NeedsInput => "needs your input",
-        // A review with no findings: the PR waits for my approval.
-        Done if ship == Some(ShipState::ReadyToApprove) => "ready to approve",
+        // A finished review: my verdict on the PR is next.
+        Done if ship == Some(ShipState::YourVerdict) => "your verdict",
         // A review task posts its review to GitHub itself, so "done" means it is submitted.
         Done if kind == orochi_core::TaskKind::Review => "review submitted",
         Done if ship == Some(ShipState::Unpushed) => "ready to push",

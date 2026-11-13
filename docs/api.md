@@ -48,7 +48,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
-  "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts|merged|ready_to_approve",         // optional: only with agent_status done on a work task, `ready_to_approve` on a review task, or `merged` (see "Agent status")
+  "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts|merged|your_verdict",         // optional: only with agent_status done on a work task, `your_verdict` on a review task, or `merged` (see "Agent status")
   "repo_name": "orochi", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "starting": "clone|worktree|agent",    // omitted unless the first session is being prepared (see below)
@@ -68,7 +68,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // Agent status (additive). The agent reports its end-of-turn verdict with the `set_status {status, reason}` MCP tool
 // (Claude sees `mcp__orochi__set_status`; pre-allowed like `comment_reply`, never a permission prompt), called right
 // before its final message of the turn; if it keeps working it calls it again (the last call wins). The tool POSTs
-// `/internal/status` {session_id, status, reason, findings?} (agent or user token): 400 for an unknown status or blank reason,
+// `/internal/status` {session_id, status, reason} (agent or user token): 400 for an unknown status or blank reason,
 // 404 for a session that is not live; the daemon holds the verdict in memory for the turn and clears it when a new turn
 // begins or a steered message is written mid-turn. At turn end precedence is: tool call > `orochi-status:` line > the
 // trailing-`?` heuristic. A tool verdict still has any `orochi-status:` line stripped from the final text; everything
@@ -116,14 +116,14 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // `approved` / `CI failed` / `changes` / `conflict` / `ready`, `merged` (violet), and `reviewed` (neutral). The
 // built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
 // checks of its PR finish.
-// Ready to approve: `set_status` takes an optional `findings` (integer, or a numeric string; anything else is ignored):
-// on a PR review, how many problems the agent reported. When a review task with a linked PR settles `done` with
-// `findings: 0` the daemon stores `ship_state: ready_to_approve` (label "Ready to approve", warn tone; notification
-// "ready to approve: <reason>"; TUI badge `approve PR`). The task view drops it (no `ship_state`, so "Review
-// submitted") once my latest decisive review of the PR (approved / changes requested / dismissed, by the forge's `me`
-// login, from the stored detail) is an approval, or the PR is closed (merged reads `merged` as above). While it holds
-// and the agent is idle or stopped, the task is an `agent_needs_me` inbox item (`kind: turn_finished`,
-// `reason: "ready_to_approve"`), so the PR stays in my attention after GitHub has dropped the review request.
+// Your verdict: when a review task with a linked PR settles `done`, the daemon stores `ship_state: your_verdict`
+// (label "Your verdict", warn tone; notification "your verdict: <reason>"; TUI badge `verdict`): the review is
+// finished and approving or requesting changes is up to me, whatever the agent found. The task view drops it (no
+// `ship_state`, so "Review submitted") once I approve or request changes on the PR after the task's last turn (by the
+// forge's `me` login, from the stored detail; a dismissal does not count), or the PR is mine or no longer open
+// (merged reads `merged` as above). A re-review that settles `done` sets it again. While it holds and the agent is
+// idle or stopped, the task is an `agent_needs_me` inbox item (`kind: turn_finished`, `reason: "your_verdict"`), so the
+// PR stays in my attention after GitHub has dropped the review request.
 // Enforcement: orochi installs a Claude `Stop` hook (`orochi hook-stop-status`, in each clone's
 // `.claude/settings.local.json`, next to the worktree hooks; a no-op unless OROCHI_SESSION_ID is set). When the final
 // text has no status (classify_final_text yields none; a trailing `?` counts as one) it prints

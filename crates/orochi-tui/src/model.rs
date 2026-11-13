@@ -1607,9 +1607,9 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
     ) {
         match t.agent_status {
             Some(AgentStatus::NeedsInput) => return ("your input".into(), Tone::Warn),
-            // A review with no findings: approving the PR is up to me.
-            Some(AgentStatus::Done) if t.ship_state == Some(ShipState::ReadyToApprove) => {
-                return ("approve PR".into(), Tone::Warn)
+            // A finished review: my verdict (approve or request changes) is next.
+            Some(AgentStatus::Done) if t.ship_state == Some(ShipState::YourVerdict) => {
+                return ("verdict".into(), Tone::Warn)
             }
             // A review task posts its review itself, so `done` means it was submitted.
             Some(AgentStatus::Done) if t.task.kind == TaskKind::Review => {
@@ -1624,7 +1624,7 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
                 Some(ShipState::ChangesRequested) => return ("changes".into(), Tone::Warn),
                 Some(ShipState::Conflicts) => return ("conflict".into(), Tone::Err),
                 Some(ShipState::Merged) => return ("merged".into(), Tone::Merged),
-                Some(ShipState::ReadyToApprove) | None => return ("ready".into(), Tone::Ok),
+                Some(ShipState::YourVerdict) | None => return ("ready".into(), Tone::Ok),
             },
             Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),
             Some(AgentStatus::Waiting) => return ("waiting".into(), Tone::Dim),

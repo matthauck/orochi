@@ -41,7 +41,7 @@ function prReasonText(r: PrReason, p: PrView): string {
 const INBOX_REASON: Record<string, [string, Tone]> = {
   changes_requested: ['changes requested', 'err'], ci_failed: ['CI failed', 'err'], approved: ['approved', 'ok'], conflicts: ['merge conflict', 'err'],
   activity: ['new activity', 'info'], new_activity: ['new activity', 'info'], review_requested: ['review requested', 'warn'],
-  team_review_requested: ['team review requested', 'info'], ready_to_approve: ['ready to approve', 'warn'],
+  team_review_requested: ['team review requested', 'info'], your_verdict: ['your verdict', 'warn'],
 };
 
 export function prSignal(p: PrView | null, ib: InboxItem | null): Signal | null {
@@ -78,7 +78,7 @@ const STATUS_SIGNAL: Record<AgentStatus, { text: string; tone: Tone }> = {
 function doneSignal(t: TaskView): { text: string; tone: Tone } {
   // Nothing left to do on a submitted review: grey. Green is for an approved PR of your own.
   // ...unless it found nothing: then approving the PR is up to me.
-  if (t.ship_state === 'ready_to_approve') return { text: 'ready to approve', tone: 'warn' };
+  if (t.ship_state === 'your_verdict') return { text: 'your verdict', tone: 'warn' };
   if (t.kind === 'review') return { text: 'review submitted', tone: 'dim' };
   if (t.ship_state === 'unpushed') return { text: 'ready to push', tone: 'warn' };
   if (t.ship_state === 'no_pr') return { text: 'ready for PR', tone: 'warn' };

@@ -72,8 +72,7 @@ fn set_status_schema() -> Value {
         "description": "Report what the user should do next, as of the end of this turn. Call it right before your final message of the turn (the reply after which you stop and wait), then write that final message normally. If you keep working after calling it, call it again before you stop (the last call wins). Do not mention the status in your reply. Statuses: `needs_input` = you asked a question, offered options or want a go-ahead; `done` = the requested work is finished and ready for review; `blocked` = you cannot continue without something outside your control (missing access, broken environment, failing external service); `waiting` = you did your part and are waiting on something external that finishes on its own (CI, a reviewer, a deploy).",
         "inputSchema": {"type": "object", "properties": {
             "status": {"type": "string", "enum": ["needs_input", "done", "blocked", "waiting"]},
-            "reason": {"type": "string", "description": "Short reason, under 80 characters"},
-            "findings": {"type": "integer", "minimum": 0, "description": "When you reviewed a pull request: how many problems you reported that the author should fix (0 = it looks ready to approve). Omit otherwise."}
+            "reason": {"type": "string", "description": "Short reason, under 80 characters"}
         }, "required": ["status", "reason"]}
     })
 }

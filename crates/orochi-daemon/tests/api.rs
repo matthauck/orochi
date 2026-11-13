@@ -3769,9 +3769,9 @@ async fn set_status_pending_is_cleared_by_a_steered_message() {
     assert!(e.task(&tid).await.get("agent_status").is_none());
 }
 
-/// A review that reports no findings leaves its task "ready to approve".
+/// A finished review of a PR leaves its task waiting for my verdict.
 #[tokio::test]
-async fn review_with_no_findings_is_ready_to_approve() {
+async fn a_finished_review_waits_for_my_verdict() {
     let fake = FakeHarness::scripted(vec![working_turn()]);
     let probe = fake.clone();
     let e = setup_with(fake, 2).await;
@@ -3805,11 +3805,10 @@ async fn review_with_no_findings_is_ready_to_approve() {
         .await
         .unwrap()
         .unwrap();
-    // Lenient about the type: a numeric string counts.
     let (st, v) = e
         .post(
             "/internal/status",
-            json!({"session_id": session.id, "status": "done", "reason": "looks good", "findings": "0"}),
+            json!({"session_id": session.id, "status": "done", "reason": "two problems"}),
         )
         .await;
     assert_eq!(st, 200, "{v}");
@@ -3820,7 +3819,7 @@ async fn review_with_no_findings_is_ready_to_approve() {
     .await;
     let v = e.task(&tid).await;
     assert_eq!(v["agent_status"], "done", "{v}");
-    assert_eq!(v["ship_state"], "ready_to_approve", "{v}");
+    assert_eq!(v["ship_state"], "your_verdict", "{v}");
 }
 
 fn working_turn() -> Vec<HarnessEvent> {
