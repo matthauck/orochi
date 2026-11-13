@@ -16,7 +16,7 @@ import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
 import { notDoneReason } from './archive';
 import { notifyTag, readEnabled, safeRoute, shouldShow, support, writeEnabled, type Permission, type Support } from './desktopNotify';
-import { applyEvent, emptyState, prKey, upsertEntry, type State } from './reduce';
+import { applyEvent, emptyState, prKey, upsertEntry, addEntryIfAbsent, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
@@ -1193,8 +1193,7 @@ export async function sendMessage(
   const r = await guard(api.sendMessage(taskId, t, steer, attachments.map((a) => a.id), spans));
   if (r) {
     store.transcripts[taskId] ??= [];
-    const list = store.transcripts[taskId];
-    upsertEntry(list, r.entry);
+    addEntryIfAbsent(store.transcripts[taskId], r.entry);
   }
   return !!r;
 }

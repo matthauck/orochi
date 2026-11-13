@@ -95,6 +95,16 @@ export function upsertEntry(list: TranscriptEntry[], e: TranscriptEntry): void {
   list.unshift(e);
 }
 
+/**
+ * Add an entry an HTTP response returned (e.g. a sent message) unless the list already has that
+ * seq: the `transcript_appended` event may have brought it first, and possibly a newer state of
+ * it (a queued message already flipped to delivered), which a stale response must not undo.
+ */
+export function addEntryIfAbsent(list: TranscriptEntry[], e: TranscriptEntry): void {
+  if (list.some((x) => x.seq === e.seq)) return;
+  upsertEntry(list, e);
+}
+
 function upsertBy<T>(list: T[], item: T, same: (a: T) => boolean) {
   const i = list.findIndex(same);
   if (i >= 0) list[i] = item;

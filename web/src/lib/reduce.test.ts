@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent, emptyState, prKey, upsertEntry } from './reduce';
+import { addEntryIfAbsent, applyEvent, emptyState, prKey, upsertEntry } from './reduce';
 import type { TaskView, TranscriptEntry, TurnRecord } from './types';
 
 const task = (over: Partial<TaskView> = {}): TaskView => ({
@@ -46,6 +46,17 @@ describe('applyEvent', () => {
     upsertEntry(list, asst(2, 'b'));
     upsertEntry(list, asst(0, 'z'));
     expect(list.map((e) => e.seq)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('addEntryIfAbsent: a late send response never undoes a newer event (queued -> delivered)', () => {
+    const user = (queued: boolean): TranscriptEntry => ({ seq: 2, task_id: 'T1', session_id: null, ts: '', type: 'user_message', text: 'hi', queued });
+    const list: TranscriptEntry[] = [asst(1, 'a')];
+    addEntryIfAbsent(list, user(true)); // response first: shown as queued
+    expect(list.map((e) => e.seq)).toEqual([1, 2]);
+    upsertEntry(list, user(false)); // delivered
+    addEntryIfAbsent(list, user(true)); // stale response
+    expect(list).toHaveLength(2);
+    expect((list[1] as { queued: boolean }).queued).toBe(false);
   });
 
   it('permission lifecycle updates the pending map, the prompt entry and requests an inbox refetch', () => {
