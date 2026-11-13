@@ -19,6 +19,7 @@ import type {
   TranscriptEntry,
   TurnRecord,
 } from './types';
+import { applyShellChunk } from './shell';
 
 export interface State {
   version: string | null;
@@ -167,6 +168,11 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       s.transcripts[ev.entry.task_id] ??= [];
       const list = s.transcripts[ev.entry.task_id];
       upsertEntry(list, ev.entry);
+      return {};
+    }
+    case 'shell_output': {
+      const e = s.transcripts[ev.task_id]?.findLast((x) => x.seq === ev.seq);
+      if (e?.type === 'shell_run') applyShellChunk(e, ev);
       return {};
     }
     case 'messages_withdrawn':

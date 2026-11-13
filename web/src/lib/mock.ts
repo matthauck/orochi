@@ -92,6 +92,8 @@ export function createMockApi(): Api {
   const turns: Record<string, TurnRecord[]> = {};
   const versions: Record<string, Versions> = {};
   const comments: Record<string, Comment[]> = {};
+  /** Running mock `!` commands. */
+  const shellRuns: Record<string, { tid: string; stop: boolean }> = {};
 
   function mkRepo(rid: string, name: string, full: string, host = 'github.com'): Repo {
     return {
@@ -423,6 +425,13 @@ export function createMockApi(): Api {
   put('T3', { type: 'tool_result', tool_use_id: 'tc2', ok: false, summary: 'error[E0599]: no method named `unwrap_or_default` found for enum `Result<Config, LoadError>`\n  --> src/config/loader.rs:14:41' }, ago(1690));
   put('T3', { type: 'assistant_text', message_id: 'm3b', text: 'Fixed the compile error and added two tests for the missing-file and malformed-TOML cases. Everything passes.\n\n```rust\nlet c = load(&path)?;\n```\n\nI also noted the behavior change in the README.', partial: false }, ago(1520));
   put('T3', { type: 'system', level: 'info', text: 'Turn 3 finished (cost $0.12)' }, ago(1500));
+  {
+    const out = 'running 2 tests\ntest loader::missing_file ... ok\ntest loader::bad_toml ... FAILED\n\nfailures:\n    loader::bad_toml\n\ntest result: FAILED. 1 passed; 1 failed\n';
+    put('T3', {
+      type: 'shell_run', session_id: null, run_id: 'SH-T3-1', command: 'cargo test -p orochi-cli loader', cwd: '/Users/me/src/github.com/mhauck/orochi/wt/00',
+      status: 'exited', started_at: ago(1400), finished_at: ago(1392), exit_code: 101, signal: null, output: out, output_bytes: out.length, omitted_bytes: 0,
+    }, ago(1400));
+  }
   versions['T3'] = {
     '0': { 'src/config.rs': D.CONFIG_V0, 'src/main.rs': D.MAIN_V0, 'Cargo.toml': D.CARGO_V0 },
     '1': { 'src/config.rs': D.CONFIG_V1, 'src/config/loader.rs': D.LOADER_V1, 'src/main.rs': D.MAIN_V0, 'Cargo.toml': D.CARGO_V0 },
@@ -887,6 +896,48 @@ export function createMockApi(): Api {
       w.ended_at = new Date().toISOString();
       setTask(tid, { activity: t.activity });
       return { ok: true };
+    },
+    async runShell(tid, command) {
+      const t = get(tid);
+      if (t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is done`);
+      if (!t.slot_id) throw new ApiError(409, 'conflict', 'the task has no worktree yet, so there is nowhere to run the command');
+      const cmd = command.trim();
+      if (!cmd) throw new ApiError(400, 'bad_request', 'command is empty');
+      const run = put(tid, {
+        type: 'shell_run', session_id: null, run_id: id('SH-'), command: cmd, cwd: `/Users/me/src/wt/${t.slot_name ?? '00'}`,
+        status: 'running', started_at: now(), finished_at: null, exit_code: null, signal: null, output: '', output_bytes: 0, omitted_bytes: 0,
+      }) as Extract<TranscriptEntry, { type: 'shell_run' }>;
+      emit({ type: 'transcript_appended', entry: { ...run } });
+      shellRuns[run.run_id] = { tid, stop: false };
+      void (async () => {
+        // Demo output: a few lines over ~2s (`sleep` makes it run until stopped).
+        const lines = /\bsleep\b/.test(cmd)
+          ? Array.from({ length: 300 }, (_, i) => `tick ${i + 1}`)
+          : [`$ ${cmd}`, 'Compiling orochi-cli v0.1.0', 'warning: unused import: `std::fs`', 'Finished `dev` profile in 1.84s', 'ok'];
+        for (const l of lines) {
+          await sleep(/\bsleep\b/.test(cmd) ? 1000 : 350);
+          if (shellRuns[run.run_id].stop) break;
+          const data = l + '\n';
+          const offset = run.output_bytes;
+          run.output += data;
+          run.output_bytes += data.length;
+          emit({ type: 'shell_output', task_id: tid, seq: run.seq, run_id: run.run_id, offset, data, output_bytes: run.output_bytes });
+        }
+        const stopped = shellRuns[run.run_id].stop;
+        Object.assign(run, { status: stopped ? 'killed' : 'exited', finished_at: now(), exit_code: stopped ? null : /fail|false/.test(cmd) ? 1 : 0, signal: stopped ? 15 : null });
+        delete shellRuns[run.run_id];
+        emit({ type: 'transcript_appended', entry: { ...run } });
+      })();
+      return { entry: { ...run } };
+    },
+    async killShell(tid, runId) {
+      get(tid);
+      const r = shellRuns[runId];
+      if (r) r.stop = true;
+      await sleep(400);
+      const e = transcripts[tid].find((x) => x.type === 'shell_run' && x.run_id === runId);
+      if (!e) throw new ApiError(404, 'not_found', `shell run ${runId} not found`);
+      return { entry: { ...e } };
     },
     async withdrawMessage(tid, seq) {
       get(tid);

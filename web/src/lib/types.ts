@@ -173,6 +173,22 @@ export type TranscriptEntry = EntryBase &
         decision: Decision | null;
       }
     | { type: 'system'; level: SystemLevel; text: string }
+    | {
+        /** A `!` command the user ran in the worktree; the agent never sees it (docs/api.md). */
+        type: 'shell_run';
+        run_id: string;
+        command: string;
+        cwd: string;
+        status: 'running' | 'exited' | 'killed' | 'timed_out';
+        started_at: string;
+        finished_at: string | null;
+        exit_code: number | null;
+        signal: number | null;
+        /** stdout+stderr interleaved, capped (head + `… N bytes omitted …` + tail). */
+        output: string;
+        output_bytes: number;
+        omitted_bytes: number;
+      }
   );
 
 export interface PendingPermission {
@@ -699,6 +715,7 @@ export type OrochiEvent =
       turn: Turn;
     }
   | { type: 'transcript_appended'; entry: TranscriptEntry }
+  | { type: 'shell_output'; task_id: string; seq: number; run_id: string; offset: number; data: string; output_bytes: number }
   | { type: 'messages_withdrawn'; task_id: string; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }>; reason: 'interrupt' | 'withdraw' | 'session_ended' }
   | { type: 'permission_requested'; permission: PendingPermission }
   | { type: 'permission_resolved'; permission_id: string; task_id: string; decision: Decision }

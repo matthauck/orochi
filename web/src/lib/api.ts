@@ -188,6 +188,10 @@ export interface Api {
   interrupt(id: string): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Stop one running subagent / background job by its tool_use id (404 not running, 409 the harness cannot). */
   stopActivity(id: string, subworkId: string): Promise<{ ok: boolean }>;
+  /** Run a `!` shell command in the task's worktree (409 when it has none yet). */
+  runShell(id: string, command: string): Promise<{ entry: TranscriptEntry }>;
+  /** Stop a running shell command; resolves with its entry once it ended. */
+  killShell(id: string, runId: string): Promise<{ entry: TranscriptEntry }>;
   /** Take back one queued message (409 if it was already delivered). */
   withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Write one queued (held) message to the agent now (409 if it is not held any more). */
@@ -431,6 +435,8 @@ export function createHttpApi(): Api {
     repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     stopActivity: (id, subworkId) => req('POST', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/stop`),
+    runShell: (id, command) => req('POST', `/api/tasks/${id}/shell`, { command }),
+    killShell: (id, runId) => req('POST', `/api/tasks/${id}/shell/${encodeURIComponent(runId)}/kill`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
     steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),
     archiveTask: (id, force = false) => req('POST', `/api/tasks/${id}/archive`, { force }),

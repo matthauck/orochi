@@ -7,7 +7,8 @@
   import { isInlineImage } from '../lib/attachments';
   import { splitFences } from '../lib/usertext';
   import { displayParts, splitPasted } from '../lib/pastes';
-  import { decide, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { decide, killShell, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { sentShellCommand, shellFailed, shellStatusText } from '../lib/shell';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView } from '../lib/types';
   import Composer from './Composer.svelte';
@@ -209,7 +210,7 @@
             {@const parts = displayParts(e.text, e.pasted)}
             {@const long = typedLines(parts) > LONG_USER_LINES}
             <div class="user" class:withdrawn={e.withdrawn}>
-              <div class="bubble" class:clamped={long && !expanded[e.seq]}>{#each parts as p, i}{#if p.pasted}{@const k = `${e.seq}:${i}`}<span class="paste" class:open={pasteOpen[k]}><button type="button" class="pasteTag" aria-expanded={!!pasteOpen[k]} onclick={() => (pasteOpen[k] = !pasteOpen[k])} title={pasteOpen[k] ? 'Collapse the pasted text' : 'Show the pasted text'}><span class="caret" aria-hidden="true">▸</span>Pasted text · {p.lines + 1} {p.lines ? 'lines' : 'line'}</button>{#if pasteOpen[k]}<span class="pasteBody">{@render userText(p.text)}</span>{/if}</span>{:else}{@render userText(p.text)}{/if}{/each}{#if long}<button type="button" class="more" onclick={() => (expanded[e.seq] = !expanded[e.seq])}>{expanded[e.seq] ? 'Show less' : `Show all ${typedLines(parts)} lines`}</button>{/if}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}{#if isInlineImage(a.media_type)}<AttachmentImg taskId={task.id} att={a} />{:else}<AttachmentFile taskId={task.id} att={a} />{/if}{/each}</div>{/if}</div>
+              <div class="bubble" class:clamped={long && !expanded[e.seq]}>{#each parts as p, i}{#if p.pasted}{@const k = `${e.seq}:${i}`}<span class="paste" class:open={pasteOpen[k]}><button type="button" class="pasteTag" aria-expanded={!!pasteOpen[k]} onclick={() => (pasteOpen[k] = !pasteOpen[k])} title={pasteOpen[k] ? 'Collapse the pasted text' : 'Show the pasted text'}><span class="caret" aria-hidden="true">▸</span>{#if sentShellCommand(p.text) !== null}Shell output · <span class="mono">$ {sentShellCommand(p.text)}</span>{:else}Pasted text · {p.lines + 1} {p.lines ? 'lines' : 'line'}{/if}</button>{#if pasteOpen[k]}<span class="pasteBody">{@render userText(p.text)}</span>{/if}</span>{:else}{@render userText(p.text)}{/if}{/each}{#if long}<button type="button" class="more" onclick={() => (expanded[e.seq] = !expanded[e.seq])}>{expanded[e.seq] ? 'Show less' : `Show all ${typedLines(parts)} lines`}</button>{/if}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}{#if isInlineImage(a.media_type)}<AttachmentImg taskId={task.id} att={a} />{:else}<AttachmentFile taskId={task.id} att={a} />{/if}{/each}</div>{/if}</div>
               <div class="umeta">
                 {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
                 {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
@@ -285,6 +286,22 @@
             {/if}
           {:else if e.type === 'tool_result'}
             <pre class="code orphan">{e.summary}</pre>
+          {:else if e.type === 'shell_run'}
+            {@const live = e.status === 'running'}
+            <div class="shellrun" class:live class:bad={shellFailed(e)} data-shell-run={e.run_id}>
+              <div class="shhead">
+                <span class="shprompt" aria-hidden="true">$</span>
+                <span class="shcmd mono" title={`Ran in ${e.cwd}`}>{e.command}</span>
+                <span class="shstat">{#if live}<span class="spin" aria-hidden="true"></span> running{:else}{shellStatusText(e)}{/if}</span>
+                {#if live}
+                  <button type="button" class="shbtn" onclick={() => killShell(task.id, e.run_id)} title="Stop the command (its whole process group)">Stop</button>
+                {:else if !task.done_at}
+                  <button type="button" class="shbtn" onclick={() => sendShellToComposer(task.id, e)} title="Attach the command and its output to your next message (the agent has not seen it)">Send to agent</button>
+                {/if}
+              </div>
+              {#if e.output}<pre class="shout">{e.output}</pre>{/if}
+              <div class="shnote">your command · not sent to the agent</div>
+            </div>
           {/if}
         {/if}
         {#each turnEndsAt.get(bi) ?? [] as n (n)}
@@ -392,6 +409,19 @@
   /* tool calls: collapsed, one line each, chained into a single rail */
   /* Long transcripts: off-screen entries skip style/layout/paint. Not the live ones (running tools flash, permission/question rings overflow the box). */
   .tool { border: 1px solid transparent; border-radius: var(--r); background: var(--bg-elev); }
+  /* `!` shell runs: the user's own commands, never shown to the agent */
+  .shellrun { border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--r); background: var(--bg-sunk); font-size: var(--fs-sm); }
+  .shellrun.bad { border-left-color: var(--err); }
+  .shhead { display: flex; align-items: center; gap: var(--sp-2); padding: 4px var(--sp-2) 4px var(--sp-3); }
+  .shprompt { font-family: var(--mono); font-weight: 700; color: var(--warn); }
+  .shcmd { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--fg-title); }
+  .shstat { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 600; color: var(--ok); }
+  .shellrun.live .shstat { color: var(--fg-dim); font-weight: 400; }
+  .shellrun.bad .shstat { color: var(--err); }
+  .shbtn { flex: none; height: 22px; padding: 0 8px; border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); font-size: var(--fs-xs); cursor: pointer; }
+  .shbtn:hover { color: var(--fg); border-color: var(--accent); }
+  .shout { margin: 0; padding: 6px var(--sp-3) 8px; max-height: 24em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--fs-code); color: var(--fg); border-top: 1px solid var(--border); }
+  .shnote { padding: 2px var(--sp-3) 4px; font-size: var(--fs-xs); color: var(--fg-faint); }
   .tool.chain { margin-top: calc(3px - var(--sp-4)); } /* consecutive calls sit close together */
   .tool.err { border-color: color-mix(in srgb, var(--err) 50%, var(--border)); background: color-mix(in srgb, var(--err) 5%, var(--bg-elev)); }
   .thead { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; background: none; border: 0; border-radius: var(--r); padding: 3px var(--sp-3) 3px var(--sp-2); color: var(--fg-dim); font-size: var(--fs-sm); }

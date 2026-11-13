@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { completionsFor, interrupt, sendMessage, store, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
+  import { completionsFor, interrupt, runShell, sendMessage, store, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
+  import { attachToDraft, shellCommand } from '../lib/shell';
   import { attachmentCountLabel, canSendMessage, fileBadge, fileItems, formatBytes, isInlineImage, planAdd } from '../lib/attachments';
   import { appendRestored, queuedOf, restoreWithSnap } from '../lib/interrupt';
   import { expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, type Pastes } from '../lib/pastes';
@@ -89,6 +90,29 @@
     });
   });
 
+  // "Send to agent" on a shell run: attach it as a collapsed block (expanded when sent).
+  let seenInsert = ui.composerInsert.tick;
+  $effect(() => {
+    const r = ui.composerInsert;
+    if (r.tick === seenInsert) return;
+    seenInsert = r.tick;
+    untrack(() => {
+      if (r.taskId !== task.id) {
+        const d = attachToDraft(loadDraft(r.taskId), loadPastes(r.taskId), r.text);
+        saveDraft(r.taskId, d.text);
+        savePastes(r.taskId, d.text, d.pastes);
+        return;
+      }
+      const d = attachToDraft(text, pastes, r.text);
+      pastes = d.pastes;
+      text = d.text;
+      queueMicrotask(() => {
+        autosize();
+        el?.setSelectionRange(text.length, text.length);
+      });
+    });
+  });
+
   // While the agent works the first Esc (or ctrl-c) interrupts; the next Esc (or one after it stopped)
   // leaves the box. Esc with the agent idle just leaves; ctrl-[ always leaves, never interrupts.
   let interruptSent = false;
@@ -109,7 +133,9 @@
   const queuedMsgs = $derived(queuedOf(store.transcripts[task.id]));
   const queuedCount = $derived(queuedMsgs.length);
   const multiline = $derived(text.includes('\n'));
-  const canSend = $derived(canSendMessage(text, pending.length, sending));
+  // `!command` runs in the worktree instead of going to the agent (attachments stay for the next message).
+  const shellCmd = $derived(shellCommand(text));
+  const canSend = $derived(shellCmd !== null ? !!shellCmd && !sending : canSendMessage(text, pending.length, sending));
 
   // ---- attachments (paste / drop / pick): images inline, any other file by path. Uploaded when the message is sent; a ref is kept after
   // a successful upload so a retry after a failed send does not upload again.
@@ -207,7 +233,8 @@
     const sentPastes = { ...pastes };
     const { text: full, spans } = expandPastesWithSpans(msg, sentPastes);
     const id = task.id;
-    const batch = [...pending];
+    const shell = shellCommand(full);
+    const batch = shell !== null ? [] : [...pending];
     let ok = false;
     // The box empties now, not when the daemon answers: typing on meanwhile (or switching tasks,
     // which saves the draft) must not keep or lose text. A failed send gives the text back.
@@ -215,7 +242,8 @@
     saveDraft(id, '');
     queueMicrotask(autosize);
     try {
-      let failed = false;
+      let failed = shell !== null;
+      if (shell !== null) ok = await runShell(task.id, shell);
       for (const p of batch) {
         if (p.ref) continue;
         const ref = await uploadAttachment(task.id, p.file, p.file.name || undefined);
@@ -318,7 +346,7 @@
   <div class="anchor">
   <SlashComplete {el} bind:value={text} load={loadCompletions} onaccept={autosize} />
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="card" class:focused class:running class:dragging
+  <div class="card" class:focused class:running class:dragging class:shell={shellCmd !== null}
     ondragenter={onDragEnter} ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}
     onclick={(e) => { if (e.target === e.currentTarget) el?.focus(); }}>
     {#if dragging}<div class="dropHint" aria-hidden="true">Drop files to attach</div>{/if}
@@ -350,13 +378,15 @@
       onpaste={onPaste}
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
-      aria-label={running ? 'Queue a message for the agent' : 'Message the agent'}
+      aria-label={shellCmd !== null ? 'Shell command to run in the worktree' : running ? 'Queue a message for the agent' : 'Message the agent'}
       placeholder={running ? 'Queue a message (sent when the agent finishes)…' : 'Message the agent…'}
       spellcheck="true"
     ></textarea>
     <div class="bar">
       <span class="hint">
-        {#if running}
+        {#if shellCmd !== null}
+          <span class="shellTag">! shell</span> <kbd>⏎</kbd> run in the worktree<span class="sep">·</span>the agent does not see it
+        {:else if running}
           <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue<span class="sep">·</span><kbd>ctrl⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
           <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd>/<kbd>←</kbd> leave
@@ -450,6 +480,10 @@
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent), var(--shadow-sm);
   }
   .card.running:not(.focused) { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+  /* `!` shell mode, like Claude Code's bash mode */
+  .card.shell, .card.shell.focused { border-color: color-mix(in srgb, var(--warn) 70%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 16%, transparent), var(--shadow-sm); }
+  .card.shell textarea { font-family: var(--mono); caret-color: var(--warn); }
+  .shellTag { flex: none; padding: 0 6px; border-radius: var(--r-pill); font-family: var(--mono); font-weight: 600; color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 
   textarea,
   textarea:focus {

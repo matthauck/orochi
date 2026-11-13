@@ -19,12 +19,13 @@ export function shouldCollapse(s: string): boolean {
   return lineBreaks(s) > PASTE_MAX_LINES || s.length > PASTE_MAX_CHARS;
 }
 
-export function placeholder(id: number, text: string): string {
+/** `label` "Shell output" marks a shell run attached with "Send to agent" (same mechanics). */
+export function placeholder(id: number, text: string, label = 'Pasted text'): string {
   const n = lineBreaks(text);
-  return n ? `[Pasted text #${id} +${n} lines]` : `[Pasted text #${id}]`;
+  return n ? `[${label} #${id} +${n} lines]` : `[${label} #${id}]`;
 }
 
-const RE = /\[Pasted text #(\d+)(?: \+\d+ lines)?\]/g;
+const RE = /\[(?:Pasted text|Shell output) #(\d+)(?: \+\d+ lines)?\]/g;
 
 /** A range of a message in code points (what the daemon stores as `pasted`). */
 export interface TextSpan {

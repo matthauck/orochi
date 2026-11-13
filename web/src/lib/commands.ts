@@ -5,7 +5,7 @@ import {
   api, cancelEditor, currentTask, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
-  sendPending, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
+  sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { openTarget } from './nav';
@@ -14,6 +14,7 @@ import { workSessionOf } from './headmeta';
 import { canAddressPr, tasksForPr } from './prtasks';
 import { queuedOf } from './interrupt';
 import { runningBackgroundWork } from './subwork';
+import { lastFinishedRun, runningRuns } from './shell';
 import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
 import { setTheme, toggleTheme } from './themestate.svelte';
@@ -274,6 +275,17 @@ export const COMMANDS: Command[] = [
     id: 'task.stop_background', title: 'Stop background jobs', category: 'Task',
     when: () => hasTask() && !currentTask()?.done_at && runningBackgroundWork(currentTask()?.activity).length > 0,
     run: () => void stopBackground(ui.taskId!),
+  },
+  {
+    // `!` shell commands (same ids in the TUI).
+    id: 'shell.send_last', title: 'Send the last shell output to the agent', label: 'Send shell output', category: 'Task',
+    when: () => hasTask() && !currentTask()?.done_at && !!lastFinishedRun(store.transcripts[ui.taskId!]),
+    run: () => sendShellToComposer(ui.taskId!, lastFinishedRun(store.transcripts[ui.taskId!])!),
+  },
+  {
+    id: 'shell.stop', title: 'Stop running shell commands', label: 'Stop shell', category: 'Task',
+    when: () => hasTask() && runningRuns(store.transcripts[ui.taskId!]).length > 0,
+    run: () => { for (const r of runningRuns(store.transcripts[ui.taskId!])) void killShell(ui.taskId!, r.run_id); },
   },
   {
     id: 'message.steer_queued', title: 'Steer all queued messages now', category: 'Task',

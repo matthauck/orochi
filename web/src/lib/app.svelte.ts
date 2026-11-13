@@ -23,6 +23,7 @@ import { snoozePresets } from './snooze';
 import { reviewRequestActions } from './reviewrequest';
 import { runningBackgroundWork } from './subwork';
 import { queuedOf, refreshAfter, snapBackPrompt } from './interrupt';
+import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
   AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, SnoozeBody, TaskDeleteSummary, TaskView,
@@ -127,6 +128,8 @@ export const ui = $state({
   composerFocusFor: null as string | null,
   /** Texts handed back by an interrupt / withdraw; the open composer for `taskId` appends them (see Composer). */
   restore: { taskId: '', texts: [] as string[], snap: null as string | null, tick: 0 },
+  /** A shell run to attach to the composer of `taskId` as a collapsed block ("Send to agent"; see Composer). */
+  composerInsert: { taskId: '', text: '', tick: 0 },
   /** Task whose title is being edited inline in the pane header. */
   renaming: null as string | null,
   layout: (lsGet('orochi.diffLayout') as 'split' | 'unified' | null) ?? ('split' as 'split' | 'unified'),
@@ -1250,6 +1253,34 @@ export async function interrupt(taskId: string) {
         ? 'Interrupted · prompt restored to the box (the agent saw it)'
         : 'Interrupted',
   );
+}
+
+/** Run a `!` command in the task's worktree. Errors (no worktree yet, ...) become a toast. */
+export async function runShell(taskId: string, command: string): Promise<boolean> {
+  try {
+    const r = await api.runShell(taskId, command);
+    store.transcripts[taskId] ??= [];
+    upsertEntry(store.transcripts[taskId], r.entry);
+    return true;
+  } catch (e) {
+    toast(`Shell command not run: ${errMsg(e)}`, 'error');
+    return false;
+  }
+}
+
+/** Stop a running `!` command. */
+export async function killShell(taskId: string, runId: string): Promise<void> {
+  const r = await guard(api.killShell(taskId, runId));
+  if (r) {
+    store.transcripts[taskId] ??= [];
+    upsertEntry(store.transcripts[taskId], r.entry);
+  }
+}
+
+/** "Send to agent": attach a finished shell run to the task's message box (it is sent with the next message). */
+export function sendShellToComposer(taskId: string, run: ShellRunEntry) {
+  ui.composerInsert = { taskId, text: shellSendText(run), tick: ui.composerInsert.tick + 1 };
+  ui.composerFocusFor = taskId;
 }
 
 /** Stop one running subagent / background job (no confirmation; errors become a toast). */

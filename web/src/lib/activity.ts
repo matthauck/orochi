@@ -37,7 +37,8 @@ export function activityOf(
   }
   let last: TranscriptEntry | undefined;
   for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i].type !== 'system' && !parentOf(entries[i])) {
+    // `!` shell runs are the user's own, not the agent's activity.
+    if (entries[i].type !== 'system' && entries[i].type !== 'shell_run' && !parentOf(entries[i])) {
       last = entries[i];
       break;
     }
