@@ -75,6 +75,9 @@ pub struct AppState {
     /// Tasks whose first session is still being prepared (slot, PR fetch, spawn with the first
     /// prompt). A message sent meanwhile waits for it instead of starting a rival session.
     pub(crate) activating: Mutex<HashMap<TaskId, watch::Receiver<()>>>,
+    /// Messages sent while their task was still activating, `(transcript seq, text)` in send
+    /// order: recorded as `queued` at once and handed to the session's held queue when it exists.
+    pub(crate) pre_held: Mutex<HashMap<TaskId, Vec<(u64, String)>>>,
     /// Test hook: when set, a task's start waits for a permit of this semaphore before it begins
     /// (so tests can observe the `starting` phase deterministically). Never set in production.
     pub start_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -162,6 +165,7 @@ impl AppState {
             enter_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),
             activating: Mutex::new(HashMap::new()),
+            pre_held: Mutex::new(HashMap::new()),
             start_gate: Mutex::new(None),
             clone_gate: Mutex::new(None),
             purge_gate: Mutex::new(None),
@@ -341,6 +345,11 @@ impl AppState {
             task: task.clone(),
             _tx: tx,
         }
+    }
+
+    /// Is `task`'s first session still being prepared?
+    pub(crate) fn is_activating(&self, task: &TaskId) -> bool {
+        lock(&self.activating).contains_key(task)
     }
 
     /// Returns once `task` is no longer being activated (immediately if it is not).

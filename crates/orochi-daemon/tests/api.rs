@@ -5963,3 +5963,85 @@ async fn recover_continues_steered_tasks_and_delivers_held_messages() {
         assert!(!state2.is_draining());
     }
 }
+
+// ---- messages sent while the task's worktree is being prepared ----
+
+#[tokio::test]
+async fn message_sent_while_starting_is_queued_at_once_then_delivered() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    // Hold the background start so the `starting` phase lasts.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.start_gate.lock().unwrap() = Some(gate.clone());
+    let mut events = e.state.bus.subscribe();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "first", "worktree": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    assert_eq!(t["starting"], "worktree", "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    let msg_url = format!("/api/tasks/{tid}/messages");
+
+    // Answered at once (the start is still held), recorded and broadcast as queued.
+    let (st, v) = tokio::time::timeout(
+        Duration::from_secs(5),
+        e.post(&msg_url, json!({"text": "while preparing"})),
+    )
+    .await
+    .expect("the send must not wait for the worktree");
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["queued"], true, "{v}");
+    assert_eq!(v["entry"]["queued"], true, "{v}");
+    let seq = v["entry"]["seq"].as_u64().unwrap();
+    let broadcast = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(orochi_core::Event::TranscriptAppended { entry }) = events.recv().await {
+                if entry.seq == seq {
+                    return entry;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the queued entry is broadcast while starting");
+    assert!(matches!(
+        broadcast.kind,
+        TranscriptKind::UserMessage { queued: true, .. }
+    ));
+    assert_eq!(
+        user_messages(&e, &tid).await,
+        vec![
+            ("first".to_string(), false, false),
+            ("while preparing".to_string(), true, false)
+        ]
+    );
+    // A second one can be taken back before the session exists.
+    let (_, v2) = e.post(&msg_url, json!({"text": "never mind"})).await;
+    assert_eq!(v2["queued"], true, "{v2}");
+    let seq2 = v2["entry"]["seq"].as_u64().unwrap();
+    let (st, w) = e.req("DELETE", &format!("{msg_url}/{seq2}"), None).await;
+    assert_eq!(st, 200, "{w}");
+    assert_eq!(w["restored"][0]["text"], "never mind", "{w}");
+    assert!(e.fake.sent().is_empty(), "{:?}", e.fake.sent());
+
+    // The start goes on: the message is delivered once the session has it, and stops being queued.
+    gate.add_permits(1);
+    wait_for("message delivered", || async {
+        e.fake.sent().iter().any(|s| s == "while preparing")
+            && user_messages(&e, &tid).await.iter().all(|m| !m.1)
+    })
+    .await;
+    assert_eq!(
+        user_messages(&e, &tid).await,
+        vec![
+            ("first".to_string(), false, false),
+            ("while preparing".to_string(), false, false)
+        ]
+    );
+    assert!(!e.fake.sent().iter().any(|s| s == "never mind"));
+    e.wait_turns(&tid, 2).await;
+}

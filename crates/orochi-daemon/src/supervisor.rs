@@ -421,7 +421,16 @@ impl AppState {
         }
         self.store.get_task(task_id).await?;
         let (att_refs, att_files) = self.resolve_attachments(task_id, attachment_ids).await?;
+        // The task's first session is still being prepared (worktree, PR checkout, spawn): record
+        // the message as queued now instead of waiting (and showing nothing) until it exists.
+        if self.is_activating(task_id) {
+            return self
+                .queue_while_activating(task_id, text, att_refs, pasted)
+                .await;
+        }
         let handle = self.ensure_session(task_id).await?;
+        // Messages queued during activation go first (their waiter may not have run yet).
+        self.adopt_pre_held(task_id, &handle);
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
         // keep the order); delivered when the turn ends.
         let steered = steer && handle.running();
@@ -510,6 +519,89 @@ impl AppState {
                 .await;
         }
         Ok((false, entry))
+    }
+
+    /// A message sent while the task's first session is being prepared: append it as `queued`
+    /// (no session yet) and broadcast it at once, then hand it to the session's held queue once
+    /// activation is over. It is delivered like any held message (as the next turn, or right
+    /// away when the new session is idle) and withdrawn if no session can be started.
+    async fn queue_while_activating(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        attachments: Vec<orochi_core::AttachmentRef>,
+        pasted: Vec<orochi_core::TextSpan>,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        let entry = self
+            .store
+            .append_transcript(
+                task_id,
+                None,
+                TranscriptKind::UserMessage {
+                    text: text.clone(),
+                    queued: true,
+                    withdrawn: false,
+                    steered: false,
+                    attachments,
+                    pasted,
+                },
+            )
+            .await?;
+        lock(&self.pre_held)
+            .entry(task_id.clone())
+            .or_default()
+            .push((entry.seq, text));
+        self.publish(Event::TranscriptAppended {
+            entry: entry.clone(),
+        });
+        self.emit_task_updated_quiet(task_id).await;
+        let this = self.clone();
+        let tid = task_id.clone();
+        tokio::spawn(this.deliver_pre_held(tid));
+        Ok((true, entry))
+    }
+
+    /// Wait for the task's activation, then move its pre-held messages into the session's held
+    /// queue (delivering them now if the session is idle). Boxed: it reaches `ensure_session`.
+    fn deliver_pre_held(
+        self: Arc<Self>,
+        task_id: TaskId,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            match self.ensure_session(&task_id).await {
+                Ok(handle) => {
+                    if self.adopt_pre_held(&task_id, &handle)
+                        && !handle.running()
+                        && !self.is_draining()
+                    {
+                        let _ = handle.tx.send(Cmd::DeliverHeld);
+                    }
+                    self.emit_task_updated_quiet(&task_id).await;
+                }
+                Err(e) => {
+                    let items = lock(&self.pre_held).remove(&task_id).unwrap_or_default();
+                    if !items.is_empty() {
+                        tracing::warn!(%task_id, error = %e, "no session for messages sent while starting");
+                        self.withdraw_entries(&task_id, items, WithdrawReason::SessionEnded)
+                            .await;
+                        self.emit_task_updated_quiet(&task_id).await;
+                    }
+                }
+            }
+        })
+    }
+
+    /// Move messages queued while `task_id` was activating to the front of `handle`'s held
+    /// queue. True when there were any.
+    fn adopt_pre_held(&self, task_id: &TaskId, handle: &SessionHandle) -> bool {
+        let items = lock(&self.pre_held).remove(task_id).unwrap_or_default();
+        if items.is_empty() {
+            return false;
+        }
+        let mut held = lock(&handle.held);
+        let later = std::mem::replace(&mut *held, items);
+        held.extend(later);
+        true
     }
 
     /// Mark held messages as withdrawn (the agent never saw them), broadcast, and return their
@@ -679,10 +771,15 @@ impl AppState {
     /// Take back one queued message that has not been delivered yet.
     pub async fn withdraw_message(&self, task_id: &TaskId, seq: u64) -> ApiResult<RestoredMessage> {
         self.store.get_task(task_id).await?;
-        let taken = self.session_handle(task_id).and_then(|h| {
-            let mut held = lock(&h.held);
+        let take = |held: &mut Vec<(u64, String)>| {
             let i = held.iter().position(|(s, _)| *s == seq)?;
             Some(held.remove(i))
+        };
+        // Sent while the task was starting and not handed to its session yet?
+        let taken = lock(&self.pre_held).get_mut(task_id).and_then(take);
+        let taken = taken.or_else(|| {
+            self.session_handle(task_id)
+                .and_then(|h| take(&mut lock(&h.held)))
         });
         let Some(item) = taken else {
             return Err(ApiError::Conflict(
