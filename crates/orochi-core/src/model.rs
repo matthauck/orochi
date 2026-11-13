@@ -48,6 +48,26 @@ pub struct Repo {
     pub clone: Option<RepoClone>,
 }
 
+/// Result of `POST /api/repos/:id/move`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoMove {
+    /// The repo after the move (unchanged for a dry run or when it already was there).
+    pub repo: Repo,
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// False for a dry run and when `to` already is the repo's path.
+    pub moved: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Claude Code project dirs (`~/.claude/projects/<cwd slug>`) renamed with the move, so
+    /// sessions in the moved checkouts still resume.
+    #[serde(default)]
+    pub claude_projects_moved: u32,
+    /// Best-effort steps that did not work out (the move itself did).
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloneState {

@@ -203,7 +203,7 @@ impl AppState {
 
     /// The user's Claude config dir: the override set with [`AppState::set_claude_config_dir`]
     /// (tests), else `$CLAUDE_CONFIG_DIR` or `~/.claude`.
-    fn user_claude_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn user_claude_dir(&self) -> Option<PathBuf> {
         lock(&self.claude_config_dir)
             .clone()
             .or_else(env_claude_dir)

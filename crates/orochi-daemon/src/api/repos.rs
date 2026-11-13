@@ -71,6 +71,35 @@ pub async fn discover(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<
     ))
 }
 
+#[derive(Deserialize, Default)]
+struct MoveReq {
+    path: Option<PathBuf>,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST /api/repos/:id/move`.
+pub async fn move_repo(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<orochi_core::RepoMove>> {
+    let req: MoveReq = parse_body_or_empty(&body)?;
+    Ok(Json(
+        s.move_repo(
+            &RepoId(id),
+            crate::repo_move::MoveRepo {
+                path: req.path,
+                force: req.force,
+                dry_run: req.dry_run,
+            },
+        )
+        .await?,
+    ))
+}
+
 pub async fn slots(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,

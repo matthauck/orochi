@@ -92,7 +92,7 @@ fn phase_of(step: CloneStep) -> orochi_core::ClonePhase {
 }
 
 impl AppState {
-    fn repos_root(&self) -> PathBuf {
+    pub(crate) fn repos_root(&self) -> PathBuf {
         expand_home(&self.config().repos_root)
     }
 

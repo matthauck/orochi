@@ -22,6 +22,7 @@ pub mod octobot;
 mod permissions;
 pub mod pr_signals;
 pub mod refresh;
+mod repo_move;
 mod repos;
 pub mod rule_engine;
 pub mod rules;
