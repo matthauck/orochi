@@ -1,5 +1,6 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
+import { trimWithSpans, type TextSpan } from './pastes';
 import { isQuestionTool } from './questions';
 import { activePrTask, anyActivePrTask, withTask } from './prtasks';
 import { createInflight } from './inflight';
@@ -1173,16 +1174,23 @@ export async function answerQuestion(permissionId: string, answers: Record<strin
   return !!r;
 }
 
-/** Upload one image for a message; null (with an error toast) when it fails. */
-export async function uploadAttachment(taskId: string, file: Blob): Promise<AttachmentRef | null> {
-  return (await guard(api.uploadAttachment(taskId, file))) ?? null;
+/** Upload one file for a message; null (with an error toast) when it fails. */
+export async function uploadAttachment(taskId: string, file: Blob, name?: string): Promise<AttachmentRef | null> {
+  return (await guard(api.uploadAttachment(taskId, file, name))) ?? null;
 }
 
-/** `attachments` are refs from `uploadAttachment`; the text may be empty when there is at least one. */
-export async function sendMessage(taskId: string, text: string, steer = false, attachments: AttachmentRef[] = []): Promise<boolean> {
-  const t = text.trim();
+/** `attachments` are refs from `uploadAttachment`; the text may be empty when there is at least one.
+ *  `pasted`: where large pastes are in `text` (code points), kept so the transcript can fold them. */
+export async function sendMessage(
+  taskId: string,
+  text: string,
+  steer = false,
+  attachments: AttachmentRef[] = [],
+  pasted: TextSpan[] = [],
+): Promise<boolean> {
+  const { text: t, spans } = trimWithSpans(text, pasted);
   if (!t && !attachments.length) return false;
-  const r = await guard(api.sendMessage(taskId, t, steer, attachments.map((a) => a.id)));
+  const r = await guard(api.sendMessage(taskId, t, steer, attachments.map((a) => a.id), spans));
   if (r) {
     store.transcripts[taskId] ??= [];
     const list = store.transcripts[taskId];

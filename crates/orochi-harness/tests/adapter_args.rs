@@ -16,8 +16,10 @@ fn args_pin_required_flags() {
     spec.model = Some("haiku".into());
     spec.effort = Some("low".into());
     spec.append_system_prompt = Some("be brief".into());
+    spec.add_dirs = vec!["/data/attachments/task1".into()];
     let args = adapter().build_args(&spec, Some("abc"), Path::new("/run/sess1.mcp.json"));
     let has = |a: &[&str]| args.windows(a.len()).any(|w| w == a);
+    assert!(has(&["--add-dir", "/data/attachments/task1"]));
     assert!(has(&["--input-format", "stream-json"]));
     assert!(has(&["--output-format", "stream-json"]));
     assert!(has(&["--permission-prompt-tool", "mcp__orochi__approve"]));

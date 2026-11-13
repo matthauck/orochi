@@ -170,9 +170,15 @@ export interface Api {
   updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>> & { title?: string }): Promise<TaskView>;
   options(): Promise<Options>;
   /** `steer`: write to the agent right away even if a turn is running (not withdrawable). */
-  sendMessage(id: string, text: string, steer?: boolean, attachments?: string[]): Promise<{ queued: boolean; entry: TranscriptEntry }>;
-  /** Upload one image (raw bytes, `Content-Type` = the blob's type); the id goes into `sendMessage`. */
-  uploadAttachment(id: string, file: Blob): Promise<AttachmentRef>;
+  sendMessage(
+    id: string,
+    text: string,
+    steer?: boolean,
+    attachments?: string[],
+    pasted?: Array<{ start: number; len: number }>,
+  ): Promise<{ queued: boolean; entry: TranscriptEntry }>;
+  /** Upload one file (raw bytes, `Content-Type` = the blob's type, `name` as a query param); the id goes into `sendMessage`. */
+  uploadAttachment(id: string, file: Blob, name?: string): Promise<AttachmentRef>;
   /** The stored bytes of an attachment (fetched with the auth header; shown through a blob URL). */
   fetchAttachment(id: string, attId: string): Promise<Blob>;
   completions(id: string): Promise<Completions>;
@@ -411,13 +417,15 @@ export function createHttpApi(): Api {
     getTask: (id) => req('GET', `/api/tasks/${id}`),
     updateTaskSettings: (id, body) => req('PATCH', `/api/tasks/${id}`, body),
     options: () => req('GET', '/api/options'),
-    sendMessage: (id, text, steer, attachments) =>
+    sendMessage: (id, text, steer, attachments, pasted) =>
       req('POST', `/api/tasks/${id}/messages`, {
         text,
         ...(steer ? { steer: true } : {}),
         ...(attachments?.length ? { attachments } : {}),
+        ...(pasted?.length ? { pasted } : {}),
       }),
-    uploadAttachment: (id, file) => reqRaw<AttachmentRef>('POST', `/api/tasks/${id}/attachments`, file).then((r) => r.json()),
+    uploadAttachment: (id, file, name) =>
+      reqRaw<AttachmentRef>('POST', `/api/tasks/${id}/attachments${name ? `?name=${encodeURIComponent(name)}` : ''}`, file).then((r) => r.json()),
     fetchAttachment: (id, attId) => reqRaw('GET', `/api/tasks/${id}/attachments/${encodeURIComponent(attId)}`).then((r) => r.blob()),
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),

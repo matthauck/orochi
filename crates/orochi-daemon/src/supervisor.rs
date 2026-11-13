@@ -229,6 +229,14 @@ impl AppState {
             p.push_str(extra);
         }
         spec.initial_prompt = initial_prompt.clone();
+        // Attached files are referenced by path; let the agent read them without asking.
+        let att_dir = self.attachment_dir(&task.id);
+        match tokio::fs::create_dir_all(&att_dir).await {
+            Ok(()) => spec.add_dirs.push(att_dir),
+            Err(e) => {
+                tracing::warn!(task = %task.id, error = %e, "could not create attachment dir")
+            }
+        }
         let (mode, model, effort) = self.session_settings(task)?;
         spec.permission_mode = mode;
         spec.model = model;
@@ -368,7 +376,22 @@ impl AppState {
         steer: bool,
         attachment_ids: &[String],
     ) -> ApiResult<(bool, TranscriptEntry)> {
-        self.send_message_inner(task_id, text, steer, attachment_ids, false)
+        self.send_message_inner(task_id, text, steer, attachment_ids, Vec::new(), false)
+            .await
+    }
+
+    /// A message typed in a client: [`send_message_full`](Self::send_message_full) plus the
+    /// spans of `text` that were pasted (kept for display; invalid spans are dropped).
+    pub async fn send_user_message(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+        attachment_ids: &[String],
+        pasted: Vec<orochi_core::TextSpan>,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        let pasted = orochi_core::normalize_spans(&text, pasted);
+        self.send_message_inner(task_id, text, steer, attachment_ids, pasted, false)
             .await
     }
 
@@ -380,7 +403,7 @@ impl AppState {
         task_id: &TaskId,
         text: String,
     ) -> ApiResult<(bool, TranscriptEntry)> {
-        self.send_message_inner(task_id, text, false, &[], true)
+        self.send_message_inner(task_id, text, false, &[], Vec::new(), true)
             .await
     }
 
@@ -390,6 +413,7 @@ impl AppState {
         text: String,
         steer: bool,
         attachment_ids: &[String],
+        pasted: Vec<orochi_core::TextSpan>,
         hold_for_drain: bool,
     ) -> ApiResult<(bool, TranscriptEntry)> {
         if text.trim().is_empty() && attachment_ids.is_empty() {
@@ -419,6 +443,7 @@ impl AppState {
                     withdrawn: false,
                     steered,
                     attachments: att_refs,
+                    pasted,
                 },
             )
             .await?;

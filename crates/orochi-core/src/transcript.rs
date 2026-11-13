@@ -26,17 +26,46 @@ pub struct TranscriptEntry {
 pub struct RestoredMessage {
     pub seq: u64,
     pub text: String,
-    /// Images that were attached to the message (omitted when there are none).
+    /// Files that were attached to the message (omitted when there are none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentRef>,
 }
 
-/// An uploaded image attached to a user message (`POST /api/tasks/:id/attachments`).
+/// An uploaded file (image, PDF, anything) attached to a user message
+/// (`POST /api/tasks/:id/attachments`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRef {
     pub id: String,
     pub media_type: String,
     pub size: u64,
+    /// Original file name (sanitized); omitted for unnamed uploads such as pasted images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A range of a message's text, in Unicode scalar values (Rust `char`s, JS code points).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextSpan {
+    pub start: u32,
+    pub len: u32,
+}
+
+/// Keep the spans that are non-empty and inside `text` (`chars` long), sorted by start and
+/// without overlaps (a span overlapping an earlier one is dropped).
+pub fn normalize_spans(text: &str, mut spans: Vec<TextSpan>) -> Vec<TextSpan> {
+    let n = text.chars().count() as u64;
+    spans.sort_by_key(|s| s.start);
+    let mut out: Vec<TextSpan> = Vec::with_capacity(spans.len());
+    let mut end = 0u64;
+    for s in spans {
+        let (a, b) = (u64::from(s.start), u64::from(s.start) + u64::from(s.len));
+        if s.len == 0 || b > n || a < end {
+            continue;
+        }
+        end = b;
+        out.push(s);
+    }
+    out
 }
 
 /// Why queued messages were withdrawn.
@@ -64,9 +93,13 @@ pub enum TranscriptKind {
         /// boundary, never held, so it cannot be withdrawn.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steered: bool,
-        /// Images attached to the message (omitted when empty).
+        /// Files attached to the message (omitted when empty).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachmentRef>,
+        /// Parts of `text` the user pasted as large blocks (clients show them collapsed);
+        /// sorted, non-overlapping, in range. Omitted when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pasted: Vec<TextSpan>,
     },
     /// Assistant prose. Streaming deltas are coalesced by the daemon into one
     /// entry per assistant message; `partial` is true while it is still growing
@@ -170,5 +203,23 @@ mod tests {
             e.kind,
             TranscriptKind::UserMessage { queued: false, .. }
         ));
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    #[test]
+    fn spans_are_sorted_clamped_and_disjoint() {
+        let s = |start, len| TextSpan { start, len };
+        // "héllo world": 11 chars (12 bytes).
+        let t = "héllo world";
+        assert_eq!(
+            normalize_spans(t, vec![s(6, 5), s(0, 5), s(3, 4), s(2, 0), s(10, 2)]),
+            vec![s(0, 5), s(6, 5)]
+        );
+        assert_eq!(normalize_spans(t, vec![s(0, 11)]), vec![s(0, 11)]);
+        assert_eq!(normalize_spans("", vec![s(0, 1)]), vec![]);
     }
 }

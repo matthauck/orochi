@@ -404,6 +404,7 @@ async fn transcript_append_upsert_list() {
                 withdrawn: false,
                 steered: false,
                 attachments: vec![],
+                pasted: vec![],
             },
         )
         .await
@@ -1107,6 +1108,7 @@ async fn delete_task_rows_removes_owned_data_and_keeps_history() {
                 withdrawn: false,
                 steered: false,
                 attachments: vec![],
+                pasted: vec![],
             },
         )
         .await

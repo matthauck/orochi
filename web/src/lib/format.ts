@@ -19,12 +19,62 @@ export function clockTime(ts: string): string {
 export function summarizeInput(name: string, input: unknown): string {
   if (input && typeof input === 'object') {
     const o = input as Record<string, unknown>;
-    for (const k of ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description']) {
+    const str = (k: string) => (typeof o[k] === 'string' ? String(o[k]).split('\n')[0] : undefined);
+    const special = toolSummary(name, o, str);
+    if (special !== undefined) return special;
+    for (const k of ['command', 'file_path', 'notebook_path', 'filePath', 'path', 'pattern', 'url', 'query', 'description', 'skill', 'subject']) {
       if (typeof o[k] === 'string') return String(o[k]).split('\n')[0];
     }
   }
   const s = JSON.stringify(input) ?? '';
   return s.length > 100 ? s.slice(0, 100) + '…' : s;
+}
+
+/** Summaries for Claude Code's built-in tools whose input has no single obvious field. */
+function toolSummary(name: string, o: Record<string, unknown>, str: (k: string) => string | undefined): string | undefined {
+  switch (name) {
+    case 'TodoWrite': {
+      const todos = Array.isArray(o.todos) ? (o.todos as Array<Record<string, unknown>>) : [];
+      const done = todos.filter((t) => t?.status === 'completed').length;
+      const now = todos.find((t) => t?.status === 'in_progress');
+      const label = now && typeof (now.activeForm ?? now.content) === 'string' ? String(now.activeForm ?? now.content) : '';
+      return [`${done}/${todos.length} done`, label].filter(Boolean).join(' · ');
+    }
+    case 'TaskCreate':
+      return str('subject') ?? '';
+    case 'TaskUpdate': {
+      const id = o.taskId != null ? `#${String(o.taskId)}` : '';
+      return [id, str('status')?.replace('_', ' '), str('subject')].filter(Boolean).join(' ');
+    }
+    case 'TaskGet':
+      return o.taskId != null ? `#${String(o.taskId)}` : '';
+    case 'TaskList':
+      return '';
+    case 'TaskStop':
+      return str('task_id') ?? (o.task_id != null ? String(o.task_id) : '');
+    case 'Skill':
+      return [str('skill'), str('args')].filter(Boolean).join(' ');
+    case 'ExitPlanMode':
+      return str('plan')?.replace(/^#+\s*/, '') ?? 'plan ready';
+    case 'EnterPlanMode':
+      return 'planning first';
+    case 'LSP':
+      return [str('operation'), str('filePath')?.split('/').pop(), o.line != null ? `:${String(o.line)}` : ''].filter(Boolean).join(' ');
+    case 'ToolSearch':
+      return str('query') ?? '';
+    case 'Monitor':
+      return str('description') ?? str('command') ?? '';
+    case 'ScheduleWakeup':
+      return [typeof o.delaySeconds === 'number' ? `in ${Math.round(o.delaySeconds / 60)} min` : '', str('reason')].filter(Boolean).join(' · ');
+    case 'ReadMcpResourceTool':
+      return [str('server'), str('uri')].filter(Boolean).join(' ');
+    case 'ListMcpResourcesTool':
+      return str('server') ?? '';
+    case 'WebSearch':
+      return str('query') ?? '';
+    default:
+      return undefined;
+  }
 }
 
 export function prettyJson(v: unknown): string {

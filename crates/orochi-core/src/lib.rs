@@ -34,7 +34,8 @@ pub use subwork::{
     SubWork, SubWorkActivity, SubWorkEvent, SubWorkKind, SubWorkStatus, SubWorkTracker,
 };
 pub use transcript::{
-    AttachmentRef, RestoredMessage, TranscriptEntry, TranscriptKind, WithdrawReason,
+    normalize_spans, AttachmentRef, RestoredMessage, TextSpan, TranscriptEntry, TranscriptKind,
+    WithdrawReason,
 };
 pub use turn::{derive_turn, TurnInputs};
 

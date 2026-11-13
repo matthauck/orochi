@@ -2,7 +2,7 @@
 
 The config file is optional. `orochi init` writes a commented starter to `~/.config/orochi/config.toml` (override the path with `OROCHI_CONFIG`, or `--config`); data lives in `~/.local/share/orochi` (`OROCHI_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself). A restart kills running subagents and background jobs of the stream-json backend, so `orochi stop` and `make update` wait for them first (`orochi drain`; `orochi stop --now` skips the wait). While waiting the daemon is *draining*: running agents are asked to wrap up, new subagents / background jobs are refused, and rules do not start new turns (see `docs/api.md`, `/api/drain`). `orochi drain` leaves it on until the restart clears it, or `orochi drain --cancel` turns it off; `claude-tmux` sessions survive restarts anyway.
 
-Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orochi tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orochi-core/src/config.rs`.
+Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `attachment_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orochi tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orochi-core/src/config.rs`.
 
 `pool_size` is the number of free worktree slots kept warm per repo; with more than `pool_size / 2` slots leased, twice the leased count is kept free instead (`max(pool_size, 2 × leased)`), and only free slots beyond that are trimmed.
 
@@ -45,6 +45,8 @@ Each task can override all three at creation (`orochi task new --mode/--model/--
 ## Archiving done tasks
 
 `archive_done_after_days = 0` (default: off). When set above 0, the hourly retention sweep archives tasks that were marked done at least that many days ago. Archiving is reversible (`orochi task unarchive`, or `g a` then `U` in the clients) and only hides the task from lists, board, tree and the palette. orochi never deletes tasks by itself; `orochi task rm` / the delete key do that on request. Snapshot refs follow `snapshot_retention_days` independently.
+
+`attachment_retention_days = 30` (default). Files attached to messages (`<data_dir>/attachments/<task>/`) are removed this many days after the task was archived; `0` keeps them until the task is deleted. Unarchiving resets the clock. The transcript still lists the files; the clients show them as no longer available.
 
 ## Web assets
 

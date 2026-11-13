@@ -1363,6 +1363,7 @@ mod tests {
                             withdrawn: false,
                             steered: false,
                             attachments: vec![],
+                            pasted: vec![],
                         },
                     ),
                     mk(

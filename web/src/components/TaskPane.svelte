@@ -8,6 +8,7 @@
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
+  import TodoPanel from './TodoPanel.svelte';
   import DiffView from './DiffView.svelte';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
@@ -200,7 +201,7 @@
     </div>
     <div class="body">
       {#if ui.tab === 'transcript'}
-        {#key task.id}<Transcript {task} />{/key}
+        {#key task.id}<div class="withTodos"><Transcript {task} /><TodoPanel {task} /></div>{/key}
       {:else if ui.tab === 'diff'}
         {#if task.starting === 'worktree'}
           <div class="state" role="status">Worktree is still being prepared</div>
@@ -295,6 +296,8 @@
   .badge { background: var(--warn-soft); color: var(--warn); border-radius: var(--r-pill); padding: 0 7px; font-size: var(--fs-xs); font-weight: 700; }
   .head:not(.tall) { border-bottom: 1px solid var(--border); }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .withTodos { position: relative; flex: 1; min-height: 0; display: flex; }
+  .withTodos > :global(:first-child) { flex: 1; min-width: 0; }
   .state { padding: var(--sp-5); color: var(--fg-dim); }
   .crash pre { white-space: pre-wrap; font-size: 12px; color: var(--err, var(--fg)); max-height: 40vh; overflow: auto; }
   .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-dim); gap: var(--sp-1); text-align: center; padding: var(--sp-5); }

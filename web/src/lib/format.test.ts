@@ -73,3 +73,26 @@ describe('relTime', () => {
     expect(relTime('2026-11-03T12:00:00Z', now)).toBe('2d');
   });
 });
+
+describe('summarizeInput for built-in tools', () => {
+  it('summarizes task-list and other built-in tools without raw JSON', async () => {
+    const { summarizeInput } = await import('./format');
+    expect(
+      summarizeInput('TodoWrite', {
+        todos: [
+          { content: 'A', status: 'completed' },
+          { content: 'B', status: 'in_progress', activeForm: 'Doing B' },
+          { content: 'C', status: 'pending' },
+        ],
+      }),
+    ).toBe('1/3 done · Doing B');
+    expect(summarizeInput('TaskCreate', { subject: 'Write parser', description: 'x' })).toBe('Write parser');
+    expect(summarizeInput('TaskUpdate', { taskId: '2', status: 'in_progress' })).toBe('#2 in progress');
+    expect(summarizeInput('TaskList', {})).toBe('');
+    expect(summarizeInput('Skill', { skill: 'pdf', args: 'extract tables' })).toBe('pdf extract tables');
+    expect(summarizeInput('ExitPlanMode', { plan: '# Fix the race\n\n1. ...' })).toBe('Fix the race');
+    expect(summarizeInput('NotebookEdit', { notebook_path: '/n.ipynb', new_source: 'x' })).toBe('/n.ipynb');
+    expect(summarizeInput('LSP', { operation: 'goToDefinition', filePath: '/a/b.rs', line: 3 })).toBe('goToDefinition b.rs :3');
+    expect(summarizeInput('Bash', { command: 'ls\npwd' })).toBe('ls');
+  });
+});

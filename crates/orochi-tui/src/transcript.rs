@@ -65,10 +65,60 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
     let v = match name {
         "Bash" => s("command"),
-        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => s("file_path"),
+        "Read" | "Edit" | "Write" | "MultiEdit" => s("file_path"),
+        "NotebookEdit" => s("notebook_path").or_else(|| s("file_path")),
         "Grep" | "Glob" => s("pattern"),
         "WebFetch" => s("url"),
+        "WebSearch" | "ToolSearch" => s("query"),
         "Task" | "Agent" => s("description"),
+        "TaskCreate" => s("subject"),
+        "TaskList" => Some(String::new()),
+        "TaskGet" | "TaskUpdate" => {
+            let id = match input.get("taskId") {
+                Some(Value::String(v)) => format!("#{v}"),
+                Some(Value::Number(n)) => format!("#{n}"),
+                _ => String::new(),
+            };
+            let status = s("status").map(|v| v.replace('_', " "));
+            Some(
+                [Some(id), status, s("subject")]
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        }
+        "TodoWrite" => input.get("todos").and_then(Value::as_array).map(|todos| {
+            let done = todos
+                .iter()
+                .filter(|t| t.get("status").and_then(Value::as_str) == Some("completed"))
+                .count();
+            let now = todos
+                .iter()
+                .find(|t| t.get("status").and_then(Value::as_str) == Some("in_progress"))
+                .and_then(|t| {
+                    t.get("activeForm")
+                        .or_else(|| t.get("content"))
+                        .and_then(Value::as_str)
+                });
+            match now {
+                Some(n) => format!("{done}/{} done · {n}", todos.len()),
+                None => format!("{done}/{} done", todos.len()),
+            }
+        }),
+        "Skill" => s("skill").map(|k| match s("args") {
+            Some(a) => format!("{k} {a}"),
+            None => k,
+        }),
+        "ExitPlanMode" => s("plan").map(|p| {
+            p.lines()
+                .next()
+                .unwrap_or("")
+                .trim_start_matches('#')
+                .trim()
+                .to_string()
+        }),
         _ => None,
     };
     v.unwrap_or_else(|| {
@@ -264,6 +314,7 @@ pub fn transcript_lines_with(
                 withdrawn,
                 steered,
                 attachments,
+                ..
             } => {
                 in_run = false;
                 gap(&mut out, &mut last_blank);
@@ -288,11 +339,10 @@ pub fn transcript_lines_with(
                     ]));
                 }
                 if !attachments.is_empty() {
-                    let n = attachments.len();
                     out.push(Line::from(vec![
                         Span::styled("▎ ", bar),
                         Span::styled(
-                            format!("[{n} image{}]", if n == 1 { "" } else { "s" }),
+                            attachment_label(attachments),
                             faint.add_modifier(Modifier::ITALIC),
                         ),
                     ]));
@@ -759,6 +809,7 @@ mod tests {
                     withdrawn: false,
                     steered: false,
                     attachments: vec![],
+                    pasted: vec![],
                 },
             ),
             e(
@@ -877,6 +928,7 @@ mod tests {
                     withdrawn: false,
                     steered: false,
                     attachments: vec![],
+                    pasted: vec![],
                 },
             )
         };
@@ -911,6 +963,7 @@ mod tests {
                     withdrawn: false,
                     steered: false,
                     attachments: vec![],
+                    pasted: vec![],
                 },
             ),
             e(
@@ -991,6 +1044,7 @@ mod tests {
                     withdrawn: false,
                     steered: false,
                     attachments: vec![],
+                    pasted: vec![],
                 },
             ),
             e(
@@ -1205,5 +1259,92 @@ mod tests {
             "{a}"
         );
         assert!(render(Some(Decision::Deny)).contains("skipped"));
+    }
+}
+
+/// `[2 images, spec.pdf, notes.md]`: inline images counted, other files by name.
+fn attachment_label(atts: &[orochi_core::AttachmentRef]) -> String {
+    let images = atts
+        .iter()
+        .filter(|a| is_inline_image(&a.media_type))
+        .count();
+    let mut parts = Vec::new();
+    if images > 0 {
+        parts.push(format!(
+            "{images} image{}",
+            if images == 1 { "" } else { "s" }
+        ));
+    }
+    for a in atts.iter().filter(|a| !is_inline_image(&a.media_type)) {
+        parts.push(a.name.clone().unwrap_or_else(|| a.media_type.clone()));
+    }
+    format!("[{}]", parts.join(", "))
+}
+
+/// PNG/JPEG/GIF/WebP: sent inline (mirrors `orochi_harness::is_inline_image`; the TUI does not
+/// depend on the harness crate).
+fn is_inline_image(m: &str) -> bool {
+    matches!(m, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+}
+
+#[cfg(test)]
+mod attachment_label_tests {
+    use super::attachment_label;
+    use orochi_core::AttachmentRef;
+
+    #[test]
+    fn counts_images_and_names_files() {
+        let r = |m: &str, n: Option<&str>| AttachmentRef {
+            id: "x".into(),
+            media_type: m.into(),
+            size: 1,
+            name: n.map(Into::into),
+        };
+        assert_eq!(attachment_label(&[r("image/png", None)]), "[1 image]");
+        assert_eq!(
+            attachment_label(&[
+                r("image/png", None),
+                r("image/gif", None),
+                r("application/pdf", Some("spec.pdf")),
+                r("text/plain", None),
+            ]),
+            "[2 images, spec.pdf, text/plain]"
+        );
+    }
+}
+
+#[cfg(test)]
+mod builtin_summary_tests {
+    use super::tool_summary;
+    use serde_json::json;
+
+    #[test]
+    fn task_list_and_other_builtins_are_summarized() {
+        assert_eq!(
+            tool_summary(
+                "TodoWrite",
+                &json!({"todos": [
+                    {"content": "A", "status": "completed"},
+                    {"content": "B", "status": "in_progress", "activeForm": "Doing B"}
+                ]})
+            ),
+            "1/2 done · Doing B"
+        );
+        assert_eq!(
+            tool_summary(
+                "TaskUpdate",
+                &json!({"taskId": "2", "status": "in_progress"})
+            ),
+            "#2 in progress"
+        );
+        assert_eq!(tool_summary("TaskList", &json!({})), "");
+        assert_eq!(
+            tool_summary("Skill", &json!({"skill": "pdf", "args": "x"})),
+            "pdf x"
+        );
+        assert_eq!(
+            tool_summary("ExitPlanMode", &json!({"plan": "# Fix it\n\n1. a"})),
+            "Fix it"
+        );
     }
 }

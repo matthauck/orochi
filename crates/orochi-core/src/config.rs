@@ -52,6 +52,9 @@ pub struct Config {
     pub allow_bypass_permissions: bool,
     /// Days to keep snapshot refs after a task is done (0 = prune immediately).
     pub snapshot_retention_days: u32,
+    /// Days to keep a task's attached files after it is archived (0 = until the task is
+    /// deleted). Unarchived tasks keep their transcript; only the files go.
+    pub attachment_retention_days: u32,
     /// Auto-archive tasks this many days after they were marked done (0 = off, the default).
     /// Archiving is reversible; orochi never auto-deletes.
     pub archive_done_after_days: u32,
@@ -415,6 +418,7 @@ impl Default for Config {
             efforts: BTreeMap::new(),
             allow_bypass_permissions: false,
             snapshot_retention_days: 7,
+            attachment_retention_days: 30,
             archive_done_after_days: 0,
             forge_event_retention_days: 30,
             web_dir: None,

@@ -199,6 +199,9 @@ impl TmuxClaudeAdapter {
         a.extend(["--permission-mode".into(), spec.permission_mode.clone()]);
         a.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
         a.extend(["--allowedTools".into(), allowed_tools()]);
+        for d in &spec.add_dirs {
+            a.extend(["--add-dir".into(), d.display().to_string()]);
+        }
         if let Some(m) = &spec.model {
             a.extend(["--model".into(), m.clone()]);
         }

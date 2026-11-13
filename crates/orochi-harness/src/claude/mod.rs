@@ -176,6 +176,9 @@ impl ClaudeAdapter {
         a.extend(["--permission-prompt-tool".into(), APPROVE_TOOL.into()]);
         a.extend(["--mcp-config".into(), mcp_config.display().to_string()]);
         a.extend(["--allowedTools".into(), allowed_tools()]);
+        for d in &spec.add_dirs {
+            a.extend(["--add-dir".into(), d.display().to_string()]);
+        }
         if let Some(id) = resume {
             a.extend(["--resume".into(), id.into()]);
         }
@@ -675,19 +678,31 @@ pub(crate) async fn write_private(path: &std::path::Path, bytes: &[u8]) -> Resul
     Ok(())
 }
 
-/// `message.content` of a stream-json user message: the plain text, or (with attachments) an
-/// array of base64 image blocks followed by the text block.
+/// `message.content` of a stream-json user message: the plain text, or (with inline images)
+/// an array of base64 image blocks followed by the text block. Other files (PDFs, text, ...)
+/// are referenced by `[attached file: <path>]` lines appended to the text; the agent reads
+/// them with its own tools (the attachment dir is an `--add-dir`).
 pub(crate) async fn user_content(msg: &UserMessage) -> Result<Value> {
-    if msg.attachments.is_empty() {
-        return Ok(Value::String(msg.text.clone()));
+    let text = msg.text_with_paths_of(
+        msg.attachments
+            .iter()
+            .filter(|a| !crate::is_inline_image(&a.media_type)),
+    );
+    let images: Vec<_> = msg
+        .attachments
+        .iter()
+        .filter(|a| crate::is_inline_image(&a.media_type))
+        .collect();
+    if images.is_empty() {
+        return Ok(Value::String(text));
     }
-    let mut blocks = Vec::with_capacity(msg.attachments.len() + 1);
-    for a in &msg.attachments {
+    let mut blocks = Vec::with_capacity(images.len() + 1);
+    for a in images {
         let bytes = tokio::fs::read(&a.path).await?;
         blocks.push(image_block(&a.media_type, &bytes));
     }
-    if !msg.text.trim().is_empty() {
-        blocks.push(json!({"type": "text", "text": msg.text}));
+    if !text.trim().is_empty() {
+        blocks.push(json!({"type": "text", "text": text}));
     }
     Ok(Value::Array(blocks))
 }
@@ -759,6 +774,38 @@ mod attachment_tests {
             json!([
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}},
                 {"type": "text", "text": "look"}
+            ])
+        );
+    }
+    #[tokio::test]
+    async fn other_files_are_referenced_by_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("a.png");
+        std::fs::write(&img, [1u8, 2, 3]).unwrap();
+        let pdf = std::path::PathBuf::from("/att/01J/spec.pdf");
+        let only_pdf = UserMessage::text("read this").with_attachments(vec![Attachment {
+            media_type: "application/pdf".into(),
+            path: pdf.clone(),
+        }]);
+        assert_eq!(
+            user_content(&only_pdf).await.unwrap(),
+            json!("read this\n[attached file: /att/01J/spec.pdf (application/pdf)]")
+        );
+        let mixed = UserMessage::text("").with_attachments(vec![
+            Attachment {
+                media_type: "application/pdf".into(),
+                path: pdf,
+            },
+            Attachment {
+                media_type: "image/png".into(),
+                path: img,
+            },
+        ]);
+        assert_eq!(
+            user_content(&mixed).await.unwrap(),
+            json!([
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}},
+                {"type": "text", "text": "[attached file: /att/01J/spec.pdf (application/pdf)]"}
             ])
         );
     }

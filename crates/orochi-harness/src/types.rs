@@ -54,6 +54,8 @@ pub struct SessionSpec {
     pub append_system_prompt: Option<String>,
     /// Extra environment variables for the child process.
     pub env: Vec<(String, String)>,
+    /// `--add-dir` directories the agent may read without asking (e.g. the task's attachments).
+    pub add_dirs: Vec<PathBuf>,
 }
 
 impl SessionSpec {
@@ -68,6 +70,7 @@ impl SessionSpec {
             effort: None,
             append_system_prompt: None,
             env: Vec::new(),
+            add_dirs: Vec::new(),
         }
     }
 }
@@ -76,12 +79,22 @@ impl SessionSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserMessage {
     pub text: String,
-    /// Images sent with the message, in order.
+    /// Files sent with the message, in order.
     pub attachments: Vec<Attachment>,
 }
 
-/// An image on disk that goes with a [`UserMessage`]. Harnesses that take image bytes
-/// (stream-json) read the file; the ones that cannot (tmux) tell the agent the path.
+/// Image types sent inline as base64 image blocks (by harnesses that can carry bytes).
+pub const INLINE_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// Whether an attachment of this media type travels as an inline image block; every other
+/// file is referenced by path and the agent reads it itself (Read handles PDFs, text, ...).
+pub fn is_inline_image(media_type: &str) -> bool {
+    INLINE_IMAGE_TYPES.contains(&media_type)
+}
+
+/// A file on disk that goes with a [`UserMessage`]. Harnesses that take image bytes
+/// (stream-json) inline images; everything else (and every file for tmux) is referenced by
+/// path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     pub media_type: String,
@@ -102,20 +115,31 @@ impl UserMessage {
         self
     }
 
-    /// The text with `[attached image: <path>]` lines appended, for harnesses that cannot
-    /// carry image bytes (the agent reads the files itself).
+    /// The text with `[attached image: <path>]` / `[attached file: <path>]` lines appended,
+    /// for harnesses that cannot carry image bytes (the agent reads the files itself).
     pub fn text_with_attachment_paths(&self) -> String {
-        if self.attachments.is_empty() {
-            return self.text.clone();
-        }
+        self.text_with_paths_of(self.attachments.iter())
+    }
+
+    /// The text with a path line for each of `atts` appended.
+    pub fn text_with_paths_of<'a>(&self, atts: impl Iterator<Item = &'a Attachment>) -> String {
         let mut out = self.text.clone();
-        for a in &self.attachments {
+        for a in atts {
             if !out.is_empty() {
                 out.push('\n');
             }
-            out.push_str(&format!("[attached image: {}]", a.path.display()));
+            out.push_str(&attachment_line(a));
         }
         out
+    }
+}
+
+/// `[attached image: <path>]` for images, `[attached file: <path> (<media type>)]` otherwise.
+pub fn attachment_line(a: &Attachment) -> String {
+    if a.media_type.starts_with("image/") {
+        format!("[attached image: {}]", a.path.display())
+    } else {
+        format!("[attached file: {} ({})]", a.path.display(), a.media_type)
     }
 }
 
@@ -265,6 +289,14 @@ mod attachment_tests {
         assert_eq!(
             only.text_with_attachment_paths(),
             "[attached image: /d/a.png]"
+        );
+        let pdf = UserMessage::text("x").with_attachments(vec![Attachment {
+            media_type: "application/pdf".into(),
+            path: "/d/b/spec.pdf".into(),
+        }]);
+        assert_eq!(
+            pdf.text_with_attachment_paths(),
+            "x\n[attached file: /d/b/spec.pdf (application/pdf)]"
         );
     }
 }

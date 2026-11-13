@@ -1,8 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { completionsFor, interrupt, sendMessage, store, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
-  import { canSendMessage, imageCountLabel, imageFiles, imageItems, planAdd } from '../lib/attachments';
+  import { attachmentCountLabel, canSendMessage, fileBadge, fileItems, formatBytes, isInlineImage, planAdd } from '../lib/attachments';
   import { appendRestored, queuedOf, restoreWithSnap } from '../lib/interrupt';
+  import { expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, type Pastes } from '../lib/pastes';
   import { splitCommentRefs } from '../lib/comments';
   import SlashComplete from './SlashComplete.svelte';
   import CommentChip from './CommentChip.svelte';
@@ -22,21 +23,36 @@
   function saveDraft(id: string, v: string) {
     try { v ? localStorage.setItem(draftKey(id), v) : localStorage.removeItem(draftKey(id)); } catch { /* storage unavailable */ }
   }
-  // Last sent message per task, for ↑ recall in an empty box.
+  // Large pastes: the box shows `[Pasted text #1 +11 lines]`, the text lives here (per task, saved
+  // with the draft) and is put back in place when the message is sent.
+  const pastesKey = (id: string) => `orochi.pastes.${id}`;
+  function loadPastes(id: string): Pastes {
+    try { return JSON.parse(localStorage.getItem(pastesKey(id)) ?? '{}') as Pastes; } catch { return {}; }
+  }
+  function savePastes(id: string, draft: string, p: Pastes) {
+    const live = livePastes(draft, p);
+    try { Object.keys(live).length ? localStorage.setItem(pastesKey(id), JSON.stringify(live)) : localStorage.removeItem(pastesKey(id)); } catch { /* storage unavailable */ }
+  }
+  // Last sent message per task (expanded), for ↑ recall in an empty box.
   const lastSent: Record<string, string> = {};
 
   // Initial values only; the effect below follows task changes.
   let shownFor = untrack(() => task.id);
   let text = $state(loadDraft(shownFor));
+  let pastes: Pastes = $state(loadPastes(shownFor));
   $effect(() => {
     const id = task.id;
     if (id !== shownFor) {
       shownFor = id;
       text = loadDraft(id);
+      pastes = loadPastes(id);
       queueMicrotask(autosize);
     }
   });
-  $effect(() => saveDraft(shownFor, text));
+  $effect(() => {
+    saveDraft(shownFor, text);
+    savePastes(shownFor, text, pastes);
+  });
 
   let seenTick = ui.composerTick;
   $effect(() => {
@@ -87,14 +103,15 @@
   // `/skill` autocomplete: SlashComplete listens to the textarea (and takes Esc first while open).
   const loadCompletions = () => completionsFor(task.id);
 
-  type Pending = { key: number; file: File; url: string; ref?: AttachmentRef };
+  /** `url` (a preview blob URL) only for inline images; other files show as a chip. */
+  type Pending = { key: number; file: File; url?: string; ref?: AttachmentRef };
   let pending: Pending[] = $state([]);
   const queuedMsgs = $derived(queuedOf(store.transcripts[task.id]));
   const queuedCount = $derived(queuedMsgs.length);
   const multiline = $derived(text.includes('\n'));
   const canSend = $derived(canSendMessage(text, pending.length, sending));
 
-  // ---- image attachments (paste / drop). Uploaded when the message is sent; a ref is kept after
+  // ---- attachments (paste / drop / pick): images inline, any other file by path. Uploaded when the message is sent; a ref is kept after
   // a successful upload so a retry after a failed send does not upload again.
   let attachError = $state('');
   let dragging = $state(false);
@@ -110,20 +127,20 @@
     if (!files.length && !note) return;
     const r = planAdd(pending.length, files);
     showAttachError([note, r.error].filter(Boolean).join('; ') || null);
-    for (const file of r.accepted) pending.push({ key: nextKey++, file, url: URL.createObjectURL(file) });
+    for (const file of r.accepted) pending.push({ key: nextKey++, file, url: isInlineImage(file.type) ? URL.createObjectURL(file) : undefined });
   }
   function removePending(key: number) {
     const i = pending.findIndex((p) => p.key === key);
     if (i < 0) return;
-    URL.revokeObjectURL(pending[i].url);
+    if (pending[i].url) URL.revokeObjectURL(pending[i].url!);
     pending.splice(i, 1);
     showAttachError(null);
   }
   function clearPending() {
-    for (const p of pending) URL.revokeObjectURL(p.url);
+    for (const p of pending) if (p.url) URL.revokeObjectURL(p.url);
     pending = [];
   }
-  // Pending images belong to the task they were pasted in.
+  // Pending files belong to the task they were pasted in.
   $effect(() => {
     void task.id;
     untrack(() => {
@@ -132,11 +149,22 @@
     });
   });
   function onPaste(e: ClipboardEvent) {
-    // Only image items are taken over; text paste keeps its default behaviour.
-    const files = imageItems<File>(e.clipboardData?.items);
-    if (!files.length) return;
+    // File items become attachments; a large text paste collapses into a placeholder; smaller
+    // text paste keeps its default behaviour.
+    const files = fileItems<File>(e.clipboardData?.items);
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files);
+      return;
+    }
+    const pasted = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
+    if (!el || !shouldCollapse(pasted)) return;
     e.preventDefault();
-    addFiles(files);
+    const n = nextPasteId(text, pastes);
+    pastes[n] = pasted;
+    el.setRangeText(placeholder(n, pasted), el.selectionStart, el.selectionEnd, 'end');
+    text = el.value;
+    queueMicrotask(autosize);
   }
   const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
   function onDragEnter(e: DragEvent) {
@@ -159,9 +187,13 @@
     dragging = false;
     if (!hasFiles(e)) return;
     e.preventDefault();
-    const all = Array.from(e.dataTransfer?.files ?? []);
-    const imgs = imageFiles(all);
-    addFiles(imgs, all.length > imgs.length ? 'Only image files can be attached' : undefined);
+    addFiles(Array.from(e.dataTransfer?.files ?? []));
+  }
+  let picker: HTMLInputElement | undefined = $state();
+  function onPick() {
+    addFiles(Array.from(picker?.files ?? []));
+    if (picker) picker.value = '';
+    el?.focus();
   }
 
   let alive = true;
@@ -172,6 +204,8 @@
     if (!canSend) return;
     sending = true;
     const msg = text;
+    const sentPastes = { ...pastes };
+    const { text: full, spans } = expandPastesWithSpans(msg, sentPastes);
     const id = task.id;
     const batch = [...pending];
     let ok = false;
@@ -184,7 +218,7 @@
       let failed = false;
       for (const p of batch) {
         if (p.ref) continue;
-        const ref = await uploadAttachment(task.id, p.file);
+        const ref = await uploadAttachment(task.id, p.file, p.file.name || undefined);
         if (!ref) {
           failed = true; // uploadAttachment toasted the reason; everything stays in the box
           break;
@@ -192,23 +226,26 @@
         p.ref = ref;
       }
       if (!failed) {
-        ok = await sendMessage(task.id, msg, steer && running, batch.map((p) => p.ref as AttachmentRef));
+        ok = await sendMessage(task.id, full, steer && running, batch.map((p) => p.ref as AttachmentRef), spans);
       }
     } finally {
       sending = false;
     }
     if (!ok) {
       if (alive && task.id === id) {
+        pastes = { ...sentPastes, ...pastes };
         text = appendRestored(msg, [text]);
         queueMicrotask(autosize);
       } else {
-        saveDraft(id, appendRestored(msg, [loadDraft(id)]));
+        const draft = appendRestored(msg, [loadDraft(id)]);
+        saveDraft(id, draft);
+        savePastes(id, draft, { ...sentPastes, ...loadPastes(id) });
       }
       return;
     }
-    lastSent[id] = msg;
+    lastSent[id] = full;
     const sent = new Set(batch.map((p) => p.key));
-    for (const p of pending) if (sent.has(p.key)) URL.revokeObjectURL(p.url);
+    for (const p of pending) if (sent.has(p.key) && p.url) URL.revokeObjectURL(p.url);
     pending = pending.filter((p) => !sent.has(p.key));
     showAttachError(null);
     if (alive) el?.focus();
@@ -271,7 +308,7 @@
       <div class="qhead">Queued — sent when the agent finishes</div>
       {#each queuedMsgs as q (q.seq)}
         <div class="qitem">
-          <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if q.attachments?.length} <span class="qimgs">[{imageCountLabel(q.attachments.length)}]</span>{/if}</span>
+          <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if q.attachments?.length} <span class="qimgs">[{attachmentCountLabel(q.attachments)}]</span>{/if}</span>
           {#if running}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Steer now: send this message to the agent immediately (it reads it at its next tool call; it can no longer be taken back)" aria-label="Steer queued message now">steer now</button>{/if}
           <button class="takeback" onclick={() => void withdrawMessage(task.id, q.seq)} title="Take this message back into the message box" aria-label="Withdraw queued message">x</button>
         </div>
@@ -284,14 +321,22 @@
   <div class="card" class:focused class:running class:dragging
     ondragenter={onDragEnter} ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}
     onclick={(e) => { if (e.target === e.currentTarget) el?.focus(); }}>
-    {#if dragging}<div class="dropHint" aria-hidden="true">Drop images to attach</div>{/if}
+    {#if dragging}<div class="dropHint" aria-hidden="true">Drop files to attach</div>{/if}
     {#if pending.length}
-      <ul class="thumbs" aria-label="Attached images">
+      <ul class="thumbs" aria-label="Attached files">
         {#each pending as p (p.key)}
-          <li class="thumb" class:uploaded={!!p.ref}>
-            <img src={p.url} alt={p.file.name || 'Pasted image'} />
-            <button type="button" class="rm" onclick={() => removePending(p.key)} disabled={sending} aria-label={`Remove ${p.file.name || 'image'}`} title="Remove">x</button>
-          </li>
+          {#if p.url}
+            <li class="thumb" class:uploaded={!!p.ref}>
+              <img src={p.url} alt={p.file.name || 'Pasted image'} />
+              <button type="button" class="rm" onclick={() => removePending(p.key)} disabled={sending} aria-label={`Remove ${p.file.name || 'image'}`} title="Remove">x</button>
+            </li>
+          {:else}
+            <li class="thumb fileChip" class:uploaded={!!p.ref} title={`${p.file.name} (${p.file.type || 'unknown type'}, ${formatBytes(p.file.size)}). The agent reads it from disk.`}>
+              <span class="badge" aria-hidden="true">{fileBadge(p.file.name, p.file.type)}</span>
+              <span class="fmeta"><span class="fname">{p.file.name || 'file'}</span><span class="fsize">{formatBytes(p.file.size)}</span></span>
+              <button type="button" class="rm" onclick={() => removePending(p.key)} disabled={sending} aria-label={`Remove ${p.file.name || 'file'}`} title="Remove">x</button>
+            </li>
+          {/if}
         {/each}
       </ul>
     {/if}
@@ -320,6 +365,10 @@
         {/if}
       </span>
       <span class="actions">
+        <input bind:this={picker} type="file" multiple hidden onchange={onPick} />
+        <button type="button" class="attach" onclick={() => picker?.click()} disabled={sending} title="Attach files (or paste / drop them onto the box)" aria-label="Attach files">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 7.5 8.3 12.7a3.2 3.2 0 0 1-4.5-4.5l5.6-5.6a2.1 2.1 0 0 1 3 3L6.8 11.2a1.1 1.1 0 0 1-1.5-1.5L10.4 4.6" /></svg>
+        </button>
         {#if running}
           <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt: esc or ctrl-c in the message box, esc esc outside it. Queued messages (or, if the agent has not answered yet, your last prompt) come back into the box.">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg>
@@ -370,6 +419,15 @@
   .thumb .rm { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0; line-height: 1; font-size: 11px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
   .thumb .rm:hover:not(:disabled) { color: var(--err); border-color: var(--err); }
   .thumb .rm:disabled { opacity: 0.5; cursor: default; }
+  .fileChip { width: auto; max-width: 220px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 6px; }
+  .fileChip .badge { flex: none; min-width: 32px; height: 30px; padding: 0 4px; display: grid; place-items: center; border-radius: calc(var(--r) - 2px); background: color-mix(in srgb, var(--accent) 14%, var(--bg-elev)); color: var(--accent); font-size: 10px; font-weight: 600; letter-spacing: 0.03em; }
+  .fmeta { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+  .fname { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fsize { font-size: var(--fs-xs); color: var(--fg-faint); }
+  .attach { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 1px solid transparent; background: transparent; color: var(--fg-dim); cursor: pointer; }
+  .attach svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .attach:not(:disabled):hover { color: var(--fg); border-color: var(--border); }
+  .attach:disabled { opacity: 0.5; cursor: default; }
   .attachErr { margin: 8px 12px 0; padding: 4px 8px; font-size: var(--fs-xs); color: var(--err); background: var(--err-soft); border-radius: var(--r); }
   .steer {
     height: 30px; padding: 0 10px; border-radius: var(--r-pill); font-size: var(--fs-sm);

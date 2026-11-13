@@ -1,27 +1,76 @@
-//! Image attachments for user messages: stored on disk under `<data_dir>/attachments/<task>/`,
-//! one file per upload named `<id>.<ext>` (the extension carries the media type).
+//! File attachments for user messages, stored on disk under `<data_dir>/attachments/<task>/`.
+//!
+//! An upload is stored as `<id>/<name>` (the original, sanitized file name, so the path the
+//! agent reads is meaningful) with its metadata in `<id>.json`. Images from before named uploads
+//! are `<id>.<ext>` with no metadata file (the extension carries the media type); they are still
+//! found. PNG/JPEG/GIF/WebP images are sent to claude inline; every other file is referenced by
+//! path (see `orochi_harness::is_inline_image`).
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use orochi_core::{AttachmentRef, TaskId};
-use orochi_harness::Attachment;
+use orochi_harness::{is_inline_image, Attachment};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Largest accepted upload.
-pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+/// Largest accepted inline image (they travel base64 in the message).
+pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// Largest accepted upload of any other file (the agent reads it from disk).
+pub const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
-const TYPES: &[(&str, &str)] = &[
+/// Legacy image layout: `<id>.<ext>`.
+const LEGACY_TYPES: &[(&str, &str)] = &[
     ("image/png", "png"),
     ("image/jpeg", "jpg"),
     ("image/gif", "gif"),
     ("image/webp", "webp"),
 ];
 
-fn ext_for(media_type: &str) -> Option<&'static str> {
-    TYPES
-        .iter()
-        .find(|(m, _)| *m == media_type)
-        .map(|(_, e)| *e)
+/// Media types guessed from the file extension when the client sends none (browsers leave
+/// `File.type` empty for e.g. `.md`) or a generic `application/octet-stream`.
+const EXT_TYPES: &[(&str, &str)] = &[
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+    ("svg", "image/svg+xml"),
+    ("pdf", "application/pdf"),
+    ("txt", "text/plain"),
+    ("log", "text/plain"),
+    ("md", "text/markdown"),
+    ("markdown", "text/markdown"),
+    ("csv", "text/csv"),
+    ("tsv", "text/tab-separated-values"),
+    ("html", "text/html"),
+    ("htm", "text/html"),
+    ("json", "application/json"),
+    ("xml", "application/xml"),
+    ("yaml", "application/yaml"),
+    ("yml", "application/yaml"),
+    ("toml", "application/toml"),
+    ("zip", "application/zip"),
+    (
+        "docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    (
+        "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+];
+
+const OCTET: &str = "application/octet-stream";
+
+/// `<id>.json` next to a named upload.
+#[derive(Serialize, Deserialize)]
+struct Meta {
+    media_type: String,
+    /// Sanitized original name; `None` for unnamed uploads (pasted images).
+    #[serde(default)]
+    name: Option<String>,
+    /// File name inside `<id>/`.
+    file: String,
 }
 
 /// Lower-cased media type without parameters (`image/PNG; x=y` -> `image/png`).
@@ -33,12 +82,85 @@ pub fn normalize_media_type(ct: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// `type/subtype` made of token characters.
+fn plausible_media_type(m: &str) -> bool {
+    let tok = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "!#$&-^_.+".contains(c))
+    };
+    matches!(m.split_once('/'), Some((a, b)) if tok(a) && tok(b))
+}
+
+fn type_for_ext(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    EXT_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
+}
+
+/// The media type to store: the sent one, or (when it is missing, malformed or
+/// `application/octet-stream`) one guessed from the name, else `application/octet-stream`.
+pub fn resolve_media_type(content_type: &str, name: Option<&str>) -> String {
+    let m = normalize_media_type(content_type);
+    if plausible_media_type(&m) && m != OCTET {
+        return m;
+    }
+    name.and_then(type_for_ext).unwrap_or(OCTET).to_string()
+}
+
+/// A safe single path component from a client-supplied file name: the last path segment,
+/// without control characters or leading dots, at most 120 characters. `None` if nothing
+/// usable is left.
+pub fn sanitize_name(name: &str) -> Option<String> {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .trim_start_matches('.')
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.chars().count() <= 120 {
+        return Some(cleaned);
+    }
+    // Keep the extension when shortening.
+    let (stem, ext) = match cleaned.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && e.chars().count() <= 10 => (s, format!(".{e}")),
+        _ => (cleaned.as_str(), String::new()),
+    };
+    let keep = 120 - ext.chars().count();
+    Some(stem.chars().take(keep).collect::<String>() + &ext)
+}
+
+/// File name used on disk for an upload without a usable name.
+fn default_file_name(media_type: &str) -> String {
+    let ext = EXT_TYPES
+        .iter()
+        .find(|(_, m)| *m == media_type)
+        .map(|(e, _)| *e);
+    let stem = if media_type.starts_with("image/") {
+        "image"
+    } else {
+        "attachment"
+    };
+    match ext {
+        Some(e) => format!("{stem}.{e}"),
+        None => stem.to_string(),
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 impl AppState {
-    fn attachment_dir(&self, task_id: &TaskId) -> PathBuf {
+    /// `<data_dir>/attachments/<task>`: where a task's uploads live (an `--add-dir` of its
+    /// sessions, so the agent can read attached files without asking).
+    pub(crate) fn attachment_dir(&self, task_id: &TaskId) -> PathBuf {
         self.info
             .data_dir
             .join("attachments")
@@ -55,46 +177,100 @@ impl AppState {
         }
     }
 
-    /// Store an uploaded image for a task.
+    /// Retention: remove the attachment files of tasks archived longer ago than
+    /// `attachment_retention_days` (0 = never). Returns how many tasks lost files.
+    pub async fn prune_archived_attachments(&self) -> usize {
+        let days = self.config().attachment_retention_days;
+        if days == 0 {
+            return 0;
+        }
+        let cutoff = orochi_core::now() - chrono::Duration::days(i64::from(days));
+        let tasks = match self
+            .store
+            .list_tasks(&orochi_store::TaskFilter {
+                archived: orochi_store::ArchivedFilter::Only,
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(error = %e, "attachment retention: list tasks failed");
+                return 0;
+            }
+        };
+        let mut n = 0;
+        for t in tasks {
+            if t.archived_at.is_none_or(|a| a > cutoff) {
+                continue;
+            }
+            if tokio::fs::metadata(self.attachment_dir(&t.id))
+                .await
+                .is_ok()
+            {
+                self.delete_task_attachments(&t.id).await;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Store an uploaded file for a task. `name` is the client's file name (optional).
     pub async fn save_attachment(
         &self,
         task_id: &TaskId,
         content_type: &str,
+        name: Option<&str>,
         bytes: &[u8],
     ) -> ApiResult<AttachmentRef> {
         self.store.get_task(task_id).await?;
-        let media_type = normalize_media_type(content_type);
-        if !media_type.starts_with("image/") {
-            return Err(ApiError::BadRequest(
-                "Content-Type must be an image type (png, jpeg, gif or webp)".into(),
-            ));
-        }
-        let Some(ext) = ext_for(&media_type) else {
-            return Err(ApiError::BadRequest(format!(
-                "unsupported image type {media_type:?} (png, jpeg, gif or webp)"
-            )));
-        };
+        let name = name.and_then(sanitize_name);
+        let media_type = resolve_media_type(content_type, name.as_deref());
         if bytes.is_empty() {
             return Err(ApiError::BadRequest("empty attachment".into()));
         }
-        if bytes.len() > MAX_ATTACHMENT_BYTES {
+        let limit = if is_inline_image(&media_type) {
+            MAX_IMAGE_BYTES
+        } else {
+            MAX_ATTACHMENT_BYTES
+        };
+        if bytes.len() > limit {
             return Err(ApiError::BadRequest(format!(
-                "attachment too large (max {} MB)",
-                MAX_ATTACHMENT_BYTES / 1024 / 1024
+                "attachment too large (max {} MB for {})",
+                limit / 1024 / 1024,
+                if limit == MAX_IMAGE_BYTES {
+                    "images"
+                } else {
+                    "files"
+                }
             )));
         }
         let id = ulid::Ulid::new().to_string();
         let dir = self.attachment_dir(task_id);
-        tokio::fs::create_dir_all(&dir)
+        let file = name
+            .clone()
+            .unwrap_or_else(|| default_file_name(&media_type));
+        let file_dir = dir.join(&id);
+        tokio::fs::create_dir_all(&file_dir)
             .await
             .map_err(ApiError::internal)?;
-        tokio::fs::write(dir.join(format!("{id}.{ext}")), bytes)
+        tokio::fs::write(file_dir.join(&file), bytes)
+            .await
+            .map_err(ApiError::internal)?;
+        let meta = Meta {
+            media_type: media_type.clone(),
+            name: name.clone(),
+            file,
+        };
+        let json = serde_json::to_vec(&meta).map_err(ApiError::internal)?;
+        tokio::fs::write(dir.join(format!("{id}.json")), json)
             .await
             .map_err(ApiError::internal)?;
         Ok(AttachmentRef {
             id,
             media_type,
             size: bytes.len() as u64,
+            name,
         })
     }
 
@@ -109,7 +285,30 @@ impl AppState {
             return Err(not_found());
         }
         let dir = self.attachment_dir(task_id);
-        for (media_type, ext) in TYPES {
+        if let Ok(raw) = tokio::fs::read(dir.join(format!("{id}.json"))).await {
+            let meta: Meta = serde_json::from_slice(&raw).map_err(|_| not_found())?;
+            // The stored name came from `sanitize_name`/`default_file_name`; re-check anyway.
+            if sanitize_name(&meta.file).as_deref() != Some(meta.file.as_str()) {
+                return Err(not_found());
+            }
+            let path = dir.join(id).join(&meta.file);
+            let len = tokio::fs::metadata(&path)
+                .await
+                .ok()
+                .filter(|m| m.is_file())
+                .ok_or_else(not_found)?
+                .len();
+            return Ok((
+                AttachmentRef {
+                    id: id.to_string(),
+                    media_type: meta.media_type,
+                    size: len,
+                    name: meta.name,
+                },
+                path,
+            ));
+        }
+        for (media_type, ext) in LEGACY_TYPES {
             let path = dir.join(format!("{id}.{ext}"));
             if let Ok(meta) = tokio::fs::metadata(&path).await {
                 if meta.is_file() {
@@ -118,6 +317,7 @@ impl AppState {
                             id: id.to_string(),
                             media_type: (*media_type).to_string(),
                             size: meta.len(),
+                            name: None,
                         },
                         path,
                     ));
@@ -127,16 +327,16 @@ impl AppState {
         Err(not_found())
     }
 
-    /// Bytes and content type of an attachment (`GET .../attachments/:id`).
+    /// Ref and bytes of an attachment (`GET .../attachments/:id`).
     pub async fn read_attachment(
         &self,
         task_id: &TaskId,
         id: &str,
-    ) -> ApiResult<(String, Vec<u8>)> {
+    ) -> ApiResult<(AttachmentRef, Vec<u8>)> {
         self.store.get_task(task_id).await?;
         let (r, path) = self.find_attachment(task_id, id).await?;
         let bytes = tokio::fs::read(path).await.map_err(ApiError::internal)?;
-        Ok((r.media_type, bytes))
+        Ok((r, bytes))
     }
 
     /// Resolve attachment ids sent with a message to refs plus harness attachments.
@@ -200,8 +400,35 @@ mod tests {
     #[test]
     fn media_types() {
         assert_eq!(normalize_media_type("Image/PNG; charset=x"), "image/png");
-        assert_eq!(ext_for("image/jpeg"), Some("jpg"));
-        assert_eq!(ext_for("image/svg+xml"), None);
+        assert_eq!(resolve_media_type("image/png", None), "image/png");
+        assert_eq!(resolve_media_type("", Some("Spec.PDF")), "application/pdf");
+        assert_eq!(
+            resolve_media_type("application/octet-stream", Some("notes.md")),
+            "text/markdown"
+        );
+        assert_eq!(resolve_media_type("", Some("blob")), OCTET);
+        assert_eq!(resolve_media_type("garbage", None), OCTET);
+        assert_eq!(
+            resolve_media_type("application/x-custom", Some("a.pdf")),
+            "application/x-custom"
+        );
+        assert_eq!(default_file_name("image/png"), "image.png");
+        assert_eq!(default_file_name(OCTET), "attachment");
         assert!(valid_id("01J0ABC") && !valid_id("../x") && !valid_id(""));
+    }
+
+    #[test]
+    fn names_are_single_safe_components() {
+        assert_eq!(sanitize_name("report.pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(sanitize_name("../../etc/passwd").as_deref(), Some("passwd"));
+        assert_eq!(sanitize_name("C:\\x\\y.txt").as_deref(), Some("y.txt"));
+        assert_eq!(sanitize_name(".env").as_deref(), Some("env"));
+        assert_eq!(sanitize_name("..").as_deref(), None);
+        assert_eq!(sanitize_name("  ").as_deref(), None);
+        assert_eq!(sanitize_name("a\nb.md").as_deref(), Some("ab.md"));
+        let long = format!("{}.pdf", "x".repeat(300));
+        let s = sanitize_name(&long).unwrap();
+        assert_eq!(s.chars().count(), 120);
+        assert!(s.ends_with(".pdf"));
     }
 }

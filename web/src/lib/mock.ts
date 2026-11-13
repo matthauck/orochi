@@ -384,10 +384,18 @@ export function createMockApi(): Api {
   // A: running + live streaming script
   mkTask('T1', 'Fix flaky scheduler test', 'R1', 'mhauck/fix-flaky-scheduler', 'agent', 'running', 95, { usage: mkUsage(61_300, 200_000, 0.18) });
   put('T1', { type: 'user_message', text: 'The scheduler_leases_in_order test is flaky on CI. Find the race and fix it without sleeping.', queued: false }, ago(300));
-  put('T1', { type: 'user_message', text: 'Here is the CI failure for reference.', queued: false, attachments: [{ id: 'MOCKATT1', media_type: 'image/svg+xml', size: 640 }] }, ago(290));
+  put('T1', { type: 'user_message', text: 'Here is the CI failure for reference.', queued: false, attachments: [{ id: 'MOCKATT1', media_type: 'image/png', size: 640 }, { id: 'MOCKFILE1', media_type: 'application/pdf', size: 184_320, name: 'ci-run-4521.pdf' }] }, ago(290));
   put('T1', { type: 'assistant_text', message_id: 'm1', text: "I'll start by reading the test and the pool implementation.", partial: false }, ago(290));
   put('T1', { type: 'tool_use', tool_use_id: 'tu1', name: 'Read', input: { file_path: 'crates/orochi-daemon/src/scheduler.rs' } }, ago(285));
   put('T1', { type: 'tool_result', tool_use_id: 'tu1', ok: true, summary: '212 lines (pool, lease, release, wait_idle)' }, ago(284));
+  put('T1', { type: 'tool_use', tool_use_id: 'td1', name: 'TodoWrite', input: { todos: [
+    { content: 'Read the scheduler and its test', status: 'completed', activeForm: 'Reading the scheduler and its test' },
+    { content: 'Find the race in lease release', status: 'completed', activeForm: 'Finding the race in lease release' },
+    { content: 'Add wait_idle() to the pool', status: 'in_progress', activeForm: 'Adding wait_idle() to the pool' },
+    { content: 'Replace the sleep in the test', status: 'pending', activeForm: 'Replacing the sleep in the test' },
+    { content: 'Run the scheduler tests 50x', status: 'pending', activeForm: 'Running the scheduler tests 50x' },
+  ] } }, ago(283));
+  put('T1', { type: 'tool_result', tool_use_id: 'td1', ok: true, summary: 'Todos have been modified successfully.' }, ago(283));
   versions['T1'] = { '0': { 'crates/orochi-daemon/tests/scheduler.rs': D.SCHED_BASE }, live: { 'crates/orochi-daemon/tests/scheduler.rs': D.SCHED_BASE } };
 
   // B: waiting on permission
@@ -403,6 +411,12 @@ export function createMockApi(): Api {
   mkTask('T3', 'Refactor config loader', 'R1', 'mhauck/config-loader', 'me', 'idle', 1500, { turn_count: 3, seen_turn: 1, usage: mkUsage(84_100, 200_000, 0.42) });
   put('T3', { type: 'user_message', text: "Split config loading out of config.rs into its own module and stop silently swallowing parse errors.", queued: false }, ago(3000));
   put('T3', { type: 'assistant_text', message_id: 'm3a', text: "Plan: (1) extract `loader.rs`, (2) make `load` return `Result`, (3) update `main.rs`, (4) add tests.", partial: false }, ago(2990));
+  {
+    const plan = '# Split config loading\n\n1. Extract `loader.rs` from `config.rs`\n2. Make `load` return `Result<Config, ConfigError>`\n3. Update `main.rs` to report parse errors\n4. Add tests for a missing file and bad TOML';
+    put('T3', { type: 'tool_use', tool_use_id: 'tplan', name: 'ExitPlanMode', input: { plan } }, ago(2985));
+    put('T3', { type: 'permission_prompt', permission_id: 'PPLAN', tool: 'ExitPlanMode', input: { plan }, decision: 'allow' }, ago(2984));
+    put('T3', { type: 'tool_result', tool_use_id: 'tplan', ok: true, summary: 'User has approved your plan.' }, ago(2950));
+  }
   put('T3', { type: 'tool_use', tool_use_id: 'tc1', name: 'Edit', input: { file_path: 'src/config/loader.rs', old_string: '', new_string: 'pub fn load(...)' } }, ago(2900));
   put('T3', { type: 'tool_result', tool_use_id: 'tc1', ok: true, summary: 'Created src/config/loader.rs' }, ago(2899));
   put('T3', { type: 'tool_use', tool_use_id: 'tc2', name: 'Bash', input: { command: 'cargo test -p orochi-cli' } }, ago(1700));
@@ -798,30 +812,32 @@ export function createMockApi(): Api {
       setTask(tid, {});
       return { ...t };
     },
-    async uploadAttachment(tid, file) {
+    async uploadAttachment(tid, file, name) {
       get(tid);
-      if (!file.type.startsWith('image/')) throw new ApiError(400, 'bad_request', 'Content-Type must be an image type');
-      if (file.size > 10 * 1024 * 1024) throw new ApiError(400, 'bad_request', 'attachment too large (max 10 MB)');
-      const ref: AttachmentRef = { id: id('ATT'), media_type: file.type, size: file.size };
+      if (!file.size) throw new ApiError(400, 'bad_request', 'empty attachment');
+      if (file.size > 50 * 1024 * 1024) throw new ApiError(400, 'bad_request', 'attachment too large (max 50 MB for files)');
+      const ref: AttachmentRef = { id: id('ATT'), media_type: file.type || 'application/octet-stream', size: file.size, ...(name ? { name } : {}) };
       attachmentBlobs[ref.id] = file;
       return ref;
     },
     async fetchAttachment(tid, attId) {
       get(tid);
-      const b = attachmentBlobs[attId] ?? (attId.startsWith('MOCKATT') ? mockImage(attId) : null);
+      const b =
+        attachmentBlobs[attId] ??
+        (attId.startsWith('MOCKATT') ? mockImage(attId) : attId.startsWith('MOCKFILE') ? new Blob(['%PDF-1.4 mock'], { type: 'application/pdf' }) : null);
       if (!b) throw new ApiError(404, 'not_found', 'attachment not found');
       return b;
     },
-    async sendMessage(tid, text, steer, attachmentIds) {
+    async sendMessage(tid, text, steer, attachmentIds, pastedSpans) {
       const t = get(tid);
       const running = t.agent_state === 'running';
       if (!text.trim() && !attachmentIds?.length) throw new ApiError(400, 'bad_request', 'text must not be empty');
       const attachments: AttachmentRef[] = (attachmentIds ?? []).map((aid) => {
         const b = attachmentBlobs[aid] ?? (aid.startsWith('MOCKATT') ? mockImage(aid) : null);
         if (!b) throw new ApiError(400, 'bad_request', `unknown attachment "${aid}" for this task`);
-        return { id: aid, media_type: b.type, size: b.size };
+        return { id: aid, media_type: b.type, size: b.size, ...(b instanceof File && b.name ? { name: b.name } : {}) };
       });
-      const att = attachments.length ? { attachments } : {};
+      const att = { ...(attachments.length ? { attachments } : {}), ...(pastedSpans?.length ? { pasted: pastedSpans } : {}) };
       if (running && steer) {
         // Written straight to the agent: joins the running turn, cannot be withdrawn.
         const entry = push(tid, { type: 'user_message', text, queued: false, steered: true, ...att });

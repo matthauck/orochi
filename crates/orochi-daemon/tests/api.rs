@@ -4406,9 +4406,24 @@ async fn output_after_a_turn_with_background_work_still_resumes_running() {
 
 impl Env {
     async fn upload(&self, tid: &str, ct: &str, bytes: Vec<u8>) -> (u16, Value) {
+        self.upload_named(tid, ct, None, bytes).await
+    }
+
+    async fn upload_named(
+        &self,
+        tid: &str,
+        ct: &str,
+        name: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> (u16, Value) {
+        let mut url =
+            reqwest::Url::parse(&format!("{}/api/tasks/{tid}/attachments", self.base)).unwrap();
+        if let Some(n) = name {
+            url.query_pairs_mut().append_pair("name", n);
+        }
         let r = self
             .http
-            .post(format!("{}/api/tasks/{tid}/attachments", self.base))
+            .post(url)
             .bearer_auth(TOKEN)
             .header("content-type", ct)
             .body(bytes)
@@ -4427,9 +4442,7 @@ async fn attachments_upload_serve_and_deliver_in_order() {
     let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
 
     // Validation.
-    let (st, _) = e.upload(&tid, "text/plain", png.clone()).await;
-    assert_eq!(st, 400);
-    let (st, _) = e.upload(&tid, "image/svg+xml", png.clone()).await;
+    let (st, _) = e.upload(&tid, "text/plain", vec![]).await;
     assert_eq!(st, 400);
     let (st, _) = e
         .upload(&tid, "image/png", vec![0u8; 10 * 1024 * 1024 + 1])
@@ -4489,6 +4502,7 @@ async fn attachments_upload_serve_and_deliver_in_order() {
         m1["entry"]["attachments"],
         json!([{"id": id1, "media_type": "image/png", "size": 7}])
     );
+    assert_eq!(m1["entry"]["attachments"][0].get("name"), None);
     let (_, m2) = e
         .post(&msgs, json!({"text": "see these", "attachments": [id2]}))
         .await;
@@ -4519,6 +4533,168 @@ async fn attachments_upload_serve_and_deliver_in_order() {
         users.iter().filter(|u| u["attachments"].is_array()).count(),
         3
     );
+}
+
+#[tokio::test]
+async fn file_attachments_are_named_served_safely_and_sent_by_path() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let pdf = b"%PDF-1.4 hello".to_vec();
+
+    // Any type; the name is sanitized and the type guessed from it when missing.
+    let (st, a) = e
+        .upload_named(&tid, "application/pdf", Some("../My Spec.pdf"), pdf.clone())
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert_eq!(a["media_type"], "application/pdf");
+    assert_eq!(a["name"], "My Spec.pdf");
+    let (st, md) = e
+        .upload_named(&tid, "", Some("notes.md"), b"# hi".to_vec())
+        .await;
+    assert_eq!(st, 200, "{md}");
+    assert_eq!(md["media_type"], "text/markdown");
+    let (st, html) = e
+        .upload_named(
+            &tid,
+            "text/html",
+            Some("x.html"),
+            b"<script>1</script>".to_vec(),
+        )
+        .await;
+    assert_eq!(st, 200, "{html}");
+    // Files may be bigger than the image limit.
+    let (st, big) = e
+        .upload_named(&tid, "", Some("big.bin"), vec![1u8; 11 * 1024 * 1024])
+        .await;
+    assert_eq!(st, 200, "{big}");
+    assert_eq!(big["media_type"], "application/octet-stream");
+
+    // Served sandboxed; PDFs inline, other files as downloads.
+    let get = |id: String| {
+        let e = &e;
+        let tid = tid.clone();
+        async move {
+            e.http
+                .get(format!("{}/api/tasks/{tid}/attachments/{id}", e.base))
+                .bearer_auth(TOKEN)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let r = get(a["id"].as_str().unwrap().into()).await;
+    assert_eq!(r.headers()["content-type"], "application/pdf");
+    assert_eq!(r.headers()["content-security-policy"], "sandbox");
+    assert_eq!(
+        r.headers()["content-disposition"],
+        "inline; filename=\"My Spec.pdf\""
+    );
+    assert_eq!(r.bytes().await.unwrap().to_vec(), pdf);
+    let r = get(html["id"].as_str().unwrap().into()).await;
+    assert_eq!(
+        r.headers()["content-disposition"],
+        "attachment; filename=\"x.html\""
+    );
+
+    // Delivered with the message as files the harness references by path.
+    let msgs = format!("/api/tasks/{tid}/messages");
+    fake.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let (st, m) = e
+        .post(&msgs, json!({"text": "read", "attachments": [a["id"]]}))
+        .await;
+    assert_eq!(st, 202, "{m}");
+    assert_eq!(m["entry"]["attachments"][0]["name"], "My Spec.pdf");
+    wait_for("sent", || async { fake.sent().len() == 2 }).await;
+    let atts = fake.sent_attachments();
+    let f = &atts[1][0];
+    assert_eq!(f.media_type, "application/pdf");
+    assert!(f.path.ends_with("My Spec.pdf"), "{:?}", f.path);
+    assert!(f
+        .path
+        .starts_with(e.state.info.data_dir.join("attachments").join(&tid)));
+    assert_eq!(std::fs::read(&f.path).unwrap(), pdf);
+}
+
+#[tokio::test]
+async fn attachments_of_long_archived_tasks_are_pruned() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let (st, a) = e
+        .upload_named(&tid, "application/pdf", Some("a.pdf"), b"%PDF".to_vec())
+        .await;
+    assert_eq!(st, 200, "{a}");
+    let dir = e.state.info.data_dir.join("attachments").join(&tid);
+    assert!(dir.is_dir());
+    let id = orochi_core::TaskId(tid.clone());
+    let archive = |days: i64| {
+        let e = &e;
+        let id = id.clone();
+        async move {
+            let at = orochi_core::now() - chrono::Duration::days(days);
+            e.store
+                .update_task(
+                    &id,
+                    &orochi_store::TaskPatch {
+                        done_at: Some(Some(at)),
+                        archived_at: Some(Some(at)),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    };
+    // Not archived, or archived recently: kept (default retention is 30 days).
+    assert_eq!(e.state.prune_archived_attachments().await, 0);
+    archive(29).await;
+    assert_eq!(e.state.prune_archived_attachments().await, 0);
+    assert!(dir.is_dir());
+    // Unarchiving resets the clock: nothing is pruned while it is not archived.
+    archive(31).await;
+    e.state.unarchive_task(&id).await.unwrap();
+    assert_eq!(e.state.prune_archived_attachments().await, 0);
+    assert!(dir.is_dir());
+    archive(31).await;
+    assert_eq!(e.state.prune_archived_attachments().await, 1);
+    assert!(!dir.exists());
+    // The transcript still names it; the file is gone.
+    let (st, _) = e
+        .get(&format!(
+            "/api/tasks/{tid}/attachments/{}",
+            a["id"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(st, 404);
+    assert_eq!(e.state.prune_archived_attachments().await, 0);
+}
+
+#[tokio::test]
+async fn pasted_spans_are_kept_normalized_and_text_is_sent_whole() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let msgs = format!("/api/tasks/{tid}/messages");
+    // "é\nlog\nwhy" is 9 chars; spans are in chars, not bytes. Overlapping / out of range /
+    // empty spans are dropped.
+    let (st, m) = e
+        .post(
+            &msgs,
+            json!({"text": "é\nlog\nwhy", "pasted": [
+                {"start": 2, "len": 4}, {"start": 3, "len": 1}, {"start": 8, "len": 5},
+                {"start": 0, "len": 0}
+            ]}),
+        )
+        .await;
+    assert_eq!(st, 202, "{m}");
+    assert_eq!(m["entry"]["pasted"], json!([{"start": 2, "len": 4}]));
+    let (_, m2) = e.post(&msgs, json!({"text": "plain"})).await;
+    assert!(m2["entry"].get("pasted").is_none());
+    fake.end_turns();
+    wait_for("sent", || async { fake.sent().len() == 2 }).await;
+    assert_eq!(fake.sent()[1], "é\nlog\nwhy\n\nplain");
 }
 
 #[tokio::test]

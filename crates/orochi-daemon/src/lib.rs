@@ -180,6 +180,13 @@ fn spawn_maintenance(state: Arc<AppState>) {
             t.tick().await;
             let (refs, events) = state.run_retention_sweep().await;
             let archived = state.auto_archive_done().await;
+            let att = state.prune_archived_attachments().await;
+            if att > 0 {
+                tracing::info!(
+                    tasks = att,
+                    "retention sweep removed attachments of archived tasks"
+                );
+            }
             if archived > 0 {
                 tracing::info!(archived, "retention sweep archived done tasks");
             }

@@ -149,6 +149,9 @@ struct MessageReq {
     /// Write to the agent right away even if a turn is running ("steer now").
     #[serde(default)]
     steer: bool,
+    /// Spans of `text` the user pasted as large blocks (display only).
+    #[serde(default)]
+    pasted: Vec<orochi_core::TextSpan>,
 }
 
 /// `GET /api/tasks/:id/attach`: tmux target of an interactive (`claude-tmux`) session.
@@ -166,7 +169,13 @@ pub async fn message(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: MessageReq = parse_body(&body)?;
     let (queued, entry) = s
-        .send_message_full(&TaskId(id), req.text, req.steer, &req.attachments)
+        .send_user_message(
+            &TaskId(id),
+            req.text,
+            req.steer,
+            &req.attachments,
+            req.pasted,
+        )
         .await?;
     Ok((
         StatusCode::ACCEPTED,
@@ -174,10 +183,17 @@ pub async fn message(
     ))
 }
 
-/// `POST /api/tasks/:id/attachments`: raw image bytes, `Content-Type: image/*`.
+#[derive(Deserialize)]
+pub struct UploadQuery {
+    /// Original file name (sanitized server side).
+    name: Option<String>,
+}
+
+/// `POST /api/tasks/:id/attachments?name=<file name>`: raw file bytes with their `Content-Type`.
 pub async fn upload_attachment(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<UploadQuery>,
     headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<orochi_core::AttachmentRef>> {
@@ -185,19 +201,44 @@ pub async fn upload_attachment(
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    Ok(Json(s.save_attachment(&TaskId(id), ct, &body).await?))
+    Ok(Json(
+        s.save_attachment(&TaskId(id), ct, q.name.as_deref(), &body)
+            .await?,
+    ))
 }
 
 /// `GET /api/tasks/:id/attachments/:att_id`: the stored bytes with their content type.
+/// Uploads are arbitrary files served from the API origin, so they are sandboxed (CSP) and
+/// anything but inline images and PDFs is sent as a download.
 pub async fn get_attachment(
     State(s): State<Arc<AppState>>,
     Path((id, att)): Path<(String, String)>,
 ) -> ApiResult<axum::response::Response> {
     use axum::response::IntoResponse;
-    let (media_type, bytes) = s.read_attachment(&TaskId(id), &att).await?;
+    let (r, bytes) = s.read_attachment(&TaskId(id), &att).await?;
+    let inline =
+        orochi_harness::is_inline_image(&r.media_type) || r.media_type == "application/pdf";
+    let file = r
+        .name
+        .as_deref()
+        .unwrap_or("attachment")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let disposition = format!(
+        "{}; filename=\"{file}\"",
+        if inline { "inline" } else { "attachment" }
+    );
     Ok((
         [
-            (axum::http::header::CONTENT_TYPE, media_type),
+            (axum::http::header::CONTENT_TYPE, r.media_type),
+            (axum::http::header::CONTENT_DISPOSITION, disposition),
             (
                 axum::http::header::CACHE_CONTROL,
                 "private, max-age=31536000, immutable".to_string(),
@@ -205,6 +246,10 @@ pub async fn get_attachment(
             (
                 axum::http::header::HeaderName::from_static("x-content-type-options"),
                 "nosniff".to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_SECURITY_POLICY,
+                "sandbox".to_string(),
             ),
         ],
         bytes,

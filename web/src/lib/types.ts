@@ -141,15 +141,26 @@ interface EntryBase {
   session_id: string | null;
   ts: string;
 }
-/** An uploaded image attached to a user message (`POST /api/tasks/:id/attachments`). */
+/** An uploaded file (image, PDF, anything) attached to a user message (`POST /api/tasks/:id/attachments`). */
 export interface AttachmentRef {
   id: string;
   media_type: string;
   size: number;
+  /** Original file name; absent for pasted images. */
+  name?: string;
 }
 export type TranscriptEntry = EntryBase &
   (
-    | { type: 'user_message'; text: string; queued: boolean; withdrawn?: boolean; steered?: boolean; attachments?: AttachmentRef[] }
+    | {
+        type: 'user_message';
+        text: string;
+        queued: boolean;
+        withdrawn?: boolean;
+        steered?: boolean;
+        attachments?: AttachmentRef[];
+        /** Parts of `text` pasted as large blocks (code point ranges); shown collapsed. */
+        pasted?: Array<{ start: number; len: number }>;
+      }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }
     | { type: 'tool_use'; tool_use_id: string; name: string; input: unknown; parent_tool_use_id?: string | null }

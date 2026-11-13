@@ -3,6 +3,10 @@
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
   import { isInterruptedResult, nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
   import AttachmentImg from './AttachmentImg.svelte';
+  import AttachmentFile from './AttachmentFile.svelte';
+  import { isInlineImage } from '../lib/attachments';
+  import { splitFences } from '../lib/usertext';
+  import { splitPasted } from '../lib/pastes';
   import { decide, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
   import type { TaskView, TranscriptEntry } from '../lib/types';
@@ -92,6 +96,18 @@
   onDestroy(() => clearInterval(timer));
 
   let open = $state<Record<number, boolean>>({});
+  /** The markdown plan of an ExitPlanMode approval, else null. */
+  const planOf = (tool: string, input: unknown): string | null =>
+    tool === 'ExitPlanMode' && input && typeof input === 'object' && typeof (input as Record<string, unknown>).plan === 'string'
+      ? ((input as Record<string, unknown>).plan as string)
+      : null;
+  /** User messages longer than this many lines are clamped until expanded (by seq). */
+  const LONG_USER_LINES = 24;
+  let expanded = $state<Record<number, boolean>>({});
+  /** Pasted blocks opened by the user, by `seq:index`. */
+  let pasteOpen = $state<Record<string, boolean>>({});
+  /** Lines of the typed (not pasted) parts: what decides whether a message is clamped. */
+  const typedLines = (parts: ReturnType<typeof splitPasted>) => parts.filter((p) => !p.pasted).reduce((n, p) => n + p.text.split('\n').length, 0);
   let scroller: HTMLElement | undefined = $state();
   let stick = true;
 
@@ -127,6 +143,8 @@
     Object.values(store.permissions).filter((p) => p.task_id === task.id).sort((a, b) => (a.requested_at < b.requested_at ? -1 : 1))[0]?.id,
   );
 </script>
+
+{#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{/if}{/each}{/snippet}
 
 <div class="wrap">
   <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll} onwheel={release}>
@@ -217,8 +235,10 @@
         {:else}
           {@const e = b.e}
           {#if e.type === 'user_message'}
+            {@const parts = splitPasted(e.text, e.pasted)}
+            {@const long = typedLines(parts) > LONG_USER_LINES}
             <div class="user" class:withdrawn={e.withdrawn}>
-              <div class="bubble" >{#each splitCommentRefs(e.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}<AttachmentImg taskId={task.id} att={a} />{/each}</div>{/if}</div>
+              <div class="bubble" class:clamped={long && !expanded[e.seq]}>{#each parts as p, i}{#if p.pasted}{@const k = `${e.seq}:${i}`}<span class="paste" class:open={pasteOpen[k]}><button type="button" class="pasteTag" aria-expanded={!!pasteOpen[k]} onclick={() => (pasteOpen[k] = !pasteOpen[k])} title={pasteOpen[k] ? 'Collapse the pasted text' : 'Show the pasted text'}><span class="caret" aria-hidden="true">▸</span>Pasted text · {p.lines + 1} {p.lines ? 'lines' : 'line'}</button>{#if pasteOpen[k]}<span class="pasteBody">{@render userText(p.text)}</span>{/if}</span>{:else}{@render userText(p.text)}{/if}{/each}{#if long}<button type="button" class="more" onclick={() => (expanded[e.seq] = !expanded[e.seq])}>{expanded[e.seq] ? 'Show less' : `Show all ${typedLines(parts)} lines`}</button>{/if}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}{#if isInlineImage(a.media_type)}<AttachmentImg taskId={task.id} att={a} />{:else}<AttachmentFile taskId={task.id} att={a} />{/if}{/each}</div>{/if}</div>
               <div class="umeta">
                 {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
                 {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
@@ -247,17 +267,31 @@
             {#if isQuestionTool(e.tool)}
               <QuestionCard permissionId={e.permission_id} input={e.input} decision={e.decision} {live} focus={live && e.permission_id === firstPending} />
             {:else}
-            <div class="perm" class:live class:focus={live && e.permission_id === firstPending}>
+            {@const plan = planOf(e.tool, e.input)}
+            <div class="perm" class:live class:plan={plan !== null} class:focus={live && e.permission_id === firstPending}>
               <div class="phead">
-                <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>
-                <span class="tname mono">{e.tool}</span>
+                {#if plan !== null}
+                  <strong>{e.decision ? (e.decision === 'allow' ? 'Plan approved' : 'Plan sent back') : 'Plan ready for review'}</strong>
+                {:else}
+                  <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>
+                  <span class="tname mono">{e.tool}</span>
+                {/if}
               </div>
-              <pre class="code">{permText(e.input)}</pre>
+              {#if plan !== null}
+                <div class="md planbody">{@html renderMarkdown(plan)}</div>
+              {:else}
+                <pre class="code">{permText(e.input)}</pre>
+              {/if}
               {#if live}
                 <div class="pbtns">
-                  <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Approve <kbd>y</kbd></button>
-                  <button class="danger" onclick={() => decide(e.permission_id, 'deny')}>Deny <kbd>x</kbd></button>
-                  <button class="ghost" onclick={() => decide(e.permission_id, 'allow', true)} title="Allow this tool for the rest of the task">Always allow</button>
+                  {#if plan !== null}
+                    <button class="primary" onclick={() => decide(e.permission_id, 'allow')} title="The agent leaves plan mode and starts on it">Approve plan <kbd>y</kbd></button>
+                    <button class="ghost" onclick={() => decide(e.permission_id, 'deny')} title="The agent stays in plan mode; send a message saying what to change">Keep planning <kbd>x</kbd></button>
+                  {:else}
+                    <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Approve <kbd>y</kbd></button>
+                    <button class="danger" onclick={() => decide(e.permission_id, 'deny')}>Deny <kbd>x</kbd></button>
+                    <button class="ghost" onclick={() => decide(e.permission_id, 'allow', true)} title="Allow this tool for the rest of the task">Always allow</button>
+                  {/if}
                 </div>
               {/if}
             </div>
@@ -328,6 +362,25 @@
   .umeta { display: flex; justify-content: flex-end; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--fg-faint); }
   .queued { color: var(--warn); font-weight: 600; }
   .steered { color: var(--accent); font-weight: 600; }
+  .bubble .ucode { display: block; margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-3); background: var(--bg-sunk); border-radius: var(--r); font-family: var(--mono); font-size: var(--fs-code); line-height: 1.5; white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+  .bubble .ucode:first-child { margin-top: 0; }
+  .bubble .ucode:last-child { margin-bottom: 0; }
+  .bubble .ucode code { font: inherit; background: none; padding: 0; }
+  .bubble { position: relative; }
+  .bubble.clamped { max-height: 22em; overflow: hidden; padding-bottom: 2.6em; }
+  .bubble.clamped::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 4.5em; background: linear-gradient(transparent, var(--bg-elev) 70%); pointer-events: none; }
+  .bubble .more { position: absolute; z-index: 1; left: var(--sp-3); bottom: var(--sp-2); padding: 2px 8px; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
+  .bubble:not(.clamped) .more { position: static; display: block; margin-top: var(--sp-2); }
+  .bubble .more:hover { color: var(--fg); border-color: var(--accent); }
+  .paste { display: inline; }
+  .paste.open { display: block; margin: var(--sp-1) 0; }
+  .pasteTag { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; font: inherit; font-size: var(--fs-sm); color: var(--fg-dim); background: var(--ctl); border: 1px solid var(--border); border-radius: var(--r-pill); cursor: pointer; vertical-align: baseline; white-space: nowrap; }
+  .pasteTag:hover { color: var(--fg); border-color: var(--accent); }
+  .pasteTag .caret { font-size: 0.8em; transition: transform 120ms; }
+  .paste.open .caret { transform: rotate(90deg); }
+  .pasteBody { display: block; margin-top: var(--sp-1); padding: var(--sp-2) var(--sp-3); max-height: 28em; overflow: auto; background: var(--bg-sunk); border-radius: var(--r); font-family: var(--mono); font-size: var(--fs-code); line-height: 1.5; }
+  .pasteBody .ucode { background: var(--bg-elev); }
+  .perm.plan .planbody { max-height: 60vh; overflow-y: auto; padding: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0; background: var(--bg-sunk); border-radius: var(--r); font-size: var(--fs-base); line-height: var(--lh-read, 1.6); }
   .bubble.waiting { border-left-style: dashed; opacity: 0.85; }
   .user.withdrawn .bubble { text-decoration: line-through; color: var(--fg-faint); border-left-color: var(--border-strong); background: transparent; }
   .wd { color: var(--fg-faint); font-style: italic; }

@@ -36,7 +36,7 @@
     <img {src} alt="Attached screenshot" loading="lazy" />
   </a>
 {:else}
-  <span class="att ph" class:failed aria-label={failed ? 'Image failed to load' : 'Loading image'}>{failed ? 'image unavailable' : ''}</span>
+  <span class="att ph" class:failed aria-label={failed ? 'Image failed to load' : 'Loading image'}>{failed ? 'image no longer available' : ''}</span>
 {/if}
 
 <style>
