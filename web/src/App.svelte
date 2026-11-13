@@ -103,7 +103,10 @@
     }
     if (isTyping(e.target)) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
-    if ((tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') && (key === 'enter' || key === 'space')) return;
+    // A focused control keeps enter / space, except space on a list row (focused after a click): there it is
+    // the leader key, so `space w` and friends work right after clicking a row (enter still opens it).
+    const listRow = key === 'space' && !!(e.target as HTMLElement | null)?.closest?.('[data-listrow]');
+    if ((tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') && (key === 'enter' || key === 'space') && !listRow) return;
     if (e.isComposing) return;
 
     // Cmd-C is copy on macOS (ctrl-c is the interrupt); never treat it as an interrupt.

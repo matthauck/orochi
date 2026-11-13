@@ -45,6 +45,13 @@
       el?.focus();
     }
   });
+  // A focus request for this task made before this composer existed (a session just started from a PR).
+  $effect(() => {
+    if (el && ui.composerFocusFor === task.id) {
+      ui.composerFocusFor = null;
+      el.focus();
+    }
+  });
 
   // Texts handed back by an interrupt / withdraw are appended (blank line between), caret at the end;
   // focus is left alone: if the box had it, it keeps it.

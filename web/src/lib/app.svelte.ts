@@ -122,6 +122,8 @@ export const ui = $state({
   /** GET /api/options (allowed values + defaults); fallback until loaded. */
   options: FALLBACK_OPTIONS as Options,
   composerTick: 0,
+  /** Task whose composer should take focus once it is shown (it may not be mounted yet, e.g. a just-started session); cleared by that composer. */
+  composerFocusFor: null as string | null,
   /** Texts handed back by an interrupt / withdraw; the open composer for `taskId` appends them (see Composer). */
   restore: { taskId: '', texts: [] as string[], snap: null as string | null, tick: 0 },
   /** Task whose title is being edited inline in the pane header. */
@@ -960,7 +962,8 @@ export async function workOnPr(ref: PrRef) {
     setTab('transcript');
     ui.focus = 'pane';
     ui.mobilePane = true;
-    ui.composerTick++;
+    // The task's composer mounts after this: ask for it by task, not with the tick it would read as already seen.
+    ui.composerFocusFor = t.id;
   }
   return t;
 }

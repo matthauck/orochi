@@ -404,7 +404,7 @@
         {@const sig = signalOf(it)}
         {@const sess = it.pr ? prSessionBadge(it.prView, store.tasks) : null}
         {@const isOpen = isOpenRow(it, route)}
-        <button class="row" class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
+        <button class="row" data-listrow class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
           disabled={!openTarget(it)}
           onmouseenter={() => { hoverKey = it.key; prefetchFor(it); }}
