@@ -583,6 +583,29 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
                 merge_entries(m.transcripts.entry(id).or_default(), vec![entry]);
             }
         }
+        Event::ShellOutput {
+            task_id,
+            seq,
+            offset,
+            data,
+            output_bytes,
+            ..
+        } => {
+            if let Some(e) = m
+                .transcripts
+                .get_mut(task_id.as_str())
+                .and_then(|l| l.iter_mut().rev().find(|e| e.seq == seq))
+            {
+                if let TranscriptKind::ShellRun(run) = &mut e.kind {
+                    run.apply_chunk(
+                        offset,
+                        &data,
+                        output_bytes,
+                        orochi_core::shell::DEFAULT_OUTPUT_LIMIT,
+                    );
+                }
+            }
+        }
         Event::PermissionRequested { permission } => {
             if !m.permissions.iter().any(|p| p.id == permission.id) {
                 m.permissions.push(permission);

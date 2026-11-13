@@ -273,6 +273,33 @@ pub async fn interrupt(
     Ok(Json(json!({"ok": true, "restored": restored})))
 }
 
+#[derive(Deserialize)]
+struct ShellReq {
+    command: String,
+}
+
+/// `POST /api/tasks/:id/shell`: run a `!` command in the task's worktree.
+pub async fn shell_run(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let req: ShellReq = parse_body(&body)?;
+    let entry = s.run_shell(&TaskId(id), &req.command).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({"entry": entry}))))
+}
+
+/// `POST /api/tasks/:id/shell/:run_id/kill`.
+pub async fn shell_kill(
+    State(s): State<Arc<AppState>>,
+    Path((id, run_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let entry = s
+        .kill_shell(&TaskId(id), &orochi_core::ShellRunId(run_id))
+        .await?;
+    Ok(Json(json!({"entry": entry})))
+}
+
 /// `POST /api/tasks/:id/activity/:subwork_id/stop`: stop one running subagent / background job.
 pub async fn stop_activity(
     State(s): State<Arc<AppState>>,

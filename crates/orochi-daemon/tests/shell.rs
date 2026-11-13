@@ -1,0 +1,411 @@
+//! `!` shell commands (`POST /api/tasks/:id/shell`): real HTTP server, FakeHarness, tempdir
+//! git repos.
+
+use orochi_core::{Config, Event};
+use orochi_daemon::{AppState, DaemonInfo};
+use orochi_harness::fake::FakeHarness;
+use orochi_store::Store;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "testtoken";
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+}
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    state: Arc<AppState>,
+    base: String,
+    http: reqwest::Client,
+    remote: PathBuf,
+}
+
+async fn setup(f: impl FnOnce(&mut Config)) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("origin").join("proj");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "main"]);
+    std::fs::write(remote.join("README.md"), "# proj\n").unwrap();
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "init"]);
+    let mut config = Config {
+        repos_root: tmp.path().join("src"),
+        data_dir: Some(tmp.path().join("data")),
+        pool_size: 1,
+        branch_prefix: "tester".into(),
+        ..Config::default()
+    };
+    f(&mut config);
+    let store = Store::open_in_memory().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("data"),
+        token_path: tmp.path().join("data/token"),
+        socket_path: tmp.path().join("data/orochi.sock"),
+        url: base.clone(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        config,
+        store,
+        Arc::new(FakeHarness::new()),
+        TOKEN.to_string(),
+        info,
+    );
+    tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
+    Env {
+        _tmp: tmp,
+        state,
+        base,
+        http: reqwest::Client::new(),
+        remote,
+    }
+}
+
+impl Env {
+    async fn req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut rb = self
+            .http
+            .request(m, format!("{}{path}", self.base))
+            .bearer_auth(TOKEN);
+        if let Some(b) = body {
+            rb = rb.json(&b);
+        }
+        let r = rb.send().await.unwrap();
+        let status = r.status().as_u16();
+        let bytes = r.bytes().await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        self.req("GET", path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.req("POST", path, Some(body)).await
+    }
+
+    async fn repo(&self) -> String {
+        let (st, v) = self
+            .post(
+                "/api/repos",
+                json!({"remote_url": self.remote.display().to_string()}),
+            )
+            .await;
+        assert_eq!(st, 202, "{v}");
+        let id = v["repo"]["id"].as_str().unwrap().to_string();
+        for _ in 0..400 {
+            let (_, list) = self.get("/api/repos").await;
+            let r = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id.as_str())
+                .unwrap()
+                .clone();
+            if r["clone"].is_null() {
+                return id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("clone never finished");
+    }
+
+    /// A task with a leased worktree, and that worktree's path.
+    async fn task(&self, repo: &str) -> (String, PathBuf) {
+        let (st, v) = self
+            .post(
+                "/api/tasks",
+                json!({"repo_id": repo, "prompt": "hi", "worktree": true}),
+            )
+            .await;
+        assert_eq!(st, 201, "{v}");
+        let id = v["id"].as_str().unwrap().to_string();
+        for _ in 0..200 {
+            let (_, t) = self.get(&format!("/api/tasks/{id}")).await;
+            if let Some(sid) = t["slot_id"].as_str() {
+                let (_, slots) = self.get(&format!("/api/repos/{repo}/slots")).await;
+                let s = slots
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["id"] == sid)
+                    .unwrap()
+                    .clone();
+                return (id, PathBuf::from(s["path"].as_str().unwrap()));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("task never got a slot");
+    }
+
+    async fn run(&self, task: &str, command: &str) -> Value {
+        let (st, v) = self
+            .post(
+                &format!("/api/tasks/{task}/shell"),
+                json!({"command": command}),
+            )
+            .await;
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["entry"]["type"], "shell_run");
+        assert_eq!(v["entry"]["status"], "running");
+        v["entry"].clone()
+    }
+
+    /// The run's entry from `GET /transcript`.
+    async fn entry(&self, task: &str, run_id: &str) -> Value {
+        let (_, t) = self.get(&format!("/api/tasks/{task}/transcript")).await;
+        t["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["run_id"] == run_id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    async fn finished(&self, task: &str, run_id: &str, within: Duration) -> Value {
+        let start = Instant::now();
+        loop {
+            let e = self.entry(task, run_id).await;
+            if e["status"] != "running" && !e.is_null() {
+                return e;
+            }
+            assert!(
+                start.elapsed() < within,
+                "run {run_id} still running after {within:?}: {e}"
+            );
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn runs_in_the_worktree_with_merged_output_and_exit_code() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (tid, wt) = e.task(&repo).await;
+    // Let the fake agent finish its first turn.
+    let mut before = Value::Null;
+    for _ in 0..200 {
+        before = e.get(&format!("/api/tasks/{tid}")).await.1;
+        if before["turn_count"] == 1 && before["agent_state"] == "idle" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(before["turn"], "me", "{before}");
+    let mut events = e.state.bus.subscribe();
+    let r = e
+        .run(
+            &tid,
+            "echo hi; sleep 0.3; echo err >&2; ls README.md; exit 3",
+        )
+        .await;
+    let run_id = r["run_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        r["command"],
+        "echo hi; sleep 0.3; echo err >&2; ls README.md; exit 3"
+    );
+    assert_eq!(PathBuf::from(r["cwd"].as_str().unwrap()), wt);
+    assert!(r["session_id"].is_null());
+    let done = e.finished(&tid, &run_id, Duration::from_secs(10)).await;
+    assert_eq!(done["status"], "exited", "{done}");
+    assert_eq!(done["exit_code"], 3);
+    assert!(done["signal"].is_null());
+    assert_eq!(done["output"], "hi\nerr\nREADME.md\n");
+    assert_eq!(done["output_bytes"], 17);
+    assert_eq!(done["omitted_bytes"], 0);
+    assert!(done["finished_at"].is_string());
+    assert_eq!(done["seq"], r["seq"]);
+    // Output was streamed live (at least the part before the sleep), then the final entry.
+    let mut chunks = String::new();
+    let mut last_offset = 0;
+    let mut final_seen = false;
+    while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), events.recv()).await {
+        match ev {
+            Event::ShellOutput {
+                run_id: rid,
+                offset,
+                data,
+                output_bytes,
+                ..
+            } if rid.as_str() == run_id => {
+                assert_eq!(offset, last_offset);
+                assert_eq!(output_bytes, offset + data.len() as u64);
+                last_offset = output_bytes;
+                chunks.push_str(&data);
+            }
+            Event::TranscriptAppended { entry } if entry.seq == r["seq"].as_u64().unwrap() => {
+                let v = serde_json::to_value(&entry).unwrap();
+                if v["status"] == "exited" {
+                    final_seen = true;
+                }
+            }
+            Event::SessionStateChanged { task_id, .. } if task_id.as_str() == tid => {
+                // the fake agent's own first turn may still be finishing; that is fine
+            }
+            _ => {}
+        }
+    }
+    assert!(chunks.starts_with("hi\n"), "{chunks:?}");
+    assert!(final_seen);
+    // The agent's state and turn are untouched.
+    let after = e.get(&format!("/api/tasks/{tid}")).await.1;
+    for k in ["turn_count", "turn", "agent_state", "waiting_since"] {
+        assert_eq!(after[k], before[k], "{k}");
+    }
+}
+
+#[tokio::test]
+async fn stdin_is_closed() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let r = e.run(&tid, "cat; echo cat=$?; read x; echo read=$?").await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(5))
+        .await;
+    assert_eq!(done["output"], "cat=0\nread=1\n", "{done}");
+    assert_eq!(done["exit_code"], 0);
+}
+
+#[tokio::test]
+async fn kill_stops_the_process_group_and_runs_are_concurrent() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let a = e.run(&tid, "sleep 30; echo never").await;
+    let b = e.run(&tid, "echo started; sleep 30 & wait").await;
+    let quick = e.run(&tid, "echo quick").await;
+    // A third command finishes while the others run.
+    let q = e
+        .finished(
+            &tid,
+            quick["run_id"].as_str().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(q["output"], "quick\n");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let t0 = Instant::now();
+    for r in [&a, &b] {
+        let id = r["run_id"].as_str().unwrap();
+        let (st, v) = e
+            .post(&format!("/api/tasks/{tid}/shell/{id}/kill"), json!({}))
+            .await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["entry"]["status"], "killed", "{v}");
+        assert!(v["entry"]["finished_at"].is_string());
+    }
+    assert!(t0.elapsed() < Duration::from_secs(8));
+    let b = e.entry(&tid, b["run_id"].as_str().unwrap()).await;
+    assert_eq!(b["output"], "started\n");
+    // Killing a finished run returns it unchanged; unknown runs are 404.
+    let (st, v) = e
+        .post(
+            &format!(
+                "/api/tasks/{tid}/shell/{}/kill",
+                q["run_id"].as_str().unwrap()
+            ),
+            json!({}),
+        )
+        .await;
+    assert_eq!((st, &v["entry"]["status"]), (200, &json!("exited")));
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/shell/01NOPE/kill"), json!({}))
+        .await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn timeout_kills_it() {
+    let e = setup(|c| c.shell.timeout_secs = 1).await;
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let r = e.run(&tid, "echo before; sleep 30").await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(6))
+        .await;
+    assert_eq!(done["status"], "timed_out", "{done}");
+    assert_eq!(done["output"], "before\n");
+}
+
+#[tokio::test]
+async fn output_is_capped_keeping_head_and_tail() {
+    let e = setup(|c| c.shell.max_output_bytes = 4096).await;
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let r = e
+        .run(
+            &tid,
+            "i=0; while [ $i -lt 2000 ]; do echo line$i; i=$((i+1)); done",
+        )
+        .await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(20))
+        .await;
+    let out = done["output"].as_str().unwrap();
+    // "lineN\n" for N < 10, < 100, < 1000, < 2000
+    let total = 10 * 6 + 90 * 7 + 900 * 8 + 1000 * 9;
+    assert_eq!(done["output_bytes"], total);
+    let omitted = done["omitted_bytes"].as_u64().unwrap();
+    assert_eq!(omitted, total - 4096);
+    assert!(out.starts_with("line0\nline1\n"), "{out}");
+    assert!(out.ends_with("line1998\nline1999\n"), "{out}");
+    assert!(out.contains(&format!("\n… {omitted} bytes omitted …\n")));
+}
+
+#[tokio::test]
+async fn needs_a_worktree_and_a_command() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    // Hold the task's start: it has no worktree yet.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.start_gate.lock().unwrap() = Some(gate.clone());
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": repo, "prompt": "hi", "worktree": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap();
+    let (st, v) = e
+        .post(&format!("/api/tasks/{tid}/shell"), json!({"command": "ls"}))
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(v["error"]["code"], "conflict");
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("not ready"));
+    gate.add_permits(10);
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/shell"), json!({"command": "  "}))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = e
+        .post("/api/tasks/01NOPE/shell", json!({"command": "ls"}))
+        .await;
+    assert_eq!(st, 404);
+}

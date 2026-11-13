@@ -36,6 +36,7 @@ reqwest.workspace = true
 ulid.workspace = true
 dirs.workspace = true
 directories.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

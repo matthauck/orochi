@@ -951,6 +951,7 @@ impl AppState {
     /// Graceful daemon shutdown: stop every process, leave DB state marked active.
     pub async fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.kill_all_shells();
         // Tells the next start that turns cut off now were stopped on purpose (resume them),
         // not by a crash (mark them errored). Written first: a slow shutdown still counts.
         let marker = self.clean_shutdown_marker();
@@ -984,6 +985,7 @@ impl AppState {
     pub async fn recover(self: &Arc<Self>) -> ApiResult<()> {
         let clean = std::fs::remove_file(self.clean_shutdown_marker()).is_ok();
         self.deny_stale_permissions().await;
+        self.finish_stale_shell_runs().await;
         let killed = self.stop_subwork_after_restart().await;
         let mut to_continue: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();
         let mut idle_queued: Vec<(TaskId, Vec<(u64, String)>)> = Vec::new();

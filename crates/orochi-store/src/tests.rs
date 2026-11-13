@@ -1832,3 +1832,97 @@ async fn task_branches_upsert_keep_the_pr_and_sort_newest_first() {
     s.delete_task_rows(&t.id).await.unwrap();
     assert!(s.task_branches(&t.id).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn shell_runs_are_transcript_entries_filled_from_their_rows() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "t").await;
+    s.append_transcript(
+        &t.id,
+        None,
+        TranscriptKind::System {
+            level: orochi_core::transcript::SystemLevel::Info,
+            text: "x".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let mut run = ShellRun {
+        run_id: ShellRunId::new(),
+        command: "echo hi".into(),
+        cwd: "/w".into(),
+        status: ShellStatus::Running,
+        started_at: now(),
+        finished_at: None,
+        exit_code: None,
+        signal: None,
+        output: String::new(),
+        output_bytes: 0,
+        omitted_bytes: 0,
+    };
+    let e = s.insert_shell_run(&t.id, &run).await.unwrap();
+    assert_eq!(e.seq, 2);
+    assert!(e.session_id.is_none());
+    // Output and status live in the row; reads see the latest.
+    run.output = "hi\n".into();
+    run.output_bytes = 3;
+    s.update_shell_run(&run).await.unwrap();
+    let got = s
+        .get_shell_run_entry(&t.id, &run.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.kind, TranscriptKind::ShellRun(run.clone()));
+    run.status = ShellStatus::Exited;
+    run.exit_code = Some(3);
+    run.finished_at = Some(now());
+    s.update_shell_run(&run).await.unwrap();
+    let list = s.list_transcript(&t.id, 0, None).await.unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[1].kind, TranscriptKind::ShellRun(run.clone()));
+    assert_eq!(
+        s.get_transcript_entry(&t.id, 2)
+            .await
+            .unwrap()
+            .unwrap()
+            .kind,
+        TranscriptKind::ShellRun(run.clone())
+    );
+    // Unknown run / another task's run.
+    assert!(s
+        .get_shell_run_entry(&t.id, &ShellRunId::new())
+        .await
+        .unwrap()
+        .is_none());
+    let t2 = mk_task(&s, &repo, "t2").await;
+    assert!(s
+        .get_shell_run_entry(&t2.id, &run.run_id)
+        .await
+        .unwrap()
+        .is_none());
+    // A run left `running` by a dead daemon is marked killed.
+    let mut r2 = run.clone();
+    r2.run_id = ShellRunId::new();
+    r2.status = ShellStatus::Running;
+    r2.finished_at = None;
+    r2.exit_code = None;
+    s.insert_shell_run(&t2.id, &r2).await.unwrap();
+    let stale = s.finish_stale_shell_runs().await.unwrap();
+    assert_eq!(stale.len(), 1);
+    match &stale[0].kind {
+        TranscriptKind::ShellRun(r) => {
+            assert_eq!(r.run_id, r2.run_id);
+            assert_eq!(r.status, ShellStatus::Killed);
+            assert!(r.finished_at.is_some());
+        }
+        k => panic!("{k:?}"),
+    }
+    assert!(s.finish_stale_shell_runs().await.unwrap().is_empty());
+    // Deleting the task deletes its runs.
+    s.delete_task_rows(&t2.id).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shell_runs")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}

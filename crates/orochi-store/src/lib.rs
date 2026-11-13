@@ -16,6 +16,7 @@ mod pr;
 mod repos;
 mod rules;
 mod sessions;
+mod shell;
 mod slots;
 mod task_delete;
 mod tasks;

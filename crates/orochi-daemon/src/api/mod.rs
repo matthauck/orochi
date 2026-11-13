@@ -170,6 +170,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(tasks::get_attachment),
         )
         .route("/api/tasks/{id}/interrupt", post(tasks::interrupt))
+        .route("/api/tasks/{id}/shell", post(tasks::shell_run))
+        .route(
+            "/api/tasks/{id}/shell/{run_id}/kill",
+            post(tasks::shell_kill),
+        )
         .route(
             "/api/tasks/{id}/activity/{subwork_id}/stop",
             post(tasks::stop_activity),

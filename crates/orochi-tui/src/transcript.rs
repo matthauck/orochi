@@ -677,6 +677,13 @@ pub fn transcript_lines_with(
                 ]));
                 last_blank = false;
             }
+            TranscriptKind::ShellRun(run) => {
+                in_run = false;
+                gap(&mut out, &mut last_blank);
+                out.extend(shell_lines(run, width, expand, now));
+                out.push(Line::raw(""));
+                last_blank = true;
+            }
             TranscriptKind::System { level, text } => {
                 let (rail, style) = match level {
                     SystemLevel::Info => (None, faint),
@@ -709,6 +716,85 @@ pub fn transcript_lines_with(
     out
 }
 
+/// Output lines of a shell run shown when collapsed (the last ones).
+const SHELL_TAIL_LINES: usize = 12;
+
+/// A `!` command: `$ command` on a shell rail, its output (the last lines unless expanded), and
+/// how it ended. The agent never sees it.
+pub fn shell_lines(
+    run: &orochi_core::ShellRun,
+    width: usize,
+    expand: bool,
+    now: orochi_core::Timestamp,
+) -> Vec<Line<'static>> {
+    use orochi_core::ShellStatus;
+    let th = theme::theme();
+    let rail = th.warn;
+    let body_w = width.saturating_sub(2).max(8);
+    let mut out = vec![];
+    for (i, l) in wrap(&run.command, body_w.saturating_sub(2))
+        .into_iter()
+        .enumerate()
+    {
+        out.push(Line::from(vec![
+            Span::styled("▎ ", rail),
+            Span::styled(
+                if i == 0 { "$ " } else { "  " },
+                rail.add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(l, th.bold()),
+        ]));
+    }
+    let lines: Vec<String> = run
+        .output
+        .trim_end_matches('\n')
+        .lines()
+        .flat_map(|l| wrap(l, body_w))
+        .collect();
+    let skip = if expand {
+        0
+    } else {
+        lines.len().saturating_sub(SHELL_TAIL_LINES)
+    };
+    if skip > 0 {
+        out.push(Line::from(vec![
+            Span::styled("▎ ", rail),
+            Span::styled(
+                format!("… {skip} more lines (e expands)"),
+                th.faint.add_modifier(Modifier::ITALIC),
+            ),
+        ]));
+    }
+    for l in &lines[skip..] {
+        out.push(Line::from(vec![
+            Span::styled("▎ ", rail),
+            Span::styled(l.clone(), th.dim),
+        ]));
+    }
+    let secs =
+        |a: orochi_core::Timestamp, b: orochi_core::Timestamp| (b - a).num_seconds().max(0) as u64;
+    let took = fmt_secs(secs(run.started_at, run.finished_at.unwrap_or(now)));
+    let (mark, style, text) = match run.status {
+        ShellStatus::Running => (spin(now), th.warn, format!("running {took}")),
+        ShellStatus::Exited if run.exit_code == Some(0) => {
+            ("✓".into(), th.ok, format!("exit 0 · {took}"))
+        }
+        ShellStatus::Exited => (
+            "✗".into(),
+            th.err,
+            format!("{} · {took}", orochi_core::shell::status_text(run)),
+        ),
+        ShellStatus::Killed => ("■".into(), th.faint, format!("killed after {took}")),
+        ShellStatus::TimedOut => ("■".into(), th.err, format!("timed out after {took}")),
+    };
+    out.push(Line::from(vec![
+        Span::styled("▎ ", rail),
+        Span::styled(format!("{mark} {text}"), style),
+        Span::styled("  · not sent to the agent", th.faint),
+    ]));
+    out
+}
+
 fn fmt_secs(s: u64) -> String {
     if s < 60 {
         format!("{s}s")
@@ -735,7 +821,7 @@ pub fn activity_line(
         return Some(Line::styled(format!("{spin} {s} running"), style));
     }
     let last = entries.iter().rev().find(|e| match &e.kind {
-        TranscriptKind::System { .. } => false,
+        TranscriptKind::System { .. } | TranscriptKind::ShellRun(_) => false,
         TranscriptKind::ToolUse {
             parent_tool_use_id, ..
         }

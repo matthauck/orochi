@@ -79,6 +79,8 @@ pub struct Config {
     pub pr_commands: PrCommandsConfig,
     /// Optional GitHub webhook listener (`[webhook]`, off by default).
     pub webhook: WebhookConfig,
+    /// `!` shell commands run from the message box (`[shell]`).
+    pub shell: ShellConfig,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
@@ -86,6 +88,26 @@ pub struct Config {
     /// Full path of the file this config was loaded from (for reloads).
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
+}
+
+/// `[shell]` section: `!` commands the user runs in a task's worktree from the message box.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShellConfig {
+    /// A command still running after this many seconds is killed (status `timed_out`).
+    pub timeout_secs: u64,
+    /// Output kept per command (stdout and stderr together); beyond it the head and tail are
+    /// kept with a "... N bytes omitted ..." marker between them.
+    pub max_output_bytes: u64,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            timeout_secs: 600,
+            max_output_bytes: crate::shell::DEFAULT_OUTPUT_LIMIT as u64,
+        }
+    }
 }
 
 /// `[webhook]` section: a separate listener that only accepts signed `POST /webhook/github`.
@@ -430,6 +452,7 @@ impl Default for Config {
             rules: RulesConfig::default(),
             pr_commands: PrCommandsConfig::default(),
             webhook: WebhookConfig::default(),
+            shell: ShellConfig::default(),
             source_dir: None,
             source_path: None,
         }
@@ -522,6 +545,13 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # re_review = "Re-review this PR"
 # ci_finished = "CI finished on this PR"
 # debounce_secs = 30
+
+## ---- `!` shell commands from the message box ----
+## A command still running after timeout_secs is killed; output beyond max_output_bytes keeps
+## its head and tail.
+# [shell]
+# timeout_secs = 600
+# max_output_bytes = 262144
 "##;
 
 fn home() -> PathBuf {

@@ -13,6 +13,7 @@ pub mod pr;
 pub mod profiles;
 pub mod rule;
 pub mod settings;
+pub mod shell;
 pub mod status;
 pub mod subwork;
 pub mod transcript;
@@ -27,6 +28,7 @@ pub use model::*;
 pub use pr::*;
 pub use rule::*;
 pub use settings::{EffectiveSettings, Resolved, SettingSource};
+pub use shell::{OutputBuffer, ShellRun, ShellStatus};
 pub use status::{
     classify_final_text, last_pr_number_in_text, parse_status_line, AgentStatus, ShipState,
 };

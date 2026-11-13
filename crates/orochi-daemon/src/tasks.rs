@@ -509,6 +509,7 @@ impl AppState {
         if task.done_at.is_some() {
             return Ok(self.store.get_task_view(task_id).await?);
         }
+        self.kill_task_shells(task_id);
         let repo = self.store.get_repo(&task.repo_id).await?;
         let mut slot = self.store.slot_for_task(task_id).await?;
         // A slot deleted from disk has nothing to lose; don't read the folder around it.

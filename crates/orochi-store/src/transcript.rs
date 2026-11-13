@@ -77,7 +77,12 @@ impl Store {
                 .bind(limit.map_or(-1, i64::from))
                 .fetch_all(&self.pool)
                 .await?;
-        rows.iter().map(entry_from_row).collect()
+        let mut entries = rows
+            .iter()
+            .map(entry_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        self.hydrate_shell_runs(&mut entries).await?;
+        Ok(entries)
     }
 
     /// User messages with `ts > after` (RFC3339 text compare), ascending by seq.
@@ -107,7 +112,13 @@ impl Store {
             .bind(seq as i64)
             .fetch_optional(&self.pool)
             .await?;
-        row.as_ref().map(entry_from_row).transpose()
+        let Some(e) = row.as_ref().map(entry_from_row).transpose()? else {
+            return Ok(None);
+        };
+        let mut v = [e];
+        self.hydrate_shell_runs(&mut v).await?;
+        let [e] = v;
+        Ok(Some(e))
     }
 
     /// Highest seq for the task (0 if empty).

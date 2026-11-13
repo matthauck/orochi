@@ -2,7 +2,7 @@
 
 The config file is optional. `orochi init` writes a commented starter to `~/.config/orochi/config.toml` (override the path with `OROCHI_CONFIG`, or `--config`); data lives in `~/.local/share/orochi` (`OROCHI_DATA_DIR`). The daemon reads the config at start; restart it after edits (`rules.toml` reloads by itself). A restart kills running subagents and background jobs of the stream-json backend, so `orochi stop` and `make update` wait for them first (`orochi drain`; `orochi stop --now` skips the wait). While waiting the daemon is *draining*: running agents are asked to wrap up, new subagents / background jobs are refused, and rules do not start new turns (see `docs/api.md`, `/api/drain`). `orochi drain` leaves it on until the restart clears it, or `orochi drain --cancel` turns it off; `claude-tmux` sessions survive restarts anyway.
 
-Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `attachment_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orochi tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]` and `[webhook]` sections below. The authoritative list with defaults is `crates/orochi-core/src/config.rs`.
+Top-level keys: `bind`, `repos_root`, `pool_size`, `branch_prefix`, `model`, `permission_mode`, `permission_modes`, `effort`, `efforts`, `allow_bypass_permissions`, `max_sessions`, `claude_bin`, `default_harness` / `harnesses` / `tmux_bin` / `tmux_socket`, `idle_reap_minutes`, `snapshot_retention_days`, `attachment_retention_days`, `archive_done_after_days`, `forge_event_retention_days`, `web_dir`, `tui_theme` (`auto` | `dark` | `light` | `mono`, colours of `orochi tui`; see `docs/tui.md`), `data_dir`, plus the `[[forge]]`, `[notifications]`, `[rules]`, `[webhook]` and `[shell]` sections below. The authoritative list with defaults is `crates/orochi-core/src/config.rs`.
 
 `pool_size` is the number of free worktree slots kept warm per repo; with more than `pool_size / 2` slots leased, twice the leased count is kept free instead (`max(pool_size, 2 × leased)`), and only free slots beyond that are trimmed.
 
@@ -169,9 +169,19 @@ Actions: `start_task`, `wake_task`, `notify`, `tag`. Agent prompts are static te
 
 Rules never touch the forge themselves: they start or wake agent sessions (which run in your permission mode), notify and tag. Agent sessions use a token that is accepted on `/internal/*` only.
 
+## Shell commands (`!`)
+
+A message starting with `!` in the web or TUI message box runs the rest as a shell command in the task's worktree instead of going to the agent (`POST /api/tasks/:id/shell`, see `docs/api.md`). It runs as `$SHELL -c` with the daemon's environment, without a terminal and with stdin closed, so prompts (sudo, git credentials) fail instead of hanging. The agent never sees the command or its output unless you use "Send to agent" on it, which puts the command, output and exit status into your message.
+
+```toml
+[shell]
+timeout_secs = 600         # killed after this long (status timed_out)
+max_output_bytes = 262144  # beyond this the head and tail are kept
+```
+
 ## Reloading
 
-`orochi config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]` and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
+`orochi config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]`, `[shell]` (for commands started afterwards) and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
 
 ## Environment of agent sessions
 

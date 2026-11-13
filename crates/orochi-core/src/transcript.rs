@@ -147,6 +147,9 @@ pub enum TranscriptKind {
     },
     /// System notices and errors (init, interrupted, process exited, ...).
     System { level: SystemLevel, text: String },
+    /// A `!` command the user ran in the worktree (never shown to the agent). Re-sent with the
+    /// same `seq` when its status changes; live output arrives as `shell_output` events.
+    ShellRun(crate::shell::ShellRun),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -193,6 +193,15 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // tool_result is only the launch ack: use `TaskView.activity` (by `id` = `tool_use_id`) for whether it still runs.
 { "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
 { "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
+// shell_run: a `!` command the user ran in the worktree (`POST /api/tasks/:id/shell`). The agent never sees it
+// (until the user sends it in a message). `session_id` is null. Re-sent with the same seq via `transcript_appended`
+// when it finishes; live output arrives as `shell_output` events in between.
+{ "seq": 7, ..., "type": "shell_run", "run_id": "01J...", "command": "cargo test", "cwd": "/abs/worktree",
+  "status": "running|exited|killed|timed_out", "started_at": "...", "finished_at": null,
+  "exit_code": null,   // set when it exited normally (also after a kill if the shell exited with a code)
+  "signal": null,      // signal number when one ended it
+  "output": "...",     // stdout+stderr interleaved; capped: head + "\n… N bytes omitted …\n" + tail
+  "output_bytes": 1234, "omitted_bytes": 0 }
 // Streaming: an assistant_text with partial=true is re-sent (same seq, same message_id, growing text)
 // via WS `transcript_appended` until partial=false. Clients replace by seq.
 // `thinking` entries stream the same way (same seq, growing `text`, `partial` true until the block closes).
@@ -364,6 +373,12 @@ The same `Completions` shape for the New task dialog's prompt box, where no task
 
 ### `POST /api/tasks/:id/activity/:subwork_id/stop`
 Stop one running subagent or background job (`subwork_id` = its `tool_use` id, as in `TaskView.activity`) by sending claude a `stop_task` control request. `200` -> `{ "ok": true }`: the request was sent; the entry flips to `stopped` when claude reports the end (`task_updated`). `404` unknown task, or the entry is unknown / not running. `409` when the harness cannot: claude-tmux, no live session, claude did not report a task id for it, or a claude version that rejected `stop_task` earlier.
+
+### `POST /api/tasks/:id/shell`  (`!` commands)
+Request: `{ "command": "git log --oneline -5" }`. Runs `$SHELL -c <command>` (fallback `/bin/sh`; not a login shell) with the daemon's environment in the task's worktree (or the shared main checkout its session works in), in a new session without a controlling terminal, stdin `/dev/null`, `GIT_TERMINAL_PROMPT=0` and `SUDO_ASKPASS` unset: anything that prompts fails at once. stdout and stderr share one pipe (kept in order). `202` -> `{ "entry": TranscriptEntry }` (`type: "shell_run"`, `status: "running"`), also published as `transcript_appended`. While it runs, output is published as `shell_output` events (at most every ~100ms); when it ends the entry is re-published with its final `status`, `exit_code`/`signal`, `finished_at` and capped `output`. Commands run concurrently with each other and with the agent's turn and never change the task's agent state, turn or inbox standing. Processes still holding the output after the shell exits get 0.5s, then the process group is killed. A command running longer than `[shell] timeout_secs` (default 600) is killed (`timed_out`); output beyond `[shell] max_output_bytes` (default 262144) keeps its head and tail. Finishing (archiving) the task kills its running commands; a daemon shutdown kills them and the next start marks any left `running` as `killed`. `400` empty command (or over 64 KiB); `404` unknown task; `409` task done, or it has no worktree yet (still starting, or never started): the error message says so.
+
+### `POST /api/tasks/:id/shell/:run_id/kill`
+Stop a running command: SIGTERM to its process group, SIGKILL 2s later if it is still there. Waits until it ended (a few seconds at most) and returns `200` -> `{ "entry": TranscriptEntry }` with `status: "killed"`. A finished run is returned unchanged. `404` unknown task or run.
 
 ### `POST /api/tasks/:id/interrupt`
 Interrupt the running turn (its unfinished tool calls are closed with a synthetic `tool_result`, see Transcript; running subagents are marked `stopped`) and also stop the task's running background jobs (`stop_task`, stream-json harness only; skipped for claude-tmux). With a task that is idle but has background jobs the jobs are still stopped. It also withdraws every queued message that has not been delivered (they are never sent). `200` -> `{ "ok": true, "restored": [ { "seq": 12, "text": "...", "attachments": [ AttachmentRef ] } ] }` in send order (`attachments` omitted when empty); `restored` is empty when nothing was queued; interrupting an idle task is otherwise a no-op. Clients put the restored texts back in the message box. "Snap back" (client side, like Claude Code): when nothing was held and the transcript has no non-empty `assistant_text` after the last delivered user message, clients also put that last prompt's text back into the box (unless it is already there). The agent did receive that prompt; the daemon cannot unsend it, so the UI says so.
@@ -555,6 +570,7 @@ Event types (`type`) and payloads:
 | `session_state_changed` | `{ "task_id", "session_id", "state": AgentState, "turn": Turn }` |
 | `messages_withdrawn` | `{ "task_id", "restored": [ { "seq", "text", "attachments"? } ], "reason": "interrupt"\|"withdraw"\|"session_ended" }` (queued messages were taken back; the entries arrive again via `transcript_appended` with `withdrawn: true`. The client that caused it already has the texts from the HTTP response; others may offer them again. `session_ended` also covers a daemon restart that dropped held messages.) |
 | `transcript_appended` | `{ "entry": TranscriptEntry }` (also used for in-place updates of partial entries / resolved permission prompts: same `seq` replaces) |
+| `shell_output` | `{ "task_id", "seq", "run_id", "offset", "data", "output_bytes" }` live output of a running `shell_run` entry (`seq`): `data` is the text after the first `offset` bytes of output, `output_bytes` the total after it. Append when `offset` equals the bytes you have; ignore a chunk whose `output_bytes` you already have; a larger `offset` means bytes were skipped (the daemon sends at most 64 KiB per event, dropping the older part of a flood) and clients show an omitted marker. The final `transcript_appended` carries the authoritative output. |
 | `permission_requested` | `{ "permission": PendingPermission }` |
 | `permission_resolved` | `{ "permission_id", "task_id", "decision": "allow"\|"deny" }` |
 | `turn_snapshotted` | `{ "task_id", "turn": TurnRecord }` |

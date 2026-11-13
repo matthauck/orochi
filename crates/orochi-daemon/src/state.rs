@@ -128,6 +128,8 @@ pub struct AppState {
     /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
     /// so an agent cannot call `/api/*` (approve its own permissions, ...).
     pub agent_token: String,
+    /// Running `!` shell commands.
+    pub(crate) shell_runs: Mutex<HashMap<orochi_core::ShellRunId, crate::shell::ShellHandle>>,
     /// Draining: a restart is pending (`POST /api/drain`). In memory only.
     pub(crate) drain: Mutex<Option<crate::drain::DrainInfo>>,
     pub shutting_down: AtomicBool,
@@ -182,6 +184,7 @@ impl AppState {
             claude_config_dir: Mutex::new(None),
             repo_commands: Mutex::new(HashMap::new()),
             agent_token: crate::auth::random_token(),
+            shell_runs: Mutex::new(HashMap::new()),
             drain: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,

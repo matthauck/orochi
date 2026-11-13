@@ -62,6 +62,8 @@ id_type!(/// Inbox item identifier.
     InboxId);
 id_type!(/// Line comment identifier.
     CommentId);
+id_type!(/// A `!` shell command run in a task's worktree.
+    ShellRunId);
 
 #[cfg(test)]
 mod tests {

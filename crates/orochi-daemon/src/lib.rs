@@ -26,6 +26,7 @@ mod repo_move;
 mod repos;
 pub mod rule_engine;
 pub mod rules;
+mod shell;
 mod snapshots;
 pub mod state;
 pub mod stop_hook;

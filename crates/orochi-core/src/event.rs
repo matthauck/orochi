@@ -40,6 +40,17 @@ pub enum Event {
     TranscriptAppended {
         entry: TranscriptEntry,
     },
+    /// Live output of a running `!` command (coalesced, at most every ~100ms). `offset` is the
+    /// output bytes before `data` and `output_bytes` the total after it; a chunk at or below
+    /// what a client has is a duplicate, one past it means skipped bytes (see docs/api.md).
+    ShellOutput {
+        task_id: TaskId,
+        seq: u64,
+        run_id: ShellRunId,
+        offset: u64,
+        data: String,
+        output_bytes: u64,
+    },
     PermissionRequested {
         permission: PendingPermission,
     },
