@@ -26,10 +26,15 @@ pub const MIN_CLAUDE_VERSION: (u32, u32, u32) = (2, 1, 0);
 /// Name of the MCP server / tool used for permission routing (`mcp__orochi__approve`).
 pub const APPROVE_TOOL: &str = "mcp__orochi__approve";
 
-/// `orochi` MCP tools that are pre-allowed: `comment_reply` answers a diff line comment and
-/// `set_status` reports the end-of-turn verdict; both write only to orochi's own state, so they
+/// `orochi` MCP tools that are pre-allowed: `comment_reply` answers a diff line comment,
+/// `set_status` reports the end-of-turn verdict and `todo_write` keeps the agent's task list;
+/// they write only to orochi's own state (or nothing at all), so they
 /// never raise a permission prompt, even in the read-only review/triage permission modes.
-pub const PREALLOWED_TOOLS: [&str; 2] = ["mcp__orochi__comment_reply", "mcp__orochi__set_status"];
+pub const PREALLOWED_TOOLS: [&str; 3] = [
+    "mcp__orochi__comment_reply",
+    "mcp__orochi__set_status",
+    "mcp__orochi__todo_write",
+];
 
 #[derive(Debug, Clone)]
 pub struct ClaudeConfig {

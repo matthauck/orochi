@@ -89,24 +89,26 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
                     .join(" "),
             )
         }
-        "TodoWrite" => input.get("todos").and_then(Value::as_array).map(|todos| {
-            let done = todos
-                .iter()
-                .filter(|t| t.get("status").and_then(Value::as_str) == Some("completed"))
-                .count();
-            let now = todos
-                .iter()
-                .find(|t| t.get("status").and_then(Value::as_str) == Some("in_progress"))
-                .and_then(|t| {
-                    t.get("activeForm")
-                        .or_else(|| t.get("content"))
-                        .and_then(Value::as_str)
-                });
-            match now {
-                Some(n) => format!("{done}/{} done · {n}", todos.len()),
-                None => format!("{done}/{} done", todos.len()),
-            }
-        }),
+        "TodoWrite" | "mcp__orochi__todo_write" => {
+            input.get("todos").and_then(Value::as_array).map(|todos| {
+                let done = todos
+                    .iter()
+                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("completed"))
+                    .count();
+                let now = todos
+                    .iter()
+                    .find(|t| t.get("status").and_then(Value::as_str) == Some("in_progress"))
+                    .and_then(|t| {
+                        t.get("activeForm")
+                            .or_else(|| t.get("content"))
+                            .and_then(Value::as_str)
+                    });
+                match now {
+                    Some(n) => format!("{done}/{} done · {n}", todos.len()),
+                    None => format!("{done}/{} done", todos.len()),
+                }
+            })
+        }
         "Skill" => s("skill").map(|k| match s("args") {
             Some(a) => format!("{k} {a}"),
             None => k,
@@ -1429,6 +1431,13 @@ mod builtin_summary_tests {
                 ]})
             ),
             "1/2 done · Doing B"
+        );
+        assert_eq!(
+            tool_summary(
+                "mcp__orochi__todo_write",
+                &json!({"todos": [{"content": "A", "status": "pending"}]})
+            ),
+            "0/1 done"
         );
         assert_eq!(
             tool_summary(

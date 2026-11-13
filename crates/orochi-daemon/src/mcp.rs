@@ -4,6 +4,8 @@
 //! `comment_reply` answers a diff line comment of the session's own task
 //! (`POST /internal/comment-reply`); it writes only to orochi's own state.
 //! `set_status` reports the end-of-turn verdict (`POST /internal/status`).
+//! `todo_write` keeps the agent's task list (headless Claude sessions have no TodoWrite). It
+//! only checks and acknowledges the list: clients read it from the call in the transcript.
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -29,6 +31,9 @@ pub const COMMENT_REPLY_TOOL: &str = "comment_reply";
 
 /// MCP tool name for the end-of-turn verdict (pre-allowed).
 pub const SET_STATUS_TOOL: &str = "set_status";
+
+/// MCP tool name for the agent's task list (pre-allowed).
+pub const TODO_WRITE_TOOL: &str = "todo_write";
 
 fn deny(message: impl Into<String>) -> Value {
     json!({"behavior": "deny", "message": message.into()})
@@ -77,6 +82,59 @@ fn set_status_schema() -> Value {
     })
 }
 
+fn todo_write_schema() -> Value {
+    json!({
+        "name": TODO_WRITE_TOOL,
+        "description": "Keep a task list for the current work; the user sees it beside the conversation. Use it for work with three or more steps, or when the user gives you several things to do; skip it for a single quick change. Every call replaces the whole list, so send all items each time. Keep exactly one item `in_progress` while you work, mark each item `completed` as soon as it is done (not in batches), and add or drop items when the plan changes.",
+        "inputSchema": {"type": "object", "properties": {
+            "todos": {"type": "array", "description": "The whole list, in order", "items": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "The step, imperative (\"Run the tests\")"},
+                    "activeForm": {"type": "string", "description": "Shown while in progress, present continuous (\"Running the tests\")"},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}
+                },
+                "required": ["content", "status"]
+            }}
+        }, "required": ["todos"]}
+    })
+}
+
+/// Check a `todo_write` call; `Ok` is the text the agent gets back.
+pub fn todo_write(args: &Value) -> Result<String, String> {
+    let todos = args
+        .get("todos")
+        .and_then(Value::as_array)
+        .ok_or("`todos` must be an array")?;
+    let mut done = 0;
+    let mut active = 0;
+    for (i, t) in todos.iter().enumerate() {
+        let content = t.get("content").and_then(Value::as_str).unwrap_or("");
+        if content.trim().is_empty() {
+            return Err(format!("item {}: `content` is required", i + 1));
+        }
+        match t.get("status").and_then(Value::as_str) {
+            Some("completed") => done += 1,
+            Some("in_progress") => active += 1,
+            Some("pending") => {}
+            _ => {
+                return Err(format!(
+                    "item {}: `status` must be pending, in_progress or completed",
+                    i + 1
+                ))
+            }
+        }
+    }
+    let mut text = format!(
+        "Task list updated ({done} of {} done). Keep it current as you work.",
+        todos.len()
+    );
+    if active > 1 {
+        text.push_str(" Note: more than one item is in_progress; keep exactly one.");
+    }
+    Ok(text)
+}
+
 /// Handle one JSON-RPC message. `None` for notifications (and anything without an id).
 pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Value> {
     let id = msg.get("id").cloned();
@@ -104,6 +162,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             let mut tools = vec![tool_schema()];
             tools.push(comment_reply_schema());
             tools.push(set_status_schema());
+            tools.push(todo_write_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -117,6 +176,15 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("reply not created: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == TODO_WRITE_TOOL {
+                let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+                let result = match todo_write(&args) {
+                    Ok(text) => json!({"content": [{"type": "text", "text": text}]}),
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("task list not updated: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -676,7 +744,10 @@ mod tests {
             .unwrap();
         let tools = r["result"]["tools"].as_array().unwrap();
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["approve", "comment_reply", "set_status"]);
+        assert_eq!(
+            names,
+            ["approve", "comment_reply", "set_status", "todo_write"]
+        );
         assert_eq!(
             tools[2]["inputSchema"]["required"],
             json!(["status", "reason"])
@@ -813,5 +884,38 @@ mod tests {
         assert!(allowed.contains(&"mcp__orochi__comment_reply"));
         // `approve` itself must never be on the allowlist.
         assert!(!allowed.contains(&"mcp__orochi__approve"));
+    }
+
+    #[tokio::test]
+    async fn todo_write_checks_and_acknowledges_the_list() {
+        let m = mock(Err("never called".into()));
+        let call = |args: Value| json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"todo_write","arguments":args}});
+        let ok = handle_message(
+            &call(json!({"todos": [
+                {"content": "Read", "status": "completed"},
+                {"content": "Fix", "activeForm": "Fixing", "status": "in_progress"},
+                {"content": "Test", "status": "pending"}
+            ]})),
+            &m,
+        )
+        .await
+        .unwrap();
+        assert!(ok["result"].get("isError").is_none());
+        assert!(ok["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("1 of 3 done"));
+        let bad = handle_message(
+            &call(json!({"todos": [{"content": "x", "status": "doing"}]})),
+            &m,
+        )
+        .await
+        .unwrap();
+        assert_eq!(bad["result"]["isError"], true);
+        assert!(todo_write(&json!({})).is_err());
+        assert!(todo_write(&json!({"todos": [{"content": " ", "status": "pending"}]})).is_err());
+        // The daemon is never asked: the list lives in the transcript.
+        assert!(m.0.lock().unwrap().is_empty());
+        assert!(orochi_harness::claude::PREALLOWED_TOOLS.contains(&"mcp__orochi__todo_write"));
     }
 }

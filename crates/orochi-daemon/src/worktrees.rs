@@ -1255,6 +1255,12 @@ pub(crate) const COMMENT_HELP: &str = "The user may send diff line comments in a
      change; a question, a discussion or anything you only answered stays open so the user can \
      read your answer and follow up.";
 
+/// Points the agent at orochi's `todo_write` (headless Claude sessions have no TodoWrite).
+pub(crate) const TODO_HELP: &str = "For work with several steps, keep a task list with the \
+     orochi `todo_write` tool (it replaces Claude Code's TodoWrite here); the user sees it next \
+     to the conversation. Send the whole list each call, keep one item `in_progress`, and mark \
+     items `completed` as you finish them. Do not keep the list in a file instead.";
+
 /// Add-on asking for the end-of-turn verdict via the `set_status` tool (fallback: the
 /// `orochi-status:` line, parsed by `orochi_core::status`).
 pub(crate) fn status_prompt() -> String {

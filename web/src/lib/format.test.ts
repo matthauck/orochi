@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { relTime, renderMarkdown, safeHref } from './format';
+import { relTime, renderMarkdown, safeHref, summarizeInput, toolLabel } from './format';
 
 describe('renderMarkdown', () => {
   it('renders headings, lists, task lists, quotes and rules', () => {
@@ -94,5 +94,13 @@ describe('summarizeInput for built-in tools', () => {
     expect(summarizeInput('NotebookEdit', { notebook_path: '/n.ipynb', new_source: 'x' })).toBe('/n.ipynb');
     expect(summarizeInput('LSP', { operation: 'goToDefinition', filePath: '/a/b.rs', line: 3 })).toBe('goToDefinition b.rs :3');
     expect(summarizeInput('Bash', { command: 'ls\npwd' })).toBe('ls');
+  });
+});
+
+describe('toolLabel', () => {
+  it("drops the prefix of orochi's own MCP tools only", () => {
+    expect(toolLabel('mcp__orochi__todo_write')).toBe('todo_write');
+    expect(toolLabel('mcp__github__get_pr')).toBe('mcp__github__get_pr');
+    expect(toolLabel('Read')).toBe('Read');
   });
 });

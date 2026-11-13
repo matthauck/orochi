@@ -30,9 +30,13 @@ export function summarizeInput(name: string, input: unknown): string {
   return s.length > 100 ? s.slice(0, 100) + '…' : s;
 }
 
+/** Tool name as shown on a transcript card: orochi's own MCP tools without the `mcp__orochi__` prefix. */
+export const toolLabel = (name: string) => (name.startsWith('mcp__orochi__') ? name.slice('mcp__orochi__'.length) : name);
+
 /** Summaries for Claude Code's built-in tools whose input has no single obvious field. */
 function toolSummary(name: string, o: Record<string, unknown>, str: (k: string) => string | undefined): string | undefined {
   switch (name) {
+    case 'mcp__orochi__todo_write':
     case 'TodoWrite': {
       const todos = Array.isArray(o.todos) ? (o.todos as Array<Record<string, unknown>>) : [];
       const done = todos.filter((t) => t?.status === 'completed').length;

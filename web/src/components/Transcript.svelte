@@ -9,7 +9,7 @@
   import { displayParts, splitPasted } from '../lib/pastes';
   import { decide, killShell, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { sentShellCommand, shellFailed, shellStatusText } from '../lib/shell';
-  import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
+  import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput, toolLabel } from '../lib/format';
   import type { TaskView } from '../lib/types';
   import Composer from './Composer.svelte';
   import QuestionCard from './QuestionCard.svelte';
@@ -151,7 +151,7 @@
                     <div class="kid" class:err={kr && !kr.ok}>
                       <button class="thead" onclick={() => (open[k.seq] = !open[k.seq])} aria-expanded={!!open[k.seq]}>
                         <span class="caret">{open[k.seq] ? '▾' : '▸'}</span>
-                        <span class="tname">{k.name}</span>
+                        <span class="tname">{toolLabel(k.name)}</span>
                         <span class="tsum mono">{summarizeInput(k.name, k.input)}</span>
                         <span class="tstat">{#if !kr}<span class="spin"></span>{:else if kr.ok}✓{:else}✗{/if}</span>
                       </button>
@@ -191,7 +191,7 @@
           <div class="tool" class:err={b.result && !b.result.ok && !isInterruptedResult(b.result)} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
             <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
               <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
-              <span class="tname">{u.name}</span>
+              <span class="tname">{toolLabel(u.name)}</span>
               <span class="tsum mono">{summarizeInput(u.name, u.input)}</span>
               <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else if isInterruptedResult(b.result)}■ interrupted{:else}✗ failed{/if}</span>
             </button>

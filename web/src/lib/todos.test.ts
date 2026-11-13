@@ -57,6 +57,13 @@ describe('todosOf', () => {
     ]);
   });
 
+  it("reads orochi's todo_write like TodoWrite", () => {
+    const l = todosOf([
+      use('a', 'mcp__orochi__todo_write', { todos: [{ content: 'Fix', activeForm: 'Fixing', status: 'in_progress' }, { content: 'Test', status: 'pending' }] }),
+    ])!;
+    expect(l.items.map((t) => [t.title, t.active, t.status])).toEqual([['Fix', 'Fixing', 'in_progress'], ['Test', undefined, 'pending']]);
+  });
+
   it('ignores failed calls and subagent calls; the last tool family wins', () => {
     const l = todosOf([
       use('c1', 'TaskCreate', { subject: 'Old', description: 'd' }),

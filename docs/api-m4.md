@@ -6,14 +6,14 @@ Addendum to `docs/api.md` (same conventions: JSON, snake_case, RFC 3339 UTC time
 
 M4 originally had a "drafts" gate (agent-proposed reviews, replies, pushes and PRs that the user approved). It was removed: agents push and open PRs themselves (auto mode, `gh` / `git`), and the user never approved drafts. Gone: `/api/drafts*`, `/api/tasks/:id/drafts/*`, `POST /internal/drafts`, the `draft_*` MCP tools, the `draft_created` / `draft_updated` events, the inbox group `drafts_to_approve` and `draft_id`, the `draft` notification kind, and `reset_slot` drafts. The `drafts` table is still in the database (migration `0004`) but unused. The audit entries `draft_*` in old databases are history.
 
-What stays: sessions get a separate **agent token** (`<data_dir>/agent-token`, passed to the MCP server and hooks as `--token-file`; not in the session's environment) that is accepted on `/internal/*` only and rejected under `/api` (defence in depth, not a sandbox). `mcp__orochi__approve` (the permission prompt tool) is never pre-allowed; `mcp__orochi__comment_reply` and `mcp__orochi__set_status` are. Rule actions (`start_task`, `wake_task`, `notify`, `tag`) never touch the forge. Audit entries: `rule_firing`, `rules_reloaded`, `rule_toggled`.
+What stays: sessions get a separate **agent token** (`<data_dir>/agent-token`, passed to the MCP server and hooks as `--token-file`; not in the session's environment) that is accepted on `/internal/*` only and rejected under `/api` (defence in depth, not a sandbox). `mcp__orochi__approve` (the permission prompt tool) is never pre-allowed; `mcp__orochi__comment_reply`, `mcp__orochi__set_status` and `mcp__orochi__todo_write` are. Rule actions (`start_task`, `wake_task`, `notify`, `tag`) never touch the forge. Audit entries: `rule_firing`, `rules_reloaded`, `rule_toggled`.
 
 ### Dirty slots
 
 A slot is `dirty` when releasing it failed (teardown hook error, git error). Dirty slots are never leased again and never waited for: the pool grows instead. orochi does not reset them; clean one up by hand (or remove the worktree) when you no longer need what is in it.
 
 ### MCP tools (server `orochi`, started by `orochi mcp-approve`)
-`approve` (permission prompt tool) and `comment_reply {comment_id, body, resolve?}` (answers a diff line comment, `docs/api-m2.md`). `set_status {status, reason}` (end-of-turn verdict, docs/api.md "Agent status"). Claude sees them as `mcp__orochi__<name>`.
+`approve` (permission prompt tool) and `comment_reply {comment_id, body, resolve?}` (answers a diff line comment, `docs/api-m2.md`). `set_status {status, reason}` (end-of-turn verdict, docs/api.md "Agent status"). `todo_write {todos: [{content, status, activeForm?}]}` (the agent's task list; headless Claude sessions have no built-in TodoWrite): it calls no daemon endpoint, only checks the list (`status` is `pending`, `in_progress` or `completed`; an invalid list is an `isError` result) and acknowledges it. Clients read the list from the `tool_use` entry in the transcript, the same way as TodoWrite's. Claude sees them as `mcp__orochi__<name>`.
 
 ## Shapes
 

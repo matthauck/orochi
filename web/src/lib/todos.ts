@@ -1,5 +1,6 @@
 // The agent's own task list, derived from its built-in tool calls in the transcript:
-//   - TodoWrite { todos: [{ content, status, activeForm }] }  (the whole list every call)
+//   - TodoWrite { todos: [{ content, status, activeForm }] }  (the whole list every call), or
+//     orochi's own `mcp__orochi__todo_write` with the same input (headless sessions have no TodoWrite)
 //   - TaskCreate { subject, description, activeForm? }        (result: "Task #<id> created successfully: ...")
 //     TaskUpdate { taskId, status?, subject?, activeForm? }   (status "deleted" removes it)
 // Only the main agent's calls count (a subagent's have `parent_tool_use_id`). Whichever tool
@@ -25,6 +26,9 @@ export interface TodoList {
   seq: number;
 }
 
+/** TodoWrite, or orochi's MCP stand-in for it (same input). */
+export const isTodoWriteTool = (name: string) => name === 'TodoWrite' || name === 'mcp__orochi__todo_write';
+
 type Use = Extract<TranscriptEntry, { type: 'tool_use' }>;
 type Result = Extract<TranscriptEntry, { type: 'tool_result' }>;
 
@@ -49,7 +53,7 @@ export function todosOf(entries: readonly TranscriptEntry[] | undefined): TodoLi
     const res = results.get(u.tool_use_id);
     if (res && !res.ok) continue;
     const inp = (u.input ?? {}) as Record<string, unknown>;
-    if (u.name === 'TodoWrite') {
+    if (isTodoWriteTool(u.name)) {
       if (!Array.isArray(inp.todos)) continue;
       todoWrite = inp.todos.flatMap((t, i): Todo[] => {
         const o = (t ?? {}) as Record<string, unknown>;
