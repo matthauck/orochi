@@ -9,6 +9,7 @@ mod error;
 mod log;
 mod pool;
 mod push;
+mod relocate;
 mod repo;
 mod slot;
 mod snapshot;
@@ -34,6 +35,7 @@ pub use push::{
     branch_head, commits_ahead_of_default, push_commit, push_summary, CommitInfo, FileStat,
     PushSummary,
 };
+pub use relocate::{rebase_path, registered_worktrees, repair_worktrees};
 pub use repo::{
     add_repo, add_repo_at, add_repo_with_progress, bare_origin_url, branch_in_other_worktree,
     checked_out_branches, cleanup_partial, current_branch, detect_default_branch, discover,

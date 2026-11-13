@@ -1,9 +1,9 @@
 use crate::util::*;
 use crate::{Result, Store, StoreError};
-use orochi_core::{CloneState, Repo, RepoClone, RepoId};
+use orochi_core::{CloneState, Repo, RepoClone, RepoId, SlotId};
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn repo_from_row(r: &SqliteRow) -> Result<Repo> {
     let created_at = parse_ts(&r.try_get::<String, _>("created_at")?)?;
@@ -159,6 +159,52 @@ impl Store {
             return Err(StoreError::NotFound(format!("repo {id}")));
         }
         Ok(())
+    }
+
+    /// The repo moved on disk: set its `root_path` / `bare_path` and the `path` of the given
+    /// slots, all in one transaction.
+    pub async fn relocate_repo(
+        &self,
+        id: &RepoId,
+        root_path: &Path,
+        bare_path: &Path,
+        slots: &[(SlotId, PathBuf)],
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let n = sqlx::query("UPDATE repos SET root_path = ?, bare_path = ? WHERE id = ?")
+            .bind(root_path.to_string_lossy().as_ref())
+            .bind(bare_path.to_string_lossy().as_ref())
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("repo {id}")));
+        }
+        for (slot, path) in slots {
+            sqlx::query("UPDATE slots SET path = ? WHERE id = ? AND repo_id = ?")
+                .bind(path.to_string_lossy().as_ref())
+                .bind(slot.as_str())
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Slots of the repo leased by a plain `claude` session (WorktreeCreate hook): `(slot name,
+    /// claude session id)`.
+    pub async fn external_slot_leases(&self, id: &RepoId) -> Result<Vec<(String, String)>> {
+        let rows = sqlx::query(
+            "SELECT name, leased_external FROM slots WHERE repo_id = ? AND leased_external IS NOT NULL ORDER BY name",
+        )
+        .bind(id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| Ok((r.try_get("name")?, r.try_get("leased_external")?)))
+            .collect()
     }
 
     /// Whether any task (done or not) references the repo.
