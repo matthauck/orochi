@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
-  import { isInterruptedResult, nestedByParent, parentOf, runningSubWork, subKindOf, subState, subStatusText, subTitle, type SubKind } from '../lib/subwork';
+  import { isInterruptedResult, nestedByParent, runningSubWork, subState, subStatusText, subTitle } from '../lib/subwork';
   import AttachmentImg from './AttachmentImg.svelte';
   import AttachmentFile from './AttachmentFile.svelte';
   import { isInlineImage } from '../lib/attachments';
@@ -9,14 +9,15 @@
   import { displayParts, splitPasted } from '../lib/pastes';
   import { decide, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput } from '../lib/format';
-  import type { TaskView, TranscriptEntry } from '../lib/types';
+  import type { TaskView } from '../lib/types';
   import Composer from './Composer.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import { isQuestionTool } from '../lib/questions';
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
-  import { hideStreamingStatus, holdVerdicts, inTurn, isOrochiToolLoad, isSetStatusTool, statusCall } from '../lib/agentstatus';
+  import { hideStreamingStatus, inTurn, isSetStatusTool, statusCall } from '../lib/agentstatus';
+  import { buildBlocks, resultsById } from '../lib/transcriptblocks';
   import { statsText, turnEnds } from '../lib/turnlabel';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
@@ -28,40 +29,10 @@
 
   const entries = $derived(store.transcripts[task.id] ?? []);
 
-  type Use = Extract<TranscriptEntry, { type: 'tool_use' }>;
-  type Res = Extract<TranscriptEntry, { type: 'tool_result' }>;
-  type Block =
-    | { kind: 'entry'; e: TranscriptEntry }
-    | { kind: 'tool'; use: Use; result: Res | null; sub: SubKind | null };
-
-  const results = $derived.by(() => {
-    const m = new Map<string, Res>();
-    for (const e of entries) if (e.type === 'tool_result') m.set(e.tool_use_id, e);
-    return m;
-  });
+  const results = $derived(resultsById(entries));
   const nested = $derived(nestedByParent(entries));
 
-  const blocks = $derived.by(() => {
-    const out: Block[] = [];
-    const used = new Set<string>();
-    for (const e of entries) {
-      if (parentOf(e)) continue; // a subagent's own call: drawn inside its Agent block
-      if (e.type === 'user_message' && e.queued && !e.withdrawn) continue; // held: shown above the composer until delivered
-      if (e.type === 'tool_use') {
-        used.add(e.tool_use_id);
-        if (isOrochiToolLoad(e.name, e.input)) continue; // loading set_status: plumbing
-        out.push({ kind: 'tool', use: e, result: results.get(e.tool_use_id) ?? null, sub: subKindOf(e.name, e.input) });
-      } else if (e.type === 'tool_result') {
-        if (!used.has(e.tool_use_id)) out.push({ kind: 'entry', e }); // orphan result
-      } else out.push({ kind: 'entry', e });
-    }
-    // The set_status chip goes at the end of its turn, and only once that turn is over.
-    return holdVerdicts(
-      out,
-      (b) => (b.kind === 'tool' && isSetStatusTool(b.use.name) ? 'verdict' : b.kind === 'entry' && b.e.type === 'user_message' ? 'user' : 'other'),
-      inTurn(task.agent_state),
-    );
-  });
+  const blocks = $derived(buildBlocks(entries, inTurn(task.agent_state), results));
 
   // Where each turn ends (its snapshot time), for a "Turn N · 4 files +30 −5" link to that turn's diff.
   const turnList = $derived(store.turns[task.id] ?? []);

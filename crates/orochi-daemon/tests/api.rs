@@ -6045,3 +6045,144 @@ async fn message_sent_while_starting_is_queued_at_once_then_delivered() {
     assert!(!e.fake.sent().iter().any(|s| s == "never mind"));
     e.wait_turns(&tid, 2).await;
 }
+
+/// Replay a captured stream-json run in which the agent calls `set_status` (the real parser,
+/// split into turns), posting the verdict to `/internal/status` when the tool is called like the
+/// MCP server would. Returns the assistant texts as stored and as a client folding the published
+/// `transcript_appended` events by seq sees them, plus the task.
+async fn replay_set_status_fixture(jsonl: &str) -> (Vec<String>, Vec<String>, Value) {
+    let mut events: Vec<HarnessEvent> = orochi_harness::fake::turns_from_jsonl(jsonl)
+        .into_iter()
+        .flatten()
+        .collect();
+    // Split at the set_status result: before it the turn runs (and the tool call is made).
+    let at = events
+        .iter()
+        .position(|ev| matches!(ev, HarnessEvent::ToolResult { .. }))
+        .expect("fixture has the set_status tool result");
+    let rest = events.split_off(at);
+    let fake = FakeHarness::scripted(vec![events]);
+    let probe = fake.clone();
+    let e = setup_with(fake, 2).await;
+    let mut rx = e.state.bus.subscribe();
+    let r = e.add_repo().await;
+    let rid = r["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "summarize clouds").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("set_status call in the transcript", || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        tr["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["type"] == "tool_use" && x["name"] == "mcp__orochi__set_status")
+    })
+    .await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let (st, v) = e
+        .post(
+            "/internal/status",
+            json!({"session_id": session.id, "status": "done", "reason": "demo"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    for ev in rest {
+        probe.emit(ev);
+    }
+    wait_for("turn over", || async {
+        let v = e.task(&tid).await;
+        v["agent_state"] == "idle" && v["turn_count"] == 1
+    })
+    .await;
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let stored: Vec<String> = tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["type"] == "assistant_text")
+        .map(|x| {
+            assert_eq!(x["partial"], false, "{x}");
+            x["text"].as_str().unwrap().to_string()
+        })
+        .collect();
+    let mut seen = std::collections::BTreeMap::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let orochi_core::Event::TranscriptAppended { entry } = ev {
+            if entry.task_id.as_str() == tid {
+                seen.insert(entry.seq, entry);
+            }
+        }
+    }
+    let published = seen
+        .values()
+        .filter_map(|x| match &x.kind {
+            TranscriptKind::AssistantText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    (stored, published, e.task(&tid).await)
+}
+
+#[tokio::test]
+async fn set_status_keeps_prose_written_with_the_tool_call() {
+    // (a) One message: prose + set_status; claude then nudges for visible output and the
+    // agent writes its reply again.
+    let (stored, published, task) = replay_set_status_fixture(include_str!(
+        "../../orochi-harness/tests/fixtures/status_text_with_tool.jsonl"
+    ))
+    .await;
+    assert_eq!(task["agent_status"], "done", "{task}");
+    assert_eq!(stored, published);
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(
+        stored.iter().all(|t| t.starts_with("Clouds are")),
+        "{stored:?}"
+    );
+}
+
+#[tokio::test]
+async fn set_status_keeps_the_final_reply_after_the_tool_call() {
+    // (b) set_status first, then the final reply in the next message.
+    let (stored, published, task) = replay_set_status_fixture(include_str!(
+        "../../orochi-harness/tests/fixtures/status_tool_then_text.jsonl"
+    ))
+    .await;
+    assert_eq!(task["agent_status"], "done", "{task}");
+    assert_eq!(stored, published);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(stored[0].starts_with("Clouds are"), "{stored:?}");
+}
+
+#[tokio::test]
+async fn set_status_keeps_prose_before_and_after_the_tool_call() {
+    // (c) prose + set_status in one message, then more prose.
+    let (stored, published, task) = replay_set_status_fixture(include_str!(
+        "../../orochi-harness/tests/fixtures/status_text_tool_text.jsonl"
+    ))
+    .await;
+    assert_eq!(task["agent_status"], "done", "{task}");
+    assert_eq!(stored, published);
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert_eq!(stored[0], "I'm starting now.");
+    assert!(stored[1].starts_with("Clouds are"), "{stored:?}");
+}
+
+#[tokio::test]
+async fn set_status_after_the_stop_hook_nudge_keeps_the_reply() {
+    // (d) The reply first, no verdict: the Stop hook nudges, the agent calls set_status and
+    // closes with a short line (one `result` for the whole turn).
+    let (stored, published, task) = replay_set_status_fixture(include_str!(
+        "../../orochi-harness/tests/fixtures/status_stop_hook_nudge.jsonl"
+    ))
+    .await;
+    assert_eq!(task["agent_status"], "done", "{task}");
+    assert_eq!(stored, published);
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(stored[0].starts_with("Clouds are"), "{stored:?}");
+    assert_eq!(stored[1], "I've marked the task done.");
+}

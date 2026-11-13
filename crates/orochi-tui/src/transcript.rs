@@ -950,6 +950,20 @@ mod tests {
         ));
         let (a, b) = (out.find("final words"), out.find("◦ status"));
         assert!(a < b, "{out}");
+        // Prose written with the call and after it both stay (the captured set_status runs).
+        let out = text(&transcript_lines(
+            &[reply(1, "starting now"), status(2), reply(3, "final words")],
+            100,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        let (a, b, c) = (
+            out.find("starting now"),
+            out.find("final words"),
+            out.find("◦ status"),
+        );
+        assert!(a.is_some() && a < b && b < c, "{out}");
     }
 
     #[test]
