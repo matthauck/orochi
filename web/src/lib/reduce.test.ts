@@ -189,6 +189,20 @@ describe('M3 events', () => {
     expect(s.forge[0].pr_count).toBe(5);
   });
 
+  it('forge_removed drops the forge and its PRs', () => {
+    const s = emptyState();
+    applyEvent(s, { type: 'forge_status', status: status() });
+    applyEvent(s, { type: 'forge_status', status: status({ id: 'ghe' }) });
+    applyEvent(s, { type: 'pr_updated', pr: pr() });
+    applyEvent(s, { type: 'pr_updated', pr: pr({ forge: 'ghe' }) });
+    s.prDetail['ghe/acme/widgets#42'] = { ...(pr({ forge: 'ghe' }) as object) } as never;
+    expect(applyEvent(s, { type: 'forge_removed', forge: 'ghe' }).refetchInbox).toBe(true);
+    expect(s.forge).toHaveLength(1);
+    expect(s.forge[0].id).not.toBe('ghe');
+    expect(Object.keys(s.prs)).toEqual(['github/acme/widgets#42']);
+    expect(s.prDetail).toEqual({});
+  });
+
   it('inbox_changed asks for an inbox refetch; pr_updated does not', () => {
     const s = emptyState();
     expect(applyEvent(s, { type: 'inbox_changed' }).refetchInbox).toBe(true);

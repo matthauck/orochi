@@ -208,6 +208,14 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
     case 'forge_status':
       upsertBy(s.forge, ev.status, (f) => f.id === ev.status.id);
       return {};
+    case 'forge_removed': {
+      // Removed from the config: its status, mirrored PRs (and so its `host:` suggestion) go.
+      s.forge = s.forge.filter((f) => f.id !== ev.forge);
+      for (const m of [s.prs, s.prDetail] as Record<string, { forge: string }>[]) {
+        for (const k of Object.keys(m)) if (m[k].forge === ev.forge) delete m[k];
+      }
+      return { refetchInbox: true };
+    }
     case 'drain_status':
       s.drain = ev.status;
       return {};

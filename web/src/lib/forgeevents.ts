@@ -21,6 +21,23 @@ export function eventText(e: Pick<ForgeEventItem, 'kind' | 'event'>): string {
   }
 }
 
+/** A forge's API traffic in one line (refreshes and requests in the last hour, hint outcomes),
+ * or null when the daemon does not report it. */
+export function activityText(f: ForgeStatus): string | null {
+  const a = f.activity;
+  if (!a) return null;
+  const n = (x: number) => x.toLocaleString();
+  const parts = [
+    `last hour: ${n(a.polls_last_hour)} syncs, ${n(a.refreshes_last_hour)} PR refreshes, ${n(a.api_requests_last_hour)} API requests`,
+  ];
+  if (a.api_requests) parts.push(`${Math.round((100 * a.api_not_modified) / a.api_requests)}% not modified`);
+  if (a.hints) {
+    parts.push(`${n(a.hints)} hints (${n(a.hints_coalesced)} coalesced, ${n(a.hints_ignored)} ignored, ${n(a.hints_deferred)} deferred)`);
+  }
+  if (a.dirty_prs) parts.push(`${n(a.dirty_prs)} PRs to refetch lazily`);
+  return parts.join(' · ');
+}
+
 /** Octobot state in plain words, or null when the forge has none configured. */
 export function octobotText(f: ForgeStatus): { text: string; tone: 'ok' | 'warn' | 'err' | 'dim' } {
   const o = f.octobot;

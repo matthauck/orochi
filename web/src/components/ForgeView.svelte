@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, openPr, pollNow, store, ui } from '../lib/app.svelte';
-  import { eventText, octobotText } from '../lib/forgeevents';
+  import { activityText, eventText, octobotText } from '../lib/forgeevents';
   import { relTime } from '../lib/format';
   import { agoText } from '../lib/forgesync';
   import type { ForgeEventItem } from '../lib/types';
@@ -50,6 +50,7 @@
         {#if f.rate_limit}· rate limit {f.rate_limit.remaining.toLocaleString()}/{f.rate_limit.limit.toLocaleString()}{f.rate_limit.reset ? `, ${resetAt(f.rate_limit.reset)}` : ''}{/if}
       </div>
       <div class="line {o.tone}">{o.text}</div>
+      {#if activityText(f)}<div class="line dim" title="Forge API traffic since the daemon started; hints are octobot and webhook change notices">{activityText(f)}</div>{/if}
       {#if f.last_error}<div class="line err">Last error: {f.last_error}</div>{/if}
       {#each f.poll_errors as e}<div class="line warn">{e.pr}: {e.message}</div>{/each}
     </section>

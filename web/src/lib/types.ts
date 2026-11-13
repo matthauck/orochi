@@ -430,6 +430,25 @@ export interface ForgeStatus {
   poll_errors: Array<{ pr: string; message: string }>;
   /** Octobot change-event stream; absent when the forge has none configured. */
   octobot?: OctobotStatus;
+  /** API traffic and change-hint outcomes (absent from older daemons). */
+  activity?: ForgeActivity;
+}
+
+/** `ForgeStatus.activity`: totals since daemon start plus sliding last-hour counts. */
+export interface ForgeActivity {
+  polls: number;
+  polls_last_hour: number;
+  refreshes: number;
+  refreshes_last_hour: number;
+  api_requests: number;
+  api_requests_last_hour: number;
+  /** Of `api_requests`, answered 304 Not Modified (free against the rate limit). */
+  api_not_modified: number;
+  hints: number;
+  hints_coalesced: number;
+  hints_ignored: number;
+  hints_deferred: number;
+  dirty_prs: number;
 }
 
 /** `GET /api/forge/events`: one row of the forge event log. `event.type` is the snake_case event type (same as `kind`). */
@@ -677,6 +696,7 @@ export type OrochiEvent =
   | { type: 'inbox_changed' }
   | { type: 'pr_updated'; pr: PrView }
   | { type: 'forge_status'; status: ForgeStatus }
+  | { type: 'forge_removed'; forge: string }
   | { type: 'drain_status'; status: DrainStatus }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }
