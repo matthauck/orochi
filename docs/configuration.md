@@ -88,6 +88,7 @@ changes_requested = true
 ci_failed = true
 review_requested = true       # a review requested of you personally
 team_review_requested = false  # default false: a review requested of one of your teams (the inbox still lists it)
+new_inbox_pr = true           # a PR newly in the inbox that nothing else announced (e.g. a review request marked ready); not drafts, snoozed PRs, muted authors, or the catch-up poll at daemon start
 ```
 
 No push service? Two native routes:

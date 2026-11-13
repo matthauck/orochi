@@ -7,6 +7,7 @@ use crate::state::{lock, AppState};
 use chrono::Utc;
 use futures::future::BoxFuture;
 use orochi_core::config::ForgeConfig;
+use orochi_core::InboxGroup;
 use orochi_core::{
     now, CiState, Event, ForgePollError, ForgeRateLimit, ForgeStatus, OctobotState, OctobotStatus,
     PersonTag, PrKey, PrRole, PrState, PrView, PullRequest, Repo, RepoId, ReviewDecision, Task,
@@ -17,7 +18,7 @@ use orochi_forge::{
     PollState, Poller, PrDetail, ReviewState,
 };
 use orochi_store::{ForgeState, PrRow};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,9 @@ pub(crate) struct Conn {
     /// First successful poll of a forge with no stored baseline: don't push notifications for
     /// the pre-existing state.
     first_sync: bool,
+    /// No poll has succeeded since this connection was made (daemon start): the bulk catch-up
+    /// does not announce PRs newly in the inbox.
+    startup_sync: bool,
     /// Signature of the ETag set last written to the store (skip identical rewrites).
     etag_sig: u64,
     /// When team memberships were last fetched (or attempted).
@@ -893,6 +897,7 @@ impl AppState {
                 me,
                 rate: None,
                 first_sync,
+                startup_sync: true,
                 etag_sig,
                 teams_at: None,
                 teams_warned: false,
@@ -935,7 +940,8 @@ impl AppState {
         };
         c.rate = res.rate_limit.clone().or(c.rate.take());
         let me = c.me.clone();
-        if let Err(e) = self.apply_poll(&rt, &me, res, false).await {
+        let announce = !c.startup_sync;
+        if let Err(e) = self.apply_poll(&rt, &me, res, false, announce).await {
             tracing::warn!(forge = forge_id, %pr, error = %e, "webhook refresh: apply failed");
             return;
         }
@@ -1051,10 +1057,12 @@ impl AppState {
             .collect();
         let me = c.me.clone();
         let suppress = c.first_sync;
-        self.apply_poll(rt, &me, res, suppress)
+        let announce = !c.first_sync && !c.startup_sync;
+        self.apply_poll(rt, &me, res, suppress, announce)
             .await
             .map_err(|e| fail(e.to_string()))?;
         c.first_sync = false;
+        c.startup_sync = false;
         let st = ForgeState {
             forge: rt.cfg.id.clone(),
             me: Some(me),
@@ -1173,6 +1181,7 @@ impl AppState {
         me: &str,
         res: PollResult,
         suppress_notify: bool,
+        announce_inbox: bool,
     ) -> ApiResult<()> {
         let forge_id = rt.cfg.id.clone();
         let mut removed = false;
@@ -1216,6 +1225,23 @@ impl AppState {
             by_pr.entry(ev.pr().clone()).or_default().push(ev);
         }
         let hub = self.notifier();
+        // PRs newly in the inbox are announced (once, on entry): compare before and after.
+        let inbox_hub = hub
+            .clone()
+            .filter(|h| announce_inbox && !suppress_notify && h.wants(NotifyKind::NewInboxPr));
+        let inbox_before: Option<HashSet<PrKey>> = match &inbox_hub {
+            Some(_) => Some(
+                self.store
+                    .inbox_pr_keys()
+                    .await?
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect(),
+            ),
+            None => None,
+        };
+        // PRs some other candidate already announced in this pass.
+        let mut announced: HashSet<PrKey> = HashSet::new();
         let team_info = self.store.forge_team_info(&forge_id).await?;
         let my_teams = |owner: &str, requested: &[String]| {
             orochi_core::matching_teams(
@@ -1315,6 +1341,9 @@ impl AppState {
                     .is_none_or(|p| my_teams(&p.owner, &p.requested_teams).is_empty())
             {
                 if let Some(hub) = &hub {
+                    if hub.wants(NotifyKind::TeamReviewRequested) {
+                        announced.insert(key.clone());
+                    }
                     hub.submit(Candidate {
                         kind: NotifyKind::TeamReviewRequested,
                         key: format!("trr:{key}"),
@@ -1344,9 +1373,16 @@ impl AppState {
                     continue;
                 }
                 if let (Some(hub), Some(c)) = (&hub, candidates_for(ev, d, role, &key)) {
+                    if hub.wants(c.kind) {
+                        announced.insert(key.clone());
+                    }
                     hub.submit(c);
                 }
             }
+        }
+        if let (Some(hub), Some(before)) = (&inbox_hub, inbox_before) {
+            self.announce_new_inbox_prs(hub, &forge_id, &res.updated, &before, &announced)
+                .await?;
         }
         // Views after all writes, one round of context queries.
         let ctx = self.view_ctx().await?;
@@ -1361,6 +1397,69 @@ impl AppState {
             }
         }
         self.publish(Event::InboxChanged);
+        Ok(())
+    }
+
+    /// Push `new_inbox_pr` for the PRs of this pass that entered the inbox (they were not in
+    /// `before`) and that no other candidate announced. The inbox already leaves out drafts
+    /// and snoozed PRs; muted authors and (unless that kind is on) team requests are skipped.
+    async fn announce_new_inbox_prs(
+        &self,
+        hub: &crate::notify::NotifyHub,
+        forge_id: &str,
+        updated: &[PrDetail],
+        before: &HashSet<PrKey>,
+        announced: &HashSet<PrKey>,
+    ) -> ApiResult<()> {
+        let touched: HashMap<PrKey, &PrDetail> = updated
+            .iter()
+            .map(|d| {
+                (
+                    PrKey::new(forge_id, &d.pr.owner, &d.pr.repo, d.pr.number),
+                    d,
+                )
+            })
+            .collect();
+        let entered: Vec<(PrKey, InboxGroup)> = self
+            .store
+            .inbox_pr_keys()
+            .await?
+            .into_iter()
+            .filter(|(k, _)| {
+                touched.contains_key(k) && !before.contains(k) && !announced.contains(k)
+            })
+            .collect();
+        if entered.is_empty() {
+            return Ok(());
+        }
+        let people = self.store.people_tags().await?;
+        for (key, group) in entered {
+            let Some(d) = touched.get(&key) else { continue };
+            let muted = people
+                .get(&d.author.to_ascii_lowercase())
+                .is_some_and(|t| t.contains(&orochi_core::PersonTag::Mute));
+            if muted || d.draft {
+                continue;
+            }
+            if group == InboxGroup::TeamReviewRequests
+                && !hub.wants(NotifyKind::TeamReviewRequested)
+            {
+                continue;
+            }
+            let why = match group {
+                InboxGroup::MyPrs => "Your PR needs you",
+                InboxGroup::ReviewRequests => "Review requested",
+                InboxGroup::TeamReviewRequests => "Team review requested",
+                _ => "New in your inbox",
+            };
+            hub.submit(Candidate {
+                kind: NotifyKind::NewInboxPr,
+                key: format!("inbox:{key}"),
+                title: format!("{why}: {}/{}#{}", key.owner, key.repo, key.number),
+                body: format!("{} by @{}", d.title, d.author),
+                link: Some(Link::Pr(key.clone())),
+            });
+        }
         Ok(())
     }
 

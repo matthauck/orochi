@@ -2253,3 +2253,137 @@ async fn opening_a_dirty_pr_refetches_it() {
     assert_eq!(v["title"], "retitled", "{v}");
     assert!(!e.state.store.pr_dirty(&key).await.unwrap());
 }
+
+fn quick_hub(rec: &RecordingNotifier, kinds: orochi_core::config::NotifyKinds) -> NotifyHub {
+    NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds,
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(20),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    )
+}
+
+/// A PR entering the inbox pushes `new_inbox_pr` once (not on later refreshes), not for muted
+/// authors, not when another push already announced it, and not during the first poll after
+/// a daemon start.
+#[tokio::test]
+async fn a_pr_newly_in_the_inbox_is_announced_once() {
+    let e = setup().await;
+    let rec = RecordingNotifier::new();
+    e.state.set_notifier(quick_hub(&rec, Default::default()));
+    e.state
+        .store
+        .set_person_tags("mallory", &[orochi_core::PersonTag::Mute])
+        .await
+        .unwrap();
+    let now = Utc::now();
+    let draft = |n: u64, author: &str| {
+        let mut d = sample_pr(PrRef::new("acme", "widgets", n), author, now);
+        d.requested_reviewers = vec!["me".into()];
+        d.draft = true;
+        d
+    };
+    for (n, author) in [(1, "carol"), (2, "mallory"), (3, "dave"), (4, "erin")] {
+        e.forge.set_pr(draft(n, author));
+    }
+    e.poll().await; // first sync: nothing announced
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(rec.sent().is_empty(), "{:?}", rec.sent());
+
+    let ready = |n: u64, secs: i64| {
+        e.forge.update_pr(&PrRef::new("acme", "widgets", n), |d| {
+            d.draft = false;
+            d.updated_at = now + CD::seconds(secs);
+        });
+    };
+    // #1 is marked ready (no review_requested event: the request is old); #2's author is muted.
+    ready(1, 5);
+    ready(2, 5);
+    e.poll().await;
+    wait_for("new inbox push", || async { !rec.sent().is_empty() }).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let sent = rec.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, "new_inbox_pr");
+    assert_eq!(sent[0].title, "Review requested: acme/widgets#1");
+    assert_eq!(sent[0].route, "#/pr/github/acme/widgets/1");
+    assert!(e.inbox_prs().await.contains(&("review_requests".into(), 2)));
+
+    // Still in the inbox after a refresh: not announced again.
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.title = "renamed".into();
+        d.updated_at = now + CD::seconds(9);
+    });
+    e.poll().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(rec.sent().len(), 1, "{:?}", rec.sent());
+
+    // A new request is announced as review_requested only, not twice.
+    let mut r5 = sample_pr(PrRef::new("acme", "widgets", 5), "frank", now);
+    r5.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(r5);
+    e.poll().await;
+    wait_for("review request push", || async { rec.sent().len() == 2 }).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(rec.sent().len(), 2, "{:?}", rec.sent());
+    assert_eq!(rec.sent()[1].kind, "review_requested");
+
+    // "Restart" on the same database: #3 became ready while the daemon was down. The catch-up
+    // poll does not announce it; the next entry (#4) after it is.
+    ready(3, 12);
+    let info = DaemonInfo {
+        data_dir: e._tmp.path().join("data"),
+        token_path: e._tmp.path().join("data/token"),
+        socket_path: e._tmp.path().join("data/orochi.sock"),
+        url: e.base.clone(),
+        web_dir: None,
+    };
+    let state2 = AppState::new(
+        (*e.state.config()).clone(),
+        e.state.store.clone(),
+        Arc::new(FakeHarness::new()),
+        TOKEN.into(),
+        info,
+    );
+    let rec2 = RecordingNotifier::new();
+    state2.set_notifier(quick_hub(&rec2, Default::default()));
+    let rt = state2.register_forge(excluding_forge(), connector(e.forge.clone()));
+    state2.poll_forge(&rt).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(rec2.sent().is_empty(), "{:?}", rec2.sent());
+    ready(4, 15);
+    state2.poll_forge(&rt).await;
+    wait_for("post-startup push", || async { rec2.sent().len() == 1 }).await;
+    assert_eq!(rec2.sent()[0].title, "Review requested: acme/widgets#4");
+}
+
+/// `[notifications.kinds] new_inbox_pr = false` turns the push off.
+#[tokio::test]
+async fn new_inbox_pr_pushes_can_be_turned_off() {
+    let e = setup().await;
+    let rec = RecordingNotifier::new();
+    let mut kinds = orochi_core::config::NotifyKinds::default();
+    assert!(kinds.new_inbox_pr, "on by default");
+    kinds.new_inbox_pr = false;
+    e.state.set_notifier(quick_hub(&rec, kinds));
+    let now = Utc::now();
+    let mut d = sample_pr(PrRef::new("acme", "widgets", 1), "carol", now);
+    d.requested_reviewers = vec!["me".into()];
+    d.draft = true;
+    e.forge.set_pr(d);
+    e.poll().await;
+    e.forge.update_pr(&PrRef::new("acme", "widgets", 1), |d| {
+        d.draft = false;
+        d.updated_at = now + CD::seconds(5);
+    });
+    e.poll().await;
+    assert_eq!(e.inbox_prs().await, vec![("review_requests".into(), 1)]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rec.sent().is_empty(), "{:?}", rec.sent());
+}

@@ -360,6 +360,9 @@ pub struct NotifyKinds {
     pub team_review_requested: bool,
     /// Pushes from `notify` rule actions.
     pub rule: bool,
+    /// A PR newly entering the inbox (not drafts, snoozed PRs or muted authors; not during the
+    /// first poll after the daemon starts).
+    pub new_inbox_pr: bool,
 }
 
 impl Default for NotifyKinds {
@@ -372,6 +375,7 @@ impl Default for NotifyKinds {
             review_requested: true,
             team_review_requested: false,
             rule: true,
+            new_inbox_pr: true,
         }
     }
 }

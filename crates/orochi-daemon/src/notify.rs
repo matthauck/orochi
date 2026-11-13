@@ -28,6 +28,8 @@ pub enum NotifyKind {
     TeamReviewRequested,
     /// A `notify` rule action (M4).
     Rule,
+    /// A PR newly in the inbox that no other kind already announced.
+    NewInboxPr,
 }
 
 impl NotifyKind {
@@ -35,7 +37,10 @@ impl NotifyKind {
     pub fn priority(self) -> u8 {
         match self {
             NotifyKind::Permission | NotifyKind::ChangesRequested | NotifyKind::CiFailed => 4,
-            NotifyKind::TurnFinished | NotifyKind::ReviewRequested | NotifyKind::Rule => 3,
+            NotifyKind::TurnFinished
+            | NotifyKind::ReviewRequested
+            | NotifyKind::Rule
+            | NotifyKind::NewInboxPr => 3,
             NotifyKind::TeamReviewRequested => 2,
         }
     }
@@ -50,6 +55,7 @@ impl NotifyKind {
             NotifyKind::ReviewRequested => "eyes",
             NotifyKind::TeamReviewRequested => "busts_in_silhouette",
             NotifyKind::Rule => "gear",
+            NotifyKind::NewInboxPr => "inbox_tray",
         }
     }
 
@@ -62,6 +68,7 @@ impl NotifyKind {
             NotifyKind::ReviewRequested => "review_requested",
             NotifyKind::TeamReviewRequested => "team_review_requested",
             NotifyKind::Rule => "rule",
+            NotifyKind::NewInboxPr => "new_inbox_pr",
         }
     }
 
@@ -74,6 +81,7 @@ impl NotifyKind {
             "review_requested" => NotifyKind::ReviewRequested,
             "team_review_requested" => NotifyKind::TeamReviewRequested,
             "rule" => NotifyKind::Rule,
+            "new_inbox_pr" => NotifyKind::NewInboxPr,
             _ => return None,
         })
     }
@@ -87,6 +95,7 @@ impl NotifyKind {
             NotifyKind::ReviewRequested => k.review_requested,
             NotifyKind::TeamReviewRequested => k.team_review_requested,
             NotifyKind::Rule => k.rule,
+            NotifyKind::NewInboxPr => k.new_inbox_pr,
         }
     }
 }
@@ -678,6 +687,11 @@ impl NotifyHub {
             }
         });
         Self { tx, kinds }
+    }
+
+    /// Whether candidates of this kind would be kept (lets producers skip costly work).
+    pub fn wants(&self, kind: NotifyKind) -> bool {
+        kind.enabled(&self.kinds)
     }
 
     /// Queue a candidate (dropped immediately if its kind is toggled off).
