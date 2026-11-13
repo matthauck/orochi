@@ -99,6 +99,18 @@ impl Store {
             .collect())
     }
 
+    /// [`Store::inbox_pr_keys`] without drafts: the PRs the inbox shows by default (clients hide
+    /// drafts unless the filter asks for `is:draft`). A draft marked ready "enters" the inbox.
+    pub async fn shown_inbox_pr_keys(&self) -> Result<Vec<(PrKey, InboxGroup)>> {
+        Ok(self
+            .pr_inbox_items(now())
+            .await?
+            .into_iter()
+            .filter(|i| !i.draft)
+            .filter_map(|i| Some((i.pr?, i.group)))
+            .collect())
+    }
+
     /// Those of `keys` that a live task is linked to (see [`Store::task_for_pr`]).
     pub async fn prs_with_live_tasks(&self, keys: &[PrKey]) -> Result<HashSet<PrKey>> {
         let links = self.pr_task_links().await?;

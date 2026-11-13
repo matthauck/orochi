@@ -1232,7 +1232,7 @@ impl AppState {
         let inbox_before: Option<HashSet<PrKey>> = match &inbox_hub {
             Some(_) => Some(
                 self.store
-                    .inbox_pr_keys()
+                    .shown_inbox_pr_keys()
                     .await?
                     .into_iter()
                     .map(|(k, _)| k)
@@ -1422,7 +1422,7 @@ impl AppState {
             .collect();
         let entered: Vec<(PrKey, InboxGroup)> = self
             .store
-            .inbox_pr_keys()
+            .shown_inbox_pr_keys()
             .await?
             .into_iter()
             .filter(|(k, _)| {
