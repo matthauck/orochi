@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptSlash, filterSlash, moveSelection, slashTrigger } from './slash';
+import { acceptSlash, filterSlash, moveSelection, slashPlacement, slashTrigger } from './slash';
 import type { Completions } from './types';
 
 const C: Completions = {
@@ -73,5 +73,23 @@ describe('moveSelection', () => {
     expect(moveSelection(0, -1, 3)).toBe(2);
     expect(moveSelection(2, 1, 3)).toBe(0);
     expect(moveSelection(0, 1, 0)).toBe(0);
+  });
+});
+
+describe('slashPlacement', () => {
+  const box = (top: number, bottom: number) => ({ top, bottom, left: 10, width: 300 });
+  it('opens below when there is room', () => {
+    expect(slashPlacement(box(100, 240), 900)).toEqual({ side: 'below', top: 246, left: 10, width: 300, maxHeight: 320 });
+  });
+  it('stays below with a capped height while a useful list fits there', () => {
+    const p = slashPlacement(box(100, 600), 800);
+    expect(p.side).toBe('below');
+    expect(p.maxHeight).toBe(800 - 600 - 6 - 8);
+  });
+  it('flips above near the bottom of the viewport', () => {
+    expect(slashPlacement(box(500, 760), 800)).toEqual({ side: 'above', bottom: 800 - 500 + 6, left: 10, width: 300, maxHeight: 320 });
+  });
+  it('never asks for less than a sliver', () => {
+    expect(slashPlacement(box(5, 795), 800).maxHeight).toBe(80);
   });
 });

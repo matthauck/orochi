@@ -126,7 +126,7 @@
       <div class="form" role="presentation" onkeydown={promptKey}>
         <input type="text" bind:value={title} placeholder="Title (optional, derived from the prompt)" />
         <div class="pwrap">
-          <SlashComplete el={pInput} bind:value={prompt} load={loadCompletions} />
+          <SlashComplete el={pInput} bind:value={prompt} load={loadCompletions} placement="auto" />
           <textarea bind:this={pInput} bind:value={prompt} rows="7" placeholder="What should the agent do?"></textarea>
         </div>
         <div class="opts">

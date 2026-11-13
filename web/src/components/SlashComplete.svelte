@@ -2,9 +2,11 @@
   // `/skill` autocomplete popup for a textarea: it listens to the textarea itself (keys, caret,
   // focus), so the host only passes the element, the text binding and a loader. While the popup is
   // open it takes ↑/↓/Tab/Enter/Esc (stopping Esc so the host's own Esc handling does not run);
-  // otherwise it does nothing. Rendered inside a `position: relative` wrapper; opens above it.
+  // otherwise it does nothing. Rendered inside a `position: relative` wrapper; opens above it, or
+  // with `placement="auto"` below the textarea (above when the viewport has no room below), as a
+  // fixed box sized to the room so a dialog's `overflow: hidden` or the viewport never cuts it off.
   import { untrack } from 'svelte';
-  import { acceptSlash, filterSlash, moveSelection, slashTrigger } from '../lib/slash';
+  import { acceptSlash, filterSlash, moveSelection, slashPlacement, slashTrigger, type SlashPlacement } from '../lib/slash';
   import type { Completions } from '../lib/types';
 
   let {
@@ -13,6 +15,7 @@
     load,
     onaccept,
     label = 'Skills and commands',
+    placement = 'above',
   }: {
     el: HTMLTextAreaElement | undefined;
     value: string;
@@ -21,6 +24,8 @@
     /** After an accepted item was written into `value` (e.g. to resize the textarea). */
     onaccept?: () => void;
     label?: string;
+    /** `above` (the composer at the bottom of the pane), or `auto`: below if it fits, else above. */
+    placement?: 'above' | 'auto';
   } = $props();
 
   const uid = `slash-${Math.random().toString(36).slice(2, 8)}`;
@@ -51,6 +56,36 @@
     void popupOpen;
     queueMicrotask(() => document.getElementById(`${uid}-opt-${sel}`)?.scrollIntoView({ block: 'nearest' }));
   });
+
+  // `auto`: follow the textarea while open (resize, scroll, the textarea growing).
+  let place: SlashPlacement | null = $state(null);
+  $effect(() => {
+    if (placement !== 'auto' || !popupOpen || !el) {
+      place = null;
+      return;
+    }
+    const n = el;
+    const update = () => {
+      const r = n.getBoundingClientRect();
+      place = slashPlacement(r, window.innerHeight);
+    };
+    update();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    ro?.observe(n);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  });
+  function styleOf(p: SlashPlacement | null): string | undefined {
+    if (!p) return undefined;
+    const v = p.side === 'below' ? `top: ${p.top}px; bottom: auto;` : `bottom: ${p.bottom}px; top: auto;`;
+    return `position: fixed; left: ${p.left}px; width: ${p.width}px; right: auto; max-height: ${p.maxHeight}px; ${v}`;
+  }
+  const placeStyle = $derived(styleOf(place));
 
   function syncCaret() {
     caret = el?.selectionStart ?? 0;
@@ -129,7 +164,7 @@
 </script>
 
 {#if popupOpen}
-  <ul class="slash" id={`${uid}-list`} role="listbox" aria-label={label}>
+  <ul class="slash" id={`${uid}-list`} role="listbox" aria-label={label} style={placeStyle} data-side={place?.side ?? 'above'}>
     {#each items as it, i (it.kind + it.name)}
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <li id={`${uid}-opt-${i}`} role="option" aria-selected={i === sel} class:sel={i === sel}
@@ -145,7 +180,7 @@
 
 <style>
   .slash {
-    position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20;
+    position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 60; box-sizing: border-box;
     margin: 0; padding: 4px; list-style: none; max-height: 320px; overflow-y: auto;
     background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg);
     box-shadow: 0 10px 30px -12px var(--shadow), 0 2px 6px color-mix(in srgb, black 10%, transparent);

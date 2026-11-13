@@ -62,3 +62,33 @@ export function moveSelection(index: number, delta: number, n: number): number {
   if (n <= 0) return 0;
   return (((index + delta) % n) + n) % n;
 }
+
+export interface SlashPlacement {
+  side: 'above' | 'below';
+  /** Fixed-position box (viewport px): `top` when below, `bottom` (from the viewport bottom) when above. */
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+}
+
+/**
+ * Where a popup anchored to `anchor` (a viewport rect) fits: below it when there is room for a
+ * useful list (or more room than above), else above; its height is capped to the room on that side
+ * so it is never cut off by the viewport (it scrolls instead).
+ */
+export function slashPlacement(
+  anchor: { top: number; bottom: number; left: number; width: number },
+  viewportH: number,
+  want = 320,
+  gap = 6,
+  margin = 8,
+): SlashPlacement {
+  const below = viewportH - anchor.bottom - gap - margin;
+  const above = anchor.top - gap - margin;
+  const side = below >= Math.min(want, 160) || below >= above ? 'below' : 'above';
+  const room = Math.max(80, side === 'below' ? below : above);
+  const base = { side, left: anchor.left, width: anchor.width, maxHeight: Math.min(want, room) } as const;
+  return side === 'below' ? { ...base, top: anchor.bottom + gap } : { ...base, bottom: viewportH - anchor.top + gap };
+}
