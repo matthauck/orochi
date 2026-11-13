@@ -4,7 +4,7 @@ import type { PrCommandKey, PrCommands } from './types';
 export const PR_COMMAND_FIELDS: { key: PrCommandKey; label: string; help: string }[] = [
   { key: 'review', label: 'Review', help: 'Sent by "Start review" on a PR.' },
   { key: 're_review', label: 'Re-review', help: 'Sent to your open review session when the PR gets new commits.' },
-  { key: 'respond', label: 'Triage review feedback', help: "Sent to your PR's work session when someone reviews it (and by \"Address feedback\")." },
+  { key: 'respond', label: 'Triage review feedback', help: "Sent to your PR's open work session when someone reviews it (never starts one) (and by \"Address feedback\")." },
   { key: 'ci_finished', label: 'CI finished', help: "Sent to your PR's work session when CI finishes, if the agent said it was waiting." },
 ];
 

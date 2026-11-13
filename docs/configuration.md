@@ -159,7 +159,7 @@ debounce_secs = 30                      # quiet period: a burst of reviews / pus
 
 `respond`, `re_review` and `ci_finished` become three built-in rules, listed (and toggled) in the Rules view with a `built-in` badge:
 
-- **respond to reviews on my PRs**: on `ReviewSubmitted` (changes requested or commented, not plain approvals) on a PR you authored, after `debounce_secs` without another review, it sends `respond` to the PR's newest open work task, or starts one on the PR branch. Come back to a session that has already worked through the review.
+- **respond to reviews on my PRs**: on `ReviewSubmitted` (changes requested or commented, not plain approvals) on a PR you authored, after `debounce_secs` without another review, it sends `respond` to the PR's newest open work task. It never starts one: a PR with no session on this daemon (you may be working on it from another daemon) is left alone. Come back to a session that has already worked through the review.
 - **re-review after new pushes**: on `PushedToPr` on an open PR you review, it moves your open review task's worktree to the new head (when the agent is idle and the worktree has no uncommitted changes) and sends `re_review` in that same session. It never starts a review by itself; with no open review task the firing is `skipped_no_task`. A review task you archived is not reopened.
 - **resume after CI finishes**: on `ChecksCompleted` for a PR you authored, if the PR's open work task ended its last turn with `orochi-status: waiting` (the agent pushed and said it was waiting on CI), it sends `ci_finished` to that task. Tasks with any other status are left alone, and it never starts a task. The default is a plain prompt, not a slash command.
 

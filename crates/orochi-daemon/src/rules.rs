@@ -705,7 +705,7 @@ pub fn builtin_rules(
             serde_json::json!({"role": "author", "state": ["changes_requested", "commented"]}),
             &cmds.respond,
             TaskKind::Work,
-            true,
+            false,
         ));
     }
     if !cmds.re_review.trim().is_empty() {

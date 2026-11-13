@@ -133,8 +133,9 @@ pub struct PrCommandsConfig {
     /// First message of a review task started from the UI ("Start review"). Empty = the
     /// default.
     pub review: String,
-    /// Built-in rule "respond to reviews on my PRs": sent to the PR's work task (started if
-    /// there is none) when someone reviews a PR I authored.
+    /// Built-in rule "respond to reviews on my PRs": sent to the PR's open work task
+    /// when someone reviews a PR I authored. Never starts a task by itself: with no session for
+    /// the PR on this daemon (it may live on another daemon), nothing happens.
     pub respond: String,
     /// Built-in rule "re-review after new pushes": sent to my open review task of a PR when
     /// new commits are pushed to it. Never starts a review by itself.
@@ -512,7 +513,7 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## {{...}} variables. The message is the value plus the PR URL and nothing else: "/cmd <url>",
 ## "<text> <url>" when the text ends in punctuation, else "<text>: <url>".
 ## review: what "Start review" sends ("" = the default). respond: sent to your PR's work
-## session when someone reviews your PR. re_review: sent to your open review session when the
+## session (if one is open here) when someone reviews your PR. re_review: sent to your open review session when the
 ## PR gets new commits. ci_finished: sent to your PR's work session when CI finishes, if the
 ## agent said it was waiting (orochi-status: waiting). Also editable in Settings.
 # [pr_commands]

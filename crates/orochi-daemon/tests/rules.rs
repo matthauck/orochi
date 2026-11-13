@@ -774,17 +774,20 @@ async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
     let f = e.firings().await;
     assert_eq!(f.len(), 1, "{f:?}");
     assert_eq!(f[0]["rule"], "respond to reviews on my PRs");
-    assert_eq!(f[0]["outcome"], "fired", "{f:?}");
-    assert_eq!(f[0]["detail"], "started work task");
-    let tid = f[0]["task_id"].as_str().unwrap().to_string();
-    let (_, t) = e.get(&format!("/api/tasks/{tid}")).await;
-    assert_eq!(t["kind"], "work");
-    // Slash commands go as written: no preamble, no forge text.
-    let msgs = user_messages(&e, &tid).await;
-    assert_eq!(msgs, [format!("/respond-pr {PR_URL}")]);
-    wait_idle(&e, &tid).await;
+    // No session for the PR on this daemon (it may be on another one): nothing is started.
+    assert_eq!(f[0]["outcome"], "skipped_no_task", "{f:?}");
+    let (_, all) = e.get("/api/tasks").await;
+    assert_eq!(all.as_array().unwrap().len(), 0, "{all}");
 
-    // A later review goes to the same task.
+    // With a work session open for the PR, a later batch of reviews goes to it.
+    let (st, t) = e
+        .post(
+            "/api/prs/github/origin/proj/1/task",
+            json!({"kind": "work", "blank": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
     e.forge.update_pr(&key, |d| {
         d.reviews.push(review_by(
             13,
@@ -802,13 +805,14 @@ async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
     })
     .await;
     assert_eq!(e.firings().await[0]["task_id"], tid.as_str());
-    wait_for("second message", || async {
-        user_messages(&e, &tid).await.len() == 2
+    // Slash commands go as written: no preamble, no forge text.
+    wait_for("message", || async {
+        user_messages(&e, &tid).await.len() == 1
     })
     .await;
     assert_eq!(
-        user_messages(&e, &tid).await[1],
-        format!("/respond-pr {PR_URL}")
+        user_messages(&e, &tid).await,
+        [format!("/respond-pr {PR_URL}")]
     );
 
     // An approval alone does not trigger it.
@@ -1052,12 +1056,21 @@ async fn respond_follows_the_branch_the_agent_switched_to() {
 }
 
 #[tokio::test]
-async fn respond_skips_when_the_branch_is_checked_out_outside_orochi() {
+async fn wake_task_start_skips_when_the_branch_is_checked_out_outside_orochi() {
+    // The built-in respond rule never starts a task; a file rule that may start one does.
+    let rules = r#"
+[[rule]]
+name = "respond and start"
+on = "ReviewSubmitted"
+when = { role = "author", state = ["changes_requested", "commented"] }
+do = { wake_task = { prompt = "/respond-pr", kind = "work" } }
+"#;
     let cmds = PrCommandsConfig {
+        respond: String::new(),
         debounce_secs: 1,
         ..slash_cmds()
     };
-    let e = setup_with("", cmds).await;
+    let e = setup_with(rules, cmds).await;
     let repo = e.add_repo().await;
     e.poll().await;
     // An ad-hoc worktree (a plain claude session, say) has the PR's head branch.
