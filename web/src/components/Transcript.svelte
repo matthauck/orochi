@@ -270,21 +270,28 @@
             {@const plan = planOf(e.tool, e.input)}
             <div class="perm" class:live class:plan={plan !== null} class:focus={live && e.permission_id === firstPending}>
               <div class="phead">
-                {#if plan !== null}
+                {#if e.tool === 'EnterPlanMode'}
+                  <strong>{e.decision ? (e.decision === 'allow' ? 'Switched to planning' : 'Asked to go ahead without a plan') : 'The agent wants to plan first'}</strong>
+                {:else if plan !== null}
                   <strong>{e.decision ? (e.decision === 'allow' ? 'Plan approved' : 'Plan sent back') : 'Plan ready for review'}</strong>
                 {:else}
                   <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>
                   <span class="tname mono">{e.tool}</span>
                 {/if}
               </div>
-              {#if plan !== null}
+              {#if e.tool === 'EnterPlanMode'}
+                {#if live}<p class="pnote">It explores and writes a plan for you to approve before changing anything.</p>{/if}
+              {:else if plan !== null}
                 <div class="md planbody">{@html renderMarkdown(plan)}</div>
               {:else}
                 <pre class="code">{permText(e.input)}</pre>
               {/if}
               {#if live}
                 <div class="pbtns">
-                  {#if plan !== null}
+                  {#if e.tool === 'EnterPlanMode'}
+                    <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Plan first <kbd>y</kbd></button>
+                    <button class="ghost" onclick={() => decide(e.permission_id, 'deny')} title="Decline: the agent carries on without plan mode">Just do it <kbd>x</kbd></button>
+                  {:else if plan !== null}
                     <button class="primary" onclick={() => decide(e.permission_id, 'allow')} title="The agent leaves plan mode and starts on it">Approve plan <kbd>y</kbd></button>
                     <button class="ghost" onclick={() => decide(e.permission_id, 'deny')} title="The agent stays in plan mode; send a message saying what to change">Keep planning <kbd>x</kbd></button>
                   {:else}
@@ -380,6 +387,7 @@
   .paste.open .caret { transform: rotate(90deg); }
   .pasteBody { display: block; margin-top: var(--sp-1); padding: var(--sp-2) var(--sp-3); max-height: 28em; overflow: auto; background: var(--bg-sunk); border-radius: var(--r); font-family: var(--mono); font-size: var(--fs-code); line-height: 1.5; }
   .pasteBody .ucode { background: var(--bg-elev); }
+  .perm .pnote { margin: var(--sp-1) 0 0; font-size: var(--fs-sm); color: var(--fg-dim); }
   .perm.plan .planbody { max-height: 60vh; overflow-y: auto; padding: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0; background: var(--bg-sunk); border-radius: var(--r); font-size: var(--fs-base); line-height: var(--lh-read, 1.6); }
   .bubble.waiting { border-left-style: dashed; opacity: 0.85; }
   .user.withdrawn .bubble { text-decoration: line-through; color: var(--fg-faint); border-left-color: var(--border-strong); background: transparent; }

@@ -20,10 +20,12 @@
   import PrTable from './PrTable.svelte';
   import { tick } from 'svelte';
   import { subworkSummary } from '../lib/subwork';
+  import { inPlanMode } from '../lib/planmode';
 
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
   const linkedPr = $derived(task ? prForTask(task.id) : null);
+  const planning = $derived(!!task && !task.done_at && inPlanMode(store.transcripts[task.id]));
   const eff = $derived(task ? effectiveOf(task, ui.options) : null);
   const chipFields: SettingField[] = ['permission_mode', 'model', 'effort'];
   let draft = $state('');
@@ -174,6 +176,7 @@
         </div>
         <div class="meta">
           {#if hs}<span class="stat" title={hs.detail ?? hs.label}><i class="dot d-{hs.dot}" class:live={hs.live} aria-hidden="true"></i>{hs.label}</span>{/if}
+          {#if planning}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
           {#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}
           <span>{task.repo_name}</span>
           {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}
@@ -255,6 +258,9 @@
   .d-warn { background: var(--warn); } .d-err { background: var(--err); } .d-ok { background: var(--ok); }
   .d-info { background: var(--accent); } .d-merged { background: var(--merged); }
   .detail { margin-top: 2px; font-size: var(--fs-xs); color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta > .planchip { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--cyan, var(--accent)) 16%, transparent); color: var(--cyan, var(--accent)); }
+  .meta > .planchip::before { content: none !important; }
+  .planchip svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
   .subchip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); border: 0; background: var(--accent-soft); color: var(--accent); }
   .subchip:hover { background: color-mix(in srgb, var(--accent) 18%, var(--bg-elev)); }
   .subchip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: subpulse 1.2s ease-in-out infinite; }

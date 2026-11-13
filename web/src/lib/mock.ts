@@ -470,6 +470,8 @@ export function createMockApi(): Api {
   // Review session on a review-requested PR (acme/webapp#497): its inbox row opens this task's PR tab.
   mkTask('T20', 'Review: Refactor session store', 'R2', 'me/review-pr-497', 'others', 'idle', 5400, { kind: 'review', pr_number: 497, turn_count: 1, seen_turn: 1 });
   put('T20', { type: 'user_message', text: 'Review acme/webapp#497 (read-only) and summarise the risks.', queued: false }, ago(5600));
+  put('T20', { type: 'tool_use', tool_use_id: 'tep20', name: 'EnterPlanMode', input: {} }, ago(5590));
+  put('T20', { type: 'tool_result', tool_use_id: 'tep20', ok: true, summary: 'Entered plan mode.' }, ago(5589));
   put('T20', { type: 'assistant_text', message_id: 'm20', text: 'Two risks: the session TTL moves to the store, and the migration is not reversible. Details in the PR tab.', partial: false }, ago(5400));
   versions['T20'] = { '0': {}, live: {} };
   put('T5', { type: 'user_message', text: 'Add curl examples to docs/api.md for POST /api/tasks', queued: false }, ago(9000));
@@ -580,6 +582,10 @@ export function createMockApi(): Api {
   put('T11', { type: 'tool_use', tool_use_id: 'toolu_q11', name: 'AskUserQuestion', input: q11 }, ago(61));
   put('T11', { type: 'permission_prompt', permission_id: 'P11', tool: 'AskUserQuestion', input: q11, decision: null }, ago(60));
   versions['T11'] = { '0': {}, live: {} };
+  // T5: the agent asks to plan first.
+  perms.P5 = { id: 'P5', task_id: 'T5', session_id: 'SES-T5', tool: 'EnterPlanMode', input: {}, requested_at: ago(30) };
+  put('T5', { type: 'tool_use', tool_use_id: 'toolu_ep5', name: 'EnterPlanMode', input: {} }, ago(31));
+  put('T5', { type: 'permission_prompt', permission_id: 'P5', tool: 'EnterPlanMode', input: {}, decision: null }, ago(30));
 
   // ---------------- live script for T1 ----------------
   (async () => {
