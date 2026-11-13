@@ -537,7 +537,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
             m.conn = Conn::Live;
             fx.push(Effect::Refresh {
                 include_done: false,
-                archived: m.list.show_archived,
+                archived: m.wants_archived(),
             });
             if let Screen::Task(p) = &m.screen {
                 let after = m
@@ -1506,7 +1506,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             );
             fx.push(Effect::Refresh {
                 include_done: false,
-                archived: m.list.show_archived,
+                archived: m.wants_archived(),
             });
             m.clamp_cursor();
         }
@@ -2252,7 +2252,15 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 }
                 edit(&mut st.buf, &k);
                 if st.kind == InputKind::Filter {
+                    let had_archived = m.wants_archived();
                     m.list.filter = st.buf.clone();
+                    // `is:archived` lists archived tasks: fetch them once it is typed.
+                    if !had_archived && m.wants_archived() {
+                        fx.push(Effect::Refresh {
+                            include_done: false,
+                            archived: true,
+                        });
+                    }
                     m.list.cursor = 0;
                     m.clamp_cursor();
                 }
@@ -3044,14 +3052,111 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn inbox_hides_drafts_unless_filtered_and_strips_repo_from_titles() {
+        let mut m = sample_model();
+        let mut d = team_item(77, false);
+        d.group = InboxGroup::ReviewRequests;
+        d.title = "acme/widgets#77: Draft thing".into();
+        d.draft = true;
+        m.inbox.push(d);
+        let titles = |m: &Model| m.rows().iter().map(|r| r.title.clone()).collect::<Vec<_>>();
+        assert!(!titles(&m).iter().any(|t| t.contains("Draft thing")));
+        assert_eq!(m.inbox_count(), 3, "drafts are not counted");
+        m.list.filter = "is:draft".into();
+        let t = titles(&m);
+        assert!(t.contains(&"Draft thing".to_string()), "{t:?}");
+        assert!(!t.iter().any(|x| x.contains("Add widgets")), "only drafts");
+        let row = m
+            .rows()
+            .into_iter()
+            .find(|r| r.title == "Draft thing")
+            .unwrap();
+        assert_eq!(row.meta, "acme/widgets#77 · @bob · team/core");
+    }
+
+    #[test]
+    fn tasks_split_into_mine_and_others_and_filter_terms() {
+        let mut m = sample_model();
+        press(&mut m, "g t");
+        // T2 reviews alice's PR #42.
+        let t2 = m.tasks.get_mut("T2").unwrap();
+        t2.task.kind = orochi_core::TaskKind::Review;
+        t2.task.pr_number = Some(42);
+        t2.task.title = "Review acme/widgets#42: Add widgets".into();
+        m.prs[0].task_ids.push(TaskId("T2".into()));
+        let rows = m.rows();
+        let others = rows
+            .iter()
+            .position(|r| r.section == Some("tasks_others"))
+            .unwrap();
+        assert_eq!(rows[others + 1].title, "Add widgets");
+        assert!(rows[others + 1].meta.starts_with("review of orochi#42"));
+        assert!(rows[..others]
+            .iter()
+            .all(|r| r.target != Some(Target::Task("T2".into()))));
+        m.list.filter = "is:others".into();
+        let ids: Vec<_> = m.rows().into_iter().filter_map(|r| r.target).collect();
+        assert_eq!(ids, vec![Target::Task("T2".into())]);
+        m.list.filter = "is:mine".into();
+        let ids: Vec<_> = m.rows().into_iter().filter_map(|r| r.target).collect();
+        assert_eq!(ids.len(), 2);
+        // My own PR: mine, even for a review task.
+        m.prs[0].pr.my_role = PrRole::Author;
+        m.list.filter = "is:others".into();
+        assert!(m.rows().iter().all(|r| r.target.is_none()));
+        // Collapsing a section hides its rows.
+        m.list.filter.clear();
+        m.list.collapsed.insert("tasks_mine");
+        assert!(m.rows().iter().all(|r| r.target.is_none()));
+    }
+
+    #[test]
+    fn is_archived_filter_fetches_and_lists_archived_tasks() {
+        let mut m = sample_model();
+        press(&mut m, "g t");
+        m.tasks.get_mut("T3").unwrap().task.archived_at = Some(m.now);
+        assert!(!m
+            .rows()
+            .iter()
+            .any(|r| r.target == Some(Target::Task("T3".into()))));
+        press(&mut m, "/");
+        type_text(&mut m, "is:archiv");
+        let fx = press(&mut m, "e");
+        assert!(
+            fx.iter()
+                .any(|f| matches!(f, Effect::Refresh { archived: true, .. })),
+            "typing is:archive fetches archived tasks"
+        );
+        press(&mut m, "enter");
+        let ids: Vec<_> = m.rows().into_iter().filter_map(|r| r.target).collect();
+        assert_eq!(ids, vec![Target::Task("T3".into())]);
+    }
+
+    #[test]
+    fn strip_pr_ref_and_filter_terms() {
+        use crate::model::{strip_pr_ref, ListFilter};
+        assert_eq!(strip_pr_ref("acme/w#42: Fix it", 42), "Fix it");
+        assert_eq!(strip_pr_ref("w#42: Fix it", 42), "Fix it");
+        assert_eq!(strip_pr_ref("Review acme/w#42: Fix it", 42), "Fix it");
+        assert_eq!(strip_pr_ref("PR acme/w#42: Fix it", 42), "Fix it");
+        assert_eq!(strip_pr_ref("acme/w#43: Fix it", 42), "acme/w#43: Fix it");
+        assert_eq!(strip_pr_ref("Fix: it #42", 42), "Fix: it #42");
+        let f = ListFilter::parse("foo -is:draft IS:Archive bar is:weird");
+        assert_eq!(f.text, "foo bar is:weird");
+        assert!(f.has("draft", true) && !f.has("draft", false));
+        assert!(f.has("archived", false));
+    }
+
+    #[test]
     fn view_switching() {
         let mut m = sample_model();
         press(&mut m, "g t");
         assert_eq!(m.list.view, ListView::Tasks);
-        let flat = m.rows().len();
+        // Ungrouped: the Mine / Others' PRs sections (selectable headers), no repo headers.
+        assert!(m.rows().iter().all(|r| !r.header));
+        assert_eq!(m.rows()[0].section, Some("tasks_mine"));
         run_command(&mut m, "view.groupByRepo", &mut vec![]);
         assert!(m.rows().iter().any(|r| r.header));
-        assert!(m.rows().len() > flat);
         press(&mut m, "g p");
         assert_eq!(m.list.view, ListView::Prs);
         press(&mut m, "g r");
@@ -3421,13 +3526,13 @@ pub(crate) mod tests {
         assert!(m.rows().is_empty(), "inbox has no uploader task");
         press(&mut m, "g t");
         assert_eq!(
-            m.rows().iter().filter(|r| !r.header).count(),
+            m.rows().iter().filter(|r| r.target.is_some()).count(),
             1,
             "filter persists across views"
         );
         press(&mut m, "esc");
         assert!(m.list.filter.is_empty());
-        assert!(m.rows().iter().filter(|r| !r.header).count() >= 3);
+        assert!(m.rows().iter().filter(|r| r.target.is_some()).count() >= 3);
         // esc inside the filter input also clears it.
         press(&mut m, "/");
         type_text(&mut m, "zzz");

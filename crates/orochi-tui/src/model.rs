@@ -585,8 +585,37 @@ impl Model {
         b
     }
 
+    /// Inbox items shown by default (drafts are hidden unless the filter asks for `is:draft`).
     pub fn inbox_count(&self) -> usize {
-        self.inbox.len()
+        self.inbox.iter().filter(|i| !i.draft).count()
+    }
+
+    /// The list filter, split into terms and fuzzy text.
+    pub fn filter(&self) -> ListFilter {
+        ListFilter::parse(&self.list.filter)
+    }
+
+    /// Fetch archived tasks too: the View toggle, or `is:archived` in the filter.
+    pub fn wants_archived(&self) -> bool {
+        self.list.show_archived || self.filter().has("archived", false)
+    }
+
+    /// Is this task on my own work (no PR, or a PR I authored), rather than on someone else's
+    /// PR? Decided by the linked PR's author (my role, or my login on its forge); without a
+    /// mirrored PR, review tasks count as others'.
+    pub fn task_is_mine(&self, t: &TaskView) -> bool {
+        if let Some(p) = self.pr_for_task(t.task.id.as_str()) {
+            if p.pr.my_role == PrRole::Author {
+                return true;
+            }
+            let me = self
+                .forges
+                .iter()
+                .find(|f| f.id == p.pr.forge)
+                .and_then(|f| f.me.as_deref());
+            return me.is_some_and(|me| me.eq_ignore_ascii_case(&p.pr.author));
+        }
+        t.task.kind != TaskKind::Review
     }
 
     /// The thing commands act on: the open task, else the list cursor.
@@ -623,7 +652,9 @@ impl Model {
     }
 
     fn inbox_item_at_cursor(&self) -> Option<&InboxItem> {
-        if self.list.view != ListView::Inbox || !matches!(self.screen, Screen::List) {
+        if !matches!(self.list.view, ListView::Inbox | ListView::Tasks)
+            || !matches!(self.screen, Screen::List)
+        {
             return None;
         }
         let row = self.rows().get(self.list.cursor)?.clone();
@@ -775,15 +806,13 @@ impl Model {
             ListView::Repos => self.repo_groups(),
             ListView::Rules => self.rule_groups(),
         };
-        if !self.list.filter.is_empty() {
+        let f = self.filter();
+        if !f.text.is_empty() {
             for (_, rows) in groups.iter_mut() {
                 rows.retain(|r| {
                     r.section.is_some()
-                        || fuzzy::fuzzy(
-                            &self.list.filter,
-                            &format!("{} {} {}", r.title, r.meta, r.badge),
-                        )
-                        .is_some()
+                        || fuzzy::fuzzy(&f.text, &format!("{} {} {}", r.title, r.meta, r.badge))
+                            .is_some()
                 });
             }
             // Tree repo headers with no match drop out; other headers too.
@@ -806,7 +835,22 @@ impl Model {
     fn task_row(&self, t: &TaskView, indent: u8) -> Row {
         let (badge, tone) = self.badge_for(t);
         let mut meta = vec![];
-        if indent == 0 {
+        let mut title = t.task.title.as_str();
+        if let Some(n) = t.task.pr_number {
+            // "Review owner/repo#42: Fix it" -> "Fix it", with "review of repo#42" in the meta.
+            title = strip_pr_ref(title, n);
+            let what = if t.task.kind == TaskKind::Review {
+                "review of"
+            } else {
+                "PR"
+            };
+            let repo = if indent == 0 {
+                t.repo_name.clone().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            meta.push(format!("{what} {repo}#{n}"));
+        } else if indent == 0 {
             if let Some(r) = &t.repo_name {
                 meta.push(r.clone());
             }
@@ -824,7 +868,7 @@ impl Model {
             header: false,
             section: None,
             target: Some(Target::Task(t.task.id.0.clone())),
-            title: t.task.title.clone(),
+            title: title.to_string(),
             meta: meta.join(" · "),
             age,
             badge,
@@ -834,15 +878,29 @@ impl Model {
     }
 
     fn visible_tasks(&self) -> Vec<&TaskView> {
+        let f = self.filter();
+        let only_archived = f.has("archived", false);
+        let no_archived = f.has("archived", true);
         let mut v: Vec<&TaskView> = self
             .tasks
             .values()
             .filter(|t| {
-                if t.task.archived_at.is_some() {
-                    self.list.show_archived
+                let archived = t.task.archived_at.is_some();
+                if only_archived {
+                    archived
+                } else if archived {
+                    self.list.show_archived && !no_archived
                 } else {
                     true
                 }
+            })
+            .filter(|t| {
+                let mine = self.task_is_mine(t);
+                let reject = (f.has("mine", false) && !mine)
+                    || (f.has("others", false) && mine)
+                    || (f.has("mine", true) && mine)
+                    || (f.has("others", true) && !mine);
+                !reject
             })
             .collect();
         v.sort_by(|a, b| {
@@ -857,7 +915,9 @@ impl Model {
     fn inbox_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
         let mut groups: Vec<(InboxGroup, Vec<Row>)> = vec![];
         let mut team_rows: Vec<(&'static str, Vec<Row>)> = vec![];
-        for it in &self.inbox {
+        // Drafts are hidden unless the filter asks for them (`is:draft`, then only drafts).
+        let drafts = self.filter().has("draft", false);
+        for it in self.inbox.iter().filter(|i| i.draft == drafts) {
             let target = inbox_target(it);
             let (badge, tone) = inbox_badge(it);
             let mut meta = vec![];
@@ -884,7 +944,10 @@ impl Model {
                 header: false,
                 section: None,
                 target,
-                title: it.title.clone(),
+                title: match &it.pr {
+                    Some(p) => strip_pr_ref(&it.title, p.number).to_string(),
+                    None => it.title.clone(),
+                },
                 meta: meta.join(" · "),
                 age: self.age(it.since),
                 badge,
@@ -954,7 +1017,7 @@ impl Model {
         self.rows().get(self.list.cursor).and_then(|r| r.section)
     }
 
-    /// Collapse / expand an inbox section; the cursor stays on its header.
+    /// Collapse / expand an inbox or tasks section; the cursor stays on its header.
     pub fn toggle_section(&mut self, key: &'static str) {
         if !self.list.collapsed.remove(key) {
             self.list.collapsed.insert(key);
@@ -967,10 +1030,32 @@ impl Model {
     fn task_groups(&self) -> Vec<(Option<String>, Vec<Row>)> {
         let tasks = self.visible_tasks();
         if !self.list.group_by_repo {
-            return vec![(
-                None,
-                tasks.into_iter().map(|t| self.task_row(t, 0)).collect(),
-            )];
+            // Two collapsible sections: my own work, then work on other people's PRs.
+            let mut out = vec![];
+            for (key, title) in TASK_SECTIONS {
+                let rows: Vec<Row> = tasks
+                    .iter()
+                    .filter(|t| self.task_is_mine(t) == (key == "tasks_mine"))
+                    .map(|t| self.task_row(t, 0))
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let collapsed = self.list.filter.is_empty() && self.list.collapsed.contains(key);
+                let mut head = Row::header(format!(
+                    "{} {title} ({})",
+                    if collapsed { "▸" } else { "▾" },
+                    rows.len()
+                ));
+                head.header = false;
+                head.section = Some(key);
+                let mut v = vec![head];
+                if !collapsed {
+                    v.extend(rows);
+                }
+                out.push((None, v));
+            }
+            return out;
         }
         let mut repos: Vec<&Repo> = self.repos.iter().collect();
         repos.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1021,6 +1106,10 @@ impl Model {
             .prs
             .iter()
             .filter(|p| !p.snoozed && p.pr.state == orochi_core::PrState::Open)
+            .filter(|p| {
+                let f = self.filter();
+                !((f.has("draft", false) && !p.pr.draft) || (f.has("draft", true) && p.pr.draft))
+            })
             .collect();
         prs.sort_by_key(|a| std::cmp::Reverse(a.pr.last_activity));
         if !self.list.group_by_repo {
@@ -1339,6 +1428,79 @@ pub fn firing_badge(o: FiringOutcome) -> (String, Tone) {
         FiringOutcome::SkippedExistingTask => ("has task".into(), Tone::Dim),
         FiringOutcome::SkippedNoTask => ("no task".into(), Tone::Dim),
         FiringOutcome::SkippedBranchInUse => ("branch in use".into(), Tone::Dim),
+    }
+}
+
+/// Collapsible sections of the Tasks list (not grouped by repo): key, title.
+pub const TASK_SECTIONS: [(&str, &str); 2] =
+    [("tasks_mine", "Mine"), ("tasks_others", "Others' PRs")];
+
+/// The list filter: `is:` terms the TUI understands (`draft`, `archived` (alias `archive`),
+/// `mine`, `others`; `-` negates), and the rest as fuzzy text. Unknown `is:` values stay text.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListFilter {
+    pub text: String,
+    terms: Vec<(bool, &'static str)>,
+}
+
+impl ListFilter {
+    pub fn parse(raw: &str) -> Self {
+        let mut words = vec![];
+        let mut terms = vec![];
+        for w in raw.split_whitespace() {
+            let (neg, rest) = match w.strip_prefix('-') {
+                Some(r) => (true, r),
+                None => (false, w),
+            };
+            let v = rest
+                .get(..3)
+                .filter(|p| p.eq_ignore_ascii_case("is:"))
+                .map(|_| rest[3..].to_ascii_lowercase());
+            let term = match v.as_deref() {
+                Some("draft") => Some("draft"),
+                Some("archived" | "archive") => Some("archived"),
+                Some("mine") => Some("mine"),
+                Some("others") => Some("others"),
+                _ => None,
+            };
+            match term {
+                Some(t) => terms.push((neg, t)),
+                None => words.push(w),
+            }
+        }
+        ListFilter {
+            text: words.join(" "),
+            terms,
+        }
+    }
+
+    /// Is `is:<value>` (or `-is:<value>` when `neg`) in the filter?
+    pub fn has(&self, value: &str, neg: bool) -> bool {
+        self.terms.iter().any(|(n, v)| *n == neg && *v == value)
+    }
+}
+
+/// `title` without a leading reference to PR `number` that the row's meta line already shows:
+/// `owner/repo#42: Fix it`, `repo#42: Fix it`, `Review owner/repo#42: Fix it` and
+/// `PR owner/repo#42: Fix it` all become `Fix it`. Anything else is returned unchanged.
+pub fn strip_pr_ref(title: &str, number: u64) -> &str {
+    let s = title
+        .strip_prefix("Review ")
+        .or_else(|| title.strip_prefix("PR "))
+        .unwrap_or(title);
+    let Some((head, rest)) = s.split_once(": ") else {
+        return title;
+    };
+    let tag = format!("#{number}");
+    let rest = rest.trim_start();
+    if head.len() > tag.len()
+        && head.ends_with(&tag)
+        && !head.contains(char::is_whitespace)
+        && !rest.is_empty()
+    {
+        rest
+    } else {
+        title
     }
 }
 
