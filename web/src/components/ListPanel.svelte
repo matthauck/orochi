@@ -6,7 +6,7 @@
   } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
-  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, parseFilter, rowTitle, setTerm, TASK_IS_VALUES, wantsArchived, type ListMode } from '../lib/lists';
+  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, parseFilter, rowTitle, setTerm, TASK_IS_VALUES, trackSeenRows, emptySeenRows, wantsArchived, type ListMode } from '../lib/lists';
   import { applySuggestion, suggestData, suggestFilter, type Suggestion } from '../lib/filtersuggest';
   import { indexForKey, isOpenRow, openTarget } from '../lib/nav';
   import { isQuestionTool } from '../lib/questions';
@@ -78,28 +78,30 @@
     }
     anchor = el ? { key: el.dataset.key!, top: el.getBoundingClientRect().top } : null;
   });
-  // Keys of the rows last rendered: "New items above" is only for rows that were not there before.
-  let seenKeys = new Set<string>();
+  // Every task / PR this list view has rendered: "New items above" is only for a logically new row,
+  // never one that was re-keyed, flapped out and back, or merely hidden by a filter (lists.ts).
+  let seen = emptySeenRows();
+  const viewSig = $derived(
+    JSON.stringify([ui.listMode, ui.filter.trim(), ui.prSort, ui.prColSort, ui.showSnoozed, ui.showArchived, ui.groupRepo, ui.collapsedSecs, ui.inboxCollapsed]),
+  );
   $effect(() => {
     const rows = flat;
-    const prev = seenKeys;
-    seenKeys = new Set(rows.map((r) => r.key));
     const a = anchor;
     anchor = null;
-    if (!a || !scroller) return;
-    const el = rowEl(a.key);
-    if (!el) return;
-    const delta = el.getBoundingClientRect().top - a.top;
-    if (Math.abs(delta) > 0.5) {
+    let shiftedBy: string | null = null;
+    const el = a && scroller ? rowEl(a.key) : null;
+    if (a && el && scroller) {
+      const delta = el.getBoundingClientRect().top - a.top;
       // At the very top (and not aiming at a row with the mouse) let new rows push in, in view.
-      if (scroller.scrollTop < 4 && !hoverKey) return;
-      scroller.scrollTop += delta;
-      // Not when a row merely grew, moved or a group header appeared: only for a row that was not there before.
-      if (delta > 0 && prev.size > 0) {
-        const at = rows.findIndex((r) => r.key === a.key);
-        if (rows.slice(0, Math.max(0, at)).some((r) => !prev.has(r.key))) newAbove = true;
+      if (Math.abs(delta) > 0.5 && !(scroller.scrollTop < 4 && !hoverKey)) {
+        scroller.scrollTop += delta;
+        // Not when a row merely grew, moved or a group header appeared: only for a row that is new.
+        if (delta > 0) shiftedBy = a.key;
       }
     }
+    const r = trackSeenRows(seen, ui.listMode, viewSig, rows, shiftedBy);
+    seen = r.seen;
+    if (r.newAbove) newAbove = true;
   });
   function onScroll() {
     if (scroller && scroller.scrollTop < 4) newAbove = false;

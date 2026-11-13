@@ -508,3 +508,52 @@ export function sectionOfKey(sections: Section[], key: string | null): string | 
   if (!key) return null;
   return sections.find((s) => s.items.some((i) => i.key === key))?.id ?? null;
 }
+
+// ---- "New items above": only for rows that are logically new to this list view ----
+
+/**
+ * What a row is, independent of its key: the task and/or PR it is about. A PR row replaced by its
+ * linked task's inbox item, or a task's "turn finished" item replaced by a permission item, keeps
+ * an identity it shares with the row it replaced.
+ */
+export function rowIdentities(r: Pick<ListItem, 'key' | 'taskId' | 'pr'>): string[] {
+  const ids: string[] = [];
+  if (r.taskId) ids.push(`task:${r.taskId}`);
+  if (r.pr) ids.push(`pr:${prKey(r.pr)}`);
+  return ids.length ? ids : [`key:${r.key}`];
+}
+
+/** Rows seen per list view (mode) over the list's lifetime, and the view settings of the last render. */
+export interface SeenRows {
+  /** Mode, filter, sort, collapsed sections...: a change is the user's own doing, never "new items". */
+  view: string | null;
+  known: Map<string, Set<string>>;
+}
+export const emptySeenRows = (): SeenRows => ({ view: null, known: new Map() });
+
+/**
+ * Record a render of `rows` for list `mode` under view settings `view`. `shiftedBy` is the key of the
+ * row the list was scrolled to keep in place because rows above it grew (null if nothing shifted).
+ * Returns whether a row above it is new: none of its identities was ever rendered in this list view,
+ * the view settings did not change, and the view had been rendered before (not the first load).
+ * Rows that flap out and back, are re-keyed, or were hidden and re-shown are never "new".
+ */
+export function trackSeenRows(
+  seen: SeenRows,
+  mode: string,
+  view: string,
+  rows: ReadonlyArray<Pick<ListItem, 'key' | 'taskId' | 'pr'>>,
+  shiftedBy: string | null,
+): { seen: SeenRows; newAbove: boolean } {
+  const known = seen.known.get(mode) ?? new Set<string>();
+  let newAbove = false;
+  if (shiftedBy && seen.view === view && known.size > 0) {
+    const at = rows.findIndex((r) => r.key === shiftedBy);
+    newAbove = rows.slice(0, Math.max(0, at)).some((r) => rowIdentities(r).every((id) => !known.has(id)));
+  }
+  const next = new Set(known);
+  for (const r of rows) for (const id of rowIdentities(r)) next.add(id);
+  const map = new Map(seen.known);
+  map.set(mode, next);
+  return { seen: { view, known: map }, newAbove };
+}
