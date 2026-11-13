@@ -2,7 +2,7 @@
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { safeHref } from '../lib/format';
-  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, toast, ui } from '../lib/app.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
   import { taskHeadStatus } from '../lib/headmeta';
   import UsageMeter from './UsageMeter.svelte';
@@ -21,10 +21,24 @@
   import { tick } from 'svelte';
   import { subworkSummary } from '../lib/subwork';
   import { inPlanMode } from '../lib/planmode';
+  import { copyText } from '../lib/clipboard';
 
   const task = $derived(currentTask());
   const pendingCount = $derived(task ? pendingComments(task.id).length : 0);
   const linkedPr = $derived(task ? prForTask(task.id) : null);
+  // Copy the branch name; the icon turns into a check for a moment.
+  let copiedBranch = $state<string | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  async function copyBranch(name: string) {
+    try {
+      await copyText(name);
+      copiedBranch = name;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copiedBranch = null), 1500);
+    } catch {
+      toast('Could not copy to the clipboard', 'error');
+    }
+  }
   const planning = $derived(!!task && !task.done_at && inPlanMode(store.transcripts[task.id]));
   const eff = $derived(task ? effectiveOf(task, ui.options) : null);
   const chipFields: SettingField[] = ['permission_mode', 'model', 'effort'];
@@ -179,7 +193,7 @@
           {#if planning}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
           {#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}
           <span>{task.repo_name}</span>
-          {#if task.branch}<span class="mono" title={task.branch}>{task.branch}</span>{/if}
+          {#if task.branch}<span class="branch"><span class="mono" title={task.branch}>{task.branch}</span><button type="button" class="copy" class:copied={copiedBranch === task.branch} onclick={() => copyBranch(task.branch!)} title={copiedBranch === task.branch ? 'Copied' : 'Copy branch name'} aria-label={copiedBranch === task.branch ? 'Branch name copied' : 'Copy branch name'}>{#if copiedBranch === task.branch}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>{:else}<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7" /></svg>{/if}</button></span>{/if}
           {#if task.slot_name}<span>slot {task.slot_name}</span>{:else if !task.done_at}<span title="Working at the clone root; the agent takes a worktree (EnterWorktree) when it starts changing files">no worktree yet</span>{/if}
           {#if !linkedPr && task.pr_number}<span>PR #{task.pr_number}</span>{/if}
           {#if eff}
@@ -250,7 +264,7 @@
   .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--sp-3); margin-top: 2px; color: var(--fg-dim); font-size: var(--fs-xs); min-width: 0; }
   .meta > span:not(.settings), .meta > .subchip { white-space: nowrap; }
   .meta > span + span::before, .meta > .subchip + span::before { content: '·'; margin-right: var(--sp-3); color: var(--fg-faint); }
-  .meta > span.mono { min-width: 4ch; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); }
+  .branch > .mono { min-width: 4ch; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); }
   .stat { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-title); font-weight: 600; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-faint); flex: none; }
   .dot.live { animation: subpulse 1.2s ease-in-out infinite; }
@@ -258,6 +272,11 @@
   .d-warn { background: var(--warn); } .d-err { background: var(--err); } .d-ok { background: var(--ok); }
   .d-info { background: var(--accent); } .d-merged { background: var(--merged); }
   .detail { margin-top: 2px; font-size: var(--fs-xs); color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .branch { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+  .branch .copy { width: 20px; height: 20px; padding: 0; display: inline-grid; place-items: center; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg-faint); cursor: pointer; opacity: 0.7; }
+  .branch .copy:hover, .branch .copy:focus-visible { opacity: 1; color: var(--fg); background: var(--ctl); }
+  .branch .copy.copied { opacity: 1; color: var(--ok); }
+  .branch .copy svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   .meta > .planchip { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--cyan, var(--accent)) 16%, transparent); color: var(--cyan, var(--accent)); }
   .meta > .planchip::before { content: none !important; }
   .planchip svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
