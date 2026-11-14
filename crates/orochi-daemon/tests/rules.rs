@@ -608,6 +608,65 @@ async fn builtin_respond_wakes_the_task_whose_branch_is_the_pr_head() {
     assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
 }
 
+/// "Respond to reviews" only messages a task I still have open: a finished (or archived) task
+/// on the PR's head branch is left alone, never brought back with a new session and worktree.
+#[tokio::test]
+async fn builtin_respond_leaves_a_finished_branch_task_alone() {
+    let cmds = PrCommandsConfig {
+        debounce_secs: 1,
+        ..slash_cmds()
+    };
+    let e = setup_with("", cmds).await;
+    let repo = e.add_repo().await;
+    e.poll().await;
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": repo, "prompt": "do it"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    let patch = orochi_store::TaskPatch {
+        branch: Some(Some("branch-1".into())),
+        done_at: Some(Some(Utc::now())),
+        archived_at: Some(Some(Utc::now())),
+        ..Default::default()
+    };
+    e.state
+        .store
+        .update_task(&tid.as_str().into(), &patch)
+        .await
+        .unwrap();
+    let turns_before = e.get(&format!("/api/tasks/{tid}")).await.1["turn_count"].clone();
+
+    let key = PrRef::new("origin", "proj", 1);
+    e.forge.set_pr(sample_pr(key.clone(), "me", Utc::now()));
+    e.poll().await;
+    e.forge.update_pr(&key, |d| {
+        d.reviews.push(review_by(
+            11,
+            "bob",
+            orochi_forge::ReviewState::ChangesRequested,
+        ));
+        d.updated_at = Utc::now();
+    });
+    e.poll().await;
+    wait_for("firing", || async {
+        e.firings()
+            .await
+            .first()
+            .is_some_and(|f| !f["detail"].as_str().unwrap_or("").is_empty())
+    })
+    .await;
+    let f = e.firings().await;
+    assert_eq!(f[0]["outcome"], "skipped_no_task", "{f:?}");
+    let t = e.get(&format!("/api/tasks/{tid}")).await.1;
+    assert!(!t["archived_at"].is_null(), "still archived: {t}");
+    assert!(!t["done_at"].is_null(), "still done: {t}");
+    assert_eq!(t["turn_count"], turns_before, "{t}");
+    let (_, all) = e.get("/api/tasks?archived=all").await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "no new task: {all}");
+}
+
 #[tokio::test]
 async fn builtin_ci_finished_wakes_only_a_task_whose_status_is_waiting() {
     use orochi_core::AgentStatus;

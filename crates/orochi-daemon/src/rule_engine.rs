@@ -295,8 +295,10 @@ impl AppState {
     }
 
     /// The open task `wake_task` messages: the PR's newest open task of the wanted kind, else
-    /// (not for review/triage) the work task on the PR's head branch, possibly archived. The
-    /// flag says the task came from that branch fallback. Read-only.
+    /// (not for review/triage) the open work task on the PR's head branch. A done or archived
+    /// task is never a target: waking one would bring it back, with a fresh session and
+    /// worktree, for a PR I had finished with. The flag says the task came from the branch
+    /// fallback. Read-only.
     async fn find_wake_target(
         &self,
         n: &ForgeNote,
@@ -317,7 +319,12 @@ impl AppState {
         }
         if !matches!(kind, Some(TaskKind::Review | TaskKind::Triage)) {
             if let (Some(rid), Ok(row)) = (&view.repo_id, self.store.get_pr(&n.key).await) {
-                if let Some(t) = self.branch_tasks(&row, rid).await?.into_iter().next() {
+                let open = self
+                    .branch_tasks(&row, rid)
+                    .await?
+                    .into_iter()
+                    .find(|t| t.done_at.is_none() && t.archived_at.is_none());
+                if let Some(t) = open {
                     return Ok(Some((t, true)));
                 }
             }
@@ -562,14 +569,10 @@ impl AppState {
                 let view = self.pr_view(self.store.get_pr(&n.key).await?).await?;
                 let text = rules::agent_prompt(prompt, &n.detail.html_url);
                 let mut found = None;
-                // The agent may have opened the PR itself: the fallback is the task working on
-                // the PR's head branch (possibly archived: bring it back rather than start
-                // afresh).
+                // The agent may have opened the PR itself: the fallback is the open task working
+                // on the PR's head branch.
                 if let Some((t, from_branch)) = self.find_wake_target(n, *kind).await? {
                     if from_branch {
-                        if t.archived_at.is_some() {
-                            self.unarchive_task(&t.id).await?;
-                        }
                         if t.pr_number.is_none() {
                             let patch = orochi_store::TaskPatch {
                                 pr_number: Some(Some(n.key.number)),
