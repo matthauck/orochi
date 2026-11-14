@@ -38,7 +38,7 @@ public enum TunnelError: Error, Sendable, Equatable {
         case .hostKeyChanged: "If the host was reinstalled, forget the old key in the host's settings. Otherwise someone may be intercepting the connection."
         case .connectFailed: "Is the VPN up, and the host name and port right?"
         case .deviceKey: "Unlock the phone and try again. Nothing was sent to the host."
-        case .authRejected: "Add this phone's public key (Device key) to ~/.ssh/authorized_keys on the host."
+        case .authRejected: "Copy the authorized_keys line (Device key) into ~/.ssh/authorized_keys on the host."
         case .tokenFailed: "Is orochi installed on the host? Set the token command if it is not on the login shell's PATH."
         case .bindFailed: "Another host profile may use the same local port; rename one."
         case .daemonUnreachable: "Start it on the host (`orochi service install`, or `orochi daemon`)."

@@ -22,19 +22,17 @@ struct DeviceKeyView: View {
                 }
                 Section("Public key") {
                     Text(pub).font(.footnote.monospaced()).textSelection(.enabled)
-                    Button { copy(pub, label: "Public key") } label: { Label("Copy public key", systemImage: "doc.on.doc") }
                     Button {
                         copy(restrictedAuthorizedKeysLine(publicKey: pub), label: "authorized_keys line")
                     } label: {
-                        Label("Copy restricted authorized_keys line", systemImage: "lock.doc")
+                        Label("Copy authorized_keys line", systemImage: "lock.doc")
                     }
-                    ShareLink(item: pub) { Label("Share public key", systemImage: "square.and.arrow.up") }
                     if let copied {
                         Text("Copied: \(copied)").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 Section {
-                    Text("Add the public key to ~/.ssh/authorized_keys on each host. The restricted line is safer: it lets this phone sign in to orochi as a mobile client (no shell, no approvals, agents run in auto mode) and forward to the daemon port (7878); nothing else. It expects orochi at ~/.local/bin/orochi.")
+                    Text("Paste this line into ~/.ssh/authorized_keys on each host. It only lets this phone sign in to orochi as a mobile client (no shell, no approvals, agents run in auto mode) and forward to the daemon port (7878). Keep permitopen= in the line: without it the key could reach the daemon's Unix socket. It expects orochi at ~/.local/bin/orochi.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else if let error {

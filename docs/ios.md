@@ -44,9 +44,11 @@ exported, is not in backups and never leaves the phone; the phone signs with it 
 unlocked, without a Face ID prompt. The simulator has no Secure Enclave and uses a software key
 (labelled as such). Deleting the app deletes the key; a new install makes a new one.
 
-Settings → Device key shows the public key. Put it in `~/.ssh/authorized_keys` on every host you
-use. The restricted form (Copy restricted line) only lets the key mint its mobile session and
-reach the daemon port, with no shell and no other forwards:
+Settings → Device key shows the public key (to recognise it) and one button, Copy authorized_keys
+line. Paste that line into `~/.ssh/authorized_keys` on every host you use; do not add the bare
+public key, which would give the phone a normal shell. The line only lets the key mint its mobile
+session and reach the daemon port, with no shell and no other forwards, and must keep
+`permitopen=` (without it the key could reach the daemon's Unix socket):
 
 ```
 restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA... orochi-ios
