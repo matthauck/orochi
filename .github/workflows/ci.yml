@@ -14,12 +14,19 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The runner has ~14 GB free; a dev build of this workspace plus a restored cache can fill it.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   service:
     name: Service
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
       - uses: actions/checkout@v4
       - name: Rust toolchain (pinned in rust-toolchain.toml)
         run: rustup toolchain install
@@ -29,8 +36,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          key: cargo-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "ci"
