@@ -25,6 +25,8 @@ final class DaemonWebHost: NSObject {
     let webView: WKWebView
     var onOpenProfile: ((String) -> Void)?
     var onEditProfiles: (() -> Void)?
+    /// The page got a 401 (its session token is gone): the app should fetch a new one.
+    var onReauth: (() -> Void)?
 
     private let controller = WKUserContentController()
     private var config: Config?
@@ -38,6 +40,7 @@ final class DaemonWebHost: NSObject {
         webView = WKWebView(frame: .zero, configuration: cfg)
         super.init()
         controller.add(WeakScriptHandler(self), name: "orochiHost")
+        controller.add(WeakScriptHandler(self), name: "orochiReauth")
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
@@ -57,11 +60,20 @@ final class DaemonWebHost: NSObject {
     func tearDown() {
         controller.removeAllUserScripts()
         controller.removeScriptMessageHandler(forName: "orochiHost")
+        controller.removeScriptMessageHandler(forName: "orochiReauth")
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         onOpenProfile = nil
         onEditProfiles = nil
+        onReauth = nil
+    }
+
+    /// Hand the page a new token (read at document start) and reload it.
+    func replaceToken(_ token: String) {
+        guard var c = config else { return }
+        c.token = token
+        apply(c)
     }
 
     /// Install the scripts for `new` and load the page if it is not (successfully) loaded, or if
@@ -122,7 +134,15 @@ final class DaemonWebHost: NSObject {
         return "\(scheme)://\(host)"
     }
 
-    fileprivate func handle(_ body: Any) {
+    fileprivate func handle(_ body: Any, from name: String) {
+        if name == "orochiReauth" {
+            onReauth?()
+            return
+        }
+        handle(body)
+    }
+
+    private func handle(_ body: Any) {
         guard let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
         switch type {
         case "openProfile":
@@ -146,7 +166,8 @@ private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let body = message.body
-        Task { @MainActor [weak target] in target?.handle(body) }
+        let name = message.name
+        Task { @MainActor [weak target] in target?.handle(body, from: name) }
     }
 }
 

@@ -12,8 +12,9 @@ A phone layout of the web client comes next.
 
 1. TCP to `host:port` (your VPN must be up), SSH key exchange, host key check (below).
 2. Public-key login as `user` with the phone's device key.
-3. Runs the token command (default: the CLI's, `orochi token` through a login shell) and takes
-   the last non-empty line of its output.
+3. Runs the token command (default: `orochi session new --client ios --scope mobile` through a
+   login shell), which mints a mobile-scope client session on the host, and takes the last
+   non-empty line of its output as the token. The host's master token never reaches the phone.
 4. Listens on `127.0.0.1:<local port>` inside the app. The app serves its own bundled web client
    (`web/dist`, copied into the app) there, with the usual SPA fallback to `index.html`; only
    `/api` and `/api/*` (including the `/api/events` WebSocket) go through the tunnel, each such
@@ -44,15 +45,35 @@ unlocked, without a Face ID prompt. The simulator has no Secure Enclave and uses
 (labelled as such). Deleting the app deletes the key; a new install makes a new one.
 
 Settings → Device key shows the public key. Put it in `~/.ssh/authorized_keys` on every host you
-use. The restricted form (Copy restricted line) only lets the key read the token and reach the
-daemon port, with no shell and no other forwards:
+use. The restricted form (Copy restricted line) only lets the key mint its mobile session and
+reach the daemon port, with no shell and no other forwards:
 
 ```
-restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi token" ecdsa-sha2-nistp256 AAAA... orochi-ios
+restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA... orochi-ios
 ```
 
-Adjust the port and the path to `orochi` for the host. The daemon's API can still run commands in
-task worktrees, so the phone's lock screen is what protects it.
+Adjust the port and the path to `orochi` for the host.
+
+### What the mobile scope allows
+
+The session is `mobile` scope: the phone can read everything, create tasks, prompt agents,
+comment and archive, but it cannot approve anything or get a shell. Every agent it starts or
+prompts runs in auto mode (the classifier decides; the phone never approves permissions):
+tasks it creates are stored with `permission_mode = "auto"`, a request for another mode is
+refused, and prompting a task whose effective mode is `bypassPermissions` is refused. The daemon
+also refuses (403) the shell, terminal attach, permission approve/deny, repo add/remove/move,
+config and rule reloads, shutdown and drain, and the client-session API. The web client hides
+those controls for a mobile session and offers only `auto` as a permission mode.
+
+### Session lifetime and revoking
+
+Client sessions live only in the daemon's memory, so a daemon restart ends the phone's session.
+The web client then gets a 401 and tells the app (the `orochiReauth` message handler); the app
+re-runs the token command over the existing SSH connection (reconnecting first if it dropped),
+hands the page the new token and reloads it. If that fails, the usual connection error screen
+shows. To cut the phone off on the host, run `orochi session revoke ios` (open event streams
+close at once); the phone can sign in again as long as its key is in `authorized_keys`, so
+remove the key line as well to lock it out for good.
 
 ## Host key
 

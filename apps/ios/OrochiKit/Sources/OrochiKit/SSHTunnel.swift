@@ -146,6 +146,13 @@ public final class SSHTunnel: @unchecked Sendable {
         }
     }
 
+    /// Run the token command again over the live SSH connection and return the new token (the
+    /// daemon forgot the old one, e.g. after a restart). Throws `.closed` when not connected.
+    public func refreshToken() async throws -> String {
+        guard let parent = locked({ connection })?.parent, parent.isActive else { throw TunnelError.closed }
+        return try await readToken(parent: parent, loop: parent.eventLoop)
+    }
+
     // MARK: Steps
 
     private func connect(

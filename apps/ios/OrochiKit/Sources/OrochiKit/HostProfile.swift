@@ -40,10 +40,11 @@ public struct HostProfile: Codable, Identifiable, Hashable, Sendable {
         return c.isEmpty ? Self.defaultTokenCommand : c
     }
 
-    /// Mirrors `orochi-cli/src/tunnel.rs` `DEFAULT_TOKEN_CMD`: a login shell, so the remote's
-    /// profile PATH applies, plus the usual install dirs.
+    /// Like `orochi-cli/src/tunnel.rs` `DEFAULT_TOKEN_CMD`: a login shell, so the remote's
+    /// profile PATH applies, plus the usual install dirs. It mints a mobile-scope client session;
+    /// the token is the last non-empty line of its output.
     public static let defaultTokenCommand =
-        #"exec "${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; orochi token'"#
+        #"exec "${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; orochi session new --client ios --scope mobile'"#
 
     public static func localPort(for name: String) -> Int {
         17800 + Int(fnv1a32(name) % 200)
@@ -92,5 +93,5 @@ public func parseToken(_ out: String) -> String? {
 /// `authorized_keys` line for this phone's key that only allows reading the token and reaching
 /// the daemon port: no shell, no other forwards. `orochi` must be at `orochiPath` on the host.
 public func restrictedAuthorizedKeysLine(publicKey: String, daemonPort: Int = 7878, orochiPath: String = "~/.local/bin/orochi") -> String {
-    #"restrict,port-forwarding,permitopen="127.0.0.1:\#(daemonPort)",command="\#(orochiPath) token" \#(publicKey)"#
+    #"restrict,port-forwarding,permitopen="127.0.0.1:\#(daemonPort)",command="\#(orochiPath) session new --client ios --scope mobile" \#(publicKey)"#
 }

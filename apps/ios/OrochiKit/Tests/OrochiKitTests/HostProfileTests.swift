@@ -32,8 +32,13 @@ final class HostProfileTests: XCTestCase {
                        "SHA256:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ")
     }
 
+    func testDefaultTokenCommand() {
+        XCTAssertTrue(HostProfile.defaultTokenCommand.hasSuffix("orochi session new --client ios --scope mobile'"))
+        XCTAssertEqual(HostProfile(name: "a", host: "h", user: "u").effectiveTokenCommand, HostProfile.defaultTokenCommand)
+    }
+
     func testRestrictedLine() {
         XCTAssertEqual(restrictedAuthorizedKeysLine(publicKey: "ecdsa-sha2-nistp256 AAAA x"),
-                       #"restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi token" ecdsa-sha2-nistp256 AAAA x"#)
+                       #"restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA x"#)
     }
 }

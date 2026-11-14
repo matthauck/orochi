@@ -34,7 +34,7 @@ struct DeviceKeyView: View {
                     }
                 }
                 Section {
-                    Text("Add the public key to ~/.ssh/authorized_keys on each host. The restricted line is safer: it only lets this phone run `orochi token` to read the daemon's token and forward to the daemon port (7878); no shell and no other forwards. It expects orochi at ~/.local/bin/orochi.")
+                    Text("Add the public key to ~/.ssh/authorized_keys on each host. The restricted line is safer: it lets this phone sign in to orochi as a mobile client (no shell, no approvals, agents run in auto mode) and forward to the daemon port (7878); nothing else. It expects orochi at ~/.local/bin/orochi.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             } else if let error {

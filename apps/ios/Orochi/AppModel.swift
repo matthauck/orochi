@@ -57,6 +57,7 @@ final class AppModel {
     @ObservationIgnored private var isActive = true
     @ObservationIgnored private var loopRunning = false
     @ObservationIgnored private var attempting = false
+    @ObservationIgnored private var reauthRunning = false
 
     private static let profilesKey = "hostProfiles"
     private static let lastKey = "lastProfileID"
@@ -293,6 +294,7 @@ final class AppModel {
         let host = DaemonWebHost()
         host.onOpenProfile = { [weak self] name in self?.openProfile(named: name) }
         host.onEditProfiles = { [weak self] in self?.closeSession() }
+        host.onReauth = { [weak self] in self?.reauth() }
         return host
     }
 
@@ -352,6 +354,34 @@ final class AppModel {
                         return
                     }
                 }
+            }
+        }
+    }
+
+    /// The page's session token stopped working (the daemon restarted). Run the token command
+    /// again over the live connection, hand the page the new token and reload it. Ignored while
+    /// one is running; a dropped connection reconnects instead (which reads a fresh token too).
+    private func reauth() {
+        guard !reauthRunning, case .host(let id)? = session, case .connected = state, let tunnel,
+              let profile = profiles.first(where: { $0.id == id }) else { return }
+        guard tunnel.isConnected else {
+            reconnect(immediately: true)
+            return
+        }
+        reauthRunning = true
+        let gen = generation
+        Task { [weak self] in
+            do {
+                let token = try await tunnel.refreshToken()
+                guard let self else { return }
+                self.reauthRunning = false
+                guard gen == self.generation else { return }
+                self.webHost?.replaceToken(token)
+            } catch {
+                guard let self else { return }
+                self.reauthRunning = false
+                guard gen == self.generation else { return }
+                self.fail(error, profile: profile)
             }
         }
     }
