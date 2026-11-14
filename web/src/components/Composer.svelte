@@ -134,7 +134,9 @@
   const queuedCount = $derived(queuedMsgs.length);
   const multiline = $derived(text.includes('\n'));
   // `!command` runs in the worktree instead of going to the agent (attachments stay for the next message).
-  const shellCmd = $derived(shellCommand(text));
+  // A mobile client cannot run `!` shell commands: the text goes to the agent as typed.
+  const shellOf = (t: string) => (ui.whoami.scope === 'mobile' ? null : shellCommand(t));
+  const shellCmd = $derived(shellOf(text));
   const canSend = $derived(shellCmd !== null ? !!shellCmd && !sending : canSendMessage(text, pending.length, sending));
 
   // ---- attachments (paste / drop / pick): images inline, any other file by path. Uploaded when the message is sent; a ref is kept after
@@ -233,7 +235,7 @@
     const sentPastes = { ...pastes };
     const { text: full, spans } = expandPastesWithSpans(msg, sentPastes);
     const id = task.id;
-    const shell = shellCommand(full);
+    const shell = shellOf(full);
     const batch = shell !== null ? [] : [...pending];
     let ok = false;
     // The box empties now, not when the daemon answers: typing on meanwhile (or switching tasks,

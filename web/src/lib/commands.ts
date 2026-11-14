@@ -22,6 +22,7 @@ import { setTheme, toggleTheme } from './themestate.svelte';
 import { DEFAULT_BINDINGS, formatKeys, type Binding, type Scope } from './keymap';
 import { setTerm, type ListMode } from './lists';
 import { profileCommands } from './host';
+import { commandAllowedFor } from './scope';
 
 export interface Command {
   id: string;
@@ -401,6 +402,13 @@ export const COMMANDS: Command[] = [
   // Host profiles (native app only; none in a plain browser). The bridge is read once at load.
   ...profileCommands(),
 ];
+
+// A mobile client may not decide permissions or run shell commands: hide those commands and their keys.
+for (const c of COMMANDS) {
+  if (commandAllowedFor('mobile', c.id)) continue;
+  const w = c.when;
+  c.when = () => commandAllowedFor(ui.whoami.scope, c.id) && (w ? w() : true);
+}
 
 export const REGISTRY = new Map(COMMANDS.map((c) => [c.id, c]));
 

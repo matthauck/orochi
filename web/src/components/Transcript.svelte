@@ -258,7 +258,9 @@
               {:else}
                 <pre class="code">{permText(e.input)}</pre>
               {/if}
-              {#if live}
+              {#if live && ui.whoami.scope === 'mobile'}
+                <p class="pnote">Approve on a desktop client.</p>
+              {:else if live}
                 <div class="pbtns">
                   {#if e.tool === 'EnterPlanMode'}
                     <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Plan first <kbd>y</kbd></button>

@@ -3,6 +3,7 @@
 import { cleanTitle } from './rename';
 import type { Api, EventHandlers, TaskQuery } from './api';
 import { ApiError } from './api';
+import { FULL_WHOAMI } from './scope';
 import { diffFile } from './mockdiff';
 import * as D from './mockdata';
 import { createMockRules } from './mockrules';
@@ -825,6 +826,7 @@ export function createMockApi(): Api {
       return { ...tasks[tid] };
     },
     async getTask(tid) { return { ...get(tid) }; },
+    async whoami() { return { ...FULL_WHOAMI }; },
     async options() { return structuredClone(MOCK_OPTIONS); },
     async updateTaskSettings(tid, body) {
       const t = get(tid);

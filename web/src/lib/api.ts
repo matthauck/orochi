@@ -1,6 +1,7 @@
 // Typed client for docs/api.md. Same-origin by default; token from ?token= (stored once).
 
 import type { Options } from './taskSettings';
+import { FULL_WHOAMI, initialReauth, normalizeWhoami, onAuthorized, onUnauthorized, type ReauthState, type Whoami } from './scope';
 import type {
   AttachmentRef,
   PrCommandKey,
@@ -206,6 +207,8 @@ export interface Api {
     after?: number,
     limit?: number,
   ): Promise<{ entries: TranscriptEntry[]; last_seq: number }>;
+  /** Who this credential is; an older daemon (404) counts as full scope. */
+  whoami(): Promise<Whoami>;
   listPermissions(): Promise<PendingPermission[]>;
   decidePermission(
     id: string,
@@ -295,6 +298,30 @@ function qs(params: Record<string, string | number | boolean | undefined>): stri
 /** Set by the app store: called with true on 401, false on any successful response. */
 export const authHooks: { onUnauthorized: (v: boolean) => void } = { onUnauthorized: () => {} };
 
+/** A native shell (Mac/iOS app) can fetch a fresh token when the daemon forgot ours (restart or revoke). */
+function nativeReauth(): { postMessage(m: unknown): void } | null {
+  const w = globalThis as unknown as { webkit?: { messageHandlers?: { orochiReauth?: { postMessage(m: unknown): void } } } };
+  return w.webkit?.messageHandlers?.orochiReauth ?? null;
+}
+let reauth: ReauthState = initialReauth();
+function got401() {
+  const native = nativeReauth();
+  const step = onUnauthorized(reauth, Date.now(), !!native);
+  reauth = step.state;
+  if (step.post) {
+    try {
+      native?.postMessage({});
+    } catch {
+      /* the shell is gone; the paste page follows after the grace period */
+    }
+  }
+  authHooks.onUnauthorized(step.showPaste);
+}
+function gotOk() {
+  reauth = onAuthorized(reauth);
+  authHooks.onUnauthorized(false);
+}
+
 /** Like `req` for non-JSON bodies / responses: the caller reads the returned `Response`. */
 async function reqRaw<T = unknown>(method: string, path: string, body?: Blob): Promise<Response & { json(): Promise<T> }> {
   const headers: Record<string, string> = {};
@@ -317,10 +344,10 @@ async function reqRaw<T = unknown>(method: string, path: string, body?: Blob): P
     } catch {
       /* non-JSON error body */
     }
-    if (res.status === 401) authHooks.onUnauthorized(true);
+    if (res.status === 401) got401();
     throw new ApiError(res.status, code, message);
   }
-  authHooks.onUnauthorized(false);
+  gotOk();
   return res as Response & { json(): Promise<T> };
 }
 
@@ -349,10 +376,10 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     } catch {
       /* non-JSON error body */
     }
-    if (res.status === 401) authHooks.onUnauthorized(true);
+    if (res.status === 401) got401();
     throw new ApiError(res.status, code, message);
   }
-  authHooks.onUnauthorized(false);
+  gotOk();
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -446,6 +473,11 @@ export function createHttpApi(): Api {
     transcript: (id, after = 0, limit = 500) =>
       req('GET', `/api/tasks/${id}/transcript${qs({ after, limit })}`),
     listPermissions: () => req('GET', '/api/permissions'),
+    whoami: () =>
+      req<unknown>('GET', '/api/whoami').then(normalizeWhoami, (e) => {
+        if (e instanceof ApiError && e.status === 404) return FULL_WHOAMI;
+        throw e;
+      }),
     decidePermission: (id, body) => req('POST', `/api/permissions/${id}`, body),
     inbox: () => req('GET', '/api/inbox'),
     turns: (id) => req('GET', `/api/tasks/${id}/turns`),

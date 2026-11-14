@@ -343,6 +343,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         userContent.add(self, name: "notify")
         userContent.add(self, name: "orochiHost")
         userContent.add(self, name: "orochiStatus")
+        userContent.add(self, name: "orochiReauth")
         installScripts()
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -404,7 +405,8 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     /// Ask the CLI for this profile's URL and token. `legacy` (old CLI without `profile`) uses
     /// `orochi open --print-url`, whose URL carries `?token=`. Blocking: call off the main thread.
-    static func resolve(name: String, legacy: Bool,
+    /// `refresh`: ask for a freshly minted token (`--refresh`); the page's token died with a daemon restart.
+    static func resolve(name: String, legacy: Bool, refresh: Bool = false,
                         progress: @escaping (ConnectProgress) -> Void) -> Result<Resolved, ResolveError> {
         guard CLI.find() != nil else {
             return .failure(ResolveError(title: "Could not find the orochi CLI.",
@@ -419,7 +421,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         // One JSON object per line: `progress` steps, then the result or an `error`.
         var result: [String: Any]?
         var failure: ResolveError?
-        let r = CLI.stream(["profile", "connect", name, "--json"]) { line in
+        let r = CLI.stream(["profile", "connect", name, "--json"] + (refresh ? ["--refresh"] : [])) { line in
             guard let d = line.data(using: .utf8),
                   let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
             if let p = o["progress"] as? [String: Any] {
@@ -463,7 +465,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     /// the route) after refreshing the scripts, so a rotated token is picked up.
     /// `auto`: a retry from the failed page's countdown; it keeps the failure on screen until
     /// the CLI reports progress (local connects are instant, so the page does not flicker).
-    func load(reload: Bool = false, auto: Bool = false) {
+    func load(reload: Bool = false, auto: Bool = false, refresh: Bool = false) {
         guard !loading else { return }
         loading = true
         nextRetry = nil
@@ -478,7 +480,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         let name = self.name
         let legacy = name == "local" && !(app?.cliProfiles ?? false)
         DispatchQueue.global().async {
-            let r = ProfileWindow.resolve(name: name, legacy: legacy) { p in
+            let r = ProfileWindow.resolve(name: name, legacy: legacy, refresh: refresh) { p in
                 DispatchQueue.main.async { if self.showingRetry { self.showConnecting(p) } }
             }
             DispatchQueue.main.async { self.resolved(r, reload: reload) }
@@ -529,6 +531,14 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     /// Reload the page, re-resolving the token; from the retry page, retry.
     func reload() { load(reload: true) }
+
+    /// The page got a 401 (a session token dies with the daemon): mint a new token through the
+    /// CLI and reload with it. `load` ignores the call while a connect is already running, which
+    /// is the debounce; the page itself posts at most once per 10s.
+    private func reauth() {
+        guard !showingRetry else { return }
+        load(reload: true, refresh: true)
+    }
 
     /// Put the status page up (once) and render `status` into it.
     private func renderStatus() {
@@ -683,6 +693,12 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     }
 
     func userContentController(_ uc: WKUserContentController, didReceive m: WKScriptMessage) {
+        if m.name == "orochiReauth" {
+            // Only the daemon's own page (not the status page); the body is an empty object.
+            guard m.frameInfo.isMainFrame, isInternal(m.frameInfo.request.url) else { return }
+            reauth()
+            return
+        }
         guard let d = m.body as? [String: Any], let type = d["type"] as? String else { return }
         if m.name == "orochiStatus" {
             // Only the status page (about:blank, shown while not on the daemon's page).

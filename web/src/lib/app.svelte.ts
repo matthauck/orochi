@@ -1,5 +1,6 @@
 // Application state (Svelte runes) + actions. Commands (commands.ts) call into this module.
 
+import { FULL_WHOAMI, type Whoami } from './scope';
 import { trimWithSpans, type TextSpan } from './pastes';
 import { isQuestionTool } from './questions';
 import { activePrTask, anyActivePrTask, withTask } from './prtasks';
@@ -60,6 +61,8 @@ export const store: State = $state(emptyState());
 export const ui = $state({
   conn: 'connecting' as 'connecting' | 'open' | 'closed',
   unauthorized: false,
+  /** GET /api/whoami; `mobile` hides shell, terminal attach and permission decisions. */
+  whoami: FULL_WHOAMI as Whoami,
   listMode: storedListMode(),
   /** Stable key of the list row the cursor is on (never an index: live inserts must not move it). */
   cursorKey: null as string | null,
@@ -400,11 +403,12 @@ export async function refetchInbox() {
 
 export async function refetchAll() {
   try {
-    const [tasks, repos, inbox, perms, prs, people, forge, drain, usage] = await Promise.all([
+    const [tasks, repos, inbox, perms, prs, people, forge, drain, usage, who] = await Promise.all([
       api.listTasks({ archived: archivedWanted() ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs({ state: 'all' }).catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
       api.drainStatus().catch(() => null),
       api.usage().catch(() => null),
+      api.whoami().catch(() => null),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -419,6 +423,7 @@ export async function refetchAll() {
     store.forge = forge;
     store.drain = drain;
     store.usage = usage;
+    if (who) ui.whoami = who;
     if (ui.rulesOpen) void refetchRules(true);
     if (ui.listMode === 'ignoring') void refetchIgnoring();
     if (ui.prRef) void loadPr(ui.prRef, false);
