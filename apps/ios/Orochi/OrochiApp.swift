@@ -32,6 +32,16 @@ struct RootView: View {
                 }
             }
         }
+        .accessibilityHidden(model.isLocked)
+        .overlay {
+            // Opaque cover: while locked, and whenever the app is inactive or in the background
+            // (so the app-switcher snapshot shows no content). The views underneath stay alive.
+            if model.isLocked {
+                AppLockView()
+            } else if scenePhase != .active {
+                PrivacyCover()
+            }
+        }
         .onChange(of: scenePhase) { _, phase in model.scenePhaseChanged(phase) }
         .sheet(item: $model.editor) { draft in
             ProfileEditor(draft: draft)

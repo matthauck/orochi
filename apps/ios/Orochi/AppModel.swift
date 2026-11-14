@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Observation
 import OrochiKit
 import SwiftUI
@@ -39,6 +40,16 @@ final class AppModel {
     var lastProfileID: UUID? {
         didSet { UserDefaults.standard.set(lastProfileID?.uuidString, forKey: Self.lastKey) }
     }
+    /// How long the app may be in the background before it locks again (stored like the other
+    /// settings; no "off").
+    var appLockTimeout: AppLockTimeout {
+        didSet { UserDefaults.standard.set(appLockTimeout.rawValue, forKey: Self.lockTimeoutKey) }
+    }
+    /// The app always starts locked. Content is covered while true; nothing is torn down.
+    private(set) var isLocked = true
+    /// Why the device could not be authenticated (no passcode, or an evaluation error); nil if none.
+    private(set) var lockIssue: String?
+    private(set) var lockNeedsPasscode = false
     var session: Session?
     var state: ConnectionState = .idle
     var webHost: DaemonWebHost?
@@ -58,11 +69,17 @@ final class AppModel {
     @ObservationIgnored private var loopRunning = false
     @ObservationIgnored private var attempting = false
     @ObservationIgnored private var reauthRunning = false
+    @ObservationIgnored private var backgroundedAt: Date?
+    @ObservationIgnored private var promptedThisLock = false
+    @ObservationIgnored private var authenticating = false
+    @ObservationIgnored var clock: () -> Date = Date.init
 
     private static let profilesKey = "hostProfiles"
     private static let lastKey = "lastProfileID"
+    private static let lockTimeoutKey = "appLockTimeout"
 
     init() {
+        appLockTimeout = AppLockTimeout(stored: UserDefaults.standard.string(forKey: Self.lockTimeoutKey))
         if let data = UserDefaults.standard.data(forKey: Self.profilesKey),
            let list = try? JSONDecoder().decode([HostProfile].self, from: data) {
             profiles = list
@@ -386,7 +403,81 @@ final class AppModel {
         }
     }
 
+    // MARK: App lock
+
+    private func lock() {
+        isLocked = true
+        promptedThisLock = false
+        lockIssue = nil
+        lockNeedsPasscode = false
+        // Sheets and alerts sit above the cover; drop them so nothing shows through the lock.
+        editor = nil
+        pendingTrust = nil
+        alertMessage = nil
+    }
+
+    /// The lock screen came to the foreground: prompt once per lock. The button retries.
+    func autoPromptUnlock() {
+        guard isLocked, !promptedThisLock else { return }
+        promptedThisLock = true
+        unlock()
+    }
+
+    /// Face ID / Touch ID with the device passcode as the fallback. With no passcode (or any other
+    /// reason it cannot authenticate) the app stays locked and says why.
+    func unlock() {
+        guard isLocked, !authenticating else { return }
+        let context = LAContext()
+        var policyError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
+            let code = (policyError as? LAError)?.code
+            lockNeedsPasscode = code == .passcodeNotSet
+            lockIssue = lockNeedsPasscode
+                ? "Set a device passcode in Settings to use orochi"
+                : (policyError?.localizedDescription ?? "This device cannot authenticate.")
+            return
+        }
+        lockIssue = nil
+        lockNeedsPasscode = false
+        authenticating = true
+        Task { [weak self] in
+            var failure: Error?
+            do {
+                _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Orochi")
+            } catch {
+                failure = error
+            }
+            guard let self else { return }
+            self.authenticating = false
+            if failure == nil {
+                self.isLocked = false
+                self.lockIssue = nil
+            } else if let e = failure as? LAError, [.userCancel, .systemCancel, .appCancel].contains(e.code) {
+                self.lockIssue = nil
+            } else {
+                self.lockIssue = failure?.localizedDescription
+            }
+        }
+    }
+
+    private func appLockPhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            if backgroundedAt == nil { backgroundedAt = clock() }
+        case .active:
+            if let at = backgroundedAt {
+                backgroundedAt = nil
+                if !isLocked, AppLockPolicy.shouldLock(backgroundedAt: at, now: clock(), timeout: appLockTimeout) {
+                    lock()
+                }
+            }
+        default:
+            break  // .inactive also happens during the Face ID prompt; it is not "away"
+        }
+    }
+
     func scenePhaseChanged(_ phase: ScenePhase) {
+        appLockPhaseChanged(phase)
         isActive = phase == .active
         guard phase == .active, case .host? = session, webHost != nil, let tunnel else { return }
         switch state {

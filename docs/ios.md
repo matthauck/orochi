@@ -37,6 +37,22 @@ iOS suspends apps in the background and their connections drop. When the app com
 front it reconnects (no prompt) and the web client reconnects its event stream and refetches. A
 connection that drops while the app is open is retried with backoff.
 
+## App lock
+
+The app locks with Face ID (Touch ID, or the device passcode as the fallback) when it opens and
+when it returns to the foreground after being in the background longer than a timeout. Settings
+(the host list) → Require Face ID: Immediately, After 1 minute, After 5 minutes (default), After
+15 minutes. There is no Off: the app is remote access to your hosts. The setting is stored in
+the app's `UserDefaults` like the host list; an unknown stored value falls back to the default.
+
+The lock screen asks once when it appears and has an Unlock button to try again. While it is
+up, and whenever the app is inactive or in the background (the app switcher snapshot), an opaque
+cover hides the web view. The web view and the SSH tunnel keep running underneath; locking does
+not disconnect. Open sheets are dismissed when it locks. A device with no passcode never gets in:
+a blocking screen says "Set a device passcode in Settings to use orochi" with a Try again button
+that checks again, and any other failure to authenticate keeps the app locked and shows the
+error. The timing rule is `AppLockPolicy` in OrochiKit (a clock that moved backwards locks).
+
 ## Device key
 
 The app makes one P-256 key in the Secure Enclave the first time you need it. It cannot be

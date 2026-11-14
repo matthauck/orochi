@@ -14,6 +14,10 @@ app's local settings. The SSH key the app uses to log in is generated in the iPh
 Enclave, cannot be exported, is not included in backups and is deleted with the app. Trusted host
 key fingerprints are stored locally.
 
+**Face ID.** The app asks Face ID, Touch ID or your device passcode to unlock itself. This is
+done by iOS on the device; the app only learns whether it succeeded, and no biometric data is
+available to the app or leaves the device. The lock timeout setting is stored locally.
+
 **Network connections.** The app connects only to the hosts you configure, over SSH, and to the
 daemon through that SSH tunnel. The data it shows (tasks, transcripts, diffs) comes from your own
 daemon and is displayed on your phone; it is not sent anywhere else. Demo mode runs entirely on the

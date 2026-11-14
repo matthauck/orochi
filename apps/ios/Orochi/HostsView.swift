@@ -5,7 +5,8 @@ struct HostsView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        NavigationStack {
+        @Bindable var model = model
+        return NavigationStack {
             List {
                 if let last = model.lastProfile {
                     Section {
@@ -31,6 +32,13 @@ struct HostsView: View {
                     Button { model.editor = model.newDraft() } label: {
                         Label("Add host", systemImage: "plus")
                     }
+                }
+                Section {
+                    Picker("Require Face ID", selection: $model.appLockTimeout) {
+                        ForEach(AppLockTimeout.allCases) { Text($0.title).tag($0) }
+                    }
+                } footer: {
+                    Text("Face ID (or your device passcode) is asked for when the app opens and after it has been in the background this long. It cannot be turned off. Without a device passcode the app stays locked.")
                 }
                 Section {
                     NavigationLink {
