@@ -1,8 +1,7 @@
 //! Octobot change hints (`[forge.octobot]`): a per-user accelerator on top of polling.
 //!
 //! octobot pushes thin `Change` hints; each one that names a PR triggers the same coalesced
-//! targeted refresh as a webhook (`AppState::queue_forge_refresh`, see [`crate::refresh`]). The stream is not complete (CI
-//! checks, team review requests, watched authors and repos octobot does not see are not
+//! targeted refresh as a webhook (`AppState::queue_forge_refresh`, see [`crate::refresh`]). The stream is not complete (team review requests, watched authors and repos octobot does not see are not
 //! hinted), so polling stays the safety net: slow while the stream is connected, normal when it
 //! is not, and one full poll on every (re)connect because changes may have been missed.
 
@@ -46,6 +45,8 @@ fn refetchable(c: &Change) -> Option<(u64, &'static str)> {
         Kind::PullRequestReview => "pull_request_review",
         Kind::PullRequestReviewComment => "pull_request_review_comment",
         Kind::IssueComment => "issue_comment",
+        Kind::CheckRun => "check_run",
+        Kind::CheckSuite => "check_suite",
         Kind::CommitComment | Kind::Push => return None,
     };
     c.number.map(|n| (n, event))

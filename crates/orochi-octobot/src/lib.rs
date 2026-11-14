@@ -89,6 +89,10 @@ pub enum Kind {
     CommitComment,
     IssueComment,
     Push,
+    /// A check run that completed with a failure (passing runs are covered by the suite).
+    CheckRun,
+    /// Any check suite action; `completed` means all its runs finished.
+    CheckSuite,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +123,8 @@ fn map_kind(k: RawKind) -> Kind {
         RawKind::CommitComment => Kind::CommitComment,
         RawKind::IssueComment => Kind::IssueComment,
         RawKind::Push => Kind::Push,
+        RawKind::CheckRun => Kind::CheckRun,
+        RawKind::CheckSuite => Kind::CheckSuite,
     }
 }
 
@@ -211,6 +217,8 @@ mod tests {
             (RawKind::CommitComment, Kind::CommitComment),
             (RawKind::IssueComment, Kind::IssueComment),
             (RawKind::Push, Kind::Push),
+            (RawKind::CheckRun, Kind::CheckRun),
+            (RawKind::CheckSuite, Kind::CheckSuite),
         ] {
             assert_eq!(map_kind(raw), want);
         }

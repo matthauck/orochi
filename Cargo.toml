@@ -73,5 +73,5 @@ ratatui = "0.30"
 tokio-tungstenite = "0.29"
 
 # octobot event stream client (git dependency, pinned to a commit on octobot main)
-octobot_events = { git = "https://github.com/tanium/octobot", rev = "d788d974176e4e1a2e9d08f017c8e6601bc0d781" }
+octobot_events = { git = "https://github.com/tanium/octobot", rev = "25d399c1fb24d5497483e300e06b898785126d63" }
 ssh-key = { version = "0.6.7", features = ["std", "ed25519", "rsa", "ecdsa", "p256", "p384"] }
