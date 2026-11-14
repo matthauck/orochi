@@ -62,9 +62,15 @@ final class StaticFileHandler: ChannelInboundHandler {
     typealias OutboundOut = HTTPServerResponsePart
 
     private let root: URL
+    private let alwaysClose: Bool
     private var head: HTTPRequestHead?
 
-    init(root: URL) { self.root = root }
+    /// `alwaysClose`: answer every request with `Connection: close` and close afterwards (the
+    /// tunnel's listener routes per connection, so each request needs a fresh one).
+    init(root: URL, alwaysClose: Bool = false) {
+        self.root = root
+        self.alwaysClose = alwaysClose
+    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
@@ -135,7 +141,7 @@ final class StaticFileHandler: ChannelInboundHandler {
         headers.add(name: "Content-Length", value: String(body.count))
         headers.add(name: "Cache-Control", value: "no-cache")
         for (k, v) in extra { headers.add(name: k, value: v) }
-        let keepAlive = request.isKeepAlive
+        let keepAlive = request.isKeepAlive && !alwaysClose
         if !keepAlive { headers.add(name: "Connection", value: "close") }
         context.write(wrapOutboundOut(.head(HTTPResponseHead(version: request.version, status: status, headers: headers))), promise: nil)
         if !isHead {

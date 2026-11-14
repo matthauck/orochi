@@ -239,7 +239,9 @@ final class AppModel {
                 } catch {
                     throw TunnelError.connectFailed("Device key: \(error.localizedDescription)")
                 }
-                let tunnel = SSHTunnel(profile: profile, key: key)
+                // Serve the bundled web client locally; only /api/* goes through the tunnel.
+                let webRoot = Bundle.main.url(forResource: "web", withExtension: nil)
+                let tunnel = SSHTunnel(profile: profile, key: key, webRoot: webRoot)
                 self.armDrop(tunnel, gen)
                 self.tunnel = tunnel
                 let endpoint = try await tunnel.start { progress in

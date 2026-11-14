@@ -14,13 +14,23 @@ A phone layout of the web client comes next.
 2. Public-key login as `user` with the phone's device key.
 3. Runs the token command (default: the CLI's, `orochi token` through a login shell) and takes
    the last non-empty line of its output.
-4. Listens on `127.0.0.1:<local port>` inside the app; each connection to it becomes an SSH
-   `direct-tcpip` channel to `127.0.0.1:<daemon port>` on the host. `GET /api/health` must answer.
+4. Listens on `127.0.0.1:<local port>` inside the app. The app serves its own bundled web client
+   (`web/dist`, copied into the app) there, with the usual SPA fallback to `index.html`; only
+   `/api` and `/api/*` (including the `/api/events` WebSocket) go through the tunnel, each such
+   connection becoming an SSH `direct-tcpip` channel to `127.0.0.1:<daemon port>` on the host.
+   `GET /api/health` must answer. The daemon's own web client is not used by the app.
 
-The web view then loads `http://127.0.0.1:<local port>/` with the token handed to the page at
+The listener looks at the first request of each connection: API requests are forwarded as they
+are (non-upgrade ones with `Connection: close`, so the browser opens a fresh connection for the
+next request), everything else is answered locally and the connection is closed.
+
+The web view loads `http://127.0.0.1:<local port>/` with the token handed to the page at
 document start (`localStorage['orochi.token']`, only on that origin), never in the URL. The local
 port is `17800 + fnv1a32(name) % 200`, the same rule as the CLI, so a host keeps its web origin and
 the web client's stored settings across launches.
+
+Because the client comes from the app, not the daemon, keep the app and the daemon at close
+versions: an old daemon may lack an endpoint a newer bundled client calls, and the reverse.
 
 iOS suspends apps in the background and their connections drop. When the app comes back to the
 front it reconnects (no prompt) and the web client reconnects its event stream and refetches. A

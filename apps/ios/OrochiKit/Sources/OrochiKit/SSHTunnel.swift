@@ -31,6 +31,7 @@ public final class SSHTunnel: @unchecked Sendable {
     private let profile: HostProfile
     private let key: DeviceKey
     private let localPort: Int
+    private let webRoot: URL?
 
     private struct Connection {
         let parent: Channel
@@ -45,17 +46,26 @@ public final class SSHTunnel: @unchecked Sendable {
     private static let stepTimeout: Int64 = 15
     private static let steps = 4
 
-    public init(profile: HostProfile, key: DeviceKey) {
+    /// `webRoot`: a directory holding the web client (index.html, assets). When set, the local
+    /// port serves it (SPA fallback) and only `/api` and `/api/*` go through the tunnel; when nil,
+    /// every connection is forwarded raw to the daemon (which then serves its own web client).
+    public init(profile: HostProfile, key: DeviceKey, webRoot: URL? = nil) {
         self.profile = profile
         self.key = key
         self.localPort = profile.localPort
+        self.webRoot = Self.normalized(webRoot)
     }
 
     /// Test hook: listen on another local port (0 = any free port).
-    init(profile: HostProfile, key: DeviceKey, localPort: Int) {
+    init(profile: HostProfile, key: DeviceKey, localPort: Int, webRoot: URL? = nil) {
         self.profile = profile
         self.key = key
         self.localPort = localPort
+        self.webRoot = Self.normalized(webRoot)
+    }
+
+    private static func normalized(_ url: URL?) -> URL? {
+        url?.standardizedFileURL.resolvingSymlinksInPath()
     }
 
     /// Called (on any thread) once when an established connection drops, not after `stop()`.
@@ -220,43 +230,66 @@ public final class SSHTunnel: @unchecked Sendable {
 
     private func listen(parent: Channel, loop: EventLoop) async throws -> Channel {
         let daemonPort = profile.daemonPort
+        let webRoot = self.webRoot
         let bootstrap = ServerBootstrap(group: loop, childGroup: loop)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .childChannelInitializer { inbound in
-                // Hold the accepted connection back until the SSH channel is open (so no bytes
-                // are dropped); if the host refuses the forward, it is closed.
-                do {
-                    let ssh = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-                    let fallback = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
-                    let origin = inbound.remoteAddress ?? fallback
-                    let created = inbound.eventLoop.makePromise(of: Channel.self)
-                    let target = SSHChannelType.DirectTCPIP(
-                        targetHost: "127.0.0.1", targetPort: daemonPort, originatorAddress: origin)
-                    ssh.createChannel(created, channelType: .directTCPIP(target)) { child, type in
-                        guard case .directTCPIP = type else {
-                            return child.eventLoop.makeFailedFuture(SSHDataError.invalidChannelType)
-                        }
-                        return child.eventLoop.makeCompletedFuture {
-                            let (ours, theirs) = GlueHandler.matchedPair()
-                            let sync = child.pipeline.syncOperations
-                            try sync.addHandler(SSHDataCodec())
-                            try sync.addHandler(ours)
-                            try sync.addHandler(CloseOnErrorHandler())
-                            let inSync = inbound.pipeline.syncOperations
-                            try inSync.addHandler(theirs)
-                            try inSync.addHandler(CloseOnErrorHandler())
-                        }
-                    }
-                    return created.futureResult.map { _ in }
-                } catch {
-                    return inbound.eventLoop.makeFailedFuture(error)
+                let open: () -> EventLoopFuture<Channel> = {
+                    Self.openForward(parent: parent, inbound: inbound, daemonPort: daemonPort)
+                }
+                guard let webRoot else {
+                    // Hold the accepted connection back until the SSH channel is open (so no
+                    // bytes are dropped); if the host refuses the forward, it is closed.
+                    return open().map { _ in }
+                }
+                return inbound.eventLoop.makeCompletedFuture {
+                    try inbound.pipeline.syncOperations.addHandler(
+                        RouteSniffer(
+                            openAPI: open,
+                            installWeb: { channel in
+                                channel.pipeline.configureHTTPServerPipeline().flatMapThrowing {
+                                    try channel.pipeline.syncOperations.addHandler(
+                                        StaticFileHandler(root: webRoot, alwaysClose: true))
+                                }
+                            }))
                 }
             }
         do {
             return try await bootstrap.bind(host: "127.0.0.1", port: localPort).get()
         } catch {
             throw TunnelError.bindFailed(port: localPort, detail: Self.describe(error))
+        }
+    }
+
+    /// Opens a `direct-tcpip` channel to the daemon and glues it to `inbound` (the glue's inbound
+    /// half goes at the end of `inbound`'s pipeline). Succeeds with the SSH child channel.
+    private static func openForward(parent: Channel, inbound: Channel, daemonPort: Int) -> EventLoopFuture<Channel> {
+        do {
+            let ssh = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+            let fallback = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
+            let origin = inbound.remoteAddress ?? fallback
+            let created = inbound.eventLoop.makePromise(of: Channel.self)
+            let target = SSHChannelType.DirectTCPIP(
+                targetHost: "127.0.0.1", targetPort: daemonPort, originatorAddress: origin)
+            ssh.createChannel(created, channelType: .directTCPIP(target)) { child, type in
+                guard case .directTCPIP = type else {
+                    return child.eventLoop.makeFailedFuture(SSHDataError.invalidChannelType)
+                }
+                return child.eventLoop.makeCompletedFuture {
+                    let (ours, theirs) = GlueHandler.matchedPair()
+                    let sync = child.pipeline.syncOperations
+                    try sync.addHandler(SSHDataCodec())
+                    try sync.addHandler(ours)
+                    try sync.addHandler(CloseOnErrorHandler())
+                    let inSync = inbound.pipeline.syncOperations
+                    try inSync.addHandler(theirs)
+                    try inSync.addHandler(CloseOnErrorHandler())
+                }
+            }
+            return created.futureResult
+        } catch {
+            return inbound.eventLoop.makeFailedFuture(error)
         }
     }
 

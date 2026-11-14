@@ -24,13 +24,24 @@ func softwareKey() throws -> DeviceKey {
 final class HTTPTarget: @unchecked Sendable {
     let channel: Channel
     var port: Int { channel.localAddress?.port ?? 0 }
+    private let recorder = Recorder()
+    /// The Connection header of each request received, in order (nil = absent).
+    var connectionHeaders: [String?] { recorder.all() }
+
+    final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String?] = []
+        func add(_ v: String?) { lock.lock(); values.append(v); lock.unlock() }
+        func all() -> [String?] { lock.lock(); defer { lock.unlock() }; return values }
+    }
 
     init(healthStatus: HTTPResponseStatus = .ok) throws {
+        let recorder = self.recorder
         channel = try ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { ch in
                 ch.pipeline.configureHTTPServerPipeline().flatMapThrowing {
-                    try ch.pipeline.syncOperations.addHandler(EchoHandler(healthStatus: healthStatus))
+                    try ch.pipeline.syncOperations.addHandler(EchoHandler(healthStatus: healthStatus, recorder: recorder))
                 }
             }.bind(host: "127.0.0.1", port: 0).wait()
     }
@@ -42,11 +53,12 @@ final class HTTPTarget: @unchecked Sendable {
         typealias OutboundOut = HTTPServerResponsePart
         let healthStatus: HTTPResponseStatus
         var head: HTTPRequestHead?
-        init(healthStatus: HTTPResponseStatus) { self.healthStatus = healthStatus }
+        let recorder: Recorder
+        init(healthStatus: HTTPResponseStatus, recorder: Recorder) { self.healthStatus = healthStatus; self.recorder = recorder }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             switch unwrapInboundIn(data) {
-            case .head(let h): head = h
+            case .head(let h): head = h; recorder.add(h.headers["Connection"].first)
             case .body: break
             case .end:
                 guard let h = head else { return }
