@@ -109,6 +109,23 @@ To install on a phone, copy `apps/ios/Config/Local.xcconfig.example` to `Local.x
 cd apps/ios/OrochiKit && swift test
 ```
 
+### On your own phone without a paid account
+
+A free Apple ID works for running the app on your own phone from Xcode:
+
+1. Xcode → Settings → Accounts → add your Apple ID. It gets a free Personal Team.
+2. In `Local.xcconfig`, set `DEVELOPMENT_TEAM` to that team's id (shown in the Team menu on the
+   Orochi target's Signing & Capabilities tab) and use a bundle id you will not want later for
+   TestFlight, for example `<yours>.orochi.dev`. A bundle id registered by the free team stays
+   with that team.
+3. On the phone, turn on Settings → Privacy & Security → Developer Mode. Connect it, pick it as
+   the run destination and press Run. The first time, trust the developer certificate under
+   Settings → General → VPN & Device Management.
+
+The signature lasts 7 days; after that the app does not launch until you run it from Xcode again.
+Reinstalling over it keeps the device key, so the `authorized_keys` lines stay valid. There is no
+TestFlight on a free team, and at most 3 such apps per device.
+
 Versions live in `apps/ios/Config/Base.xcconfig`: `MARKETING_VERSION` (0.1.0, bump by hand per
 release) and `CURRENT_PROJECT_VERSION` (the build number). The archive script overrides the build
 number with `git rev-list --count HEAD`, which only grows on the linear `main`, so every upload is
