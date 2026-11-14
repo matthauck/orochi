@@ -10,7 +10,10 @@ struct DaemonView: View {
         ZStack(alignment: .top) {
             Color(.systemBackground).ignoresSafeArea()
             if let host = model.webHost {
-                DaemonWebView(host: host).ignoresSafeArea()
+                // Edge to edge (the page pads for the notch and home indicator), but not under the
+                // keyboard: the web view shrinks above it and its accessory bar, so the composer
+                // stays visible and iOS does not scroll the whole page up.
+                DaemonWebView(host: host).ignoresSafeArea(.container)
             }
             // Respects the safe area; the 52pt clears the web client's own 48pt top bar.
             banner
