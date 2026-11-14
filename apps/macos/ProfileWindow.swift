@@ -578,6 +578,11 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             pageTitle = t
             updateTitle()
         }
+        if !showingRetry, let c = pendingClick {
+            pendingClick = nil
+            // Give the app a moment to mount its hash router.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.runClick(tag: c.tag, route: c.route) }
+        }
     }
 
     // MARK: Links
@@ -734,6 +739,19 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     /// A native notification from this window's page was clicked.
     func notificationClicked(tag: String, route: String) {
         show()
+        // A window that is still loading (just created for this click, or reconnecting) has no
+        // page to route yet: hold the click until the page has loaded.
+        if webView.isLoading || webView.url == nil || showingRetry {
+            pendingClick = (tag, route)
+            return
+        }
+        runClick(tag: tag, route: route)
+    }
+
+    /// A click waiting for the page to load (see `notificationClicked`).
+    private var pendingClick: (tag: String, route: String)?
+
+    private func runClick(tag: String, route: String) {
         // Fire the instance's onclick (which navigates); fall back to the route if the page was reloaded.
         let js = "(function(){ var n = window.__orochiNotifyClick; if (n) n(\(jsString(tag)));"
             + " var r = \(jsString(route)); if (r.indexOf('#/') === 0 && !location.hash) location.hash = r; })()"

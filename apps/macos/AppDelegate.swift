@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Notification tag -> profile name of the page that created it.
     var tagOwners: [String: String] = [:]
     private var refreshing = false
+    /// Completions waiting for the refresh that is already running.
+    private var refreshWaiters: [() -> Void] = []
     private var windowMenu: NSMenu?
     /// Number of fixed items at the top of the Window menu; profile items follow.
     private let fixedWindowItems = 2
@@ -91,7 +93,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Re-run `orochi profile list --json`. On failure (old CLI) fall back to a single `local`
     /// profile, unless an earlier call succeeded, in which case keep that list.
     func refreshProfiles(_ done: (() -> Void)? = nil) {
-        guard !refreshing else { done?(); return }
+        // A refresh already in flight: wait for its result instead of answering with the
+        // placeholder list (which would make launch pick `local` before the real list arrives).
+        if refreshing {
+            if let done = done { refreshWaiters.append(done) }
+            return
+        }
         refreshing = true
         DispatchQueue.global().async {
             let r = CLI.run(["profile", "list", "--json"])
@@ -107,13 +114,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 // Open windows pick up the new list on their next load.
                 self.windows.values.forEach { $0.installScripts() }
                 self.rebuildWindowMenu()
+                let waiters = self.refreshWaiters
+                self.refreshWaiters = []
                 done?()
+                waiters.forEach { $0() }
             }
         }
     }
 
     /// Focus the window for a profile, creating (and loading) it if needed.
     func openProfile(_ name: String) {
+        // Opening a profile (menu, switcher, notification) makes it the one to reopen next launch.
+        lastProfileName = name
         if let w = windows[name] {
             w.show()
         } else {
@@ -151,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
                                 withCompletionHandler h: @escaping (UNNotificationPresentationOptions) -> Void) {
+        // Present natively even while another profile's window is key; the click routes to
+        // the profile that created it.
         h([.banner, .sound])
     }
 
