@@ -246,3 +246,8 @@ kbd {
   pre, code { overflow-wrap: anywhere; }
   pre { max-width: 100%; overflow-x: auto; }
 }
+
+/* Touch-only devices have no keyboard: hide shortcut hints (not <kbd> inside rendered markdown). */
+@media (hover: none) and (pointer: coarse) {
+  kbd:not(.md kbd) { display: none; }
+}

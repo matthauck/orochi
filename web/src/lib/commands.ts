@@ -1,5 +1,6 @@
 // Central command registry: every action is a named command with an id; keys are just bindings (keymap.ts).
 
+import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
   api, cancelEditor, currentTask, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
@@ -191,7 +192,7 @@ export const COMMANDS: Command[] = [
   { id: 'palette.people', title: 'Find person…', category: 'Global', run: () => openPalette('people') },
   { id: 'cmdline.open', title: 'Command line', category: 'Global', hidden: true, run: () => openPalette('commands') },
   { id: 'palette.files', title: 'Find file in diff…', label: 'Find file', category: 'Global', when: inFileView, run: () => openPalette('files') },
-  { id: 'help.toggle', title: 'Show keybindings', category: 'Global', run: () => (ui.help = !ui.help) },
+  { id: 'help.toggle', title: 'Show keybindings', category: 'Global', when: () => !touchOnly(), run: () => { ui.help = !ui.help; } },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 
   ...(['inbox', 'prs', 'tasks', 'ignoring'] as ListMode[]).map(
@@ -414,6 +415,7 @@ export function runCommand(id: string): boolean {
 export const bindings: Binding[] = DEFAULT_BINDINGS;
 
 export function keysFor(id: string): string[] {
+  if (touchOnly()) return [];
   return bindings.filter((b) => b.command === id).map((b) => b.keys);
 }
 
@@ -422,6 +424,7 @@ export function keysFor(id: string): string[] {
  * unscoped binding, then the first one; always derived from the live table so hints cannot go stale.
  */
 export function keyHint(id: string): string {
+  if (touchOnly()) return '';
   const bs = bindings.filter((b) => b.command === id);
   const b = bs.find((x) => !x.scope) ?? bs[0];
   return b ? formatKeys(b.keys) : '';

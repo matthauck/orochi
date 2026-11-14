@@ -23,6 +23,7 @@
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
   import ThemeButton from './components/ThemeButton.svelte';
   import WhichKey from './components/WhichKey.svelte';
+  import { touchOnly } from './lib/touch';
 
   // The in-app find belongs to one view: leaving it (another task, tab, PR, Rules, Repos) closes the bar and clears the highlights.
   let lastView = '';
@@ -244,7 +245,7 @@
   </footer>
 </div>
 
-{#if which && which.items.length > 0}<WhichKey keys={which.keys} items={which.items} />{/if}
+{#if which && which.items.length > 0 && !touchOnly()}<WhichKey keys={which.keys} items={which.items} />{/if}
 {#if ui.palette.open}<Palette />{/if}
 {#if ui.help}<HelpOverlay />{/if}
 {#if ui.newTask.open}<NewTask />{/if}
