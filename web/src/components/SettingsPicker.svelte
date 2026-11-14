@@ -51,7 +51,7 @@
 
 <div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="modal narrow" role="dialog" aria-label="Set {fieldName(field)}" tabindex="-1" bind:this={box} {onkeydown}>
-    <h3>{fieldName(field)}</h3>
+    <div class="hd"><h3>{fieldName(field)}</h3><button class="ghost close-x" onclick={close} aria-label="Close">✕</button></div>
     <p class="dim t">{task?.title} · now {current?.value ?? "Claude Code default"} ({current?.source ?? '?'})</p>
     {#if field === 'model'}
       <input bind:this={input} bind:value={query} placeholder="alias or full model name" spellcheck="false" autocomplete="off" />

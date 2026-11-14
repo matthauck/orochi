@@ -546,4 +546,7 @@
   .empty .lead { font-size: var(--fs-md); color: var(--fg); }
   .empty .hint { font-size: var(--fs-sm); color: var(--fg-faint); max-width: 34ch; }
   .empty code { background: var(--ctl); padding: 0 4px; border-radius: var(--r-sm); }
+  @media (max-width: 800px), (hover: none) and (pointer: coarse) {
+    .fwrap input { min-height: 44px; }
+  }
 </style>

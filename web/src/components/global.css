@@ -59,6 +59,10 @@
   }
   .modal .row { flex-wrap: wrap; }
   .modal .row.end button, .modal .row > button { flex: 1; }
-  .close-x { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; min-width: 44px; padding: 0; font-size: 20px; line-height: 1; border-radius: var(--r-pill); }
 }
 @media (hover: none) and (pointer: coarse) { .modal .hint { display: none; } }
+/* Close button for sheets: phone width or any touch-only device (no Escape key). */
+.modal .hd { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+@media (max-width: 800px), (hover: none) and (pointer: coarse) {
+  .close-x { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; min-width: 44px; min-height: 44px; padding: 0; font-size: 20px; line-height: 1; border-radius: var(--r-pill); }
+}

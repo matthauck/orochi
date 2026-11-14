@@ -41,7 +41,7 @@
 
 <div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="modal narrow" role="dialog" aria-label="Snooze" tabindex="-1" bind:this={box} {onkeydown}>
-    <h3>Snooze</h3>
+    <div class="hd"><h3>Snooze</h3><button class="ghost close-x" onclick={close} aria-label="Close">✕</button></div>
     <p class="dim t">{label}</p>
     {#each options as o, i}
       <button class="opt" class:sel={i === sel} onmousemove={() => (sel = i)} onclick={() => choose(i)}>

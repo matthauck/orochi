@@ -336,7 +336,7 @@
     .head { padding-left: max(var(--sp-3), env(safe-area-inset-left)); padding-right: max(var(--sp-3), env(safe-area-inset-right)); }
     .tabs { padding: 0; }
     .tabs button { min-height: 44px; font-size: var(--fs-base); }
-    .actions button { min-height: 40px; }
+    .actions button { min-height: 44px; }
     .head { padding-top: var(--sp-1); padding-bottom: 0; }
     .head.tall { padding-bottom: var(--sp-1); }
     .chip { position: relative; min-height: 44px; display: inline-flex; align-items: center; padding: 0 6px; }
@@ -354,5 +354,8 @@
     .cluster { flex-wrap: wrap; }
     .tabs kbd { display: none; }
     .tabs button { flex: 1; }
+  }
+  @media (hover: none) and (pointer: coarse) {
+    .actions button { min-height: 44px; }
   }
 </style>

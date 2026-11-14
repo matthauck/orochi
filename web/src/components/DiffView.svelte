@@ -860,10 +860,16 @@
   @media (max-width: 800px) {
     .hide-sm { display: none; }
     .bar { padding: 2px var(--sp-3); gap: var(--sp-1) var(--sp-2); }
-    .bar button { min-height: 40px; }
-    .seg button { min-height: 36px; }
+    .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+    .seg::-webkit-scrollbar { display: none; }
+    .seg button { flex: none; white-space: nowrap; }
     .scroll { padding: 0 6px 6px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
     .scroll::before { height: 6px; }
     .seg button { padding: 3px 6px; font-size: var(--fs-sm); }
+  }
+  /* Touch targets: 44px on phones and touch-only devices. */
+  @media (max-width: 800px), (hover: none) and (pointer: coarse) {
+    .bar button, .seg button { min-height: 44px; }
+    .bar { row-gap: 0; }
   }
 </style>
