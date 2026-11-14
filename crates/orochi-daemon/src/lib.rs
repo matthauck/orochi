@@ -169,6 +169,7 @@ fn spawn_maintenance(state: Arc<AppState>) {
             let mut t = tokio::time::interval(Duration::from_secs(30));
             loop {
                 t.tick().await;
+                state.guard_tokens();
                 let mins = u64::from(state.config().idle_reap_minutes);
                 if mins > 0 {
                     state.reap_idle(Duration::from_secs(mins * 60)).await;
@@ -243,10 +244,14 @@ fn protected_paths(config: &Config, token_path: &Path) -> Vec<String> {
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let data_dir = config.data_dir();
+    let token_path = config.token_path();
+    // Before the directory is tightened: a loose one may have exposed the old token.
+    let (token, exposed) = auth::load_token_for_daemon(&token_path).context("token file")?;
+    if let Some(why) = exposed {
+        tracing::warn!("API token may have been exposed ({why}): replaced with a new one");
+    }
     auth::ensure_private_dir(&data_dir)
         .with_context(|| format!("data dir {}", data_dir.display()))?;
-    let token_path = config.token_path();
-    let token = auth::load_or_create_token(&token_path).context("token file")?;
     let store = Store::open(&config.db_path())
         .await
         .context("opening database")?;
@@ -297,7 +302,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ),
     }
     let state = AppState::new(config, store, harness, token, info);
-    auth::write_token(&agent_token_path, &state.agent_token).context("agent token file")?;
+    auth::write_token(&agent_token_path, &state.agent_token()).context("agent token file")?;
     {
         let mut tc = TmuxClaudeConfig::new(claude_cfg);
         tc.tmux_bin = state.config().tmux_bin.clone().into();

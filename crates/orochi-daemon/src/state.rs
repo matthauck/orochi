@@ -54,7 +54,8 @@ pub struct AppState {
     pub harness: Arc<dyn Harness>,
     /// Additional harnesses by name (`claude-tmux`); `harness` serves `claude`.
     pub(crate) extra_harnesses: Mutex<HashMap<String, Arc<dyn Harness>>>,
-    pub token: String,
+    /// The API token; read with [`AppState::token`], swapped when its file was exposed.
+    token: std::sync::RwLock<String>,
     pub info: DaemonInfo,
     pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
     pub(crate) waiters: Mutex<HashMap<PermissionId, oneshot::Sender<Resolution>>>,
@@ -127,7 +128,7 @@ pub struct AppState {
     pub(crate) claude_config_dir: Mutex<Option<std::path::PathBuf>>,
     /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
     /// so an agent cannot call `/api/*` (approve its own permissions, ...).
-    pub agent_token: String,
+    agent_token: std::sync::RwLock<String>,
     /// Running `!` shell commands.
     pub(crate) shell_runs: Mutex<HashMap<orochi_core::ShellRunId, crate::shell::ShellHandle>>,
     /// The user's login-shell environment, the base for agent sessions and `!` commands.
@@ -160,7 +161,7 @@ impl AppState {
             bus: EventBus::default(),
             harness,
             extra_harnesses: Mutex::new(HashMap::new()),
-            token,
+            token: std::sync::RwLock::new(token),
             info,
             sessions: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
@@ -190,7 +191,7 @@ impl AppState {
             task_commands: Mutex::new(HashMap::new()),
             claude_config_dir: Mutex::new(None),
             repo_commands: Mutex::new(HashMap::new()),
-            agent_token: crate::auth::random_token(),
+            agent_token: std::sync::RwLock::new(crate::auth::random_token()),
             shell_runs: Mutex::new(HashMap::new()),
             user_env: Arc::new(crate::userenv::UserEnv::new()),
             drain: Mutex::new(None),
@@ -198,6 +199,49 @@ impl AppState {
             shutdown: watch::channel(false).0,
             stop_requested: tokio::sync::Notify::new(),
         })
+    }
+
+    /// The API token (`/api/*` and `/internal/*`).
+    pub fn token(&self) -> String {
+        self.token.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The agent token (`/internal/*` only), handed to sessions as a file path.
+    pub fn agent_token(&self) -> String {
+        self.agent_token
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Check both token files (see [`crate::auth::guard_token_file`]): a missing one is
+    /// written back; one someone else may have read is replaced and the daemon switches to
+    /// the new token at once (clients holding the old one get 401 and must read it again).
+    /// Run at start and every few seconds.
+    pub fn guard_tokens(&self) {
+        let agent_path = self.info.data_dir.join("agent-token");
+        for (path, lock, what) in [
+            (&self.info.token_path, &self.token, "API token"),
+            (&agent_path, &self.agent_token, "agent token"),
+        ] {
+            let current = lock.read().unwrap_or_else(|e| e.into_inner()).clone();
+            match crate::auth::guard_token_file(path, &current) {
+                Ok(crate::auth::TokenGuard::Ok) => {}
+                Ok(crate::auth::TokenGuard::Rewritten) => {
+                    tracing::info!(
+                        "{what} file {} was missing or stale: rewritten",
+                        path.display()
+                    );
+                }
+                Ok(crate::auth::TokenGuard::Rotated { reason, token }) => {
+                    *lock.write().unwrap_or_else(|e| e.into_inner()) = token;
+                    tracing::warn!(
+                        "{what} may have been exposed ({reason}): replaced with a new one"
+                    );
+                }
+                Err(e) => tracing::warn!("checking the {what} file {} failed: {e}", path.display()),
+            }
+        }
     }
 
     /// Snapshot of the current config (cheap; never hold across a reload expectation).

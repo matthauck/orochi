@@ -144,6 +144,11 @@ impl AppState {
         task_id: &TaskId,
         command: &str,
     ) -> ApiResult<TranscriptEntry> {
+        if !self.config().shell.enabled {
+            return Err(ApiError::Conflict(
+                "shell commands are disabled ([shell] enabled = false)".into(),
+            ));
+        }
         let command = command.trim();
         if command.is_empty() {
             return Err(ApiError::BadRequest("command is empty".into()));

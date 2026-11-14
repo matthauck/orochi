@@ -338,6 +338,24 @@ async fn kill_stops_the_process_group_and_runs_are_concurrent() {
 }
 
 #[tokio::test]
+async fn can_be_turned_off() {
+    let e = setup(|c| c.shell.enabled = false).await;
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/shell"),
+            json!({"command": "echo hi"}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("disabled"),
+        "{v}"
+    );
+}
+
+#[tokio::test]
 async fn timeout_kills_it() {
     let e = setup(|c| c.shell.timeout_secs = 1).await;
     let repo = e.repo().await;

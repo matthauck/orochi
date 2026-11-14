@@ -276,10 +276,27 @@ pub struct HttpApprover {
     client: reqwest::Client,
     url: String,
     token: String,
+    /// Re-read before each request when set, so a token the daemon rotated (its file looked
+    /// exposed) is picked up by a long-lived `mcp-approve` without a restart.
+    token_file: Option<std::path::PathBuf>,
     session_id: String,
 }
 
 impl HttpApprover {
+    /// Reads the token from `token_file` now and before every request.
+    pub fn from_token_file(daemon_url: &str, token_file: &Path, session_id: String) -> Self {
+        let mut a = Self::new(daemon_url, read_token_file(token_file), session_id);
+        a.token_file = Some(token_file.to_path_buf());
+        a
+    }
+
+    fn token(&self) -> String {
+        match &self.token_file {
+            Some(p) => read_token_file(p),
+            None => self.token.clone(),
+        }
+    }
+
     pub fn new(daemon_url: &str, token: String, session_id: String) -> Self {
         Self {
             client: reqwest::Client::builder()
@@ -288,9 +305,16 @@ impl HttpApprover {
                 .unwrap_or_default(),
             url: format!("{}/internal/permissions", daemon_url.trim_end_matches('/')),
             token,
+            token_file: None,
             session_id,
         }
     }
+}
+
+fn read_token_file(p: &Path) -> String {
+    std::fs::read_to_string(p)
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default()
 }
 
 #[async_trait]
@@ -305,7 +329,7 @@ impl Approver for HttpApprover {
         let resp = self
             .client
             .post(&self.url)
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token())
             .json(&body)
             .send()
             .await
@@ -392,7 +416,7 @@ impl HttpApprover {
         let resp = self
             .client
             .post(self.url.replace("/internal/permissions", path))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token())
             .timeout(timeout)
             .json(&body)
             .send()
@@ -491,10 +515,12 @@ pub async fn mcp_approve(
     daemon_url: String,
     token_file: &Path,
 ) -> anyhow::Result<()> {
-    let token = std::fs::read_to_string(token_file)
-        .map(|t| t.trim().to_string())
-        .unwrap_or_default();
-    serve_stdio(Arc::new(HttpApprover::new(&daemon_url, token, session))).await?;
+    serve_stdio(Arc::new(HttpApprover::from_token_file(
+        &daemon_url,
+        token_file,
+        session,
+    )))
+    .await?;
     Ok(())
 }
 
@@ -531,10 +557,7 @@ pub async fn hook_permission(
     let mut raw = String::new();
     tokio::io::stdin().read_to_string(&mut raw).await?;
     let hook: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-    let token = std::fs::read_to_string(token_file)
-        .map(|t| t.trim().to_string())
-        .unwrap_or_default();
-    let approver = HttpApprover::new(&daemon_url, token, session);
+    let approver = HttpApprover::from_token_file(&daemon_url, token_file, session);
     let answer = if hook["tool_name"].is_string() {
         approver
             .approve(json!({

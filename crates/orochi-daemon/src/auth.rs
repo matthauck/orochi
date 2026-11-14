@@ -66,23 +66,104 @@ pub fn load_or_create_token(path: &Path) -> std::io::Result<String> {
     Ok(token)
 }
 
+/// Write `data` to `path` readable by the owner only. Written to a fresh temp file
+/// (`O_EXCL`, 0600, so a planted symlink is never followed) and renamed over `path`.
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    let tmp = path.with_extension(format!("tmp-{}", random_token().get(..8).unwrap_or("x")));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(data)
+        opts.mode(0o600);
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::File::create(path)?.write_all(data)
+    let res = opts
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    res
+}
+
+/// Why a token file (or its directory) may have been readable by someone else: a symlink or
+/// not a regular file, not owned by us, group/other permission bits, or a directory that is
+/// not ours or not private. `None`: protected (a missing file is not exposed).
+#[cfg(unix)]
+pub fn token_exposure(path: &Path) -> Option<String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if let Some(dir) = path.parent() {
+        if let Ok(m) = std::fs::symlink_metadata(dir) {
+            if m.uid() != me {
+                return Some(format!("{} is owned by uid {}", dir.display(), m.uid()));
+            }
+            let mode = m.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Some(format!("{} has mode {mode:o}", dir.display()));
+            }
+        }
+    }
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.file_type().is_file() {
+        return Some(format!("{} is not a regular file", path.display()));
+    }
+    if m.uid() != me {
+        return Some(format!("{} is owned by uid {}", path.display(), m.uid()));
+    }
+    let mode = m.permissions().mode() & 0o777;
+    (mode & 0o077 != 0).then(|| format!("{} has mode {mode:o}", path.display()))
+}
+
+#[cfg(not(unix))]
+pub fn token_exposure(_path: &Path) -> Option<String> {
+    None
+}
+
+/// What [`guard_token_file`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenGuard {
+    /// Protected and holding the current token.
+    Ok,
+    /// Missing or stale (not the current token) but never exposed: rewritten as is.
+    Rewritten,
+    /// Possibly read by someone else (the reason): a fresh token was written.
+    Rotated { reason: String, token: String },
+}
+
+/// Check the token file at `path` against the in-memory `current` token and repair it: a
+/// missing or stale file is rewritten with `current`; an exposed one (see [`token_exposure`])
+/// gets its directory tightened and a fresh token, which the caller must switch to.
+pub fn guard_token_file(path: &Path, current: &str) -> std::io::Result<TokenGuard> {
+    if let Some(reason) = token_exposure(path) {
+        let token = random_token();
+        let _ = std::fs::remove_file(path);
+        write_token(path, &token)?;
+        return Ok(TokenGuard::Rotated { reason, token });
+    }
+    match std::fs::read_to_string(path) {
+        Ok(t) if token_eq(t.trim(), current) => Ok(TokenGuard::Ok),
+        _ => {
+            write_token(path, current)?;
+            Ok(TokenGuard::Rewritten)
+        }
+    }
+}
+
+/// [`load_or_create_token`] for the daemon's start: a token whose file may have been read by
+/// someone else (see [`token_exposure`]) is replaced by a fresh one. Returns the token and
+/// the reason it was replaced.
+pub fn load_token_for_daemon(path: &Path) -> std::io::Result<(String, Option<String>)> {
+    if let Some(reason) = token_exposure(path) {
+        let token = random_token();
+        let _ = std::fs::remove_file(path);
+        write_token(path, &token)?;
+        return Ok((token, Some(reason)));
+    }
+    Ok((load_or_create_token(path)?, None))
 }
 
 /// Constant-time-ish comparison.
@@ -101,6 +182,9 @@ fn query_token(query: Option<&str>) -> Option<String> {
     })
 }
 
+/// The one route that accepts the token as `?token=` (the web client's WebSocket).
+const EVENTS_PATH: &str = "/api/events";
+
 pub async fn require_token(
     State(state): State<Arc<AppState>>,
     req: Request,
@@ -112,12 +196,18 @@ pub async fn require_token(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|s| s.trim().to_string());
-    let supplied = header.or_else(|| query_token(req.uri().query()));
+    // `?token=` only on the WebSocket upgrade, which browsers cannot give a header; anywhere
+    // else it would put the token in URLs (logs, history) for no reason.
+    let supplied = header.or_else(|| {
+        (req.uri().path() == EVENTS_PATH)
+            .then(|| query_token(req.uri().query()))
+            .flatten()
+    });
     match supplied {
-        Some(t) if token_eq(&t, &state.token) => Ok(next.run(req).await),
+        Some(t) if token_eq(&t, &state.token()) => Ok(next.run(req).await),
         // The agent token only opens `/internal/*` (hooks, MCP tools).
         Some(t)
-            if req.uri().path().starts_with("/internal/") && token_eq(&t, &state.agent_token) =>
+            if req.uri().path().starts_with("/internal/") && token_eq(&t, &state.agent_token()) =>
         {
             Ok(next.run(req).await)
         }
@@ -173,6 +263,49 @@ mod tests {
         // The token's parent is tightened too.
         load_or_create_token(&d.path().join("c/token")).unwrap();
         assert_eq!(mode(&d.path().join("c")), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exposed_token_files_are_rotated() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("data");
+        let p = dir.join("token");
+        let t = load_or_create_token(&p).unwrap();
+        assert_eq!(token_exposure(&p), None);
+        assert_eq!(guard_token_file(&p, &t).unwrap(), TokenGuard::Ok);
+        // Deleted, or overwritten while private: the current token is written back.
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(guard_token_file(&p, &t).unwrap(), TokenGuard::Rewritten);
+        assert_eq!(read_token(&p).unwrap(), t);
+        // World-readable file: a new token, 0600 again.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(token_exposure(&p).unwrap().contains("mode 644"));
+        let TokenGuard::Rotated { token, .. } = guard_token_file(&p, &t).unwrap() else {
+            panic!("not rotated")
+        };
+        assert_ne!(token, t);
+        assert_eq!(read_token(&p).unwrap(), token);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&p), 0o600);
+        // A loose directory counts too, and is tightened.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            guard_token_file(&p, &token).unwrap(),
+            TokenGuard::Rotated { .. }
+        ));
+        assert_eq!(mode(&dir), 0o700);
+        // A symlink is replaced, not followed.
+        let target = d.path().join("elsewhere");
+        std::fs::write(&target, "x").unwrap();
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(&target, &p).unwrap();
+        let (fresh, why) = load_token_for_daemon(&p).unwrap();
+        assert!(why.unwrap().contains("not a regular file"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "x");
+        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_file());
+        assert_eq!(read_token(&p).unwrap(), fresh);
     }
 
     #[test]

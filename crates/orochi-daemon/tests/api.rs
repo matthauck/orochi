@@ -272,6 +272,15 @@ async fn auth_and_errors() {
         .send()
         .await
         .unwrap();
+    // `?token=` only opens the WebSocket (`/api/events`), never plain requests.
+    assert_eq!(r.status(), 401);
+    let r = e
+        .http
+        .get(format!("{}/api/repos", e.base))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
     let r = e
         .http
@@ -1874,7 +1883,7 @@ async fn comments_flow() {
         .await
         .unwrap()
         .unwrap();
-    let agent = e.state.agent_token.clone();
+    let agent = e.state.agent_token();
     let reply = |sid: &str, cid: &str, resolve: bool| {
         let (http, url, agent) = (
             e.http.clone(),

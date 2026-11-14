@@ -112,6 +112,8 @@ impl Default for EnvConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
+    /// `false` turns `!` commands off: `POST /api/tasks/:id/shell` answers 409.
+    pub enabled: bool,
     /// A command still running after this many seconds is killed (status `timed_out`).
     pub timeout_secs: u64,
     /// Output kept per command (stdout and stderr together); beyond it the head and tail are
@@ -122,6 +124,7 @@ pub struct ShellConfig {
 impl Default for ShellConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             timeout_secs: 600,
             max_output_bytes: crate::shell::DEFAULT_OUTPUT_LIMIT as u64,
         }
@@ -569,6 +572,7 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## A command still running after timeout_secs is killed; output beyond max_output_bytes keeps
 ## its head and tail.
 # [shell]
+# enabled = true          # false: no `!` commands (agents can still run commands)
 # timeout_secs = 600
 # max_output_bytes = 262144
 

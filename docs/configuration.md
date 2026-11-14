@@ -175,6 +175,7 @@ A message starting with `!` in the web or TUI message box runs the rest as a she
 
 ```toml
 [shell]
+enabled = true             # false: `!` commands answer 409 (agents can still run commands)
 timeout_secs = 600         # killed after this long (status timed_out)
 max_output_bytes = 262144  # beyond this the head and tail are kept
 ```
