@@ -381,6 +381,7 @@
       aria-label={shellCmd !== null ? 'Shell command to run in the worktree' : running ? 'Queue a message for the agent' : 'Message the agent'}
       placeholder={running ? 'Queue a message (sent when the agent finishes)…' : 'Message the agent…'}
       spellcheck="true"
+      enterkeyhint={shellCmd !== null ? 'go' : 'send'}
     ></textarea>
     <div class="bar">
       <span class="hint">
