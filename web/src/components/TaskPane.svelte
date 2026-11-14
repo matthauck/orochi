@@ -89,6 +89,11 @@
     const ps = Object.values(store.permissions).filter((p) => p.task_id === task?.id);
     return !!task && ps.length > 0 && ps.every((p) => isQuestionTool(p.tool));
   });
+  // Phones: only the title row shows; everything else sits behind a toggle (collapsed per task view, not persisted).
+  let detailsOpen = $state(false);
+  $effect(() => { void task?.id; detailsOpen = false; });
+  const phone = () => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 800px)').matches;
+  function titleTap() { if (phone()) detailsOpen = !detailsOpen; }
   const hs = $derived(task ? taskHeadStatus(task, onlyQuestions ? task.pending_permissions : 0) : null);
 </script>
 
@@ -151,7 +156,7 @@
   </div>
 {:else}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
-    <div class="head tall">
+    <div class="head tall" class:open={detailsOpen}>
       <button class="ghost back" onclick={closePane} aria-label="Back to list">‹</button>
       <div class="main">
         <div class="r1">
@@ -161,8 +166,11 @@
                 maxlength="200" spellcheck="false" autocomplete="off" aria-label="Task title (Enter saves, Esc cancels)" />
             </div>
           {:else}
-            <h1 class="title">{task.title}</h1>
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+            <h1 class="title" onclick={titleTap}>{task.title}</h1>
           {/if}
+          <button type="button" class="ghost toggle" class:open={detailsOpen} onclick={() => (detailsOpen = !detailsOpen)} aria-expanded={detailsOpen}
+            aria-label={detailsOpen ? 'Hide task details' : 'Show task details'}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.5 8 10.5 12 6.5" /></svg></button>
           <div class="cluster">
             {#if linkedPr}
               <a class="prchip st-{linkedPr.draft ? 'draft' : linkedPr.state}" href={safeHref(linkedPr.html_url)} target="_blank" rel="noopener"
@@ -170,7 +178,7 @@
                 <i></i><span class="ref">{linkedPr.repo}#{linkedPr.number}</span><span class="go" aria-hidden="true">↗</span>
               </a>
             {/if}
-            <UsageMeter usage={task.usage} />
+            <span class="usageWide"><UsageMeter usage={task.usage} /></span>
             <div class="actions">
               {#if !task.done_at}
                 {#if task.agent_state === 'running'}
@@ -191,6 +199,7 @@
         <div class="meta">
           {#if hs}<span class="stat" title={hs.detail ?? hs.label}><i class="dot d-{hs.dot}" class:live={hs.live} aria-hidden="true"></i>{hs.label}</span>{/if}
           {#if planning}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
+          <span class="usageNarrow"><UsageMeter usage={task.usage} /></span>
           {#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}
           <span>{task.repo_name}</span>
           {#if task.branch}<span class="branch"><span class="mono" title={task.branch}>{task.branch}</span><button type="button" class="copy" class:copied={copiedBranch === task.branch} onclick={() => copyBranch(task.branch!)} title={copiedBranch === task.branch ? 'Copied' : 'Copy branch name'} aria-label={copiedBranch === task.branch ? 'Branch name copied' : 'Copy branch name'}>{#if copiedBranch === task.branch}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>{:else}<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7" /></svg>{/if}</button></span>{/if}
@@ -310,6 +319,7 @@
   .chip.own { color: var(--fg); }
   .chip.auto { color: var(--accent); font-weight: 600; }
   .chip.danger { color: var(--err); font-weight: 700; }
+  .toggle, .usageNarrow { display: none; }
   .actions { display: flex; gap: var(--sp-2); align-items: center; }
   .actions button.done { background: var(--ok-soft); color: var(--ok); }
   .actions button.done:hover { background: color-mix(in srgb, var(--ok) 24%, transparent); }
@@ -331,14 +341,15 @@
   .empty .hint { margin: 0; color: var(--fg-faint); font-size: var(--fs-sm); }
   .placeholder { padding: var(--sp-5); color: var(--fg-dim); max-width: var(--measure); }
   @media (max-width: 800px) {
-    .back { display: block; min-width: 44px; min-height: 44px; margin: 0 calc(-1 * var(--sp-2)) 0 calc(-1 * var(--sp-3)); font-size: 30px; padding: 0 var(--sp-2) 3px; }
+    /* A full 44x44 target (padding, not a bigger glyph), flush with the left edge (the head's own padding carries the safe-area inset). */
+    .back { display: grid; place-items: center; box-sizing: border-box; width: 44px; height: 44px; min-width: 44px; margin: 0 0 0 calc(-1 * var(--sp-3)); font-size: 24px; padding: 0 0 2px; }
     .back.prback { font-size: var(--fs-base); min-width: 0; margin: 0; }
     .head { padding-left: max(var(--sp-3), env(safe-area-inset-left)); padding-right: max(var(--sp-3), env(safe-area-inset-right)); }
     .tabs { padding: 0; }
     .tabs button { min-height: 44px; font-size: var(--fs-base); }
     .actions button { min-height: 44px; }
-    .head { padding-top: var(--sp-1); padding-bottom: 0; }
-    .head.tall { padding-bottom: var(--sp-1); }
+    .head { padding-top: 0; padding-bottom: 0; }
+    .head.tall { padding-bottom: 0; }
     .chip { position: relative; min-height: 44px; display: inline-flex; align-items: center; padding: 0 6px; }
     /* One scrollable line instead of a wrapped block: the transcript / diff below needs the height. */
     .meta { gap: 0 var(--sp-2); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: calc(-1 * var(--sp-3)); }
@@ -350,8 +361,21 @@
     .chip + .chip::before { margin-right: var(--sp-1); }
     .branch > .mono { max-width: 22ch; }
     .branch .copy { width: 32px; height: 32px; }
-    .r1 { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
-    .cluster { flex-wrap: wrap; }
+    /* Slim header: collapsed it is just back, one-line title and a toggle; the rest opens below. */
+    .r1 { flex-wrap: wrap; align-items: center; gap: 0 var(--sp-1); }
+    .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; cursor: pointer; }
+    .title.editing { white-space: normal; overflow: visible; }
+    .toggle { display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; margin: 0 calc(-1 * var(--sp-2)) 0 0; color: var(--fg-dim); }
+    .toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+    .toggle.open svg { transform: rotate(180deg); }
+    .cluster { display: contents; }
+    .usageWide { display: none; }
+    .usageNarrow { display: inline-flex; }
+    .actions { flex-basis: 100%; }
+    .head:not(.open) .cluster > :global(*), .head:not(.open) .meta, .head:not(.open) .detail { display: none; }
+    .head.open .meta { flex-wrap: wrap; overflow: visible; margin-top: 0; gap: 2px var(--sp-2); }
+    .head.open .detail { white-space: normal; }
+    .head.open .prchip { margin: var(--sp-1) 0; }
     .tabs kbd { display: none; }
     .tabs button { flex: 1; }
   }
