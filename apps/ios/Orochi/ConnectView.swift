@@ -7,71 +7,81 @@ struct ConnectView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch model.state {
-                    case .failed(let error):
-                        failure(error)
-                    default:
-                        progress
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
+            Spacer(minLength: 24)
+            switch model.state {
+            case .failed(let error):
+                failure(error)
+            default:
+                progress
             }
-            Divider()
-            HStack {
-                Button("Hosts") { model.closeSession() }
-                Spacer()
-                if case .failed = model.state, model.session != .demo {
-                    Button("Edit host") {
-                        if let p = model.activeProfile { model.editor = ProfileDraft(profile: p, isNew: false) }
-                    }
-                    Button("Try again") { model.retry() }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-            .padding()
+            Spacer(minLength: 24)
+            actions
         }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var name: String {
         model.session == .demo ? "the demo" : (model.activeProfile?.name ?? "host")
     }
 
-    @ViewBuilder private var progress: some View {
-        HStack(spacing: 12) {
-            ProgressView()
+    private var progress: some View {
+        VStack(spacing: 14) {
+            ProgressView().controlSize(.large)
             Text("Connecting to \(name)").font(.title3.weight(.semibold))
-        }
-        if case .connecting(let p?) = model.state {
-            Text("Step \(p.step) of \(p.steps)").font(.subheadline).foregroundStyle(.secondary)
-            ForEach(1...max(p.steps, 1), id: \.self) { i in
-                HStack(spacing: 8) {
-                    Image(systemName: i < p.step ? "checkmark.circle.fill" : (i == p.step ? "circle.dotted" : "circle"))
-                        .foregroundStyle(i <= p.step ? Color.accentColor : Color.secondary)
-                    Text(i == p.step ? p.text : "").font(.callout)
-                }
-                .opacity(i == p.step || i < p.step ? 1 : 0.5)
+            let step: TunnelProgress? = if case .connecting(let p?) = model.state { p } else { nil }
+            Text(step?.text ?? "Starting…")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .contentTransition(.opacity)
+                .animation(.default, value: step?.step)
+            if let step {
+                ProgressView(value: Double(step.step), total: Double(max(step.steps, 1)))
+                    .frame(maxWidth: 160)
+                    .animation(.default, value: step.step)
             }
-        } else if model.session != .demo {
-            Text("Starting").font(.subheadline).foregroundStyle(.secondary)
         }
+        .multilineTextAlignment(.center)
     }
 
-    @ViewBuilder private func failure(_ error: TunnelError) -> some View {
-        Image(systemName: "exclamationmark.triangle.fill")
-            .font(.largeTitle)
-            .foregroundStyle(.orange)
-        Text(error.title).font(.title2.weight(.semibold))
-        Text(error.hint).foregroundStyle(.secondary)
-        if !error.detail.isEmpty {
-            Text(error.detail)
-                .font(.footnote.monospaced())
-                .textSelection(.enabled)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    private func failure(_ error: TunnelError) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(.orange)
+            Text(error.title).font(.title3.weight(.semibold))
+            Text(error.hint).font(.subheadline).foregroundStyle(.secondary)
+            if !error.detail.isEmpty {
+                Text(error.detail)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(6)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    @ViewBuilder private var actions: some View {
+        if case .failed = model.state {
+            VStack(spacing: 10) {
+                if model.session != .demo {
+                    Button { model.retry() } label: { Text("Try again").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                    Button("Edit host") {
+                        if let p = model.activeProfile { model.editor = ProfileDraft(profile: p, isNew: false) }
+                    }
+                    .frame(minHeight: 44)
+                }
+                Button("Hosts") { model.closeSession() }.frame(minHeight: 44)
+            }
+        } else {
+            Button("Cancel") { model.closeSession() }.frame(minHeight: 44)
         }
     }
 }

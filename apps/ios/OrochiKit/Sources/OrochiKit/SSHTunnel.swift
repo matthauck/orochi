@@ -106,23 +106,23 @@ public final class SSHTunnel: @unchecked Sendable {
         defer { authenticated.fail(TunnelError.closed) }  // no-op once completed; avoids a leaked promise
         do {
             // 1. TCP + SSH key exchange + host key check.
-            report(1, "Connecting to \(host)")
+            report(1, "Opening the SSH connection")
             let hostKeyDelegate = PinnedHostKeyDelegate(trusted: profile.trustedHostKey, box: box)
             let p = try await connect(loop: loop, hostKeyDelegate: hostKeyDelegate, authenticated: authenticated, box: box)
             parent = p
 
             // 2. User auth.
-            report(2, "Signing in to \(host)")
+            report(2, "Signing in with the device key")
             try await Self.withTimeout(authenticated.futureResult, loop: loop, "Signing in to \(host)").get()
             try checkCurrent(gen)
 
             // 3. Token.
-            report(3, "Reading the daemon's token on \(host)")
+            report(3, "Reading the daemon's token")
             let token = try await readToken(parent: p, loop: loop)
             try checkCurrent(gen)
 
             // 4. Local listener and health check.
-            report(4, "Waiting for the orochi daemon on \(host)")
+            report(4, "Checking the daemon")
             let l = try await listen(parent: p, loop: loop)
             listener = l
             let port = l.localAddress?.port ?? localPort

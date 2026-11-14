@@ -237,7 +237,7 @@ final class AppModel {
                 do {
                     key = try self.loadDeviceKey()
                 } catch {
-                    throw TunnelError.connectFailed("Device key: \(error.localizedDescription)")
+                    throw TunnelError.deviceKey(String(describing: error))
                 }
                 // Serve the bundled web client locally; only /api/* goes through the tunnel.
                 let webRoot = Bundle.main.url(forResource: "web", withExtension: nil)

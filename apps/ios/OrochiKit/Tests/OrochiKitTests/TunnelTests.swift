@@ -55,7 +55,7 @@ final class TunnelTests: XCTestCase {
         XCTAssertEqual(normalizedHostKey(ep.hostKey), normalizedHostKey(ssh.hostKeyOpenSSH))
         XCTAssertTrue(t.isConnected)
         XCTAssertEqual(steps.all.map(\.step), [1, 2, 3, 4])
-        XCTAssertEqual(steps.all.first?.text, "Connecting to 127.0.0.1")
+        XCTAssertEqual(steps.all.first?.text, "Opening the SSH connection")
         let body = try await get(ep.url, "hello")
         XCTAssertEqual(body, "echo:/hello")
         await t.stop()
