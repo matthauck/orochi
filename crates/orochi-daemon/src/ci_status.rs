@@ -2,16 +2,19 @@
 //! optionally waiting for it to settle, so an agent that just pushed can act on the result in the
 //! same turn instead of ending it and waiting for a wake-up message.
 //!
-//! Reads the mirrored PR detail (the forge poller and octobot hints keep it fresh) and, while
-//! waiting, nudges a targeted refresh of the PR every [`NUDGE_EVERY`] so a missed hint cannot
-//! stall the wait until the next full poll.
+//! Reads the mirrored PR detail. While the forge's octobot stream is connected its hints keep
+//! that fresh, so the wait only watches the store. Without the stream, it requests a targeted
+//! refresh of the PR every [`NUDGE_EVERY`] instead of waiting for the next full poll. A PR not
+//! mirrored yet is fetched by number once either way: hints only refresh PRs orochi already
+//! has.
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::webhook::Target;
-use orochi_core::{PrKey, SessionId, TaskId};
+use orochi_core::{PrKey, Repo, SessionId, TaskId};
 use orochi_forge::{CheckStatus, ChecksConclusion, PrDetail, PrState};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -50,11 +53,7 @@ impl AppState {
             .as_deref()
             .and_then(|f| f.split_once('/'))
             .ok_or_else(|| ApiError::Conflict("the task's repo has no owner/name".into()))?;
-        let forge = repo
-            .forge_id
-            .clone()
-            .or_else(|| self.forge_runtimes().first().map(|f| f.cfg.id.clone()))
-            .ok_or_else(|| ApiError::Conflict("no forge is configured".into()))?;
+        let forge = self.ci_forge(&repo, owner)?;
         let key = PrKey::new(&forge, owner, name, number);
 
         let wait = wait.min(MAX_WAIT);
@@ -76,31 +75,48 @@ impl AppState {
                     return Ok(render(d, settled, on_sha, waited));
                 }
             } else if waited >= wait.max(MIRROR_GRACE) {
-                return Err(ApiError::NotFound(
-                    "orochi has not mirrored this PR yet; try again shortly".into(),
-                ));
+                let host = self
+                    .forge_runtime(&forge)
+                    .map(|rt| rt.cfg.host.clone())
+                    .unwrap_or_default();
+                return Err(ApiError::NotFound(format!(
+                    "orochi has not mirrored PR #{number} after {}s: forge {forge:?} ({host}) \
+                     did not return it. If the PR is on another host, configure a forge for it; \
+                     otherwise try again shortly",
+                    waited.as_secs()
+                )));
             }
-            if last_nudge.is_none_or(|t| t.elapsed() >= NUDGE_EVERY) {
+            let octobot = self
+                .forge_runtime(&forge)
+                .is_some_and(|rt| rt.octobot_live.load(Ordering::Relaxed));
+            if nudge_due(octobot, detail.is_some(), last_nudge.map(|t| t.elapsed())) {
                 last_nudge = Some(Instant::now());
-                // A PR that is not mirrored yet is fetched like one that was just opened;
-                // hints about other PRs we do not track are dropped.
-                let (event, action) = if detail.is_some() {
-                    ("check_suite", "completed")
-                } else {
-                    ("pull_request", "opened")
-                };
-                if let Some(rt) = self.forge_runtime(&forge) {
-                    self.queue_forge_refresh(
-                        &forge,
-                        Target {
-                            host: Some(rt.cfg.host.clone()),
-                            owner: owner.to_string(),
-                            repo: name.to_string(),
-                            numbers: vec![number],
-                            event: event.into(),
-                            action: action.into(),
-                        },
-                    );
+                match &detail {
+                    // Mirrored: refetch it like a finished check suite (coalesced with hints).
+                    Some(_) => {
+                        if let Some(rt) = self.forge_runtime(&forge) {
+                            self.queue_forge_refresh(
+                                &forge,
+                                Target {
+                                    host: Some(rt.cfg.host.clone()),
+                                    owner: owner.to_string(),
+                                    repo: name.to_string(),
+                                    numbers: vec![number],
+                                    event: "check_suite".into(),
+                                    action: "completed".into(),
+                                },
+                            );
+                        }
+                    }
+                    // Not mirrored: fetch it by number. A hint (octobot's included) would only
+                    // start a full poll, whose searches lag behind new PRs and miss ones that do
+                    // not involve the user (pushed under another identity).
+                    None => {
+                        let state = self.clone();
+                        let (forge, pr) =
+                            (forge.clone(), orochi_forge::PrRef::new(owner, name, number));
+                        tokio::spawn(async move { state.fetch_pr_now(&forge, pr).await });
+                    }
                 }
             }
             let nap = POLL_EVERY.min(wait.saturating_sub(waited).max(Duration::from_millis(200)));
@@ -129,6 +145,37 @@ impl AppState {
                 return Ok(v);
             }
         }
+    }
+
+    /// The id of the forge that mirrors `repo`'s PRs: the repo's own, else the one serving its
+    /// remote's host. Without one the PR is never mirrored, so waiting would only run out the
+    /// clock: say which forge is missing and how to check CI instead.
+    fn ci_forge(&self, repo: &Repo, owner: &str) -> ApiResult<String> {
+        if let Some(rt) = repo
+            .forge_id
+            .as_deref()
+            .and_then(|id| self.forge_runtime(id))
+        {
+            if !rt.cfg.is_excluded(owner) {
+                return Ok(rt.cfg.id.clone());
+            }
+        } else if let Some(rt) = self.forge_for_repo(repo) {
+            return Ok(rt.cfg.id.clone());
+        }
+        let host = orochi_git::parse_remote_url(&repo.remote_url)
+            .map(|s| s.host)
+            .unwrap_or_else(|_| repo.remote_url.clone());
+        let why = match self.forge_runtimes().as_slice() {
+            [] => "no forge is configured".to_string(),
+            rts => match rts.iter().find(|r| r.cfg.is_excluded(owner)) {
+                Some(rt) => format!("forge {:?} excludes owner {owner:?}", rt.cfg.id),
+                None => format!("no configured forge serves {host}"),
+            },
+        };
+        Err(ApiError::Conflict(format!(
+            "{why}, so orochi does not mirror this PR and cannot report its CI; check it with \
+             the forge's own tools instead (e.g. `gh pr checks`)"
+        )))
     }
 
     async fn mirrored_pr(&self, key: &PrKey) -> ApiResult<Option<PrDetail>> {
@@ -239,6 +286,16 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, waited: Duration) -> Value 
     })
 }
 
+/// Whether the wait should ask the forge for the PR now (`since_last`: time since it last did).
+/// With octobot connected, hints keep a mirrored PR fresh: only a PR the mirror does not have
+/// is fetched, once. Without it, the PR is refreshed every [`NUDGE_EVERY`].
+fn nudge_due(octobot: bool, mirrored: bool, since_last: Option<Duration>) -> bool {
+    match since_last {
+        None => !octobot || !mirrored,
+        Some(t) => !octobot && t >= NUDGE_EVERY,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +309,23 @@ mod tests {
         d
     }
     const S: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn octobot_hints_replace_polling_except_for_an_unmirrored_pr() {
+        let later = Some(NUDGE_EVERY);
+        let soon = Some(NUDGE_EVERY - S);
+        // octobot connected: a mirrored PR is left to its hints; one it lacks is fetched once.
+        assert!(!nudge_due(true, true, None));
+        assert!(!nudge_due(true, true, later));
+        assert!(nudge_due(true, false, None));
+        assert!(!nudge_due(true, false, later));
+        // Not connected: refresh at once, then every NUDGE_EVERY.
+        for mirrored in [true, false] {
+            assert!(nudge_due(false, mirrored, None));
+            assert!(!nudge_due(false, mirrored, soon));
+            assert!(nudge_due(false, mirrored, later));
+        }
+    }
 
     #[test]
     fn settles_on_a_terminal_result_for_the_pushed_commit_only() {

@@ -2547,3 +2547,85 @@ async fn pr_pushed_under_another_branch_name_is_linked_by_its_head_commit() {
     send_and_wait_turns(&e, &tid, 3).await;
     assert_eq!(task_pr(&e, &tid).await, 8);
 }
+
+#[tokio::test]
+async fn ci_status_names_a_missing_forge_instead_of_waiting() {
+    let e = setup().await;
+    // Two forges, neither on the repo's host: none mirrors its PRs (with one forge, a repo
+    // on an unknown host falls back to it).
+    e.state.register_forge(
+        ForgeConfig {
+            id: "ghe".into(),
+            host: "ghe.example.com".into(),
+            ..ForgeConfig::default()
+        },
+        connector(FakeForge::new("me")),
+    );
+    let session = task_with_pr(&e, 5).await;
+    let started = std::time::Instant::now();
+    let (st, v) = e
+        .post(
+            "/internal/ci-status",
+            json!({"session_id": session, "wait_secs": 30}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    let msg = v.to_string();
+    assert!(msg.contains("no configured forge serves local"), "{v}");
+    assert!(msg.contains("gh pr checks"), "{v}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// A task on the registered repo, linked to its PR `number`; the id of its session.
+async fn task_with_pr(e: &Env, number: u64) -> String {
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": rid, "prompt": "ship it"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = orochi_core::TaskId(t["id"].as_str().unwrap().to_string());
+    let store = &e.state.store;
+    let mut session = None;
+    for _ in 0..200 {
+        session = store.latest_session_for_task(&tid).await.unwrap();
+        if session.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    store
+        .update_task(
+            &tid,
+            &orochi_store::TaskPatch {
+                pr_number: Some(Some(number)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    session.expect("a session").id.0
+}
+
+#[tokio::test]
+async fn ci_status_fetches_its_pr_when_searches_miss_it() {
+    let e = setup().await;
+    // Opened under another identity: no search of the user's finds it, so only a fetch by
+    // number can mirror it.
+    e.forge.set_pr(sample_pr(
+        PrRef::new("origin", "proj", 9),
+        "some-bot",
+        Utc::now(),
+    ));
+    let session = task_with_pr(&e, 9).await;
+    let started = std::time::Instant::now();
+    let (st, v) = e
+        .post(
+            "/internal/ci-status",
+            json!({"session_id": session, "wait_secs": 0}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["pr"], "origin/proj#9", "{v}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}

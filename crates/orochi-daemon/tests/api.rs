@@ -3849,6 +3849,30 @@ async fn ci_status_needs_a_live_session_with_a_pr() {
         .await;
     assert_eq!(st, 409, "{v}");
     assert!(v.to_string().contains("no pull request"), "{v}");
+    // A PR but no forge to mirror it: say so at once instead of waiting for a mirror that
+    // never comes.
+    e.store
+        .update_task(
+            &TaskId(tid.clone()),
+            &orochi_store::TaskPatch {
+                pr_number: Some(Some(7)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let (st, v) = e
+        .post(
+            "/internal/ci-status",
+            json!({"session_id": session.id, "wait_secs": 30}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    let msg = v.to_string();
+    assert!(msg.contains("no forge is configured"), "{v}");
+    assert!(msg.contains("gh pr checks"), "{v}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 fn working_turn() -> Vec<HarnessEvent> {
