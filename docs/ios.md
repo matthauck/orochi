@@ -61,7 +61,7 @@ connect; if the host was reinstalled, use Forget host key in the host's settings
 | Token command | the CLI's | Remote command printing the token (needed when `orochi` is not on the login shell's PATH) |
 
 The web client's "Switch to profile" palette commands switch hosts, and "Edit profiles…" goes
-back to the host list (`window.__orochiHost.app` is `"ios"`).
+back to the host list (`window.__orochiHost.app` is `"ios"`). The web view runs edge to edge with no native bar; on iOS the web top bar starts with a host button (the profile name) that does the same. A native banner appears over it only while the tunnel is reconnecting or has failed.
 
 ## Demo mode
 

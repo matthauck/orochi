@@ -339,7 +339,7 @@
     .actions button { min-height: 40px; }
     .head { padding-top: var(--sp-1); padding-bottom: 0; }
     .head.tall { padding-bottom: var(--sp-1); }
-    .chip { position: relative; min-height: 30px; display: inline-flex; align-items: center; padding: 0 6px; }
+    .chip { position: relative; min-height: 44px; display: inline-flex; align-items: center; padding: 0 6px; }
     /* One scrollable line instead of a wrapped block: the transcript / diff below needs the height. */
     .meta { gap: 0 var(--sp-2); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: calc(-1 * var(--sp-3)); }
     .meta::-webkit-scrollbar { display: none; }

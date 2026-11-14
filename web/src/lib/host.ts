@@ -36,6 +36,8 @@ const host: Host | null = readHost();
 
 /** The current profile name, or null without the bridge. */
 export const hostProfile = (): string | null => host?.profile ?? null;
+/** Which native app embeds us ('macos' | 'ios'), or null in a plain browser. */
+export const hostApp = (): Host['app'] | null => host?.app ?? null;
 /** All profiles the host knows (empty without the bridge). */
 export const hostProfiles = (): HostProfile[] => host?.profiles ?? [];
 

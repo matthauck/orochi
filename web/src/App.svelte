@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { closeFind, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
-  import { hostProfile } from './lib/host';
+  import { editProfiles, hostApp, hostProfile } from './lib/host';
   import { activeScopes, bindings, inDomFindView, REGISTRY, shortLabel } from './lib/commands';
   import { isTextFieldCtrlKey } from './lib/lineedit';
   import { nextKeys, normalizeKey, SequenceMatcher, type NextKey } from './lib/keymap';
@@ -204,12 +204,17 @@
 <div class="app" class:show-pane={ui.mobilePane} class:list-hidden={ui.listHidden} class:dragging
   style:--list-w={ui.listW ? `min(${ui.listW}px, 60vw)` : undefined}>
   <header class="topbar">
+    {#if hostApp() === 'ios' && hostProfile()}
+      <button class="ghost host-chip" onclick={editProfiles} title="Back to the host list" aria-label={`Host ${hostProfile()}. Back to the host list`}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg><span>{hostProfile()}</span>
+      </button>
+    {/if}
     <button class="ghost sidebar-toggle" class:on={!ui.listHidden} onclick={() => setListHidden(!ui.listHidden)}
       title={ui.listHidden ? 'Show the list (⌘B)' : 'Hide the list (⌘B)'} aria-label={ui.listHidden ? 'Show the list' : 'Hide the list'} aria-pressed={!ui.listHidden}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" /><path d="M6 3v10" />{#if !ui.listHidden}<path class="fill" d="M2.5 3.5h3v9h-3z" />{/if}</svg>
     </button>
     <span class="logo">orochi</span>
-    {#if hostProfile() && hostProfile() !== 'local'}<span class="chip profile" title={`Connected through profile ${hostProfile()}`}>{hostProfile()}</span>{/if}
+    {#if hostApp() !== 'ios' && hostProfile() && hostProfile() !== 'local'}<span class="chip profile" title={`Connected through profile ${hostProfile()}`}>{hostProfile()}</span>{/if}
     {#if mock}<span class="chip warn" title="In-memory fake backend">mock</span>{/if}
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
@@ -298,6 +303,9 @@
   .sidebar-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
   .sidebar-toggle svg .fill { fill: currentColor; stroke: none; opacity: 0.35; }
   .sidebar-toggle:hover { color: var(--fg-title); }
+  .host-chip { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; max-width: 9.5rem; padding: 0 var(--sp-2) 0 2px; margin-left: -4px; color: var(--accent); font-weight: 600; }
+  .host-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .host-chip svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .logo { font-weight: 650; font-size: var(--fs-md); letter-spacing: 0.02em; color: var(--fg-title); margin-right: var(--sp-1); }
   .conn { width: 7px; height: 7px; border-radius: 50%; background: var(--err); }
   .conn.ok { background: var(--ok); }

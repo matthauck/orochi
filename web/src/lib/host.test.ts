@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { editProfiles, openProfile, parseHost, profileCommands } from './host';
+import { editProfiles, hostApp, openProfile, parseHost, profileCommands } from './host';
 
 const good = { app: 'macos', profile: 'devbox', profiles: [{ name: 'local', kind: 'local' }, { name: 'devbox', kind: 'ssh' }, { name: 'ci', kind: 'url' }] };
 
@@ -45,5 +45,11 @@ describe('postMessage', () => {
     expect(() => { openProfile('x'); editProfiles(); }).not.toThrow();
     vi.stubGlobal('window', { webkit: { messageHandlers: { orochiHost: { postMessage: () => { throw new Error('boom'); } } } } });
     expect(() => openProfile('x')).not.toThrow();
+  });
+});
+
+describe('hostApp', () => {
+  it('is null without the bridge', () => {
+    expect(hostApp()).toBeNull();
   });
 });
