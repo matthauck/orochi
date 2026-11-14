@@ -1,0 +1,5 @@
+// Shared build settings. Put your own team and bundle id in Local.xcconfig (git-ignored).
+PRODUCT_BUNDLE_IDENTIFIER = dev.orochi.ios
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

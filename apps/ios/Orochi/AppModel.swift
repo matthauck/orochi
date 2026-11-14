@@ -1,0 +1,351 @@
+import Foundation
+import Observation
+import OrochiKit
+import SwiftUI
+
+enum ConnectionState: Equatable {
+    case idle
+    case connecting(TunnelProgress?)
+    case connected(TunnelEndpoint)
+    case reconnecting
+    case failed(TunnelError)
+}
+
+/// What the app is showing: a host's daemon, or the bundled demo. nil = the host list.
+enum Session: Equatable {
+    case host(UUID)
+    case demo
+}
+
+struct ProfileDraft: Identifiable {
+    let id = UUID()
+    var profile: HostProfile
+    var isNew: Bool
+}
+
+struct PendingTrust: Identifiable {
+    var id: UUID { profileID }
+    let profileID: UUID
+    let profileName: String
+    let hostKey: String
+    var fingerprint: String { HostKeyFingerprint.sha256(openSSH: hostKey) ?? hostKey }
+}
+
+@MainActor @Observable
+final class AppModel {
+    var profiles: [HostProfile] {
+        didSet { Self.saveProfiles(profiles) }
+    }
+    var lastProfileID: UUID? {
+        didSet { UserDefaults.standard.set(lastProfileID?.uuidString, forKey: Self.lastKey) }
+    }
+    var session: Session?
+    var state: ConnectionState = .idle
+    var webHost: DaemonWebHost?
+    var editor: ProfileDraft?
+    var pendingTrust: PendingTrust?
+    var alertMessage: String?
+    private(set) var deviceKey: DeviceKey?
+
+    @ObservationIgnored private var tunnel: SSHTunnel?
+    @ObservationIgnored private var demoServer: StaticFileServer?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var stopTask: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var isActive = true
+    @ObservationIgnored private var loopRunning = false
+    @ObservationIgnored private var attempting = false
+
+    private static let profilesKey = "hostProfiles"
+    private static let lastKey = "lastProfileID"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.profilesKey),
+           let list = try? JSONDecoder().decode([HostProfile].self, from: data) {
+            profiles = list
+        } else {
+            profiles = []
+        }
+        lastProfileID = UserDefaults.standard.string(forKey: Self.lastKey).flatMap(UUID.init(uuidString:))
+    }
+
+    private static func saveProfiles(_ list: [HostProfile]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: profilesKey)
+        }
+    }
+
+    var lastProfile: HostProfile? {
+        lastProfileID.flatMap { id in profiles.first { $0.id == id } }
+    }
+
+    var activeProfile: HostProfile? {
+        if case .host(let id)? = session { return profiles.first { $0.id == id } }
+        return nil
+    }
+
+    // MARK: Profiles
+
+    func newDraft() -> ProfileDraft {
+        ProfileDraft(profile: HostProfile(name: "", host: "", user: ""), isNew: true)
+    }
+
+    func save(_ draft: ProfileDraft, profile: HostProfile) {
+        if let i = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[i] = profile
+        } else {
+            profiles.append(profile)
+        }
+    }
+
+    func delete(_ profile: HostProfile) {
+        if session == .host(profile.id) { closeSession() }
+        profiles.removeAll { $0.id == profile.id }
+        if lastProfileID == profile.id { lastProfileID = nil }
+    }
+
+    // MARK: Device key
+
+    /// Loads (or creates) the device key on first use. Never called at launch.
+    func loadDeviceKey() throws -> DeviceKey {
+        if let deviceKey { return deviceKey }
+        let key = try DeviceKeyStore.loadOrCreate(storage: KeychainKeyStorage())
+        deviceKey = key
+        return key
+    }
+
+    // MARK: Sessions
+
+    func open(_ profile: HostProfile) {
+        teardown()
+        session = .host(profile.id)
+        lastProfileID = profile.id
+        connect()
+    }
+
+    func openProfile(named name: String) {
+        if let p = profiles.first(where: { $0.name == name }) { open(p) }
+    }
+
+    func closeSession() {
+        teardown()
+        session = nil
+    }
+
+    /// Try again after a failure (or the user trusting a host key).
+    func retry() {
+        if case .host? = session { connect() }
+    }
+
+    func trustPending() {
+        guard let pending = pendingTrust,
+              let i = profiles.firstIndex(where: { $0.id == pending.profileID }) else { return }
+        profiles[i].trustedHostKey = pending.hostKey
+        pendingTrust = nil
+        retry()
+    }
+
+    func startDemo() {
+        guard let root = Bundle.main.url(forResource: "web", withExtension: nil) else {
+            alertMessage = "The web client is not bundled in this build. Run `make web`, then rebuild the app."
+            return
+        }
+        teardown()
+        session = .demo
+        state = .connecting(nil)
+        generation += 1
+        let gen = generation
+        task = Task { [weak self] in
+            guard let self else { return }
+            await self.stopTask?.value
+            guard gen == self.generation else { return }
+            let server = StaticFileServer(root: root, port: demoPort)
+            self.demoServer = server
+            do {
+                let url = try await server.start()
+                guard gen == self.generation else { return }
+                let host = self.makeWebHost()
+                host.apply(.init(origin: url, token: nil, profileName: "demo", profileNames: ["demo"], mock: true))
+                self.webHost = host
+                self.state = .idle
+            } catch {
+                guard gen == self.generation else { return }
+                self.closeSession()
+                self.alertMessage = "Could not start the demo: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: Connect
+
+    private func connect() {
+        guard case .host(let id)? = session, let profile = profiles.first(where: { $0.id == id }) else { return }
+        generation += 1
+        let gen = generation
+        task?.cancel()
+        state = .connecting(nil)
+        task = Task { [weak self] in
+            guard let self else { return }
+            await self.stopTask?.value
+            guard gen == self.generation else { return }
+            do {
+                let key: DeviceKey
+                do {
+                    key = try self.loadDeviceKey()
+                } catch {
+                    throw TunnelError.connectFailed("Device key: \(error.localizedDescription)")
+                }
+                let tunnel = SSHTunnel(profile: profile, key: key)
+                self.armDrop(tunnel, gen)
+                self.tunnel = tunnel
+                let endpoint = try await tunnel.start { progress in
+                    Task { @MainActor [weak self] in self?.setProgress(progress, gen) }
+                }
+                guard gen == self.generation else { return }
+                self.didConnect(endpoint, profile: profile)
+            } catch {
+                guard gen == self.generation else { return }
+                self.fail(error, profile: profile)
+            }
+        }
+    }
+
+    private func setProgress(_ p: TunnelProgress, _ gen: Int) {
+        guard gen == generation, case .connecting = state else { return }
+        state = .connecting(p)
+    }
+
+    private func armDrop(_ tunnel: SSHTunnel, _ gen: Int) {
+        tunnel.onDrop = { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleDrop(gen) }
+        }
+    }
+
+    private func handleDrop(_ gen: Int) {
+        guard gen == generation, case .connected = state else { return }
+        state = .reconnecting
+        reconnect(immediately: false)
+    }
+
+    private func didConnect(_ endpoint: TunnelEndpoint, profile: HostProfile) {
+        state = .connected(endpoint)
+        let config = DaemonWebHost.Config(
+            origin: endpoint.url, token: endpoint.token, profileName: profile.name,
+            profileNames: profiles.map(\.name), mock: false)
+        if let webHost {
+            webHost.apply(config)
+        } else {
+            let host = makeWebHost()
+            host.apply(config)
+            webHost = host
+        }
+    }
+
+    private func makeWebHost() -> DaemonWebHost {
+        let host = DaemonWebHost()
+        host.onOpenProfile = { [weak self] name in self?.openProfile(named: name) }
+        host.onEditProfiles = { [weak self] in self?.closeSession() }
+        return host
+    }
+
+    private func fail(_ error: Error, profile: HostProfile) {
+        let te = error as? TunnelError ?? .connectFailed(error.localizedDescription)
+        if case .unknownHostKey(let key) = te {
+            pendingTrust = PendingTrust(profileID: profile.id, profileName: profile.name, hostKey: key)
+        }
+        webHost?.tearDown()
+        webHost = nil
+        state = .failed(te)
+    }
+
+    // MARK: Reconnect
+
+    private func isFatal(_ e: TunnelError) -> Bool {
+        switch e {
+        case .hostKeyChanged, .authRejected, .unknownHostKey: true
+        default: false
+        }
+    }
+
+    /// Reconnect the same tunnel with backoff (1, 2, 4 ... 30 s) while the app is active.
+    private func reconnect(immediately: Bool) {
+        guard let tunnel, case .host(let id)? = session else { return }
+        generation += 1
+        let gen = generation
+        task?.cancel()
+        state = .reconnecting
+        armDrop(tunnel, gen)
+        task = Task { [weak self] in
+            var delay: UInt64 = 1
+            var skipSleep = immediately
+            self?.loopRunning = true
+            defer { Task { @MainActor [weak self] in if self?.generation == gen { self?.loopRunning = false } } }
+            while !Task.isCancelled {
+                if !skipSleep {
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                    delay = min(delay * 2, 30)
+                }
+                skipSleep = false
+                guard let self, !Task.isCancelled, gen == self.generation, self.isActive else { return }
+                guard let profile = self.profiles.first(where: { $0.id == id }) else { return }
+                self.attempting = true
+                do {
+                    let endpoint = try await tunnel.start()
+                    self.attempting = false
+                    guard gen == self.generation else { return }
+                    self.didConnect(endpoint, profile: profile)
+                    return
+                } catch {
+                    self.attempting = false
+                    guard gen == self.generation else { return }
+                    let te = error as? TunnelError ?? .connectFailed(error.localizedDescription)
+                    if self.isFatal(te) {
+                        self.fail(te, profile: profile)
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        isActive = phase == .active
+        guard phase == .active, case .host? = session, webHost != nil, let tunnel else { return }
+        switch state {
+        case .connected:
+            if !tunnel.isConnected { reconnect(immediately: true) }
+        case .reconnecting:
+            // A loop that is sleeping (or ended while inactive) restarts now; one mid-attempt keeps going.
+            if !loopRunning || !attempting { reconnect(immediately: true) }
+        default:
+            break
+        }
+    }
+
+    // MARK: Teardown
+
+    private func teardown() {
+        generation += 1
+        task?.cancel()
+        task = nil
+        loopRunning = false
+        attempting = false
+        let t = tunnel
+        let d = demoServer
+        tunnel = nil
+        demoServer = nil
+        t?.onDrop = nil
+        webHost?.tearDown()
+        webHost = nil
+        state = .idle
+        pendingTrust = nil
+        if t != nil || d != nil {
+            let prev = stopTask
+            stopTask = Task {
+                await prev?.value
+                await t?.stop()
+                await d?.stop()
+            }
+        }
+    }
+}

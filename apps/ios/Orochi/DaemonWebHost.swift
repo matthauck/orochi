@@ -1,0 +1,205 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// JSON-encode one value as a JS literal (strings are quoted and escaped); "null" on failure.
+func jsLiteral<T: Encodable>(_ value: T) -> String {
+    guard let data = try? JSONEncoder().encode(value), let s = String(data: data, encoding: .utf8) else { return "null" }
+    return s
+}
+
+/// Owns the one WKWebView for a session. It outlives reconnects: the web client reconnects its
+/// own WebSocket and refetches, so only the injected scripts are refreshed.
+@MainActor
+final class DaemonWebHost: NSObject {
+    struct Config: Equatable {
+        var origin: URL
+        var token: String?
+        var profileName: String
+        var profileNames: [String]
+        /// Demo mode: switch the web client to its built-in mock backend.
+        var mock: Bool
+    }
+
+    let webView: WKWebView
+    var onOpenProfile: ((String) -> Void)?
+    var onEditProfiles: (() -> Void)?
+
+    private let controller = WKUserContentController()
+    private var config: Config?
+    private var loadedOK = false
+
+    override init() {
+        let cfg = WKWebViewConfiguration()
+        cfg.userContentController = controller
+        webView = WKWebView(frame: .zero, configuration: cfg)
+        super.init()
+        controller.add(WeakScriptHandler(self), name: "orochiHost")
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = false
+        #if DEBUG
+        webView.isInspectable = true
+        #endif
+    }
+
+    func tearDown() {
+        controller.removeAllUserScripts()
+        controller.removeScriptMessageHandler(forName: "orochiHost")
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        onOpenProfile = nil
+        onEditProfiles = nil
+    }
+
+    /// Install the scripts for `new` and load the page if it is not (successfully) loaded, or if
+    /// the token or origin changed (the token is only read at document start).
+    func apply(_ new: Config) {
+        let old = config
+        config = new
+        installScripts(new)
+        let changed = old.map { $0.token != new.token || $0.origin != new.origin } ?? true
+        if changed || !loadedOK || webView.url == nil {
+            loadedOK = false
+            webView.load(URLRequest(url: new.origin))
+        }
+    }
+
+    private struct Bridge: Encodable {
+        struct P: Encodable { let name: String; let kind = "ssh" }
+        let app = "ios"
+        let profile: String
+        let profiles: [P]
+    }
+
+    private func installScripts(_ c: Config) {
+        controller.removeAllUserScripts()
+        func add(_ src: String) {
+            controller.addUserScript(WKUserScript(source: src, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        let bridge = Bridge(profile: c.profileName, profiles: c.profileNames.map { Bridge.P(name: $0) })
+        add("window.__orochiHost = \(jsLiteral(bridge));")
+        let origin = jsLiteral(Self.origin(of: c.origin))
+        if let token = c.token {
+            add("if (location.origin === \(origin)) try { localStorage.setItem('orochi.token', \(jsLiteral(token))) } catch (e) {}")
+        }
+        if c.mock {
+            add("if (location.origin === \(origin)) try { localStorage.setItem('orochi.mock', '1') } catch (e) {}")
+        }
+    }
+
+    static func origin(of url: URL) -> String {
+        let scheme = url.scheme ?? "http"
+        let host = url.host ?? ""
+        if let port = url.port { return "\(scheme)://\(host):\(port)" }
+        return "\(scheme)://\(host)"
+    }
+
+    fileprivate func handle(_ body: Any) {
+        guard let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
+        switch type {
+        case "openProfile":
+            if let name = dict["name"] as? String { onOpenProfile?(name) }
+        case "editProfiles":
+            onEditProfiles?()
+        default:
+            break
+        }
+    }
+
+    private func openExternally(_ url: URL) {
+        UIApplication.shared.open(url)
+    }
+}
+
+/// WKUserContentController retains its handlers; go through a weak reference to avoid a cycle.
+private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: DaemonWebHost?
+    init(_ target: DaemonWebHost) { self.target = target }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        let body = message.body
+        Task { @MainActor [weak target] in target?.handle(body) }
+    }
+}
+
+extension DaemonWebHost: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = action.request.url, action.targetFrame?.isMainFrame ?? true else {
+            decisionHandler(.allow)
+            return
+        }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            if let c = config, Self.origin(of: url) == Self.origin(of: c.origin) {
+                decisionHandler(.allow)
+            } else {
+                openExternally(url)
+                decisionHandler(.cancel)
+            }
+        case "about", "blob", "data", "file":
+            decisionHandler(.allow)
+        default:
+            openExternally(url)
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loadedOK = true }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loadedOK = false }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        loadedOK = false
+    }
+}
+
+extension DaemonWebHost: WKUIDelegate {
+    /// target=_blank / window.open: always Safari.
+    func webView(
+        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+        for action: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = action.request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            openExternally(url)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void
+    ) {
+        present(message: message, confirm: false) { _ in completionHandler() }
+    }
+
+    func webView(
+        _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void
+    ) {
+        present(message: message, confirm: true, completion: completionHandler)
+    }
+
+    private func present(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        guard let top else {
+            completion(false)
+            return
+        }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        if confirm { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completion(false) }) }
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completion(true) })
+        top.present(alert, animated: true)
+    }
+}
+
+struct DaemonWebView: UIViewRepresentable {
+    let host: DaemonWebHost
+
+    func makeUIView(context: Context) -> WKWebView { host.webView }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
