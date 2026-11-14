@@ -93,9 +93,9 @@ fn set_status_schema() -> Value {
 fn ci_status_schema() -> Value {
     json!({
         "name": CI_STATUS_TOOL,
-        "description": "The CI result of this task's pull request. Always call it right after you push to a PR (a new PR or more commits), with `wait_secs` set (600 is fine) and `sha`, before you reply or move on: pushing is not finished until CI has passed. With `wait_secs` it holds until the checks settle (pass or fail) or the wait ends, then tells you which checks failed, so you can fix them in the same turn instead of ending your turn to wait. If it returns still pending, call it again. Without `wait_secs` it returns the current state at once. Pass `sha` (your pushed `git rev-parse HEAD`) so a result for an older commit is not mistaken for yours. Needs the task's PR to exist.",
+        "description": "The CI result of this task's pull request. Always call it right after you push to a PR (a new PR or more commits), with `wait_secs` set (1800, 30 minutes, is fine; builds can be slow) and `sha`, before you reply or move on: pushing is not finished until CI has passed. With `wait_secs` it holds until the checks settle (pass or fail) or the wait ends, then tells you which checks failed, so you can fix them in the same turn instead of ending your turn to wait. If it returns still pending, call it again. Without `wait_secs` it returns the current state at once. Pass `sha` (your pushed `git rev-parse HEAD`) so a result for an older commit is not mistaken for yours. Needs the task's PR to exist.",
         "inputSchema": {"type": "object", "properties": {
-            "wait_secs": {"type": "integer", "minimum": 0, "maximum": 600, "description": "How long to wait for CI to finish (default 0 = do not wait; at most 600)"},
+            "wait_secs": {"type": "integer", "minimum": 0, "maximum": 1800, "description": "How long to wait for CI to finish (default 0 = do not wait; at most 1800)"},
             "sha": {"type": "string", "description": "The commit you pushed (full or abbreviated); results for any other head do not count as settled"}
         }}
     })
@@ -363,7 +363,7 @@ impl Approver for HttpApprover {
             .get("wait_secs")
             .and_then(Value::as_u64)
             .unwrap_or(0)
-            .min(600);
+            .min(1800);
         body.insert("wait_secs".into(), json!(wait));
         body.insert("session_id".into(), json!(self.session_id));
         // The daemon holds the request for up to `wait` seconds.

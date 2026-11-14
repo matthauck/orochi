@@ -1275,7 +1275,7 @@ pub(crate) fn status_prompt() -> String {
      (you did your part and are waiting on something external that will finish on its own: CI \
      running, a reviewer, a deploy; say what in the reason). Every time you push to a \
      PR (opening it or adding commits), always call the orochi `ci_status` tool right after, \
-     with `wait_secs` (up to 600) and `sha` (your pushed commit), instead of watching CI yourself (no `gh run watch`, `gh pr checks --watch` or \
+     with `wait_secs` (up to 1800, i.e. 30 minutes: builds can be slow) and `sha` (your pushed commit), instead of watching CI yourself (no `gh run watch`, `gh pr checks --watch` or \
      sleep loops); it returns when CI passes or fails, naming the failed checks, so you can \
      fix them in the same turn. If it says CI is still running, call it again, or set \
      `waiting` and end your turn: orochi also wakes you with a message when CI finishes. Do not mention the status or the tool in your reply. If the tool is not \

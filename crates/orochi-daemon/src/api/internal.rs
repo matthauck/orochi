@@ -116,7 +116,7 @@ struct CiStatusReq {
 }
 
 /// `POST /internal/ci-status` (`ci_status` MCP tool): the CI state of the session's own PR,
-/// optionally held open until the checks settle (at most ten minutes). `409` when the task has
+/// optionally held open until the checks settle (at most thirty minutes). `409` when the task has
 /// no PR, `404` when orochi has not mirrored it yet.
 pub async fn ci_status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
     let req: CiStatusReq = parse_body(&body)?;
