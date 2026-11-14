@@ -76,12 +76,74 @@ into the app).
 ```sh
 make web
 open apps/ios/Orochi.xcodeproj
+make ios        # unsigned simulator build from the command line, no Local.xcconfig needed
 ```
 
 To install on a phone, copy `apps/ios/Config/Local.xcconfig.example` to `Local.xcconfig`
-(git-ignored) and set your team and a bundle id you own. `apps/ios/OrochiKit` (the SSH tunnel,
-device key and demo server) also builds and tests on macOS:
+(git-ignored) and set your team and a bundle id you own. Signing is automatic. `apps/ios/OrochiKit`
+(the SSH tunnel, device key and demo server) also builds and tests on macOS:
 
 ```sh
 cd apps/ios/OrochiKit && swift test
 ```
+
+Versions live in `apps/ios/Config/Base.xcconfig`: `MARKETING_VERSION` (0.1.0, bump by hand per
+release) and `CURRENT_PROJECT_VERSION` (the build number). The archive script overrides the build
+number with `git rev-list --count HEAD`, which only grows on the linear `main`, so every upload is
+unique. Archive from a commit on `main`.
+
+## Releasing (TestFlight)
+
+One-time setup:
+
+1. Join the paid Apple Developer Program ($99/year) and sign in to Xcode (Settings → Accounts).
+2. Pick a reverse-DNS bundle id you own. Register it (developer.apple.com → Identifiers → App IDs;
+   automatic signing also registers it on first archive).
+3. Create the app record: App Store Connect → Apps → + → New App, platform iOS, the same bundle id,
+   any unused name, SKU of your choice.
+4. `cp apps/ios/Config/Local.xcconfig.example apps/ios/Config/Local.xcconfig` and set
+   `DEVELOPMENT_TEAM` and `PRODUCT_BUNDLE_IDENTIFIER`.
+
+Each release:
+
+```sh
+make ios-upload     # builds web, archives (Release), exports and uploads to App Store Connect
+make ios-archive    # the same without uploading; the .ipa lands in target/ios/export-<build>/
+```
+
+The script checks `Local.xcconfig`, uses automatic signing with `-allowProvisioningUpdates` (Xcode
+creates the certificate and profiles; sign-in must be done in Xcode first) and writes its
+`ExportOptions.plist` (`app-store-connect`, destination `upload` or `export`) under `target/ios/`.
+If `xcode-select` points at the Command Line Tools it uses `/Applications/Xcode.app`.
+
+After the upload, processing takes a few minutes. Then:
+
+1. App Store Connect → the app → TestFlight → Internal Testing → create a group, add yourself
+   (an App Store Connect user with a role on the account) and enable the build. Internal builds
+   need no beta review.
+2. Install TestFlight from the App Store on the phone and open the invitation.
+3. Builds expire 90 days after upload; upload a new one before then.
+
+Later, for a public link or external testers: the first external build goes through beta app review.
+Give the reviewers the demo mode (Try the demo, needs no host), fill in the test information, and
+provide a privacy policy URL ([ios-privacy.md](ios-privacy.md), hosted somewhere public).
+
+### Export compliance
+
+App Store Connect asks about encryption for each build. The app is not marked in `Info.plist`
+(`ITSAppUsesNonExemptEncryption` is deliberately unset), so you answer the questionnaire yourself.
+The app uses encryption only for SSH (swift-nio-ssh and CryptoKit/swift-crypto, with standard
+algorithms: ECDSA P-256, Curve25519, AES, SHA-2) and for no proprietary or non-standard
+cryptography. Standard, publicly specified encryption used for authentication and secure
+transport is generally treated as exempt (the "uses encryption, but exempt" answers). The
+questionnaire also asks separately about distribution in France. This is the project's
+reading, not legal advice: the answer and any filing are yours. Once you are sure, you can set
+`ITSAppUsesNonExemptEncryption = NO` (`INFOPLIST_KEY_ITSAppUsesNonExemptEncryption`) to skip the
+prompt on later builds.
+
+### Privacy manifest
+
+`apps/ios/Orochi/PrivacyInfo.xcprivacy` declares no tracking and no collected data, and one
+required-reason API: UserDefaults (`CA92.1`, the host list and last host, read and written by the
+app itself). swift-nio and swift-crypto ship their own manifests (bundled in the app) for the
+file-timestamp APIs they call.
