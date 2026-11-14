@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fitVisualViewport } from '../lib/viewport';
   import { isPageKey, pageRows } from '../lib/paging';
   import { onMount, tick } from 'svelte';
   import { ensureTeams, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui } from '../lib/app.svelte';
@@ -168,11 +169,12 @@
   void items;
 </script>
 
-<div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
+<div class="overlay full" use:fitVisualViewport role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
       <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : 'Type to filter…'} spellcheck="false" autocomplete="off" />
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
+      <button class="ghost close-x" onclick={close} aria-label="Close">✕</button>
     </div>
     <div class="list" bind:this={list} role="listbox">
       {#snippet hl(text: string, field: number, row: Row)}
@@ -203,6 +205,18 @@
   .scope { font-size: var(--fs-xs); font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-pill); padding: 0 var(--sp-2); line-height: 20px; white-space: nowrap; }
   input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-md); padding: var(--sp-1); }
   .list { overflow-y: auto; padding: var(--sp-1); }
+  @media (max-width: 800px) {
+    .modal { display: flex; }
+    .list { flex: 1; min-height: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+    .top { padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3); }
+    input { font-size: 16px; min-height: 44px; }
+    .scope { line-height: 26px; }
+    .item { min-height: 48px; flex-wrap: wrap; row-gap: 0; padding: var(--sp-2) var(--sp-3); }
+    .kind { width: 52px; }
+    .label { flex: 1 1 0; }
+    .detail { max-width: 100%; flex: 1 0 100%; padding-left: 64px; margin-top: -2px; }
+    .item:not(:has(.detail:not(:empty))) .detail { display: none; }
+  }
   .item { display: flex; align-items: center; gap: var(--sp-3); padding: 6px var(--sp-3); border-radius: var(--r); cursor: pointer; }
   .item { transition: background-color var(--ease); }
   .item[aria-selected='true'] { background: var(--bg-sel); box-shadow: inset 2px 0 0 var(--accent); }

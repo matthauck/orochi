@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { fitVisualViewport } from '../lib/viewport';
   import { addRepo, completionsForRepo, createTask, removeRepo, store, ui } from '../lib/app.svelte';
   import SlashComplete from './SlashComplete.svelte';
   import { cloneText } from '../lib/repoclone';
@@ -91,11 +92,12 @@
   }
 </script>
 
-<div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
+<div class="overlay full" use:fitVisualViewport role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="modal" role="dialog" aria-label="New task">
     {#if step === 'repo'}
       <div class="top"><span class="scope">New task · repo</span>
-        <input bind:this={qInput} bind:value={query} onkeydown={repoKey} placeholder="Pick a repo, or paste a git URL to add one" spellcheck="false" autocomplete="off" />
+        <input bind:this={qInput} bind:value={query} onkeydown={repoKey} placeholder="Pick a repo, or paste a git URL to add one" spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
+        <button class="ghost close-x" onclick={close} aria-label="Close">✕</button>
       </div>
       <div class="list">
         {#each repos as r, i}
@@ -122,7 +124,7 @@
         {/if}
       </div>
     {:else}
-      <div class="top"><span class="scope">New task · {repo?.full_name ?? repo?.name}</span></div>
+      <div class="top"><span class="scope">New task · {repo?.full_name ?? repo?.name}</span><span class="sp"></span><button class="ghost close-x" onclick={close} aria-label="Close">✕</button></div>
       <div class="form" role="presentation" onkeydown={promptKey}>
         <input type="text" bind:value={title} placeholder="Title (optional, derived from the prompt)" />
         <div class="pwrap">
@@ -184,4 +186,23 @@
   .note { font-size: var(--fs-sm); padding: 5px 8px; border-radius: 5px; color: var(--fg-dim); }
   .note.auto { border: 1px solid var(--accent); }
   .note.danger { border: 1px solid var(--err); color: var(--err); }
+  .sp { flex: 1; }
+  @media (max-width: 800px) {
+    .modal { display: flex; }
+    .top { padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3); }
+    .top input { font-size: 16px; min-height: 44px; }
+    .scope { overflow: hidden; text-overflow: ellipsis; max-width: 70%; line-height: 24px; }
+    .list { flex: 1; min-height: 0; overscroll-behavior: contain; }
+    .item { min-height: 48px; align-items: center; padding: var(--sp-2) var(--sp-3); }
+    .form { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-3); gap: var(--sp-3); }
+    .pwrap { flex: 1 1 auto; min-height: 140px; }
+    textarea { flex: 1; min-height: 140px; resize: none; }
+    .opts { flex-direction: column; }
+    .opts label { font-size: var(--fs-sm); min-width: 0; }
+    .opts select, .opts input { min-height: 44px; }
+    .form > input { min-height: 44px; }
+    .hint { display: none; }
+    .link { min-height: 44px; padding: 0 var(--sp-2); font-size: var(--fs-sm); }
+    .form .row.end { position: sticky; bottom: 0; background: var(--bg-elev); padding: var(--sp-2) 0; margin: 0; }
+  }
 </style>

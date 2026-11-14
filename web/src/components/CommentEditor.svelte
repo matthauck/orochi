@@ -67,4 +67,12 @@
   textarea { width: 100%; resize: vertical; min-height: 56px; }
   .row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .sp { flex: 1; }
+  @media (max-width: 800px) {
+    .editor { margin: 4px 0 6px; }
+    .row { gap: var(--sp-2); }
+    .row .dim { display: none; }
+    .row button { flex: 1; }
+    .row .sp { display: none; }
+    textarea { min-height: 88px; }
+  }
 </style>

@@ -133,6 +133,13 @@
   .btns kbd { margin-left: 4px; }
   @media (max-width: 800px) {
     .btns button { flex: 1; padding: 10px; font-size: var(--fs-base); }
+    .opt { min-height: 52px; padding: var(--sp-3); align-items: center; gap: var(--sp-3); }
+    .mark { width: 20px; height: 20px; margin-top: 0; }
+    .olabel { font-size: var(--fs-base); }
+    .odesc { font-size: var(--fs-sm); }
+    .other { min-height: 48px; font-size: 16px; }
+    .qtext { align-items: center; }
+    .btns { position: sticky; bottom: 0; margin: var(--sp-3) calc(var(--sp-3) * -1) calc(var(--sp-3) * -1); padding: var(--sp-2) var(--sp-3); background: var(--bg-elev); border-top: 1px solid var(--border); border-radius: 0 0 var(--r-lg) var(--r-lg); z-index: 1; }
     .btns kbd, .olabel kbd { display: none; }
   }
 </style>

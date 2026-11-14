@@ -61,5 +61,14 @@
   .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); }
   .foot { display: flex; gap: 8px; align-items: flex-end; padding: 6px 12px 8px; }
   .foot textarea { flex: 1; resize: none; }
-  @media (max-width: 800px) { .hint { display: none; } }
+  @media (max-width: 800px) {
+    .hint { display: none; }
+    .head { min-height: 44px; padding: 0 var(--sp-3); }
+    .item { min-height: 44px; align-items: center; }
+    .link { min-height: 44px; }
+    .item > button:last-child { min-width: 44px; }
+    .foot { flex-direction: column; align-items: stretch; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+    .foot textarea { min-height: 44px; }
+    .tray { max-height: 60%; }
+  }
 </style>

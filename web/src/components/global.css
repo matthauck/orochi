@@ -37,3 +37,28 @@
   background: var(--bg-elev); color: var(--fg-title); border: 1px solid var(--border-strong);
   border-radius: var(--r); padding: 3px 8px; font-size: var(--fs-xs); box-shadow: var(--shadow-sm);
 }
+
+.close-x { display: none; }
+
+/* Phone: modals are sheets. Pickers and confirms rise from the bottom; .full (palette, new task) fills the
+   screen and tracks the visual viewport so the keyboard never covers the list or buttons. */
+@media (max-width: 800px) {
+  .overlay { padding: 0; align-items: flex-end; }
+  .modal {
+    width: 100%; max-width: 100%;
+    max-height: calc(100dvh - env(safe-area-inset-top) - 16px);
+    border-radius: var(--r-lg) var(--r-lg) 0 0; border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .modal.narrow { width: 100%; padding: var(--sp-4); padding-bottom: calc(var(--sp-4) + env(safe-area-inset-bottom)); }
+  .overlay.full { align-items: flex-start; position: fixed; top: var(--vv-top, 0px); bottom: auto; height: var(--vv-h, 100dvh); inset-inline: 0; }
+  .overlay.full .modal {
+    height: 100%; max-height: 100%; border-radius: 0; border: 0; overflow: hidden;
+    padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+  }
+  .modal .row { flex-wrap: wrap; }
+  .modal .row.end button, .modal .row > button { flex: 1; }
+  .close-x { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; min-width: 44px; padding: 0; font-size: 20px; line-height: 1; border-radius: var(--r-pill); }
+}
+@media (hover: none) and (pointer: coarse) { .modal .hint { display: none; } }

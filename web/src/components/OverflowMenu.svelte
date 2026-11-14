@@ -89,4 +89,9 @@
   .item:disabled { color: var(--fg-faint); }
   .item.danger { color: var(--err); }
   .item kbd { opacity: 0.7; }
+  @media (max-width: 800px) {
+    .trig { min-width: 44px; font-size: 20px; }
+    .pop { position: fixed; left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); min-width: 0; padding: var(--sp-2); z-index: 60; max-height: 70dvh; overflow-y: auto; box-shadow: 0 0 0 100vmax var(--scrim), var(--shadow); }
+    .item { font-size: var(--fs-base); padding: 0 var(--sp-3); min-height: 48px; }
+  }
 </style>

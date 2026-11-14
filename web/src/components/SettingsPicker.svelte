@@ -87,4 +87,11 @@
   .note { font-size: var(--fs-sm); margin: 8px 0 0; padding: 6px 8px; border-radius: 5px; }
   .note.auto { border: 1px solid var(--accent); color: var(--fg-dim); }
   .foot { margin: 8px 0 0; }
+  @media (max-width: 800px) {
+    .t { white-space: normal; }
+    .opt { flex-wrap: wrap; align-items: center; padding: var(--sp-2) var(--sp-3); min-height: 48px; }
+    .l { white-space: normal; }
+    .h { flex: 1 0 100%; white-space: normal; }
+    input { min-height: 44px; }
+  }
 </style>

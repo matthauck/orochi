@@ -117,7 +117,7 @@
     .tree { background: var(--bg-elev); -webkit-overflow-scrolling: touch; padding-bottom: env(safe-area-inset-bottom); }
     .tf { min-height: 44px; }
     .tf input { width: 20px; height: 20px; }
-    .name { min-height: 40px; font-size: var(--fs-base); }
+    .name { min-height: 44px; font-size: var(--fs-base); }
     .dir { padding-top: 10px; }
     .grip { display: none; }
   }

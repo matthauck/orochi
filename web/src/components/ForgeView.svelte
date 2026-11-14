@@ -93,5 +93,12 @@
   .ev:hover { background: var(--bg-elev); }
   .t { font-size: var(--fs-xs); }
   .pr { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-  @media (max-width: 800px) { .ev { grid-template-columns: 40px 1fr; } .pr { grid-column: 2; } }
+  @media (max-width: 800px) {
+    .forge { padding: var(--sp-3) var(--sp-3) calc(40px + env(safe-area-inset-bottom)); overflow-x: hidden; }
+    header button { flex: 1; }
+    .line { overflow-wrap: anywhere; }
+    .ev { grid-template-columns: 44px minmax(0, 1fr); min-height: 52px; align-items: start; padding: var(--sp-2) var(--sp-1); }
+    .what { min-width: 0; overflow-wrap: anywhere; }
+    .pr { grid-column: 2; white-space: normal; overflow-wrap: anywhere; }
+  }
 </style>

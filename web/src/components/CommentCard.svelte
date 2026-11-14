@@ -103,5 +103,10 @@
   .meta.fold { cursor: pointer; }
   .meta button { padding: 0 7px; font-size: var(--fs-xs); }
   .body { white-space: pre-wrap; margin-top: 3px; overflow-wrap: anywhere; cursor: text; }
+  @media (max-width: 800px) {
+    .card, .card.agent { margin: 4px 0 6px 8px; max-width: calc(100% - 8px); box-sizing: border-box; }
+    .card.agent { margin-left: 16px; max-width: calc(100% - 16px); }
+    .meta button { min-height: 44px; min-width: 44px; padding: 0 var(--sp-3); font-size: var(--fs-sm); }
+  }
   .q { margin: 4px 0 0; padding: 4px 8px; background: var(--bg-sunk); border-radius: 5px; font: var(--fs-xs)/1.4 var(--mono); overflow-x: auto; }
 </style>

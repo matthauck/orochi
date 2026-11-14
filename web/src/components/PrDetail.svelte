@@ -429,4 +429,28 @@
   .desc.clamp { max-height: 15em; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
   .ev { font-size: var(--fs-sm); padding: 1px 0; }
   details { margin-top: 12px; color: var(--fg-dim); }
+  @media (max-width: 800px) {
+    .pr { padding: var(--sp-4) var(--sp-3) calc(var(--sp-6) + env(safe-area-inset-bottom)); overflow-x: hidden; }
+    .t1 { flex-wrap: wrap; row-gap: 4px; }
+    h2 { flex: 1 1 100%; overflow-wrap: anywhere; }
+    .meta { overflow-wrap: anywhere; }
+    .actions button { flex: 1 1 auto; }
+    .actions :global(.menu) { flex: none; }
+    .sess { flex-wrap: wrap; min-height: 44px; padding: var(--sp-2); }
+    .sess .stitle { flex: 1 1 60%; white-space: normal; }
+    .tabs { position: sticky; top: calc(var(--sp-4) * -1); }
+    .tabs button { flex: 1; min-height: 44px; border-radius: 0; }
+    .meta a.ref, .checks a { display: inline-flex; align-items: center; min-height: 44px; }
+    .meta > :global(*) + :global(*)::before { display: none; }
+    .meta { gap: 0 var(--sp-3); }
+    .link { min-height: 44px; padding: 0 var(--sp-2); text-align: left; overflow-wrap: anywhere; }
+    .checks li, .reviewers li { padding: 8px 0; flex-wrap: wrap; }
+    .checks .mono { overflow-wrap: anywhere; min-width: 0; }
+    .md :global(table) { display: block; max-width: 100%; overflow-x: auto; }
+    .md :global(img) { max-width: 100%; height: auto; }
+    .rquiet > summary, .rthread > summary { padding: 10px 0; min-height: 44px; box-sizing: border-box; }
+    summary { min-height: 44px; display: list-item; padding-top: 10px; box-sizing: border-box; }
+    .thread .ch .link { white-space: normal; }
+    h3 { flex-wrap: wrap; }
+  }
 </style>

@@ -124,7 +124,13 @@
   }
   /* Narrow panes: the open panel floats over the transcript instead of squeezing it. */
   @media (max-width: 900px) {
-    .panel { position: absolute; z-index: 5; right: 0; top: 0; bottom: 0; box-shadow: -12px 0 32px -16px rgb(0 0 0 / 0.45); }
+    .panel { max-width: 88vw; padding-bottom: env(safe-area-inset-bottom); position: absolute; z-index: 5; right: 0; top: 0; bottom: 0; box-shadow: -12px 0 32px -16px rgb(0 0 0 / 0.45); }
+  }
+  @media (max-width: 800px) {
+    .hide { width: 44px; height: 44px; margin: -10px -6px -10px auto; }
+    .rail { width: 44px; min-height: 44px; }
+    .item { padding: 10px var(--sp-2); font-size: var(--fs-base); }
+    .item:not(:last-child)::before { top: 30px; }
   }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

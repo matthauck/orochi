@@ -35,5 +35,6 @@
   .ctx.err .bar i { background: var(--err); }
   .cost { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--fg); cursor: default; }
   .cost::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
+  @media (max-width: 800px) { .usage { gap: var(--sp-2); } .k { display: none; } }
   .ctx:not(:has(*)) + .cost::before { display: none; }
 </style>

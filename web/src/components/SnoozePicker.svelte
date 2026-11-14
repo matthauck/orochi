@@ -58,4 +58,5 @@
   .opt { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left; border-color: transparent; background: transparent; padding: 6px 8px; }
   .opt.sel { background: var(--bg-sel); }
   .l { flex: 1; }
+  @media (max-width: 800px) { .opt { min-height: 52px; padding: var(--sp-2) var(--sp-3); } .t { white-space: normal; } }
 </style>

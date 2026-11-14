@@ -103,6 +103,11 @@
   .actions { display: flex; gap: 8px; align-items: center; margin-left: calc(9rem + 12px); }
   @media (max-width: 600px) {
     .row { grid-template-columns: 1fr; }
-    .actions { margin-left: 0; }
+    .actions { margin-left: 0; flex-wrap: wrap; }
+    .actions button { flex: 1; }
+    textarea { font-size: 16px; min-height: 44px; padding: 8px 10px; }
+    .meta { overflow-wrap: anywhere; }
+    .meta .link { min-height: 44px; padding: 0 var(--sp-2); }
+    .row > label { padding-top: 0; }
   }
 </style>

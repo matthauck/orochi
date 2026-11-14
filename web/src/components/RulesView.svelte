@@ -89,5 +89,23 @@
   .warn { color: var(--warn); font-size: var(--fs-xs); margin-top: 3px; }
   table { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); }
   td { padding: 3px 10px 3px 0; vertical-align: top; }
+  @media (max-width: 800px) {
+    .rules { padding: var(--sp-3) var(--sp-3) calc(40px + env(safe-area-inset-bottom)); overflow-x: hidden; }
+    .dim { overflow-wrap: anywhere; }
+    .r1 { flex-wrap: wrap; row-gap: 2px; }
+    .toggle { min-height: 44px; }
+    .link { min-height: 44px; min-width: 44px; padding: 0 var(--sp-2); }
+    .toggle input { width: 22px; height: 22px; }
+    .grow { flex: 1 0 100%; height: 0; }
+    .r2 { flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+    .r2 .mono { overflow-wrap: anywhere; }
+    table, tbody { display: block; }
+    tr { display: grid; grid-template-columns: 3rem minmax(0, 1fr) minmax(0, 8rem); gap: 0 var(--sp-2); padding: var(--sp-2) 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+    td { padding: 0; display: block; min-width: 0; overflow-wrap: anywhere; }
+    td:nth-child(4) { grid-column: 1 / -1; grid-row: 2; }
+    td:nth-child(5) { text-align: right; }
+    td:nth-child(6) { grid-column: 1 / -1; }
+    td:nth-child(6):empty, td:nth-child(4):empty { display: none; }
+  }
   .o.ok { color: var(--ok); } .o.bad { color: var(--err); } .o.skip { color: var(--warn); }
 </style>

@@ -195,5 +195,23 @@
   .err { color: var(--err); font-size: var(--fs-sm); margin-top: 4px; }
   .danger { color: var(--err); }
   .move { flex: 1; min-width: 12em; }
+  @media (max-width: 800px) {
+    .repos { padding: var(--sp-3) var(--sp-3) calc(40px + env(safe-area-inset-bottom)); overflow-x: hidden; }
+    .add { flex-wrap: wrap; }
+    .add input { flex: 1 1 100%; min-height: 44px; }
+    .add button { flex: 1; }
+    .main { flex-wrap: wrap; row-gap: 4px; }
+    .open { min-height: 44px; padding: 0 var(--sp-1); overflow-wrap: anywhere; flex: 1 1 60%; }
+    .main .grow { display: none; }
+    .main > :global(button) { flex: 1 1 auto; }
+    .move { min-height: 44px; min-width: 0; flex: 1 1 100%; }
+    .confirm { flex-direction: column; align-items: stretch; }
+    .confirm button { width: 100%; }
+    .confirm { text-align: left; }
+    .confirm input.move { width: 100%; box-sizing: border-box; }
+    .main > :global(button), .main :global(.chip) { flex: 1 1 40%; }
+    .confirm .grow { display: none; }
+    .confirm .mono, .err, .stats { overflow-wrap: anywhere; }
+  }
   .confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-sm); }
 </style>

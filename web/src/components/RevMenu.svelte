@@ -82,4 +82,12 @@
   .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .stats { flex: none; font-size: var(--fs-xs); color: var(--fg-dim); }
   .meta { flex: none; font-size: var(--fs-xs); color: var(--fg-faint); }
+  @media (max-width: 800px) {
+    .rm { flex: 1 1 0; max-width: 100%; }
+    .cur { max-width: 100%; width: 100%; min-height: 44px; }
+    .lbl { min-width: 0; flex: 1; text-align: left; }
+    .pop, .pop.right { position: fixed; left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); width: auto; max-height: 70dvh; z-index: 60; padding: var(--sp-2); box-shadow: 0 0 0 100vmax var(--scrim), var(--shadow); }
+    .row { min-height: 48px; align-items: center; flex-wrap: wrap; }
+    .hint { padding: var(--sp-2); }
+  }
 </style>

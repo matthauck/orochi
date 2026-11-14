@@ -127,7 +127,16 @@
     folded[path] = collapse;
     if (collapse) void tick().then(() => jump(path, false));
   }
-  const treeOn = $derived(diffNav.tree ?? true);
+  // Phones: unified only, and the file list is a drawer that starts closed (as in the task diff view).
+  let narrow = $state(typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 800px)').matches);
+  $effect(() => {
+    const mq = window.matchMedia('(max-width: 800px)');
+    const upd = () => { narrow = mq.matches; };
+    upd();
+    mq.addEventListener('change', upd);
+    return () => mq.removeEventListener('change', upd);
+  });
+  const treeOn = $derived(diffNav.tree ?? !narrow);
   function focusTree() {
     if (!ordered.length) return;
     if (!treeOn) setDiffTree(true);
@@ -219,13 +228,13 @@
       <span class="a mono">+{data.stats.additions}</span> <span class="d mono">−{data.stats.deletions}</span>
       <span class="dim">{viewedCount}/{data.files.length} viewed</span>
       <input class="q" type="text" placeholder="Filter files" bind:value={q} />
-      <button class="ghost" onclick={() => markAll(true)} title="Mark the listed files viewed">Mark viewed</button>
-      <button class="ghost" onclick={() => markAll(false)}>Unmark</button>
+      <button class="ghost hide-sm" onclick={() => markAll(true)} title="Mark the listed files viewed">Mark viewed</button>
+      <button class="ghost hide-sm" onclick={() => markAll(false)}>Unmark</button>
       {#if resolvedCount > 0}
         <button class="ghost" class:on={ui.showResolved} aria-pressed={ui.showResolved} onclick={toggleShowResolved} title="Resolved review threads are one-line stubs by default">{ui.showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})</button>
       {/if}
-      <button class="ghost" class:on={treeOn} onclick={() => setDiffTree(!treeOn)} title="Toggle file tree">Files <kbd>{keyHint('diff.tree')}</kbd></button>
-      <button class="ghost" onclick={toggleLayout} title="Toggle side-by-side / unified">{ui.layout === 'split' ? 'Unified' : 'Side by side'}</button>
+      <button class="ghost" class:on={treeOn} onclick={() => setDiffTree(!treeOn)} title="Toggle file tree">Files <kbd class="hide-sm">{keyHint('diff.tree')}</kbd></button>
+      <button class="ghost hide-sm" onclick={toggleLayout} title="Toggle side-by-side / unified">{ui.layout === 'split' ? 'Unified' : 'Side by side'}</button>
     </div>
     {#if data.truncated}
       <div class="warn">Showing the first {data.files.length} of {data.stats.files} files. Open the PR on the forge for the rest.</div>
@@ -233,13 +242,14 @@
     {#if diffNav.find.open}<DiffFind onStep={find.step} />{/if}
     <div class="layout">
       {#if treeOn && ordered.length > 1}
+        {#if narrow}<button class="scrim" aria-label="Close file list" onclick={() => setDiffTree(false)}></button>{/if}
         <aside class="side">
-          <FileTree rows={tree} active={activePath} cursor={diffNav.treeCursor} focused={diffNav.treeFocus} isViewed={isViewed} onToggleViewed={toggle} onPick={(p) => { diffNav.treeFocus = false; jump(p); }} note={(f) => (threadsIn(f.path) ? `${threadsIn(f.path)} 💬` : '')} />
+          <FileTree rows={tree} active={activePath} cursor={diffNav.treeCursor} focused={diffNav.treeFocus} isViewed={isViewed} onToggleViewed={toggle} onPick={(p) => { diffNav.treeFocus = false; if (narrow) setDiffTree(false); jump(p); }} note={(f) => (threadsIn(f.path) ? `${threadsIn(f.path)} 💬` : '')} />
         </aside>
       {/if}
       <div class="list">
         {#each ordered as f (f.path)}
-          <DiffFileView file={f} layout={ui.layout} viewed={isViewed(f)} onToggleViewed={() => toggle(f)} collapsed={isCollapsed(f)} onToggleCollapsed={() => toggleFolded(f.path)} lineExtras={extras} {hasExtras} />
+          <DiffFileView file={f} layout={narrow ? 'unified' : ui.layout} viewed={isViewed(f)} onToggleViewed={() => toggle(f)} collapsed={isCollapsed(f)} onToggleCollapsed={() => toggleFolded(f.path)} lineExtras={extras} {hasExtras} />
         {:else}
           <div class="state">{data.files.length ? 'No file matches the filter.' : 'The forge reports no changed files.'}</div>
         {/each}
@@ -268,7 +278,21 @@
   .list { flex: 1; min-width: 0; }
   .side { position: sticky; top: calc(var(--diff-sticky-top, 0px) + 4px); display: flex; flex-direction: column; max-height: calc(100vh - 220px); flex-shrink: 0; border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--bg-panel); }
   .side :global(.tree) { border-right: 0; min-height: 0; }
-  @media (max-width: 800px) { .side { display: none; } }
+  .scrim { display: none; }
+  @media (max-width: 800px) {
+    .hide-sm { display: none; }
+    .files { padding-top: 0; }
+    .bar { gap: var(--sp-1) var(--sp-2); }
+    .bar .q { flex: 1 1 100%; max-width: none; order: 10; min-height: 44px; }
+    .bar button { min-height: 44px; }
+    .layout { display: block; }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 40; background: var(--scrim); border: 0; border-radius: 0; min-height: 0; }
+    .side { position: fixed; z-index: 41; left: 0; top: 0; bottom: 0; width: min(86vw, 360px); max-height: none; border-radius: 0; border-width: 0 1px 0 0; box-shadow: var(--shadow); padding-top: env(safe-area-inset-top); background: var(--bg-elev); }
+    .side :global(.wrap) { position: static; width: 100%; box-shadow: none; }
+    .thr { margin: 4px 0 6px 12px; }
+    .rstub { margin-left: 12px; min-height: 44px; }
+    .thr .md :global(table) { display: block; overflow-x: auto; }
+  }
   .cm + .cm { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
   .new { margin-left: 6px; font-size: var(--fs-xs); color: var(--accent); border: 0; background: var(--accent-soft); border-radius: 8px; padding: 0 5px; }
   .md :global(p) { margin: 3px 0; }
