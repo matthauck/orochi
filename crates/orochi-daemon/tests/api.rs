@@ -2862,6 +2862,8 @@ async fn unarchived_task_gets_its_branch_back_in_a_slot_and_runs_on_a_message() 
         prompt.contains("carry on later") && prompt.contains(&branch),
         "{prompt}"
     );
+    // Every session is told to keep off its own daemon's API.
+    assert!(prompt.contains("Never use that daemon's API"), "{prompt}");
     assert!(e.fake.resumed().is_empty());
 }
 

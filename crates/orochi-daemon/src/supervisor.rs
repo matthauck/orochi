@@ -211,11 +211,12 @@ impl AppState {
         let mut spec = SessionSpec::new(cwd.to_path_buf(), session.id.clone(), task.id.clone());
         let in_slot = self.store.slot_for_task(&task.id).await?.is_some();
         spec.append_system_prompt = Some(format!(
-            "{}\n\n{}\n\n{}\n\n{}",
+            "{}\n\n{}\n\n{}\n\n{}\n\n{}",
             crate::worktrees::worktree_prompt(in_slot),
             crate::worktrees::status_prompt(),
             crate::worktrees::COMMENT_HELP,
-            crate::worktrees::TODO_HELP
+            crate::worktrees::TODO_HELP,
+            crate::worktrees::DAEMON_ACCESS_PROMPT
         ));
         if task.pr_number.is_some() {
             // The first message is just `Review this PR: <url>`; the standing guidance for

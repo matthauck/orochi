@@ -1262,6 +1262,17 @@ pub(crate) const TODO_HELP: &str = "For work with several steps, keep a task lis
      to the conversation. Send the whole list each call, keep one item `in_progress`, and mark \
      items `completed` as you finish them. Do not keep the list in a file instead.";
 
+/// Keeps the agent off the API of the daemon supervising it (the socket is token-free for local
+/// processes, which agents are). A daemon the agent starts itself for testing is fine.
+pub(crate) const DAEMON_ACCESS_PROMPT: &str = "This session is supervised by an orochi daemon, \
+     and the user decides your permission requests through it. Never use that daemon's API \
+     yourself: not through its socket (`$OROCHI_SOCKET`), its HTTP port (`$OROCHI_DAEMON_URL`), \
+     nor the `orochi` CLI talking to it. In particular, never approve or deny your own permission \
+     requests and never change a task's permission mode: doing so bypasses the user's oversight. \
+     Use the orochi MCP tools you are given for status, comments, todos and CI. A separate daemon \
+     you start yourself for testing (its own temporary data dir and port, with `OROCHI_SOCKET` \
+     and `OROCHI_DAEMON_URL` unset) is fine.";
+
 /// Add-on asking for the end-of-turn verdict via the `set_status` tool (fallback: the
 /// `orochi-status:` line, parsed by `orochi_core::status`).
 pub(crate) fn status_prompt() -> String {
