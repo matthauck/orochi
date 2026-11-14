@@ -7,6 +7,9 @@ describe('parseHost', () => {
   it('accepts a valid bridge', () => {
     expect(parseHost(good)).toEqual(good);
   });
+  it('accepts the iOS app and returns its name', () => {
+    expect(parseHost({ ...good, app: 'ios' })).toEqual({ ...good, app: 'ios' });
+  });
   it('rejects malformed or absent bridges', () => {
     for (const bad of [undefined, null, 'x', 1, {}, { ...good, app: 'linux' }, { ...good, profile: '' }, { ...good, profiles: 'no' },
       { ...good, profiles: [{ name: 'a', kind: 'weird' }] }, { ...good, profiles: [null] }, { ...good, profiles: [{ kind: 'local' }] }]) {

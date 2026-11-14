@@ -1,15 +1,15 @@
-// Native host bridge: the macOS app injects `window.__orochiHost` (docs/remote.md "Mac app"). Absent in a plain browser.
+// Native host bridge: the macOS and iOS apps inject `window.__orochiHost` (docs/remote.md "Mac app"). Absent in a plain browser.
 
 export type ProfileKind = 'local' | 'ssh' | 'url';
 export interface HostProfile { name: string; kind: ProfileKind }
-export interface Host { app: string; profile: string; profiles: HostProfile[] }
+export interface Host { app: 'macos' | 'ios'; profile: string; profiles: HostProfile[] }
 
 /** Validate an untrusted bridge object; null when malformed. */
 export function parseHost(raw: unknown): Host | null {
   try {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
-    if (r.app !== 'macos' || typeof r.profile !== 'string' || !r.profile || !Array.isArray(r.profiles)) return null;
+    if ((r.app !== 'macos' && r.app !== 'ios') || typeof r.profile !== 'string' || !r.profile || !Array.isArray(r.profiles)) return null;
     const profiles: HostProfile[] = [];
     for (const p of r.profiles) {
       if (!p || typeof p !== 'object') return null;
@@ -17,7 +17,7 @@ export function parseHost(raw: unknown): Host | null {
       if (typeof name !== 'string' || !name || (kind !== 'local' && kind !== 'ssh' && kind !== 'url')) return null;
       profiles.push({ name, kind });
     }
-    return { app: 'macos', profile: r.profile, profiles };
+    return { app: r.app, profile: r.profile, profiles };
   } catch {
     return null;
   }

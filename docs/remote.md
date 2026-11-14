@@ -134,6 +134,10 @@ and accepts `window.webkit.messageHandlers.orochiHost.postMessage(msg)` with
 `{type: "openProfile", name}` (focus or open that profile's window) and
 `{type: "editProfiles"}`.
 
+The iOS app (`apps/ios`) injects the same object with `app: "ios"` (all its profiles are `ssh`) and
+handles the same two messages (`openProfile` switches host, `editProfiles` returns to its host
+list). It keeps its own host list; details in `docs/ios.md` (to be written).
+
 ### Web client and TUI
 
 When `window.__orochiHost` is present, the command palette gets, per profile other than the
