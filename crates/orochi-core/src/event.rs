@@ -174,6 +174,10 @@ pub struct TaskView {
     /// Context fill and spend (see [`TaskUsage`]).
     #[serde(default)]
     pub usage: TaskUsage,
+    /// What the running agent is blocked on, if anything: `ci` while it waits in the
+    /// `ci_status` tool. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
     /// Set while the task's first session is being prepared; omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting: Option<StartPhase>,

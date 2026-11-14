@@ -23,6 +23,10 @@ describe('prSignal', () => {
 
 describe('taskSignal', () => {
   const t = (x: Partial<TaskView>) => ({ archived_at: null, done_at: null, pending_permissions: 0, agent_state: 'idle', ...x }) as TaskView;
+  it('a running agent held in ci_status reads waiting on CI', () => {
+    expect(taskSignal(t({ agent_state: 'running', waiting_on: 'ci' }))).toMatchObject({ text: 'waiting on CI', live: true });
+    expect(taskSignal(t({ agent_state: 'running' }))!.text).not.toBe('waiting on CI');
+  });
   it('prioritises done, then pending approvals, then agent state', () => {
     expect(taskSignal(t({ done_at: 'x', pending_permissions: 2 }))!.text).toBe('done');
     expect(taskSignal(t({ pending_permissions: 2 }))!.text).toBe('2 need approval');

@@ -350,6 +350,7 @@ fn view_from_row(
             }),
             activity: Default::default(),
             starting,
+            waiting_on: None,
             usage: TaskUsage::new(
                 &Usage {
                     input_tokens: r.try_get::<i64, _>("u_input")? as u64,
@@ -520,6 +521,7 @@ impl Store {
             .transpose()?
             .map(|mut r| {
                 r.view.activity = self.subwork_activity(&r.view.task.id);
+                r.view.waiting_on = self.waiting_on(&r.view.task.id);
                 r.view
             })
             .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
@@ -547,6 +549,7 @@ impl Store {
             let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
             let mut v = view_from_row(r, self.settings_config().as_deref(), starting)?;
             v.view.activity = self.subwork_activity(&v.view.task.id);
+            v.view.waiting_on = self.waiting_on(&v.view.task.id);
             if filter.turn.is_none_or(|t| t == v.view.turn) {
                 out.push(v);
             }

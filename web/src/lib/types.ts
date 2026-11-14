@@ -105,6 +105,8 @@ export interface TaskView {
   /** Running (and recently finished) subagents / background tasks. */
   activity?: SubWorkActivity;
   /** Set while the first session is being prepared; omitted otherwise (docs/api.md). */
+  /** What the running agent is blocked on: `ci` while it waits in the ci_status tool. */
+  waiting_on?: 'ci' | null;
   starting?: StartPhase | null;
   // M3 (docs/api-m3.md)
   snoozed_until: string | null;

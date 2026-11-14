@@ -9,7 +9,7 @@
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::webhook::Target;
-use orochi_core::{PrKey, SessionId};
+use orochi_core::{PrKey, SessionId, TaskId};
 use orochi_forge::{CheckStatus, ChecksConclusion, PrDetail, PrState};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -58,6 +58,12 @@ impl AppState {
         let key = PrKey::new(&forge, owner, name, number);
 
         let wait = wait.min(MAX_WAIT);
+        // While held open the task shows "waiting on CI" (cleared on any exit, even when the
+        // request is dropped because the agent was stopped).
+        let _blocked = (!wait.is_zero()).then(|| WaitingOnCi::new(self, &task.id));
+        if _blocked.is_some() {
+            self.emit_task_updated_quiet(&task.id).await;
+        }
         let start = Instant::now();
         let mut last_nudge: Option<Instant> = None;
         loop {
@@ -111,6 +117,32 @@ impl AppState {
         Ok(m.into_values()
             .next()
             .and_then(|v| serde_json::from_value::<PrDetail>(v).ok()))
+    }
+}
+
+/// Marks a task as blocked on CI for as long as it lives.
+struct WaitingOnCi {
+    state: Arc<AppState>,
+    task: TaskId,
+}
+
+impl WaitingOnCi {
+    fn new(state: &Arc<AppState>, task: &TaskId) -> Self {
+        state.store.set_waiting_on(task, Some("ci"));
+        Self {
+            state: state.clone(),
+            task: task.clone(),
+        }
+    }
+}
+
+impl Drop for WaitingOnCi {
+    fn drop(&mut self) {
+        self.state.store.set_waiting_on(&self.task, None);
+        let (state, task) = (self.state.clone(), self.task.clone());
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move { state.emit_task_updated_quiet(&task).await });
+        }
     }
 }
 

@@ -99,6 +99,8 @@ export function taskSignal(t: TaskView, questions = 0): Signal | null {
   // A merged PR is the end of the line, whatever the agent last said (unless it is working again).
   if (t.ship_state === 'merged' && t.agent_state !== 'running') return { text: 'merged', tone: 'merged' };
   // A review task posts its review itself, so `done` there means it was submitted.
+  // A running agent held in the ci_status tool is waiting, not working.
+  if (t.agent_state === 'running' && t.waiting_on === 'ci') return { text: 'waiting on CI', tone: 'info', live: true };
   const st = t.agent_status && t.agent_state !== 'running'
     ? (t.agent_status === 'done' ? doneSignal(t) : STATUS_SIGNAL[t.agent_status])
     : null;

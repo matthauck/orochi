@@ -73,6 +73,9 @@ pub struct Store {
             std::collections::HashMap<orochi_core::TaskId, orochi_core::SubWorkTracker>,
         >,
     >,
+    /// In-memory "what the agent is blocked on" per task, served as `TaskView.waiting_on`.
+    waiting_on:
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<orochi_core::TaskId, String>>>,
     /// In-memory start phase per task still being started, served as `TaskView.starting`.
     starting: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<orochi_core::TaskId, orochi_core::StartPhase>>,
@@ -195,6 +198,24 @@ impl Store {
         }
     }
 
+    /// Record (or with `None` clear) what the task's running agent is blocked on.
+    pub fn set_waiting_on(&self, task_id: &orochi_core::TaskId, what: Option<&str>) {
+        let mut g = self.waiting_on.lock().unwrap_or_else(|e| e.into_inner());
+        match what {
+            Some(w) => {
+                g.insert(task_id.clone(), w.to_string());
+            }
+            None => {
+                g.remove(task_id);
+            }
+        }
+    }
+
+    pub fn waiting_on(&self, task_id: &orochi_core::TaskId) -> Option<String> {
+        let g = self.waiting_on.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(task_id).cloned()
+    }
+
     /// The task's current start phase, if it is still starting.
     pub fn starting_phase(&self, task_id: &orochi_core::TaskId) -> Option<orochi_core::StartPhase> {
         let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
@@ -225,6 +246,7 @@ impl Store {
             settings_cfg: Default::default(),
             subwork: Default::default(),
             starting: Default::default(),
+            waiting_on: Default::default(),
         })
     }
 }

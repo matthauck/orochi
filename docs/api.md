@@ -51,6 +51,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts|merged|your_verdict",         // optional: only with agent_status done on a work task, `your_verdict` on a review task, or `merged` (see "Agent status")
   "repo_name": "orochi", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
+  "waiting_on": "ci",                   // omitted unless the running agent is held in the `ci_status` tool (docs/api-m4.md)
   "starting": "clone|worktree|agent",    // omitted unless the first session is being prepared (see below)
   "usage": TaskUsage }
 
