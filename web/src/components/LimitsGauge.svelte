@@ -42,7 +42,8 @@
   svg { width: 22px; height: 22px; }
   circle { fill: none; stroke-width: 2.5; }
   .track { stroke: var(--border); }
-  .arc { stroke: var(--accent, var(--fg-dim)); stroke-linecap: round; }
+  /* Flat ends (round caps read as extra length) and a colour well apart from the track. */
+  .arc { stroke: var(--accent, var(--fg)); stroke-linecap: butt; }
   .arc.warn { stroke: var(--warn); }
   .arc.err { stroke: var(--err); }
   b { font-weight: 650; color: var(--fg); font-variant-numeric: tabular-nums; }
