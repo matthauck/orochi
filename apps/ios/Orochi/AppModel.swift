@@ -262,8 +262,8 @@ final class AppModel {
                 let tunnel = SSHTunnel(profile: profile, key: key, webRoot: webRoot)
                 self.armDrop(tunnel, gen)
                 self.tunnel = tunnel
-                let endpoint = try await tunnel.start { progress in
-                    Task { @MainActor [weak self] in self?.setProgress(progress, gen) }
+                let endpoint = try await tunnel.start { [weak self] progress in
+                    Task { @MainActor in self?.setProgress(progress, gen) }
                 }
                 guard gen == self.generation else { return }
                 self.didConnect(endpoint, profile: profile)

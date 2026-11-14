@@ -1,4 +1,5 @@
 import Foundation
+import os
 import NIOCore
 import NIOHTTP1
 import NIOPosix
@@ -9,8 +10,8 @@ import NIOPosix
 public final class StaticFileServer: @unchecked Sendable {
     private let root: URL
     private let port: Int
-    private let lock = NSLock()
-    private var channel: Channel?
+    /// The bound channel; `OSAllocatedUnfairLock` is safe to take from async code (NSLock is not).
+    private let channel = OSAllocatedUnfairLock<Channel?>(initialState: nil)
 
     public init(root: URL, port: Int) {
         self.root = root.standardizedFileURL.resolvingSymlinksInPath()
@@ -34,9 +35,7 @@ public final class StaticFileServer: @unchecked Sendable {
         } catch {
             throw TunnelError.bindFailed(port: port, detail: "\(error)")
         }
-        lock.lock()
-        channel = ch
-        lock.unlock()
+        channel.withLock { $0 = ch }
         let bound = ch.localAddress?.port ?? port
         guard let url = URL(string: "http://127.0.0.1:\(bound)/") else {
             await stop()
@@ -46,10 +45,10 @@ public final class StaticFileServer: @unchecked Sendable {
     }
 
     public func stop() async {
-        lock.lock()
-        let ch = channel
-        channel = nil
-        lock.unlock()
+        let ch: Channel? = channel.withLock {
+            defer { $0 = nil }
+            return $0
+        }
         try? await ch?.close().get()
     }
 }
