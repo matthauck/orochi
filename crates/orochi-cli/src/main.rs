@@ -2226,21 +2226,10 @@ async fn profile_cmd(
                     eprintln!("{e}");
                     std::process::exit(1);
                 }
-                // Like ssh profiles: reuse the cached session only while the daemon accepts it.
-                let token_file = tunnel::state_dir(&data_dir, &p.name).join("token");
-                let cached = if refresh {
-                    None
-                } else {
-                    orochi_daemon::auth::read_token(&token_file).ok()
-                };
-                let token = match cached {
-                    Some(t) if tunnel::token_accepted(&url, &t) != Some(false) => t,
-                    _ => {
-                        let t = mint_local(&ctx.client()?, "mac").await?;
-                        orochi_daemon::auth::write_token(&token_file, &t)?;
-                        t
-                    }
-                };
+                // Minting over the socket is free, so a fresh session every time: no token is
+                // kept on disk (`--refresh` changes nothing). Remove the cache older builds wrote.
+                let _ = std::fs::remove_file(tunnel::state_dir(&data_dir, &p.name).join("token"));
+                let token = mint_local(&ctx.client()?, "mac").await?;
                 (url, token)
             } else {
                 // With --json: one `{"progress": {...}}` line per step, then the result, or
