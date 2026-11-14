@@ -2,8 +2,9 @@
 
 Run the daemon on another machine (a dev box) and use it from your laptop through an SSH tunnel.
 The daemon keeps listening on the remote's `127.0.0.1`; nothing is exposed to the network, SSH
-does the encryption and the login, and the bearer token is fetched over the same SSH connection,
-so you never copy it by hand.
+does the encryption and the login, and a client session token is fetched over the same SSH connection,
+so you never copy a token by hand. The daemon's master token (`orochi token`) stays on the host and
+never goes to other machines.
 
 ## Setting up the remote
 
@@ -35,7 +36,7 @@ name = "devbox"
 ssh = "devbox"                  # ssh destination: a Host from ~/.ssh/config, or user@host
 # remote_port = 7878            # the daemon's port on the remote's loopback
 # local_port = 17842            # port on this machine; default: derived from the name (stable)
-# remote_orochi = "orochi"      # remote command used to read the token (`<it> token`)
+# remote_orochi = "orochi"      # remote command that mints a session (`<it> session new ...`)
 # ssh_args = ["-J", "bastion"]  # extra ssh arguments
 
 [[profile]]
@@ -71,11 +72,35 @@ fails at once with what ssh said (login refused, unknown host, unreachable, host
 keys come from your ssh agent (or an unencrypted key) and `~/.ssh/config` applies as usual
 (`ProxyJump`, `ControlMaster`, ...). `OROCHI_SSH` overrides the `ssh` binary (tests).
 
-The token is read with `ssh [ssh_args] <ssh> '<remote_orochi> token'` and cached 0600. The default
-remote command runs through a login shell, so the remote's profile PATH applies:
-`exec "${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; orochi token'`.
+The token is a client session, minted with
+`ssh [ssh_args] <ssh> '<remote_orochi> session new --client <short hostname> --scope full'` and
+cached 0600. The client name is this machine's short hostname (sanitized to `A-Za-z0-9._@-`, `cli`
+if unreadable). The default remote command runs through a login shell, so the remote's profile
+PATH applies:
+`exec "${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; orochi session new --client <host> --scope full'`.
 The token is the last non-empty line of its output. If `orochi` is elsewhere, set `remote_orochi`
 to its full path.
+
+### Sessions and the master token
+
+`orochi token` prints the master token in `<data_dir>/token`. It is host-local (the CLI and TUI on
+that host, the Mac app's `local` profile): do not copy it to other machines. Remote clients get a
+session instead: a random token the daemon keeps only in memory, so it ends when the daemon
+restarts (clients sign in again on their own: `profile connect` notices the rejected token and
+fetches a new one) and can be revoked at any time:
+
+```sh
+orochi session new --client ios --scope mobile   # token = last line of stdout; --json for the object
+orochi session list [--json]                     # id, client, scope, created, last seen
+orochi session revoke <client>                   # all sessions of a client
+orochi session revoke --id <id>                  # one session
+```
+
+Scope `full` is everything the master token can do (except the daemon's internal routes); `mobile`
+cannot open a shell, attach, approve permissions or change settings, and agents it starts run under
+the auto-mode classifier. Up to 8 sessions are kept per client name (a ninth drops the oldest).
+Revoking closes that session's open connections at once. A daemon without client sessions answers
+404; update it.
 
 ## Interfaces between the pieces
 
@@ -98,7 +123,7 @@ step it has to take (none when the tunnel is already up), then the result (exit 
 {"progress": {"step": 1, "steps": 4, "text": "Starting the SSH tunnel to devbox"}}
 {"progress": {"step": 2, "steps": 4, "text": "Signing in to devbox"}}
 {"progress": {"step": 3, "steps": 4, "text": "Waiting for the orochi daemon on devbox"}}
-{"progress": {"step": 4, "steps": 4, "text": "Reading the daemon's token on devbox"}}
+{"progress": {"step": 4, "steps": 4, "text": "Getting a session token from devbox"}}
 {"name": "devbox", "url": "http://127.0.0.1:17842", "token": "<64 hex>"}
 ```
 

@@ -6,8 +6,9 @@ Everything here is also reachable from the web client's command palette (`⌘K` 
 
 ```sh
 orochi daemon                             # start in the background (logs: <data dir>/daemon.log); --foreground to stay attached
-orochi open                               # open the web UI with your token (--app: in its own app window)
-orochi token --url                        # print the UI URL with the token
+orochi open                               # open the web UI with your token
+orochi token --url                        # print the UI URL with the master token (host-local; do not copy it to other machines)
+orochi session new --client <name> [--scope full|mobile]   # mint a revocable client token (last stdout line); also `session list`, `session revoke <client>|--id <id>`
 orochi repo add <git-url>                 # register a repo; orochi repo list; orochi repo remove <name>
 orochi repo move <name> [<path>]          # move its clone under repos_root (default: where repos_layout puts it)
 orochi repo move --all [--dry-run]        # after changing repos_root / repos_layout: move every repo not in its place

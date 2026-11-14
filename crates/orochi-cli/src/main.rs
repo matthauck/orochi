@@ -3,6 +3,7 @@
 mod doctor;
 mod open;
 mod service;
+mod session;
 mod stop;
 mod tunnel;
 
@@ -101,23 +102,26 @@ enum Command {
     },
     /// Open the web UI (with the token) in your browser. The daemon must already be running.
     Open {
-        /// Open it in its own app window (Chrome/Edge/Brave `--app` mode: no tabs or address
-        /// bar, its own Dock/Cmd-Tab entry), falling back to the normal browser.
-        #[arg(long)]
-        app: bool,
         /// Print the full UI URL (with the token) instead of opening it; used by the Mac app.
-        #[arg(long, conflicts_with = "app")]
+        #[arg(long)]
         print_url: bool,
     },
     /// Write a commented starter config (never overwrites an existing file).
     Init,
     /// Check git, claude, tmux, GitHub auth, web assets, config and the daemon.
     Doctor,
-    /// Print the bearer token (or the web URL with it).
+    /// Print this host's master token (or the web URL with it). The master token stays on the
+    /// host running the daemon: do not copy it to other machines. Remote clients get their own
+    /// revocable token from `orochi session new`.
     Token {
         /// Print `http://<bind>/?token=<token>` instead of the bare token.
         #[arg(long)]
         url: bool,
+    },
+    /// Client sessions: per-client, revocable tokens for remote machines and phones.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
     },
     /// Repo commands.
     Repo {
@@ -280,6 +284,37 @@ enum ProfileCommand {
     /// Run a profile's SSH tunnel in the foreground (what `connect` starts in the background).
     #[command(hide = true)]
     Tunnel { name: String },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// Mint a client session token (printed as the last line of stdout). Sessions live in the
+    /// daemon's memory only: they end when it restarts, and clients sign in again.
+    New {
+        /// Client name: 1-64 characters from A-Z a-z 0-9 . _ @ -
+        #[arg(long)]
+        client: String,
+        /// `full` (everything) or `mobile` (no shell, attach or approvals; agents run in auto mode).
+        #[arg(long, default_value = "full", value_parser = ["full", "mobile"])]
+        scope: String,
+        /// Print the daemon's JSON answer (id, client, scope, created_at, token).
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the client sessions (no tokens).
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke the sessions of a client, or one by id. Their open connections close at once.
+    Revoke {
+        /// Client name (revokes all of its sessions).
+        #[arg(required_unless_present = "id", conflicts_with = "id")]
+        client: Option<String>,
+        /// Revoke this one session id instead.
+        #[arg(long)]
+        id: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -816,7 +851,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Open { app, print_url } => {
+        Command::Open { print_url } => {
             let ctx = Ctx::load(cli.config)?;
             if print_url {
                 println!("{}/?token={}", ctx.url(), ctx.token()?);
@@ -828,11 +863,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     ctx.url()
                 );
             }
-            if app {
-                open_ui_app(&ctx)
-            } else {
-                open_ui(&ctx)
-            }
+            open_ui(&ctx)
         }
         Command::Init => init(cli.config),
         Command::Doctor => doctor(cli.config).await,
@@ -845,6 +876,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("{token}");
             }
             Ok(())
+        }
+        Command::Session { command } => {
+            let client = Ctx::load(cli.config)?.client()?;
+            match command {
+                SessionCommand::New {
+                    client: name,
+                    scope,
+                    json,
+                } => session::new(&client, &name, &scope, json).await,
+                SessionCommand::List { json } => session::list(&client, json).await,
+                SessionCommand::Revoke { client: name, id } => {
+                    session::revoke(&client, name.as_deref(), id.as_deref()).await
+                }
+            }
         }
         Command::Repo { command } => repo(Ctx::load(cli.config)?, command).await,
         Command::Task { command } => task(Ctx::load(cli.config)?, command).await,
@@ -958,20 +1003,6 @@ async fn daemon_running(ctx: &Ctx) -> bool {
             .await,
         Ok((200, _))
     )
-}
-
-/// Like [`open_ui`], but in a chromeless app window when a Chromium browser is installed.
-fn open_ui_app(ctx: &Ctx) -> anyhow::Result<()> {
-    let url = format!("{}/?token={}", ctx.url(), ctx.token()?);
-    match open::open_app(&url) {
-        Some(browser) => println!("opened {} as an app window ({browser})", ctx.url()),
-        None if open::open_url(&url) => println!(
-            "no Chrome, Edge or Brave found; opened {} in your browser instead",
-            ctx.url()
-        ),
-        None => println!("open this URL in a browser: {url}"),
-    }
-    Ok(())
 }
 
 /// Open `<url>/?token=<token>`; when no browser can be launched (or `OROCHI_NO_OPEN` is set) print

@@ -239,7 +239,7 @@ pub const TEMPLATE: &str = r#"# orochi client profiles: daemons this machine can
 # ssh = "devbox"                  # ssh destination: a Host from ~/.ssh/config, or user@host
 # remote_port = 7878              # the daemon's port on the remote's loopback
 # local_port = 17842              # port on this machine; default: derived from the name
-# remote_orochi = "orochi"        # remote command used to read the token (`<it> token`)
+# remote_orochi = "orochi"        # remote command that mints a session (`<it> session new ...`)
 # ssh_args = ["-J", "bastion"]    # extra ssh arguments
 "#;
 

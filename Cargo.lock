@@ -2219,6 +2219,7 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
+ "libc",
  "orochi-core",
  "orochi-daemon",
  "orochi-harness",

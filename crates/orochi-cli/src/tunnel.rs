@@ -14,10 +14,49 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Remote command that prints the daemon's token when `remote_orochi` is not set. ssh runs it
-/// with a non-login shell, so run it through a login shell (the user's profile PATH) with the
-/// usual install dirs added.
-pub const DEFAULT_TOKEN_CMD: &str = "exec \"${SHELL:-/bin/sh}\" -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; orochi token'";
+/// Login-shell wrapper for the remote command when `remote_orochi` is not set. ssh runs the
+/// command with a non-login shell, so run it through a login shell (the user's profile PATH)
+/// with the usual install dirs added. `{}` is replaced by the `orochi session new ...` command.
+const LOGIN_SHELL_WRAPPER: &str =
+    "exec \"${SHELL:-/bin/sh}\" -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; {}'";
+
+/// The `session new` arguments an ssh profile runs remotely (after the orochi binary).
+fn session_args(client: &str) -> String {
+    format!("session new --client {client} --scope full")
+}
+
+/// This machine's short hostname as a client name (`^[A-Za-z0-9._@-]{1,64}$`): the domain is
+/// dropped, other characters become `-`; `cli` when it cannot be read.
+pub fn client_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into the buffer we own.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
+    if rc != 0 {
+        return "cli".to_string();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    sanitize_client_name(&String::from_utf8_lossy(&buf[..end]))
+}
+
+fn sanitize_client_name(host: &str) -> String {
+    let short = host.trim().split('.').next().unwrap_or_default();
+    let name: String = short
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(64)
+        .collect();
+    if name.chars().all(|c| c == '-') {
+        "cli".to_string()
+    } else {
+        name
+    }
+}
 
 /// How long `connect` waits for a fresh tunnel to answer.
 const UP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -95,11 +134,16 @@ pub fn forward_args(
     a
 }
 
-/// Arguments of the one-shot `ssh <dest> '<orochi> token'`.
-pub fn token_args(dest: &str, remote_orochi: Option<&str>, extra: &[String]) -> Vec<String> {
+/// Arguments of the one-shot `ssh <dest> '<orochi> session new --client <client> --scope full'`.
+pub fn token_args(
+    dest: &str,
+    remote_orochi: Option<&str>,
+    client: &str,
+    extra: &[String],
+) -> Vec<String> {
     let cmd = match remote_orochi {
-        Some(o) => format!("{o} token"),
-        None => DEFAULT_TOKEN_CMD.to_string(),
+        Some(o) => format!("{o} {}", session_args(client)),
+        None => LOGIN_SHELL_WRAPPER.replace("{}", &format!("orochi {}", session_args(client))),
     };
     let mut a: Vec<String> = ["-o", "BatchMode=yes", "-o", SSH_CONNECT_TIMEOUT]
         .map(String::from)
@@ -196,7 +240,7 @@ fn spawn_supervisor(config: Option<&Path>, name: &str, dir: &Path) -> anyhow::Re
     Ok(())
 }
 
-/// Read the token over ssh, with a timeout.
+/// Mint a session over ssh and read its token, with a timeout.
 fn fetch_token(
     dest: &str,
     remote_orochi: Option<&str>,
@@ -204,7 +248,7 @@ fn fetch_token(
 ) -> Result<String, ConnectError> {
     let cmd = remote_orochi.unwrap_or("orochi");
     let mut child = Command::new(ssh_bin())
-        .args(token_args(dest, remote_orochi, extra))
+        .args(token_args(dest, remote_orochi, &client_name(), extra))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -219,9 +263,7 @@ fn fetch_token(
         }
         if started.elapsed() > Duration::from_secs(30) {
             let _ = child.kill();
-            return Err(ConnectError::new(format!(
-                "Timed out reading the token from {dest}"
-            )));
+            return Err(ConnectError::new(format!("Timed out signing in to {dest}")));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -240,10 +282,10 @@ fn fetch_token(
         let hint = if status.code() == Some(127) {
             format!("`{cmd}` was not found on {dest}. Set `remote_orochi` in profiles.toml to its full path (`command -v orochi` there).")
         } else {
-            format!("`{cmd} token` failed on {dest}.")
+            format!("`{cmd} session new` failed on {dest}. The daemon there may be too old for client sessions; update orochi on {dest}.")
         };
         return Err(ConnectError {
-            title: format!("Could not read the daemon's token on {dest}"),
+            title: format!("Could not sign in to the daemon on {dest}"),
             hint,
             detail: last_lines(&err, 4),
             log: None,
@@ -252,8 +294,8 @@ fn fetch_token(
     let token = parse_token(&out).unwrap_or_default();
     if token.is_empty() {
         return Err(ConnectError {
-            title: format!("Could not read the daemon's token on {dest}"),
-            hint: format!("`{cmd} token` printed no usable token."),
+            title: format!("Could not sign in to the daemon on {dest}"),
+            hint: format!("`{cmd} session new` printed no usable token."),
             detail: last_lines(&out, 4),
             log: None,
         });
@@ -261,7 +303,7 @@ fn fetch_token(
     Ok(token)
 }
 
-/// The token in `orochi token`'s output: its last non-empty line (a login shell's profile may
+/// The token in `orochi session new`'s output: its last non-empty line (a login shell's profile may
 /// print before it), which must be one word.
 fn parse_token(out: &str) -> Option<String> {
     let last = out.lines().map(str::trim).rfind(|l| !l.is_empty())?;
@@ -517,7 +559,7 @@ pub fn connect(
             let token = match cached {
                 Some(t) if token_accepted(&url, &t) != Some(false) => t,
                 _ => {
-                    progress(step(4, format!("Reading the daemon's token on {dest}")));
+                    progress(step(4, format!("Getting a session token from {dest}")));
                     let t = fetch_token(dest, remote_orochi.as_deref(), ssh_args)?;
                     orochi_daemon::auth::write_token(&token_path, &t)?;
                     t
@@ -629,7 +671,7 @@ mod tests {
             "-N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=10 -L 127.0.0.1:17842:127.0.0.1:7878 -J bastion -- me@dev"
         );
         assert_eq!(
-            token_args("dev", None, &[]),
+            token_args("dev", None, "laptop", &[]),
             [
                 "-o",
                 "BatchMode=yes",
@@ -637,15 +679,29 @@ mod tests {
                 "ConnectTimeout=10",
                 "--",
                 "dev",
-                DEFAULT_TOKEN_CMD
+                "exec \"${SHELL:-/bin/sh}\" -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; orochi session new --client laptop --scope full'"
             ]
         );
         assert_eq!(
-            token_args("dev", Some("/opt/o/orochi"), &extra)
+            token_args("dev", Some("/opt/o/orochi"), "laptop", &extra)
                 .last()
                 .unwrap(),
-            "/opt/o/orochi token"
+            "/opt/o/orochi session new --client laptop --scope full"
         );
+    }
+
+    #[test]
+    fn client_names_are_sanitized() {
+        assert_eq!(
+            sanitize_client_name("Matts-MacBook.local\n"),
+            "Matts-MacBook"
+        );
+        assert_eq!(sanitize_client_name("my laptop"), "my-laptop");
+        assert_eq!(sanitize_client_name(""), "cli");
+        assert_eq!(sanitize_client_name(".local"), "cli");
+        assert_eq!(sanitize_client_name(&"a".repeat(100)).len(), 64);
+        let n = client_name();
+        assert!(crate::session::valid_client(&n), "{n}");
     }
 
     #[test]

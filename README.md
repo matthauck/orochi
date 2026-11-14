@@ -34,7 +34,7 @@ orochi doctor              # checks your setup
 make install-mac-app       # macOS: builds Orochi.app and copies it to ~/Applications
 ```
 
-Open **Orochi** from Spotlight or the Dock; it finds the daemon and signs in by itself. Not on a Mac? `orochi open --app` opens the web UI in its own chromeless Chrome, Edge or Brave window, and plain `orochi open` uses your browser. More in [docs/apps.md](docs/apps.md).
+Open **Orochi** from Spotlight or the Dock; it finds the daemon and signs in by itself. Not on a Mac? `orochi open` opens the web UI in your browser. More in [docs/apps.md](docs/apps.md).
 
 Then add a repo and give it work:
 
@@ -58,7 +58,7 @@ Watch the transcript, approve permission prompts and review diffs in the app. Pr
 | | |
 |---|---|
 | [docs/usage.md](docs/usage.md) | CLI reference, worktrees, agent status, archive and delete, line comments |
-| [docs/apps.md](docs/apps.md) | Installable web app and the Mac app |
+| [docs/apps.md](docs/apps.md) | The Mac app |
 | [docs/remote.md](docs/remote.md) | Remote daemons over SSH: profiles and tunnels |
 | [docs/pr-inbox.md](docs/pr-inbox.md) | The GitHub PR inbox |
 | [docs/configuration.md](docs/configuration.md) | Config keys, notifications, rules, webhook |
