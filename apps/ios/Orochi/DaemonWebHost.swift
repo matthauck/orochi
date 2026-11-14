@@ -47,6 +47,8 @@ final class DaemonWebHost: NSObject {
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
+        // No ˄ ˅ ✓ bar over the keyboard: it only takes space; the composer sends on its own.
+        webView.hideInputAccessoryBar()
         #if DEBUG
         webView.isInspectable = true
         #endif
@@ -224,6 +226,30 @@ extension DaemonWebHost: WKUIDelegate {
         if confirm { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completion(false) }) }
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completion(true) })
         top.present(alert, animated: true)
+    }
+}
+
+extension WKWebView {
+    /// Drop the form accessory bar (previous / next / done) WebKit puts over the keyboard. The bar
+    /// is the `inputAccessoryView` of the web view's content view, so the content view is moved to
+    /// a runtime subclass that returns nil for it (public ObjC runtime calls only; no-op if
+    /// WebKit's view tree ever changes).
+    func hideInputAccessoryBar() {
+        guard let content = scrollView.subviews.first(where: {
+            NSStringFromClass(type(of: $0)).hasPrefix("WKContent")
+        }) else { return }
+        let base: AnyClass = type(of: content)
+        let name = NSStringFromClass(base) + "_OrochiNoAccessory"
+        let selector = #selector(getter: UIResponder.inputAccessoryView)
+        var cls: AnyClass? = NSClassFromString(name)
+        if cls == nil, let made = objc_allocateClassPair(base, name, 0),
+           let method = class_getInstanceMethod(base, selector) {
+            let block: @convention(block) (AnyObject) -> UIView? = { _ in nil }
+            class_addMethod(made, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
+            objc_registerClassPair(made)
+            cls = made
+        }
+        if let cls { object_setClass(content, cls) }
     }
 }
 
