@@ -85,7 +85,7 @@ fn set_status_schema() -> Value {
 fn todo_write_schema() -> Value {
     json!({
         "name": TODO_WRITE_TOOL,
-        "description": "Keep a task list for the current work; the user sees it beside the conversation. Use it for work with three or more steps, or when the user gives you several things to do; skip it for a single quick change. Every call replaces the whole list, so send all items each time. Keep exactly one item `in_progress` while you work, mark each item `completed` as soon as it is done (not in batches), and add or drop items when the plan changes.",
+        "description": "Keep a task list for the current work; the user sees it beside the conversation. Use it for work with three or more steps, or when the user gives you several things to do; skip it for a single quick change. Every call replaces the whole list, so send all items each time. Keep exactly one item `in_progress` while you work, mark each item `completed` as soon as it is done (not in batches), and add or drop items when the plan changes. When every item is completed the list clears itself; send an empty list to clear it at any time.",
         "inputSchema": {"type": "object", "properties": {
             "todos": {"type": "array", "description": "The whole list, in order", "items": {
                 "type": "object",
@@ -124,6 +124,9 @@ pub fn todo_write(args: &Value) -> Result<String, String> {
                 ))
             }
         }
+    }
+    if todos.is_empty() || done == todos.len() {
+        return Ok("Task list cleared.".to_string());
     }
     let mut text = format!(
         "Task list updated ({done} of {} done). Keep it current as you work.",
@@ -912,6 +915,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(bad["result"]["isError"], true);
+        // Finished or emptied lists clear.
+        assert_eq!(
+            todo_write(&json!({"todos": [{"content": "a", "status": "completed"}]})).unwrap(),
+            "Task list cleared."
+        );
+        assert_eq!(
+            todo_write(&json!({"todos": []})).unwrap(),
+            "Task list cleared."
+        );
         assert!(todo_write(&json!({})).is_err());
         assert!(todo_write(&json!({"todos": [{"content": " ", "status": "pending"}]})).is_err());
         // The daemon is never asked: the list lives in the transcript.

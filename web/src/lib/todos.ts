@@ -3,6 +3,7 @@
 //     orochi's own `mcp__orochi__todo_write` with the same input (headless sessions have no TodoWrite)
 //   - TaskCreate { subject, description, activeForm? }        (result: "Task #<id> created successfully: ...")
 //     TaskUpdate { taskId, status?, subject?, activeForm? }   (status "deleted" removes it)
+// A list whose items are all completed, or an empty one, is cleared (nothing to show).
 // Only the main agent's calls count (a subagent's have `parent_tool_use_id`). Whichever tool
 // family was used last wins. Failed calls change nothing.
 
@@ -85,6 +86,8 @@ export function todosOf(entries: readonly TranscriptEntry[] | undefined): TodoLi
     }
   }
   const items = mode === 'todo' ? todoWrite : mode === 'task' ? [...tasks.values()] : [];
-  if (!items.length) return null;
+  // Like Claude Code's own list: once every item is completed (or the list is emptied) the list
+  // is cleared instead of lingering at "5/5 done".
+  if (!items.length || items.every((t) => t.status === 'completed')) return null;
   return { items, done: items.filter((t) => t.status === 'completed').length, seq };
 }

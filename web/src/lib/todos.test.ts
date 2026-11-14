@@ -15,6 +15,13 @@ describe('todosOf', () => {
     expect(todosOf([use('a', 'Read', { file_path: 'x' })])).toBeNull();
   });
 
+  it('clears the list once everything is completed, or when it is emptied', () => {
+    const open = use('a', 'TodoWrite', { todos: [{ content: 'A', status: 'in_progress' }] });
+    expect(todosOf([open])).not.toBeNull();
+    expect(todosOf([open, use('b', 'TodoWrite', { todos: [{ content: 'A', status: 'completed' }] })])).toBeNull();
+    expect(todosOf([open, use('c', 'mcp__orochi__todo_write', { todos: [] })])).toBeNull();
+  });
+
   it('takes the latest TodoWrite snapshot', () => {
     const l = todosOf([
       use('a', 'TodoWrite', { todos: [{ content: 'Read code', status: 'in_progress', activeForm: 'Reading code' }] }),
