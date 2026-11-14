@@ -78,7 +78,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'space e', command: 'diff.tree', scope: 'diff' },
   { keys: 'space e', command: 'diff.tree', scope: 'files' },
   { keys: 'space w', command: 'pr.workOn' },
-  { keys: 'space a', command: 'task.archiveToggle' },
+  { keys: 'space A', command: 'task.archiveToggle' },
   { keys: 'space s', command: 'task.snooze' },
   { keys: 'space a', command: 'repos.add', scope: 'repos' },
   { keys: 'space d', command: 'repos.discover', scope: 'repos' },

@@ -297,7 +297,7 @@ export const COMMANDS: Command[] = [
   { id: 'task.set_model', title: 'Task: set model…', label: 'Model', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
   { id: 'task.set_effort', title: 'Task: set effort…', label: 'Effort', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
   { id: 'task.archive', title: 'Archive task', label: 'Archive', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
-  // Bound to `space a`: archives, or unarchives an archived task (the two plain commands are for the palette).
+  // Bound to `space A`: archives, or unarchives an archived task (the two plain commands are for the palette).
   { id: 'task.archiveToggle', title: 'Archive / unarchive task', label: 'Archive / unarchive', category: 'Task', hidden: true, when: () => !!targetTask(), run: () => { const t = targetTask(); if (t) void (t.archived_at ? unarchiveTask(t.id) : archiveTask(t.id)); } },
   { id: 'task.unarchive', title: 'Unarchive task', label: 'Unarchive', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
   { id: 'task.delete', title: 'Delete task permanently…', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },

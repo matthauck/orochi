@@ -325,7 +325,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `space t` · `space p` | **pick**: task finder · PR finder (on the Diff and PR Files tabs `space f` finds a file) |
 | `space r` `m` `M` `E` | **act** on the current task: rename (inline in the web header, a one-line input in the TUI) · permission mode · model · effort  |
 | `space w` · `space c` `n` | act on the current PR (only in PR contexts: a PR page, a task's PR tab, or the list cursor on a PR row): work on this PR (opens its running session of any kind, else starts one on the PR head with no first message) · comment tray / note. Review and address feedback are palette commands |
-| `space a` | archive the task (unarchive if archived). On the Repos page `space a` = Add repo, `space d` = Discover repos |
+| `space A` | archive the task (unarchive if archived). `space a` = Add repo on the Repos page, `space d` = Discover repos |
 | `n` · `cmd-n` / `ctrl-n` | new task: repo picker, then prompt (`cmd-n` works from text fields too; browsers may keep it, the macOS app takes it) |
 | `enter` | open task |
 | `1` `2` | transcript · diff tab |

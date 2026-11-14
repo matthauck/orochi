@@ -78,7 +78,7 @@ Keys are Helix-flavored and use the same command ids and the same scheme as the 
 | `i` then `!cmd` | shell mode (the input turns yellow): `enter` runs `cmd` in the task's worktree instead of messaging the agent; the run shows in the transcript (`$ cmd`, the last output lines, `e` expands, exit status) and the agent never sees it. Palette: "Send the last shell output to the agent" (`shell.send_last`) puts the command, output and status into the input as a fenced block; "Stop running shell commands" (`shell.stop`) |
 | `y` `Y` `x` | approve, approve and remember, deny the permission |
 | `ctrl-c` | interrupt (never quits) |
-| `space a` | archive (stops the agent, frees the worktree; asks to force on a 409), or unarchive when the task is already archived (`task.archiveToggle`) |
+| `space A` | archive (stops the agent, frees the worktree; asks to force on a 409), or unarchive when the task is already archived (`task.archiveToggle`) |
 | `space s` | snooze |
 | `[t ]t [f ]f [h ]h` | diff turn / file / hunk navigation |
 | `o` / `w` | open the slot or file in Helix (new tmux window inside tmux, else suspends the TUI) / open in the web client |

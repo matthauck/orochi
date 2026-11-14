@@ -1623,7 +1623,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             if let Some(t) = task_id {
                 if m.task(&t).is_some_and(|v| v.task.done_at.is_none()) {
                     m.set_toast(
-                        "task is still active: archive it first (space a), then delete",
+                        "task is still active: archive it first (space A), then delete",
                         true,
                     );
                 } else {
@@ -3436,7 +3436,7 @@ pub(crate) mod tests {
     #[test]
     fn archive_conflict_asks_to_force() {
         let mut m = sample_model();
-        let fx = press(&mut m, "space a");
+        let fx = press(&mut m, "space A");
         assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
         update(
             &mut m,
@@ -4020,7 +4020,7 @@ pub(crate) mod tests {
         press(&mut m, "enter");
         let fx = cmd(&mut m, "task.delete");
         assert!(fx.is_empty(), "delete is not offered while active: {fx:?}");
-        let fx = press(&mut m, "space a");
+        let fx = press(&mut m, "space A");
         assert!(matches!(&fx[..], [Effect::Archive { force: false, .. }]));
     }
 
@@ -4029,13 +4029,13 @@ pub(crate) mod tests {
         let mut m = sample_model();
         finish(&mut m, "T1", false);
         press(&mut m, "enter");
-        let fx = press(&mut m, "space a");
+        let fx = press(&mut m, "space A");
         assert!(matches!(&fx[..], [Effect::Archive { task: t, force: false }] if t == "T1"));
         let fx = cmd(&mut m, "task.delete");
         assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));
         finish(&mut m, "T1", true);
-        // `space a` toggles: an archived task is unarchived.
-        let fx = press(&mut m, "space a");
+        // `space A` toggles: an archived task is unarchived.
+        let fx = press(&mut m, "space A");
         assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));
         let fx = cmd(&mut m, "task.unarchive");
         assert!(matches!(&fx[..], [Effect::Unarchive(t)] if t == "T1"));

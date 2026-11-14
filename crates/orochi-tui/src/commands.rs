@@ -122,7 +122,7 @@ pub static COMMANDS: &[Command] = &[
     ),
     l("task.rename", "Rename task", "Rename", "Task"),
     l("task.archive", "Archive task", "Archive", "Task"),
-    // Bound to `space a`: archives, or unarchives an archived task.
+    // Bound to `space A`: archives, or unarchives an archived task.
     Command {
         label: Some("Archive / unarchive"),
         ..h("task.archiveToggle", "Archive / unarchive task", "Task")

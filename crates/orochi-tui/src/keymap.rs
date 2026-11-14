@@ -97,7 +97,7 @@ pub fn default_bindings() -> Vec<Binding> {
         b("space M", "task.set_model"),
         b("space E", "task.set_effort"),
         b("space w", "pr.workOn"),
-        b("space a", "task.archiveToggle"),
+        b("space A", "task.archiveToggle"),
         b("space s", "task.snooze"),
         bs("space a", "repos.add", Repos),
         bs("space d", "repos.discover", Repos),
@@ -633,11 +633,12 @@ mod tests {
         // `s` sends a focused comment (snooze is `space s`); `e` toggles tools vs edits.
         assert_eq!(cmd(&["space", "s"], &[Pane]), "task.snooze");
         assert_eq!(cmd(&["s"], &[Comment, Select, Diff, Pane]), "comment.send");
-        // `space a` archives everywhere but the Repos view, where it adds a repo.
-        assert_eq!(cmd(&["space", "a"], &[List]), "task.archiveToggle");
+        // `space A` archives everywhere; `space a` adds a repo in the Repos view.
+        assert_eq!(cmd(&["space", "A"], &[List]), "task.archiveToggle");
         assert_eq!(cmd(&["space", "a"], &[Repos, List]), "repos.add");
+        assert_eq!(cmd(&["space", "A"], &[Repos, List]), "task.archiveToggle");
         assert_eq!(cmd(&["space", "d"], &[Repos, List]), "repos.discover");
-        assert_eq!(cmd(&["space", "A"], &[List]), "None");
+        assert_eq!(cmd(&["space", "a"], &[List]), "None");
         // `space w` is the one PR session key; review / address feedback are palette-only.
         assert_eq!(cmd(&["space", "w"], &[List]), "pr.workOn");
         assert_eq!(cmd(&["space", "v"], &[List]), "None");

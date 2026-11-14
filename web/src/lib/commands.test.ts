@@ -26,21 +26,21 @@ describe('command table', () => {
     expect(REGISTRY.get('pr.workOn')!.when!()).toBe(false);
     ui.taskId = null;
   });
-  it('space a is archive / unarchive, plain A is gone, ctrl-n is new task', () => {
-    expect(bindings.some((b) => b.keys === 'A' || b.keys === 'space A')).toBe(false);
-    expect(bindings.filter((b) => b.keys === 'space a' && !b.scope).map((b) => b.command)).toEqual(['task.archiveToggle']);
+  it('space A is archive / unarchive, plain A is gone, ctrl-n is new task', () => {
+    expect(bindings.some((b) => b.keys === 'A')).toBe(false);
+    expect(bindings.filter((b) => b.keys === 'space A' && !b.scope).map((b) => b.command)).toEqual(['task.archiveToggle']);
     expect(bindings.filter((b) => b.keys === 'space w').map((b) => b.command)).toEqual(['pr.workOn']);
     expect(bindings.find((b) => b.keys === 'ctrl-n')?.command).toBe('task.new');
   });
 });
 
 describe('Repos page', () => {
-  it('space a / space d are Add / Discover repos there, and archive elsewhere', async () => {
+  it('space a / space d are Add / Discover repos there, and space A archives', async () => {
     const { SequenceMatcher } = await import('./keymap');
     const k = () => new SequenceMatcher(bindings);
     const a = k(); a.feed('space', ['repos', 'pane']);
     expect(a.feed('a', ['repos', 'pane'])).toMatchObject({ command: 'repos.add' });
     const b = k(); b.feed('space', ['pane']);
-    expect(b.feed('a', ['pane'])).toMatchObject({ command: 'task.archiveToggle' });
+    expect(b.feed('A', ['pane'])).toMatchObject({ command: 'task.archiveToggle' });
   });
 });
