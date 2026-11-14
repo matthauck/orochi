@@ -1,10 +1,12 @@
 use super::{parse_body, parse_body_or_empty};
+use crate::client_sessions::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::tasks::CreateTask;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::Extension;
 use axum::Json;
 use orochi_core::event::TaskView;
 use orochi_core::{Event, RepoId, TaskId, TaskKind, TurnRecord};
@@ -64,9 +66,11 @@ struct CreateReq {
 
 pub async fn create(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<TaskView>)> {
     let req: CreateReq = parse_body(&body)?;
+    let permission_mode = super::sessions::mobile_mode(&caller, req.permission_mode)?;
     let view = s
         .create_task(CreateTask {
             repo_id: RepoId(req.repo_id),
@@ -76,7 +80,7 @@ pub async fn create(
             pr_number: None,
             harness: req.harness,
             settings: crate::TaskSettingsInput {
-                permission_mode: req.permission_mode,
+                permission_mode,
                 model: req.model,
                 effort: req.effort,
             },
@@ -116,10 +120,14 @@ struct SettingsReq {
 /// `PATCH /api/tasks/:id`: change title / permission mode / model / effort (`null` = back to default).
 pub async fn patch_settings(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<TaskView>> {
     let req: SettingsReq = parse_body(&body)?;
+    if caller.is_mobile() && req.permission_mode.is_some() {
+        return Err(ApiError::mobile_denied("changing the permission mode"));
+    }
     let view = s
         .update_task_settings(
             &TaskId(id),
@@ -135,8 +143,23 @@ pub async fn patch_settings(
 }
 
 /// `GET /api/options`: allowed permission modes, efforts, suggested models and defaults.
-pub async fn options(State(s): State<Arc<AppState>>) -> Json<Value> {
-    Json(s.options_json())
+/// A mobile client sees only `auto`, as the default for every kind.
+pub async fn options(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+) -> Json<Value> {
+    let mut v = s.options_json();
+    if caller.is_mobile() {
+        if let Some(m) = v["permission_modes"].as_array_mut() {
+            m.retain(|m| m["id"] == "auto");
+        }
+        if let Some(d) = v["defaults"].as_object_mut() {
+            for k in d.values_mut() {
+                k["permission_mode"]["value"] = json!("auto");
+            }
+        }
+    }
+    Json(v)
 }
 
 #[derive(Deserialize)]
@@ -164,10 +187,12 @@ pub async fn attach(
 
 pub async fn message(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: MessageReq = parse_body(&body)?;
+    super::sessions::check_mobile_prompt(&s, &caller, &TaskId(id.clone())).await?;
     let (queued, entry) = s
         .send_user_message(
             &TaskId(id),
@@ -319,8 +344,10 @@ pub async fn withdraw_message(
 
 pub async fn steer_queued_message(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path((id, seq)): Path<(String, u64)>,
 ) -> ApiResult<(axum::http::StatusCode, Json<Value>)> {
+    super::sessions::check_mobile_prompt(&s, &caller, &TaskId(id.clone())).await?;
     let entry = s.steer_queued_message(&TaskId(id), seq).await?;
     Ok((
         axum::http::StatusCode::ACCEPTED,

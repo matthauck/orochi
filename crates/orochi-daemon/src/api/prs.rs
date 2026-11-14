@@ -343,6 +343,7 @@ struct OpenTaskReq {
 
 pub async fn open_task(
     State(s): State<Arc<AppState>>,
+    axum::Extension(caller): axum::Extension<crate::client_sessions::Caller>,
     Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<orochi_core::event::TaskView>)> {
@@ -364,7 +365,10 @@ pub async fn open_task(
         (false, Some(p)) => PrTaskPrompt::Text(p),
         (false, None) => PrTaskPrompt::Default,
     };
-    let view = s.open_pr_task(&key, req.kind, prompt).await?;
+    let mode = super::sessions::mobile_mode(&caller, None)?;
+    let view = s
+        .open_pr_task_with_mode(&key, req.kind, prompt, mode)
+        .await?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 

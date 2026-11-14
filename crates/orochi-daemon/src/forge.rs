@@ -1782,6 +1782,17 @@ impl AppState {
         kind: orochi_core::TaskKind,
         prompt: PrTaskPrompt,
     ) -> ApiResult<orochi_core::event::TaskView> {
+        self.open_pr_task_with_mode(key, kind, prompt, None).await
+    }
+
+    /// [`Self::open_pr_task`] with a permission mode stored on the task (`None`: the config's).
+    pub async fn open_pr_task_with_mode(
+        self: &Arc<Self>,
+        key: &PrKey,
+        kind: orochi_core::TaskKind,
+        prompt: PrTaskPrompt,
+        permission_mode: Option<String>,
+    ) -> ApiResult<orochi_core::event::TaskView> {
         let row = self.store.get_pr_row(key).await?;
         let view = self.pr_view(row.pr.clone()).await?;
         let repo_id = view.repo_id.clone().ok_or_else(|| {
@@ -1843,7 +1854,10 @@ impl AppState {
             kind: Some(kind),
             pr_number: Some(key.number),
             harness: None,
-            settings: Default::default(),
+            settings: crate::TaskSettingsInput {
+                permission_mode,
+                ..Default::default()
+            },
             worktree: true,
         };
         let task = if blank {

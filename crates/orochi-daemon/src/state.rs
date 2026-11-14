@@ -144,6 +144,8 @@ pub struct AppState {
     pub shutdown: watch::Sender<bool>,
     /// `POST /api/shutdown` (`orochi stop`) asks [`crate::run`] to shut down like SIGTERM.
     pub stop_requested: tokio::sync::Notify,
+    /// Client session tokens (in memory only; see [`crate::client_sessions`]).
+    pub client_sessions: crate::client_sessions::ClientSessions,
 }
 
 impl AppState {
@@ -198,6 +200,7 @@ impl AppState {
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
             stop_requested: tokio::sync::Notify::new(),
+            client_sessions: crate::client_sessions::ClientSessions::new(),
         })
     }
 

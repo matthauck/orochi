@@ -1,5 +1,6 @@
 //! Bearer-token auth: token file management and the axum middleware.
 
+use crate::client_sessions::{Caller, Credential, Scope};
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::extract::{Request, State};
@@ -187,7 +188,7 @@ const EVENTS_PATH: &str = "/api/events";
 
 pub async fn require_token(
     State(state): State<Arc<AppState>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
     let header = req
@@ -203,15 +204,26 @@ pub async fn require_token(
             .then(|| query_token(req.uri().query()))
             .flatten()
     });
-    match supplied {
-        Some(t) if token_eq(&t, &state.token()) => Ok(next.run(req).await),
+    let internal = req.uri().path().starts_with("/internal/");
+    let caller = match supplied {
+        None => None,
+        Some(t) if token_eq(&t, &state.token()) => Some(Caller::master()),
         // The agent token only opens `/internal/*` (hooks, MCP tools).
-        Some(t)
-            if req.uri().path().starts_with("/internal/") && token_eq(&t, &state.agent_token()) =>
-        {
+        Some(t) if internal && token_eq(&t, &state.agent_token()) => Some(Caller {
+            credential: Credential::Agent,
+            client: None,
+            scope: Scope::Full,
+        }),
+        // Client sessions open `/api/*`, never `/internal/*`.
+        Some(t) if !internal => state.client_sessions.resolve(&t),
+        Some(_) => None,
+    };
+    match caller {
+        Some(c) => {
+            req.extensions_mut().insert(c);
             Ok(next.run(req).await)
         }
-        _ => Err(ApiError::Unauthorized("missing or invalid token".into())),
+        None => Err(ApiError::Unauthorized("missing or invalid token".into())),
     }
 }
 

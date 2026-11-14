@@ -7,6 +7,7 @@ mod misc;
 mod prs;
 mod repos;
 mod rules;
+mod sessions;
 mod tasks;
 mod ws;
 
@@ -261,6 +262,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/shutdown", post(shutdown))
         .route("/api/usage", get(misc::usage))
         .route("/api/events", get(ws::events))
+        // client sessions
+        .route(
+            "/api/client-sessions",
+            get(sessions::list)
+                .post(sessions::mint)
+                .delete(sessions::revoke_client),
+        )
+        .route(
+            "/api/client-sessions/{id}",
+            axum::routing::delete(sessions::revoke_id),
+        )
+        .route("/api/whoami", get(sessions::whoami))
         // internal
         .route("/internal/permissions", post(internal::permissions))
         .route("/internal/snapshot", post(internal::snapshot))
@@ -271,6 +284,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/ci-status", post(internal::ci_status))
         .route("/internal/drain", get(internal::drain))
         .route("/api/{*rest}", any(api_not_found))
+        // Inner of the two: runs after `require_token` has set the `Caller`.
+        .layer(middleware::from_fn(sessions::mobile_guard))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/api/health", get(health))

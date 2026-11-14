@@ -9,6 +9,7 @@ mod branches;
 pub mod bus;
 mod ci_status;
 pub mod client;
+pub mod client_sessions;
 mod comments;
 mod completions;
 mod config_reload;

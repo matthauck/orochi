@@ -1,10 +1,12 @@
 use super::{parse_body, parse_body_or_empty};
+use crate::client_sessions::Caller;
 use crate::comments::{CommentPatch, NewComment};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::Extension;
 use axum::Json;
 use orochi_core::{Comment, CommentAnchor, CommentId, CommentStatus, TaskId};
 use serde::Deserialize;
@@ -103,10 +105,12 @@ struct SendReq {
 
 pub async fn send(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let req: SendReq = parse_body_or_empty(&body)?;
+    super::sessions::check_mobile_prompt(&s, &caller, &TaskId(id.clone())).await?;
     let out = s
         .send_comments(&TaskId(id), req.comment_ids, req.note)
         .await?;

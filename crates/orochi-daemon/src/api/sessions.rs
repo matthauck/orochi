@@ -1,0 +1,205 @@
+//! Client sessions (`/api/client-sessions`, `/api/whoami`) and the mobile-scope guard.
+
+use super::parse_body_or_empty;
+use crate::client_sessions::{valid_client_name, Caller, Scope};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::{Query, Request, State};
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::Response;
+use axum::{Extension, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Why a mobile client may not make this request (`None`: allowed by the blanket rules).
+///
+/// IMPORTANT: this is a deny list. Any new route that runs code on the host, decides a
+/// permission, changes repos/config/daemon state or hands out credentials must be added here
+/// (the handler-level checks cover the rest: permission modes and prompts on bypass tasks).
+fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+    match segs.as_slice() {
+        ["internal", ..] => Some("internal endpoint"),
+        ["api", "client-sessions", ..] => Some("client sessions"),
+        ["api", "tasks", _, "shell"] if write => Some("shell"),
+        ["api", "tasks", _, "shell", _, "kill"] if write => Some("shell"),
+        ["api", "tasks", _, "attach"] => Some("terminal attach"),
+        ["api", "permissions", _] if write => Some("deciding permissions"),
+        ["api", "repos", ..] if write => Some("repository administration"),
+        ["api", "rules", ..] if write => Some("rule administration"),
+        ["api", "config", ..] if write => Some("config changes"),
+        ["api", "shutdown"] => Some("daemon control"),
+        ["api", "drain"] if write => Some("daemon control"),
+        _ => None,
+    }
+}
+
+/// Layered after `require_token`: applies the mobile deny list.
+pub async fn mobile_guard(req: Request, next: Next) -> Result<Response, ApiError> {
+    if let Some(c) = req.extensions().get::<Caller>() {
+        if c.is_mobile() {
+            if let Some(what) = mobile_denied(req.method(), req.uri().path()) {
+                return Err(ApiError::mobile_denied(what));
+            }
+        }
+    }
+    Ok(next.run(req).await)
+}
+
+/// A mobile client may only name `auto` as a task's permission mode; `None` becomes `auto`.
+/// Other callers get the request unchanged.
+pub(crate) fn mobile_mode(caller: &Caller, requested: Option<String>) -> ApiResult<Option<String>> {
+    if !caller.is_mobile() {
+        return Ok(requested);
+    }
+    match requested {
+        None => Ok(Some("auto".into())),
+        Some(m) => match orochi_core::settings::normalize_permission_mode(&m) {
+            Ok(n) if n == "auto" => Ok(Some(n)),
+            Ok(_) => Err(ApiError::mobile_denied("a permission mode other than auto")),
+            Err(e) => Err(ApiError::BadRequest(e)),
+        },
+    }
+}
+
+/// A mobile client may not prompt a task that runs with `bypassPermissions`.
+pub(crate) async fn check_mobile_prompt(
+    s: &AppState,
+    caller: &Caller,
+    task: &orochi_core::TaskId,
+) -> ApiResult<()> {
+    if !caller.is_mobile() {
+        return Ok(());
+    }
+    let t = s.store.get_task(task).await?;
+    let e = s.config().effective_settings(
+        t.kind,
+        t.permission_mode.as_deref(),
+        t.model.as_deref(),
+        t.effort.as_deref(),
+    );
+    if e.permission_mode.value.as_deref() == Some("bypassPermissions") {
+        return Err(ApiError::mobile_denied(
+            "prompting a task that runs with bypassPermissions",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+struct MintReq {
+    client: Option<String>,
+    #[serde(default)]
+    scope: Scope,
+}
+
+/// `POST /api/client-sessions`: mint a session token (shown only in this response).
+pub async fn mint(
+    State(s): State<Arc<AppState>>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let req: MintReq = parse_body_or_empty(&body)?;
+    let client = req
+        .client
+        .ok_or_else(|| ApiError::BadRequest("`client` is required".into()))?;
+    if !valid_client_name(&client) {
+        return Err(ApiError::BadRequest(
+            "invalid client name (allowed: A-Z a-z 0-9 . _ @ -, 1 to 64 characters)".into(),
+        ));
+    }
+    let token = crate::auth::random_token();
+    let info = s.client_sessions.mint(&token, &client, req.scope);
+    s.audit(
+        "client_session_minted",
+        None,
+        json!({"id": info.id, "client": info.client, "scope": info.scope}),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": info.id,
+            "client": info.client,
+            "scope": info.scope,
+            "created_at": info.created_at,
+            "token": token,
+        })),
+    ))
+}
+
+/// `GET /api/client-sessions`.
+pub async fn list(
+    State(s): State<Arc<AppState>>,
+) -> Json<Vec<crate::client_sessions::SessionInfo>> {
+    Json(s.client_sessions.list())
+}
+
+/// `DELETE /api/client-sessions/{id}`.
+pub async fn revoke_id(
+    State(s): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> ApiResult<Json<Value>> {
+    if !s.client_sessions.revoke_id(&id) {
+        return Err(ApiError::NotFound("client session not found".into()));
+    }
+    s.audit("client_session_revoked", None, json!({"id": id}))
+        .await;
+    Ok(Json(json!({"revoked": 1})))
+}
+
+/// `DELETE /api/client-sessions?client=<name>`.
+pub async fn revoke_client(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let client = q
+        .get("client")
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| ApiError::BadRequest("`client` query parameter is required".into()))?;
+    let n = s.client_sessions.revoke_client(client);
+    s.audit(
+        "client_session_revoked",
+        None,
+        json!({"client": client, "count": n}),
+    )
+    .await;
+    Ok(Json(json!({"revoked": n})))
+}
+
+/// `GET /api/whoami`.
+pub async fn whoami(Extension(c): Extension<Caller>) -> Json<Value> {
+    Json(json!({
+        "client": c.client,
+        "scope": c.scope.as_str(),
+        "credential": c.credential.as_str(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deny_list() {
+        let d = |m: Method, p: &str| mobile_denied(&m, p).is_some();
+        assert!(d(Method::POST, "/api/tasks/T1/shell"));
+        assert!(d(Method::POST, "/api/tasks/T1/shell/R1/kill"));
+        assert!(d(Method::GET, "/api/tasks/T1/attach"));
+        assert!(d(Method::POST, "/api/permissions/P1"));
+        assert!(!d(Method::GET, "/api/permissions"));
+        assert!(d(Method::DELETE, "/api/repos/R"));
+        assert!(!d(Method::GET, "/api/repos"));
+        assert!(d(Method::PUT, "/api/config/pr_commands"));
+        assert!(!d(Method::GET, "/api/config/pr_commands"));
+        assert!(d(Method::GET, "/api/client-sessions"));
+        assert!(d(Method::POST, "/api/shutdown"));
+        assert!(d(Method::DELETE, "/api/drain"));
+        assert!(!d(Method::GET, "/api/drain"));
+        assert!(!d(Method::POST, "/api/tasks/T1/messages"));
+    }
+}

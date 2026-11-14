@@ -7,7 +7,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 - Base URL: `http://127.0.0.1:7878` (config `bind`). All endpoints are under `/api` except `/internal`.
 - JSON in/out, `Content-Type: application/json`. Field names and enum values are `snake_case`.
 - IDs are ULID strings. Timestamps are RFC 3339 UTC (`2026-11-05T12:34:56.789Z`).
-- **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. Only the WebSocket (`/api/events`) also accepts `?token=<token>` (browsers cannot set a header on it); on any other route the query form is ignored (`401`), so the token stays out of URLs. Token lives in `<data_dir>/token` (0600, created on first start and kept across restarts; delete it to rotate), printed by `orochi token`. The daemon keeps `<data_dir>` at 0700. At start and every 30 s it checks the token files (`token`, `agent-token`): one that may have been read by someone else (a symlink or not a regular file, not owned by the daemon's user, group/other permission bits, or a `<data_dir>` that is not private) is replaced with a fresh token at once, the directory tightened and a warning logged; clients holding the old token get `401` and read the file again. A missing or stale file is written back with the current token. Files are written via an `O_EXCL` 0600 temp file and a rename, never through a symlink. Missing/invalid -> `401`. CLI/TUI clients use `OROCHI_DAEMON_URL` + `OROCHI_TOKEN` (or `OROCHI_TOKEN_FILE`) to reach a daemon on another host; with `OROCHI_DAEMON_URL` set they only read the token file and never create one.
+- **Auth**: `Authorization: Bearer <token>` on every request except `GET /api/health`. Only the WebSocket (`/api/events`) also accepts `?token=<token>` (browsers cannot set a header on it); on any other route the query form is ignored (`401`), so the token stays out of URLs. Token lives in `<data_dir>/token` (0600, created on first start and kept across restarts; delete it to rotate), printed by `orochi token` (host-local; other clients use a client session, see "Client sessions and scopes"). The daemon keeps `<data_dir>` at 0700. At start and every 30 s it checks the token files (`token`, `agent-token`): one that may have been read by someone else (a symlink or not a regular file, not owned by the daemon's user, group/other permission bits, or a `<data_dir>` that is not private) is replaced with a fresh token at once, the directory tightened and a warning logged; clients holding the old token get `401` and read the file again. A missing or stale file is written back with the current token. Files are written via an `O_EXCL` 0600 temp file and a rename, never through a symlink. Missing/invalid -> `401`. CLI/TUI clients use `OROCHI_DAEMON_URL` + `OROCHI_TOKEN` (or `OROCHI_TOKEN_FILE`) to reach a daemon on another host; with `OROCHI_DAEMON_URL` set they only read the token file and never create one.
 - **Errors**: non-2xx responses have body `{"error": {"code": "not_found", "message": "task X not found"}}`. Codes: `bad_request` (400), `unauthorized` (401), `not_found` (404), `conflict` (409), `internal` (500).
 - Lists are returned bare (JSON arrays) unless noted. No pagination in v1.
 - Web client static files are served at `/` (no auth, SPA fallback to `index.html`, except missing `/assets/*` files which 404) from `OROCHI_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.
@@ -242,6 +242,33 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 `GET /api/config/pr_commands` -> `{ "review": "Review this PR", "re_review": "...", "respond": "...", "ci_finished": "...", "defaults": { same four keys }, "path": "/home/me/.config/orochi/config.toml" | null }`: the running `[pr_commands]` values (docs/configuration.md), their defaults, and the file a `PUT` edits.
 
 `PUT /api/config/pr_commands` with any of `{ "review", "re_review", "respond", "ci_finished" }` (strings; other keys are `400`) sets those keys under `[pr_commands]` in the config file, keeping everything else in it (comments, order, other keys; the table is created when missing; the file keeps its permissions, a new file is `0600`), then reloads the config like `POST /api/config/reload`. Values are trimmed; `{{...}}` or a newline is `400`, as is an empty body. `""` turns a built-in rule off (`review`: back to the default). `409` when the daemon has no config file path. A reload error restores the old file and returns that error. `200 ->` the `GET` shape plus `restart_required`.
+
+## Client sessions and scopes
+
+The master token (`<data_dir>/token`) is host-local: CLI/TUI on the daemon's host and `orochi session new` itself. Every other client holds a **client session token**: 64 hex characters minted by the daemon, kept only in daemon memory (the registry is keyed by the SHA-256 of the token, and nothing is written to disk), so it dies on a daemon restart or when revoked (`401`; the client mints a new one). A session token is accepted wherever the master token is (Bearer header, `?token=` on `/api/events` only, TCP and Unix socket) except `/internal/*`, which stays master/agent only. Each client name keeps at most 8 sessions; minting a 9th drops that client's oldest. `last_seen_at` is refreshed on use, at most once a minute.
+
+Client names match `^[A-Za-z0-9._@-]{1,64}$` (else `400`). Scopes: `full` (default; everything the master token can do except `/internal/*`) and `mobile` (below).
+
+### `POST /api/client-sessions`  (full scope)
+Body `{ "client": "ios", "scope": "mobile" }` (`scope` defaults to `full`). `201 -> { "id", "client", "scope", "created_at", "token" }`. The token is shown only here.
+
+### `GET /api/client-sessions`  (full scope)
+`200 -> [ { "id", "client", "scope", "created_at", "last_seen_at" } ]`, newest first, never the token.
+
+### `DELETE /api/client-sessions/:id` and `DELETE /api/client-sessions?client=<name>`  (full scope)
+`200 -> { "revoked": N }` (by id: `1`, or `404` for an unknown id; by client: the number revoked, `400` without `client`). Revoking closes the session's open `/api/events` WebSockets at once.
+
+### `GET /api/whoami`  (any valid credential)
+`200 -> { "client": null | "ios", "scope": "full" | "mobile", "credential": "master" | "session" }`.
+
+### Mobile scope
+A `mobile` client can read everything and create tasks, prompt agents, comment, archive and so on, but every agent it starts or prompts runs under the auto-mode classifier, never under its own approvals. Refusals are `403` with the usual error body (`code` `forbidden`) and the message `not allowed for a mobile client (<what>)`:
+
+- `POST /api/tasks/:id/shell`, `POST /api/tasks/:id/shell/:run_id/kill`, `GET /api/tasks/:id/attach`, `POST /api/permissions/:id` (`GET /api/permissions` is fine), every `/internal/*` route, repo add/remove/discover/move, `POST /api/rules/reload`, `PATCH /api/rules/:name`, `POST /api/config/reload`, `PUT /api/config/pr_commands`, `POST /api/shutdown`, `POST|DELETE /api/drain`, and all `/api/client-sessions*`.
+- `POST /api/tasks` and `POST /api/prs/:forge/:owner/:repo/:number/task` store `permission_mode = "auto"` on the task (omitted means `auto`); a request naming any other mode is `403`.
+- `PATCH /api/tasks/:id` with a `permission_mode` field is `403`; `title`, `model` and `effort` are fine.
+- Sending a prompt or waking an agent (`POST /api/tasks/:id/messages`, `.../messages/:seq/steer`, `.../comments/send`) on a task whose effective permission mode is `bypassPermissions` is `403`.
+- `GET /api/options` lists only `auto` under `permission_modes` and shows `auto` as the default for every kind.
 
 ## Health
 

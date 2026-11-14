@@ -1,0 +1,506 @@
+//! Client sessions and the mobile scope: real HTTP server, FakeHarness, tempdir git repo.
+
+use orochi_core::Config;
+use orochi_daemon::{AppState, DaemonInfo};
+use orochi_harness::fake::FakeHarness;
+use orochi_store::Store;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+const TOKEN: &str = "testtoken";
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+}
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    state: Arc<AppState>,
+    addr: std::net::SocketAddr,
+    base: String,
+    http: reqwest::Client,
+    remote: PathBuf,
+}
+
+async fn setup(f: impl FnOnce(&mut Config)) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("origin").join("proj");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "main"]);
+    std::fs::write(remote.join("README.md"), "# proj\n").unwrap();
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "init"]);
+    let mut config = Config {
+        repos_root: tmp.path().join("src"),
+        data_dir: Some(tmp.path().join("data")),
+        pool_size: 1,
+        branch_prefix: "tester".into(),
+        ..Config::default()
+    };
+    f(&mut config);
+    let store = Store::open_in_memory().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let info = DaemonInfo {
+        data_dir: tmp.path().join("data"),
+        token_path: tmp.path().join("data/token"),
+        socket_path: tmp.path().join("data/orochi.sock"),
+        url: base.clone(),
+        web_dir: None,
+    };
+    let state = AppState::new(
+        config,
+        store,
+        Arc::new(FakeHarness::new()),
+        TOKEN.to_string(),
+        info,
+    );
+    tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
+    Env {
+        _tmp: tmp,
+        state,
+        addr,
+        base,
+        http: reqwest::Client::new(),
+        remote,
+    }
+}
+
+impl Env {
+    async fn req(
+        &self,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut rb = self
+            .http
+            .request(m, format!("{}{path}", self.base))
+            .bearer_auth(token);
+        if let Some(b) = body {
+            rb = rb.json(&b);
+        }
+        let r = rb.send().await.unwrap();
+        let status = r.status().as_u16();
+        let bytes = r.bytes().await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// Mint a session as the master token; returns `(id, token)`.
+    async fn mint(&self, client: &str, scope: &str) -> (String, String) {
+        let (st, v) = self
+            .req(
+                TOKEN,
+                "POST",
+                "/api/client-sessions",
+                Some(json!({"client": client, "scope": scope})),
+            )
+            .await;
+        assert_eq!(st, 201, "{v}");
+        (
+            v["id"].as_str().unwrap().to_string(),
+            v["token"].as_str().unwrap().to_string(),
+        )
+    }
+
+    async fn repo(&self) -> String {
+        let (st, v) = self
+            .req(
+                TOKEN,
+                "POST",
+                "/api/repos",
+                Some(json!({"remote_url": self.remote.display().to_string()})),
+            )
+            .await;
+        assert_eq!(st, 202, "{v}");
+        let id = v["repo"]["id"].as_str().unwrap().to_string();
+        for _ in 0..400 {
+            let (_, list) = self.req(TOKEN, "GET", "/api/repos", None).await;
+            let r = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id.as_str())
+                .unwrap()
+                .clone();
+            if r["clone"].is_null() {
+                return id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("clone never finished");
+    }
+}
+
+#[tokio::test]
+async fn mint_list_revoke() {
+    let e = setup(|_| {}).await;
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/client-sessions",
+            Some(json!({"client": "ios", "scope": "mobile"})),
+        )
+        .await;
+    assert_eq!(st, 201);
+    assert_eq!(v["scope"], "mobile");
+    assert_eq!(v["token"].as_str().unwrap().len(), 64);
+    let (a_id, a_tok) = (v["id"].as_str().unwrap().to_string(), v["token"].clone());
+    // Scope defaults to full; bad names are 400.
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/client-sessions",
+            Some(json!({"client": "mac"})),
+        )
+        .await;
+    assert_eq!(st, 201);
+    assert_eq!(v["scope"], "full");
+    for bad in [json!({"client": "a b"}), json!({"scope": "full"})] {
+        let (st, _) = e
+            .req(TOKEN, "POST", "/api/client-sessions", Some(bad))
+            .await;
+        assert_eq!(st, 400);
+    }
+
+    let (st, list) = e.req(TOKEN, "GET", "/api/client-sessions", None).await;
+    assert_eq!(st, 200);
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|s| s.get("token").is_none()
+        && s["created_at"].is_string()
+        && s["last_seen_at"].is_string()));
+
+    // A full session can list too.
+    let (_, full_tok) = e.mint("laptop", "full").await;
+    let (st, _) = e.req(&full_tok, "GET", "/api/client-sessions", None).await;
+    assert_eq!(st, 200);
+
+    // Revoke by id: the token stops working; unknown id is 404.
+    let a_tok = a_tok.as_str().unwrap();
+    assert_eq!(e.req(a_tok, "GET", "/api/repos", None).await.0, 200);
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "DELETE",
+            &format!("/api/client-sessions/{a_id}"),
+            None,
+        )
+        .await;
+    assert_eq!((st, v["revoked"].clone()), (200, json!(1)));
+    assert_eq!(e.req(a_tok, "GET", "/api/repos", None).await.0, 401);
+    let (st, _) = e
+        .req(
+            TOKEN,
+            "DELETE",
+            &format!("/api/client-sessions/{a_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(st, 404);
+
+    // Revoke by client.
+    let (_, t1) = e.mint("phone", "mobile").await;
+    let (_, t2) = e.mint("phone", "mobile").await;
+    let (st, v) = e
+        .req(TOKEN, "DELETE", "/api/client-sessions?client=phone", None)
+        .await;
+    assert_eq!((st, v["revoked"].clone()), (200, json!(2)));
+    for t in [t1, t2] {
+        assert_eq!(e.req(&t, "GET", "/api/repos", None).await.0, 401);
+    }
+    assert_eq!(
+        e.req(TOKEN, "DELETE", "/api/client-sessions", None).await.0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn session_token_works_on_api_but_not_internal() {
+    let e = setup(|_| {}).await;
+    let (_, tok) = e.mint("mac", "full").await;
+    assert_eq!(e.req(&tok, "GET", "/api/repos", None).await.0, 200);
+    assert_eq!(e.req(&tok, "GET", "/internal/drain", None).await.0, 401);
+    assert_eq!(e.req("nope", "GET", "/api/repos", None).await.0, 401);
+    // The master token still opens /internal.
+    assert_eq!(e.req(TOKEN, "GET", "/internal/drain", None).await.0, 200);
+    // Never persisted: only the registry knows it.
+    assert!(!e._tmp.path().join("data").join("token").exists());
+}
+
+#[tokio::test]
+async fn whoami_reports_the_caller() {
+    let e = setup(|_| {}).await;
+    let (st, v) = e.req(TOKEN, "GET", "/api/whoami", None).await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        v,
+        json!({"client": null, "scope": "full", "credential": "master"})
+    );
+    let (_, tok) = e.mint("ios", "mobile").await;
+    let (_, v) = e.req(&tok, "GET", "/api/whoami", None).await;
+    assert_eq!(
+        v,
+        json!({"client": "ios", "scope": "mobile", "credential": "session"})
+    );
+    assert_eq!(e.req("bad", "GET", "/api/whoami", None).await.0, 401);
+}
+
+#[tokio::test]
+async fn mobile_is_denied_the_dangerous_routes() {
+    let e = setup(|_| {}).await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    let cases: [(&str, &str, Option<Value>); 12] = [
+        (
+            "POST",
+            "/api/tasks/T1/shell",
+            Some(json!({"command": "ls"})),
+        ),
+        ("POST", "/api/tasks/T1/shell/R1/kill", None),
+        ("GET", "/api/tasks/T1/attach", None),
+        (
+            "POST",
+            "/api/permissions/P1",
+            Some(json!({"decision": "allow"})),
+        ),
+        ("GET", "/api/client-sessions", None),
+        ("POST", "/api/client-sessions", Some(json!({"client": "x"}))),
+        ("POST", "/api/repos", Some(json!({"remote_url": "x"}))),
+        ("DELETE", "/api/repos/R1", None),
+        ("POST", "/api/rules/reload", None),
+        ("POST", "/api/config/reload", None),
+        ("POST", "/api/shutdown", None),
+        ("POST", "/api/drain", None),
+    ];
+    for (m, p, b) in cases {
+        let (st, v) = e.req(&tok, m, p, b).await;
+        assert_eq!(st, 403, "{m} {p}: {v}");
+        assert_eq!(v["error"]["code"], "forbidden");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("not allowed for a mobile client ("),
+            "{v}"
+        );
+    }
+    // Reads stay open, including pending permissions.
+    for p in ["/api/permissions", "/api/repos", "/api/tasks", "/api/drain"] {
+        assert_eq!(e.req(&tok, "GET", p, None).await.0, 200, "{p}");
+    }
+}
+
+#[tokio::test]
+async fn mobile_tasks_run_under_auto() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    let (st, v) = e
+        .req(
+            &tok,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "hi"})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["permission_mode"], "auto", "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let (st, v) = e
+        .req(
+            &tok,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "hi", "permission_mode": "manual"})),
+        )
+        .await;
+    assert_eq!(st, 403, "{v}");
+    let (st, _) = e
+        .req(
+            &tok,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "hi", "permission_mode": "auto"})),
+        )
+        .await;
+    assert_eq!(st, 201);
+
+    // PATCH: permission_mode is refused, a title is fine.
+    let (st, _) = e
+        .req(
+            &tok,
+            "PATCH",
+            &format!("/api/tasks/{id}"),
+            Some(json!({"permission_mode": "manual"})),
+        )
+        .await;
+    assert_eq!(st, 403);
+    let (st, v) = e
+        .req(
+            &tok,
+            "PATCH",
+            &format!("/api/tasks/{id}"),
+            Some(json!({"title": "renamed"})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["title"], "renamed");
+
+    // A full client may still pick any mode.
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "hi", "permission_mode": "manual"})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+}
+
+#[tokio::test]
+async fn mobile_cannot_prompt_a_bypass_task() {
+    let e = setup(|c| c.allow_bypass_permissions = true).await;
+    let repo = e.repo().await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "hi", "permission_mode": "bypassPermissions"})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    for (p, b) in [
+        (format!("/api/tasks/{id}/messages"), json!({"text": "x"})),
+        (format!("/api/tasks/{id}/messages/1/steer"), json!({})),
+        (format!("/api/tasks/{id}/comments/send"), json!({})),
+    ] {
+        let (st, v) = e.req(&tok, "POST", &p, Some(b)).await;
+        assert_eq!(st, 403, "{p}: {v}");
+    }
+    // The master token is not restricted.
+    let (st, _) = e
+        .req(
+            TOKEN,
+            "POST",
+            &format!("/api/tasks/{id}/messages"),
+            Some(json!({"text": "x"})),
+        )
+        .await;
+    assert_eq!(st, 202);
+}
+
+#[tokio::test]
+async fn options_for_mobile_list_only_auto() {
+    let e = setup(|_| {}).await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    let (st, v) = e.req(&tok, "GET", "/api/options", None).await;
+    assert_eq!(st, 200);
+    let modes = v["permission_modes"].as_array().unwrap();
+    assert_eq!(modes.len(), 1);
+    assert_eq!(modes[0]["id"], "auto");
+    for k in v["defaults"].as_object().unwrap().values() {
+        assert_eq!(k["permission_mode"]["value"], "auto");
+    }
+    let (_, full) = e.req(TOKEN, "GET", "/api/options", None).await;
+    assert!(full["permission_modes"].as_array().unwrap().len() > 1);
+}
+
+async fn ws_connect(
+    addr: std::net::SocketAddr,
+    token: &str,
+) -> tokio::io::BufReader<tokio::net::TcpStream> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /api/events?token={token} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut r = tokio::io::BufReader::new(s);
+    let mut status = String::new();
+    r.read_line(&mut status).await.unwrap();
+    assert!(status.contains("101"), "handshake failed: {status}");
+    loop {
+        let mut l = String::new();
+        r.read_line(&mut l).await.unwrap();
+        if l == "\r\n" {
+            break;
+        }
+    }
+    r
+}
+
+/// Read frames until a close frame or EOF; true if the socket ended.
+async fn ws_closes(r: &mut tokio::io::BufReader<tokio::net::TcpStream>) -> bool {
+    use tokio::io::AsyncReadExt;
+    loop {
+        let mut h = [0u8; 2];
+        if r.read_exact(&mut h).await.is_err() {
+            return true;
+        }
+        let opcode = h[0] & 0x0f;
+        let mut len = u64::from(h[1] & 0x7f);
+        if len == 126 {
+            match r.read_u16().await {
+                Ok(n) => len = u64::from(n),
+                Err(_) => return true,
+            }
+        } else if len == 127 {
+            match r.read_u64().await {
+                Ok(n) => len = n,
+                Err(_) => return true,
+            }
+        }
+        let mut payload = vec![0u8; len as usize];
+        if r.read_exact(&mut payload).await.is_err() {
+            return true;
+        }
+        if opcode == 8 {
+            return true;
+        }
+    }
+}
+
+#[tokio::test]
+async fn revoking_closes_the_websocket() {
+    let e = setup(|_| {}).await;
+    let (id, tok) = e.mint("ios", "mobile").await;
+    let (_, other) = e.mint("mac", "full").await;
+    let mut ws = ws_connect(e.addr, &tok).await;
+    let mut ws_other = ws_connect(e.addr, &other).await;
+    // hello frames arrive first.
+    let (st, _) = e
+        .req(TOKEN, "DELETE", &format!("/api/client-sessions/{id}"), None)
+        .await;
+    assert_eq!(st, 200);
+    let closed = tokio::time::timeout(Duration::from_secs(5), ws_closes(&mut ws)).await;
+    assert_eq!(closed, Ok(true));
+    // The other client's socket is still open.
+    let still = tokio::time::timeout(Duration::from_millis(300), ws_closes(&mut ws_other)).await;
+    assert!(still.is_err(), "unrelated socket was closed");
+    assert!(e.state.client_sessions.list().len() == 1);
+}
