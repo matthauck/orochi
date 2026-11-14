@@ -67,6 +67,56 @@ pub(crate) fn mobile_mode(caller: &Caller, requested: Option<String>) -> ApiResu
     }
 }
 
+/// Claude TUI built-ins that change permissions, tools or config, or open an editor/shell. A
+/// `claude-tmux` task types messages into the TUI, where these would run as commands (and `!`
+/// as a bash-mode command with no permission check). Deny list; headless sessions ignore them.
+const MOBILE_DENIED_SLASH: &[&str] = &[
+    "add-dir",
+    "agents",
+    "allowed-tools",
+    "config",
+    "hooks",
+    "ide",
+    "install-github-app",
+    "login",
+    "logout",
+    "mcp",
+    "memory",
+    "permissions",
+    "plugin",
+    "plugins",
+    "sandbox",
+    "settings",
+    "statusline",
+    "terminal-setup",
+];
+
+/// Why a mobile client may not send `text` as a prompt (`None`: fine). Applies to every harness,
+/// since a task's harness can change between sessions.
+pub(crate) fn mobile_text_denied(text: &str) -> Option<&'static str> {
+    let t = text.trim_start();
+    if t.starts_with('!') {
+        return Some("a `!` shell command in a prompt");
+    }
+    let cmd = t.strip_prefix('/')?;
+    let name = cmd.split(|c: char| c.is_whitespace()).next().unwrap_or("");
+    MOBILE_DENIED_SLASH
+        .contains(&name.to_ascii_lowercase().as_str())
+        .then_some("that slash command")
+}
+
+/// [`mobile_text_denied`] as an API error, for mobile callers only.
+pub(crate) fn check_mobile_text(caller: &Caller, text: &str) -> ApiResult<()> {
+    match caller
+        .is_mobile()
+        .then(|| mobile_text_denied(text))
+        .flatten()
+    {
+        Some(what) => Err(ApiError::mobile_denied(what)),
+        None => Ok(()),
+    }
+}
+
 /// A mobile client may not prompt a task that runs with `bypassPermissions`.
 pub(crate) async fn check_mobile_prompt(
     s: &AppState,
@@ -201,5 +251,18 @@ mod tests {
         assert!(d(Method::DELETE, "/api/drain"));
         assert!(!d(Method::GET, "/api/drain"));
         assert!(!d(Method::POST, "/api/tasks/T1/messages"));
+    }
+
+    #[test]
+    fn mobile_text() {
+        assert!(mobile_text_denied("!rm -rf ~").is_some());
+        assert!(mobile_text_denied("  \n!ls").is_some());
+        assert!(mobile_text_denied("/permissions").is_some());
+        assert!(mobile_text_denied("/Hooks add").is_some());
+        assert!(mobile_text_denied("/memory").is_some());
+        assert!(mobile_text_denied("/review-pr https://x/1").is_none());
+        assert!(mobile_text_denied("/compact").is_none());
+        assert!(mobile_text_denied("fix the bug! now").is_none());
+        assert!(mobile_text_denied("").is_none());
     }
 }

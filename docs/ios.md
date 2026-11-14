@@ -60,7 +60,9 @@ The session is `mobile` scope: the phone can read everything, create tasks, prom
 comment and archive, but it cannot approve anything or get a shell. Every agent it starts or
 prompts runs in auto mode (the classifier decides; the phone never approves permissions):
 tasks it creates are stored with `permission_mode = "auto"`, a request for another mode is
-refused, and prompting a task whose effective mode is `bypassPermissions` is refused. The daemon
+refused, and prompting a task whose effective mode is `bypassPermissions` is refused. Prompts
+starting with `!` (a shell command in Claude's terminal UI) or with a built-in that edits
+permissions or config (`/permissions`, `/hooks`, ...) are refused too. The daemon
 also refuses (403) the shell, terminal attach, permission approve/deny, repo add/remove/move,
 config and rule reloads, shutdown and drain, and the client-session API. The web client hides
 those controls for a mobile session and offers only `auto` as a permission mode.

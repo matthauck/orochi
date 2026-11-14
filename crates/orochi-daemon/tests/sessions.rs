@@ -378,6 +378,55 @@ async fn mobile_tasks_run_under_auto() {
     assert_eq!(st, 201, "{v}");
 }
 
+/// A `claude-tmux` task types prompts into Claude's TUI, where `!` is a bash-mode command and
+/// some slash commands edit permissions; a mobile client may send neither (any harness).
+#[tokio::test]
+async fn mobile_cannot_send_shell_or_config_commands_as_prompts() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    for prompt in ["!rm -rf ~", "  /permissions"] {
+        let (st, v) = e
+            .req(
+                &tok,
+                "POST",
+                "/api/tasks",
+                Some(json!({"repo_id": repo, "prompt": prompt})),
+            )
+            .await;
+        assert_eq!(st, 403, "{prompt}: {v}");
+    }
+    let (st, v) = e
+        .req(
+            &tok,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "/review-pr please"})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let path = format!("/api/tasks/{id}/messages");
+    let (st, v) = e
+        .req(
+            &tok,
+            "POST",
+            &path,
+            Some(json!({"text": "!cat ~/.ssh/id_rsa"})),
+        )
+        .await;
+    assert_eq!(st, 403, "{v}");
+    let (st, v) = e
+        .req(&tok, "POST", &path, Some(json!({"text": "/hooks"})))
+        .await;
+    assert_eq!(st, 403, "{v}");
+    // A full client is unaffected.
+    let (st, v) = e
+        .req(TOKEN, "POST", &path, Some(json!({"text": "!ls"})))
+        .await;
+    assert_eq!(st, 202, "{v}");
+}
+
 #[tokio::test]
 async fn mobile_cannot_prompt_a_bypass_task() {
     let e = setup(|c| c.allow_bypass_permissions = true).await;

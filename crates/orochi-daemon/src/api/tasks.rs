@@ -71,6 +71,7 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<TaskView>)> {
     let req: CreateReq = parse_body(&body)?;
     let permission_mode = super::sessions::mobile_mode(&caller, req.permission_mode)?;
+    super::sessions::check_mobile_text(&caller, &req.prompt)?;
     let view = s
         .create_task(CreateTask {
             repo_id: RepoId(req.repo_id),
@@ -192,6 +193,7 @@ pub async fn message(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: MessageReq = parse_body(&body)?;
+    super::sessions::check_mobile_text(&caller, &req.text)?;
     super::sessions::check_mobile_prompt(&s, &caller, &TaskId(id.clone())).await?;
     let (queued, entry) = s
         .send_user_message(

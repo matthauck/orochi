@@ -362,7 +362,10 @@ pub async fn open_task(
             ))
         }
         (true, _) => PrTaskPrompt::Blank,
-        (false, Some(p)) => PrTaskPrompt::Text(p),
+        (false, Some(p)) => {
+            super::sessions::check_mobile_text(&caller, &p)?;
+            PrTaskPrompt::Text(p)
+        }
         (false, None) => PrTaskPrompt::Default,
     };
     let mode = super::sessions::mobile_mode(&caller, None)?;

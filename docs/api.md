@@ -268,6 +268,7 @@ A `mobile` client can read everything and create tasks, prompt agents, comment, 
 - `POST /api/tasks` and `POST /api/prs/:forge/:owner/:repo/:number/task` store `permission_mode = "auto"` on the task (omitted means `auto`); a request naming any other mode is `403`.
 - `PATCH /api/tasks/:id` with a `permission_mode` field is `403`; `title`, `model` and `effort` are fine.
 - Sending a prompt or waking an agent (`POST /api/tasks/:id/messages`, `.../messages/:seq/steer`, `.../comments/send`) on a task whose effective permission mode is `bypassPermissions` is `403`.
+- Prompt text (a new task's `prompt`, a PR task's `prompt`, a message's `text`) whose first non-space character is `!`, or that starts with a Claude TUI built-in that edits permissions, tools or config or opens an editor (`/permissions`, `/allowed-tools`, `/hooks`, `/mcp`, `/config`, `/settings`, `/memory`, `/add-dir`, `/agents`, `/plugin(s)`, `/sandbox`, `/statusline`, `/ide`, `/login`, `/logout`, `/terminal-setup`, `/install-github-app`), is `403`: a `claude-tmux` task types prompts into Claude's TUI, where `!` runs a bash-mode command with no permission check. Other slash commands (`/review-pr`, `/compact`, ...) are fine.
 - `GET /api/options` lists only `auto` under `permission_modes` and shows `auto` as the default for every kind.
 
 ## Health
