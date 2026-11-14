@@ -60,8 +60,8 @@ impl AppState {
         let wait = wait.min(MAX_WAIT);
         // While held open the task shows "waiting on CI" (cleared on any exit, even when the
         // request is dropped because the agent was stopped).
-        let _blocked = (!wait.is_zero()).then(|| WaitingOnCi::new(self, &task.id));
-        if _blocked.is_some() {
+        let blocked = (!wait.is_zero()).then(|| WaitingOnCi::new(self, &task.id));
+        if blocked.is_some() {
             self.emit_task_updated_quiet(&task.id).await;
         }
         let start = Instant::now();
@@ -103,10 +103,31 @@ impl AppState {
                     );
                 }
             }
-            tokio::time::sleep(
-                POLL_EVERY.min(wait.saturating_sub(waited).max(Duration::from_millis(200))),
-            )
-            .await;
+            let nap = POLL_EVERY.min(wait.saturating_sub(waited).max(Duration::from_millis(200)));
+            let released = match &blocked {
+                Some(b) => tokio::select! {
+                    _ = tokio::time::sleep(nap) => false,
+                    _ = b.released.notified() => true,
+                },
+                None => {
+                    tokio::time::sleep(nap).await;
+                    false
+                }
+            };
+            if released {
+                // A user message is on its way to the agent: hand control back so it can read
+                // it. CI keeps running; the agent can call this again.
+                let mut v = match self.mirrored_pr(&key).await? {
+                    Some(d) => render(&d, false, true, start.elapsed()),
+                    None => json!({"settled": false}),
+                };
+                v["interrupted"] = json!(true);
+                v["message"] = json!(
+                    "Released early: the user sent you a message (you will read it next). CI \
+                     was not finished; call ci_status again when you have dealt with it."
+                );
+                return Ok(v);
+            }
         }
     }
 
@@ -124,14 +145,19 @@ impl AppState {
 struct WaitingOnCi {
     state: Arc<AppState>,
     task: TaskId,
+    /// Notified when a user message arrives for the task.
+    released: Arc<tokio::sync::Notify>,
 }
 
 impl WaitingOnCi {
     fn new(state: &Arc<AppState>, task: &TaskId) -> Self {
         state.store.set_waiting_on(task, Some("ci"));
+        let released = Arc::new(tokio::sync::Notify::new());
+        crate::state::lock(&state.ci_waits).insert(task.clone(), released.clone());
         Self {
             state: state.clone(),
             task: task.clone(),
+            released,
         }
     }
 }
@@ -139,6 +165,7 @@ impl WaitingOnCi {
 impl Drop for WaitingOnCi {
     fn drop(&mut self) {
         self.state.store.set_waiting_on(&self.task, None);
+        crate::state::lock(&self.state.ci_waits).remove(&self.task);
         let (state, task) = (self.state.clone(), self.task.clone());
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move { state.emit_task_updated_quiet(&task).await });

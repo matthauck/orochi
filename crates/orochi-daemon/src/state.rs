@@ -135,6 +135,9 @@ pub struct AppState {
     pub user_env: Arc<crate::userenv::UserEnv>,
     /// Draining: a restart is pending (`POST /api/drain`). In memory only.
     pub(crate) drain: Mutex<Option<crate::drain::DrainInfo>>,
+    /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
+    /// ([`crate::ci_status`]).
+    pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
     pub shutdown: watch::Sender<bool>,
@@ -183,6 +186,7 @@ impl AppState {
             rule_tx: Mutex::new(None),
             rule_pending: Mutex::new(Default::default()),
             webhook_pending: Mutex::new(Default::default()),
+            ci_waits: Mutex::new(Default::default()),
             task_commands: Mutex::new(HashMap::new()),
             claude_config_dir: Mutex::new(None),
             repo_commands: Mutex::new(HashMap::new()),

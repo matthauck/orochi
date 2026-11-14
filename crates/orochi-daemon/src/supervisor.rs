@@ -418,6 +418,38 @@ impl AppState {
         pasted: Vec<orochi_core::TextSpan>,
         hold_for_drain: bool,
     ) -> ApiResult<(bool, TranscriptEntry)> {
+        // An agent held in a `ci_status` wait cannot read anything until it returns: a message
+        // a user types is steered to it right away and releases the wait, so it can answer.
+        let ci_wait = if hold_for_drain {
+            None
+        } else {
+            lock(&self.ci_waits).get(task_id).cloned()
+        };
+        let out = self
+            .send_message_core(
+                task_id,
+                text,
+                steer || ci_wait.is_some(),
+                attachment_ids,
+                pasted,
+                hold_for_drain,
+            )
+            .await;
+        if let (Ok(_), Some(n)) = (&out, ci_wait) {
+            n.notify_one();
+        }
+        out
+    }
+
+    async fn send_message_core(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        steer: bool,
+        attachment_ids: &[String],
+        pasted: Vec<orochi_core::TextSpan>,
+        hold_for_drain: bool,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
         if text.trim().is_empty() && attachment_ids.is_empty() {
             return Err(ApiError::BadRequest("text must not be empty".into()));
         }
