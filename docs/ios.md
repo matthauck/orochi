@@ -132,9 +132,25 @@ A free Apple ID works for running the app on your own phone from Xcode:
    the run destination and press Run. The first time, trust the developer certificate under
    Settings → General → VPN & Device Management.
 
-The signature lasts 7 days; after that the app does not launch until you run it from Xcode again.
+The signature lasts 7 days; after that the app does not launch until you install it again.
 Reinstalling over it keeps the device key, so the `authorized_keys` lines stay valid. There is no
 TestFlight on a free team, and at most 3 such apps per device.
+
+Xcode must be at least as new as the phone's iOS (an iOS 27 phone needs Xcode 27); with an older
+Xcode the build stops at "The developer disk image could not be mounted".
+
+### Installing from the command line
+
+```sh
+make install-ios-app    # build web and the app, install it on your paired iPhone and open it
+```
+
+`apps/ios/scripts/install-device.sh` finds the phone with `devicectl` at run time: after the first
+cable connection, pairing and Developer Mode, it installs over Wi-Fi whenever the phone is unlocked
+and on the same network as the Mac (not over a VPN). With several paired phones, pick one by name
+or UDID with `OROCHI_IOS_DEVICE`, in the environment or in `Local.xcconfig`. Nothing about the
+phone goes into the repo (the device list is written to the git-ignored `target/ios/`).
+`--no-launch` installs without opening the app.
 
 Versions live in `apps/ios/Config/Base.xcconfig`: `MARKETING_VERSION` (0.1.0, bump by hand per
 release) and `CURRENT_PROJECT_VERSION` (the build number). The archive script overrides the build

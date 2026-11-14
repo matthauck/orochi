@@ -9,3 +9,6 @@ DEVELOPMENT_TEAM = ABCDE12345
 PRODUCT_BUNDLE_IDENTIFIER = com.example.orochi
 
 CODE_SIGN_STYLE = Automatic
+
+// Optional, for `make install-ios-app` when several iPhones are paired: the phone's name or UDID.
+// OROCHI_IOS_DEVICE = My iPhone
