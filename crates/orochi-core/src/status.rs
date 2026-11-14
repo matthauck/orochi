@@ -18,68 +18,6 @@ pub enum AgentStatus {
     Waiting,
 }
 
-/// Where a `done` task's work stands relative to GitHub, when it is not ready for review yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShipState {
-    /// Uncommitted changes, or commits on no remote.
-    Unpushed,
-    /// Pushed, but the task has no PR and its branch is ahead of the default branch.
-    NoPr,
-    /// Pushed with a PR and nothing left to ship: waiting on the review.
-    InReview,
-    /// Like `in_review`, and the PR is approved: ready to merge. Derived when the task view is
-    /// built (the PR mirror's review state), never stored.
-    Approved,
-    /// Like `in_review` / `approved`, but the PR's CI is failing. Derived like `approved`;
-    /// takes precedence over it.
-    CiFailed,
-    /// Like `in_review`, and a reviewer requested changes. Derived like `approved`; after
-    /// `ci_failed`, before `approved`.
-    ChangesRequested,
-    /// Like `in_review`, and the PR has merge conflicts with its base (GitHub `mergeable`
-    /// false / `mergeable_state` "dirty"). Derived like `approved`; takes precedence over all.
-    Conflicts,
-    /// The task's linked PR is merged. Derived like `approved`, whatever the stored state or the
-    /// agent's status: it is the end of the line.
-    Merged,
-    /// A review task of a PR whose agent finished (`done`): my verdict (approve or request
-    /// changes) is next. Stored at the turn end; dropped in the task view once I have approved
-    /// or requested changes after the review's last turn, or the PR is mine or no longer open.
-    YourVerdict,
-}
-
-impl ShipState {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "unpushed" => Some(Self::Unpushed),
-            "no_pr" => Some(Self::NoPr),
-            "in_review" => Some(Self::InReview),
-            "approved" => Some(Self::Approved),
-            "ci_failed" => Some(Self::CiFailed),
-            "changes_requested" => Some(Self::ChangesRequested),
-            "conflicts" => Some(Self::Conflicts),
-            "merged" => Some(Self::Merged),
-            "your_verdict" => Some(Self::YourVerdict),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unpushed => "unpushed",
-            Self::NoPr => "no_pr",
-            Self::InReview => "in_review",
-            Self::Approved => "approved",
-            Self::CiFailed => "ci_failed",
-            Self::ChangesRequested => "changes_requested",
-            Self::Conflicts => "conflicts",
-            Self::Merged => "merged",
-            Self::YourVerdict => "your_verdict",
-        }
-    }
-}
-
 /// The number of the last `https://<host>/<owner>/<repo>/pull/<n>` URL in `text` whose
 /// `<owner>/<repo>` equals `full_name` (case-insensitive). Trailing punctuation, `)` and
 /// sub-paths (`/files`) are ignored.

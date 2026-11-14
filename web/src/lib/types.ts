@@ -9,10 +9,13 @@ export type AgentState =
   | 'errored'
   | 'stopped';
 export type AgentStatus = 'needs_input' | 'done' | 'blocked' | 'waiting';
-/** On a `done` work task: the work is not on GitHub yet. */
-export type ShipState = 'unpushed' | 'no_pr' | 'in_review' | 'approved' | 'ci_failed' | 'changes_requested' | 'conflicts' | 'merged'
-  /** A finished review of a PR: my verdict (approve / request changes) is next; dropped once I give one. */
-  | 'your_verdict';
+/** Where a task stands: the one status the daemon derives (`TaskStatus::derive`, docs/api.md "Task status"). */
+export type TaskStatus =
+  | 'archived' | 'done' | 'starting' | 'needs_approval' | 'running' | 'waiting_on_ci'
+  | 'needs_input' | 'blocked' | 'errored' | 'merged' | 'waiting'
+  | 'your_verdict' | 'review_submitted'
+  | 'unpushed' | 'no_pr' | 'in_review' | 'conflicts' | 'ci_failed' | 'changes_requested' | 'approved' | 'ready'
+  | 'idle' | 'stopped' | 'new';
 export type TaskKind = 'work' | 'review' | 'triage' | 'scratch';
 export type SlotState = 'free' | 'leased' | 'dirty';
 export type Decision = 'allow' | 'deny';
@@ -96,7 +99,8 @@ export interface TaskView {
   /** The agent's own end-of-turn verdict (`orochi-status:` line); cleared when a new turn starts. */
   agent_status?: AgentStatus | null;
   agent_status_reason?: string | null;
-  ship_state?: ShipState | null;
+  /** Where the task stands; clients render this and nothing else. */
+  status: TaskStatus;
   pending_permissions: number;
   turn_count: number;
   repo_name: string | null;

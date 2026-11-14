@@ -772,6 +772,7 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
                             continue;
                         }
                         let title = task_title(&state, &task_id).await;
+                        // (`waiting` on CI or a reviewer is not my turn: skipped above.)
                         let status = if errored {
                             None
                         } else {
@@ -780,16 +781,9 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
                                 .get_task_view(&task_id)
                                 .await
                                 .ok()
-                                .and_then(|v| {
-                                    v.agent_status.map(|s| {
-                                        (s, v.agent_status_reason, v.task.kind, v.ship_state)
-                                    })
-                                })
+                                .filter(|v| v.agent_status.is_some())
+                                .map(|v| (v.status, v.agent_status_reason))
                         };
-                        // `waiting` (on CI, a reviewer...) is not the user's turn: no push.
-                        if matches!(status, Some((orochi_core::AgentStatus::Waiting, _, _, _))) {
-                            continue;
-                        }
                         state
                             .notifier()
                             .unwrap_or_else(|| hub.clone())
@@ -805,8 +799,8 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
                                 },
                                 body: if errored {
                                     "The session hit an error and needs you.".into()
-                                } else if let Some((s, reason, kind, ship)) = status {
-                                    status_body(s, reason.as_deref(), kind, ship)
+                                } else if let Some((s, reason)) = status {
+                                    status_body(s, reason.as_deref())
                                 } else {
                                     "The agent finished and is waiting for you.".into()
                                 },
@@ -836,33 +830,9 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
     });
 }
 
-/// Notification body for a turn that ended with an `orochi-status` line.
-fn status_body(
-    status: orochi_core::AgentStatus,
-    reason: Option<&str>,
-    kind: orochi_core::TaskKind,
-    ship: Option<orochi_core::ShipState>,
-) -> String {
-    use orochi_core::AgentStatus::*;
-    use orochi_core::ShipState;
-    let head = match status {
-        NeedsInput => "needs your input",
-        // A finished review: my verdict on the PR is next.
-        Done if ship == Some(ShipState::YourVerdict) => "your verdict",
-        // A review task posts its review to GitHub itself, so "done" means it is submitted.
-        Done if kind == orochi_core::TaskKind::Review => "review submitted",
-        Done if ship == Some(ShipState::Unpushed) => "ready to push",
-        Done if ship == Some(ShipState::NoPr) => "ready for PR",
-        Done if ship == Some(ShipState::InReview) => "waiting on review",
-        Done if ship == Some(ShipState::Approved) => "approved",
-        Done if ship == Some(ShipState::CiFailed) => "CI failed",
-        Done if ship == Some(ShipState::ChangesRequested) => "changes requested",
-        Done if ship == Some(ShipState::Conflicts) => "merge conflict",
-        Done if ship == Some(ShipState::Merged) => "merged",
-        Done => "ready for review",
-        Blocked => "blocked",
-        Waiting => "waiting",
-    };
+/// Notification body for a turn that ended with an agent verdict: the task status's label.
+fn status_body(status: orochi_core::TaskStatus, reason: Option<&str>) -> String {
+    let head = status.label();
     match reason {
         Some(r) => format!("{head}: {r}"),
         None => head.to_string(),
@@ -986,36 +956,17 @@ mod tests {
 
     #[test]
     fn status_body_labels() {
-        use orochi_core::{AgentStatus as S, ShipState as Ship, TaskKind as K};
+        use orochi_core::TaskStatus as S;
         assert_eq!(
-            status_body(S::Done, Some("approved"), K::Review, Some(Ship::Unpushed)),
+            status_body(S::ReviewSubmitted, Some("approved")),
             "review submitted: approved"
         );
-        assert_eq!(
-            status_body(S::Done, None, K::Work, None),
-            "ready for review"
-        );
-        assert_eq!(
-            status_body(S::Done, None, K::Work, Some(Ship::Unpushed)),
-            "ready to push"
-        );
-        assert_eq!(
-            status_body(S::Done, Some("x"), K::Work, Some(Ship::NoPr)),
-            "ready for PR: x"
-        );
-        assert_eq!(
-            status_body(S::Done, None, K::Work, Some(Ship::InReview)),
-            "waiting on review"
-        );
-        assert_eq!(
-            status_body(S::NeedsInput, None, K::Work, Some(Ship::NoPr)),
-            "needs your input"
-        );
-        assert_eq!(
-            status_body(S::NeedsInput, Some("q"), K::Review, None),
-            "needs your input: q"
-        );
-        assert_eq!(status_body(S::Waiting, None, K::Work, None), "waiting");
+        assert_eq!(status_body(S::Ready, None), "ready for review");
+        assert_eq!(status_body(S::Unpushed, None), "ready to push");
+        assert_eq!(status_body(S::NoPr, Some("x")), "ready for PR: x");
+        assert_eq!(status_body(S::InReview, None), "waiting on review");
+        assert_eq!(status_body(S::NeedsInput, Some("q")), "needs your input: q");
+        assert_eq!(status_body(S::Waiting, None), "waiting");
     }
 
     #[tokio::test]

@@ -2,8 +2,8 @@ use crate::util::*;
 use crate::{Result, Store, StoreError};
 use orochi_core::event::{TaskUsage, TaskView};
 use orochi_core::{
-    derive_turn, now, AgentState, RepoId, SlotId, Task, TaskId, TaskKind, Timestamp, Turn,
-    TurnInputs, Usage,
+    now, AgentState, AgentStatus, PrFacts, PrState, RepoId, ReviewDecision, Shipped, SlotId,
+    StatusInputs, Task, TaskId, TaskKind, TaskStatus, Timestamp, Turn, Usage,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -62,8 +62,8 @@ pub struct TaskPatch {
 }
 
 impl Store {
-    /// Clear an "until activity" snooze (the agent did something). Returns true if one was cleared.
-    /// Set (or clear, with `None`) the agent's end-of-turn status. Returns whether it changed.
+    /// Set (or clear, with `None`) the agent's end-of-turn status (and with it the recorded
+    /// [`Shipped`]). Returns whether it changed.
     pub async fn set_agent_status(
         &self,
         id: &TaskId,
@@ -87,13 +87,9 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Record where a `done` task's work stands (`None` clears it). Always cleared by
-    /// [`Store::set_agent_status`], so call this after it.
-    pub async fn set_ship_state(
-        &self,
-        id: &TaskId,
-        ship: Option<orochi_core::ShipState>,
-    ) -> Result<bool> {
+    /// Record where a `done` work task's commits stand (`None` clears it): an input of
+    /// [`TaskStatus::derive`]. Always cleared by [`Store::set_agent_status`], so call this after it.
+    pub async fn set_shipped(&self, id: &TaskId, ship: Option<Shipped>) -> Result<bool> {
         let n =
             sqlx::query("UPDATE tasks SET ship_state = ?1 WHERE id = ?2 AND ship_state IS NOT ?1")
                 .bind(ship.map(|s| s.as_str()))
@@ -104,6 +100,7 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Clear an "until activity" snooze (the agent did something). Returns true if one was cleared.
     pub async fn wake_task_snooze(&self, id: &TaskId) -> Result<bool> {
         let n = sqlx::query(
             "UPDATE tasks SET snooze_until_activity = 0, snoozed_until = NULL
@@ -207,15 +204,6 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
      LIMIT 1) AS pr_ci,
-  -- My latest decisive review (approved / changes requested / dismissed) of the linked PR.
-  (SELECT json_extract(j.value, '$.state') FROM prs p
-     JOIN forge_state f ON f.forge = p.forge, json_each(p.detail, '$.reviews') j
-     WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
-       AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
-       AND f.me IS NOT NULL AND lower(json_extract(j.value, '$.author')) = lower(f.me)
-       AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested', 'dismissed')
-     ORDER BY json_extract(j.value, '$.submitted_at') DESC
-     LIMIT 1) AS pr_my_review,
   -- When I last approved or requested changes on the linked PR (a dismissal is not a verdict).
   (SELECT MAX(json_extract(j.value, '$.submitted_at')) FROM prs p
      JOIN forge_state f ON f.forge = p.forge, json_each(p.detail, '$.reviews') j
@@ -243,10 +231,43 @@ fn verdict_after_review(verdict_at: Option<&str>, last_turn_at: Option<&str>) ->
     }
 }
 
+/// The linked PR's facts from the view row, when the mirror has the PR.
+fn pr_facts(r: &SqliteRow) -> Result<Option<PrFacts>> {
+    let Some(state) = r.try_get::<Option<String>, _>("pr_state")? else {
+        return Ok(None);
+    };
+    let review = match r.try_get::<Option<String>, _>("pr_review")?.as_deref() {
+        Some("approved") => ReviewDecision::Approved,
+        Some("changes_requested") => ReviewDecision::ChangesRequested,
+        _ => ReviewDecision::None,
+    };
+    Ok(Some(PrFacts {
+        state: match state.as_str() {
+            "merged" => PrState::Merged,
+            "closed" => PrState::Closed,
+            _ => PrState::Open,
+        },
+        conflicts: orochi_core::pr::pr_has_conflicts(
+            r.try_get::<Option<i64>, _>("pr_mergeable")?.map(|v| v != 0),
+            r.try_get::<Option<String>, _>("pr_mergeable_state")?
+                .as_deref(),
+        ),
+        ci_failed: r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure"),
+        review,
+        mine: r.try_get::<Option<String>, _>("pr_my_role")?.as_deref() == Some("author"),
+        my_verdict_after_last_turn: verdict_after_review(
+            r.try_get::<Option<String>, _>("pr_my_verdict_at")?
+                .as_deref(),
+            r.try_get::<Option<String>, _>("last_turn_at")?.as_deref(),
+        ),
+    }))
+}
+
 fn view_from_row(
     r: &SqliteRow,
     cfg: Option<&orochi_core::Config>,
     starting: Option<orochi_core::StartPhase>,
+    waiting_on: Option<String>,
 ) -> Result<ViewRow> {
     let task = task_from_row(r)?;
     let agent_state: Option<AgentState> = r
@@ -254,13 +275,25 @@ fn view_from_row(
         .map(|s| parse_enum(&s))
         .transpose()?;
     let pending = r.try_get::<i64, _>("pending")? as u32;
-    let turn = derive_turn(&TurnInputs {
+    let agent_status = r
+        .try_get::<Option<String>, _>("agent_status")?
+        .and_then(|s| AgentStatus::parse(&s));
+    let status = TaskStatus::derive(&StatusInputs {
+        kind: task.kind,
+        archived: task.archived_at.is_some(),
         done: task.done_at.is_some(),
-        pending_permission: pending > 0,
-        agent_state,
-        waiting_on_others: false,
         starting: starting.is_some(),
+        pending_permissions: pending,
+        agent_state,
+        waiting_on_ci: waiting_on.as_deref() == Some("ci"),
+        verdict: agent_status,
+        shipped: r
+            .try_get::<Option<String>, _>("ship_state")?
+            .and_then(|s| Shipped::parse(&s)),
+        has_pr: task.pr_number.is_some(),
+        pr: pr_facts(r)?,
     });
+    let turn = status.turn();
     let waiting_since = if turn == Turn::Me {
         let oldest = parse_ts_opt(r.try_get("oldest_pending")?)?;
         let changed = parse_ts_opt(r.try_get("state_changed_at")?)?;
@@ -277,64 +310,10 @@ fn view_from_row(
             snoozed_until,
             snooze_until_activity,
             turn,
+            status,
             agent_state,
-            agent_status: r
-                .try_get::<Option<String>, _>("agent_status")?
-                .and_then(|s| orochi_core::AgentStatus::parse(&s)),
+            agent_status,
             agent_status_reason: r.try_get("agent_status_reason")?,
-            ship_state: match r
-                .try_get::<Option<String>, _>("ship_state")?
-                .and_then(|s| orochi_core::ShipState::parse(&s))
-            {
-                // A merged PR ends the task's story, whatever was stored.
-                _ if r.try_get::<Option<String>, _>("pr_state")?.as_deref() == Some("merged") => {
-                    Some(orochi_core::ShipState::Merged)
-                }
-                // A finished review waits for my verdict until I approve or request changes
-                // after its last turn (or the PR is mine, or no longer open).
-                Some(orochi_core::ShipState::YourVerdict)
-                    if r.try_get::<Option<String>, _>("pr_state")?
-                        .is_some_and(|st| st != "open")
-                        || r.try_get::<Option<String>, _>("pr_my_role")?.as_deref()
-                            == Some("author")
-                        || verdict_after_review(
-                            r.try_get::<Option<String>, _>("pr_my_verdict_at")?
-                                .as_deref(),
-                            r.try_get::<Option<String>, _>("last_turn_at")?.as_deref(),
-                        ) =>
-                {
-                    None
-                }
-                // Waiting on review: merge conflicts come first, then failing CI, then
-                // requested changes, then an approval.
-                Some(orochi_core::ShipState::InReview)
-                    if orochi_core::pr::pr_has_conflicts(
-                        r.try_get::<Option<i64>, _>("pr_mergeable")?.map(|v| v != 0),
-                        r.try_get::<Option<String>, _>("pr_mergeable_state")?
-                            .as_deref(),
-                    ) =>
-                {
-                    Some(orochi_core::ShipState::Conflicts)
-                }
-                Some(orochi_core::ShipState::InReview)
-                    if r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure") =>
-                {
-                    Some(orochi_core::ShipState::CiFailed)
-                }
-                Some(orochi_core::ShipState::InReview)
-                    if r.try_get::<Option<String>, _>("pr_review")?.as_deref()
-                        == Some("changes_requested") =>
-                {
-                    Some(orochi_core::ShipState::ChangesRequested)
-                }
-                Some(orochi_core::ShipState::InReview)
-                    if r.try_get::<Option<String>, _>("pr_review")?.as_deref()
-                        == Some("approved") =>
-                {
-                    Some(orochi_core::ShipState::Approved)
-                }
-                s => s,
-            },
             pending_permissions: pending,
             turn_count: r.try_get::<i64, _>("turn_count")? as u32,
             repo_name: r.try_get("repo_name")?,
@@ -350,7 +329,7 @@ fn view_from_row(
             }),
             activity: Default::default(),
             starting,
-            waiting_on: None,
+            waiting_on,
             usage: TaskUsage::new(
                 &Usage {
                     input_tokens: r.try_get::<i64, _>("u_input")? as u64,
@@ -515,13 +494,13 @@ impl Store {
             .await?;
         row.as_ref()
             .map(|r| {
-                let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
-                view_from_row(r, self.settings_config().as_deref(), starting)
+                let id = TaskId(r.try_get::<String, _>("id")?);
+                let (starting, waiting_on) = (self.starting_phase(&id), self.waiting_on(&id));
+                view_from_row(r, self.settings_config().as_deref(), starting, waiting_on)
             })
             .transpose()?
             .map(|mut r| {
                 r.view.activity = self.subwork_activity(&r.view.task.id);
-                r.view.waiting_on = self.waiting_on(&r.view.task.id);
                 r.view
             })
             .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
@@ -546,10 +525,10 @@ impl Store {
             .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {
-            let starting = self.starting_phase(&TaskId(r.try_get::<String, _>("id")?));
-            let mut v = view_from_row(r, self.settings_config().as_deref(), starting)?;
+            let id = TaskId(r.try_get::<String, _>("id")?);
+            let (starting, waiting_on) = (self.starting_phase(&id), self.waiting_on(&id));
+            let mut v = view_from_row(r, self.settings_config().as_deref(), starting, waiting_on)?;
             v.view.activity = self.subwork_activity(&v.view.task.id);
-            v.view.waiting_on = self.waiting_on(&v.view.task.id);
             if filter.turn.is_none_or(|t| t == v.view.turn) {
                 out.push(v);
             }

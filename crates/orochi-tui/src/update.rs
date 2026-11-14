@@ -2696,10 +2696,15 @@ pub(crate) mod tests {
         state: Option<&str>,
         perms: u32,
     ) -> serde_json::Value {
+        let status = orochi_core::TaskStatus::derive(&orochi_core::StatusInputs {
+            pending_permissions: perms,
+            agent_state: state.map(|s| serde_json::from_value(json!(s)).unwrap()),
+            ..Default::default()
+        });
         json!({
             "id": id, "title": title, "repo_id": "R1", "slot_id": "S1", "branch": format!("me/{id}"), "kind": "work",
             "base_commit": null, "pr_number": null, "created_at": "2026-11-05T10:00:00Z", "updated_at": "2026-11-05T11:00:00Z",
-            "done_at": null, "seen_turn": null, "turn": turn, "agent_state": state, "pending_permissions": perms, "turn_count": 2,
+            "done_at": null, "seen_turn": null, "turn": turn, "status": status, "agent_state": state, "pending_permissions": perms, "turn_count": 2,
             "repo_name": "orochi", "slot_name": "00", "waiting_since": if turn == "me" { json!("2026-11-05T10:30:00Z") } else { json!(null) }
         })
     }
@@ -2709,13 +2714,16 @@ pub(crate) mod tests {
         use crate::model::{task_badge, Tone};
         let mut v = task_json("T8", "t", "agent", None, 0);
         v["starting"] = json!("worktree");
+        v["status"] = json!("starting");
         let t: TaskView = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(task_badge(&t), ("worktree…".into(), Tone::Agent));
         v["starting"] = json!("agent");
+        v["status"] = json!("starting");
         let t: TaskView = serde_json::from_value(v).unwrap();
         assert_eq!(task_badge(&t), ("starting".into(), Tone::Agent));
         let mut v = task_json("T9", "t", "agent", None, 0);
         v["starting"] = json!("clone");
+        v["status"] = json!("starting");
         let t: TaskView = serde_json::from_value(v).unwrap();
         assert_eq!(task_badge(&t), ("waiting for clone".into(), Tone::Agent));
     }
@@ -2762,55 +2770,37 @@ pub(crate) mod tests {
     #[test]
     fn badge_shows_agent_status() {
         use crate::model::{task_badge, Tone};
-        let mk = |state: &str, status: Option<&str>| -> TaskView {
-            let mut v = task_json("T9", "t", "me", Some(state), 0);
-            v["agent_status"] = json!(status);
+        use orochi_core::TaskStatus as S;
+        let mk = |status: S, verdict: Option<&str>| -> TaskView {
+            let mut v = task_json("T9", "t", "me", Some("idle"), 0);
+            v["agent_status"] = json!(verdict);
+            v["status"] = json!(status);
             serde_json::from_value(v).unwrap()
         };
+        let b = |s: S| task_badge(&mk(s, Some("done")));
         assert_eq!(
-            task_badge(&mk("waiting_input", Some("needs_input"))),
+            task_badge(&mk(S::NeedsInput, Some("needs_input"))),
             ("your input".into(), Tone::Warn)
         );
         assert_eq!(
-            task_badge(&mk("idle", Some("done"))),
-            ("ready".into(), Tone::Ok)
+            task_badge(&mk(S::NeedsInput, None)),
+            ("input".into(), Tone::Me)
         );
-        assert_eq!(
-            task_badge(&mk("idle", Some("blocked"))),
-            ("blocked".into(), Tone::Err)
-        );
-        assert_eq!(
-            task_badge(&mk("idle", Some("waiting"))),
-            ("waiting".into(), Tone::Dim)
-        );
-        let mut review = mk("idle", Some("done"));
-        review.task.kind = orochi_core::TaskKind::Review;
-        assert_eq!(task_badge(&review), ("reviewed".into(), Tone::Dim));
-        let mut unpushed = mk("idle", Some("done"));
-        unpushed.ship_state = Some(orochi_core::ShipState::Unpushed);
-        assert_eq!(task_badge(&unpushed), ("push".into(), Tone::Warn));
-        unpushed.ship_state = Some(orochi_core::ShipState::NoPr);
-        assert_eq!(task_badge(&unpushed), ("no PR".into(), Tone::Warn));
-        unpushed.ship_state = Some(orochi_core::ShipState::InReview);
-        assert_eq!(task_badge(&unpushed), ("in review".into(), Tone::Dim));
-        unpushed.ship_state = Some(orochi_core::ShipState::Approved);
-        assert_eq!(task_badge(&unpushed), ("approved".into(), Tone::Ok));
-        unpushed.ship_state = Some(orochi_core::ShipState::CiFailed);
-        assert_eq!(task_badge(&unpushed), ("CI failed".into(), Tone::Err));
-        unpushed.ship_state = Some(orochi_core::ShipState::ChangesRequested);
-        assert_eq!(task_badge(&unpushed), ("changes".into(), Tone::Warn));
-        unpushed.ship_state = Some(orochi_core::ShipState::Conflicts);
-        assert_eq!(task_badge(&unpushed), ("conflict".into(), Tone::Err));
-        unpushed.ship_state = Some(orochi_core::ShipState::Merged);
-        assert_eq!(task_badge(&unpushed), ("merged".into(), Tone::Merged));
-        unpushed.ship_state = Some(orochi_core::ShipState::InReview);
-        unpushed.task.kind = orochi_core::TaskKind::Review;
-        assert_eq!(task_badge(&unpushed), ("reviewed".into(), Tone::Dim));
-        // A finished review waits for my verdict.
-        unpushed.ship_state = Some(orochi_core::ShipState::YourVerdict);
-        assert_eq!(task_badge(&unpushed), ("verdict".into(), Tone::Warn));
-        assert_eq!(task_badge(&mk("idle", None)).0, "your turn");
-        assert_eq!(task_badge(&mk("running", Some("done"))).0, "running");
+        assert_eq!(b(S::Ready), ("ready".into(), Tone::Ok));
+        assert_eq!(b(S::Blocked), ("blocked".into(), Tone::Err));
+        assert_eq!(b(S::Waiting), ("waiting".into(), Tone::Dim));
+        assert_eq!(b(S::ReviewSubmitted), ("reviewed".into(), Tone::Dim));
+        assert_eq!(b(S::Unpushed), ("push".into(), Tone::Warn));
+        assert_eq!(b(S::NoPr), ("no PR".into(), Tone::Warn));
+        assert_eq!(b(S::InReview), ("in review".into(), Tone::Dim));
+        assert_eq!(b(S::Approved), ("approved".into(), Tone::Ok));
+        assert_eq!(b(S::CiFailed), ("CI failed".into(), Tone::Err));
+        assert_eq!(b(S::ChangesRequested), ("changes".into(), Tone::Warn));
+        assert_eq!(b(S::Conflicts), ("conflict".into(), Tone::Err));
+        assert_eq!(b(S::Merged), ("merged".into(), Tone::Merged));
+        assert_eq!(b(S::YourVerdict), ("verdict".into(), Tone::Warn));
+        assert_eq!(task_badge(&mk(S::Idle, None)).0, "your turn");
+        assert_eq!(task_badge(&mk(S::Running, None)).0, "running");
     }
 
     #[test]

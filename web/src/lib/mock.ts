@@ -24,6 +24,7 @@ import type {
   Repo,
   SubWork,
   TaskDeleteSummary,
+  TaskStatus,
   TaskUsage,
   TaskView,
   TranscriptEntry,
@@ -114,6 +115,27 @@ export function createMockApi(): Api {
     };
   }
 
+  /** A rough stand-in for the daemon's `TaskStatus::derive` (no git, no PR mirror): a `done`
+   * verdict keeps whatever ship/PR status the task was seeded with. */
+  function mockStatus(t: TaskView): TaskStatus {
+    if (t.archived_at) return 'archived';
+    if (t.done_at) return 'done';
+    if (t.starting && !t.agent_state) return 'starting';
+    if (t.pending_permissions > 0 || t.agent_state === 'waiting_permission') return 'needs_approval';
+    if (t.agent_state === 'running') return t.waiting_on === 'ci' ? 'waiting_on_ci' : 'running';
+    if (t.agent_status === 'needs_input' || t.agent_state === 'waiting_input') return 'needs_input';
+    if (t.agent_status === 'blocked') return 'blocked';
+    if (t.agent_state === 'errored') return 'errored';
+    if (t.status === 'merged') return 'merged';
+    if (t.agent_status === 'waiting') return 'waiting';
+    if (t.agent_status === 'done') {
+      if (t.kind === 'review') return t.pr_number ? 'your_verdict' : 'review_submitted';
+      const shipped: TaskStatus[] = ['unpushed', 'no_pr', 'in_review', 'conflicts', 'ci_failed', 'changes_requested', 'approved'];
+      return shipped.includes(t.status) ? t.status : 'ready';
+    }
+    return t.agent_state === 'stopped' ? 'stopped' : t.agent_state ? 'idle' : 'new';
+  }
+
   function mkTask(
     tid: string, title: string, repo: string, branch: string, turn: Turn, state: AgentState | null,
     age: number, extra: Partial<TaskView> = {},
@@ -124,8 +146,9 @@ export function createMockApi(): Api {
       pr_number: null, created_at: ago(age + 3600), updated_at: ago(age), done_at: null, seen_turn: 0,
       turn, agent_state: state, pending_permissions: 0, turn_count: 0, repo_name: r.name, slot_name: '00',
       waiting_since: turn === 'me' ? ago(age) : null, archived_at: null, snoozed_until: null, snooze_until_activity: false,
-      usage: mkUsage(null, null, 0), ...extra,
+      usage: mkUsage(null, null, 0), status: 'new', ...extra,
     };
+    t.status = mockStatus(t);
     t.effective = mockEffective(t);
     tasks[tid] = t;
     transcripts[tid] = [];
@@ -148,6 +171,7 @@ export function createMockApi(): Api {
   function setTask(tid: string, patch: Partial<TaskView>) {
     const t = tasks[tid];
     Object.assign(t, patch, { updated_at: now() });
+    t.status = mockStatus(t);
     if (('agent_state' in patch || 'turn' in patch) && t.snooze_until_activity) Object.assign(t, { snoozed_until: null, snooze_until_activity: false });
     t.waiting_since = t.turn === 'me' ? (patch.waiting_since ?? t.waiting_since ?? now()) : null;
     emit({ type: 'task_updated', task: { ...t } });
@@ -561,9 +585,9 @@ export function createMockApi(): Api {
   put('T12', { type: 'assistant_text', message_id: 'm12', text: "The failure is a race between release and the next lease. I'd add a failing test first, then fix the release path.\n\nSay go and I'll start with the failing tests.", partial: false }, ago(205));
   versions['T12'] = { '0': {}, '1': {}, live: {} };
 
-  // L: finished work whose PR was merged (ship_state is derived as `merged`)
+  // L: finished work whose PR was merged (the daemon derives `merged` from the PR mirror)
   mkTask('T13', 'Cache the forge token', 'R1', 'mhauck/forge-token', 'nobody', 'idle', 9000, {
-    pr_number: 455, turn_count: 2, seen_turn: 2, agent_status: 'done', ship_state: 'merged',
+    pr_number: 455, turn_count: 2, seen_turn: 2, agent_status: 'done', status: 'merged',
   });
   put('T13', { type: 'user_message', text: 'Cache the forge token between polls.', queued: false }, ago(9600));
   put('T13', { type: 'assistant_text', message_id: 'm13', text: 'Done: the token is cached and refreshed on 401. The PR is open for review.', partial: false }, ago(9100));

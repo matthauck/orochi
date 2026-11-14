@@ -3823,7 +3823,7 @@ async fn a_finished_review_waits_for_my_verdict() {
     .await;
     let v = e.task(&tid).await;
     assert_eq!(v["agent_status"], "done", "{v}");
-    assert_eq!(v["ship_state"], "your_verdict", "{v}");
+    assert_eq!(v["status"], "your_verdict", "{v}");
 }
 
 #[tokio::test]
@@ -4816,7 +4816,7 @@ async fn comments_sent_mid_turn_steer_the_running_turn() {
 }
 
 #[tokio::test]
-async fn done_turn_records_ship_state_from_the_slot() {
+async fn done_turn_status_follows_the_slot() {
     use orochi_core::Usage;
     let done_turn = |text: &str| {
         vec![
@@ -4846,7 +4846,7 @@ async fn done_turn_records_ship_state_from_the_slot() {
     let v = e.wait_turns(&tid, 1).await;
     // No changes at all (an answer): plain "ready for review".
     assert_eq!(v["agent_status"], "done");
-    assert!(v.get("ship_state").is_none(), "{v}");
+    assert_eq!(v["status"], "ready", "{v}");
     let slot = e.slot_path(&rid, &v).await;
     let branch = v["branch"].as_str().unwrap().to_string();
 
@@ -4865,18 +4865,18 @@ async fn done_turn_records_ship_state_from_the_slot() {
     std::fs::write(slot.join("a.txt"), "work").unwrap();
     let v = next(2, "go").await;
     assert_eq!(v["agent_status"], "done");
-    assert_eq!(v["ship_state"], "unpushed", "{v}");
+    assert_eq!(v["status"], "unpushed", "{v}");
 
     // Committed but not pushed.
     git(&slot, &["add", "-A"]);
     git(&slot, &["commit", "-q", "-m", "work"]);
     let v = next(3, "go").await;
-    assert_eq!(v["ship_state"], "unpushed", "{v}");
+    assert_eq!(v["status"], "unpushed", "{v}");
 
     // Pushed, no PR, ahead of main.
     git(&slot, &["push", "-q", "origin", &branch]);
     let v = next(4, "go").await;
-    assert_eq!(v["ship_state"], "no_pr", "{v}");
+    assert_eq!(v["status"], "no_pr", "{v}");
 
     // A PR URL of another repo in the agent's output is ignored.
     e.store
@@ -4893,7 +4893,7 @@ async fn done_turn_records_ship_state_from_the_slot() {
         .await
         .unwrap();
     let v = next(5, "go").await;
-    assert_eq!(v["ship_state"], "no_pr", "{v}");
+    assert_eq!(v["status"], "no_pr", "{v}");
     assert!(v.get("pr_number").is_none_or(|p| p.is_null()), "{v}");
 
     // The agent opened the PR itself: found in its tool output, linked, "waiting on review".
@@ -4914,7 +4914,7 @@ async fn done_turn_records_ship_state_from_the_slot() {
     let v = next(6, "go").await;
     assert_eq!(v["agent_status"], "done");
     assert_eq!(v["pr_number"], 481, "{v}");
-    assert_eq!(v["ship_state"], "in_review", "{v}");
+    assert_eq!(v["status"], "in_review", "{v}");
 
     // With a PR number already set the work is waiting on review too.
     e.store
@@ -4928,7 +4928,7 @@ async fn done_turn_records_ship_state_from_the_slot() {
         .await
         .unwrap();
     let v = next(7, "go").await;
-    assert_eq!(v["ship_state"], "in_review", "{v}");
+    assert_eq!(v["status"], "in_review", "{v}");
     assert_eq!(v["pr_number"], 7, "{v}");
 }
 
@@ -5002,7 +5002,7 @@ async fn done_turn_detects_a_synced_pr_by_branch() {
     assert_eq!(st, 202);
     let v = e.wait_turns(&tid, 2).await;
     assert_eq!(v["pr_number"], 55, "{v}");
-    assert_eq!(v["ship_state"], "in_review", "{v}");
+    assert_eq!(v["status"], "in_review", "{v}");
 }
 
 /// The linked PR follows the branch checked out in the task's worktree; every branch (and

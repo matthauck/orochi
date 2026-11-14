@@ -17,7 +17,7 @@ pub enum AgentState {
     Stopped,
 }
 
-/// Status axis 2: whose move it is (derived, see `turn::derive_turn`).
+/// Status axis 2: whose move it is (derived from `TaskStatus::turn`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Turn {

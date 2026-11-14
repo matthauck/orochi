@@ -1578,81 +1578,41 @@ pub fn clone_label(r: &Repo) -> Option<String> {
 }
 
 pub fn task_badge(t: &TaskView) -> (String, Tone) {
-    if t.task.archived_at.is_some() {
-        return ("archived".into(), Tone::Dim);
-    }
-    if t.task.done_at.is_some() {
-        return ("done".into(), Tone::Dim);
-    }
-    match t.starting {
-        Some(orochi_core::StartPhase::Clone) => return ("waiting for clone".into(), Tone::Agent),
-        Some(orochi_core::StartPhase::Worktree) => return ("worktree…".into(), Tone::Agent),
-        Some(orochi_core::StartPhase::Agent) => return ("starting".into(), Tone::Agent),
-        None => {}
-    }
-    if t.pending_permissions > 0 {
-        return ("approve".into(), Tone::Warn);
-    }
-    if t.ship_state == Some(ShipState::Merged)
-        && !matches!(
-            t.agent_state,
-            Some(AgentState::Running) | Some(AgentState::WaitingPermission)
-        )
-    {
-        return ("merged".into(), Tone::Merged);
-    }
-    if !matches!(
-        t.agent_state,
-        Some(AgentState::Running) | Some(AgentState::WaitingPermission)
-    ) {
-        match t.agent_status {
-            Some(AgentStatus::NeedsInput) => return ("your input".into(), Tone::Warn),
-            // A finished review: my verdict (approve or request changes) is next.
-            Some(AgentStatus::Done) if t.ship_state == Some(ShipState::YourVerdict) => {
-                return ("verdict".into(), Tone::Warn)
-            }
-            // A review task posts its review itself, so `done` means it was submitted.
-            Some(AgentStatus::Done) if t.task.kind == TaskKind::Review => {
-                return ("reviewed".into(), Tone::Dim)
-            }
-            Some(AgentStatus::Done) => match t.ship_state {
-                Some(ShipState::Unpushed) => return ("push".into(), Tone::Warn),
-                Some(ShipState::NoPr) => return ("no PR".into(), Tone::Warn),
-                Some(ShipState::InReview) => return ("in review".into(), Tone::Dim),
-                Some(ShipState::Approved) => return ("approved".into(), Tone::Ok),
-                Some(ShipState::CiFailed) => return ("CI failed".into(), Tone::Err),
-                Some(ShipState::ChangesRequested) => return ("changes".into(), Tone::Warn),
-                Some(ShipState::Conflicts) => return ("conflict".into(), Tone::Err),
-                Some(ShipState::Merged) => return ("merged".into(), Tone::Merged),
-                Some(ShipState::YourVerdict) | None => return ("ready".into(), Tone::Ok),
-            },
-            Some(AgentStatus::Blocked) => return ("blocked".into(), Tone::Err),
-            Some(AgentStatus::Waiting) => return ("waiting".into(), Tone::Dim),
-            None => {}
-        }
-    }
-    match t.agent_state {
-        Some(AgentState::Running) => ("running".into(), Tone::Agent),
-        Some(AgentState::WaitingPermission) => ("approve".into(), Tone::Warn),
-        Some(AgentState::WaitingInput) => ("input".into(), Tone::Me),
-        Some(AgentState::Idle) => (
-            if t.turn == Turn::Me {
-                "your turn"
-            } else {
-                "idle"
-            }
-            .into(),
-            if t.turn == Turn::Me {
-                Tone::Me
-            } else {
-                Tone::Dim
-            },
-        ),
-        Some(AgentState::Errored) => ("errored".into(), Tone::Err),
-        Some(AgentState::Stopped) => ("stopped".into(), Tone::Dim),
-        None if t.task.slot_id.is_none() => ("queued".into(), Tone::Dim),
-        None => ("new".into(), Tone::Dim),
-    }
+    use orochi_core::TaskStatus as S;
+    let (text, tone) = match t.status {
+        S::Archived => ("archived", Tone::Dim),
+        S::Done => ("done", Tone::Dim),
+        S::Starting => match t.starting {
+            Some(orochi_core::StartPhase::Clone) => ("waiting for clone", Tone::Agent),
+            Some(orochi_core::StartPhase::Worktree) => ("worktree…", Tone::Agent),
+            _ => ("starting", Tone::Agent),
+        },
+        S::NeedsApproval => ("approve", Tone::Warn),
+        S::Running => ("running", Tone::Agent),
+        S::WaitingOnCi => ("CI wait", Tone::Agent),
+        // `waiting_input` without a verdict reads "input", as before verdicts existed.
+        S::NeedsInput if t.agent_status.is_none() => ("input", Tone::Me),
+        S::NeedsInput => ("your input", Tone::Warn),
+        S::Blocked => ("blocked", Tone::Err),
+        S::Errored => ("errored", Tone::Err),
+        S::Merged => ("merged", Tone::Merged),
+        S::Waiting => ("waiting", Tone::Dim),
+        S::YourVerdict => ("verdict", Tone::Warn),
+        S::ReviewSubmitted => ("reviewed", Tone::Dim),
+        S::Unpushed => ("push", Tone::Warn),
+        S::NoPr => ("no PR", Tone::Warn),
+        S::InReview => ("in review", Tone::Dim),
+        S::Conflicts => ("conflict", Tone::Err),
+        S::CiFailed => ("CI failed", Tone::Err),
+        S::ChangesRequested => ("changes", Tone::Warn),
+        S::Approved => ("approved", Tone::Ok),
+        S::Ready => ("ready", Tone::Ok),
+        S::Idle => ("your turn", Tone::Me),
+        S::Stopped => ("stopped", Tone::Dim),
+        S::New if t.task.slot_id.is_none() => ("queued", Tone::Dim),
+        S::New => ("new", Tone::Dim),
+    };
+    (text.into(), tone)
 }
 
 pub fn human_age(secs: i64) -> String {

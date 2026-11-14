@@ -1,0 +1,542 @@
+//! The task status state machine: one pure function from everything that decides where a task
+//! stands to the single [`TaskStatus`] every client, notification and the inbox go by. Whose
+//! move it is ([`Turn`]) and whether the task needs me follow from that status.
+//!
+//! Inputs are cheap facts the store already has (rows, the PR mirror) plus one lazily
+//! recorded one: [`Shipped`], a local git check run only when a work task's turn ends `done`.
+
+use crate::model::{AgentState, TaskKind, Turn};
+use crate::pr::{PrState, ReviewDecision};
+use crate::status::AgentStatus;
+use serde::{Deserialize, Serialize};
+
+/// Where a task stands. Served as `TaskView.status`; see docs/api.md "Task status".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    /// Archived (implies done).
+    Archived,
+    /// Marked done by me.
+    Done,
+    /// The first session is being prepared (clone / worktree / spawn; `TaskView.starting`).
+    Starting,
+    /// A permission request (or an `AskUserQuestion`) awaits my decision.
+    NeedsApproval,
+    /// The agent is working.
+    Running,
+    /// The agent is running but held in the `ci_status` tool, waiting for checks.
+    WaitingOnCi,
+    /// The agent asked a question or wants a go-ahead.
+    NeedsInput,
+    /// The agent cannot continue without something outside its control.
+    Blocked,
+    /// The agent's last turn errored.
+    Errored,
+    /// The linked PR is merged: the end of the line.
+    Merged,
+    /// The agent is waiting on something external that resolves by itself.
+    Waiting,
+    /// A finished review of an open PR that is not mine: my verdict is next.
+    YourVerdict,
+    /// A finished review with nothing left for me to do.
+    ReviewSubmitted,
+    /// Done, but uncommitted changes or commits on no remote.
+    Unpushed,
+    /// Done and pushed, but no PR yet.
+    NoPr,
+    /// Done, PR open, waiting on review.
+    InReview,
+    /// In review, and the PR has merge conflicts.
+    Conflicts,
+    /// In review, and the PR's CI is failing.
+    CiFailed,
+    /// In review, and a reviewer requested changes.
+    ChangesRequested,
+    /// In review, and the PR is approved.
+    Approved,
+    /// Done with nothing to ship (no changes, no worktree): ready for my review.
+    Ready,
+    /// A session that ended a turn without a verdict.
+    Idle,
+    /// The session was stopped.
+    Stopped,
+    /// No session yet.
+    New,
+}
+
+/// Where a `done` work task's commits stood when its turn ended (local git only, no fetch).
+/// Recorded lazily at that turn end, cleared with the agent's verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shipped {
+    /// Uncommitted changes, or commits on no remote ref.
+    Unpushed,
+    /// Pushed and ahead of the default branch, with no PR.
+    NoPr,
+    /// Pushed, with a PR.
+    Pushed,
+}
+
+impl Shipped {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "unpushed" => Some(Self::Unpushed),
+            "no_pr" => Some(Self::NoPr),
+            "pushed" => Some(Self::Pushed),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unpushed => "unpushed",
+            Self::NoPr => "no_pr",
+            Self::Pushed => "pushed",
+        }
+    }
+}
+
+/// What the PR mirror knows about the task's linked PR.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrFacts {
+    pub state: PrState,
+    /// Open with merge conflicts (`pr::pr_has_conflicts`).
+    pub conflicts: bool,
+    /// Open with failing CI.
+    pub ci_failed: bool,
+    pub review: ReviewDecision,
+    /// I authored it.
+    pub mine: bool,
+    /// I approved or requested changes after the task's last turn.
+    pub my_verdict_after_last_turn: bool,
+}
+
+/// Everything [`TaskStatus::derive`] looks at; the store fills it from its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusInputs {
+    pub kind: TaskKind,
+    pub archived: bool,
+    pub done: bool,
+    /// The first session is being prepared.
+    pub starting: bool,
+    pub pending_permissions: u32,
+    /// State of the task's latest session, if any.
+    pub agent_state: Option<AgentState>,
+    /// The running agent is held in the `ci_status` tool.
+    pub waiting_on_ci: bool,
+    /// The agent's end-of-turn verdict (cleared when a new turn starts).
+    pub verdict: Option<AgentStatus>,
+    /// See [`Shipped`]; only meaningful with `verdict == Some(Done)`.
+    pub shipped: Option<Shipped>,
+    /// The task has a linked PR (`pr_number`), whether or not the mirror has it.
+    pub has_pr: bool,
+    /// The linked PR, when the mirror has it.
+    pub pr: Option<PrFacts>,
+}
+
+impl Default for StatusInputs {
+    fn default() -> Self {
+        Self {
+            kind: TaskKind::Work,
+            archived: false,
+            done: false,
+            starting: false,
+            pending_permissions: 0,
+            agent_state: None,
+            waiting_on_ci: false,
+            verdict: None,
+            shipped: None,
+            has_pr: false,
+            pr: None,
+        }
+    }
+}
+
+impl TaskStatus {
+    /// The state machine. Earlier rules win:
+    ///
+    /// 1. archived, done (mine), starting
+    /// 2. a pending permission
+    /// 3. the agent is working (or held waiting on CI)
+    /// 4. the agent needs me: a question, blocked, an error
+    /// 5. the linked PR is merged
+    /// 6. the agent's verdict: `waiting`, or `done` refined by review / ship / PR facts
+    /// 7. otherwise the session's state (idle / stopped / none yet)
+    pub fn derive(i: &StatusInputs) -> Self {
+        use TaskStatus as S;
+        if i.archived {
+            return S::Archived;
+        }
+        if i.done {
+            return S::Done;
+        }
+        if i.starting && i.agent_state.is_none() {
+            return S::Starting;
+        }
+        if i.pending_permissions > 0 || i.agent_state == Some(AgentState::WaitingPermission) {
+            return S::NeedsApproval;
+        }
+        if i.agent_state == Some(AgentState::Running) {
+            return if i.waiting_on_ci {
+                S::WaitingOnCi
+            } else {
+                S::Running
+            };
+        }
+        match i.verdict {
+            Some(AgentStatus::NeedsInput) => return S::NeedsInput,
+            Some(AgentStatus::Blocked) => return S::Blocked,
+            _ => {}
+        }
+        if i.agent_state == Some(AgentState::WaitingInput) {
+            return S::NeedsInput;
+        }
+        if i.agent_state == Some(AgentState::Errored) {
+            return S::Errored;
+        }
+        let pr = i.pr.unwrap_or_default();
+        if i.pr.is_some_and(|p| p.state == PrState::Merged) {
+            return S::Merged;
+        }
+        match i.verdict {
+            Some(AgentStatus::Waiting) => S::Waiting,
+            Some(AgentStatus::Done) if i.kind == TaskKind::Review => {
+                // Not in the mirror (yet): assume it is still open.
+                let open = i.pr.is_none_or(|p| p.state == PrState::Open);
+                if i.has_pr && open && !pr.mine && !pr.my_verdict_after_last_turn {
+                    S::YourVerdict
+                } else {
+                    S::ReviewSubmitted
+                }
+            }
+            Some(AgentStatus::Done) => match i.shipped {
+                Some(Shipped::Unpushed) => S::Unpushed,
+                Some(Shipped::NoPr) if !i.has_pr => S::NoPr,
+                // A PR linked after the turn ended makes a `no_pr` task "in review".
+                Some(Shipped::NoPr) | Some(Shipped::Pushed) => {
+                    if pr.conflicts {
+                        S::Conflicts
+                    } else if pr.ci_failed {
+                        S::CiFailed
+                    } else if pr.review == ReviewDecision::ChangesRequested {
+                        S::ChangesRequested
+                    } else if pr.review == ReviewDecision::Approved {
+                        S::Approved
+                    } else {
+                        S::InReview
+                    }
+                }
+                None => S::Ready,
+            },
+            // Returned above; listed so the match stays exhaustive.
+            Some(AgentStatus::NeedsInput) => S::NeedsInput,
+            Some(AgentStatus::Blocked) => S::Blocked,
+            None => match i.agent_state {
+                Some(AgentState::Stopped) => S::Stopped,
+                Some(_) => S::Idle,
+                None => S::New,
+            },
+        }
+    }
+
+    /// Whose move it is.
+    pub fn turn(self) -> Turn {
+        use TaskStatus as S;
+        match self {
+            S::Archived | S::Done => Turn::Nobody,
+            S::Starting | S::Running => Turn::Agent,
+            S::WaitingOnCi | S::Waiting | S::InReview => Turn::Others,
+            _ => Turn::Me,
+        }
+    }
+
+    /// Something only I can unblock: an `agent_needs_me` inbox item, and a push notification
+    /// when the agent's turn ends here.
+    pub fn needs_me(self) -> bool {
+        matches!(
+            self,
+            Self::NeedsApproval | Self::NeedsInput | Self::Errored | Self::YourVerdict
+        )
+    }
+
+    /// Lower-case label, used for notifications (clients have their own wording).
+    pub fn label(self) -> &'static str {
+        use TaskStatus as S;
+        match self {
+            S::Archived => "archived",
+            S::Done => "done",
+            S::Starting => "starting",
+            S::NeedsApproval => "needs approval",
+            S::Running => "running",
+            S::WaitingOnCi => "waiting on CI",
+            S::NeedsInput => "needs your input",
+            S::Blocked => "blocked",
+            S::Errored => "errored",
+            S::Merged => "merged",
+            S::Waiting => "waiting",
+            S::YourVerdict => "your verdict",
+            S::ReviewSubmitted => "review submitted",
+            S::Unpushed => "ready to push",
+            S::NoPr => "ready for PR",
+            S::InReview => "waiting on review",
+            S::Conflicts => "merge conflict",
+            S::CiFailed => "CI failed",
+            S::ChangesRequested => "changes requested",
+            S::Approved => "approved",
+            S::Ready => "ready for review",
+            S::Idle => "idle",
+            S::Stopped => "stopped",
+            S::New => "new",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use AgentState as A;
+    use TaskStatus as S;
+
+    fn d(i: StatusInputs) -> S {
+        S::derive(&i)
+    }
+
+    fn idle_done() -> StatusInputs {
+        StatusInputs {
+            agent_state: Some(A::Idle),
+            verdict: Some(AgentStatus::Done),
+            ..Default::default()
+        }
+    }
+
+    fn open_pr() -> PrFacts {
+        PrFacts::default()
+    }
+
+    #[test]
+    fn lifecycle_basics() {
+        assert_eq!(d(StatusInputs::default()), S::New);
+        let starting = StatusInputs {
+            starting: true,
+            ..Default::default()
+        };
+        assert_eq!(d(starting), S::Starting);
+        let running = StatusInputs {
+            agent_state: Some(A::Running),
+            ..Default::default()
+        };
+        assert_eq!(d(running), S::Running);
+        assert_eq!(
+            d(StatusInputs {
+                waiting_on_ci: true,
+                ..running
+            }),
+            S::WaitingOnCi
+        );
+        for (st, want) in [
+            (A::Idle, S::Idle),
+            (A::Stopped, S::Stopped),
+            (A::Errored, S::Errored),
+            (A::WaitingInput, S::NeedsInput),
+            (A::WaitingPermission, S::NeedsApproval),
+        ] {
+            let i = StatusInputs {
+                agent_state: Some(st),
+                ..Default::default()
+            };
+            assert_eq!(d(i), want, "{st:?}");
+        }
+    }
+
+    #[test]
+    fn mine_beats_everything() {
+        let busy = StatusInputs {
+            pending_permissions: 2,
+            agent_state: Some(A::Running),
+            ..Default::default()
+        };
+        assert_eq!(d(StatusInputs { done: true, ..busy }), S::Done);
+        assert_eq!(
+            d(StatusInputs {
+                archived: true,
+                done: true,
+                ..busy
+            }),
+            S::Archived
+        );
+        assert_eq!(d(busy), S::NeedsApproval);
+    }
+
+    #[test]
+    fn verdicts() {
+        for (v, want) in [
+            (AgentStatus::NeedsInput, S::NeedsInput),
+            (AgentStatus::Blocked, S::Blocked),
+            (AgentStatus::Waiting, S::Waiting),
+            (AgentStatus::Done, S::Ready),
+        ] {
+            let i = StatusInputs {
+                verdict: Some(v),
+                ..idle_done()
+            };
+            assert_eq!(d(i), want, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn merged_ends_the_story_unless_the_agent_needs_me() {
+        let merged = Some(PrFacts {
+            state: PrState::Merged,
+            ..Default::default()
+        });
+        let base = StatusInputs {
+            has_pr: true,
+            pr: merged,
+            shipped: Some(Shipped::Unpushed),
+            ..idle_done()
+        };
+        assert_eq!(d(base), S::Merged);
+        let review = StatusInputs {
+            kind: TaskKind::Review,
+            ..base
+        };
+        assert_eq!(d(review), S::Merged);
+        let waiting = StatusInputs {
+            verdict: Some(AgentStatus::Waiting),
+            ..base
+        };
+        assert_eq!(d(waiting), S::Merged);
+        let asks = StatusInputs {
+            verdict: Some(AgentStatus::NeedsInput),
+            agent_state: Some(A::WaitingInput),
+            ..base
+        };
+        assert_eq!(d(asks), S::NeedsInput);
+        let running = StatusInputs {
+            agent_state: Some(A::Running),
+            verdict: None,
+            ..base
+        };
+        assert_eq!(d(running), S::Running);
+    }
+
+    #[test]
+    fn shipping() {
+        let ship = |shipped, has_pr, pr| {
+            d(StatusInputs {
+                shipped,
+                has_pr,
+                pr,
+                ..idle_done()
+            })
+        };
+        assert_eq!(ship(None, false, None), S::Ready);
+        assert_eq!(
+            ship(Some(Shipped::Unpushed), true, Some(open_pr())),
+            S::Unpushed
+        );
+        assert_eq!(ship(Some(Shipped::NoPr), false, None), S::NoPr);
+        // A PR linked after the turn ended.
+        assert_eq!(ship(Some(Shipped::NoPr), true, None), S::InReview);
+        assert_eq!(ship(Some(Shipped::Pushed), true, None), S::InReview);
+        let pr = |f: fn(&mut PrFacts)| {
+            let mut p = open_pr();
+            f(&mut p);
+            ship(Some(Shipped::Pushed), true, Some(p))
+        };
+        assert_eq!(pr(|p| p.review = ReviewDecision::Approved), S::Approved);
+        assert_eq!(
+            pr(|p| p.review = ReviewDecision::ChangesRequested),
+            S::ChangesRequested
+        );
+        assert_eq!(
+            pr(|p| {
+                p.review = ReviewDecision::Approved;
+                p.ci_failed = true
+            }),
+            S::CiFailed
+        );
+        assert_eq!(
+            pr(|p| {
+                p.ci_failed = true;
+                p.conflicts = true
+            }),
+            S::Conflicts
+        );
+    }
+
+    #[test]
+    fn review_verdict() {
+        let review = |pr: Option<PrFacts>, has_pr| {
+            d(StatusInputs {
+                kind: TaskKind::Review,
+                has_pr,
+                pr,
+                ..idle_done()
+            })
+        };
+        assert_eq!(review(Some(open_pr()), true), S::YourVerdict);
+        assert_eq!(review(None, false), S::ReviewSubmitted);
+        // Not in the mirror (yet): still my verdict.
+        assert_eq!(review(None, true), S::YourVerdict);
+        let gave = PrFacts {
+            my_verdict_after_last_turn: true,
+            ..open_pr()
+        };
+        assert_eq!(review(Some(gave), true), S::ReviewSubmitted);
+        let mine = PrFacts {
+            mine: true,
+            ..open_pr()
+        };
+        assert_eq!(review(Some(mine), true), S::ReviewSubmitted);
+        let closed = PrFacts {
+            state: PrState::Closed,
+            ..open_pr()
+        };
+        assert_eq!(review(Some(closed), true), S::ReviewSubmitted);
+        // Stopped after the review also waits for my verdict.
+        let stopped = StatusInputs {
+            kind: TaskKind::Review,
+            has_pr: true,
+            pr: Some(open_pr()),
+            agent_state: Some(A::Stopped),
+            ..idle_done()
+        };
+        assert_eq!(d(stopped), S::YourVerdict);
+    }
+
+    #[test]
+    fn turn_and_needs_me() {
+        assert_eq!(S::Done.turn(), Turn::Nobody);
+        assert_eq!(S::Archived.turn(), Turn::Nobody);
+        assert_eq!(S::Running.turn(), Turn::Agent);
+        assert_eq!(S::Starting.turn(), Turn::Agent);
+        for s in [S::WaitingOnCi, S::Waiting, S::InReview] {
+            assert_eq!(s.turn(), Turn::Others, "{s:?}");
+        }
+        for s in [S::NeedsApproval, S::NeedsInput, S::Idle, S::New, S::Ready] {
+            assert_eq!(s.turn(), Turn::Me, "{s:?}");
+        }
+        for s in [S::NeedsApproval, S::NeedsInput, S::Errored, S::YourVerdict] {
+            assert!(s.needs_me(), "{s:?}");
+        }
+        for s in [S::Idle, S::Ready, S::Blocked, S::Merged, S::Waiting] {
+            assert!(!s.needs_me(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn wire_names() {
+        assert_eq!(
+            serde_json::to_string(&S::ChangesRequested).unwrap(),
+            "\"changes_requested\""
+        );
+        assert_eq!(
+            serde_json::to_string(&S::WaitingOnCi).unwrap(),
+            "\"waiting_on_ci\""
+        );
+        for s in [Shipped::Unpushed, Shipped::NoPr, Shipped::Pushed] {
+            assert_eq!(Shipped::parse(s.as_str()), Some(s));
+        }
+    }
+}

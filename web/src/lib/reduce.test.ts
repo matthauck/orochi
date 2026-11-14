@@ -5,7 +5,7 @@ import type { TaskView, TranscriptEntry, TurnRecord } from './types';
 const task = (over: Partial<TaskView> = {}): TaskView => ({
   id: 'T1', title: 't', repo_id: 'R', slot_id: null, branch: null, kind: 'work', base_commit: null,
   pr_number: null, created_at: '', updated_at: '', done_at: null, seen_turn: null, turn: 'agent',
-  agent_state: 'running', pending_permissions: 0, turn_count: 0, repo_name: 'r', slot_name: null,
+  agent_state: 'running', status: 'running', pending_permissions: 0, turn_count: 0, repo_name: 'r', slot_name: null,
   waiting_since: null, snoozed_until: null, snooze_until_activity: false, ...over,
 });
 const asst = (seq: number, text: string, partial = false): TranscriptEntry => ({

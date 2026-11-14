@@ -147,10 +147,8 @@ pub struct TaskView {
     pub agent_status: Option<crate::AgentStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_status_reason: Option<String>,
-    /// With `agent_status == done` on a non-review task: the work is not on GitHub yet
-    /// (`unpushed` | `no_pr`). Absent means "ready for review". Cleared with the status.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ship_state: Option<crate::ShipState>,
+    /// Where the task stands, from [`crate::TaskStatus::derive`]: the one status clients show.
+    pub status: crate::TaskStatus,
     pub pending_permissions: u32,
     /// Number of snapshotted turns.
     pub turn_count: u32,

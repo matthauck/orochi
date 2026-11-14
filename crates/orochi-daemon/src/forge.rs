@@ -1422,7 +1422,7 @@ impl AppState {
             if let Some(pr) = self.store.find_pr(&key).await? {
                 self.publish(Event::PrUpdated { pr: ctx.view(pr) });
             }
-            // The linked task's view derives from the PR (`ship_state` "approved").
+            // The linked task's status derives from the PR ("approved").
             if let Ok(Some(tid)) = self.store.task_for_pr(&key).await {
                 self.emit_task_updated_quiet(&tid).await;
             }
@@ -1710,23 +1710,7 @@ impl AppState {
                     {
                         tracing::warn!(task = %t.id, error = %e, "recording the task branch failed");
                     }
-                    // The PR now exists: "ready for PR" becomes "waiting on review".
-                    let no_pr = self
-                        .store
-                        .get_task_view(&t.id)
-                        .await
-                        .ok()
-                        .and_then(|v| v.ship_state)
-                        == Some(orochi_core::ShipState::NoPr);
-                    if no_pr {
-                        if let Err(e) = self
-                            .store
-                            .set_ship_state(&t.id, Some(orochi_core::ShipState::InReview))
-                            .await
-                        {
-                            tracing::warn!(task = %t.id, error = %e, "clearing ship state failed");
-                        }
-                    }
+                    // The PR now exists: the task status turns "ready for PR" into "in review".
                     self.emit_task_updated_quiet(&t.id).await
                 }
                 Err(e) => tracing::warn!(task = %t.id, error = %e, "linking task to PR failed"),

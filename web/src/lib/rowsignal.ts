@@ -1,7 +1,7 @@
 // One primary status signal per list row (calm rows: title, quiet meta, a single coloured word).
 
 import { subworkShort, subworkSummary } from './subwork';
-import type { AgentState, AgentStatus, InboxItem, PrReason, PrView, TaskView } from './types';
+import type { InboxItem, PrReason, PrView, TaskStatus, TaskView } from './types';
 
 export type Tone = 'err' | 'warn' | 'ok' | 'info' | 'dim' | 'merged';
 export interface Signal {
@@ -66,50 +66,50 @@ export function prSignal(p: PrView | null, ib: InboxItem | null): Signal | null 
   return null;
 }
 
-const STATE_TEXT: Record<AgentState, [string, Tone]> = {
-  running: ['running', 'info'], waiting_permission: ['needs approval', 'warn'], waiting_input: ['waiting for you', 'warn'],
-  idle: ['idle', 'dim'], errored: ['errored', 'err'], stopped: ['stopped', 'dim'],
-};
-const STATUS_SIGNAL: Record<AgentStatus, { text: string; tone: Tone }> = {
-  needs_input: { text: 'waiting for you', tone: 'warn' }, done: { text: 'ready for review', tone: 'ok' }, blocked: { text: 'blocked', tone: 'err' },
+/** One label per task status. `live` pulses the dot (the agent is working). */
+const STATUS: Record<TaskStatus, { text: string; tone: Tone; live?: boolean }> = {
+  archived: { text: 'archived', tone: 'dim' },
+  done: { text: 'done', tone: 'dim' },
+  starting: { text: 'starting agent', tone: 'info', live: true },
+  needs_approval: { text: 'needs approval', tone: 'warn' },
+  running: { text: 'running', tone: 'info', live: true },
+  waiting_on_ci: { text: 'waiting on CI', tone: 'info', live: true },
+  needs_input: { text: 'waiting for you', tone: 'warn' },
+  blocked: { text: 'blocked', tone: 'err' },
+  errored: { text: 'errored', tone: 'err' },
+  merged: { text: 'merged', tone: 'merged' },
   waiting: { text: 'waiting', tone: 'dim' },
-};
-/** `done`: review tasks submitted their review; work not on GitHub yet is not ready for review. */
-function doneSignal(t: TaskView): { text: string; tone: Tone } {
+  your_verdict: { text: 'your verdict', tone: 'warn' },
   // Nothing left to do on a submitted review: grey. Green is for an approved PR of your own.
-  // ...unless it found nothing: then approving the PR is up to me.
-  if (t.ship_state === 'your_verdict') return { text: 'your verdict', tone: 'warn' };
-  if (t.kind === 'review') return { text: 'review submitted', tone: 'dim' };
-  if (t.ship_state === 'unpushed') return { text: 'ready to push', tone: 'warn' };
-  if (t.ship_state === 'no_pr') return { text: 'ready for PR', tone: 'warn' };
-  if (t.ship_state === 'in_review') return { text: 'waiting on review', tone: 'dim' };
-  if (t.ship_state === 'approved') return { text: 'approved', tone: 'ok' };
-  if (t.ship_state === 'conflicts') return { text: 'merge conflict', tone: 'err' };
-  if (t.ship_state === 'ci_failed') return { text: 'CI failed', tone: 'err' };
-  if (t.ship_state === 'changes_requested') return { text: 'changes requested', tone: 'warn' };
-  return STATUS_SIGNAL.done;
-}
-/** `questions`: how many of the task's pending permissions are AskUserQuestion prompts. */
+  review_submitted: { text: 'review submitted', tone: 'dim' },
+  unpushed: { text: 'ready to push', tone: 'warn' },
+  no_pr: { text: 'ready for PR', tone: 'warn' },
+  in_review: { text: 'waiting on review', tone: 'dim' },
+  conflicts: { text: 'merge conflict', tone: 'err' },
+  ci_failed: { text: 'CI failed', tone: 'err' },
+  changes_requested: { text: 'changes requested', tone: 'warn' },
+  approved: { text: 'approved', tone: 'ok' },
+  ready: { text: 'ready for review', tone: 'ok' },
+  idle: { text: 'idle', tone: 'dim' },
+  stopped: { text: 'stopped', tone: 'dim' },
+  new: { text: 'new', tone: 'dim' },
+};
+const STARTING: Record<string, string> = { clone: 'waiting for clone', worktree: 'preparing worktree', agent: 'starting agent' };
+
+/** The task's status as a row signal. `questions`: how many of its pending permissions are AskUserQuestion prompts. */
 export function taskSignal(t: TaskView, questions = 0): Signal | null {
-  if (t.archived_at) return { text: 'archived', tone: 'dim' };
-  if (t.done_at) return { text: 'done', tone: 'dim' };
-  if (t.starting) return { text: t.starting === 'clone' ? 'waiting for clone' : t.starting === 'worktree' ? 'preparing worktree' : 'starting agent', tone: 'info', live: true };
-  if (t.pending_permissions > 0 && questions >= t.pending_permissions) return { text: 'has a question', tone: 'warn' };
-  if (t.pending_permissions > 0) return { text: t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`, tone: 'warn' };
-  // A merged PR is the end of the line, whatever the agent last said (unless it is working again).
-  if (t.ship_state === 'merged' && t.agent_state !== 'running') return { text: 'merged', tone: 'merged' };
-  // A review task posts its review itself, so `done` there means it was submitted.
-  // A running agent held in the ci_status tool is waiting, not working.
-  if (t.agent_state === 'running' && t.waiting_on === 'ci') return { text: 'waiting on CI', tone: 'info', live: true };
-  const st = t.agent_status && t.agent_state !== 'running'
-    ? (t.agent_status === 'done' ? doneSignal(t) : STATUS_SIGNAL[t.agent_status])
-    : null;
-  if (st) {
-    const sub = subworkShort(t.activity);
-    return { ...st, ...(t.agent_status_reason ? { title: t.agent_status_reason } : {}), ...(sub ? { sub, subFull: subworkSummary(t.activity) ?? sub } : {}) };
+  const s = t.status;
+  if (s === 'new' && !t.agent_state) return null;
+  let text = STATUS[s].text;
+  if (s === 'starting' && t.starting) text = STARTING[t.starting] ?? text;
+  if (s === 'needs_approval' && t.pending_permissions > 0) {
+    text = questions >= t.pending_permissions ? 'has a question'
+      : t.pending_permissions === 1 ? 'needs approval' : `${t.pending_permissions} need approval`;
   }
-  if (!t.agent_state) return null;
-  const [text, tone] = STATE_TEXT[t.agent_state];
+  const out: Signal = { text, tone: STATUS[s].tone, ...(STATUS[s].live ? { live: true } : {}) };
+  if (s === 'archived' || s === 'done' || s === 'starting' || s === 'needs_approval') return out;
+  // The agent's own reason (from its verdict) as the tooltip.
+  if (t.agent_status && t.agent_status_reason && s !== 'running' && s !== 'waiting_on_ci') out.title = t.agent_status_reason;
   const sub = subworkShort(t.activity);
-  return { text, tone, live: t.agent_state === 'running', ...(sub ? { sub, subFull: subworkSummary(t.activity) ?? sub } : {}) };
+  return sub ? { ...out, sub, subFull: subworkSummary(t.activity) ?? sub } : out;
 }

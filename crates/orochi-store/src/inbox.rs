@@ -2,8 +2,8 @@ use crate::pr::PrFilter;
 use crate::tasks::TaskFilter;
 use crate::{Result, Store};
 use orochi_core::{
-    author_rank, matching_teams, now, snooze_active, AgentState, InboxGroup, InboxId, InboxItem,
-    InboxKind, PermissionId, PrKey, PrState, TaskId, Timestamp, Turn,
+    author_rank, matching_teams, now, snooze_active, InboxGroup, InboxId, InboxItem, InboxKind,
+    PermissionId, PrKey, PrState, TaskId, TaskStatus, Timestamp, Turn,
 };
 use std::collections::HashSet;
 
@@ -146,24 +146,15 @@ impl Store {
                 continue;
             }
             let v = r.view;
-            // Only things I must act on: a pending permission, a question, an error, or a
-            // finished review whose PR waits for my verdict. Other idle / stopped /
-            // no-session tasks stay on the task list, not the inbox.
-            let to_approve = v.ship_state == Some(orochi_core::ShipState::YourVerdict)
-                && v.agent_status == Some(orochi_core::AgentStatus::Done)
-                && matches!(
-                    v.agent_state,
-                    Some(AgentState::Idle) | Some(AgentState::Stopped)
-                );
-            if v.pending_permissions == 0
-                && !to_approve
-                && !matches!(
-                    v.agent_state,
-                    Some(AgentState::WaitingInput) | Some(AgentState::Errored)
-                )
+            // Only things I must act on (`TaskStatus::needs_me`): a pending permission, a
+            // question, an error, or a finished review whose PR waits for my verdict. Other
+            // tasks stay on the task list, not the inbox.
+            if !v.status.needs_me()
+                || (v.status == TaskStatus::NeedsApproval && v.pending_permissions == 0)
             {
                 continue;
             }
+            let to_approve = v.status == TaskStatus::YourVerdict;
             let base = |id: InboxId, kind, permission_id, title: String, since| InboxItem {
                 id,
                 kind,
@@ -193,7 +184,7 @@ impl Store {
                 }
                 continue;
             }
-            let kind = if v.agent_state == Some(AgentState::Errored) {
+            let kind = if v.status == TaskStatus::Errored {
                 InboxKind::Error
             } else {
                 InboxKind::TurnFinished

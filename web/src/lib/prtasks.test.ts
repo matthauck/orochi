@@ -3,7 +3,7 @@ import { activePrTask, canAddressPr, prSessionBadge, prTaskLabel, startingLabel,
 import type { PrView, TaskView } from './types';
 
 const t = (id: string, x: Partial<TaskView>) =>
-  ({ id, kind: 'review', created_at: '2026-11-01T00:00:00Z', done_at: null, archived_at: null, pending_permissions: 0, agent_state: 'idle', activity: null, ...x }) as unknown as TaskView;
+  ({ id, kind: 'review', created_at: '2026-11-01T00:00:00Z', done_at: null, archived_at: null, pending_permissions: 0, agent_state: 'idle', status: 'idle', activity: null, ...x }) as unknown as TaskView;
 const pr = (ids: string[]) => ({ task_ids: ids }) as unknown as PrView;
 
 describe('tasksForPr', () => {
@@ -23,7 +23,7 @@ describe('tasksForPr', () => {
     expect(activePrTask(pr(['a', 'b', 'c']), tasks, 'work')?.id).toBe('c');
   });
   it('badges a PR row with its live session', () => {
-    const b = prSessionBadge(pr(['b']), { b: t('b', { agent_state: 'running' }) })!;
+    const b = prSessionBadge(pr(['b']), { b: t('b', { agent_state: 'running', status: 'running' }) })!;
     expect(b.text).toBe('review');
     expect(b.title).toBe('review · running');
     expect(b.live).toBe(true);

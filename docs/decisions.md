@@ -18,7 +18,7 @@ One line each; add new ones at the bottom with a date.
 - **Bearer token auth**: generated on first start (then reused across restarts), stored 0600 in the data dir (itself 0700, tightened on start); web client takes it once via `?token=` and stores it. Simple and adequate for a single-user, localhost/tailnet daemon.
 - **Transcript entries are stored by the daemon in SQLite** (with per-task `seq`), in a harness-agnostic shape (`TranscriptEntry`): lets the API serve and replay transcripts without parsing harness files.
 - **`docs/api.md` is the contract** between daemon and web client; change it first, then code.
-- **orochi-store (2026-11-05)**: timestamps stored as fixed-width RFC 3339 nanosecond TEXT (lexicographic == chronological, lossless); enums snake_case TEXT; JSON payloads TEXT. Inbox and `TaskView` are computed from tasks + sessions + permissions via `derive_turn` (no inbox table); snooze is `tasks.snoozed_until`. Slot lease is a single atomic `UPDATE ... RETURNING`. In-memory store uses a single pooled connection.
+- **orochi-store (2026-11-05)**: timestamps stored as fixed-width RFC 3339 nanosecond TEXT (lexicographic == chronological, lossless); enums snake_case TEXT; JSON payloads TEXT. Inbox and `TaskView` are computed from tasks + sessions + permissions via `TaskStatus::derive` (no inbox table); snooze is `tasks.snoozed_until`. Slot lease is a single atomic `UPDATE ... RETURNING`. In-memory store uses a single pooled connection.
 
 ## orochi-git (2026-11-05)
 

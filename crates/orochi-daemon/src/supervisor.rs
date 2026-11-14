@@ -1895,7 +1895,7 @@ impl Runner {
                     st = AgentState::WaitingInput;
                 }
                 if status == AgentStatus::Done {
-                    self.record_ship_state(&tid).await;
+                    self.record_shipped(&tid).await;
                 }
             }
         }
@@ -1913,35 +1913,33 @@ impl Runner {
         }
     }
 
-    /// A non-review task that ended a turn `done`: record whether its work still has to reach
-    /// GitHub (uncommitted/unpushed changes, or pushed but no PR). Local git only; any error
-    /// leaves no ship state ("ready for review").
-    async fn record_ship_state(&self, tid: &TaskId) {
+    /// A task that ended a turn `done`: record where its commits stand, the one input of the
+    /// task status that needs git (`orochi_core::Shipped`). Checked lazily, only here; local git
+    /// only. Review tasks and any error record nothing ("ready for review").
+    async fn record_shipped(&self, tid: &TaskId) {
         let store = &self.state.store;
-        let ship = match self.compute_ship_state(tid).await {
+        let ship = match self.compute_shipped(tid).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::debug!(%tid, error = %e, "ship state check failed");
                 None
             }
         };
-        if let Err(e) = store.set_ship_state(tid, ship).await {
+        if let Err(e) = store.set_shipped(tid, ship).await {
             tracing::warn!(%tid, error = %e, "store ship state failed");
         }
     }
 
-    async fn compute_ship_state(
+    async fn compute_shipped(
         &self,
         tid: &TaskId,
-    ) -> Result<Option<orochi_core::ShipState>, Box<dyn std::error::Error + Send + Sync>> {
-        use orochi_core::ShipState;
+    ) -> Result<Option<orochi_core::Shipped>, Box<dyn std::error::Error + Send + Sync>> {
+        use orochi_core::Shipped;
         let store = &self.state.store;
         let task = store.get_task(tid).await?;
         if task.kind == orochi_core::TaskKind::Review {
-            // A finished review of a PR: my verdict (approve or request changes) is next. The
-            // task view drops this once I have given one after the review, or the PR is mine
-            // or no longer open.
-            return Ok(task.pr_number.is_some().then_some(ShipState::YourVerdict));
+            // A review ships nothing; its status follows the PR (`your_verdict`).
+            return Ok(None);
         }
         // Only slot tasks have a worktree of their own to inspect.
         let Some(slot) = store.slot_for_task(tid).await? else {
@@ -1949,7 +1947,7 @@ impl Runner {
         };
         let status = orochi_git::slot_status(&slot.path).await?;
         if !status.is_clean() {
-            return Ok(Some(ShipState::Unpushed));
+            return Ok(Some(Shipped::Unpushed));
         }
         let repo = store.get_repo(&task.repo_id).await?;
         let ahead = orochi_git::commits_ahead_of_default(&slot.path, &repo.default_branch).await?;
@@ -1972,9 +1970,9 @@ impl Runner {
             }
         }
         if has_pr {
-            return Ok(Some(ShipState::InReview));
+            return Ok(Some(Shipped::Pushed));
         }
-        Ok((ahead > 0).then_some(ShipState::NoPr))
+        Ok((ahead > 0).then_some(Shipped::NoPr))
     }
 
     /// The PR number of an open PR of the task's branch: a synced PR whose head matches the

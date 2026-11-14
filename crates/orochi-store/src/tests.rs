@@ -1378,9 +1378,7 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
     s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
         .await
         .unwrap();
-    s.set_ship_state(&t.id, Some(ShipState::InReview))
-        .await
-        .unwrap();
+    s.set_shipped(&t.id, Some(Shipped::Pushed)).await.unwrap();
     let name = repo.full_name.clone().unwrap();
     let (owner, rname) = name.split_once('/').unwrap();
     let mut p = mk_pr(owner, rname, 9, "me", PrRole::Author);
@@ -1400,20 +1398,20 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
     };
     put(p.clone()).await;
     assert_eq!(
-        s.get_task_view(&t.id).await.unwrap().ship_state,
-        Some(ShipState::InReview)
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::InReview
     );
     p.review_state = ReviewDecision::Approved;
     put(p).await;
     let v = s.get_task_view(&t.id).await.unwrap();
-    assert_eq!(v.ship_state, Some(ShipState::Approved));
-    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "approved");
+    assert_eq!(v.status, TaskStatus::Approved);
+    assert_eq!(serde_json::to_value(&v).unwrap()["status"], "approved");
     let mut p3 = mk_pr(owner, rname, 9, "me", PrRole::Author);
     p3.review_state = ReviewDecision::ChangesRequested;
     put(p3).await;
     assert_eq!(
-        s.get_task_view(&t.id).await.unwrap().ship_state,
-        Some(ShipState::ChangesRequested)
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::ChangesRequested
     );
     // Merge conflicts (from the stored detail) win over everything.
     let mut p4 = mk_pr(owner, rname, 9, "me", PrRole::Author);
@@ -1428,8 +1426,8 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
     .await
     .unwrap();
     assert_eq!(
-        s.get_task_view(&t.id).await.unwrap().ship_state,
-        Some(ShipState::Conflicts)
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::Conflicts
     );
     // Failing CI wins over the review.
     let mut p2 = mk_pr(owner, rname, 9, "me", PrRole::Author);
@@ -1437,20 +1435,28 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
     p2.ci_state = CiState::Failure;
     put(p2).await;
     assert_eq!(
-        s.get_task_view(&t.id).await.unwrap().ship_state,
-        Some(ShipState::CiFailed)
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::CiFailed
     );
     // A merged PR wins over everything, whatever the agent's status or stored state.
     let mut p5 = mk_pr(owner, rname, 9, "me", PrRole::Author);
     p5.state = orochi_core::PrState::Merged;
     p5.ci_state = CiState::Failure;
     put(p5).await;
-    s.set_agent_status(&t.id, Some((orochi_core::AgentStatus::NeedsInput, None)))
+    s.set_agent_status(&t.id, Some((orochi_core::AgentStatus::Waiting, None)))
         .await
         .unwrap();
     let v = s.get_task_view(&t.id).await.unwrap();
-    assert_eq!(v.ship_state, Some(ShipState::Merged));
-    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "merged");
+    assert_eq!(v.status, TaskStatus::Merged);
+    assert_eq!(serde_json::to_value(&v).unwrap()["status"], "merged");
+    // ...except the agent needing me: a question after the merge still shows.
+    s.set_agent_status(&t.id, Some((orochi_core::AgentStatus::NeedsInput, None)))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::NeedsInput
+    );
 }
 
 #[tokio::test]
@@ -1464,9 +1470,6 @@ async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_i
         .await
         .unwrap();
     s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
-        .await
-        .unwrap();
-    s.set_ship_state(&t.id, Some(ShipState::YourVerdict))
         .await
         .unwrap();
     // The review's last turn ended on Jan 2.
@@ -1512,11 +1515,8 @@ async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_i
     ]}))
     .await;
     let v = s.get_task_view(&t.id).await.unwrap();
-    assert_eq!(v.ship_state, Some(ShipState::YourVerdict));
-    assert_eq!(
-        serde_json::to_value(&v).unwrap()["ship_state"],
-        "your_verdict"
-    );
+    assert_eq!(v.status, TaskStatus::YourVerdict);
+    assert_eq!(serde_json::to_value(&v).unwrap()["status"], "your_verdict");
     let inbox = s.inbox().await.unwrap();
     let item = inbox
         .iter()
@@ -1529,7 +1529,10 @@ async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_i
         review("ME", "changes_requested", "2026-01-04T00:00:00Z"),
     ]}))
     .await;
-    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::ReviewSubmitted
+    );
     assert!(s
         .inbox()
         .await
@@ -1539,59 +1542,52 @@ async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_i
 }
 
 #[tokio::test]
-async fn ship_state_roundtrips_and_clears_with_status() {
+async fn shipped_roundtrips_and_clears_with_status() {
     let (s, repo) = setup().await;
     let t = mk_task(&s, &repo, "t").await;
-    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+    let status = |s: Store, id: TaskId| async move { s.get_task_view(&id).await.unwrap().status };
+    assert_eq!(status(s.clone(), t.id.clone()).await, TaskStatus::New);
 
     s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
         .await
         .unwrap();
-    assert!(s
-        .set_ship_state(&t.id, Some(ShipState::Unpushed))
-        .await
-        .unwrap());
+    assert!(s.set_shipped(&t.id, Some(Shipped::Unpushed)).await.unwrap());
     let v = s.get_task_view(&t.id).await.unwrap();
     assert_eq!(v.agent_status, Some(AgentStatus::Done));
-    assert_eq!(v.ship_state, Some(ShipState::Unpushed));
-    let json = serde_json::to_value(&v).unwrap();
-    assert_eq!(json["ship_state"], "unpushed");
+    assert_eq!(v.status, TaskStatus::Unpushed);
+    assert_eq!(serde_json::to_value(&v).unwrap()["status"], "unpushed");
 
     // Re-applying the same status clears it (the caller sets it again afterwards).
     assert!(s
         .set_agent_status(&t.id, Some((AgentStatus::Done, None)))
         .await
         .unwrap());
-    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+    assert_eq!(status(s.clone(), t.id.clone()).await, TaskStatus::Ready);
 
-    s.set_ship_state(&t.id, Some(ShipState::NoPr))
-        .await
-        .unwrap();
-    s.set_ship_state(&t.id, Some(ShipState::InReview))
-        .await
-        .unwrap();
-    let v = s.get_task_view(&t.id).await.unwrap();
-    assert_eq!(v.ship_state, Some(ShipState::InReview));
-    assert_eq!(serde_json::to_value(&v).unwrap()["ship_state"], "in_review");
-    s.set_ship_state(&t.id, Some(ShipState::NoPr))
-        .await
-        .unwrap();
-    // A new turn clears the status and the ship state.
+    s.set_shipped(&t.id, Some(Shipped::NoPr)).await.unwrap();
+    assert_eq!(status(s.clone(), t.id.clone()).await, TaskStatus::NoPr);
+    // A PR linked later: in review without another git check.
+    s.update_task(
+        &t.id,
+        &TaskPatch {
+            pr_number: Some(Some(7)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(status(s.clone(), t.id.clone()).await, TaskStatus::InReview);
+    assert_eq!(s.get_task_view(&t.id).await.unwrap().turn, Turn::Others);
+    // A new turn clears the status and what was shipped.
     s.set_agent_status(&t.id, None).await.unwrap();
     let v = s.get_task_view(&t.id).await.unwrap();
-    assert_eq!((v.agent_status, v.ship_state), (None, None));
-    assert!(serde_json::to_value(&v)
-        .unwrap()
-        .get("ship_state")
-        .is_none());
+    assert_eq!((v.agent_status, v.status), (None, TaskStatus::New));
 
     // Marking the task done clears it too.
     s.set_agent_status(&t.id, Some((AgentStatus::Done, None)))
         .await
         .unwrap();
-    s.set_ship_state(&t.id, Some(ShipState::NoPr))
-        .await
-        .unwrap();
+    s.set_shipped(&t.id, Some(Shipped::NoPr)).await.unwrap();
     s.update_task(
         &t.id,
         &TaskPatch {
@@ -1601,7 +1597,7 @@ async fn ship_state_roundtrips_and_clears_with_status() {
     )
     .await
     .unwrap();
-    assert_eq!(s.get_task_view(&t.id).await.unwrap().ship_state, None);
+    assert_eq!(status(s.clone(), t.id.clone()).await, TaskStatus::Done);
 }
 
 async fn put_team_pr(s: &Store, n: u64, author: &str, teams: &[&str], personal: bool) -> PrKey {

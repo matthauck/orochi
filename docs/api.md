@@ -48,7 +48,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
   "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
-  "ship_state": "unpushed|no_pr|in_review|approved|ci_failed|changes_requested|conflicts|merged|your_verdict",         // optional: only with agent_status done on a work task, `your_verdict` on a review task, or `merged` (see "Agent status")
+  "status": "ready",                     // TaskStatus, always present: where the task stands (see "Task status" below)
   "repo_name": "orochi", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "waiting_on": "ci",                   // omitted unless the running agent is held in the `ci_status` tool (docs/api-m4.md)
@@ -93,38 +93,42 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>". A `waiting` turn stays
 // `idle` and sends no notification. Labels: needs_input "Waiting for you", done "Ready for review", blocked
 // "Blocked", waiting "Waiting" (neutral). Tasks of kind `review` post their review to GitHub themselves, so there
-// `done` reads "Review submitted" (notification "review submitted: <reason>"); other kinds are unchanged. `ship_state`:
-// when a non-review task settles with `done` and has a slot, the daemon inspects the slot with local git only (no
-// fetch): `unpushed` if the worktree has uncommitted changes or commits on no remote ref (`slot_status`), else `no_pr`
-// if the task has no PR and HEAD has commits beyond `origin/<default branch>` (`rev-list --count`), else `in_review`
-// if the task has a PR. When `pr_number` is unset and the branch is pushed and ahead, the daemon first looks for the
-// PR itself (the forge poll may not have linked it yet): an open synced PR of the task's repo (owner/name
-// case-insensitive, same forge) whose `head_ref` is the slot's current branch or the task's branch, else the last
-// `https://<host>/<owner>/<repo>/pull/<n>` URL of the task's repo in its transcript (tool results and assistant text).
-// A hit is stored as `pr_number`. When the forge poll links a PR to a task whose `ship_state` is `no_pr`, it becomes
-// `in_review`. Otherwise (no changes; also tasks without a slot, review tasks, any git error) it is omitted. It is set before
-// the task update/notification is emitted and cleared with `agent_status`. Labels for `done` with `ship_state`:
-// `unpushed` "Ready to push" (notification "ready to push"), `no_pr` "Ready for PR" ("ready for PR"), `in_review` "Waiting on review" ("waiting on review", neutral tone); without it
-// "Ready for review". `approved`, `ci_failed`, `changes_requested` and `conflicts` are never stored: the task view derives them from a stored
-// `in_review` and the linked open PR in the mirror (repo owner/name case-insensitive, same forge when the repo has
-// one): `conflicts` "Merge conflict" (error tone) when the PR's stored detail has `mergeable: false` or
-// `mergeable_state: "dirty"`, else `ci_failed` "CI failed" (error tone) when the PR's `ci_state` is `failure`, else `changes_requested` "Changes
-// requested" (warn tone) when its `review_state` is `changes_requested`, else `approved` "Approved" (ok tone) when it is
-// `approved`. `merged` "Merged" (purple) is derived whenever the task's linked PR (any state in the mirror) is merged,
-// whatever is stored and whatever the agent status (also on review tasks); clients show it unless the agent is running or
-// waiting on a permission, and it wins over every other label. A PR poll update re-emits `task_updated` for the linked task. "Review
-// submitted" uses the neutral tone (nothing left to do). The TUI badges are `push` / `no PR` / `in review` /
-// `approved` / `CI failed` / `changes` / `conflict` / `ready`, `merged` (violet), and `reviewed` (neutral). The
-// built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose status is `waiting` when the
-// checks of its PR finish.
-// Your verdict: when a review task with a linked PR settles `done`, the daemon stores `ship_state: your_verdict`
-// (label "Your verdict", warn tone; notification "your verdict: <reason>"; TUI badge `verdict`): the review is
-// finished and approving or requesting changes is up to me, whatever the agent found. The task view drops it (no
-// `ship_state`, so "Review submitted") once I approve or request changes on the PR after the task's last turn (by the
-// forge's `me` login, from the stored detail; a dismissal does not count), or the PR is mine or no longer open
-// (merged reads `merged` as above). A re-review that settles `done` sets it again. While it holds and the agent is
-// idle or stopped, the task is an `agent_needs_me` inbox item (`kind: turn_finished`, `reason: "your_verdict"`), so the
-// PR stays in my attention after GitHub has dropped the review request.
+// `done` reads "Review submitted"; other kinds are unchanged. How the verdict combines with everything else is "Task
+// status" below.
+//
+// Task status. `status` is the one status clients show, derived by a single pure function
+// (`orochi_core::TaskStatus::derive`) every time a task view is built; `turn` and inbox standing follow from it. Inputs:
+// archived/done, `starting`, pending permissions, the latest session's `agent_state`, `waiting_on`, the verdict
+// (`agent_status`), the task kind, whether `pr_number` is set, the linked PR in the mirror (state, conflicts from the
+// stored detail's `mergeable: false` / `mergeable_state: "dirty"`, `ci_state` failure, `review_state`, my role, and
+// whether I approved or requested changes (by the forge's `me` login; a dismissal does not count) after the task's last
+// turn), and one lazily recorded fact, "shipped" (below). Earlier rules win:
+//   archived > done > starting (no session yet) > needs_approval (a pending permission, or waiting_permission) >
+//   running / waiting_on_ci (running and held in `ci_status`) > needs_input (verdict, or waiting_input) > blocked >
+//   errored > merged (the linked PR is merged) > waiting > the `done` verdict refined below > stopped > idle > new.
+// A `done` review task is `your_verdict` while its PR is open (or not in the mirror yet), not mine, and I have not given
+// a verdict since its last turn; else `review_submitted`. A `done` work task is `unpushed` / `no_pr` per "shipped";
+// pushed with a PR (or `no_pr` with a PR linked since) it is `conflicts` > `ci_failed` > `changes_requested` >
+// `approved` > `in_review`; with nothing shipped it is `ready`.
+// Shipped: when a non-review task settles `done` and has a slot, the daemon inspects the slot with local git only (no
+// fetch) and stores `unpushed` (uncommitted changes or commits on no remote ref, `slot_status`), `no_pr` (no PR and HEAD
+// ahead of `origin/<default branch>`) or `pushed` (has a PR); nothing otherwise (no changes, no slot, git errors). When
+// `pr_number` is unset and the branch is pushed and ahead, the daemon first looks for the PR itself: an open synced PR of
+// the task's repo (owner/name case-insensitive, same forge) whose `head_ref` is the slot's current branch or the task's
+// branch, else the last `https://<host>/<owner>/<repo>/pull/<n>` URL of the task's repo in its transcript; a hit is
+// stored as `pr_number`. Shipped is recorded before the task update/notification and cleared with `agent_status`.
+// A PR poll update re-emits `task_updated` for the linked task.
+// `turn`: `nobody` for archived/done, `agent` for starting/running, `others` for waiting_on_ci, waiting and in_review,
+// `me` otherwise. Inbox (`agent_needs_me`): needs_approval, needs_input, errored and your_verdict (`reason:
+// "your_verdict"`, so a PR stays in my attention after GitHub drops the review request). Notification bodies use the
+// status label ("needs your input: <reason>", "ready to push", ...).
+// Labels (web / TUI badge): needs_input "Waiting for you" / `your input`; ready "Ready for review" / `ready`; blocked
+// "Blocked"; waiting "Waiting" (neutral); review_submitted "Review submitted" (neutral) / `reviewed`; your_verdict "Your
+// verdict" (warn) / `verdict`; unpushed "Ready to push" / `push`; no_pr "Ready for PR" / `no PR`; in_review "Waiting on
+// review" (neutral) / `in review`; approved "Approved" (ok); ci_failed "CI failed" (error); changes_requested "Changes
+// requested" (warn) / `changes`; conflicts "Merge conflict" (error) / `conflict`; merged "Merged" (purple);
+// waiting_on_ci "Waiting on CI". The built-in rule "resume after CI finishes" (docs/api-m4.md) wakes a work task whose
+// `agent_status` is `waiting` when the checks of its PR finish.
 // Enforcement: orochi installs a Claude `Stop` hook (`orochi hook-stop-status`, in each clone's
 // `.claude/settings.local.json`, next to the worktree hooks; a no-op unless OROCHI_SESSION_ID is set). When the final
 // text has no status (classify_final_text yields none; a trailing `?` counts as one) it prints

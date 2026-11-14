@@ -6,7 +6,7 @@ Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `
 
 | Crate | Responsibility |
 |---|---|
-| `orochi-core` | Pure domain types, `derive_turn`, `Event`, `TranscriptEntry`, `Config`. No IO beyond config parsing. Everything else depends on it. |
+| `orochi-core` | Pure domain types, the `TaskStatus` state machine (`task_status.rs`), `Event`, `TranscriptEntry`, `Config`. No IO beyond config parsing. Everything else depends on it. |
 | `orochi-store` | SQLite via sqlx (runtime queries, embedded migrations in `crates/orochi-store/migrations`). Persists repos, slots, tasks, sessions, turns, transcript, permissions. |
 | `orochi-git` | `git` CLI wrapper: bare clone, worktree slot pool, lease/release, snapshot refs (`refs/orochi/<task>/<n>`), structured diffs. |
 | `orochi-harness` | `Harness`/`HarnessSession` traits + Claude Code stream-json adapter. |
