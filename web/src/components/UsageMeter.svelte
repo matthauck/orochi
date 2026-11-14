@@ -1,26 +1,32 @@
 <script lang="ts">
+  import { store } from '../lib/app.svelte';
   import type { TaskUsage } from '../lib/types';
   import { contextLabel, contextLevel, contextTitle, costTitle, formatCost } from '../lib/usage';
+  import LimitsGauge from './LimitsGauge.svelte';
 
   let { usage }: { usage: TaskUsage | undefined } = $props();
   const label = $derived(contextLabel(usage));
   const level = $derived(contextLevel(usage?.context_pct));
   const fill = $derived(Math.max(0, Math.min(100, usage?.context_pct ?? 0)));
   const spent = $derived(usage && usage.cost_usd > 0);
+  // On a subscription the plan's limit rings go where the dollars would (the dollars are an
+  // API-equivalent figure there, so they move into the hover); without limits data, show dollars.
+  const plan = $derived(!!(store.usage?.limits?.five_hour || store.usage?.limits?.seven_day));
 </script>
 
-{#if usage && (label || spent)}
-  <div class="usage" role="group" aria-label="Context">
-    {#if label}
-      <!-- Cost is what the task would cost on the API, not what a subscription pays: hover only. -->
-      <span class="ctx {level}" title={spent ? `${contextTitle(usage)}\n${costTitle(usage)}` : contextTitle(usage)}>
+{#if plan || (usage && (label || spent))}
+  <div class="usage" role="group" aria-label="Context and usage">
+    {#if usage && label}
+      <span class="ctx {level}" title={spent && plan ? `${contextTitle(usage)}\n${costTitle(usage)}` : contextTitle(usage)}>
         <span class="k">Context</span> <b>{label}</b>
         {#if usage.context_pct != null}
           <span class="bar" role="meter" aria-label="Context used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(fill)}><i style="width: {fill}%"></i></span>
         {/if}
       </span>
-    {:else if spent}
-      <!-- No context figure yet, so there is nothing to hang the hover on: show the cost quietly. -->
+    {/if}
+    {#if plan}
+      <LimitsGauge />
+    {:else if usage && spent}
       <span class="cost" title={costTitle(usage)}>{formatCost(usage.cost_usd)}</span>
     {/if}
   </div>
@@ -37,5 +43,7 @@
   .ctx.err b { color: var(--err); }
   .ctx.err .bar i { background: var(--err); }
   .cost { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--fg); cursor: default; }
+  .cost::before { content: ''; display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--fg-faint); vertical-align: middle; margin-right: var(--sp-3); }
   @media (max-width: 800px) { .usage { gap: var(--sp-2); } .k { display: none; } }
+  .ctx:not(:has(*)) + .cost::before { display: none; }
 </style>
