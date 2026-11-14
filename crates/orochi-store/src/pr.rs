@@ -273,7 +273,8 @@ impl Store {
             Some(k) => {
                 sqlx::query(
                     "SELECT forge, owner, repo, number, detail FROM prs
-                     WHERE forge = ? AND owner = ? AND repo = ? AND number = ?",
+                     WHERE forge = ? AND owner = ? COLLATE NOCASE AND repo = ? COLLATE NOCASE
+                       AND number = ?",
                 )
                 .bind(&k.forge)
                 .bind(&k.owner)

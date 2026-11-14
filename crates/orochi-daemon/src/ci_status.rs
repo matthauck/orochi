@@ -21,6 +21,9 @@ pub const MAX_WAIT: Duration = Duration::from_secs(600);
 const POLL_EVERY: Duration = Duration::from_secs(3);
 /// How often a forge refresh of the PR is requested while waiting.
 const NUDGE_EVERY: Duration = Duration::from_secs(30);
+/// A PR orochi does not mirror yet (just opened) gets this long to be fetched, even when the
+/// caller does not wait: the hint that triggers its fetch is debounced for up to ~15 s.
+const MIRROR_GRACE: Duration = Duration::from_secs(45);
 /// "No checks" right after a push may only mean CI has not registered yet: wait this long
 /// (within the caller's own wait) before believing it.
 const NO_CHECKS_GRACE: Duration = Duration::from_secs(60);
@@ -66,13 +69,20 @@ impl AppState {
                 if settled || out_of_time {
                     return Ok(render(d, settled, on_sha, waited));
                 }
-            } else if out_of_time {
+            } else if waited >= wait.max(MIRROR_GRACE) {
                 return Err(ApiError::NotFound(
                     "orochi has not mirrored this PR yet; try again shortly".into(),
                 ));
             }
             if last_nudge.is_none_or(|t| t.elapsed() >= NUDGE_EVERY) {
                 last_nudge = Some(Instant::now());
+                // A PR that is not mirrored yet is fetched like one that was just opened;
+                // hints about other PRs we do not track are dropped.
+                let (event, action) = if detail.is_some() {
+                    ("check_suite", "completed")
+                } else {
+                    ("pull_request", "opened")
+                };
                 if let Some(rt) = self.forge_runtime(&forge) {
                     self.queue_forge_refresh(
                         &forge,
@@ -81,8 +91,8 @@ impl AppState {
                             owner: owner.to_string(),
                             repo: name.to_string(),
                             numbers: vec![number],
-                            event: "check_suite".into(),
-                            action: "completed".into(),
+                            event: event.into(),
+                            action: action.into(),
                         },
                     );
                 }
@@ -95,8 +105,11 @@ impl AppState {
     }
 
     async fn mirrored_pr(&self, key: &PrKey) -> ApiResult<Option<PrDetail>> {
-        let mut m = self.store.pr_details(Some(key)).await?;
-        Ok(m.remove(key)
+        // The lookup ignores the case of owner and repo (the task's repo name may differ from
+        // the forge's), so the stored key may not equal `key`.
+        let m = self.store.pr_details(Some(key)).await?;
+        Ok(m.into_values()
+            .next()
             .and_then(|v| serde_json::from_value::<PrDetail>(v).ok()))
     }
 }
