@@ -20,7 +20,7 @@ const TOUCH_EVERY: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
-    /// Everything the master token can do except `/internal/*`.
+    /// Everything except `/internal/*` (agent token only).
     #[default]
     Full,
     /// Agents it starts or prompts always run under the auto-mode classifier; no shell, attach,
@@ -40,15 +40,18 @@ impl Scope {
 /// Which credential a request carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credential {
-    Master,
+    /// A request on the daemon's Unix socket from a process of the daemon's own user.
+    Local,
     Agent,
-    Session { id: String },
+    Session {
+        id: String,
+    },
 }
 
 impl Credential {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Credential::Master => "master",
+            Credential::Local => "local",
             Credential::Agent => "agent",
             Credential::Session { .. } => "session",
         }
@@ -64,9 +67,9 @@ pub struct Caller {
 }
 
 impl Caller {
-    pub fn master() -> Self {
+    pub fn local() -> Self {
         Caller {
-            credential: Credential::Master,
+            credential: Credential::Local,
             client: None,
             scope: Scope::Full,
         }

@@ -19,6 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 pub struct Connection {
     /// `http://127.0.0.1:7878`
     pub base: String,
+    /// Session token for HTTP/TCP; empty for the local profile, which uses the socket.
     pub token: String,
     /// Unix socket, preferred when it exists.
     pub socket: Option<PathBuf>,
@@ -709,18 +710,26 @@ pub fn spawn_events(env: Arc<Env>, tx: UnboundedSender<Msg>) -> tokio::task::Joi
 async fn events_once(env: &Env, tx: &UnboundedSender<Msg>) -> anyhow::Result<()> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
-    let auth = HeaderValue::from_str(&format!("Bearer {}", env.conn.token))?;
+    // No token: the events WebSocket goes over the Unix socket, where the daemon identifies a
+    // same-user peer itself (a remote profile always has a session token).
+    let auth = (!env.conn.token.is_empty())
+        .then(|| HeaderValue::from_str(&format!("Bearer {}", env.conn.token)))
+        .transpose()?;
     if let Some(sock) = env.conn.socket.as_ref().filter(|s| s.exists()) {
         if let Ok(stream) = tokio::net::UnixStream::connect(sock).await {
             let mut req = "ws://orochi/api/events".into_client_request()?;
-            req.headers_mut().insert("Authorization", auth);
+            if let Some(a) = auth {
+                req.headers_mut().insert("Authorization", a);
+            }
             let (ws, _) = tokio_tungstenite::client_async(req, stream).await?;
             return pump(ws, tx).await;
         }
     }
     let url = format!("{}/api/events", env.conn.base.replacen("http", "ws", 1));
     let mut req = url.into_client_request()?;
-    req.headers_mut().insert("Authorization", auth);
+    if let Some(a) = auth {
+        req.headers_mut().insert("Authorization", a);
+    }
     let (ws, _) = tokio_tungstenite::connect_async(req).await?;
     pump(ws, tx).await
 }

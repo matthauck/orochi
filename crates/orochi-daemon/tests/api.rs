@@ -62,12 +62,11 @@ async fn start_state(
 ) -> Arc<AppState> {
     let info = DaemonInfo {
         data_dir: tmp.join("data"),
-        token_path: tmp.join("data/token"),
         socket_path: tmp.join("data/orochi.sock"),
         url: url.to_string(),
         web_dir: None,
     };
-    AppState::new(
+    AppState::with_session(
         config.clone(),
         store.clone(),
         Arc::new(fake.clone()),
@@ -115,7 +114,12 @@ impl Env {
         let mut rb = self
             .http
             .request(m, format!("{}{path}", self.base))
-            .bearer_auth(TOKEN);
+            // `/internal/*` takes the agent token only; everything else a client session.
+            .bearer_auth(if path.starts_with("/internal/") {
+                self.state.agent_token()
+            } else {
+                TOKEN.to_string()
+            });
         if let Some(b) = body {
             rb = rb.json(&b);
         }
@@ -764,11 +768,12 @@ async fn permission_roundtrip() {
 
     let input = json!({"file_path": "/x/hello.txt", "content": "hi\n"});
     let body = json!({"session_id": session.id, "tool_name": "Write", "input": input, "tool_use_id": "toolu_9"});
+    let agent = e.state.agent_token();
     let (http, base) = (e.http.clone(), e.base.clone());
     let b = body.clone();
     let pending = tokio::spawn(async move {
         http.post(format!("{base}/internal/permissions"))
-            .bearer_auth(TOKEN)
+            .bearer_auth(agent)
             .json(&b)
             .send()
             .await
@@ -849,7 +854,7 @@ async fn permission_roundtrip() {
         Duration::from_secs(5),
         e.http
             .post(format!("{}/internal/permissions", e.base))
-            .bearer_auth(TOKEN)
+            .bearer_auth(e.state.agent_token())
             .json(&body)
             .send(),
     )
@@ -862,12 +867,13 @@ async fn permission_roundtrip() {
     assert_eq!(r["behavior"], "allow");
 
     // a different tool: deny with a message
+    let agent = e.state.agent_token();
     let (http, base) = (e.http.clone(), e.base.clone());
     let b =
         json!({"session_id": session.id, "tool_name": "Bash", "input": {"command": "rm -rf x"}});
     let pending = tokio::spawn(async move {
         http.post(format!("{base}/internal/permissions"))
-            .bearer_auth(TOKEN)
+            .bearer_auth(agent)
             .json(&b)
             .send()
             .await
@@ -929,9 +935,10 @@ async fn ask_user_question_is_answered_through_its_permission() {
     ]});
     let ask = |input: Value| {
         let (http, base, sid) = (e.http.clone(), e.base.clone(), session.id.clone());
+        let agent = e.state.agent_token();
         tokio::spawn(async move {
             http.post(format!("{base}/internal/permissions"))
-                .bearer_auth(TOKEN)
+                .bearer_auth(agent)
                 .json(&json!({"session_id": sid, "tool_name": "AskUserQuestion", "input": input}))
                 .send()
                 .await
@@ -1025,9 +1032,10 @@ async fn dropped_longpoll_denies_permission() {
         .unwrap();
     let http = e.http.clone();
     let url = format!("{}/internal/permissions", e.base);
+    let agent = e.state.agent_token();
     let b = json!({"session_id": session.id, "tool_name": "Bash", "input": {"command": "ls -la"}});
     let h = tokio::spawn(async move {
-        let _ = http.post(url).bearer_auth(TOKEN).json(&b).send().await;
+        let _ = http.post(url).bearer_auth(agent).json(&b).send().await;
     });
     wait_for("pending permission", || async {
         !e.get("/api/permissions")
@@ -2564,12 +2572,11 @@ fn state_with(e: &Env, f: impl FnOnce(&mut Config)) -> Arc<AppState> {
     f(&mut config);
     let info = DaemonInfo {
         data_dir: e._tmp.path().join("data"),
-        token_path: e._tmp.path().join("data/token"),
         socket_path: e._tmp.path().join("data/orochi.sock"),
         url: e.base.clone(),
         web_dir: None,
     };
-    AppState::new(
+    AppState::with_session(
         config,
         e.store.clone(),
         Arc::new(e.fake.clone()),

@@ -21,12 +21,13 @@ run: web build ## Build everything, run the daemon in the foreground (Ctrl-C sto
 stop: build ## Gracefully stop a running orochi daemon (detached or foreground)
 	@$(OROCHI) stop
 
-dev: web/node_modules build ## Daemon + Vite hot-reload dev server (proxied to the daemon), opened with the token
+dev: web/node_modules build ## Daemon + Vite hot-reload dev server (proxied to the daemon), opened with a `dev` session
 	@set -e; \
 	OROCHI_NO_OPEN=1 $(OROCHI) daemon --foreground & D=$$!; \
 	trap 'kill $$D 2>/dev/null || true; wait $$D 2>/dev/null || true' EXIT INT TERM; \
-	TOKEN_URL=$$($(OROCHI) token --url); BASE=$${TOKEN_URL%%/?token=*}; TOKEN=$${TOKEN_URL##*token=}; \
+	BASE=$$($(OROCHI) profile list | awk '{o=($$1=="*")?1:0; if ($$(o+2)=="local") {print $$(o+3); exit}}'); \
 	for i in $$(seq 1 100); do curl -s -o /dev/null "$$BASE/api/health" && break; sleep 0.2; done; \
+	TOKEN=$$($(OROCHI) session new --client dev | tail -n 1); \
 	cd web && OROCHI_DAEMON_URL="$$BASE" npm run dev -- $$([ -z "$$OROCHI_NO_OPEN" ] && echo --open "/?token=$$TOKEN")
 
 mock: web/node_modules ## The web UI with mock data, no daemon

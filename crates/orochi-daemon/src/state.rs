@@ -32,7 +32,6 @@ pub struct Resolution {
 #[derive(Debug, Clone)]
 pub struct DaemonInfo {
     pub data_dir: PathBuf,
-    pub token_path: PathBuf,
     pub socket_path: PathBuf,
     /// Base URL children use to reach the daemon, e.g. `http://127.0.0.1:7878`.
     pub url: String,
@@ -54,8 +53,6 @@ pub struct AppState {
     pub harness: Arc<dyn Harness>,
     /// Additional harnesses by name (`claude-tmux`); `harness` serves `claude`.
     pub(crate) extra_harnesses: Mutex<HashMap<String, Arc<dyn Harness>>>,
-    /// The API token; read with [`AppState::token`], swapped when its file was exposed.
-    token: std::sync::RwLock<String>,
     pub info: DaemonInfo,
     pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
     pub(crate) waiters: Mutex<HashMap<PermissionId, oneshot::Sender<Resolution>>>,
@@ -153,7 +150,6 @@ impl AppState {
         config: Config,
         store: Store,
         harness: Arc<dyn Harness>,
-        token: String,
         info: DaemonInfo,
     ) -> Arc<Self> {
         store.set_settings_config(config.clone());
@@ -163,7 +159,6 @@ impl AppState {
             bus: EventBus::default(),
             harness,
             extra_harnesses: Mutex::new(HashMap::new()),
-            token: std::sync::RwLock::new(token),
             info,
             sessions: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
@@ -204,9 +199,21 @@ impl AppState {
         })
     }
 
-    /// The API token (`/api/*` and `/internal/*`).
-    pub fn token(&self) -> String {
-        self.token.read().unwrap_or_else(|e| e.into_inner()).clone()
+    /// [`AppState::new`] plus a `full` client session with a caller-chosen `token`, so tests
+    /// can talk to the router with a fixed bearer token. Not for production: real tokens are
+    /// random and minted over `POST /api/client-sessions`.
+    #[doc(hidden)]
+    pub fn with_session(
+        config: Config,
+        store: Store,
+        harness: Arc<dyn Harness>,
+        token: String,
+        info: DaemonInfo,
+    ) -> Arc<Self> {
+        let s = Self::new(config, store, harness, info);
+        s.client_sessions
+            .mint(&token, "test", crate::client_sessions::Scope::Full);
+        s
     }
 
     /// The agent token (`/internal/*` only), handed to sessions as a file path.
@@ -217,33 +224,31 @@ impl AppState {
             .clone()
     }
 
-    /// Check both token files (see [`crate::auth::guard_token_file`]): a missing one is
+    /// Check the agent token file (see [`crate::auth::guard_token_file`]): a missing one is
     /// written back; one someone else may have read is replaced and the daemon switches to
-    /// the new token at once (clients holding the old one get 401 and must read it again).
-    /// Run at start and every few seconds.
+    /// the new token at once (sessions holding the old one get 401 on their next hook call and
+    /// read the file again). Run at start and every few seconds.
     pub fn guard_tokens(&self) {
-        let agent_path = self.info.data_dir.join("agent-token");
-        for (path, lock, what) in [
-            (&self.info.token_path, &self.token, "API token"),
-            (&agent_path, &self.agent_token, "agent token"),
-        ] {
-            let current = lock.read().unwrap_or_else(|e| e.into_inner()).clone();
-            match crate::auth::guard_token_file(path, &current) {
-                Ok(crate::auth::TokenGuard::Ok) => {}
-                Ok(crate::auth::TokenGuard::Rewritten) => {
-                    tracing::info!(
-                        "{what} file {} was missing or stale: rewritten",
-                        path.display()
-                    );
-                }
-                Ok(crate::auth::TokenGuard::Rotated { reason, token }) => {
-                    *lock.write().unwrap_or_else(|e| e.into_inner()) = token;
-                    tracing::warn!(
-                        "{what} may have been exposed ({reason}): replaced with a new one"
-                    );
-                }
-                Err(e) => tracing::warn!("checking the {what} file {} failed: {e}", path.display()),
+        let path = self.info.agent_token_path();
+        let current = self.agent_token();
+        match crate::auth::guard_token_file(&path, &current) {
+            Ok(crate::auth::TokenGuard::Ok) => {}
+            Ok(crate::auth::TokenGuard::Rewritten) => {
+                tracing::info!(
+                    "agent token file {} was missing or stale: rewritten",
+                    path.display()
+                );
             }
+            Ok(crate::auth::TokenGuard::Rotated { reason, token }) => {
+                *self.agent_token.write().unwrap_or_else(|e| e.into_inner()) = token;
+                tracing::warn!(
+                    "agent token may have been exposed ({reason}): replaced with a new one"
+                );
+            }
+            Err(e) => tracing::warn!(
+                "checking the agent token file {} failed: {e}",
+                path.display()
+            ),
         }
     }
 

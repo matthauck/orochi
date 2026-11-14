@@ -18,8 +18,14 @@ pub async fn unix_request(
 ) -> std::io::Result<RawResponse> {
     let mut s = tokio::net::UnixStream::connect(socket).await?;
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
+    // No token: the daemon identifies a same-user peer on the socket itself.
+    let auth = if token.is_empty() {
+        String::new()
+    } else {
+        format!("Authorization: Bearer {token}\r\n")
+    };
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: orochi\r\nAuthorization: Bearer {token}\r\n\
+        "{method} {path} HTTP/1.1\r\nHost: orochi\r\n{auth}\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
@@ -71,9 +77,10 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Client for the daemon API over HTTP (preferred: the socket when available).
+/// Client for the daemon API (preferred: the Unix socket, which needs no token).
 pub struct DaemonClient {
     pub base: String,
+    /// Bearer token for HTTP/TCP (and the socket when set); empty: none, socket only.
     pub token: String,
     pub socket: Option<std::path::PathBuf>,
     http: reqwest::Client,
@@ -120,10 +127,10 @@ impl DaemonClient {
             }
         }
         let m = reqwest::Method::from_bytes(method.as_bytes())?;
-        let mut rb = self
-            .http
-            .request(m, format!("{}{}", self.base, path))
-            .bearer_auth(&self.token);
+        let mut rb = self.http.request(m, format!("{}{}", self.base, path));
+        if !self.token.is_empty() {
+            rb = rb.bearer_auth(&self.token);
+        }
         if let Some(t) = timeout {
             rb = rb.timeout(t);
         }
@@ -137,6 +144,18 @@ impl DaemonClient {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         ))
+    }
+
+    /// Mint a client session (`POST /api/client-sessions`) and return the daemon's answer
+    /// (`id`, `client`, `scope`, `created_at`, `token`). Over the socket this needs no token;
+    /// that is how a local client gets one for HTTP/TCP use.
+    pub async fn mint_session(&self, client: &str, scope: &str) -> anyhow::Result<Value> {
+        self.call(
+            "POST",
+            "/api/client-sessions",
+            Some(serde_json::json!({"client": client, "scope": scope})),
+        )
+        .await
     }
 
     /// Like [`request`] but turns non-2xx into an error carrying the API message.

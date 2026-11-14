@@ -135,14 +135,13 @@ async fn move_all_after_changing_repos_root_skips_busy_repos() {
     }]]);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let state = AppState::new(
+    let state = AppState::with_session(
         config.clone(),
         Store::open_in_memory().await.unwrap(),
         Arc::new(fake.clone()),
         TOKEN.to_string(),
         DaemonInfo {
             data_dir: tmp.path().join("data"),
-            token_path: tmp.path().join("data/token"),
             socket_path: tmp.path().join("data/orochi.sock"),
             url: base.clone(),
             web_dir: None,

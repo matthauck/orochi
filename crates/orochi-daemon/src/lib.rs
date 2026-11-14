@@ -21,6 +21,7 @@ pub mod forge;
 pub mod mcp;
 pub mod notify;
 pub mod octobot;
+mod peer;
 mod permissions;
 pub mod pr_signals;
 pub mod refresh;
@@ -42,6 +43,7 @@ mod worktrees;
 pub use api::router;
 pub use drain_hook::hook_pre_tool_use;
 pub use mcp::{hook_permission, hook_worktree, mcp_approve};
+pub use peer::UnixPeer;
 pub use state::{AppState, DaemonInfo, Resolution};
 pub use stop_hook::hook_stop_status;
 pub use supervisor::{ExitMode, SessionHandle};
@@ -137,20 +139,59 @@ pub async fn serve_tcp(
         .await
 }
 
-/// Serve the same router on a Unix socket.
+/// Serve the same router on a Unix socket. Each connection carries its peer's credentials
+/// ([`UnixPeer`]), which is how `require_token` grants the `Local` credential.
 pub async fn serve_unix(
     state: Arc<AppState>,
     listener: tokio::net::UnixListener,
 ) -> std::io::Result<()> {
     let mut stop = state.shutdown.subscribe();
-    axum::serve(listener, router(state).into_make_service())
-        .with_graceful_shutdown(async move {
-            let _ = stop.wait_for(|v| *v).await;
-        })
-        .await
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<UnixPeer>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = stop.wait_for(|v| *v).await;
+    })
+    .await
 }
 
-fn bind_unix(path: &Path) -> anyhow::Result<tokio::net::UnixListener> {
+/// Make sure the directory of a fallback socket path (`/tmp/orochi-<euid>`) exists, is a real
+/// directory (not a symlink) owned by us and private (0700). Refuses it otherwise: /tmp is
+/// shared, so someone else could have planted it.
+fn prepare_socket_dir(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+    }
+    let m = std::fs::symlink_metadata(dir).with_context(|| dir.display().to_string())?;
+    if !m.file_type().is_dir() {
+        anyhow::bail!("{} is not a directory; refusing to use it", dir.display());
+    }
+    if m.uid() != me {
+        anyhow::bail!(
+            "{} is owned by uid {}, not {me}; refusing to use it",
+            dir.display(),
+            m.uid()
+        );
+    }
+    if m.permissions().mode() & 0o777 != 0o700 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("restricting {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Bind the daemon's Unix socket at `path` (see `orochi_core::config::socket_path_for`),
+/// creating the private fallback directory first when `path` is not under `data_dir`.
+fn bind_unix(path: &Path, data_dir: &Path) -> anyhow::Result<tokio::net::UnixListener> {
+    if let Some(dir) = path.parent().filter(|d| *d != data_dir) {
+        prepare_socket_dir(dir)?;
+    }
     let _ = std::fs::remove_file(path);
     let l = tokio::net::UnixListener::bind(path)
         .with_context(|| format!("binding unix socket {}", path.display()))?;
@@ -226,7 +267,7 @@ async fn shutdown_signal() {
 /// What sessions' Read/Edit tools may not touch: the main token, the database and log (transcripts
 /// of every task) and the config dir (rules, forge settings, `allow_bypass_permissions`). The
 /// agent token and attachments stay readable; they live beside these in the data dir.
-fn protected_paths(config: &Config, token_path: &Path) -> Vec<String> {
+fn protected_paths(config: &Config) -> Vec<String> {
     let abs = |p: &Path| {
         std::path::absolute(p)
             .unwrap_or_else(|_| p.to_path_buf())
@@ -235,7 +276,6 @@ fn protected_paths(config: &Config, token_path: &Path) -> Vec<String> {
     };
     let data = abs(&config.data_dir());
     vec![
-        abs(token_path),
         format!("{data}/orochi.db*"),
         format!("{data}/daemon.log"),
         format!("{}/**", abs(&config.config_dir())),
@@ -245,14 +285,16 @@ fn protected_paths(config: &Config, token_path: &Path) -> Vec<String> {
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let data_dir = config.data_dir();
-    let token_path = config.token_path();
-    // Before the directory is tightened: a loose one may have exposed the old token.
-    let (token, exposed) = auth::load_token_for_daemon(&token_path).context("token file")?;
-    if let Some(why) = exposed {
-        tracing::warn!("API token may have been exposed ({why}): replaced with a new one");
-    }
     auth::ensure_private_dir(&data_dir)
         .with_context(|| format!("data dir {}", data_dir.display()))?;
+    // There is no master token any more; a leftover file from an older version is deleted.
+    let old_token = data_dir.join("token");
+    if old_token.exists() && std::fs::remove_file(&old_token).is_ok() {
+        tracing::info!(
+            "removed {}: the API token is gone, local clients use the Unix socket",
+            old_token.display()
+        );
+    }
     let store = Store::open(&config.db_path())
         .await
         .context("opening database")?;
@@ -261,15 +303,10 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {}", config.bind))?;
     let addr = listener.local_addr()?;
-    let socket_path = data_dir.join("orochi.sock");
-    // The socket is a convenience (CLI/hook fast path); long data-dir paths exceed SUN_LEN, so don't die.
-    let unix = match bind_unix(&socket_path) {
-        Ok(l) => Some(l),
-        Err(e) => {
-            tracing::warn!("unix socket disabled: {e:#}; clients will use HTTP");
-            None
-        }
-    };
+    // The socket is how local clients authenticate (peer credentials), so it must exist.
+    let socket_path = config.socket_path();
+    let unix = bind_unix(&socket_path, &data_dir)
+        .context("the daemon needs its Unix socket (local clients have no other credential)")?;
     let url = client_url(&addr);
 
     let orochi_bin = std::env::var_os("OROCHI_BIN")
@@ -280,7 +317,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let mut cc = ClaudeConfig::new(orochi_bin, url.clone(), agent_token_path.clone());
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
-    cc.protected_paths = protected_paths(&config, &token_path);
+    cc.protected_paths = protected_paths(&config);
     let claude_cfg = cc.clone();
     let adapter = ClaudeAdapter::new(cc);
     match adapter.check_version().await {
@@ -291,7 +328,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
 
     let info = DaemonInfo {
         data_dir: data_dir.clone(),
-        token_path,
         socket_path: socket_path.clone(),
         url: url.clone(),
         web_dir: resolve_web_dir(&config),
@@ -302,7 +338,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             "no web client found (run `make web`, or `make install`; see `orochi doctor`)"
         ),
     }
-    let state = AppState::new(config, store, harness, token, info);
+    let state = AppState::new(config, store, harness, info);
     auth::write_token(&agent_token_path, &state.agent_token()).context("agent token file")?;
     {
         let mut tc = TmuxClaudeConfig::new(claude_cfg);
@@ -336,14 +372,10 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.start_forges();
     state.purge_unconfigured_forges().await;
 
-    if unix.is_some() {
-        tracing::info!(
-            "orochi daemon listening on {addr} and {}",
-            socket_path.display()
-        );
-    } else {
-        tracing::info!("orochi daemon listening on {addr}");
-    }
+    tracing::info!(
+        "orochi daemon listening on {addr} and {}",
+        socket_path.display()
+    );
     if state.config().webhook.enabled {
         match state.config().webhook.resolved_secret() {
             None => tracing::error!(
@@ -362,7 +394,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     }
     let http = tokio::spawn(serve_tcp(state.clone(), listener));
-    let sock = unix.map(|u| tokio::spawn(serve_unix(state.clone(), u)));
+    let sock = tokio::spawn(serve_unix(state.clone(), unix));
 
     let pid_path = data_dir.join(PID_FILE);
     if let Err(e) = std::fs::write(&pid_path, std::process::id().to_string()) {
@@ -377,9 +409,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let _ = state.shutdown.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let _ = http.await;
-        if let Some(sock) = sock {
-            let _ = sock.await;
-        }
+        let _ = sock.await;
     })
     .await;
     let _ = std::fs::remove_file(&socket_path);

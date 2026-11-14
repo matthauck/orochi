@@ -1,8 +1,11 @@
-//! Bearer-token auth: token file management and the axum middleware.
+//! Auth: the Unix-socket `Local` credential, bearer tokens (client sessions, the agent token)
+//! and the axum middleware. There is no master token.
 
 use crate::client_sessions::{Caller, Credential, Scope};
 use crate::error::ApiError;
+use crate::peer::UnixPeer;
 use crate::state::AppState;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
@@ -19,7 +22,7 @@ pub fn random_token() -> String {
 }
 
 /// Create `dir` (and parents) and restrict it to the owner (0700), tightening an existing one.
-/// The data dir holds the token, database, logs and socket; other users must not read them.
+/// The data dir holds the agent token, database, logs and socket; other users must not read them.
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -52,19 +55,6 @@ pub fn read_token(path: &Path) -> std::io::Result<String> {
         ));
     }
     Ok(t)
-}
-
-/// Read the token from `path`, creating a fresh random one (mode 0600) if it does not exist.
-pub fn load_or_create_token(path: &Path) -> std::io::Result<String> {
-    if let Ok(s) = std::fs::read_to_string(path) {
-        let t = s.trim().to_string();
-        if !t.is_empty() {
-            return Ok(t);
-        }
-    }
-    let token = random_token();
-    write_token(path, &token)?;
-    Ok(token)
 }
 
 /// Write `data` to `path` readable by the owner only. Written to a fresh temp file
@@ -154,19 +144,6 @@ pub fn guard_token_file(path: &Path, current: &str) -> std::io::Result<TokenGuar
     }
 }
 
-/// [`load_or_create_token`] for the daemon's start: a token whose file may have been read by
-/// someone else (see [`token_exposure`]) is replaced by a fresh one. Returns the token and
-/// the reason it was replaced.
-pub fn load_token_for_daemon(path: &Path) -> std::io::Result<(String, Option<String>)> {
-    if let Some(reason) = token_exposure(path) {
-        let token = random_token();
-        let _ = std::fs::remove_file(path);
-        write_token(path, &token)?;
-        return Ok((token, Some(reason)));
-    }
-    Ok((load_or_create_token(path)?, None))
-}
-
 /// Constant-time-ish comparison.
 fn token_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -205,9 +182,14 @@ pub async fn require_token(
             .flatten()
     });
     let internal = req.uri().path().starts_with("/internal/");
+    let local = req
+        .extensions()
+        .get::<ConnectInfo<UnixPeer>>()
+        .is_some_and(|c| c.0.local);
     let caller = match supplied {
-        None => None,
-        Some(t) if token_eq(&t, &state.token()) => Some(Caller::master()),
+        // No token: a peer on the Unix socket running as the daemon's user is `Local`
+        // (never for `/internal/*`, which only the agent token opens). TCP is never `Local`.
+        None => (local && !internal).then(Caller::local),
         // The agent token only opens `/internal/*` (hooks, MCP tools).
         Some(t) if internal && token_eq(&t, &state.agent_token()) => Some(Caller {
             credential: Credential::Agent,
@@ -230,21 +212,6 @@ pub async fn require_token(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn token_roundtrip_and_perms() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("sub/token");
-        let t = load_or_create_token(&p).unwrap();
-        assert_eq!(t.len(), 64);
-        assert_eq!(load_or_create_token(&p).unwrap(), t);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-    }
 
     #[test]
     fn read_token_never_creates() {
@@ -272,8 +239,8 @@ mod tests {
         std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
         ensure_private_dir(&loose).unwrap();
         assert_eq!(mode(&loose), 0o700);
-        // The token's parent is tightened too.
-        load_or_create_token(&d.path().join("c/token")).unwrap();
+        // A token's parent is tightened too.
+        write_token(&d.path().join("c/token"), "t").unwrap();
         assert_eq!(mode(&d.path().join("c")), 0o700);
     }
 
@@ -284,7 +251,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("data");
         let p = dir.join("token");
-        let t = load_or_create_token(&p).unwrap();
+        let t = random_token();
+        write_token(&p, &t).unwrap();
         assert_eq!(token_exposure(&p), None);
         assert_eq!(guard_token_file(&p, &t).unwrap(), TokenGuard::Ok);
         // Deleted, or overwritten while private: the current token is written back.
@@ -313,8 +281,14 @@ mod tests {
         std::fs::write(&target, "x").unwrap();
         std::fs::remove_file(&p).unwrap();
         std::os::unix::fs::symlink(&target, &p).unwrap();
-        let (fresh, why) = load_token_for_daemon(&p).unwrap();
-        assert!(why.unwrap().contains("not a regular file"));
+        let TokenGuard::Rotated {
+            reason,
+            token: fresh,
+        } = guard_token_file(&p, &token).unwrap()
+        else {
+            panic!("not rotated")
+        };
+        assert!(reason.contains("not a regular file"));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "x");
         assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_file());
         assert_eq!(read_token(&p).unwrap(), fresh);

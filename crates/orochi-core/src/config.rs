@@ -648,9 +648,11 @@ impl Config {
         self.data_dir().join("orochi.db")
     }
 
-    /// Bearer token file path (0600).
-    pub fn token_path(&self) -> PathBuf {
-        self.data_dir().join("token")
+    /// Unix socket path for this config's data dir, as the daemon binds it and clients find
+    /// it (see [`socket_path_for`]).
+    pub fn socket_path(&self) -> PathBuf {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        socket_path_for(&self.data_dir(), unsafe { libc::geteuid() })
     }
 }
 
@@ -662,6 +664,22 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
     #[error("invalid config: {0}")]
     Invalid(String),
+}
+
+/// Longest socket path we bind. `sockaddr_un.sun_path` holds 104 bytes on macOS and 108 on
+/// Linux (NUL included); stay under the smaller one so both agree on the rule.
+pub const MAX_SOCKET_PATH: usize = 100;
+
+/// Where the daemon's Unix socket lives: `<data_dir>/orochi.sock`, or when that path is too
+/// long for a socket address, `/tmp/orochi-<euid>/orochi.sock` (the daemon creates that
+/// directory 0700 and refuses it unless it is ours). Daemon and clients both call this, so
+/// they always agree.
+pub fn socket_path_for(data_dir: &Path, euid: u32) -> PathBuf {
+    let preferred = data_dir.join("orochi.sock");
+    if preferred.as_os_str().len() <= MAX_SOCKET_PATH {
+        return preferred;
+    }
+    PathBuf::from(format!("/tmp/orochi-{euid}")).join("orochi.sock")
 }
 
 #[cfg(test)]
@@ -873,5 +891,19 @@ ci_failed = false
         let c = Config::from_toml(&forge_only).unwrap();
         assert_eq!(c.forges.len(), 1);
         assert_eq!(c.notifications.backend, "none");
+    }
+
+    #[test]
+    fn socket_path_falls_back_when_too_long() {
+        let short = std::path::Path::new("/home/u/.local/share/orochi");
+        assert_eq!(
+            socket_path_for(short, 501),
+            std::path::Path::new("/home/u/.local/share/orochi/orochi.sock")
+        );
+        let long = std::path::PathBuf::from(format!("/home/u/{}", "d".repeat(120)));
+        assert_eq!(
+            socket_path_for(&long, 501),
+            std::path::Path::new("/tmp/orochi-501/orochi.sock")
+        );
     }
 }

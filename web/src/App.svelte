@@ -263,7 +263,7 @@
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">
     <h3>Access token required</h3>
-    <p class="dim">The daemon rejected the request (401). Paste the token from <code>orochi token</code>, or open the URL with <code>?token=…</code>.</p>
+    <p class="dim">The daemon rejected the request (401). Paste a session token from <code>orochi session new --client browser</code>, or open the URL with <code>?token=…</code>.</p>
     <form onsubmit={(e) => { e.preventDefault(); if (tokenInput.trim()) saveToken(tokenInput); else toast('Enter a token', 'error'); }}>
       <input type="text" bind:value={tokenInput} placeholder="token" style="width:100%" />
       <div class="row end"><button class="primary" type="submit">Save</button></div>

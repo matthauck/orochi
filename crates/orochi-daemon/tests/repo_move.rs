@@ -65,12 +65,11 @@ async fn setup(fake: FakeHarness) -> Env {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let info = DaemonInfo {
         data_dir: tmp.path().join("data"),
-        token_path: tmp.path().join("data/token"),
         socket_path: tmp.path().join("data/orochi.sock"),
         url: base.clone(),
         web_dir: None,
     };
-    let state = AppState::new(
+    let state = AppState::with_session(
         config.clone(),
         store,
         Arc::new(fake.clone()),

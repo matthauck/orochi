@@ -14,7 +14,7 @@ A phone layout of the web client comes next.
 2. Public-key login as `user` with the phone's device key.
 3. Runs the token command (default: `orochi session new --client ios --scope mobile` through a
    login shell), which mints a mobile-scope client session on the host, and takes the last
-   non-empty line of its output as the token. The host's master token never reaches the phone.
+   non-empty line of its output as the token. The daemon has no master token; the phone only ever holds its own revocable session.
 4. Listens on `127.0.0.1:<local port>` inside the app. The app serves its own bundled web client
    (`web/dist`, copied into the app) there, with the usual SPA fallback to `index.html`; only
    `/api` and `/api/*` (including the `/api/events` WebSocket) go through the tunnel, each such
@@ -64,7 +64,7 @@ Settings → Device key shows the public key (to recognise it) and one button, C
 line. Paste that line into `~/.ssh/authorized_keys` on every host you use; do not add the bare
 public key, which would give the phone a normal shell. The line only lets the key mint its mobile
 session and reach the daemon port, with no shell and no other forwards, and must keep
-`permitopen=` (without it the key could reach the daemon's Unix socket):
+`permitopen=` (without it the key could reach the daemon's Unix socket, which trusts its peers as the host's own user; the daemon refuses `sshd` peers as a second line of defence, but do not rely on it):
 
 ```
 restrict,port-forwarding,permitopen="127.0.0.1:7878",command="~/.local/bin/orochi session new --client ios --scope mobile" ecdsa-sha2-nistp256 AAAA... orochi-ios

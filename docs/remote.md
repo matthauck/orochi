@@ -3,8 +3,8 @@
 Run the daemon on another machine (a dev box) and use it from your laptop through an SSH tunnel.
 The daemon keeps listening on the remote's `127.0.0.1`; nothing is exposed to the network, SSH
 does the encryption and the login, and a client session token is fetched over the same SSH connection,
-so you never copy a token by hand. The daemon's master token (`orochi token`) stays on the host and
-never goes to other machines.
+so you never copy a token by hand. The daemon has no master token: clients on its own host use the
+Unix socket, and every other machine gets a revocable session.
 
 ## Setting up the remote
 
@@ -42,7 +42,7 @@ ssh = "devbox"                  # ssh destination: a Host from ~/.ssh/config, or
 [[profile]]
 name = "other-port"
 url = "http://127.0.0.1:7979"   # a daemon reachable directly (no tunnel)
-# token_file = "~/.local/share/orochi-2/token"
+# token_file = "~/orochi-2-session"   # a session token from `orochi session new` on that daemon's host
 ```
 
 Rules: names are `[a-z0-9_-]+` and unique; `local` is reserved; a profile has exactly one of
@@ -81,13 +81,21 @@ PATH applies:
 The token is the last non-empty line of its output. If `orochi` is elsewhere, set `remote_orochi`
 to its full path.
 
-### Sessions and the master token
+### Sessions (there is no master token)
 
-`orochi token` prints the master token in `<data_dir>/token`. It is host-local (the CLI and TUI on
-that host, the Mac app's `local` profile): do not copy it to other machines. Remote clients get a
-session instead: a random token the daemon keeps only in memory, so it ends when the daemon
-restarts (clients sign in again on their own: `profile connect` notices the rejected token and
-fetches a new one) and can be revoked at any time:
+The daemon has no master token, on disk or in memory. A client on the daemon's own host (the CLI,
+the TUI, the Mac app's `local` profile) talks to its Unix socket, which the daemon trusts when the
+peer runs as the same user. Everything else holds a session: a random token the daemon keeps only
+in memory, so it ends when the daemon restarts (clients sign in again on their own: `profile
+connect` notices the rejected token and fetches a new one) and can be revoked at any time. A `url =`
+profile's `token_file` (or `OROCHI_TOKEN`) is such a session token, from `orochi session new` on
+that daemon's host; it ends when that daemon restarts.
+
+**Warning: keep `permitopen=` on restricted keys.** A restricted `authorized_keys` line must keep
+`permitopen="127.0.0.1:<daemon port>"`. Without it the key may forward to the daemon's Unix socket
+(`ssh -L`/`-W` to a socket path), and a socket peer is trusted as the host's own user. The daemon
+refuses a socket peer that is `sshd` / `sshd-session` as a second line of defence, but do not rely
+on it: use `restrict,port-forwarding,permitopen="127.0.0.1:7878",command="..."`.
 
 ```sh
 orochi session new --client ios --scope mobile   # token = last line of stdout; --json for the object
@@ -96,7 +104,7 @@ orochi session revoke <client>                   # all sessions of a client
 orochi session revoke --id <id>                  # one session
 ```
 
-Scope `full` is everything the master token can do (except the daemon's internal routes); `mobile`
+Scope `full` is everything except the daemon's internal routes; `mobile`
 cannot open a shell, attach, approve permissions or change settings, and agents it starts run under
 the auto-mode classifier. Up to 8 sessions are kept per client name (a ninth drops the oldest).
 Revoking closes that session's open connections at once. A daemon without client sessions answers

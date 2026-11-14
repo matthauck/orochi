@@ -115,12 +115,11 @@ async fn setup_full(cfg: ForgeConfig, loop_: bool, window: Duration, rules: Opti
     };
     let info = DaemonInfo {
         data_dir: tmp.path().join("data"),
-        token_path: tmp.path().join("data/token"),
         socket_path: tmp.path().join("data/orochi.sock"),
         url: "http://127.0.0.1:0".into(),
         web_dir: None,
     };
-    let state = AppState::new(
+    let state = AppState::with_session(
         config,
         Store::open_in_memory().await.unwrap(),
         Arc::new(FakeHarness::new()),

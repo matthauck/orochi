@@ -110,14 +110,6 @@ enum Command {
     Init,
     /// Check git, claude, tmux, GitHub auth, web assets, config and the daemon.
     Doctor,
-    /// Print this host's master token (or the web URL with it). The master token stays on the
-    /// host running the daemon: do not copy it to other machines. Remote clients get their own
-    /// revocable token from `orochi session new`.
-    Token {
-        /// Print `http://<bind>/?token=<token>` instead of the bare token.
-        #[arg(long)]
-        url: bool,
-    },
     /// Client sessions: per-client, revocable tokens for remote machines and phones.
     Session {
         #[command(subcommand)]
@@ -139,7 +131,7 @@ enum Command {
         task: String,
         #[arg(long, default_value = "stop")]
         reason: String,
-        /// Token file (the agent token); else `OROCHI_TOKEN` / `OROCHI_TOKEN_FILE` / the config.
+        /// Token file (the agent token); else `OROCHI_TOKEN` / `OROCHI_TOKEN_FILE`.
         #[arg(long)]
         token_file: Option<PathBuf>,
     },
@@ -490,34 +482,34 @@ impl Ctx {
         format!("http://{b}")
     }
 
-    fn token_path(&self) -> PathBuf {
-        std::env::var_os("OROCHI_TOKEN_FILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.config.token_path())
-    }
-
     fn socket(&self) -> PathBuf {
         std::env::var_os("OROCHI_SOCKET")
             .map(PathBuf::from)
-            .unwrap_or_else(|| self.config.data_dir().join("orochi.sock"))
+            .unwrap_or_else(|| self.config.socket_path())
     }
 
-    fn token(&self) -> anyhow::Result<String> {
+    /// A session token for HTTP/TCP: `OROCHI_TOKEN`, else the file in `OROCHI_TOKEN_FILE`
+    /// (both from `orochi session new` on the daemon's host). None for the local daemon, which
+    /// is reached over its Unix socket without a token.
+    fn token(&self) -> anyhow::Result<Option<String>> {
         if let Ok(t) = std::env::var("OROCHI_TOKEN") {
+            return Ok(Some(t));
+        }
+        match std::env::var_os("OROCHI_TOKEN_FILE").map(PathBuf::from) {
+            Some(path) => orochi_daemon::auth::read_token(&path)
+                .map(Some)
+                .with_context(|| format!("reading token {}", path.display())),
+            None => Ok(None),
+        }
+    }
+
+    /// A full session for a browser or app on this machine: the one this process was given
+    /// (remote profile), else a fresh `<prefix>@<host>` session minted over the local socket.
+    async fn session_token(&self, prefix: &str) -> anyhow::Result<String> {
+        if let Some(t) = self.token()? {
             return Ok(t);
         }
-        let path = self.token_path();
-        // Pointed at a daemon elsewhere: never invent a local token, which could only 401.
-        if std::env::var_os("OROCHI_DAEMON_URL").is_some() {
-            return orochi_daemon::auth::read_token(&path).with_context(|| {
-                format!(
-                    "reading token {} for {} (set OROCHI_TOKEN, e.g. from `orochi token` on the daemon's host, or OROCHI_TOKEN_FILE)",
-                    path.display(),
-                    self.url()
-                )
-            });
-        }
-        orochi_daemon::auth::load_or_create_token(&path).context("reading token")
+        mint_local(&self.client()?, prefix).await
     }
 
     /// The local Unix socket, unless this process talks to another profile's daemon (the
@@ -529,7 +521,7 @@ impl Ctx {
     fn client(&self) -> anyhow::Result<DaemonClient> {
         Ok(DaemonClient::new(
             self.url(),
-            self.token()?,
+            self.token()?.unwrap_or_default(),
             self.socket_opt(),
         ))
     }
@@ -693,7 +685,7 @@ fn is_remote() -> bool {
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
-        Command::Profile { command } => profile_cmd(cli.config, cli.profile, command),
+        Command::Profile { command } => profile_cmd(cli.config, cli.profile, command).await,
         Command::Snapshot {
             task,
             reason,
@@ -766,7 +758,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         ctx.url()
                     );
                     if open {
-                        open_ui(&ctx)?;
+                        open_ui(&ctx).await?;
                     }
                     return Ok(());
                 }
@@ -777,7 +769,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     tokio::spawn(async move {
                         for _ in 0..150 {
                             if daemon_running(&wait).await {
-                                let _ = open_ui(&wait);
+                                let _ = open_ui(&wait).await;
                                 return;
                             }
                             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -790,7 +782,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if open {
                     for _ in 0..150 {
                         if daemon_running(&ctx).await {
-                            return open_ui(&ctx);
+                            return open_ui(&ctx).await;
                         }
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
@@ -853,30 +845,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Open { print_url } => {
             let ctx = Ctx::load(cli.config)?;
-            if print_url {
-                println!("{}/?token={}", ctx.url(), ctx.token()?);
-                return Ok(());
-            }
             if !daemon_running(&ctx).await {
                 bail!(
                     "the daemon is not running at {}. Start it with `orochi start` (detached or the installed service) or `make run` (from the repo), then retry",
                     ctx.url()
                 );
             }
-            open_ui(&ctx)
+            if print_url {
+                println!(
+                    "{}/?token={}",
+                    ctx.url(),
+                    ctx.session_token("browser").await?
+                );
+                return Ok(());
+            }
+            open_ui(&ctx).await
         }
         Command::Init => init(cli.config),
         Command::Doctor => doctor(cli.config).await,
-        Command::Token { url } => {
-            let ctx = Ctx::load(cli.config)?;
-            let token = ctx.token()?;
-            if url {
-                println!("{}/?token={token}", ctx.url());
-            } else {
-                println!("{token}");
-            }
-            Ok(())
-        }
         Command::Session { command } => {
             let client = Ctx::load(cli.config)?.client()?;
             match command {
@@ -920,7 +906,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .unwrap_or_else(|_| vec![orochi_core::profiles::LOCAL.into()]);
             let conn = orochi_tui::Connection {
                 base: ctx.url(),
-                token: ctx.token()?,
+                token: ctx.token()?.unwrap_or_default(),
                 socket: ctx.socket_opt(),
                 profile: active_profile(),
                 profiles,
@@ -993,6 +979,19 @@ async fn snapshot(
     Ok(())
 }
 
+/// Mint a `full` session named `<prefix>@<host>` over the socket and return its token.
+async fn mint_local(client: &DaemonClient, prefix: &str) -> anyhow::Result<String> {
+    let v = client
+        .mint_session(&tunnel::client_label(prefix), "full")
+        .await
+        .context("minting a session over the daemon's Unix socket (is the daemon running?)")?;
+    v.get("token")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .context("the daemon returned no token")
+}
+
 async fn daemon_running(ctx: &Ctx) -> bool {
     let Ok(client) = ctx.client() else {
         return false;
@@ -1005,10 +1004,14 @@ async fn daemon_running(ctx: &Ctx) -> bool {
     )
 }
 
-/// Open `<url>/?token=<token>`; when no browser can be launched (or `OROCHI_NO_OPEN` is set) print
+/// Open `<url>/?token=<session token>` (a `browser@<host>` session); when no browser can be launched (or `OROCHI_NO_OPEN` is set) print
 /// the URL instead.
-fn open_ui(ctx: &Ctx) -> anyhow::Result<()> {
-    let url = format!("{}/?token={}", ctx.url(), ctx.token()?);
+async fn open_ui(ctx: &Ctx) -> anyhow::Result<()> {
+    let url = format!(
+        "{}/?token={}",
+        ctx.url(),
+        ctx.session_token("browser").await?
+    );
     if open::open_url(&url) {
         println!("opened {} in your browser", ctx.url());
     } else {
@@ -2114,7 +2117,7 @@ fn profile_url(ctx: &Ctx, p: &orochi_core::profiles::Profile) -> String {
     }
 }
 
-fn profile_cmd(
+async fn profile_cmd(
     config: Option<PathBuf>,
     cli_profile: Option<String>,
     command: ProfileCommand,
@@ -2223,7 +2226,22 @@ fn profile_cmd(
                     eprintln!("{e}");
                     std::process::exit(1);
                 }
-                (url, ctx.token()?)
+                // Like ssh profiles: reuse the cached session only while the daemon accepts it.
+                let token_file = tunnel::state_dir(&data_dir, &p.name).join("token");
+                let cached = if refresh {
+                    None
+                } else {
+                    orochi_daemon::auth::read_token(&token_file).ok()
+                };
+                let token = match cached {
+                    Some(t) if tunnel::token_accepted(&url, &t) != Some(false) => t,
+                    _ => {
+                        let t = mint_local(&ctx.client()?, "mac").await?;
+                        orochi_daemon::auth::write_token(&token_file, &t)?;
+                        t
+                    }
+                };
+                (url, token)
             } else {
                 // With --json: one `{"progress": {...}}` line per step, then the result, or
                 // `{"error": {...}}` and a non-zero exit (docs/remote.md).

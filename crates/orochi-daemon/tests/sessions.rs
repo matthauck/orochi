@@ -56,12 +56,11 @@ async fn setup(f: impl FnOnce(&mut Config)) -> Env {
     let base = format!("http://{addr}");
     let info = DaemonInfo {
         data_dir: tmp.path().join("data"),
-        token_path: tmp.path().join("data/token"),
         socket_path: tmp.path().join("data/orochi.sock"),
         url: base.clone(),
         web_dir: None,
     };
-    let state = AppState::new(
+    let state = AppState::with_session(
         config,
         store,
         Arc::new(FakeHarness::new()),
@@ -104,7 +103,7 @@ impl Env {
         )
     }
 
-    /// Mint a session as the master token; returns `(id, token)`.
+    /// Mint a session as the fixed full test session; returns `(id, token)`.
     async fn mint(&self, client: &str, scope: &str) -> (String, String) {
         let (st, v) = self
             .req(
@@ -185,8 +184,9 @@ async fn mint_list_revoke() {
 
     let (st, list) = e.req(TOKEN, "GET", "/api/client-sessions", None).await;
     assert_eq!(st, 200);
+    // The fixed test session ("test") is listed too.
     let list = list.as_array().unwrap();
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 3);
     assert!(list.iter().all(|s| s.get("token").is_none()
         && s["created_at"].is_string()
         && s["last_seen_at"].is_string()));
@@ -242,9 +242,11 @@ async fn session_token_works_on_api_but_not_internal() {
     assert_eq!(e.req(&tok, "GET", "/api/repos", None).await.0, 200);
     assert_eq!(e.req(&tok, "GET", "/internal/drain", None).await.0, 401);
     assert_eq!(e.req("nope", "GET", "/api/repos", None).await.0, 401);
-    // The master token still opens /internal.
-    assert_eq!(e.req(TOKEN, "GET", "/internal/drain", None).await.0, 200);
-    // Never persisted: only the registry knows it.
+    // /internal takes the agent token only.
+    let agent = e.state.agent_token();
+    assert_eq!(e.req(&agent, "GET", "/internal/drain", None).await.0, 200);
+    assert_eq!(e.req(&agent, "GET", "/api/repos", None).await.0, 401);
+    // Never persisted: only the registry knows it, and there is no token file at all.
     assert!(!e._tmp.path().join("data").join("token").exists());
 }
 
@@ -255,7 +257,7 @@ async fn whoami_reports_the_caller() {
     assert_eq!(st, 200);
     assert_eq!(
         v,
-        json!({"client": null, "scope": "full", "credential": "master"})
+        json!({"client": "test", "scope": "full", "credential": "session"})
     );
     let (_, tok) = e.mint("ios", "mobile").await;
     let (_, v) = e.req(&tok, "GET", "/api/whoami", None).await;
@@ -450,7 +452,7 @@ async fn mobile_cannot_prompt_a_bypass_task() {
         let (st, v) = e.req(&tok, "POST", &p, Some(b)).await;
         assert_eq!(st, 403, "{p}: {v}");
     }
-    // The master token is not restricted.
+    // A full session is not restricted.
     let (st, _) = e
         .req(
             TOKEN,
@@ -551,5 +553,95 @@ async fn revoking_closes_the_websocket() {
     // The other client's socket is still open.
     let still = tokio::time::timeout(Duration::from_millis(300), ws_closes(&mut ws_other)).await;
     assert!(still.is_err(), "unrelated socket was closed");
-    assert!(e.state.client_sessions.list().len() == 1);
+    // The other client's session and the fixed test one remain.
+    assert_eq!(e.state.client_sessions.list().len(), 2);
+}
+
+/// Serve the router on a Unix socket in a short temp dir; returns the socket path.
+async fn serve_socket(e: &Env) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix("orochi-t")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let path = dir.path().join("s.sock");
+    let l = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(orochi_daemon::serve_unix(e.state.clone(), l));
+    (dir, path)
+}
+
+async fn unix(
+    sock: &std::path::Path,
+    method: &str,
+    path: &str,
+    token: &str,
+    b: Option<Value>,
+) -> (u16, Value) {
+    let (st, body) = orochi_daemon::client::unix_request(sock, method, path, token, b.as_ref())
+        .await
+        .unwrap();
+    (st, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn socket_peer_of_our_user_is_local_without_a_token() {
+    let e = setup(|_| {}).await;
+    let (_d, sock) = serve_socket(&e).await;
+    let (st, v) = unix(&sock, "GET", "/api/whoami", "", None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        v,
+        json!({"client": null, "scope": "full", "credential": "local"})
+    );
+    assert_eq!(unix(&sock, "GET", "/api/repos", "", None).await.0, 200);
+    // A wrong token is not rescued by the socket.
+    assert_eq!(unix(&sock, "GET", "/api/repos", "nope", None).await.0, 401);
+}
+
+#[tokio::test]
+async fn tcp_without_a_token_is_unauthorized() {
+    let e = setup(|_| {}).await;
+    let r = e
+        .http
+        .get(format!("{}/api/whoami", e.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = e
+        .http
+        .post(format!("{}/api/client-sessions", e.base))
+        .json(&json!({"client": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn minting_over_the_socket_gives_a_token_for_tcp() {
+    let e = setup(|_| {}).await;
+    let (_d, sock) = serve_socket(&e).await;
+    let (st, v) = unix(
+        &sock,
+        "POST",
+        "/api/client-sessions",
+        "",
+        Some(json!({"client": "tui@box", "scope": "full"})),
+    )
+    .await;
+    assert_eq!(st, 201, "{v}");
+    let tok = v["token"].as_str().unwrap().to_string();
+    assert_eq!(e.req(&tok, "GET", "/api/repos", None).await.0, 200);
+}
+
+#[tokio::test]
+async fn local_does_not_open_internal() {
+    let e = setup(|_| {}).await;
+    let (_d, sock) = serve_socket(&e).await;
+    assert_eq!(unix(&sock, "GET", "/internal/drain", "", None).await.0, 401);
+    let agent = e.state.agent_token();
+    assert_eq!(
+        unix(&sock, "GET", "/internal/drain", &agent, None).await.0,
+        200
+    );
 }

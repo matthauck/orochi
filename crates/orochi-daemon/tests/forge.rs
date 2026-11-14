@@ -149,12 +149,11 @@ async fn setup_with(fake_harness: FakeHarness) -> Env {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let info = DaemonInfo {
         data_dir: tmp.path().join("data"),
-        token_path: tmp.path().join("data/token"),
         socket_path: tmp.path().join("data/orochi.sock"),
         url: base.clone(),
         web_dir: None,
     };
-    let state = AppState::new(
+    let state = AppState::with_session(
         config,
         store,
         Arc::new(fake_harness.clone()),
@@ -188,7 +187,11 @@ impl Env {
         let mut rb = self
             .http
             .request(m, format!("{}{path}", self.base))
-            .bearer_auth(TOKEN);
+            .bearer_auth(if path.starts_with("/internal/") {
+                self.state.agent_token()
+            } else {
+                TOKEN.to_string()
+            });
         if let Some(b) = body {
             rb = rb.json(&b);
         }
@@ -330,12 +333,11 @@ async fn no_forge_means_empty_everything() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let info = DaemonInfo {
         data_dir: tmp.path().join("d"),
-        token_path: tmp.path().join("d/token"),
         socket_path: tmp.path().join("d/s"),
         url: base.clone(),
         web_dir: None,
     };
-    let state = AppState::new(
+    let state = AppState::with_session(
         Config::default(),
         store,
         Arc::new(FakeHarness::new()),
@@ -717,12 +719,11 @@ async fn restart_does_not_replay_events() {
     // the mirror, so the standing review request is neither re-logged nor pushed.
     let info = DaemonInfo {
         data_dir: e._tmp.path().join("data"),
-        token_path: e._tmp.path().join("data/token"),
         socket_path: e._tmp.path().join("data/orochi.sock"),
         url: e.base.clone(),
         web_dir: None,
     };
-    let state2 = AppState::new(
+    let state2 = AppState::with_session(
         (*e.state.config()).clone(),
         e.state.store.clone(),
         Arc::new(FakeHarness::new()),
@@ -1499,12 +1500,11 @@ async fn etags_persist_across_restart() {
     };
     let info = DaemonInfo {
         data_dir: e._tmp.path().join("data"),
-        token_path: e._tmp.path().join("data/token"),
         socket_path: e._tmp.path().join("data/orochi.sock"),
         url: e.base.clone(),
         web_dir: None,
     };
-    let state2 = AppState::new(
+    let state2 = AppState::with_session(
         (*e.state.config()).clone(),
         e.state.store.clone(),
         Arc::new(FakeHarness::new()),
@@ -1681,12 +1681,11 @@ async fn repo_add_refuses_excluded_owner_for_configured_forge_host() {
     let store = Store::open_in_memory().await.unwrap();
     let info = DaemonInfo {
         data_dir: tmp.path().join("data"),
-        token_path: tmp.path().join("data/token"),
         socket_path: tmp.path().join("data/orochi.sock"),
         url: "http://127.0.0.1:0".into(),
         web_dir: None,
     };
-    let state = AppState::new(
+    let state = AppState::with_session(
         config,
         store,
         Arc::new(FakeHarness::new()),
@@ -1714,12 +1713,11 @@ async fn startup_purge_removes_excluded_owner_data() {
     let store = Store::open_in_memory().await.unwrap();
     let info = DaemonInfo {
         data_dir: tmp.path().join("data"),
-        token_path: tmp.path().join("data/token"),
         socket_path: tmp.path().join("data/orochi.sock"),
         url: "http://127.0.0.1:0".into(),
         web_dir: None,
     };
-    let state = AppState::new(
+    let state = AppState::with_session(
         config,
         store.clone(),
         Arc::new(FakeHarness::new()),
@@ -2222,12 +2220,11 @@ async fn a_removed_forge_disappears_on_reload_and_at_startup() {
     // Startup: data mirrored by a forge the config no longer lists is purged too.
     let info = DaemonInfo {
         data_dir: e._tmp.path().join("data"),
-        token_path: e._tmp.path().join("data/token"),
         socket_path: e._tmp.path().join("data/orochi.sock"),
         url: e.base.clone(),
         web_dir: None,
     };
-    let s1 = AppState::new(
+    let s1 = AppState::with_session(
         cfg.clone(),
         e.state.store.clone(),
         Arc::new(FakeHarness::new()),
@@ -2240,7 +2237,7 @@ async fn a_removed_forge_disappears_on_reload_and_at_startup() {
         s1.store.list_prs(&Default::default()).await.unwrap().len(),
         2
     );
-    let s2 = AppState::new(
+    let s2 = AppState::with_session(
         new,
         e.state.store.clone(),
         Arc::new(FakeHarness::new()),
@@ -2360,12 +2357,11 @@ async fn a_pr_newly_in_the_inbox_is_announced_once() {
     ready(3, 12);
     let info = DaemonInfo {
         data_dir: e._tmp.path().join("data"),
-        token_path: e._tmp.path().join("data/token"),
         socket_path: e._tmp.path().join("data/orochi.sock"),
         url: e.base.clone(),
         web_dir: None,
     };
-    let state2 = AppState::new(
+    let state2 = AppState::with_session(
         (*e.state.config()).clone(),
         e.state.store.clone(),
         Arc::new(FakeHarness::new()),

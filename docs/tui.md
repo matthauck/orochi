@@ -9,7 +9,7 @@ orochi tui --no-mouse              # keep the terminal's own text selection
 orochi tui --dump --keys "g p" # render one frame as text and exit (debugging / scripts)
 ```
 
-Connects over the daemon's Unix socket (HTTP fallback via `OROCHI_DAEMON_URL`), reads the token from the data dir and keeps state live from the `/api/events` WebSocket (reconnects on its own).
+Connects over the daemon's Unix socket (HTTP fallback via `OROCHI_DAEMON_URL`), needs no token there (the daemon trusts a same-user socket peer; a remote profile brings a session token) and keeps state live from the `/api/events` WebSocket (reconnects on its own).
 
 ## Screen
 

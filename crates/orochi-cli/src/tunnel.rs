@@ -38,6 +38,14 @@ pub fn client_name() -> String {
     sanitize_client_name(&String::from_utf8_lossy(&buf[..end]))
 }
 
+/// `<prefix>@<short host>` as a client name, cut to the 64 characters the daemon allows.
+pub fn client_label(prefix: &str) -> String {
+    format!("{prefix}@{}", client_name())
+        .chars()
+        .take(64)
+        .collect()
+}
+
 fn sanitize_client_name(host: &str) -> String {
     let short = host.trim().split('.').next().unwrap_or_default();
     let name: String = short
@@ -192,7 +200,7 @@ fn port_open(url: &str) -> bool {
 }
 
 /// `Some(true)`: the token is accepted; `Some(false)`: 401; `None`: could not tell.
-fn token_accepted(url: &str, token: &str) -> Option<bool> {
+pub fn token_accepted(url: &str, token: &str) -> Option<bool> {
     match http_status(url, "/api/drain", Some(token))? {
         401 => Some(false),
         _ => Some(true),
