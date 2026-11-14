@@ -331,8 +331,25 @@
   .empty .hint { margin: 0; color: var(--fg-faint); font-size: var(--fs-sm); }
   .placeholder { padding: var(--sp-5); color: var(--fg-dim); max-width: var(--measure); }
   @media (max-width: 800px) {
-    .back { display: block; }
-    .back.prback { font-size: var(--fs-sm); }
+    .back { display: block; min-width: 44px; min-height: 44px; margin: 0 calc(-1 * var(--sp-2)) 0 calc(-1 * var(--sp-3)); font-size: 30px; padding: 0 var(--sp-2) 3px; }
+    .back.prback { font-size: var(--fs-base); min-width: 0; margin: 0; }
+    .head { padding-left: max(var(--sp-3), env(safe-area-inset-left)); padding-right: max(var(--sp-3), env(safe-area-inset-right)); }
+    .tabs { padding: 0; }
+    .tabs button { min-height: 44px; font-size: var(--fs-base); }
+    .actions button { min-height: 40px; }
+    .head { padding-top: var(--sp-1); padding-bottom: 0; }
+    .head.tall { padding-bottom: var(--sp-1); }
+    .chip { position: relative; min-height: 30px; display: inline-flex; align-items: center; padding: 0 6px; }
+    /* One scrollable line instead of a wrapped block: the transcript / diff below needs the height. */
+    .meta { gap: 0 var(--sp-2); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: calc(-1 * var(--sp-3)); }
+    .meta::-webkit-scrollbar { display: none; }
+    .meta > :global(*) { flex: none; }
+    .meta > span + span::before, .meta > .subchip + span::before { margin-right: var(--sp-2); }
+    .settings { flex: none; }
+    .meta > .settings::before { content: none; }
+    .chip + .chip::before { margin-right: var(--sp-1); }
+    .branch > .mono { max-width: 22ch; }
+    .branch .copy { width: 32px; height: 32px; }
     .r1 { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
     .cluster { flex-wrap: wrap; }
     .tabs kbd { display: none; }

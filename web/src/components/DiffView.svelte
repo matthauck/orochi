@@ -787,7 +787,7 @@
     {/if}
     {#if live && !task.done_at}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
     {#if data}<span class="stats dim">{data.stats.files} files <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span> · {viewedCount} viewed</span>{/if}
-    <button class="ghost hide-sm" class:on={treeOn} onclick={toggleTree} title="Toggle file tree">Files <kbd>{keyHint('diff.tree')}</kbd></button>
+    <button class="ghost" class:on={treeOn} onclick={toggleTree} title="Toggle file tree">Files <kbd class="hide-sm">{keyHint('diff.tree')}</kbd></button>
     <button class="ghost hide-sm" onclick={toggleLayout} title="Side-by-side / unified">{ui.layout === 'split' ? 'Split' : 'Unified'}</button>
   </div>
 
@@ -795,7 +795,7 @@
 
   <div class="main">
     {#if treeOn && data && data.files.length > 0}
-      <FileTree rows={tree} active={activePath} cursor={diffNav.treeCursor} focused={diffNav.treeFocus} {isViewed} onToggleViewed={(f) => toggleViewed(f)} onPick={(p) => { diffNav.treeFocus = false; jumpToFile(p); }} />
+      <FileTree rows={tree} active={activePath} cursor={diffNav.treeCursor} focused={diffNav.treeFocus} {isViewed} onToggleViewed={(f) => toggleViewed(f)} onPick={(p) => { diffNav.treeFocus = false; if (narrow) setDiffTree(false); jumpToFile(p); }} />
     {/if}
 
     <!-- svelte-ignore a11y_no_static_element_interactions, a11y_mouse_events_have_key_events -->
@@ -843,7 +843,7 @@
   .livebadge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--ok); }
   .livebadge i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: p 1.6s ease-in-out infinite; }
   @keyframes p { 50% { opacity: 0.25; } }
-  .main { flex: 1; display: flex; min-height: 0; }
+  .main { flex: 1; display: flex; min-height: 0; position: relative; }
   .bar > button.on { background: var(--accent-soft); color: var(--accent); }
   .rstub { display: block; margin: 1px 8px 2px 56px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-faint); font: var(--fs-xs) var(--sans); cursor: pointer; text-align: left; }
   .rstub:hover { color: var(--ok); }
@@ -859,7 +859,10 @@
   .msg.err { color: var(--err); }
   @media (max-width: 800px) {
     .hide-sm { display: none; }
-    .scroll { padding: 0 6px 6px; }
+    .bar { padding: 2px var(--sp-3); gap: var(--sp-1) var(--sp-2); }
+    .bar button { min-height: 40px; }
+    .seg button { min-height: 36px; }
+    .scroll { padding: 0 6px 6px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
     .scroll::before { height: 6px; }
     .seg button { padding: 3px 6px; font-size: var(--fs-sm); }
   }

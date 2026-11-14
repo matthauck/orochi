@@ -234,5 +234,5 @@
   tr.cur > td, tr.sel > td, td.code.cur, td.code.sel { background-image: linear-gradient(var(--sel-tint), var(--sel-tint)); }
   tr.cur > td:first-child, tr.sel > td:first-child, td.code.sel, td.code.cur { box-shadow: inset 3px 0 0 var(--accent); }
   tr[data-anchor], td[data-anchor] { cursor: pointer; }
-  @media (max-width: 800px) { td.no { width: 34px; min-width: 34px; } table.split td.code { width: calc(50% - 34px); } .file { border-radius: 8px; } }
+  @media (max-width: 800px) { header { min-height: 44px; } .fold { min-width: 36px; } td.no { width: 34px; min-width: 34px; } table.split td.code { width: calc(50% - 34px); } .file { border-radius: 8px; } }
 </style>

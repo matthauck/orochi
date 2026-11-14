@@ -535,7 +535,12 @@
     .card, .send { transition: none; }
   }
   @media (max-width: 800px) {
-    .dock { padding: var(--sp-2) var(--sp-3) calc(var(--sp-3) + env(safe-area-inset-bottom)); }
+    .dock { padding: var(--sp-2) max(var(--sp-3), env(safe-area-inset-right)) calc(var(--sp-2) + env(safe-area-inset-bottom)) max(var(--sp-3), env(safe-area-inset-left)); }
+    textarea { font-size: 16px; }
+    .attach, .send { width: 44px; height: 44px; }
+    .steer { height: 44px; }
+    .thumb .rm { width: 28px; height: 28px; top: -10px; right: -10px; }
+    .takeback, .steerq { height: 32px; padding: 0 12px; }
     .hint { display: none; }
     .bar { justify-content: flex-end; }
   }

@@ -229,3 +229,20 @@ kbd {
 /* In-app find in diffs (CSS Custom Highlight API; see lib/difffind.ts). */
 ::highlight(find) { background-color: var(--find-bg); }
 ::highlight(find-cur) { background-color: var(--find-cur-bg); color: inherit; }
+
+/* Phone / touch (the iOS app's WKWebView). Desktop is untouched: everything here is behind a media query. */
+@media (max-width: 800px), (pointer: coarse) {
+  /* iOS zooms the page when a focused field is under 16px. */
+  input[type='text'], input:not([type]), input[type='search'], textarea, select { font-size: 16px; }
+}
+@media (max-width: 800px) {
+  :root { --bar-h: calc(48px + env(safe-area-inset-top)); }
+  html, body, #app { height: 100dvh; }
+  body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+  /* Tap targets: 44pt minimum for the controls people actually hit. */
+  button:where(:not(.sm):not(.chip):not(.link)) { min-height: 44px; }
+  button:where(.sm) { min-height: 36px; }
+  button { touch-action: manipulation; }
+  pre, code { overflow-wrap: anywhere; }
+  pre { max-width: 100%; overflow-x: auto; }
+}

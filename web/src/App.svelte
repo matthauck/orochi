@@ -178,9 +178,23 @@
     e.stopPropagation();
   }
 
+  // iOS: the on-screen keyboard shrinks the visual viewport but not the layout viewport (and may scroll the page).
+  // Track the visual height so the composer stays above the keyboard; --app-h falls back to 100dvh.
   onMount(() => {
     const stop = startSync();
-    return stop;
+    const vv = window.visualViewport;
+    let off = () => {};
+    if (vv) {
+      const upd = () => {
+        const kb = window.innerHeight - vv.height - vv.offsetTop > 80;
+        document.documentElement.style.setProperty('--app-h', kb ? `${Math.round(vv.height)}px` : '100dvh');
+        if (kb || window.scrollY) window.scrollTo(0, 0);
+      };
+      vv.addEventListener('resize', upd);
+      vv.addEventListener('scroll', upd);
+      off = () => { vv.removeEventListener('resize', upd); vv.removeEventListener('scroll', upd); };
+    }
+    return () => { off(); stop(); };
   });
 </script>
 
@@ -202,12 +216,13 @@
     <DrainChip />
     <ForgeChip />
     <DesktopNotifyButton />
-    <button class="ghost" onclick={() => openPalette('all')} title="Command palette">
-      <span class="hide-sm">Search</span> <kbd>⌘K</kbd>
+    <button class="ghost palette" onclick={() => openPalette('all')} title="Command palette (⌘K)" aria-label="Search and commands">
+      <svg class="show-sm" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
+      <span class="hide-sm">Search</span> <kbd class="hide-sm">⌘K</kbd>
     </button>
     <button class="primary" onclick={() => startNewTask()} title="New task (n)">+ <span class="hide-sm">New task</span></button>
-    <ThemeButton />
-    <button class="ghost" onclick={() => (ui.help = true)} title="Keybindings (?)" aria-label="Keybindings">?</button>
+    <span class="hide-sm"><ThemeButton /></span>
+    <button class="ghost hide-sm" onclick={() => (ui.help = true)} title="Keybindings (?)" aria-label="Keybindings">?</button>
   </header>
 
   <aside class="list" class:focused={ui.focus === 'list'} aria-label="Work list" bind:this={listEl}>
@@ -312,7 +327,15 @@
   .chip.profile { color: var(--accent); background: var(--accent-soft); }
   .chip.warn { color: var(--warn); background: var(--warn-soft); }
 
+  .show-sm { display: none; }
+  .palette svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; vertical-align: middle; }
   @media (max-width: 800px) {
+    .app { height: var(--app-h, 100dvh); }
+    .topbar { padding: env(safe-area-inset-top) max(var(--sp-2), env(safe-area-inset-right)) 0 max(var(--sp-3), env(safe-area-inset-left)); gap: var(--sp-1); overflow: hidden; }
+    .topbar :global(button) { min-height: 44px; min-width: 44px; }
+    .show-sm { display: inline; }
+    .logo, .topbar .chip { display: none; }
+    .topbar :global(.hide-sm) { display: none; }
     .app { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'list' 'status'; grid-template-rows: var(--bar-h) minmax(0, 1fr) 0; }
     .pane { display: none; }
     .resizer { display: none; }

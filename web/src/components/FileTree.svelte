@@ -112,7 +112,13 @@
   .grip:hover, .wrap.dragging .grip { background: color-mix(in srgb, var(--accent) 45%, transparent); }
   .wrap.dragging { user-select: none; }
   @media (max-width: 800px) {
-    .wrap { position: absolute; z-index: 5; right: 0; width: 70%; height: 60%; box-shadow: var(--shadow); }
+    /* A file picker drawer over the diff, full height from the left edge. */
+    .wrap { position: absolute; z-index: 5; left: 0; top: 0; bottom: 0; width: min(86%, 360px); box-shadow: var(--shadow); }
+    .tree { background: var(--bg-elev); -webkit-overflow-scrolling: touch; padding-bottom: env(safe-area-inset-bottom); }
+    .tf { min-height: 44px; }
+    .tf input { width: 20px; height: 20px; }
+    .name { min-height: 40px; font-size: var(--fs-base); }
+    .dir { padding-top: 10px; }
     .grip { display: none; }
   }
 </style>
