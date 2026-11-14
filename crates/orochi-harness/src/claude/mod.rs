@@ -541,6 +541,10 @@ impl HarnessSession for ClaudeSession {
         self.harness_id.get().map(String::as_str)
     }
 
+    fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     async fn send(&mut self, msg: UserMessage) -> Result<()> {
         let content = user_content(&msg).await?;
         self.write_line(&json!({"type": "user", "message": {"role": "user", "content": content}}))

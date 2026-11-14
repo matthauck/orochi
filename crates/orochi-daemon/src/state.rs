@@ -45,7 +45,41 @@ impl DaemonInfo {
     }
 }
 
+/// Root pids of the agent sessions this daemon is running. A socket peer descending from one
+/// of them is an agent, not the user (see `require_token`).
+#[derive(Default)]
+pub struct AgentPids(Mutex<std::collections::HashSet<u32>>);
+
+impl AgentPids {
+    /// Register a session root. The daemon's own pid is never registered (that would lock the
+    /// daemon out of its own API).
+    pub fn insert(&self, pid: u32) -> bool {
+        if pid == std::process::id() {
+            return false;
+        }
+        lock(&self.0).insert(pid);
+        true
+    }
+
+    /// Register without the own-pid guard (tests run the daemon inside the test process).
+    fn insert_unchecked(&self, pid: u32) {
+        lock(&self.0).insert(pid);
+    }
+
+    pub fn remove(&self, pid: u32) {
+        lock(&self.0).remove(&pid);
+    }
+
+    /// The first of `chain` (a peer's pid and its parents) that is a live agent root.
+    pub fn find_in(&self, chain: &[u32]) -> Option<u32> {
+        let set = lock(&self.0);
+        chain.iter().copied().find(|p| set.contains(p))
+    }
+}
+
 pub struct AppState {
+    /// Live agent session root pids; see [`AgentPids`].
+    pub(crate) agent_pids: AgentPids,
     /// Current config; swap with [`AppState::set_config`], read with [`AppState::config`].
     config: std::sync::RwLock<Arc<Config>>,
     pub store: Store,
@@ -159,6 +193,7 @@ impl AppState {
             bus: EventBus::default(),
             harness,
             extra_harnesses: Mutex::new(HashMap::new()),
+            agent_pids: AgentPids::default(),
             info,
             sessions: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
@@ -214,6 +249,18 @@ impl AppState {
         s.client_sessions
             .mint(&token, "test", crate::client_sessions::Scope::Full);
         s
+    }
+
+    /// Test hook: treat `pid` (e.g. the test process's own) as the root of an agent session.
+    #[doc(hidden)]
+    pub fn register_agent_pid_for_test(&self, pid: u32) {
+        self.agent_pids.insert_unchecked(pid);
+    }
+
+    /// Test hook: undo [`AppState::register_agent_pid_for_test`].
+    #[doc(hidden)]
+    pub fn unregister_agent_pid_for_test(&self, pid: u32) {
+        self.agent_pids.remove(pid);
     }
 
     /// The agent token (`/internal/*` only), handed to sessions as a file path.
@@ -421,5 +468,29 @@ impl AppState {
         if let Some(mut rx) = rx {
             while rx.changed().await.is_ok() {}
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_pid_tests {
+    use super::AgentPids;
+
+    #[test]
+    fn peer_chain_is_matched_against_live_agent_roots() {
+        let a = AgentPids::default();
+        assert_eq!(a.find_in(&[30, 20, 1]), None);
+        assert!(a.insert(20));
+        assert_eq!(a.find_in(&[30, 20, 1]), Some(20));
+        assert_eq!(a.find_in(&[30, 25, 1]), None);
+        assert_eq!(a.find_in(&[]), None);
+        a.remove(20);
+        assert_eq!(a.find_in(&[30, 20, 1]), None);
+    }
+
+    #[test]
+    fn the_daemons_own_pid_is_never_registered() {
+        let a = AgentPids::default();
+        assert!(!a.insert(std::process::id()));
+        assert_eq!(a.find_in(&[std::process::id()]), None);
     }
 }

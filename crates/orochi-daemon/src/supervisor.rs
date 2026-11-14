@@ -289,7 +289,13 @@ impl AppState {
             open_tools: Vec::new(),
             interrupted: false,
         };
-        tokio::spawn(runner.run(hs, rx));
+        // Held by the runner task, so every way the session ends (shutdown, crash, recycle,
+        // kill, even a panic) unregisters the pid.
+        let pid_guard = AgentPidGuard::register(self, hs.pid(), &session.id);
+        tokio::spawn(async move {
+            let _pid_guard = pid_guard;
+            runner.run(hs, rx).await
+        });
         Ok(handle)
     }
 
@@ -1317,6 +1323,34 @@ fn subwork_lost_message(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)
 const CONTINUE_AFTER_RESTART: &str = "The orochi daemon restarted while you were working, which \
     interrupted your turn. Continue where you left off; check the state of anything you were in \
     the middle of (a command, a push) before redoing it.";
+
+/// An agent session's root pid in [`AppState::agent_pids`] for as long as this is alive.
+struct AgentPidGuard {
+    state: Arc<AppState>,
+    pid: Option<u32>,
+}
+
+impl AgentPidGuard {
+    fn register(state: &Arc<AppState>, pid: Option<u32>, session: &orochi_core::SessionId) -> Self {
+        let pid = pid.filter(|p| state.agent_pids.insert(*p));
+        if let Some(p) = pid {
+            tracing::debug!(%session, pid = p, "registered agent root pid");
+        }
+        Self {
+            state: state.clone(),
+            pid,
+        }
+    }
+}
+
+impl Drop for AgentPidGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.pid {
+            self.state.agent_pids.remove(p);
+            tracing::debug!(pid = p, "unregistered agent root pid");
+        }
+    }
+}
 
 struct Runner {
     state: Arc<AppState>,

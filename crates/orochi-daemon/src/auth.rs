@@ -12,6 +12,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use rand::RngCore;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// A fresh random 64-hex-char token.
@@ -160,6 +161,10 @@ fn query_token(query: Option<&str>) -> Option<String> {
     })
 }
 
+/// Why a token-free socket request from an agent's process is refused.
+const AGENT_REFUSAL: &str =
+    "an agent session may not use its daemon's API without a token (see the session's system prompt)";
+
 /// The one route that accepts the token as `?token=` (the web client's WebSocket).
 const EVENTS_PATH: &str = "/api/events";
 
@@ -182,14 +187,31 @@ pub async fn require_token(
             .flatten()
     });
     let internal = req.uri().path().starts_with("/internal/");
-    let local = req
+    let peer = req
         .extensions()
         .get::<ConnectInfo<UnixPeer>>()
-        .is_some_and(|c| c.0.local);
+        .map(|c| &c.0);
+    let local = peer.is_some_and(|p| p.local);
     let caller = match supplied {
         // No token: a peer on the Unix socket running as the daemon's user is `Local`
         // (never for `/internal/*`, which only the agent token opens). TCP is never `Local`.
-        None => (local && !internal).then(Caller::local),
+        // Unless the peer descends from one of this daemon's agent sessions: that is the
+        // agent, which must use its tokens.
+        None => {
+            if let (true, Some(p)) = (local && !internal, peer) {
+                if let Some(root) = state.agent_pids.find_in(&p.ancestors) {
+                    if !p.agent_warned.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            session_pid = root,
+                            peer_pid = p.ancestors.first().copied().unwrap_or(0),
+                            "refusing token-free socket access from an agent session's process"
+                        );
+                    }
+                    return Err(ApiError::Forbidden(AGENT_REFUSAL.into()));
+                }
+            }
+            (local && !internal).then(Caller::local)
+        }
         // The agent token only opens `/internal/*` (hooks, MCP tools).
         Some(t) if internal && token_eq(&t, &state.agent_token()) => Some(Caller {
             credential: Credential::Agent,

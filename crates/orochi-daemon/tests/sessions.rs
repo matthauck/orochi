@@ -645,3 +645,31 @@ async fn local_does_not_open_internal() {
         200
     );
 }
+
+#[tokio::test]
+async fn token_free_socket_access_from_an_agent_process_is_refused() {
+    let e = setup(|_| {}).await;
+    let (_d, sock) = serve_socket(&e).await;
+    // The daemon runs inside this test process, so registering our own pid makes us the
+    // "agent": every socket connection we open descends from it.
+    let me = std::process::id();
+    e.state.register_agent_pid_for_test(me);
+    let (st, v) = unix(&sock, "GET", "/api/repos", "", None).await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(v["error"]["code"], "forbidden", "{v}");
+    assert!(
+        v.to_string().contains("without a token"),
+        "message missing: {v}"
+    );
+    // A session token still works on the same socket.
+    assert_eq!(unix(&sock, "GET", "/api/repos", TOKEN, None).await.0, 200);
+    // The agent token still opens /internal.
+    let agent = e.state.agent_token();
+    assert_eq!(
+        unix(&sock, "GET", "/internal/drain", &agent, None).await.0,
+        200
+    );
+    // Once the session is gone, token-free access is back.
+    e.state.unregister_agent_pid_for_test(me);
+    assert_eq!(unix(&sock, "GET", "/api/repos", "", None).await.0, 200);
+}

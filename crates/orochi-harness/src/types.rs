@@ -259,6 +259,12 @@ pub trait Harness: Send + Sync {
 pub trait HarnessSession: Send {
     /// The harness's own session id; known after `Init` (immediately for `resume`).
     fn harness_id(&self) -> Option<&str>;
+    /// The OS pid of the root process the session runs under (the claude child, the tmux pane's
+    /// process), if it has one. The daemon uses it to tell its own agents' processes apart from
+    /// other local clients.
+    fn pid(&self) -> Option<u32> {
+        None
+    }
     /// Start a new turn, or queue a follow-up if a turn is running.
     async fn send(&mut self, msg: UserMessage) -> Result<()>;
     /// Abort the current turn; the process stays alive for the next `send`.

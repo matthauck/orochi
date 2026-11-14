@@ -409,6 +409,7 @@ impl TmuxClaudeAdapter {
             tx,
             shutting_down.clone(),
         ));
+        let pid = tmux.pane_pid(&name).await;
         let mut session = TmuxSession {
             tmux,
             name,
@@ -420,6 +421,7 @@ impl TmuxClaudeAdapter {
             ready_timeout: self.cfg.ready_timeout,
             shutdown_timeout: self.cfg.claude.shutdown_timeout,
             system_prompt: self.cfg.claude.system_prompt_path(spec.session_id.as_str()),
+            pid,
         };
         if let Some(p) = spec.initial_prompt {
             session.send(UserMessage::text(p)).await?;
@@ -549,6 +551,18 @@ impl Tmux {
         self.pane_dead(name).await == Some(false)
     }
 
+    /// The pid of the process running in the session's pane (the root of the agent's tree).
+    async fn pane_pid(&self, name: &str) -> Option<u32> {
+        let a: Vec<String> = ["display-message", "-p", "-t", name, "#{pane_pid}"]
+            .map(String::from)
+            .to_vec();
+        let out = self.run(&a).await.ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_pane_pid(&String::from_utf8_lossy(&out.stdout))
+    }
+
     async fn capture(&self, name: &str) -> String {
         let a: Vec<String> = ["capture-pane", "-p", "-t", name]
             .map(String::from)
@@ -609,6 +623,11 @@ impl Tmux {
     }
 }
 
+/// The pid in `tmux display-message -p '#{pane_pid}'` output.
+fn parse_pane_pid(out: &str) -> Option<u32> {
+    out.trim().parse().ok().filter(|p| *p > 0)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum PaneState {
     TrustDialog { yes_selected: bool },
@@ -645,6 +664,8 @@ struct TmuxSession {
     shutdown_timeout: Duration,
     /// The session's `--append-system-prompt-file`, removed once claude has exited.
     system_prompt: PathBuf,
+    /// The pane's process pid, read once the session is up.
+    pid: Option<u32>,
 }
 
 impl TmuxSession {
@@ -692,6 +713,10 @@ impl TmuxSession {
 impl HarnessSession for TmuxSession {
     fn harness_id(&self) -> Option<&str> {
         Some(&self.harness_id)
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     async fn send(&mut self, msg: UserMessage) -> Result<()> {
@@ -888,6 +913,14 @@ async fn drain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_pid_output() {
+        assert_eq!(parse_pane_pid("12345\n"), Some(12345));
+        assert_eq!(parse_pane_pid(""), None);
+        assert_eq!(parse_pane_pid("0\n"), None);
+        assert_eq!(parse_pane_pid("can't find pane\n"), None);
+    }
 
     #[test]
     fn pane_detection() {
