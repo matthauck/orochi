@@ -38,6 +38,12 @@ final class DaemonWebHost: NSObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
+        // Edge to edge: the web client pads for the safe areas itself (env(safe-area-inset-*)),
+        // and the page background shows through before and under it (no white strip).
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
         #if DEBUG
         webView.isInspectable = true
         #endif

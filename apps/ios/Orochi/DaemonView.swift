@@ -1,48 +1,67 @@
 import OrochiKit
 import SwiftUI
 
-/// The daemon's web client, full screen under a compact bar.
+/// The daemon's web client, edge to edge. It has its own top bar (with a host button that goes
+/// back to the host list); native UI only appears over it when the connection is not healthy.
 struct DaemonView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button {
-                    model.closeSession()
-                } label: {
-                    Label("Hosts", systemImage: "chevron.left")
-                        .labelStyle(.titleAndIcon)
-                }
-                Spacer()
-                Circle().fill(dotColor).frame(width: 8, height: 8)
-                Text(title).font(.subheadline.weight(.medium))
-                Spacer()
-                // Balances the back button so the title stays centered.
-                Label("Hosts", systemImage: "chevron.left").labelStyle(.titleAndIcon).hidden()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(.bar)
+        ZStack(alignment: .top) {
+            Color(.systemBackground).ignoresSafeArea()
             if let host = model.webHost {
-                DaemonWebView(host: host)
+                DaemonWebView(host: host).ignoresSafeArea()
             }
+            // Respects the safe area; the 52pt clears the web client's own 48pt top bar.
+            banner
         }
         .accessibilityElement(children: .contain)
     }
 
-    private var title: String {
-        switch model.session {
-        case .demo: "demo"
-        default: model.activeProfile?.name ?? ""
-        }
+    private var name: String {
+        model.session == .demo ? "demo" : (model.activeProfile?.name ?? "host")
     }
 
-    private var dotColor: Color {
+    @ViewBuilder private var banner: some View {
         switch model.state {
-        case .reconnecting: .orange
-        case .failed: .red
-        default: .green
+        case .reconnecting:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Reconnecting to \(name)…").font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 12)
+            .padding(.top, 52)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        case .failed(let error):
+            VStack(alignment: .leading, spacing: 8) {
+                Label(error.title, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(error.hint).font(.footnote).foregroundStyle(.secondary)
+                if !error.detail.isEmpty {
+                    Text(error.detail).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
+                }
+                HStack {
+                    Button("Hosts") { model.closeSession() }
+                    Spacer()
+                    if model.session != .demo {
+                        Button("Try again") { model.retry() }.buttonStyle(.borderedProminent)
+                    }
+                }
+                .frame(minHeight: 44)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 12)
+            .padding(.top, 52)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        default:
+            EmptyView()
         }
     }
 }
