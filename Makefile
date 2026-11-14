@@ -10,7 +10,7 @@ CARGO_PIN := $(if $(shell command -v rustup 2>/dev/null),+$(RUST_TOOLCHAIN))
 WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) $(wildcard web/index.html web/package.json web/vite.config.ts web/svelte.config.js web/tsconfig*.json)
 
 .DEFAULT_GOAL := help
-.PHONY: help run stop dev mock web build install test check mac-app install-mac-app
+.PHONY: help run stop dev mock web build install test check mac-app install-mac-app ios ios-archive ios-upload
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | awk -F'\t' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -80,3 +80,12 @@ install-mac-app: mac-app ## Copy Orochi.app to ~/Applications
 	mkdir -p "$(HOME)/Applications"
 	rm -rf "$(HOME)/Applications/Orochi.app"
 	cp -R target/Orochi.app "$(HOME)/Applications/Orochi.app"
+
+ios: web ## Build the iOS app for the simulator (unsigned; needs Xcode)
+	DEVELOPER_DIR=$${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer} xcodebuild -project apps/ios/Orochi.xcodeproj -scheme Orochi -destination 'generic/platform=iOS Simulator' -configuration Debug CODE_SIGNING_ALLOWED=NO -derivedDataPath target/ios/dd build
+
+ios-archive: web ## Archive and export the iOS app for TestFlight to target/ios (needs Local.xcconfig)
+	apps/ios/scripts/archive.sh
+
+ios-upload: web ## Archive the iOS app and upload it to App Store Connect / TestFlight
+	apps/ios/scripts/archive.sh --upload

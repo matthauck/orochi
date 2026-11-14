@@ -1,3 +1,11 @@
-// Copy to Local.xcconfig (git-ignored) and edit.
+// Copy to Local.xcconfig (git-ignored) and edit. Needed to run on a phone and to archive for
+// TestFlight; an unsigned simulator build works without it.
+
+// Your Apple Developer team id (developer.apple.com -> Membership details, 10 characters).
 DEVELOPMENT_TEAM = ABCDE12345
+
+// A reverse-DNS id you own. Register it as an App ID, and use the same one for the App Store
+// Connect app record.
 PRODUCT_BUNDLE_IDENTIFIER = com.example.orochi
+
+CODE_SIGN_STYLE = Automatic

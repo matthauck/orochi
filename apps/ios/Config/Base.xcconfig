@@ -1,5 +1,12 @@
 // Shared build settings. Put your own team and bundle id in Local.xcconfig (git-ignored).
 PRODUCT_BUNDLE_IDENTIFIER = dev.orochi.ios
 DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+
+// Versions. MARKETING_VERSION is the user-visible version (bump by hand per release).
+// CURRENT_PROJECT_VERSION is the build number; scripts/archive.sh overrides it on the command
+// line with `git rev-list --count HEAD` so every TestFlight upload is unique.
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
 
 #include? "Local.xcconfig"
