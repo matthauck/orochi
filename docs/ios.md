@@ -68,6 +68,28 @@ back to the host list (`window.__orochiHost.app` is `"ios"`). The web view runs 
 "Try the demo" runs the bundled web client against its built-in mock backend, with no host. It is
 for trying the app, App Review and simulator work.
 
+## Notifications
+
+The daemon pushes through [ntfy](https://ntfy.sh) ([notifications](api-m3.md)); the phone can open
+the right task from a tap.
+
+1. Install the ntfy iOS app and subscribe to the host's topic.
+2. On that host, set `[notifications] web_base_url = "orochi://<profile>"`, where `<profile>` is the
+   host's name as you named it in the iOS app (Hosts list). Restart the daemon.
+3. A push's click URL is then `orochi://<profile>/#/task/<id>` (or `#/pr/...`, `#/inbox`). Tapping
+   it opens Orochi on that host and route: an already open host just navigates; otherwise the app
+   connects first (including the host key prompt) and goes to the route once the page has loaded.
+   An unknown profile name shows the host list with "No host named ...". `orochi://demo/#/...`
+   opens the demo at a route.
+
+Only routes of the form `#/` plus letters, digits and `/ - _ . %` are followed; anything else opens
+the host's root. `orochi://open?profile=<name>&route=<url-encoded #/...>` is the same link in
+query form.
+
+This replaces the http link for that host: desktop ntfy clients would then try `orochi://` too, so
+use a separate topic or `web_base_url` per device if you also want clicks on a desktop. Quiet
+hours, per-event settings and the rest of the notification config apply unchanged.
+
 ## Building
 
 Needs Xcode (26 or later) and the web client built once (`make web`; the build copies `web/dist`

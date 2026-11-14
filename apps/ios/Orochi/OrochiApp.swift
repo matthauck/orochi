@@ -9,6 +9,7 @@ struct OrochiApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                .onOpenURL { model.handle(url: $0) }
         }
     }
 }

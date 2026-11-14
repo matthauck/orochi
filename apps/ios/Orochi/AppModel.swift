@@ -45,6 +45,8 @@ final class AppModel {
     var editor: ProfileDraft?
     var pendingTrust: PendingTrust?
     var alertMessage: String?
+    /// A deep-link route waiting for its page (handed to the web host once there is one).
+    @ObservationIgnored private var pendingRoute: String?
     private(set) var deviceKey: DeviceKey?
 
     @ObservationIgnored private var tunnel: SSHTunnel?
@@ -127,7 +129,48 @@ final class AppModel {
         if let p = profiles.first(where: { $0.name == name }) { open(p) }
     }
 
+    // MARK: Deep links
+
+    /// Handle an `orochi://` URL (see `DeepLink`): switch to the profile, then go to the route.
+    func handle(url: URL) {
+        guard let link = DeepLink.parse(url), case .profile(let name, let route) = link else { return }
+        if name == "demo" {
+            if session == .demo, webHost != nil {
+                if let route { webHost?.navigate(toRoute: route) }
+            } else {
+                startDemo()
+                pendingRoute = route
+            }
+            return
+        }
+        guard let profile = profiles.first(where: { $0.name == name }) else {
+            closeSession()
+            alertMessage = "No host named \(name)"
+            return
+        }
+        if session == .host(profile.id) {
+            if let webHost {
+                if let route { webHost.navigate(toRoute: route) }
+                return
+            }
+            if case .failed = state {} else {
+                // Still connecting: the route is applied when the page is up.
+                if let route { pendingRoute = route }
+                return
+            }
+        }
+        open(profile)
+        pendingRoute = route
+    }
+
+    private func deliverPendingRoute(to host: DaemonWebHost) {
+        guard let route = pendingRoute else { return }
+        pendingRoute = nil
+        host.navigate(toRoute: route)
+    }
+
     func closeSession() {
+        pendingRoute = nil
         teardown()
         session = nil
     }
@@ -167,6 +210,7 @@ final class AppModel {
                 let host = self.makeWebHost()
                 host.apply(.init(origin: url, token: nil, profileName: "demo", profileNames: ["demo"], mock: true))
                 self.webHost = host
+                self.deliverPendingRoute(to: host)
                 self.state = .idle
             } catch {
                 guard gen == self.generation else { return }
@@ -234,10 +278,12 @@ final class AppModel {
             profileNames: profiles.map(\.name), mock: false)
         if let webHost {
             webHost.apply(config)
+            deliverPendingRoute(to: webHost)
         } else {
             let host = makeWebHost()
             host.apply(config)
             webHost = host
+            deliverPendingRoute(to: host)
         }
     }
 

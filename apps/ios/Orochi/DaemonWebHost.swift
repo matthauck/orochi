@@ -1,3 +1,4 @@
+import OrochiKit
 import SwiftUI
 import UIKit
 import WebKit
@@ -28,6 +29,8 @@ final class DaemonWebHost: NSObject {
     private let controller = WKUserContentController()
     private var config: Config?
     private var loadedOK = false
+    /// A deep-link route to apply once the page has loaded (once).
+    private var pendingRoute: String?
 
     override init() {
         let cfg = WKWebViewConfiguration()
@@ -70,6 +73,21 @@ final class DaemonWebHost: NSObject {
             loadedOK = false
             webView.load(URLRequest(url: new.origin))
         }
+    }
+
+    /// Go to a hash route (`#/task/<id>`) in the SPA without reloading. Applied now when the page is
+    /// loaded, otherwise once it finishes loading. Unsafe routes are ignored.
+    func navigate(toRoute route: String) {
+        guard let route = DeepLink.safeRoute(route) else { return }
+        if loadedOK && !webView.isLoading {
+            applyRoute(route)
+        } else {
+            pendingRoute = route
+        }
+    }
+
+    private func applyRoute(_ route: String) {
+        webView.evaluateJavaScript("location.hash = \(jsLiteral(route));", completionHandler: nil)
     }
 
     private struct Bridge: Encodable {
@@ -155,7 +173,13 @@ extension DaemonWebHost: WKNavigationDelegate {
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loadedOK = true }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loadedOK = true
+        if let route = pendingRoute {
+            pendingRoute = nil
+            applyRoute(route)
+        }
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loadedOK = false }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         loadedOK = false
