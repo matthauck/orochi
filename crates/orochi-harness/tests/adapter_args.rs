@@ -27,7 +27,7 @@ fn args_pin_required_flags() {
     assert!(has(&["--resume", "abc"]));
     assert!(has(&[
         "--allowedTools",
-        "mcp__orochi__comment_reply,mcp__orochi__set_status,mcp__orochi__todo_write,EnterWorktree,ExitWorktree"
+        "mcp__orochi__comment_reply,mcp__orochi__set_status,mcp__orochi__ci_status,mcp__orochi__todo_write,EnterWorktree,ExitWorktree"
     ]));
     assert!(
         !args

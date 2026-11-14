@@ -268,6 +268,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/exit-worktree", post(internal::exit_worktree))
         .route("/internal/comment-reply", post(internal::comment_reply))
         .route("/internal/status", post(internal::status))
+        .route("/internal/ci-status", post(internal::ci_status))
         .route("/internal/drain", get(internal::drain))
         .route("/api/{*rest}", any(api_not_found))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));

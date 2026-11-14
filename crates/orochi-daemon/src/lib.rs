@@ -7,6 +7,7 @@ mod attachments;
 pub mod auth;
 mod branches;
 pub mod bus;
+mod ci_status;
 pub mod client;
 mod comments;
 mod completions;

@@ -4,6 +4,7 @@
 //! `comment_reply` answers a diff line comment of the session's own task
 //! (`POST /internal/comment-reply`); it writes only to orochi's own state.
 //! `set_status` reports the end-of-turn verdict (`POST /internal/status`).
+//! `ci_status` reports (and can wait for) the CI result of the task's PR (`POST /internal/ci-status`).
 //! `todo_write` keeps the agent's task list (headless Claude sessions have no TodoWrite). It
 //! only checks and acknowledges the list: clients read it from the call in the transcript.
 
@@ -24,6 +25,10 @@ pub trait Approver: Send + Sync {
     async fn comment_reply(&self, args: Value) -> Result<Value, String>;
     /// Report the end-of-turn verdict: `args` = `{status, reason}`.
     async fn set_status(&self, args: Value) -> Result<Value, String>;
+    /// CI state of the session's PR: `args` = `{wait_secs?, sha?}`.
+    async fn ci_status(&self, _args: Value) -> Result<Value, String> {
+        Err("ci_status is not available here".into())
+    }
 }
 
 /// MCP tool name for answering a diff line comment (pre-allowed).
@@ -31,6 +36,9 @@ pub const COMMENT_REPLY_TOOL: &str = "comment_reply";
 
 /// MCP tool name for the end-of-turn verdict (pre-allowed).
 pub const SET_STATUS_TOOL: &str = "set_status";
+
+/// MCP tool name for the PR's CI state (pre-allowed).
+pub const CI_STATUS_TOOL: &str = "ci_status";
 
 /// MCP tool name for the agent's task list (pre-allowed).
 pub const TODO_WRITE_TOOL: &str = "todo_write";
@@ -79,6 +87,17 @@ fn set_status_schema() -> Value {
             "status": {"type": "string", "enum": ["needs_input", "done", "blocked", "waiting"]},
             "reason": {"type": "string", "description": "Short reason, under 80 characters"}
         }, "required": ["status", "reason"]}
+    })
+}
+
+fn ci_status_schema() -> Value {
+    json!({
+        "name": CI_STATUS_TOOL,
+        "description": "The CI result of this task's pull request. Call it right after you push: with `wait_secs` it holds until the checks settle (pass or fail) or the wait ends, then tells you which checks failed, so you can fix them in the same turn instead of ending your turn to wait. If it returns still pending, call it again. Without `wait_secs` it returns the current state at once. Pass `sha` (your pushed `git rev-parse HEAD`) so a result for an older commit is not mistaken for yours. Needs the task's PR to exist.",
+        "inputSchema": {"type": "object", "properties": {
+            "wait_secs": {"type": "integer", "minimum": 0, "maximum": 600, "description": "How long to wait for CI to finish (default 0 = do not wait; at most 600)"},
+            "sha": {"type": "string", "description": "The commit you pushed (full or abbreviated); results for any other head do not count as settled"}
+        }}
     })
 }
 
@@ -165,6 +184,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             let mut tools = vec![tool_schema()];
             tools.push(comment_reply_schema());
             tools.push(set_status_schema());
+            tools.push(ci_status_schema());
             tools.push(todo_write_schema());
             json!({ "tools": tools })
         }
@@ -179,6 +199,22 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("reply not created: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == CI_STATUS_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = match approver.ci_status(args).await {
+                    Ok(v) => {
+                        let text =
+                            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string());
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("no CI status: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -316,16 +352,48 @@ impl Approver for HttpApprover {
         self.post_internal("/internal/status", Value::Object(body))
             .await
     }
+
+    async fn ci_status(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Null => serde_json::Map::new(),
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        let wait = body
+            .get("wait_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(600);
+        body.insert("wait_secs".into(), json!(wait));
+        body.insert("session_id".into(), json!(self.session_id));
+        // The daemon holds the request for up to `wait` seconds.
+        self.post_internal_for(
+            "/internal/ci-status",
+            Value::Object(body),
+            std::time::Duration::from_secs(wait + 30),
+        )
+        .await
+    }
 }
 
 impl HttpApprover {
     /// Short POST to another `/internal/*` endpoint of the same daemon.
     async fn post_internal(&self, path: &str, body: Value) -> Result<Value, String> {
+        self.post_internal_for(path, body, std::time::Duration::from_secs(30))
+            .await
+    }
+
+    async fn post_internal_for(
+        &self,
+        path: &str,
+        body: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, String> {
         let resp = self
             .client
             .post(self.url.replace("/internal/permissions", path))
             .bearer_auth(&self.token)
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(timeout)
             .json(&body)
             .send()
             .await
@@ -749,7 +817,13 @@ mod tests {
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["approve", "comment_reply", "set_status", "todo_write"]
+            [
+                "approve",
+                "comment_reply",
+                "set_status",
+                "ci_status",
+                "todo_write"
+            ]
         );
         assert_eq!(
             tools[2]["inputSchema"]["required"],

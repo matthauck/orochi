@@ -3826,6 +3826,31 @@ async fn a_finished_review_waits_for_my_verdict() {
     assert_eq!(v["ship_state"], "your_verdict", "{v}");
 }
 
+#[tokio::test]
+async fn ci_status_needs_a_live_session_with_a_pr() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let (st, _) = e
+        .post("/internal/ci-status", json!({"session_id": "nope"}))
+        .await;
+    assert_eq!(st, 404);
+    // A task that has no PR yet: say so instead of waiting.
+    let (st, v) = e
+        .post(
+            "/internal/ci-status",
+            json!({"session_id": session.id, "wait_secs": 5}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("no pull request"), "{v}");
+}
+
 fn working_turn() -> Vec<HarnessEvent> {
     // Streams some text and never ends on its own: the turn stays "running" until the test
     // calls `fake.end_turns()` or interrupts.
