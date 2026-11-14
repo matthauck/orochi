@@ -13,12 +13,12 @@
   const week = $derived(windowView(store.usage?.limits?.seven_day, nowMs));
   const title = $derived(limitsTitle(store.usage, nowMs));
 
-  // Concentric rings in one 24x24 box: the 5-hour window outside, the week inside. Each arc fills
+  // Concentric rings in one 24x24 box: the week outside, the current 5-hour session inside. Each arc fills
   // clockwise from 12 o'clock as its window fills.
   const rings = $derived(
     [
-      { v: five, r: 10 },
-      { v: week, r: 6 },
+      { v: week, r: 10.5 },
+      { v: five, r: 6.5 },
     ].map(({ v, r }) => ({ v, r, c: 2 * Math.PI * r })),
   );
 </script>
@@ -39,9 +39,9 @@
 
 <style>
   .lg { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-size: var(--fs-xs); color: var(--fg-dim); cursor: default; white-space: nowrap; }
-  svg { width: 22px; height: 22px; }
-  circle { fill: none; stroke-width: 2.5; }
-  .track { stroke: var(--border); }
+  svg { width: 28px; height: 28px; }
+  circle { fill: none; stroke-width: 2.4; }
+  .track { stroke: var(--fg-faint); opacity: 0.35; }
   /* Flat ends (round caps read as extra length) and a colour well apart from the track. */
   .arc { stroke: var(--accent, var(--fg)); stroke-linecap: butt; }
   .arc.warn { stroke: var(--warn); }
