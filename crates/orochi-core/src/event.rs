@@ -131,6 +131,10 @@ pub enum Event {
     RuleFired {
         firing: crate::RuleFiring,
     },
+    /// The account's subscription limit windows changed (`GET /api/usage` `limits`).
+    PlanLimits {
+        limits: crate::PlanLimits,
+    },
 }
 
 /// Task plus derived status, as served by `GET /api/tasks`.

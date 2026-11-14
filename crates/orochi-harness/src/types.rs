@@ -237,6 +237,9 @@ pub enum HarnessEvent {
         stop_reason: String,
         usage: Usage,
     },
+    /// Subscription limit windows (claude's `rate_limit_event`): account-wide, carries only
+    /// the windows the CLI reported this time.
+    RateLimits(orochi_core::PlanLimits),
     Error {
         message: String,
     },

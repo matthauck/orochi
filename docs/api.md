@@ -558,8 +558,21 @@ Per-day totals (UTC dates), newest first, last 30 days, plus overall totals.
 `200`:
 ```json
 { "days": [ { "date": "2026-11-05", "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0, "sessions": 3 } ],
-  "total": { "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0 } }
+  "total": { "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0 },
+  "limits": PlanLimits }   // omitted until claude has reported subscription limits
 ```
+
+`PlanLimits` (additive): the account's Pro/Max usage windows, taken from claude's `rate_limit_event` (headless sessions
+only; the tmux backend does not report them). Account-wide, persisted across restarts, last report wins per window.
+```json
+{ "five_hour": { "utilization": 0.16, "resets_at": "2026-11-14T20:00:00Z", "status": "allowed" } | null,
+  "seven_day": { "utilization": 0.15, "resets_at": "2026-11-15T18:00:00Z", "status": "allowed" } | null,
+  "using_overage": false,
+  "updated_at": "..." }   // when claude last reported
+```
+`utilization` is 0..1 of the window. A window whose `resets_at` has passed has reset: clients treat it as empty until the
+next report. `cost_usd` above is an API list-price estimate, not what a subscription is charged. A change publishes the
+`plan_limits` event.
 
 ## WebSocket: `GET /api/events` (upgrade)
 
@@ -586,6 +599,7 @@ Event types (`type`) and payloads:
 | `repo_removed` | `{ "repo_id" }` (a failed clone was removed) |
 | `pr_updated`, `forge_status`, `notification` | M3, see `docs/api-m3.md` |
 | `drain_status` | `{ "status": DrainStatus }`; see `GET|POST|DELETE /api/drain` |
+| `plan_limits` | `{ "limits": PlanLimits }`; the merged snapshot, see `GET /api/usage` |
 | `rule_fired` | M4, see `docs/api-m4.md` |
 
 Example: `{"type":"diff_changed","task_id":"01J..."}`

@@ -1175,7 +1175,18 @@ export function createMockApi(): Api {
     },
     async usage() {
       const z = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: 0 };
-      return { days: [], total: z };
+      const hours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+      const today = new Date().toISOString().slice(0, 10);
+      return {
+        days: [{ ...z, date: today, sessions: 3, cost_usd: 2.14 }],
+        total: { ...z, cost_usd: 2.14 },
+        limits: {
+          five_hour: { utilization: 0.37, resets_at: hours(2.4), status: 'allowed' },
+          seven_day: { utilization: 0.62, resets_at: hours(71), status: 'allowed' },
+          using_overage: false,
+          updated_at: new Date().toISOString(),
+        },
+      };
     },
     connectEvents(h) {
       handlers.add(h);

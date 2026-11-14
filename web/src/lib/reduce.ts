@@ -18,6 +18,7 @@ import type {
   TaskView,
   TranscriptEntry,
   TurnRecord,
+  UsageResponse,
 } from './types';
 import { applyShellChunk } from './shell';
 
@@ -40,6 +41,8 @@ export interface State {
   forge: ForgeStatus[];
   /** Restart pending (daemon draining); `null` until loaded. */
   drain: DrainStatus | null;
+  /** Usage report (subscription limits + cost); `null` until loaded. */
+  usage: UsageResponse | null;
   people: Person[];
   /** My teams and their members; loaded lazily by the people palette. */
   teams: Team[];
@@ -68,6 +71,7 @@ export function emptyState(): State {
     prDetail: {},
     forge: [],
     drain: null,
+    usage: null,
     people: [],
     teams: [],
     rules: [],
@@ -136,6 +140,8 @@ export interface Effects {
   refetchInbox?: boolean;
   /** Rule counters changed: caller should refetch `GET /api/rules`. */
   refetchRules?: boolean;
+  /** Limits changed: caller should refetch `GET /api/usage` for the cost beside them. */
+  refetchUsage?: boolean;
   /** A background clone finished (`repoReady`) or failed (`repoFailed`). */
   repoReady?: Repo;
   repoFailed?: Repo;
@@ -243,6 +249,14 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
     case 'drain_status':
       s.drain = ev.status;
       return {};
+    case 'plan_limits':
+      // A turn just reported: show the windows now, and refresh the cost beside them.
+      s.usage = {
+        days: s.usage?.days ?? [],
+        total: s.usage?.total ?? { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: 0 },
+        limits: ev.limits,
+      };
+      return { refetchUsage: true };
     case 'rule_fired':
       s.firings = [ev.firing, ...s.firings.filter((f) => f.id !== ev.firing.id)].slice(0, 100);
       return { refetchRules: true };

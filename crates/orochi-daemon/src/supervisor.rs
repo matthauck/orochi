@@ -1704,6 +1704,19 @@ impl Runner {
                     Err(e) => tracing::warn!(error = %e, "store context failed"),
                 }
             }
+            HarnessEvent::RateLimits(report) => {
+                let mut limits = match self.state.store.plan_limits().await {
+                    Ok(Some(l)) => l,
+                    _ => report.clone(),
+                };
+                limits.merge(&report);
+                match self.state.store.set_plan_limits(&limits).await {
+                    Ok(()) => self
+                        .state
+                        .publish(orochi_core::Event::PlanLimits { limits }),
+                    Err(e) => tracing::warn!(error = %e, "store plan limits failed"),
+                }
+            }
             HarnessEvent::TurnEnd { stop_reason, usage } => self.turn_end(stop_reason, usage).await,
             HarnessEvent::Error { message } => {
                 self.flush(true).await;

@@ -338,6 +338,22 @@ async fn sessions_state_usage_and_active() {
     assert_eq!(rep.total.output_tokens, 15);
     assert!((rep.total.cost_usd - 0.75).abs() < 1e-9);
     assert_eq!(rep.days[0].date.len(), 10);
+
+    // Plan limits: none until reported, then the stored snapshot rides on the report.
+    assert!(rep.limits.is_none());
+    let l = orochi_core::PlanLimits {
+        five_hour: Some(orochi_core::LimitWindow {
+            utilization: 0.42,
+            resets_at: orochi_core::now(),
+            status: "allowed".into(),
+        }),
+        seven_day: None,
+        using_overage: false,
+        updated_at: orochi_core::now(),
+    };
+    s.set_plan_limits(&l).await.unwrap();
+    s.set_plan_limits(&l).await.unwrap(); // upsert, not a second row
+    assert_eq!(s.usage_report(30).await.unwrap().limits, Some(l));
 }
 
 #[tokio::test]

@@ -23,6 +23,17 @@ describe('applyEvent', () => {
     expect(s.tasks.T1).toBeUndefined();
   });
 
+  it('plan_limits sets the limits (keeping cost totals) and asks for a usage refetch', () => {
+    const s = emptyState();
+    const limits = { five_hour: { utilization: 0.2, resets_at: '', status: 'allowed' }, seven_day: null, using_overage: false, updated_at: '' };
+    expect(applyEvent(s, { type: 'plan_limits', limits })).toEqual({ refetchUsage: true });
+    expect(s.usage?.limits).toEqual(limits);
+    s.usage!.total.cost_usd = 3;
+    applyEvent(s, { type: 'plan_limits', limits: { ...limits, using_overage: true } });
+    expect(s.usage?.total.cost_usd).toBe(3);
+    expect(s.usage?.limits?.using_overage).toBe(true);
+  });
+
   it('session_state_changed updates state and turn', () => {
     const s = emptyState();
     applyEvent(s, { type: 'task_updated', task: task() });

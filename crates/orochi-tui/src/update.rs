@@ -713,7 +713,8 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         }
         Event::SessionStateChanged { .. }
         | Event::TurnSnapshotted { .. }
-        | Event::DrainStatus { .. } => {}
+        | Event::DrainStatus { .. }
+        | Event::PlanLimits { .. } => {}
     }
 }
 

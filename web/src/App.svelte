@@ -18,6 +18,7 @@
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import DrainChip from './components/DrainChip.svelte';
+  import LimitsGauge from './components/LimitsGauge.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
   import CloneChip from './components/CloneChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
@@ -220,6 +221,7 @@
     <span class="spacer"></span>
     <CloneChip />
     <DrainChip />
+    <LimitsGauge />
     <ForgeChip />
     <DesktopNotifyButton />
     <button class="ghost palette" onclick={() => openPalette('all')} title="Command palette (⌘K)" aria-label="Search and commands">

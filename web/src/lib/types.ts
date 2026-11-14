@@ -604,9 +604,26 @@ export interface DiffResponse {
   no_worktree?: boolean;
 }
 
+export interface LimitWindow {
+  /** Fraction of the window used, 0..1. */
+  utilization: number;
+  resets_at: string;
+  status: string;
+}
+
+/** Subscription (Pro/Max) usage windows; account-wide (docs/api.md). */
+export interface PlanLimits {
+  five_hour: LimitWindow | null;
+  seven_day: LimitWindow | null;
+  using_overage: boolean;
+  updated_at: string;
+}
+
 export interface UsageResponse {
   days: Array<Usage & { date: string; sessions: number }>;
   total: Usage;
+  /** Omitted until claude has reported limits. */
+  limits?: PlanLimits;
 }
 
 // ---------- M2: line comments (docs/api-m2.md) ----------
@@ -732,6 +749,7 @@ export type OrochiEvent =
   | { type: 'forge_status'; status: ForgeStatus }
   | { type: 'forge_removed'; forge: string }
   | { type: 'drain_status'; status: DrainStatus }
+  | { type: 'plan_limits'; limits: PlanLimits }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }
   | { type: 'repo_removed'; repo_id: string }

@@ -374,6 +374,7 @@ export function startSync(): () => void {
       }
       if (fx.refetchInbox) scheduleInbox();
       if (fx.refetchRules) void refetchRules();
+      if (fx.refetchUsage) scheduleUsage();
       if (fx.repoReady) onRepoReady(fx.repoReady);
       if (fx.repoFailed) onRepoFailed(fx.repoFailed);
       if (e.type === 'notification') showDesktopNotification(e);
@@ -399,10 +400,11 @@ export async function refetchInbox() {
 
 export async function refetchAll() {
   try {
-    const [tasks, repos, inbox, perms, prs, people, forge, drain] = await Promise.all([
+    const [tasks, repos, inbox, perms, prs, people, forge, drain, usage] = await Promise.all([
       api.listTasks({ archived: archivedWanted() ? 'all' : undefined }), api.listRepos(), api.inbox(), api.listPermissions(),
       api.listPrs({ state: 'all' }).catch(() => [] as PrView[]), api.listPeople().catch(() => []), api.forgeStatus().catch(() => []),
       api.drainStatus().catch(() => null),
+      api.usage().catch(() => null),
     ]);
     const open = ui.taskId && !tasks.some((t) => t.id === ui.taskId) ? await api.getTask(ui.taskId).catch(() => null) : null;
     store.tasks = Object.fromEntries(tasks.map((t) => [t.id, t]));
@@ -416,6 +418,7 @@ export async function refetchAll() {
     store.people = people;
     store.forge = forge;
     store.drain = drain;
+    store.usage = usage;
     if (ui.rulesOpen) void refetchRules(true);
     if (ui.listMode === 'ignoring') void refetchIgnoring();
     if (ui.prRef) void loadPr(ui.prRef, false);
@@ -1098,6 +1101,14 @@ export async function pollNow() {
 
 export function openTask(id: string, opts: { focusPane?: boolean } = {}) {
   navigate({ kind: 'task', id }, opts);
+}
+
+// ---------- usage: subscription limits + cost ----------
+let usageTimer: ReturnType<typeof setTimeout> | undefined;
+/** Refetch `GET /api/usage` soon (limits arrive on every turn; the cost totals follow). */
+function scheduleUsage() {
+  clearTimeout(usageTimer);
+  usageTimer = setTimeout(() => void api.usage().then((u) => (store.usage = u)).catch(() => {}), 2000);
 }
 
 // ---------- M4: rules ----------

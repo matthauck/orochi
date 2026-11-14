@@ -140,10 +140,10 @@ impl StreamParser {
                 self.control_response(v);
                 Vec::new()
             }
-            Some("rate_limit_event") => {
-                tracing::debug!(r#type = ?v.get("type"), "claude control/rate-limit event");
-                Vec::new()
-            }
+            Some("rate_limit_event") => rate_limits(v)
+                .map(HarnessEvent::RateLimits)
+                .into_iter()
+                .collect(),
             other => {
                 tracing::debug!(r#type = ?other, "skipping unknown claude event type");
                 Vec::new()
@@ -547,6 +547,32 @@ impl StreamParser {
             })
             .collect()
     }
+}
+
+/// `rate_limit_event.rate_limit_info.unifiedWindows.{five_hour,seven_day}`, each
+/// `{utilization (0..1), resetsAt (unix secs), status}`. A window without a utilization is
+/// skipped, and an event with no usable window yields nothing.
+fn rate_limits(v: &Value) -> Option<orochi_core::PlanLimits> {
+    use orochi_core::{LimitWindow, PlanLimits, Timestamp};
+    let info = &v["rate_limit_info"];
+    let window = |k: &str| {
+        let w = &info["unifiedWindows"][k];
+        Some(LimitWindow {
+            utilization: w["utilization"].as_f64()?.clamp(0.0, 1.0),
+            resets_at: Timestamp::from_timestamp(w["resetsAt"].as_i64()?, 0)?,
+            status: w["status"].as_str().unwrap_or("allowed").to_string(),
+        })
+    };
+    let (five_hour, seven_day) = (window("five_hour"), window("seven_day"));
+    if five_hour.is_none() && seven_day.is_none() {
+        return None;
+    }
+    Some(PlanLimits {
+        five_hour,
+        seven_day,
+        using_overage: info["isUsingOverage"].as_bool().unwrap_or(false),
+        updated_at: orochi_core::now(),
+    })
 }
 
 fn content_text(c: &Value) -> String {

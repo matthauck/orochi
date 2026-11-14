@@ -65,8 +65,22 @@ fn simple_without_partials() {
         }
         e => panic!("expected TurnEnd, got {e:?}"),
     }
-    // replayed user message, rate_limit_event and post_turn_summary are skipped
-    assert_eq!(evs.len(), 4);
+    // the replayed user message and post_turn_summary are skipped; the rate_limit_event becomes
+    // the account's limit windows
+    assert_eq!(evs.len(), 5);
+    let limits = evs
+        .iter()
+        .find_map(|e| match e {
+            HarnessEvent::RateLimits(l) => Some(l),
+            _ => None,
+        })
+        .expect("a RateLimits event");
+    let five = limits.five_hour.as_ref().unwrap();
+    assert!((five.utilization - 0.16).abs() < 1e-9);
+    assert_eq!(five.resets_at.timestamp(), 1793870400);
+    let week = limits.seven_day.as_ref().unwrap();
+    assert!((week.utilization - 0.15).abs() < 1e-9);
+    assert!(!limits.using_overage);
 }
 
 #[test]

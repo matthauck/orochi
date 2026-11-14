@@ -1,6 +1,6 @@
 use crate::util::*;
 use crate::{Result, Store};
-use orochi_core::{SessionId, Usage};
+use orochi_core::{PlanLimits, SessionId, Usage};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, Sqlite, Transaction};
 
@@ -23,6 +23,9 @@ pub struct DailyUsage {
 pub struct UsageReport {
     pub days: Vec<DailyUsage>,
     pub total: Usage,
+    /// The subscription limit windows claude last reported; absent until it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<PlanLimits>,
 }
 
 impl Store {
@@ -55,6 +58,26 @@ impl Store {
             .bind(session.as_str())
             .execute(&mut **tx)
             .await?;
+        Ok(())
+    }
+
+    /// The persisted limits snapshot, if claude ever reported one.
+    pub async fn plan_limits(&self) -> Result<Option<PlanLimits>> {
+        let row = sqlx::query("SELECT json FROM plan_limits WHERE id = 1")
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| parse_json(&r.try_get::<String, _>("json")?))
+            .transpose()
+    }
+
+    pub async fn set_plan_limits(&self, l: &PlanLimits) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO plan_limits (id, json) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+        )
+        .bind(serde_json::to_string(l).map_err(|e| crate::StoreError::Corrupt(e.to_string()))?)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -94,6 +117,7 @@ impl Store {
         Ok(UsageReport {
             days,
             total: usage_from_row(&t)?,
+            limits: self.plan_limits().await?,
         })
     }
 }
