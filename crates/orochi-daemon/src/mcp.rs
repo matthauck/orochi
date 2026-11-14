@@ -428,6 +428,11 @@ pub async fn serve_stdio(approver: Arc<dyn Approver>) -> std::io::Result<()> {
             }
         }
     });
+    // In-flight `ci_status` calls by request id: the client cancels one (interrupt, new turn)
+    // with `notifications/cancelled`, which must end the daemon's long wait too.
+    let cancellable: Arc<
+        std::sync::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>,
+    > = Default::default();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -441,13 +446,39 @@ pub async fn serve_stdio(approver: Arc<dyn Approver>) -> std::io::Result<()> {
                 continue;
             }
         };
+        if msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            if let Some(id) = msg.pointer("/params/requestId") {
+                let handle = cancellable
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id.to_string());
+                if let Some(h) = handle {
+                    // Dropping the pending HTTP request closes it; the daemon ends the wait.
+                    h.abort();
+                }
+            }
+            continue;
+        }
+        let ci = msg.get("method").and_then(Value::as_str) == Some("tools/call")
+            && msg.pointer("/params/name").and_then(Value::as_str) == Some(CI_STATUS_TOOL);
+        let rid = msg.get("id").map(Value::to_string);
         // Each call on its own task: approvals block for a long time and may run in parallel.
-        let (approver, out_tx) = (approver.clone(), out_tx.clone());
-        tokio::spawn(async move {
+        let (approver, out_tx, map) = (approver.clone(), out_tx.clone(), cancellable.clone());
+        let key = rid.clone();
+        let task = tokio::spawn(async move {
             if let Some(resp) = handle_message(&msg, approver.as_ref()).await {
                 let _ = out_tx.send(resp.to_string());
             }
+            if let Some(k) = key {
+                map.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
+            }
         });
+        if let (true, Some(k)) = (ci, rid) {
+            cancellable
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(k, task.abort_handle());
+        }
     }
     drop(out_tx);
     writer.abort();

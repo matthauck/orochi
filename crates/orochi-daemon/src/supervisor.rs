@@ -1805,6 +1805,12 @@ impl Runner {
         }
         let remaining = self.handle.end_turn();
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        // A `ci_status` wait cannot outlive its turn (an interrupt cancels the tool call but the
+        // daemon request may linger): drop its "waiting on CI" marker and release it.
+        if let Some(n) = lock(&self.state.ci_waits).get(&tid).cloned() {
+            self.state.store.set_waiting_on(&tid, None);
+            n.notify_one();
+        }
         // Foreground subagents cannot outlive their turn (an interrupt ends them without a
         // notification); background work keeps going.
         if self
