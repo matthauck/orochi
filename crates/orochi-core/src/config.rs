@@ -50,6 +50,9 @@ pub struct Config {
     /// Permit `bypassPermissions` (all checks off, including orochi's approval flow). Off by
     /// default: nothing, including a per-task request, can select it unless this is true.
     pub allow_bypass_permissions: bool,
+    /// When a Pro/Max usage limit stops a turn, tell the agent to continue once the window
+    /// resets (checked at the reset time, at least every 30 minutes). On by default.
+    pub auto_resume_on_limit: bool,
     /// Days to keep snapshot refs after a task is done (0 = prune immediately).
     pub snapshot_retention_days: u32,
     /// Days to keep a task's attached files after it is archived (0 = until the task is
@@ -461,6 +464,7 @@ impl Default for Config {
             effort: None,
             efforts: BTreeMap::new(),
             allow_bypass_permissions: false,
+            auto_resume_on_limit: true,
             snapshot_retention_days: 7,
             attachment_retention_days: 30,
             archive_done_after_days: 0,
@@ -512,6 +516,9 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # effort = "high"
 ## bypassPermissions is refused unless you opt in here.
 # allow_bypass_permissions = false
+
+## Continue a turn a Pro/Max usage limit stopped once the window resets.
+# auto_resume_on_limit = true
 
 ## Use interactive claude in tmux instead of headless (needs tmux; `orochi attach <task>`).
 # default_harness = "claude-tmux"

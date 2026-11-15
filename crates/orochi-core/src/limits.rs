@@ -42,6 +42,51 @@ impl PlanLimits {
         self.using_overage = newer.using_overage;
         self.updated_at = newer.updated_at;
     }
+
+    /// When the plan lets work continue again, if a window is exhausted now: the latest
+    /// `resets_at` (still in the future) among windows claude reports `rejected` or full.
+    pub fn blocked_until(&self, now: Timestamp) -> Option<Timestamp> {
+        [&self.five_hour, &self.seven_day]
+            .into_iter()
+            .flatten()
+            .filter(|w| w.resets_at > now && (w.status == "rejected" || w.utilization >= 1.0))
+            .map(|w| w.resets_at)
+            .max()
+    }
+}
+
+/// Longest wait before orochi looks again at a task a usage limit stopped (the reset time it
+/// knows may be stale or missing).
+pub const LIMIT_RECHECK: chrono::Duration = chrono::Duration::minutes(30);
+
+/// Slack after a window's reset before resuming, so the first request lands after it.
+pub const LIMIT_GRACE: chrono::Duration = chrono::Duration::seconds(60);
+
+/// Whether a claude turn error says the subscription usage limit stopped it (`Claude AI usage
+/// limit reached|<unix secs>`, `5-hour limit reached ∙ resets 3pm`, `You've hit your limit ·
+/// resets 3pm (America/New_York)`, ...).
+pub fn is_limit_error(message: &str) -> bool {
+    let m = message.to_lowercase();
+    m.contains("usage limit")
+        || m.contains("hit your limit")
+        || (m.contains("limit reached") && !m.contains("context"))
+}
+
+/// The reset time a `Claude AI usage limit reached|<unix secs>` error carries, if any.
+pub fn limit_error_reset(message: &str) -> Option<Timestamp> {
+    let (_, tail) = message.rsplit_once('|')?;
+    let secs: i64 = tail.trim().parse().ok()?;
+    chrono::DateTime::from_timestamp(secs, 0)
+}
+
+/// When to look again at a limit-stopped task: just after `reset` when that is known and
+/// close, else at most [`LIMIT_RECHECK`] from `now`.
+pub fn limit_check_at(reset: Option<Timestamp>, now: Timestamp) -> Timestamp {
+    let cap = now + LIMIT_RECHECK;
+    match reset {
+        Some(r) => (r.max(now) + LIMIT_GRACE).min(cap),
+        None => cap,
+    }
 }
 
 #[cfg(test)]
@@ -75,5 +120,58 @@ mod tests {
         assert_eq!(a.five_hour.as_ref().unwrap().utilization, 0.3);
         assert_eq!(a.seven_day.as_ref().unwrap().utilization, 0.2);
         assert!(a.using_overage);
+    }
+
+    #[test]
+    fn limit_errors_are_recognized() {
+        assert!(is_limit_error("Claude AI usage limit reached|1759280400"));
+        assert!(is_limit_error("5-hour limit reached ∙ resets 3pm"));
+        assert!(is_limit_error(
+            "You've hit your limit · resets 3pm (America/New_York)"
+        ));
+        assert!(is_limit_error("Weekly limit reached ∙ resets Oct 9, 10am"));
+        assert!(!is_limit_error("Context limit reached; run /compact"));
+        assert!(!is_limit_error("API Error: 500 Internal server error"));
+        assert_eq!(
+            limit_error_reset("Claude AI usage limit reached|1759280400").map(|t| t.timestamp()),
+            Some(1759280400)
+        );
+        assert_eq!(limit_error_reset("5-hour limit reached"), None);
+    }
+
+    #[test]
+    fn blocked_until_takes_the_latest_exhausted_future_window() {
+        let now = chrono::DateTime::from_timestamp(1000, 0).unwrap();
+        let mut rejected = win(0.4, 5000);
+        rejected.status = "rejected".into();
+        let l = PlanLimits {
+            five_hour: Some(win(1.0, 2000)),
+            seven_day: Some(rejected),
+            using_overage: false,
+            updated_at: now,
+        };
+        assert_eq!(l.blocked_until(now).map(|t| t.timestamp()), Some(5000));
+        // Past resets no longer block; a window with room never does.
+        let later = chrono::DateTime::from_timestamp(6000, 0).unwrap();
+        assert_eq!(l.blocked_until(later), None);
+        let free = PlanLimits {
+            five_hour: Some(win(0.5, 2000)),
+            seven_day: None,
+            using_overage: false,
+            updated_at: now,
+        };
+        assert_eq!(free.blocked_until(now), None);
+    }
+
+    #[test]
+    fn check_time_is_just_after_a_near_reset_and_capped() {
+        let now = chrono::DateTime::from_timestamp(1000, 0).unwrap();
+        let near = chrono::DateTime::from_timestamp(1300, 0).unwrap();
+        assert_eq!(limit_check_at(Some(near), now), near + LIMIT_GRACE);
+        let far = now + chrono::Duration::hours(4);
+        assert_eq!(limit_check_at(Some(far), now), now + LIMIT_RECHECK);
+        assert_eq!(limit_check_at(None, now), now + LIMIT_RECHECK);
+        let past = chrono::DateTime::from_timestamp(10, 0).unwrap();
+        assert_eq!(limit_check_at(Some(past), now), now + LIMIT_GRACE);
     }
 }

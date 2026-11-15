@@ -330,6 +330,7 @@ fn view_from_row(
             activity: Default::default(),
             starting,
             waiting_on,
+            limit_resume_at: None,
             usage: TaskUsage::new(
                 &Usage {
                     input_tokens: r.try_get::<i64, _>("u_input")? as u64,
@@ -501,6 +502,7 @@ impl Store {
             .transpose()?
             .map(|mut r| {
                 r.view.activity = self.subwork_activity(&r.view.task.id);
+                r.view.limit_resume_at = self.limit_resume(&r.view.task.id).map(|(_, at)| at);
                 r.view
             })
             .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
@@ -529,6 +531,7 @@ impl Store {
             let (starting, waiting_on) = (self.starting_phase(&id), self.waiting_on(&id));
             let mut v = view_from_row(r, self.settings_config().as_deref(), starting, waiting_on)?;
             v.view.activity = self.subwork_activity(&v.view.task.id);
+            v.view.limit_resume_at = self.limit_resume(&v.view.task.id).map(|(_, at)| at);
             if filter.turn.is_none_or(|t| t == v.view.turn) {
                 out.push(v);
             }

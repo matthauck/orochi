@@ -80,6 +80,14 @@ pub struct Store {
     starting: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<orochi_core::TaskId, orochi_core::StartPhase>>,
     >,
+    /// In-memory pending usage-limit auto-resumes: a generation (so a superseded or cancelled
+    /// wait can tell) and the next check time, served as `TaskView.limit_resume_at`.
+    limit_resume: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<orochi_core::TaskId, (u64, orochi_core::Timestamp)>,
+        >,
+    >,
+    limit_resume_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Store {
@@ -216,6 +224,37 @@ impl Store {
         g.get(task_id).cloned()
     }
 
+    /// Record a pending usage-limit auto-resume check at `at`, replacing any earlier one.
+    /// Returns its generation, for [`Store::limit_resume`] comparisons.
+    pub fn set_limit_resume(
+        &self,
+        task_id: &orochi_core::TaskId,
+        at: orochi_core::Timestamp,
+    ) -> u64 {
+        let gen = self
+            .limit_resume_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let mut g = self.limit_resume.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(task_id.clone(), (gen, at));
+        gen
+    }
+
+    /// Drop the task's pending auto-resume. True if there was one.
+    pub fn clear_limit_resume(&self, task_id: &orochi_core::TaskId) -> bool {
+        let mut g = self.limit_resume.lock().unwrap_or_else(|e| e.into_inner());
+        g.remove(task_id).is_some()
+    }
+
+    /// The task's pending auto-resume: `(generation, next check)`.
+    pub fn limit_resume(
+        &self,
+        task_id: &orochi_core::TaskId,
+    ) -> Option<(u64, orochi_core::Timestamp)> {
+        let g = self.limit_resume.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(task_id).copied()
+    }
+
     /// The task's current start phase, if it is still starting.
     pub fn starting_phase(&self, task_id: &orochi_core::TaskId) -> Option<orochi_core::StartPhase> {
         let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
@@ -247,6 +286,8 @@ impl Store {
             subwork: Default::default(),
             starting: Default::default(),
             waiting_on: Default::default(),
+            limit_resume: Default::default(),
+            limit_resume_gen: Default::default(),
         })
     }
 }

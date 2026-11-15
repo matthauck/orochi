@@ -52,6 +52,10 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "repo_name": "orochi", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "waiting_on": "ci",                   // omitted unless the running agent is held in the `ci_status` tool (docs/api-m4.md)
+  "limit_resume_at": "...",             // omitted unless a Pro/Max usage limit stopped the turn: when orochi next checks for the reset and, if
+                                        // the window has reset, sends the agent a "continue" message (automated, like a rule's). Checked just after the
+                                        // reset claude reported, at most every 30 min; a turn that hits the limit again schedules the next check. Sending
+                                        // a message cancels it; in memory only. Off with `auto_resume_on_limit = false` (docs/configuration.md).
   "starting": "clone|worktree|agent",    // omitted unless the first session is being prepared (see below)
   "usage": TaskUsage }
 

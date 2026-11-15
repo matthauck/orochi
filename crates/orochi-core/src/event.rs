@@ -180,6 +180,11 @@ pub struct TaskView {
     /// `ci_status` tool. Omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
+    /// A subscription usage limit stopped the agent's turn: when orochi next checks whether
+    /// the window has reset and, if it has, tells the agent to continue. Cleared when that
+    /// happens or when a message is sent. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resume_at: Option<crate::Timestamp>,
     /// Set while the task's first session is being prepared; omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting: Option<StartPhase>,

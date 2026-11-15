@@ -400,6 +400,8 @@ impl AppState {
         pasted: Vec<orochi_core::TextSpan>,
     ) -> ApiResult<(bool, TranscriptEntry)> {
         let pasted = orochi_core::normalize_spans(&text, pasted);
+        // The user took over: a pending usage-limit auto-resume is not wanted any more.
+        self.cancel_limit_resume(task_id).await;
         self.send_message_inner(task_id, text, steer, attachment_ids, pasted, false)
             .await
     }
@@ -1756,6 +1758,10 @@ impl Runner {
             HarnessEvent::Error { message } => {
                 self.flush(true).await;
                 self.turn_errored = true;
+                if orochi_core::limits::is_limit_error(&message) {
+                    let hint = orochi_core::limits::limit_error_reset(&message);
+                    self.state.schedule_limit_resume(self.tid(), hint);
+                }
                 self.state
                     .system_note(self.tid(), Some(self.sid()), SystemLevel::Error, message)
                     .await;
