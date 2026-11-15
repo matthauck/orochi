@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blockedUntil, formatUntil, limitResumeText, limitsDetail, limitsTitle, windowView } from './limits';
+import { blockedUntil, formatUntil, limitResumeBarText, limitResumeMs, limitResumeText, limitsDetail, limitsTitle, windowView } from './limits';
 import type { UsageResponse } from './types';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
@@ -81,5 +81,11 @@ describe('limit auto-resume', () => {
     expect(limitResumeText('2026-11-14T12:30:00Z', null, NOW)).toBe('Usage limit · resumes in 30m');
     expect(limitResumeText('2026-11-14T11:59:00Z', null, NOW)).toBe('Usage limit · resuming…');
     expect(limitResumeText(null, l, NOW)).toBeNull();
+  });
+  it('bar text names the time and how long until it', () => {
+    const at = Date.parse('2026-11-14T14:05:00Z');
+    expect(limitResumeBarText(at, NOW, () => '2:05 PM')).toBe('Usage limit: continues on its own at 2:05 PM (in 2h 05m)');
+    expect(limitResumeBarText(NOW - 1, NOW, () => 'x')).toBe('Usage limit: continuing now…');
+    expect(limitResumeMs('2026-11-14T12:30:00Z', null, NOW)).toBe(Date.parse('2026-11-14T12:30:00Z'));
   });
 });

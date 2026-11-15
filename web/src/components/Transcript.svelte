@@ -12,6 +12,7 @@
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput, toolLabel } from '../lib/format';
   import type { TaskView } from '../lib/types';
   import Composer from './Composer.svelte';
+  import LimitResumeBar from './LimitResumeBar.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import { isQuestionTool } from '../lib/questions';
   import CommentChip from './CommentChip.svelte';
@@ -374,6 +375,7 @@
       {/if}
     </div>
   </div>
+  <LimitResumeBar {task} />
   <Composer {task} />
 </div>
 

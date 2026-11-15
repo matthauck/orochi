@@ -107,10 +107,23 @@ export function blockedUntil(l: PlanLimits | null | undefined, nowMs: number): n
  * when that is later than the next check (checks run at most 30 min apart), else the check. Null when none is pending.
  */
 export function limitResumeText(resumeAt: string | null | undefined, limits: PlanLimits | null | undefined, nowMs: number): string | null {
+  const at = limitResumeMs(resumeAt, limits, nowMs);
+  if (at === null) return null;
+  return at > nowMs ? `Usage limit · resumes in ${formatUntil(at, nowMs)}` : 'Usage limit · resuming…';
+}
+
+/** When a task a usage limit stopped resumes (ms): see {@link limitResumeText}. Null when none is pending. */
+export function limitResumeMs(resumeAt: string | null | undefined, limits: PlanLimits | null | undefined, nowMs: number): number | null {
   if (!resumeAt) return null;
   const check = Date.parse(resumeAt);
   if (!Number.isFinite(check)) return null;
   const reset = blockedUntil(limits, nowMs);
-  const at = reset !== null && reset > check ? reset : check;
-  return at > nowMs ? `Usage limit · resumes in ${formatUntil(at, nowMs)}` : 'Usage limit · resuming…';
+  return reset !== null && reset > check ? reset : check;
+}
+
+/** Text of the bar above the composer while a usage-limit resume is pending. */
+export function limitResumeBarText(at: number, nowMs: number, clock: (ms: number) => string): string {
+  return at > nowMs
+    ? `Usage limit: continues on its own at ${clock(at)} (in ${formatUntil(at, nowMs)})`
+    : 'Usage limit: continuing now…';
 }
