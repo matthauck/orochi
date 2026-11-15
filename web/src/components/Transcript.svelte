@@ -20,6 +20,7 @@
   import { hideStreamingStatus, inTurn, isSetStatusTool, statusCall } from '../lib/agentstatus';
   import { buildBlocks, resultsById } from '../lib/transcriptblocks';
   import { statsText, turnEnds } from '../lib/turnlabel';
+  import { KIDS_SHOWN, editPreview, subDigest, visibleKids, type EditPreview } from '../lib/editpreview';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
     const i = (input ?? {}) as Record<string, unknown>;
@@ -68,6 +69,8 @@
   onDestroy(() => clearInterval(timer));
 
   let open = $state<Record<number, boolean>>({});
+  /** Subagents whose every call is listed (by the Agent call's seq); others show the last few. */
+  let allKids = $state<Record<number, boolean>>({});
   /** The markdown plan of an ExitPlanMode approval, else null. */
   const planOf = (tool: string, input: unknown): string | null =>
     tool === 'ExitPlanMode' && input && typeof input === 'object' && typeof (input as Record<string, unknown>).plan === 'string'
@@ -116,6 +119,14 @@
   );
 </script>
 
+{#snippet editDiff(p: EditPreview, result: string | null)}
+  <div class="ediff">
+    <div class="efile"><span class="mono" title={p.file}>{p.file}</span><span class="estat">{#if p.added}<span class="add">+{p.added}</span>{/if}{#if p.removed}<span class="del">−{p.removed}</span>{/if}{#if p.kind === 'write'}<span class="dim">whole file</span>{/if}</span></div>
+    <pre class="ecode">{#each p.hunks as h, hi}{#if hi > 0}<span class="esep">⋯</span>{'\n'}{/if}{#each h.del as l}<span class="del">-{l}</span>{'\n'}{/each}{#each h.add as l}<span class="add">+{l}</span>{'\n'}{/each}{/each}</pre>
+    {#if result !== null}<div class="eres small dim">{result}</div>{/if}
+  </div>
+{/snippet}
+
 {#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{/if}{/each}{/snippet}
 
 <div class="wrap">
@@ -128,12 +139,14 @@
           {@const st = subState(u, b.result, task.activity)}
           {@const kids = nested.get(u.tool_use_id) ?? []}
           {@const inp = (u.input ?? {}) as Record<string, unknown>}
+          {@const dig = b.sub === 'subagent' ? subDigest(kids, results) : null}
+          {@const vis = visibleKids(kids, !!allKids[u.seq])}
           <div class="tool subw" class:err={st.status === 'failed'} class:run={st.status === 'running'} class:chain={blocks[bi - 1]?.kind === 'tool'}
             data-subwork={st.status} data-kind={b.sub} data-tool-use={u.tool_use_id}>
             <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
               <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
               <span class="tname">{subTitle(b.sub, u.name, u.input)}</span>
-              <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
+              <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', dig?.files.length ? `${dig.files.length} file${dig.files.length === 1 ? '' : 's'} changed` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
               <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
             </button>
             {#if st.status === 'running'}
@@ -143,25 +156,50 @@
               <div class="tbody">
                 {#if b.sub === 'subagent'}
                   {#if typeof inp.subagent_type === 'string'}<div class="lbl">Type</div><div class="mono small">{inp.subagent_type}{#if inp.run_in_background === true} · in background{/if}</div>{/if}
-                  {#if typeof inp.prompt === 'string'}<div class="lbl">Prompt</div><pre class="code">{inp.prompt}</pre>{/if}
-                  <div class="lbl">Tool calls{kids.length ? ` (${kids.length})` : ''}</div>
+                  {#if typeof inp.prompt === 'string'}
+                    <details class="prompt"><summary class="lbl">Prompt</summary><pre class="code">{inp.prompt}</pre></details>
+                  {/if}
+                  {#if st.status !== 'running' || !b.result}
+                    <div class="lbl">Report</div>
+                    {#if st.status === 'running'}<div class="small dim">{inp.run_in_background === true && b.result ? 'running in the background…' : 'running…'}</div>
+                    {:else if b.result}<div class="md report">{@html renderMarkdown(b.result.summary)}</div>
+                    {:else}<div class="small dim">none</div>{/if}
+                  {/if}
+                  {#if dig && dig.files.length}
+                    <div class="lbl">Files changed ({dig.files.length})</div>
+                    <ul class="files">
+                      {#each dig.files as f (f.path)}
+                        <li class:err={f.failed}><span class="mono" title={f.path}>{f.short}</span><span class="estat">{#if f.added}<span class="add">+{f.added}</span>{/if}{#if f.removed}<span class="del">−{f.removed}</span>{/if}{#if f.edits > 1}<span class="dim">{f.edits} edits</span>{/if}{#if f.failed}<span class="bad">failed edit</span>{/if}</span></li>
+                      {/each}
+                    </ul>
+                  {/if}
+                  <div class="lbl">Tool calls{kids.length ? ` (${kids.length})` : ''}{#if dig?.other.length}<span class="dim"> · {dig.other.join(' · ')}</span>{/if}</div>
                   {#if kids.length === 0}<div class="small dim">{st.status === 'running' ? 'none yet…' : 'none'}</div>{/if}
-                  {#each kids as k (k.seq)}
+                  {#if vis.hidden}
+                    <button class="morekids" onclick={() => (allKids[u.seq] = true)}>Show {vis.hidden} earlier call{vis.hidden === 1 ? '' : 's'}</button>
+                  {/if}
+                  {#each vis.shown as k (k.seq)}
                     {@const kr = results.get(k.tool_use_id)}
+                    {@const ep = editPreview(k.name, k.input)}
                     <div class="kid" class:err={kr && !kr.ok}>
                       <button class="thead" onclick={() => (open[k.seq] = !open[k.seq])} aria-expanded={!!open[k.seq]}>
                         <span class="caret">{open[k.seq] ? '▾' : '▸'}</span>
                         <span class="tname">{toolLabel(k.name)}</span>
                         <span class="tsum mono">{summarizeInput(k.name, k.input)}</span>
+                        {#if ep}<span class="estat">{#if ep.added}<span class="add">+{ep.added}</span>{/if}{#if ep.removed}<span class="del">−{ep.removed}</span>{/if}</span>{/if}
                         <span class="tstat">{#if !kr}<span class="spin"></span>{:else if kr.ok}✓{:else}✗{/if}</span>
                       </button>
                       {#if open[k.seq]}
-                        <div class="tbody"><pre class="code">{prettyJson(k.input)}</pre><pre class="code">{kr ? kr.summary : '(running…)'}</pre></div>
+                        <div class="tbody">
+                          {#if ep}{@render editDiff(ep, kr && !kr.ok ? kr.summary : null)}
+                          {:else}<pre class="code">{prettyJson(k.input)}</pre><pre class="code">{kr ? kr.summary : '(running…)'}</pre>{/if}
+                        </div>
                       {/if}
                     </div>
                   {/each}
-                  <div class="lbl">Report</div>
-                  <pre class="code">{st.status === 'running' ? (b.result && inp.run_in_background === true ? '(running in the background…)' : '(running…)') : b.result ? b.result.summary : '(none)'}</pre>
+                  {#if allKids[u.seq] && kids.length > KIDS_SHOWN}
+                    <button class="morekids" onclick={() => (allKids[u.seq] = false)}>Show only the latest calls</button>
+                  {/if}
                 {:else}
                   <div class="lbl">Command</div>
                   <pre class="code">{typeof inp.command === 'string' ? inp.command : prettyJson(u.input)}</pre>
@@ -196,11 +234,16 @@
               <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else if isInterruptedResult(b.result)}■ interrupted{:else}✗ failed{/if}</span>
             </button>
             {#if open[u.seq]}
+              {@const ep = editPreview(u.name, u.input)}
               <div class="tbody">
-                <div class="lbl">Input</div>
-                <pre class="code">{prettyJson(u.input)}</pre>
-                <div class="lbl">Output</div>
-                <pre class="code">{b.result ? b.result.summary : '(running…)'}</pre>
+                {#if ep}
+                  {@render editDiff(ep, b.result && !b.result.ok ? b.result.summary : null)}
+                {:else}
+                  <div class="lbl">Input</div>
+                  <pre class="code">{prettyJson(u.input)}</pre>
+                  <div class="lbl">Output</div>
+                  <pre class="code">{b.result ? b.result.summary : '(running…)'}</pre>
+                {/if}
               </div>
             {/if}
           </div>
@@ -447,6 +490,28 @@
   .kid { margin: 2px 0; border-left: 2px solid var(--border); }
   .kid.err { border-left-color: var(--err); }
   .kid .thead { padding-top: 1px; padding-bottom: 1px; }
+  .morekids { display: block; margin: 2px 0 2px 2px; padding: 1px 8px; font-size: var(--fs-xs); color: var(--fg-dim); background: var(--ctl); border: 0; border-radius: var(--r-pill); cursor: pointer; }
+  .morekids:hover { color: var(--fg); }
+  details.prompt > summary { cursor: pointer; list-style: none; }
+  details.prompt > summary::before { content: '▸ '; font-size: 9px; }
+  details.prompt[open] > summary::before { content: '▾ '; }
+  .report { font-size: var(--fs-base); max-height: 360px; overflow-y: auto; padding: var(--sp-2) var(--sp-3); background: var(--bg-sunk); border-radius: var(--r); }
+  ul.files { list-style: none; margin: 0; padding: 0; font-size: var(--fs-xs); }
+  ul.files li { display: flex; gap: var(--sp-2); align-items: baseline; padding: 1px 0; }
+  ul.files li .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.files li.err .mono { color: var(--err); }
+  .estat { flex: none; display: inline-flex; gap: 6px; font-size: var(--fs-xs); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .estat .bad { color: var(--err); font-family: var(--sans); }
+  .add { color: var(--ok); }
+  .del { color: var(--err); }
+  .ediff .efile { display: flex; gap: var(--sp-2); align-items: baseline; justify-content: space-between; font-size: var(--fs-xs); margin-bottom: 4px; }
+  .ediff .efile .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ecode { margin: 0; background: var(--bg-sunk); border-radius: var(--r); padding: var(--sp-2) 0; overflow: auto; max-height: 320px; font-family: var(--mono); font-size: var(--fs-xs); line-height: 1.45; white-space: pre; }
+  .ecode span { display: inline-block; min-width: 100%; padding: 0 var(--sp-3); box-sizing: border-box; }
+  .ecode .del { background: color-mix(in srgb, var(--err) 10%, transparent); color: var(--fg); }
+  .ecode .add { background: color-mix(in srgb, var(--ok) 10%, transparent); color: var(--fg); }
+  .ecode .esep { color: var(--fg-faint); }
+  .eres { margin-top: 4px; color: var(--err); }
   :global(.flash) { animation: flash 1.4s ease-out; }
   @keyframes flash { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); } to { box-shadow: 0 0 0 3px transparent; } }
   .small { font-size: var(--fs-xs); } .dim { color: var(--fg-faint); }
