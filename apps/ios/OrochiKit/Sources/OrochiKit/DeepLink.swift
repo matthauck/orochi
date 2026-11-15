@@ -54,4 +54,21 @@ public enum DeepLink: Equatable, Sendable {
         }
         return ok ? route : nil
     }
+
+    /// The hash route a loaded page is on (`http://127.0.0.1:8080/#/task/01J...` → `#/task/01J...`),
+    /// if it is a safe one; nil for the root (no fragment, `#` or `#/`).
+    public static func route(ofPage url: URL) -> String? {
+        guard let fragment = url.fragment(percentEncoded: true), fragment != "/" else { return nil }
+        return safeRoute("#" + fragment)
+    }
+
+    /// The URL that loads the web client at `origin` straight onto `route` (a safe hash route),
+    /// so a reload lands where the page was instead of on its root. `origin` when `route` is nil.
+    public static func pageURL(origin: URL, route: String?) -> URL {
+        guard let route = route.flatMap(safeRoute),
+              var comps = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { return origin }
+        if comps.path.isEmpty { comps.path = "/" }
+        comps.percentEncodedFragment = String(route.dropFirst())
+        return comps.url ?? origin
+    }
 }

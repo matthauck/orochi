@@ -49,4 +49,26 @@ import Testing
     @Test func query() {
         #expect(DeepLink.parse("orochi://mac/?x=1#/inbox") == .profile(name: "mac", route: "#/inbox"))
     }
+
+    @Test func routeOfPage() {
+        func r(_ s: String) -> String? { DeepLink.route(ofPage: URL(string: s)!) }
+        #expect(r("http://127.0.0.1:8080/#/task/01J8ZABC") == "#/task/01J8ZABC")
+        #expect(r("http://127.0.0.1:8080/#/search/a%20b") == "#/search/a%20b")
+        #expect(r("http://127.0.0.1:8080/") == nil)
+        #expect(r("http://127.0.0.1:8080/#") == nil)
+        #expect(r("http://127.0.0.1:8080/#/") == nil)
+        #expect(r("http://127.0.0.1:8080/#/a;b") == nil)
+    }
+
+    @Test func pageURLLoadsStraightOntoTheRoute() {
+        let origin = URL(string: "http://127.0.0.1:8080")!
+        #expect(DeepLink.pageURL(origin: origin, route: "#/task/01J8ZABC").absoluteString
+            == "http://127.0.0.1:8080/#/task/01J8ZABC")
+        #expect(DeepLink.pageURL(origin: origin, route: "#/search/a%20b").absoluteString
+            == "http://127.0.0.1:8080/#/search/a%20b")
+        #expect(DeepLink.pageURL(origin: origin, route: nil) == origin)
+        #expect(DeepLink.pageURL(origin: origin, route: "#/x');alert(1)//") == origin)
+        let page = DeepLink.pageURL(origin: origin, route: "#/pr/github/acme/w/7")
+        #expect(DeepLink.route(ofPage: page) == "#/pr/github/acme/w/7")
+    }
 }

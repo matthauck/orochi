@@ -27,12 +27,17 @@ final class DaemonWebHost: NSObject {
     var onEditProfiles: (() -> Void)?
     /// The page got a 401 (its session token is gone): the app should fetch a new one.
     var onReauth: (() -> Void)?
+    /// The page moved to another hash route (nil = its root); the app remembers it per host.
+    var onRouteChange: ((String?) -> Void)?
+    /// The hash route the page is on (or should come up on): reloads land here, not on the root.
+    var route: String?
 
     private let controller = WKUserContentController()
     private var config: Config?
     private var loadedOK = false
     /// A deep-link route to apply once the page has loaded (once).
     private var pendingRoute: String?
+    private var urlObservation: NSKeyValueObservation?
 
     override init() {
         let cfg = WKWebViewConfiguration()
@@ -55,6 +60,18 @@ final class DaemonWebHost: NSObject {
         #if DEBUG
         webView.isInspectable = true
         #endif
+        // Hash changes are same-document navigations; `url` follows them.
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
+            MainActor.assumeIsolated { self?.urlChanged(webView.url) }
+        }
+    }
+
+    private func urlChanged(_ url: URL?) {
+        guard let url, let c = config, Self.origin(of: url) == Self.origin(of: c.origin) else { return }
+        let r = DeepLink.route(ofPage: url)
+        guard r != route else { return }
+        route = r
+        onRouteChange?(r)
     }
 
     func tearDown() {
@@ -67,6 +84,9 @@ final class DaemonWebHost: NSObject {
         onOpenProfile = nil
         onEditProfiles = nil
         onReauth = nil
+        onRouteChange = nil
+        urlObservation?.invalidate()
+        urlObservation = nil
     }
 
     /// Hand the page a new token (read at document start) and reload it.
@@ -84,9 +104,15 @@ final class DaemonWebHost: NSObject {
         installScripts(new)
         let changed = old.map { $0.token != new.token || $0.origin != new.origin } ?? true
         if changed || !loadedOK || webView.url == nil {
-            loadedOK = false
-            webView.load(URLRequest(url: new.origin))
+            load()
         }
+    }
+
+    /// Load the page fresh, straight onto the route it was on.
+    private func load() {
+        guard let c = config else { return }
+        loadedOK = false
+        webView.load(URLRequest(url: DeepLink.pageURL(origin: c.origin, route: route)))
     }
 
     /// Go to a hash route (`#/task/<id>`) in the SPA without reloading. Applied now when the page is
@@ -206,6 +232,9 @@ extension DaemonWebHost: WKNavigationDelegate {
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loadedOK = false }
+    /// iOS reclaimed the page's process (usually while the app was in the background): bring it
+    /// back where it was rather than leave a blank view.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { load() }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         loadedOK = false
     }

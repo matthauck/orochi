@@ -77,6 +77,8 @@ final class AppModel {
     private static let profilesKey = "hostProfiles"
     private static let lastKey = "lastProfileID"
     private static let lockTimeoutKey = "appLockTimeout"
+    /// Profile id → the hash route its page was last on, so reopening a host lands there.
+    private static let lastRoutesKey = "lastRoutes"
 
     init() {
         appLockTimeout = AppLockTimeout(stored: UserDefaults.standard.string(forKey: Self.lockTimeoutKey))
@@ -122,6 +124,19 @@ final class AppModel {
         if session == .host(profile.id) { closeSession() }
         profiles.removeAll { $0.id == profile.id }
         if lastProfileID == profile.id { lastProfileID = nil }
+        Self.saveLastRoute(nil, for: profile.id)
+    }
+
+    // MARK: Last route
+
+    private static func lastRoutes() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: lastRoutesKey) as? [String: String] ?? [:]
+    }
+
+    private static func saveLastRoute(_ route: String?, for id: UUID) {
+        var all = lastRoutes()
+        all[id.uuidString] = route.flatMap(DeepLink.safeRoute)
+        UserDefaults.standard.set(all, forKey: lastRoutesKey)
     }
 
     // MARK: Device key
@@ -301,6 +316,10 @@ final class AppModel {
             deliverPendingRoute(to: webHost)
         } else {
             let host = makeWebHost()
+            // Come back where this host's page was, unless a deep link says where to go.
+            if pendingRoute == nil { host.route = Self.lastRoutes()[profile.id.uuidString] }
+            let id = profile.id
+            host.onRouteChange = { route in Self.saveLastRoute(route, for: id) }
             host.apply(config)
             webHost = host
             deliverPendingRoute(to: host)
