@@ -3,8 +3,8 @@
 //! Plain blocking code: `connect` runs before the async runtime starts, so a command run with
 //! `--profile` can export `OROCHI_DAEMON_URL` / `OROCHI_TOKEN` and every client command works
 //! against the remote unchanged. One detached supervisor (`orochi profile tunnel <name>`) per
-//! profile owns the `ssh -N -L` process and restarts it with backoff; its pid, log and the
-//! cached token live in `<data_dir>/profiles/<name>/`.
+//! profile owns the `ssh -N -L` process and restarts it with backoff; its pid and log live in
+//! `<data_dir>/profiles/<name>/`. No session token is ever cached: every connect mints one.
 
 use anyhow::{bail, Context};
 use orochi_core::profiles::{Profile, Profiles, Target, TEMPLATE};
@@ -100,7 +100,7 @@ pub fn ensure_template(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, TEMPLATE)
 }
 
-/// `<data_dir>/profiles/<name>`: tunnel pid, log and cached token.
+/// `<data_dir>/profiles/<name>`: tunnel pid and log.
 pub fn state_dir(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join("profiles").join(name)
 }
@@ -170,17 +170,14 @@ fn addr_of(url: &str) -> Option<SocketAddr> {
 }
 
 /// Status code of a tiny HTTP/1.0 GET (no TLS; http:// URLs only).
-fn http_status(url: &str, path: &str, token: Option<&str>) -> Option<u16> {
+fn http_status(url: &str, path: &str) -> Option<u16> {
     let addr = addr_of(url)?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
-    let auth = token
-        .map(|t| format!("Authorization: Bearer {t}\r\n"))
-        .unwrap_or_default();
     write!(
         s,
-        "GET {path} HTTP/1.0\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n"
+        "GET {path} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
     )
     .ok()?;
     let mut head = [0u8; 64];
@@ -191,20 +188,12 @@ fn http_status(url: &str, path: &str, token: Option<&str>) -> Option<u16> {
 
 /// The daemon at `url` answers `/api/health`.
 pub fn healthy(url: &str) -> bool {
-    http_status(url, "/api/health", None) == Some(200)
+    http_status(url, "/api/health") == Some(200)
 }
 
 /// Something accepts TCP connections at `url` (for a tunnel: ssh has logged in and listens).
 fn port_open(url: &str) -> bool {
     addr_of(url).is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(1)).is_ok())
-}
-
-/// `Some(true)`: the token is accepted; `Some(false)`: 401; `None`: could not tell.
-pub fn token_accepted(url: &str, token: &str) -> Option<bool> {
-    match http_status(url, "/api/drain", Some(token))? {
-        401 => Some(false),
-        _ => Some(true),
-    }
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -252,11 +241,12 @@ fn spawn_supervisor(config: Option<&Path>, name: &str, dir: &Path) -> anyhow::Re
 fn fetch_token(
     dest: &str,
     remote_orochi: Option<&str>,
+    client: &str,
     extra: &[String],
 ) -> Result<String, ConnectError> {
     let cmd = remote_orochi.unwrap_or("orochi");
     let mut child = Command::new(ssh_bin())
-        .args(token_args(dest, remote_orochi, &client_name(), extra))
+        .args(token_args(dest, remote_orochi, client, extra))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -453,15 +443,16 @@ pub struct Connected {
     pub token: String,
 }
 
-/// Make a non-local profile reachable: tunnel up (started if needed), health checked, token
-/// cached (`refresh` re-reads it over ssh; a cached token the daemon rejects is re-read too).
+/// Make a non-local profile reachable: tunnel up (started if needed), health checked, and a fresh
+/// session minted over ssh as client `client` (never cached on disk; a cache file an older build
+/// left is deleted).
 /// `progress` hears about each step that is not already done. A failed ssh login fails at once
 /// with what ssh said, instead of waiting out the timeout.
 pub fn connect(
     config: Option<&Path>,
     data_dir: &Path,
     p: &Profile,
-    refresh: bool,
+    client: &str,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Connected, ConnectError> {
     match &p.target {
@@ -558,21 +549,10 @@ pub fn connect(
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
-            let token_path = dir.join("token");
-            let cached = if refresh {
-                None
-            } else {
-                orochi_daemon::auth::read_token(&token_path).ok()
-            };
-            let token = match cached {
-                Some(t) if token_accepted(&url, &t) != Some(false) => t,
-                _ => {
-                    progress(step(4, format!("Getting a session token from {dest}")));
-                    let t = fetch_token(dest, remote_orochi.as_deref(), ssh_args)?;
-                    orochi_daemon::auth::write_token(&token_path, &t)?;
-                    t
-                }
-            };
+            // Older builds cached the token here; none is kept any more.
+            let _ = std::fs::remove_file(dir.join("token"));
+            progress(step(4, format!("Getting a session token from {dest}")));
+            let token = fetch_token(dest, remote_orochi.as_deref(), client, ssh_args)?;
             Ok(Connected { url, token })
         }
     }
@@ -679,7 +659,7 @@ mod tests {
             "-N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=10 -L 127.0.0.1:17842:127.0.0.1:7878 -J bastion -- me@dev"
         );
         assert_eq!(
-            token_args("dev", None, "laptop", &[]),
+            token_args("dev", None, "cli@laptop", &[]),
             [
                 "-o",
                 "BatchMode=yes",
@@ -687,14 +667,14 @@ mod tests {
                 "ConnectTimeout=10",
                 "--",
                 "dev",
-                "exec \"${SHELL:-/bin/sh}\" -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; orochi session new --client laptop --scope full'"
+                "exec \"${SHELL:-/bin/sh}\" -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; orochi session new --client cli@laptop --scope full'"
             ]
         );
         assert_eq!(
-            token_args("dev", Some("/opt/o/orochi"), "laptop", &extra)
+            token_args("dev", Some("/opt/o/orochi"), "tui@laptop", &extra)
                 .last()
                 .unwrap(),
-            "/opt/o/orochi session new --client laptop --scope full"
+            "/opt/o/orochi session new --client tui@laptop --scope full"
         );
     }
 
@@ -710,6 +690,11 @@ mod tests {
         assert_eq!(sanitize_client_name(&"a".repeat(100)).len(), 64);
         let n = client_name();
         assert!(crate::session::valid_client(&n), "{n}");
+        for prefix in ["cli", "mac", "tui"] {
+            let l = client_label(prefix);
+            assert!(l.starts_with(&format!("{prefix}@")), "{l}");
+            assert!(crate::session::valid_client(&l), "{l}");
+        }
     }
 
     #[test]

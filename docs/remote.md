@@ -58,11 +58,11 @@ on the same port are an error until one sets `local_port`.
 | `orochi tui` | Without `--profile` / `OROCHI_PROFILE`, reopens the profile the TUI last ran against (`<data_dir>/tui-last-profile`; switching from the palette updates it), else the default. Other commands always use the default. |
 | `orochi profile list [--json]` | Profiles, and whether each SSH profile's tunnel is up. |
 | `orochi profile path` | Path of `profiles.toml` (creates the template if missing). |
-| `orochi profile connect [<name>] [--json] [--refresh]` | Make the profile reachable (tunnel up, health check, token) and print its URL, or JSON. `--refresh` re-reads the token over SSH. |
+| `orochi profile connect [<name>] [--json] [--refresh]` | Make the profile reachable (tunnel up, health check, a freshly minted session) and print its URL, or JSON. `--refresh` is accepted and does nothing: every connect mints a session. |
 | `orochi profile disconnect [<name>]` | Stop a profile's SSH tunnel (all with `--all`). |
 
-Tunnels are shared: one background `orochi profile tunnel <name>` (hidden) per profile (pid, log and cached
-token under `<data_dir>/profiles/<name>/`) serves the CLI, the TUI and the Mac app at once. It
+Tunnels are shared: one background `orochi profile tunnel <name>` (hidden) per profile (pid and log under
+`<data_dir>/profiles/<name>/`) serves the CLI, the TUI and the Mac app at once. It
 runs `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o BatchMode=yes -o
 ConnectTimeout=10 -L 127.0.0.1:<local_port>:127.0.0.1:<remote_port> [ssh_args] <ssh>` and
 restarts it with backoff when it drops. It keeps running until `orochi profile disconnect`. `connect`
@@ -73,11 +73,14 @@ keys come from your ssh agent (or an unencrypted key) and `~/.ssh/config` applie
 (`ProxyJump`, `ControlMaster`, ...). `OROCHI_SSH` overrides the `ssh` binary (tests).
 
 The token is a client session, minted with
-`ssh [ssh_args] <ssh> '<remote_orochi> session new --client <short hostname> --scope full'` and
-cached 0600. The client name is this machine's short hostname (sanitized to `A-Za-z0-9._@-`, `cli`
-if unreadable). The default remote command runs through a login shell, so the remote's profile
+`ssh [ssh_args] <ssh> '<remote_orochi> session new --client <name> --scope full'` on every connect.
+**No token is ever written to disk**: there is no cache (a `profiles/<name>/token` an older build
+left is deleted on connect), so a one-shot command pays one ssh round trip. The client name is
+`<kind>@<short hostname>` (hostname sanitized to `A-Za-z0-9._@-`, `cli` if unreadable), with a
+kind per client so each rotates only its own 8 sessions on the daemon: `cli@host` for commands run
+with `--profile`, `tui@host` for the TUI, `mac@host` for the Mac app (`profile connect`). The default remote command runs through a login shell, so the remote's profile
 PATH applies:
-`exec "${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; orochi session new --client <host> --scope full'`.
+`exec "${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"; orochi session new --client <name> --scope full'`.
 The token is the last non-empty line of its output. If `orochi` is elsewhere, set `remote_orochi`
 to its full path.
 
@@ -87,9 +90,21 @@ The daemon has no master token, on disk or in memory. A client on the daemon's o
 the TUI, the Mac app's `local` profile) talks to its Unix socket, which the daemon trusts when the
 peer runs as the same user. Everything else holds a session: a random token the daemon keeps only
 in memory, so it ends when the daemon restarts (clients sign in again on their own: `profile
-connect` notices the rejected token and fetches a new one) and can be revoked at any time. A `url =`
+connect` mints a new one each time; the TUI notices the 401 and re-runs itself, see below) and can be revoked at any time. A `url =`
 profile's `token_file` (or `OROCHI_TOKEN`) is such a session token, from `orochi session new` on
 that daemon's host; it ends when that daemon restarts.
+
+**TUI re-auth.** A remote-profile TUI holds its session in memory only. When the daemon forgot it
+(restart, revoke) and answers 401 (a request or the events WebSocket handshake), the TUI exits and
+`orochi` re-runs the same command line against the same profile, which mints a fresh session. At
+most one automatic re-run per 30 s (`OROCHI_TUI_REAUTH_AT` carries the time across the re-exec);
+after that the error is shown as before. The `local` profile uses the socket without a token and
+never does this.
+
+**Web client.** It keeps its token in memory only (browsers persist `localStorage` to disk): the
+Mac and iOS apps inject `window.__OROCHI_TOKEN__`, a plain browser takes `?token=` once and strips
+it from the URL (`orochi open` prints such a URL). A reload of a plain-browser tab loses the token;
+run `orochi open` again (or paste a token into the page that asks).
 
 **Warning: keep `permitopen=` on restricted keys.** A restricted `authorized_keys` line must keep
 `permitopen="127.0.0.1:<daemon port>"`. Without it the key may forward to the daemon's Unix socket
@@ -140,8 +155,7 @@ step it has to take (none when the tunnel is already up), then the result (exit 
   "detail": "me@devbox: Permission denied (publickey).", "log": "/.../profiles/devbox/tunnel.log"}}
 ```
 
-`hint` and `detail` may be empty; `log` may be null. Steps may be skipped (a cached token that
-still works skips step 4).
+`hint` and `detail` may be empty; `log` may be null. Steps may be skipped (an already-up tunnel skips 1 to 3); step 4 always runs.
 
 ### Mac app
 
@@ -152,8 +166,9 @@ progress bar fed by the `progress` lines, or the `error` with Try Again, Edit Pr
 Log (retrying by itself every 30s for remote profiles, every 4s for `local`). The app runs `orochi`
 with the `SSH_AUTH_SOCK` of your interactive login shell (apps started from the Dock otherwise get
 launchd's agent). A window gets its URL and token from `orochi profile connect <name> --json`, loads the URL without `?token=`, and puts the token
-in the page with a document-start user script (`localStorage['orochi.token']`, main frame, only
-when `location.origin` is that URL's origin). The window title is `orochi — <profile>` when the
+in the page with a document-start user script (the in-memory global `window.__OROCHI_TOKEN__`,
+main frame, only when `location.origin` is that URL's origin; the same script removes an
+`orochi.token` an older build left in `localStorage`, which WebKit would persist to disk). The window title is `orochi — <profile>` when the
 profile is not `local`.
 
 The app injects, at document start, before the page's scripts:

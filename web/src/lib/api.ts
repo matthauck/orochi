@@ -1,4 +1,5 @@
-// Typed client for docs/api.md. Same-origin by default; token from ?token= (stored once).
+// Typed client for docs/api.md. Same-origin by default. The session token is kept in memory only
+// (never localStorage, which WebKit/Chrome persist to disk): see `getToken`.
 
 import type { Options } from './taskSettings';
 import { FULL_WHOAMI, initialReauth, normalizeWhoami, onAuthorized, onUnauthorized, type ReauthState, type Whoami } from './scope';
@@ -44,7 +45,8 @@ import type {
   UsageResponse,
 } from './types';
 
-const TOKEN_KEY = 'orochi.token';
+/** Key an older build stored the token under; removed on start. */
+const LEGACY_TOKEN_KEY = 'orochi.token';
 const MOCK_KEY = 'orochi.mock';
 
 export class ApiError extends Error {
@@ -75,14 +77,38 @@ function safeSet(k: string, v: string | null) {
   }
 }
 
-/** Read `?token=` (and `?mock=1`) from the URL once, persist, and strip them from the address bar. */
+/** In-memory tokens. Order of use: a pasted one, `window.__OROCHI_TOKEN__` (the Mac/iOS shell
+ * injects it at document start), the `?token=` of the page URL. */
+let pastedToken: string | null = null;
+let urlToken: string | null = null;
+
+/** `window.__OROCHI_TOKEN__` when the native shell (or the dev server) set one. */
+function injectedToken(): string | null {
+  const t = (globalThis as { __OROCHI_TOKEN__?: unknown }).__OROCHI_TOKEN__;
+  return typeof t === 'string' && t ? t : null;
+}
+
+/** The token for requests: `window.__OROCHI_TOKEN__`, else `?token=` of the page URL, else none
+ * (a token pasted into the access page wins over both, it only exists after a 401). */
+export function getToken(): string | null {
+  return pastedToken ?? injectedToken() ?? urlToken;
+}
+/** Keep a pasted token in memory only; a reload loses it (run `orochi open` again). */
+export function setToken(t: string | null) {
+  pastedToken = t;
+}
+
+/** Read `?token=` (and `?mock=1`) from the URL once and strip them from the address bar. The token
+ * stays in memory; nothing token-shaped is written to storage, and an `orochi.token` entry an older
+ * build left in localStorage is removed. */
 export function initFromUrl(): void {
+  safeSet(LEGACY_TOKEN_KEY, null);
   if (typeof location === 'undefined') return;
   const url = new URL(location.href);
   let changed = false;
   const t = url.searchParams.get('token');
   if (t) {
-    safeSet(TOKEN_KEY, t);
+    urlToken = t;
     url.searchParams.delete('token');
     changed = true;
   }
@@ -95,8 +121,11 @@ export function initFromUrl(): void {
   if (changed) history.replaceState(null, '', url.pathname + url.search + url.hash);
 }
 
-export const getToken = () => safeGet(TOKEN_KEY);
-export const setToken = (t: string | null) => safeSet(TOKEN_KEY, t);
+/** Test hook: forget the in-memory tokens. */
+export function resetTokensForTest() {
+  pastedToken = null;
+  urlToken = null;
+}
 export function isMock(): boolean {
   return import.meta.env.VITE_MOCK === '1' || safeGet(MOCK_KEY) === '1';
 }

@@ -395,9 +395,13 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         add(notificationShim)
         let profiles = (app?.profiles ?? []).map { ["name": $0.name, "kind": $0.kind] }
         add("window.__orochiHost = \(jsLiteral(["app": "macos", "profile": name, "profiles": profiles] as [String: Any]));")
-        if let o = origin, let t = token {
-            add("if (location.origin === \(jsString(o.absoluteString))) "
-                + "try { localStorage.setItem('orochi.token', \(jsString(t))) } catch (e) {}")
+        // The token only lives in memory (WebKit persists localStorage to disk): a global the web
+        // client reads, and any `orochi.token` an older build stored is removed.
+        if let o = origin {
+            var src = "if (location.origin === \(jsString(o.absoluteString))) { "
+                + "try { localStorage.removeItem('orochi.token') } catch (e) {} "
+            if let t = token { src += "window.__OROCHI_TOKEN__ = \(jsString(t)); " }
+            add(src + "}")
         }
     }
 
@@ -405,7 +409,8 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     /// Ask the CLI for this profile's URL and token. `legacy` (old CLI without `profile`) uses
     /// `orochi open --print-url`, whose URL carries `?token=`. Blocking: call off the main thread.
-    /// `refresh`: ask for a freshly minted token (`--refresh`); the page's token died with a daemon restart.
+    /// `refresh`: the page's token died with a daemon restart. Every `profile connect` mints a new
+    /// session anyway, so this only marks the call.
     static func resolve(name: String, legacy: Bool, refresh: Bool = false,
                         progress: @escaping (ConnectProgress) -> Void) -> Result<Resolved, ResolveError> {
         guard CLI.find() != nil else {
@@ -421,7 +426,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         // One JSON object per line: `progress` steps, then the result or an `error`.
         var result: [String: Any]?
         var failure: ResolveError?
-        let r = CLI.stream(["profile", "connect", name, "--json"] + (refresh ? ["--refresh"] : [])) { line in
+        let r = CLI.stream(["profile", "connect", name, "--json"]) { line in
             guard let d = line.data(using: .utf8),
                   let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
             if let p = o["progress"] as? [String: Any] {

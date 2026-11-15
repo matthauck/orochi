@@ -526,9 +526,11 @@ export function prefetchFor(it: { taskId?: string | null; pr?: PrRef | null } | 
   });
 }
 
+/** Keep a pasted token in memory (a reload loses it) and load everything again with it. */
 export function saveToken(t: string) {
   setToken(t.trim());
-  location.reload();
+  ui.unauthorized = false;
+  void refetchAll();
 }
 
 // ---------- derived helpers ----------

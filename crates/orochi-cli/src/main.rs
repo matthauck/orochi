@@ -261,7 +261,7 @@ enum ProfileCommand {
         /// Print `{"name", "url", "token"}`.
         #[arg(long)]
         json: bool,
-        /// Re-read the token over ssh instead of using the cached one.
+        /// No effect: tokens are never cached, every connect mints a fresh session.
         #[arg(long)]
         refresh: bool,
     },
@@ -663,7 +663,7 @@ fn apply_profile(cli: &Cli) -> anyhow::Result<()> {
         cli.config.as_deref(),
         &ctx.config.data_dir(),
         &p,
-        false,
+        &tunnel::client_label(if tui { "tui" } else { "cli" }),
         &mut |pr| eprintln!("orochi: {}…", pr.text),
     )?;
     std::env::set_var("OROCHI_DAEMON_URL", &c.url);
@@ -929,17 +929,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 print!("{}", orochi_tui::dump(conn, opts).await?);
                 Ok(())
             } else {
+                // A remote profile's session ends when its daemon restarts: on a 401 the TUI
+                // exits and the same profile is re-run (minting a new session), at most once
+                // per REAUTH_MIN_SECS so a daemon that keeps refusing cannot loop.
+                let now = unix_now();
+                let recent = std::env::var(REAUTH_STAMP)
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|t| now.saturating_sub(t) < REAUTH_MIN_SECS);
                 let next = orochi_tui::run(
                     conn,
                     orochi_tui::RunOpts {
                         theme,
                         mouse: !no_mouse && std::env::var_os("OROCHI_TUI_NO_MOUSE").is_none(),
+                        reauth: is_remote() && !recent,
                     },
                 )
                 .await?;
                 match next {
-                    Some(profile) => rerun_with_profile(&profile),
-                    None => Ok(()),
+                    orochi_tui::Exit::Switch(profile) => rerun_with_profile(&profile, None),
+                    orochi_tui::Exit::Reauth => rerun_with_profile(&active_profile(), Some(now)),
+                    orochi_tui::Exit::Quit => Ok(()),
                 }
             }
         }
@@ -2078,9 +2088,21 @@ fn service_install(ctx: &Ctx, print: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Unix time of the last automatic TUI re-authentication (inherited across the re-exec).
+const REAUTH_STAMP: &str = "OROCHI_TUI_REAUTH_AT";
+/// Minimum seconds between two automatic re-authentications.
+const REAUTH_MIN_SECS: u64 = 30;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Re-run this command line against another profile (the TUI's `profile.open:<name>`). Drops
 /// the connection this process exported and replaces the process.
-fn rerun_with_profile(profile: &str) -> anyhow::Result<()> {
+/// `reauth_at` (unix seconds) is passed on as the loop guard of an automatic re-run.
+fn rerun_with_profile(profile: &str, reauth_at: Option<u64>) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
     let mut args: Vec<String> = Vec::new();
     let mut it = std::env::args().skip(1);
@@ -2091,14 +2113,18 @@ fn rerun_with_profile(profile: &str) -> anyhow::Result<()> {
             args.push(a);
         }
     }
-    let err = std::process::Command::new(std::env::current_exe()?)
-        .arg("--profile")
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("--profile")
         .arg(profile)
         .args(args)
         .env_remove("OROCHI_DAEMON_URL")
         .env_remove("OROCHI_TOKEN")
         .env_remove(ACTIVE_PROFILE)
-        .exec();
+        .env_remove(REAUTH_STAMP);
+    if let Some(t) = reauth_at {
+        cmd.env(REAUTH_STAMP, t.to_string());
+    }
+    let err = cmd.exec();
     Err(anyhow::anyhow!(
         "re-running orochi with --profile {profile}: {err}"
     ))
@@ -2207,7 +2233,7 @@ async fn profile_cmd(
         ProfileCommand::Connect {
             name,
             json,
-            refresh,
+            refresh: _,
         } => {
             let profiles = tunnel::load(&config_dir)?;
             let p = chosen_profile(name.as_deref().or(cli_profile.as_deref()), &profiles)?;
@@ -2246,7 +2272,7 @@ async fn profile_cmd(
                     config.as_deref(),
                     &ctx.config.data_dir(),
                     &p,
-                    refresh,
+                    &tunnel::client_label("mac"),
                     &mut report,
                 ) {
                     Ok(c) => (c.url, c.token),

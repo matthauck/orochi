@@ -72,6 +72,19 @@ pub struct RunOpts {
     /// Capture the mouse (click to open, wheel to scroll). Costs native text selection, which
     /// still works with shift held in most terminals.
     pub mouse: bool,
+    /// Exit with [`Exit::Reauth`] when the daemon rejects the session token (remote profiles),
+    /// so the caller can mint a new session. Off: the error is only shown.
+    pub reauth: bool,
+}
+
+/// Why the interactive TUI returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exit {
+    Quit,
+    /// The user asked to switch to this profile; the caller re-runs the TUI against it.
+    Switch(String),
+    /// The session token was rejected (HTTP 401); re-run against the same profile.
+    Reauth,
 }
 
 impl Default for RunOpts {
@@ -79,6 +92,7 @@ impl Default for RunOpts {
         Self {
             theme: crate::theme::Pref::Auto,
             mouse: true,
+            reauth: false,
         }
     }
 }
@@ -92,9 +106,9 @@ fn set_mouse(on: bool) {
     };
 }
 
-/// Run the interactive TUI until the user quits. `Some(name)`: the user asked to switch to
-/// profile `name`; the caller re-runs the TUI against it.
-pub async fn run(conn: Connection, opts: RunOpts) -> anyhow::Result<Option<String>> {
+/// Run the interactive TUI until the user quits, switches profile or (`opts.reauth`) the daemon
+/// rejects the session token.
+pub async fn run(conn: Connection, opts: RunOpts) -> anyhow::Result<Exit> {
     crate::theme::init(crate::theme::mode_from_env(opts.theme));
     let env = Env::new(conn);
     let mut model = Model::new(opts_for(&env.conn));
@@ -143,16 +157,7 @@ pub async fn run(conn: Connection, opts: RunOpts) -> anyhow::Result<Option<Strin
     }
     let size = terminal.size()?;
     model.size = (size.width, size.height);
-    let result = event_loop(
-        &mut terminal,
-        &mut model,
-        &mut rx,
-        &env,
-        &tx,
-        &paused,
-        opts.mouse,
-    )
-    .await;
+    let result = event_loop(&mut terminal, &mut model, &mut rx, &env, &tx, &paused, opts).await;
     stop.store(true, Ordering::Relaxed);
     if opts.mouse {
         set_mouse(false);
@@ -168,8 +173,8 @@ async fn event_loop(
     env: &Arc<Env>,
     tx: &UnboundedSender<Msg>,
     paused: &Arc<AtomicBool>,
-    mouse: bool,
-) -> anyhow::Result<Option<String>> {
+    opts: RunOpts,
+) -> anyhow::Result<Exit> {
     draw_frame(terminal, model)?;
     let mut ticks: u64 = 0;
     while let Some(first) = rx.recv().await {
@@ -182,10 +187,13 @@ async fn event_loop(
         let only_ticks = msgs.iter().all(|m| matches!(m, Msg::Tick));
         ticks += msgs.iter().filter(|m| matches!(m, Msg::Tick)).count() as u64;
         for msg in msgs {
+            if opts.reauth && matches!(msg, Msg::Unauthorized) {
+                return Ok(Exit::Reauth);
+            }
             for fx in update::update(model, msg) {
                 match fx {
-                    Effect::Quit => return Ok(None),
-                    Effect::SwitchProfile(p) => return Ok(Some(p)),
+                    Effect::Quit => return Ok(Exit::Quit),
+                    Effect::SwitchProfile(p) => return Ok(Exit::Switch(p)),
                     Effect::OpenUrl(u) => match open_url(&u) {
                         Ok(()) => model.set_toast(format!("opened {u}"), false),
                         Err(e) => model.set_toast(format!("cannot open browser: {e}"), true),
@@ -198,7 +206,7 @@ async fn event_loop(
                     }
                     Effect::SaveDesktopNotify(on) => save_notify_pref(on),
                     Effect::OpenHelix(p) => {
-                        let note = open_helix(terminal, paused, &p, mouse).await;
+                        let note = open_helix(terminal, paused, &p, opts.mouse).await;
                         match note {
                             Ok(n) => model.set_toast(n, false),
                             Err(e) => model.set_toast(format!("helix: {e:#}"), true),
@@ -213,7 +221,7 @@ async fn event_loop(
             draw_frame(terminal, model)?;
         }
     }
-    Ok(None)
+    Ok(Exit::Quit)
 }
 
 /// Draw one frame inside a synchronized-update block (no tearing on terminals that support it).

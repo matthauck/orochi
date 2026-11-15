@@ -42,6 +42,11 @@ impl Env {
         Arc::new(Self { conn, client })
     }
 
+    /// A session token is in use (remote profile); the local socket needs none.
+    pub fn has_token(&self) -> bool {
+        !self.conn.token.is_empty()
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
         let v = self
             .client
@@ -141,7 +146,15 @@ fn snooze_body(choice: SnoozeChoice) -> Option<Value> {
 pub async fn exec(env: &Env, fx: Effect) -> Vec<Msg> {
     match run(env, fx).await {
         Ok(v) => v,
-        Err(e) => vec![Msg::Failure(format!("{e:#}"))],
+        Err(e) => {
+            let text = format!("{e:#}");
+            let mut out = Vec::new();
+            if env.has_token() && text.contains("(HTTP 401)") {
+                out.push(Msg::Unauthorized);
+            }
+            out.push(Msg::Failure(text));
+            out
+        }
     }
 }
 
@@ -697,7 +710,12 @@ pub fn spawn_events(env: Arc<Env>, tx: UnboundedSender<Msg>) -> tokio::task::Joi
         loop {
             let err = match events_once(&env, &tx).await {
                 Ok(()) => "connection closed".to_string(),
-                Err(e) => format!("{e:#}"),
+                Err(e) => {
+                    if env.has_token() && handshake_unauthorized(&e) {
+                        let _ = tx.send(Msg::Unauthorized);
+                    }
+                    format!("{e:#}")
+                }
             };
             if tx.send(Msg::Conn(Conn::Down(err))).is_err() {
                 return;
@@ -705,6 +723,15 @@ pub fn spawn_events(env: Arc<Env>, tx: UnboundedSender<Msg>) -> tokio::task::Joi
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     })
+}
+
+/// The WebSocket handshake was answered 401 (the daemon forgot our session).
+fn handshake_unauthorized(e: &anyhow::Error) -> bool {
+    use tokio_tungstenite::tungstenite::Error;
+    matches!(
+        e.downcast_ref::<Error>(),
+        Some(Error::Http(r)) if r.status().as_u16() == 401
+    )
 }
 
 async fn events_once(env: &Env, tx: &UnboundedSender<Msg>) -> anyhow::Result<()> {
@@ -762,7 +789,21 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::url_encode;
+    use super::{handshake_unauthorized, url_encode};
+
+    #[test]
+    fn only_a_401_handshake_is_unauthorized() {
+        use tokio_tungstenite::tungstenite::http::Response;
+        use tokio_tungstenite::tungstenite::Error;
+        let http = |code: u16| {
+            anyhow::Error::new(Error::Http(Box::new(
+                Response::builder().status(code).body(None).unwrap(),
+            )))
+        };
+        assert!(handshake_unauthorized(&http(401)));
+        assert!(!handshake_unauthorized(&http(502)));
+        assert!(!handshake_unauthorized(&anyhow::anyhow!("401")));
+    }
 
     #[test]
     fn rule_names_are_path_encoded() {

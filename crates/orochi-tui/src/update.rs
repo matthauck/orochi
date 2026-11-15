@@ -57,6 +57,9 @@ pub enum Msg {
     },
     Options(serde_json::Value),
     Failure(String),
+    /// The daemon rejected our session token (HTTP 401). `term::run` may exit to reconnect;
+    /// otherwise the accompanying `Failure` / `Conn::Down` shows the error.
+    Unauthorized,
     /// A rename was refused: put the old title back (unless the title has moved on since).
     RenameFailed {
         task: String,
@@ -321,6 +324,7 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
         }
         Msg::Notice(t) => m.set_toast(t, false),
         Msg::Failure(t) => m.set_toast(t, true),
+        Msg::Unauthorized => {}
         Msg::RenameFailed {
             task,
             attempted,

@@ -26,7 +26,8 @@ are (non-upgrade ones with `Connection: close`, so the browser opens a fresh con
 next request), everything else is answered locally and the connection is closed.
 
 The web view loads `http://127.0.0.1:<local port>/` with the token handed to the page at
-document start (`localStorage['orochi.token']`, only on that origin), never in the URL. The local
+document start (the in-memory global `window.__OROCHI_TOKEN__`, only on that origin; the script also
+removes an `orochi.token` an older build left in `localStorage`), never in the URL and never on disk. The local
 port is `17800 + fnv1a32(name) % 200`, the same rule as the CLI, so a host keeps its web origin and
 the web client's stored settings across launches.
 

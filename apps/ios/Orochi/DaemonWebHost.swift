@@ -119,9 +119,11 @@ final class DaemonWebHost: NSObject {
         let bridge = Bridge(profile: c.profileName, profiles: c.profileNames.map { Bridge.P(name: $0) })
         add("window.__orochiHost = \(jsLiteral(bridge));")
         let origin = jsLiteral(Self.origin(of: c.origin))
-        if let token = c.token {
-            add("if (location.origin === \(origin)) try { localStorage.setItem('orochi.token', \(jsLiteral(token))) } catch (e) {}")
-        }
+        // The token only lives in memory (WebKit persists localStorage to disk): a global the web
+        // client reads, and any `orochi.token` an older build stored is removed.
+        var tokenScript = "if (location.origin === \(origin)) { try { localStorage.removeItem('orochi.token') } catch (e) {} "
+        if let token = c.token { tokenScript += "window.__OROCHI_TOKEN__ = \(jsLiteral(token)); " }
+        add(tokenScript + "}")
         if c.mock {
             add("if (location.origin === \(origin)) try { localStorage.setItem('orochi.mock', '1') } catch (e) {}")
         }

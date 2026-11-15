@@ -20,4 +20,4 @@ pub mod update;
 pub mod usage;
 
 pub use api::Connection;
-pub use term::{dump, run, DumpOpts, RunOpts};
+pub use term::{dump, run, DumpOpts, Exit, RunOpts};
