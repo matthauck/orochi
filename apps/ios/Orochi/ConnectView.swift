@@ -25,23 +25,37 @@ struct ConnectView: View {
         model.session == .demo ? "the demo" : (model.activeProfile?.name ?? "host")
     }
 
+    /// A connect that works takes about a second: until it has run for [`slowAfter`], show only a
+    /// spinner and "Connecting". After that, the host, the current step and a Cancel button.
+    @State private var slow = false
+    private static let slowAfter: Duration = .seconds(3)
+
     private var progress: some View {
         VStack(spacing: 14) {
             ProgressView().controlSize(.large)
-            Text("Connecting to \(name)").font(.title3.weight(.semibold))
-            let step: TunnelProgress? = if case .connecting(let p?) = model.state { p } else { nil }
-            Text(step?.text ?? "Starting…")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .contentTransition(.opacity)
-                .animation(.default, value: step?.step)
-            if let step {
-                ProgressView(value: Double(step.step), total: Double(max(step.steps, 1)))
-                    .frame(maxWidth: 160)
-                    .animation(.default, value: step.step)
+            Text(slow ? "Connecting to \(name)" : "Connecting").font(.title3.weight(.semibold))
+            if slow {
+                let step: TunnelProgress? = if case .connecting(let p?) = model.state { p } else { nil }
+                Text(step?.text ?? "Starting…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.opacity)
+                    .animation(.default, value: step?.step)
+                if let step {
+                    ProgressView(value: Double(step.step), total: Double(max(step.steps, 1)))
+                        .frame(maxWidth: 160)
+                        .animation(.default, value: step.step)
+                }
             }
         }
         .multilineTextAlignment(.center)
+        .animation(.easeInOut(duration: 0.2), value: slow)
+        // Restarts each time the progress view appears (a new attempt, a retry after a failure).
+        .task {
+            slow = false
+            try? await Task.sleep(for: Self.slowAfter)
+            if !Task.isCancelled { slow = true }
+        }
     }
 
     private func failure(_ error: TunnelError) -> some View {
@@ -81,7 +95,11 @@ struct ConnectView: View {
                 Button("Hosts") { model.closeSession() }.frame(minHeight: 44)
             }
         } else {
-            Button("Cancel") { model.closeSession() }.frame(minHeight: 44)
+            // Kept in the layout (hidden) so the spinner does not jump when it appears.
+            Button("Cancel") { model.closeSession() }
+                .frame(minHeight: 44)
+                .opacity(slow ? 1 : 0)
+                .disabled(!slow)
         }
     }
 }
