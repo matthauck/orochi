@@ -508,8 +508,11 @@ async fn label_hints_and_prs_nobody_needs_only_mark_dirty() {
     let k2 = PrKey::new(&e.rt.cfg.id, "acme", "r", 2);
     e.change_action("acme", 1, Kind::PullRequest, "labeled");
     e.change_action("acme", 2, Kind::IssueComment, "created");
+    // The store is marked before the status count is published, so wait for both.
     wait_for("both dirty", || async {
-        e.state.store.pr_dirty(&k1).await.unwrap() && e.state.store.pr_dirty(&k2).await.unwrap()
+        e.state.store.pr_dirty(&k1).await.unwrap()
+            && e.state.store.pr_dirty(&k2).await.unwrap()
+            && e.rt.status().activity.dirty_prs == 2
     })
     .await;
     assert_eq!(e.details(), details, "nothing refetched");
