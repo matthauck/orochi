@@ -41,12 +41,21 @@ export interface ShowInput {
   permission: Permission | undefined;
   visibility: string;
   hasFocus: boolean;
+  /** The notification's route (`#/task/<id>`, `#/inbox`, ...). */
+  route?: string;
+  /** What the app shows now (`location.hash`). */
+  current?: string;
 }
 
-/** Notify only when enabled, allowed, and the app is not the window you are looking at. */
+/**
+ * Notify only when enabled and allowed. While the app is the focused window, skip just the one about what it
+ * shows right now: focus is a poor sign of attention (over Screen Sharing the Mac keeps the app focused while
+ * you look elsewhere), and a different task finishing is news either way.
+ */
 export function shouldShow(i: ShowInput): boolean {
   if (!i.enabled || i.permission !== 'granted') return false;
-  return i.visibility !== 'visible' || !i.hasFocus;
+  if (i.visibility !== 'visible' || !i.hasFocus) return true;
+  return !!i.route && i.route !== i.current;
 }
 
 export type Support =

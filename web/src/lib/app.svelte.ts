@@ -331,7 +331,7 @@ function showDesktopNotification(e: { kind: string; title: string; body: string;
   const N = notifyApi();
   if (!N) return;
   desktop.permission = N.permission as Permission;
-  if (!shouldShow({ enabled: desktop.enabled, permission: desktop.permission, visibility: document.visibilityState, hasFocus: document.hasFocus() })) return;
+  if (!shouldShow({ enabled: desktop.enabled, permission: desktop.permission, visibility: document.visibilityState, hasFocus: document.hasFocus(), route: e.route, current: location.hash })) return;
   try {
     const n = new N(e.title, { body: e.body, tag: notifyTag(e.kind, e.route) });
     n.onclick = () => {

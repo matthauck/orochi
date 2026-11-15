@@ -42,6 +42,11 @@ describe('desktop notification helpers', () => {
     expect(shouldShow({ ...base, visibility: 'visible', hasFocus: false })).toBe(true);
     expect(shouldShow({ ...base, visibility: 'hidden', hasFocus: true })).toBe(true);
     expect(shouldShow({ ...base, visibility: 'visible', hasFocus: true })).toBe(false);
+    // Focused: only the item on screen is skipped; anything else still notifies.
+    const focused = { ...base, visibility: 'visible', hasFocus: true };
+    expect(shouldShow({ ...focused, route: '#/task/A', current: '#/task/A' })).toBe(false);
+    expect(shouldShow({ ...focused, route: '#/task/B', current: '#/task/A' })).toBe(true);
+    expect(shouldShow({ ...focused, route: '#/inbox', current: '' })).toBe(true);
     expect(shouldShow({ ...base, enabled: false })).toBe(false);
     expect(shouldShow({ ...base, permission: 'default' })).toBe(false);
     expect(shouldShow({ ...base, permission: 'denied' })).toBe(false);
