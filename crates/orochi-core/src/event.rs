@@ -5,6 +5,10 @@ use crate::model::*;
 use crate::transcript::TranscriptEntry;
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 /// JSON: `{ "type": "task_updated", ... }` (internally tagged, snake_case).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -185,6 +189,10 @@ pub struct TaskView {
     /// happens or when a message is sent. Omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_resume_at: Option<crate::Timestamp>,
+    /// Whether a turn a usage limit stopped is continued once the window resets: the task's
+    /// own `auto_resume`, else the config's `auto_resume_on_limit`.
+    #[serde(default = "default_true")]
+    pub auto_resume_on_limit: bool,
     /// Set while the task's first session is being prepared; omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting: Option<StartPhase>,

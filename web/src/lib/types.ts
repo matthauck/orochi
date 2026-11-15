@@ -113,6 +113,10 @@ export interface TaskView {
   waiting_on?: 'ci' | null;
   /** A usage limit stopped the turn: when orochi next checks for the reset and resumes it (docs/api.md). */
   limit_resume_at?: string | null;
+  /** The task's own auto-resume override (omitted = the config default). */
+  auto_resume?: boolean;
+  /** Effective: continue a turn a usage limit stopped once the window resets. */
+  auto_resume_on_limit?: boolean;
   starting?: StartPhase | null;
   // M3 (docs/api-m3.md)
   snoozed_until: string | null;

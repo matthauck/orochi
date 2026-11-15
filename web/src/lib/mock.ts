@@ -830,7 +830,17 @@ export function createMockApi(): Api {
     async options() { return structuredClone(MOCK_OPTIONS); },
     async updateTaskSettings(tid, body) {
       const t = get(tid);
-      const { title, ...rest } = body;
+      const { title, auto_resume, ...rest } = body;
+      if (auto_resume !== undefined) {
+        if (auto_resume === null) delete t.auto_resume;
+        else t.auto_resume = auto_resume;
+        t.auto_resume_on_limit = auto_resume ?? true;
+        if (auto_resume === false) delete t.limit_resume_at;
+        if (title === undefined && !Object.keys(rest).length) {
+          setTask(tid, {});
+          return { ...t };
+        }
+      }
       let newTitle: string | undefined;
       if (title !== undefined) {
         const c = cleanTitle(String(title));

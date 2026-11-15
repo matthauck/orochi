@@ -155,6 +155,10 @@ pub struct Task {
     /// Effort requested for this task (`None` = config / claude default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Continue after a Pro/Max usage limit resets (`None` = the config's
+    /// `auto_resume_on_limit`). The effective value is `TaskView.auto_resume_on_limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_resume: Option<bool>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     /// Set when the user marks the task done (slot released).

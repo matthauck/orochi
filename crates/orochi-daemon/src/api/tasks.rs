@@ -106,8 +106,17 @@ where
     Option::<String>::deserialize(d).map(Some)
 }
 
+fn double_option_bool<'de, D>(d: D) -> Result<Option<Option<bool>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<bool>::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 struct SettingsReq {
+    #[serde(default, deserialize_with = "double_option_bool")]
+    auto_resume: Option<Option<bool>>,
     #[serde(default, deserialize_with = "double_option")]
     permission_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
@@ -118,7 +127,8 @@ struct SettingsReq {
     title: Option<String>,
 }
 
-/// `PATCH /api/tasks/:id`: change title / permission mode / model / effort (`null` = back to default).
+/// `PATCH /api/tasks/:id`: change title / permission mode / model / effort / auto_resume
+/// (`null` = back to default).
 pub async fn patch_settings(
     State(s): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -128,6 +138,9 @@ pub async fn patch_settings(
     let req: SettingsReq = parse_body(&body)?;
     if caller.is_mobile() && req.permission_mode.is_some() {
         return Err(ApiError::mobile_denied("changing the permission mode"));
+    }
+    if let Some(v) = req.auto_resume {
+        s.set_task_auto_resume(&TaskId(id.clone()), v).await?;
     }
     let view = s
         .update_task_settings(

@@ -59,6 +59,8 @@ pub struct TaskPatch {
     pub permission_mode: Option<Option<String>>,
     pub model: Option<Option<String>>,
     pub effort: Option<Option<String>>,
+    /// Per-task `auto_resume_on_limit` override (`Some(None)` = back to the default).
+    pub auto_resume: Option<Option<bool>>,
 }
 
 impl Store {
@@ -149,6 +151,7 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
         permission_mode: r.try_get("permission_mode")?,
         model: r.try_get("model")?,
         effort: r.try_get("effort")?,
+        auto_resume: r.try_get::<Option<i64>, _>("auto_resume")?.map(|v| v != 0),
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
         updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
         done_at: parse_ts_opt(r.try_get("done_at")?)?,
@@ -331,6 +334,9 @@ fn view_from_row(
             starting,
             waiting_on,
             limit_resume_at: None,
+            auto_resume_on_limit: task
+                .auto_resume
+                .unwrap_or_else(|| cfg.is_none_or(|c| c.auto_resume_on_limit)),
             usage: TaskUsage::new(
                 &Usage {
                     input_tokens: r.try_get::<i64, _>("u_input")? as u64,
@@ -420,6 +426,7 @@ impl Store {
                permission_mode = CASE WHEN ?17 THEN ?18 ELSE permission_mode END,
                model         = CASE WHEN ?19 THEN ?20 ELSE model END,
                effort        = CASE WHEN ?21 THEN ?22 ELSE effort END,
+               auto_resume   = CASE WHEN ?27 THEN ?28 ELSE auto_resume END,
                updated_at    = ?23
              WHERE id = ?24 RETURNING *",
         )
@@ -449,6 +456,8 @@ impl Store {
         .bind(id.as_str())
         .bind(p.archived_at.is_some())
         .bind(p.archived_at.flatten().map(|t| ts(&t)))
+        .bind(p.auto_resume.is_some())
+        .bind(p.auto_resume.flatten().map(i64::from))
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref()

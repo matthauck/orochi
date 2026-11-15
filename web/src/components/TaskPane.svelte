@@ -2,7 +2,7 @@
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { safeHref } from '../lib/format';
-  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, finishing, pendingComments, prForTask, prLabel, setTab, store, toast, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, prLabel, setTab, store, toast, ui } from '../lib/app.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
   import { taskHeadStatus } from '../lib/headmeta';
   import UsageMeter from './UsageMeter.svelte';
@@ -77,6 +77,8 @@
     const t = setInterval(() => (limitNow = Date.now()), 30_000);
     return () => clearInterval(t);
   });
+  // Only a Pro/Max subscription has limits to resume after (the daemon has seen them reported).
+  const onPlan = $derived(!!(store.usage?.limits?.five_hour || store.usage?.limits?.seven_day));
   const limitChip = $derived(task && !task.done_at ? limitResumeText(task.limit_resume_at, store.usage?.limits, limitNow) : null);
   /** Jump to the running subagents / background tasks in the transcript. */
   async function showSubWork() {
@@ -223,6 +225,12 @@
                 <button class="chip" class:auto={risk === 'auto'} class:danger={risk === 'dangerous'} class:own={eff[f].source === 'task'}
                   disabled={!!task.done_at} title={chipTitle(f, eff[f])} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
               {/each}
+              {#if onPlan}
+                {@const on = task.auto_resume_on_limit !== false}
+                <button class="chip resume" class:off={!on} class:own={task.auto_resume !== undefined} disabled={!!task.done_at} aria-pressed={on}
+                  title={on ? 'Auto-resume is on: if a Pro/Max usage limit stops the agent, orochi tells it to continue once the window resets, even while you are away. Click to turn it off for this task.' : 'Auto-resume is off: a usage limit leaves this task stopped until you send a message. Click to turn it on.'}
+                  onclick={() => setAutoResume(task.id, !on)}>{on ? 'auto-resume' : 'no auto-resume'}</button>
+              {/if}
             </span>
           {/if}
         </div>
@@ -332,6 +340,7 @@
   .chip.own { color: var(--fg); }
   .chip.auto { color: var(--accent); font-weight: 600; }
   .chip.danger { color: var(--err); font-weight: 700; }
+  .chip.resume.off { color: var(--fg-faint); }
   .toggle, .usageNarrow { display: none; }
   .actions { display: flex; gap: var(--sp-2); align-items: center; }
   .actions button.done { background: var(--ok-soft); color: var(--ok); }

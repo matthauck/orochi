@@ -6305,30 +6305,33 @@ async fn set_status_after_the_stop_hook_nudge_keeps_the_reply() {
 }
 
 /// A turn a usage limit stopped schedules an auto-resume check (capped at 30 minutes when the
-/// reset is further off); sending a message cancels it.
+/// reset is further off); sending a message cancels it, and so does turning it off on the task.
 #[tokio::test]
 async fn usage_limit_schedules_auto_resume_and_a_message_cancels_it() {
     use orochi_core::{LimitWindow, PlanLimits, Usage};
     let now = orochi_core::now();
-    let fake = FakeHarness::scripted(vec![vec![
-        HarnessEvent::RateLimits(PlanLimits {
-            five_hour: Some(LimitWindow {
-                utilization: 1.0,
-                resets_at: now + chrono::Duration::hours(3),
-                status: "rejected".into(),
+    let limited = || {
+        vec![
+            HarnessEvent::RateLimits(PlanLimits {
+                five_hour: Some(LimitWindow {
+                    utilization: 1.0,
+                    resets_at: now + chrono::Duration::hours(3),
+                    status: "rejected".into(),
+                }),
+                seven_day: None,
+                using_overage: false,
+                updated_at: now,
             }),
-            seven_day: None,
-            using_overage: false,
-            updated_at: now,
-        }),
-        HarnessEvent::Error {
-            message: "5-hour limit reached ∙ resets 6pm".into(),
-        },
-        HarnessEvent::TurnEnd {
-            stop_reason: "end_turn".into(),
-            usage: Usage::default(),
-        },
-    ]]);
+            HarnessEvent::Error {
+                message: "5-hour limit reached ∙ resets 6pm".into(),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ]
+    };
+    let fake = FakeHarness::scripted(vec![limited(), limited()]);
     let e = setup_with(fake, 1).await;
     let repo = e.add_repo().await;
     let t = e
@@ -6357,4 +6360,35 @@ async fn usage_limit_schedules_auto_resume_and_a_message_cancels_it() {
     assert_eq!(st, 202);
     let v = e.task(&tid).await;
     assert!(v.get("limit_resume_at").is_none(), "{v}");
+    assert_eq!(v["auto_resume_on_limit"], true);
+
+    // That message hits the limit again: scheduled again. Turning it off on the task cancels
+    // it; the session is not recycled (it is not a claude flag).
+    wait_for("the second limit resume", || async {
+        e.task(&tid).await["limit_resume_at"].is_string()
+    })
+    .await;
+    let started = e.fake.started();
+    let (st, v) = e
+        .req(
+            "PATCH",
+            &format!("/api/tasks/{tid}"),
+            Some(json!({"auto_resume": false})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["auto_resume"], false);
+    assert_eq!(v["auto_resume_on_limit"], false);
+    assert!(v.get("limit_resume_at").is_none(), "{v}");
+    assert_eq!(e.fake.started(), started);
+    // `null` goes back to the config default.
+    let (_, v) = e
+        .req(
+            "PATCH",
+            &format!("/api/tasks/{tid}"),
+            Some(json!({"auto_resume": null})),
+        )
+        .await;
+    assert!(v.get("auto_resume").is_none(), "{v}");
+    assert_eq!(v["auto_resume_on_limit"], true);
 }

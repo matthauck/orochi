@@ -1426,6 +1426,16 @@ export async function setTaskSetting(taskId: string, field: SettingField, value:
   return t;
 }
 
+/** Turn continuing after a usage limit on or off for a task (applies at once; not a claude flag). */
+export async function setAutoResume(taskId: string, on: boolean) {
+  const t = await guard(api.updateTaskSettings(taskId, { auto_resume: on }));
+  if (t) {
+    store.tasks[t.id] = t;
+    toast(on ? 'Continues by itself after a usage limit resets' : 'Stays stopped after a usage limit');
+  }
+  return t;
+}
+
 // ---------- archive / delete ----------
 /** The task archive / delete act on: list cursor, else the open task. */
 export function targetTaskId(): string | null {

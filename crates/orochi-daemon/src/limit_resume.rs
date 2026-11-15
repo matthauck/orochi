@@ -1,4 +1,5 @@
-//! Auto-resume after a subscription usage limit (`auto_resume_on_limit`, on by default).
+//! Auto-resume after a subscription usage limit (`auto_resume_on_limit`, on by default;
+//! per task with `PATCH /api/tasks/:id {"auto_resume": bool | null}`).
 //!
 //! When claude fails a turn with a Pro/Max usage-limit error, the task gets a pending check
 //! (`TaskView.limit_resume_at`). At that time orochi looks at the stored plan limits: while a
@@ -25,19 +26,51 @@ impl AppState {
         task_id: &TaskId,
         hint: Option<Timestamp>,
     ) {
-        if !self.config().auto_resume_on_limit {
-            return;
-        }
         let state = self.clone();
         let task_id = task_id.clone();
-        tokio::spawn(async move { state.limit_resume_loop(task_id, hint).await });
+        tokio::spawn(async move {
+            if state.auto_resume_enabled(&task_id).await {
+                state.limit_resume_loop(task_id, hint).await;
+            }
+        });
     }
 
-    /// Cancel the task's pending auto-resume (a message was sent, the task ended).
+    /// The task's own `auto_resume`, else the config's `auto_resume_on_limit`.
+    async fn auto_resume_enabled(&self, task_id: &TaskId) -> bool {
+        match self.store.get_task(task_id).await {
+            Ok(t) => t
+                .auto_resume
+                .unwrap_or_else(|| self.config().auto_resume_on_limit),
+            Err(_) => false,
+        }
+    }
+
+    /// Cancel the task's pending auto-resume (a message was sent, the task ended, it was
+    /// turned off).
     pub(crate) async fn cancel_limit_resume(&self, task_id: &TaskId) {
         if self.store.clear_limit_resume(task_id) {
             self.emit_task_updated_quiet(task_id).await;
         }
+    }
+
+    /// `PATCH /api/tasks/:id` `auto_resume`: set (or with `None` clear back to the config
+    /// default) the task's override. Turning it off cancels a pending resume. Not a claude
+    /// flag, so the session is left alone.
+    pub(crate) async fn set_task_auto_resume(
+        &self,
+        task_id: &TaskId,
+        value: Option<bool>,
+    ) -> crate::error::ApiResult<()> {
+        let patch = orochi_store::TaskPatch {
+            auto_resume: Some(value),
+            ..Default::default()
+        };
+        self.store.update_task(task_id, &patch).await?;
+        if !self.auto_resume_enabled(task_id).await {
+            self.store.clear_limit_resume(task_id);
+        }
+        self.emit_task_updated_quiet(task_id).await;
+        Ok(())
     }
 
     /// The reset the stored plan limits (or the error) point at, if a window is exhausted.
@@ -72,6 +105,10 @@ impl AppState {
             }
         }
         self.store.clear_limit_resume(&task_id);
+        if !self.auto_resume_enabled(&task_id).await {
+            self.emit_task_updated_quiet(&task_id).await;
+            return;
+        }
         match self.store.get_task(&task_id).await {
             Ok(t) if t.done_at.is_none() && t.archived_at.is_none() => {}
             _ => {
