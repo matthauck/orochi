@@ -20,6 +20,7 @@
   import PrTable from './PrTable.svelte';
   import { tick } from 'svelte';
   import { subworkSummary } from '../lib/subwork';
+  import { limitResumeText } from '../lib/limits';
   import { inPlanMode } from '../lib/planmode';
   import { copyText } from '../lib/clipboard';
 
@@ -68,6 +69,15 @@
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished = true; cancelRename(); }
   }
   const subSummary = $derived(task ? subworkSummary(task.activity) : null);
+  // A usage limit stopped the turn: when orochi resumes it (ticks while pending).
+  let limitNow = $state(Date.now());
+  $effect(() => {
+    if (!task?.limit_resume_at) return;
+    limitNow = Date.now();
+    const t = setInterval(() => (limitNow = Date.now()), 30_000);
+    return () => clearInterval(t);
+  });
+  const limitChip = $derived(task && !task.done_at ? limitResumeText(task.limit_resume_at, store.usage?.limits, limitNow) : null);
   /** Jump to the running subagents / background tasks in the transcript. */
   async function showSubWork() {
     if (ui.tab !== 'transcript') {
@@ -99,7 +109,7 @@
 
 {#snippet head(title: string, sub: string, mono = false)}
   <div class="head">
-    <button class="ghost back" onclick={closePane} aria-label="Back to list">‹</button>
+    <button class="ghost back" onclick={closePane} aria-label="Back to list"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 2.5-5.5 5.5 5.5 5.5" /></svg></button>
     <div class="titles"><h1 class="title">{title}</h1><div class="sub"><span class:mono>{sub}</span></div></div>
   </div>
 {/snippet}
@@ -157,7 +167,7 @@
 {:else}
   <div class="wrap" class:focus={ui.focus === 'pane'}>
     <div class="head tall" class:open={detailsOpen}>
-      <button class="ghost back" onclick={closePane} aria-label="Back to list">‹</button>
+      <button class="ghost back" onclick={closePane} aria-label="Back to list"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 2.5-5.5 5.5 5.5 5.5" /></svg></button>
       <div class="main">
         <div class="r1">
           {#if editing}
@@ -201,6 +211,7 @@
           {#if planning}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
           <span class="usageNarrow"><UsageMeter usage={task.usage} /></span>
           {#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}
+          {#if limitChip}<span class="limitchip" title="A usage limit stopped the agent's turn. orochi tells it to continue once the window resets (checked at least every 30 minutes). Sending a message cancels this.">{limitChip}</span>{/if}
           <span>{task.repo_name}</span>
           {#if task.branch}<span class="branch"><span class="mono" title={task.branch}>{task.branch}</span><button type="button" class="copy" class:copied={copiedBranch === task.branch} onclick={() => copyBranch(task.branch!)} title={copiedBranch === task.branch ? 'Copied' : 'Copy branch name'} aria-label={copiedBranch === task.branch ? 'Branch name copied' : 'Copy branch name'}>{#if copiedBranch === task.branch}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>{:else}<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7" /></svg>{/if}</button></span>{/if}
           {#if task.slot_name}<span>slot {task.slot_name}</span>{:else if !task.done_at}<span title="Working at the clone root; the agent takes a worktree (EnterWorktree) when it starts changing files">no worktree yet</span>{/if}
@@ -262,7 +273,8 @@
   .wrap.focus { box-shadow: inset 0 2px 0 var(--accent); }
   .head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4) var(--sp-1); background: var(--bg-elev); }
   .head.tall { align-items: flex-start; padding-bottom: var(--sp-2); }
-  .back { display: none; font-size: 22px; padding: 0 var(--sp-2); line-height: 1; }
+  .back { display: none; font-size: 22px; padding: 0 var(--sp-2); line-height: 1; color: var(--accent); }
+  .back svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .back.prback { font-size: var(--fs-sm); padding: var(--sp-1) var(--sp-3); text-align: left; align-self: flex-start; }
   .titles, .main { flex: 1; min-width: 0; }
   .r1 { display: flex; align-items: center; gap: var(--sp-4); }
@@ -290,6 +302,7 @@
   .meta > .planchip::before { content: none !important; }
   .planchip svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
   .subchip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); border: 0; background: var(--accent-soft); color: var(--accent); }
+  .limitchip { display: inline-flex; align-items: center; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); background: var(--warn-soft); color: var(--warn); font-variant-numeric: tabular-nums; }
   .subchip:hover { background: color-mix(in srgb, var(--accent) 18%, var(--bg-elev)); }
   .subchip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: subpulse 1.2s ease-in-out infinite; }
   @keyframes subpulse { 50% { opacity: 0.3; } }
@@ -341,9 +354,10 @@
   .empty .hint { margin: 0; color: var(--fg-faint); font-size: var(--fs-sm); }
   .placeholder { padding: var(--sp-5); color: var(--fg-dim); max-width: var(--measure); }
   @media (max-width: 800px) {
-    /* A full 44x44 target (padding, not a bigger glyph), flush with the left edge (the head's own padding carries the safe-area inset). */
-    .back { display: grid; place-items: center; box-sizing: border-box; width: 44px; height: 44px; min-width: 44px; margin: 0 0 0 calc(-1 * var(--sp-3)); font-size: 24px; padding: 0 0 2px; }
-    .back.prback { font-size: var(--fs-base); min-width: 0; margin: 0; }
+    /* A wide target (52x48) with a bold chevron, flush with the left edge (the head's own padding carries the safe-area inset). */
+    .back { display: grid; place-items: center; box-sizing: border-box; width: 52px; height: 48px; min-width: 52px; margin: 0 calc(-1 * var(--sp-2)) 0 calc(-1 * var(--sp-3)); padding: 0; border-radius: var(--r); }
+    .back:active { background: var(--ctl); }
+    .back.prback { font-size: var(--fs-base); font-weight: 600; width: auto; min-width: 0; height: 44px; margin: 0; padding: 0 var(--sp-3); }
     .head { padding-left: max(var(--sp-3), env(safe-area-inset-left)); padding-right: max(var(--sp-3), env(safe-area-inset-right)); }
     .tabs { padding: 0; }
     .tabs button { min-height: 44px; font-size: var(--fs-base); }

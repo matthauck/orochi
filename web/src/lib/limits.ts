@@ -61,3 +61,58 @@ export function limitsTitle(u: UsageResponse | null, nowMs: number): string {
   }
   return lines.join('\n');
 }
+
+export interface LimitRow {
+  label: string;
+  view: WindowView;
+  /** `resets in 2h 05m`, or `reset` once it rolled over. */
+  when: string;
+  /** Wall-clock reset time, `3:00 PM` (with the weekday when it is not today). */
+  at: string;
+}
+
+/** What the gauge's click-open panel lists: one row per reported window, then the notes. */
+export function limitsDetail(u: UsageResponse | null, nowMs: number): { rows: LimitRow[]; notes: string[] } {
+  const l = u?.limits;
+  const rows: LimitRow[] = [];
+  for (const [label, w] of [['5-hour session', l?.five_hour], ['Week', l?.seven_day]] as const) {
+    const view = windowView(w, nowMs);
+    if (!view) continue;
+    const d = new Date(view.resetsAt);
+    const sameDay = d.toDateString() === new Date(nowMs).toDateString();
+    const at = d.toLocaleString(undefined, sameDay ? { hour: 'numeric', minute: '2-digit' } : { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    rows.push({ label, view, when: view.reset ? 'reset' : `resets in ${formatUntil(view.resetsAt, nowMs)}`, at });
+  }
+  const notes: string[] = [];
+  if (l?.using_overage) notes.push('Using overage credits');
+  if (u) {
+    const today = u.days.find((d) => d.date === utcDay(nowMs))?.cost_usd ?? 0;
+    const month = u.days.reduce((a, d) => a + d.cost_usd, 0);
+    notes.push(`API-equivalent cost: ${formatCost(today)} today, ${formatCost(month)} in 30 days`);
+  }
+  return { rows, notes };
+}
+
+/** The latest future reset among windows claude reports exhausted (`rejected` or full), else null. Mirrors `PlanLimits::blocked_until`. */
+export function blockedUntil(l: PlanLimits | null | undefined, nowMs: number): number | null {
+  let best: number | null = null;
+  for (const w of [l?.five_hour, l?.seven_day]) {
+    if (!w) continue;
+    const t = Date.parse(w.resets_at);
+    if (Number.isFinite(t) && t > nowMs && (w.status === 'rejected' || w.utilization >= 1) && (best === null || t > best)) best = t;
+  }
+  return best;
+}
+
+/**
+ * Chip text for a task a usage limit stopped (`TaskView.limit_resume_at`): when it resumes, from the window's reset
+ * when that is later than the next check (checks run at most 30 min apart), else the check. Null when none is pending.
+ */
+export function limitResumeText(resumeAt: string | null | undefined, limits: PlanLimits | null | undefined, nowMs: number): string | null {
+  if (!resumeAt) return null;
+  const check = Date.parse(resumeAt);
+  if (!Number.isFinite(check)) return null;
+  const reset = blockedUntil(limits, nowMs);
+  const at = reset !== null && reset > check ? reset : check;
+  return at > nowMs ? `Usage limit · resumes in ${formatUntil(at, nowMs)}` : 'Usage limit · resuming…';
+}

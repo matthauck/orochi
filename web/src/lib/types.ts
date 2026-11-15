@@ -111,6 +111,8 @@ export interface TaskView {
   /** Set while the first session is being prepared; omitted otherwise (docs/api.md). */
   /** What the running agent is blocked on: `ci` while it waits in the ci_status tool. */
   waiting_on?: 'ci' | null;
+  /** A usage limit stopped the turn: when orochi next checks for the reset and resumes it (docs/api.md). */
+  limit_resume_at?: string | null;
   starting?: StartPhase | null;
   // M3 (docs/api-m3.md)
   snoozed_until: string | null;

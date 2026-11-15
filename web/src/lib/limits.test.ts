@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatUntil, limitsTitle, windowView } from './limits';
+import { blockedUntil, formatUntil, limitResumeText, limitsDetail, limitsTitle, windowView } from './limits';
 import type { UsageResponse } from './types';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
@@ -43,5 +43,35 @@ describe('limitsTitle', () => {
       'Weekly window: 50% used, resets in 3d 0h',
       'API-equivalent cost: $1.50 today, $3.50 in 30 days',
     ]);
+  });
+});
+
+describe('limitsDetail', () => {
+  it('has a row per reported window and the notes', () => {
+    const u: UsageResponse = {
+      days: [],
+      total: z,
+      limits: { five_hour: win(0.16, '2026-11-14T14:05:00Z'), seven_day: null, using_overage: true, updated_at: '' },
+    };
+    const d = limitsDetail(u, NOW);
+    expect(d.rows.map((r) => [r.label, r.view.pct, r.when])).toEqual([['5-hour session', 16, 'resets in 2h 05m']]);
+    expect(d.notes[0]).toBe('Using overage credits');
+  });
+});
+
+describe('limit auto-resume', () => {
+  const rejected = (resets: string) => ({ ...win(0.4, resets), status: 'rejected' });
+  it('blockedUntil takes exhausted future windows only', () => {
+    const l = { five_hour: win(1, '2026-11-14T13:00:00Z'), seven_day: rejected('2026-11-15T12:00:00Z'), using_overage: false, updated_at: '' };
+    expect(blockedUntil(l, NOW)).toBe(Date.parse('2026-11-15T12:00:00Z'));
+    expect(blockedUntil({ ...l, seven_day: win(0.5, '2026-11-15T12:00:00Z') }, NOW)).toBe(Date.parse('2026-11-14T13:00:00Z'));
+    expect(blockedUntil(l, Date.parse('2026-11-16T00:00:00Z'))).toBeNull();
+  });
+  it('shows the reset when it is later than the next check', () => {
+    const l = { five_hour: rejected('2026-11-14T14:05:00Z'), seven_day: null, using_overage: false, updated_at: '' };
+    expect(limitResumeText('2026-11-14T12:30:00Z', l, NOW)).toBe('Usage limit · resumes in 2h 05m');
+    expect(limitResumeText('2026-11-14T12:30:00Z', null, NOW)).toBe('Usage limit · resumes in 30m');
+    expect(limitResumeText('2026-11-14T11:59:00Z', null, NOW)).toBe('Usage limit · resuming…');
+    expect(limitResumeText(null, l, NOW)).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { store } from '../lib/app.svelte';
-  import { limitsTitle, windowView } from '../lib/limits';
+  import { limitsDetail, limitsTitle, windowView } from '../lib/limits';
 
   // Re-evaluate every 30s so a window that rolled over reads empty without a new report.
   let nowMs = $state(Date.now());
@@ -12,6 +12,7 @@
   const five = $derived(windowView(store.usage?.limits?.five_hour, nowMs));
   const week = $derived(windowView(store.usage?.limits?.seven_day, nowMs));
   const title = $derived(limitsTitle(store.usage, nowMs));
+  const detail = $derived(limitsDetail(store.usage, nowMs));
 
   // Concentric rings in one 24x24 box: the week outside, the current 5-hour session inside. Each arc fills
   // clockwise from 12 o'clock as its window fills.
@@ -21,24 +22,70 @@
       { v: five, r: 6.5 },
     ].map(({ v, r }) => ({ v, r, c: 2 * Math.PI * r })),
   );
+
+  // A click opens the details at once (the native tooltip waits for a hover delay, and touch has none).
+  let open = $state(false);
+  let root: HTMLElement | undefined = $state();
+  // Fixed, placed under the gauge and kept on screen (the gauge sits at the left edge on phones).
+  let pos = $state({ top: 0, left: 0 });
+  const POP_W = 260;
+  function toggle() {
+    open = !open;
+    if (!open || !root) return;
+    nowMs = Date.now();
+    const r = root.getBoundingClientRect();
+    pos = { top: r.bottom + 6, left: Math.max(8, Math.min(r.right - POP_W, window.innerWidth - POP_W - 8)) };
+  }
+  // Anything scrolling would leave the fixed panel behind: close it.
+  $effect(() => {
+    if (!open) return;
+    const close = () => (open = false);
+    window.addEventListener('scroll', close, true);
+    return () => window.removeEventListener('scroll', close, true);
+  });
+  function onWindowPointer(e: PointerEvent) {
+    if (open && root && !root.contains(e.target as Node)) open = false;
+  }
+  function onKey(e: KeyboardEvent) {
+    if (open && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); open = false; }
+  }
 </script>
 
+<svelte:window onpointerdown={onWindowPointer} onresize={() => (open = false)} />
+
 {#if five || week}
-  <span class="lg" role="img" aria-label={title} {title}>
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      {#each rings as g (g.r)}
-        <circle class="track" cx="12" cy="12" r={g.r} />
-        {#if g.v}
-          <circle class="arc {g.v.level}" cx="12" cy="12" r={g.r} stroke-dasharray="{(g.c * g.v.pct) / 100} {g.c}" transform="rotate(-90 12 12)" />
-        {/if}
-      {/each}
-    </svg>
-    {#if five}<b class={five.level}>{five.pct}%</b>{/if}
+  <span class="wrap" bind:this={root}>
+    <button type="button" class="lg" aria-label={title} title={open ? undefined : title} aria-expanded={open} onclick={toggle} onkeydown={onKey}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        {#each rings as g (g.r)}
+          <circle class="track" cx="12" cy="12" r={g.r} />
+          {#if g.v}
+            <circle class="arc {g.v.level}" cx="12" cy="12" r={g.r} stroke-dasharray="{(g.c * g.v.pct) / 100} {g.c}" transform="rotate(-90 12 12)" />
+          {/if}
+        {/each}
+      </svg>
+      {#if five}<b class={five.level}>{five.pct}%</b>{/if}
+    </button>
+    {#if open}
+      <div class="pop" role="dialog" aria-label="Plan usage limits" style="top: {pos.top}px; left: {pos.left}px; width: {POP_W}px">
+        <div class="ph">Plan usage</div>
+        {#each detail.rows as r (r.label)}
+          <div class="row">
+            <div class="rl"><span>{r.label}</span><b class={r.view.level}>{r.view.pct}%</b></div>
+            <div class="bar"><i class={r.view.level} style="width: {r.view.pct}%"></i></div>
+            <div class="rw">{r.when}{#if !r.view.reset} · {r.at}{/if}</div>
+          </div>
+        {/each}
+        {#each detail.notes as n (n)}<div class="note">{n}</div>{/each}
+      </div>
+    {/if}
   </span>
 {/if}
 
 <style>
-  .lg { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-size: var(--fs-xs); color: var(--fg-dim); cursor: default; white-space: nowrap; }
+  .wrap { position: relative; display: inline-flex; }
+  .lg { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font: inherit; font-size: var(--fs-xs); color: var(--fg-dim); white-space: nowrap; background: none; border: 0; border-radius: var(--r); cursor: pointer; }
+  .lg:hover, .lg[aria-expanded='true'] { background: var(--ctl); }
   svg { width: 28px; height: 28px; }
   circle { fill: none; stroke-width: 2.4; }
   .track { stroke: var(--fg-faint); opacity: 0.35; }
@@ -49,4 +96,14 @@
   b { font-weight: 650; color: var(--fg); font-variant-numeric: tabular-nums; }
   b.warn { color: var(--warn); }
   b.err { color: var(--err); }
+  .pop { position: fixed; z-index: 50; padding: var(--sp-3); background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); font-size: var(--fs-sm); color: var(--fg); white-space: normal; text-align: left; }
+  .ph { font-weight: 650; margin-bottom: var(--sp-2); }
+  .row { margin-bottom: var(--sp-3); }
+  .rl { display: flex; justify-content: space-between; align-items: baseline; }
+  .bar { height: 5px; margin: 4px 0 3px; border-radius: 3px; background: var(--bg-sunk); box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .bar i.warn { background: var(--warn); }
+  .bar i.err { background: var(--err); }
+  .rw { font-size: var(--fs-xs); color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+  .note { font-size: var(--fs-xs); color: var(--fg-dim); margin-top: 2px; }
 </style>

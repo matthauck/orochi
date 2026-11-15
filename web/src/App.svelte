@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { closeFind, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { closeFind, closePane, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { editProfiles, hostApp, hostProfile } from './lib/host';
   import { activeScopes, bindings, inDomFindView, REGISTRY, shortLabel } from './lib/commands';
   import { isTextFieldCtrlKey } from './lib/lineedit';
@@ -152,6 +152,11 @@
   // ---- resizable list column ----
   const MIN_W = 260;
   let listEl: HTMLElement | undefined = $state();
+  /** The profile chip: back to this daemon's list (closing any open task); at the list already, to its top. */
+  function goHome() {
+    if (ui.mobilePane || ui.taskId || ui.prRef) closePane();
+    else listEl?.querySelector<HTMLElement>('[data-list-scroll]')?.scrollTo({ top: 0, behavior: 'smooth' });
+  }
   let dragging = $state(false);
   const maxW = () => Math.max(MIN_W, Math.floor(window.innerWidth * 0.6));
   const clampW = (w: number) => Math.round(Math.max(MIN_W, Math.min(maxW(), w)));
@@ -205,8 +210,12 @@
   style:--list-w={ui.listW ? `min(${ui.listW}px, 60vw)` : undefined}>
   <header class="topbar">
     {#if hostApp() === 'ios' && hostProfile()}
-      <button class="ghost host-chip" onclick={editProfiles} title="Back to the host list" aria-label={`Host ${hostProfile()}. Back to the host list`}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg><span>{hostProfile()}</span>
+      <!-- The profile name is this daemon's home (its list); the icon next to it leaves for the host list. -->
+      <button class="ghost host-hosts" onclick={editProfiles} title="All hosts" aria-label="All hosts">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="4.5" rx="1.2" /><rect x="2" y="9" width="12" height="4.5" rx="1.2" /><path d="M4.5 4.75h.01M4.5 11.25h.01" /></svg>
+      </button>
+      <button class="ghost host-chip" onclick={goHome} title={`${hostProfile()} home`} aria-label={`${hostProfile()} home`}>
+        <span>{hostProfile()}</span>
       </button>
     {/if}
     <button class="ghost sidebar-toggle" class:on={!ui.listHidden} onclick={() => setListHidden(!ui.listHidden)}
@@ -303,9 +312,10 @@
   .sidebar-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
   .sidebar-toggle svg .fill { fill: currentColor; stroke: none; opacity: 0.35; }
   .sidebar-toggle:hover { color: var(--fg-title); }
-  .host-chip { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; max-width: 9.5rem; padding: 0 var(--sp-2) 0 2px; margin-left: -4px; color: var(--accent); font-weight: 600; }
+  .host-chip { display: inline-flex; align-items: center; min-height: 44px; max-width: 9.5rem; padding: 0 var(--sp-2); color: var(--accent); font-weight: 600; }
   .host-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .host-chip svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .host-hosts { display: grid; place-items: center; width: 40px; min-height: 44px; padding: 0; margin-left: -6px; color: var(--fg-dim); }
+  .host-hosts svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .logo { font-weight: 650; font-size: var(--fs-md); letter-spacing: 0.02em; color: var(--fg-title); margin-right: var(--sp-1); }
   .conn { width: 7px; height: 7px; border-radius: 50%; background: var(--err); }
   .conn.ok { background: var(--ok); }
