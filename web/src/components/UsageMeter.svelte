@@ -25,7 +25,7 @@
       </span>
     {/if}
     {#if plan}
-      <LimitsGauge />
+      <LimitsGauge taskCost={usage?.cost_usd} />
     {:else if usage && spent}
       <span class="cost" title={costTitle(usage)}>{formatCost(usage.cost_usd)}</span>
     {/if}

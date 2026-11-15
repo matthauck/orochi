@@ -47,18 +47,20 @@ function utcDay(nowMs: number): string {
   return new Date(nowMs).toISOString().slice(0, 10);
 }
 
-/** Multi-line hover text: both windows, then the API-equivalent cost (today, last 30 days). */
-export function limitsTitle(u: UsageResponse | null, nowMs: number): string {
+/** API-equivalent cost of the task on screen (when it has spent any) and of today (UTC). */
+function costNote(u: UsageResponse, nowMs: number, taskCost: number | undefined): string {
+  const today = `${formatCost(u.days.find((d) => d.date === utcDay(nowMs))?.cost_usd ?? 0)} today`;
+  return `API-equivalent cost: ${taskCost ? `${formatCost(taskCost)} this task, ` : ''}${today}`;
+}
+
+/** Multi-line hover text: both windows, then the API-equivalent cost (this task, today). */
+export function limitsTitle(u: UsageResponse | null, nowMs: number, taskCost?: number): string {
   const l: PlanLimits | undefined = u?.limits;
   const lines = [line('5-hour window', l?.five_hour, nowMs), line('Weekly window', l?.seven_day, nowMs)].filter(
     (s): s is string => s != null,
   );
   if (l?.using_overage) lines.push('Using overage credits');
-  if (u) {
-    const today = u.days.find((d) => d.date === utcDay(nowMs))?.cost_usd ?? 0;
-    const month = u.days.reduce((a, d) => a + d.cost_usd, 0);
-    lines.push(`API-equivalent cost: ${formatCost(today)} today, ${formatCost(month)} in 30 days`);
-  }
+  if (u) lines.push(costNote(u, nowMs, taskCost));
   return lines.join('\n');
 }
 
@@ -72,7 +74,7 @@ export interface LimitRow {
 }
 
 /** What the gauge's click-open panel lists: one row per reported window, then the notes. */
-export function limitsDetail(u: UsageResponse | null, nowMs: number): { rows: LimitRow[]; notes: string[] } {
+export function limitsDetail(u: UsageResponse | null, nowMs: number, taskCost?: number): { rows: LimitRow[]; notes: string[] } {
   const l = u?.limits;
   const rows: LimitRow[] = [];
   for (const [label, w] of [['5-hour session', l?.five_hour], ['Week', l?.seven_day]] as const) {
@@ -85,11 +87,7 @@ export function limitsDetail(u: UsageResponse | null, nowMs: number): { rows: Li
   }
   const notes: string[] = [];
   if (l?.using_overage) notes.push('Using overage credits');
-  if (u) {
-    const today = u.days.find((d) => d.date === utcDay(nowMs))?.cost_usd ?? 0;
-    const month = u.days.reduce((a, d) => a + d.cost_usd, 0);
-    notes.push(`API-equivalent cost: ${formatCost(today)} today, ${formatCost(month)} in 30 days`);
-  }
+  if (u) notes.push(costNote(u, nowMs, taskCost));
   return { rows, notes };
 }
 

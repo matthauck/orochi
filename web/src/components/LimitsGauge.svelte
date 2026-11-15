@@ -2,6 +2,9 @@
   import { store } from '../lib/app.svelte';
   import { limitsDetail, limitsTitle, windowView } from '../lib/limits';
 
+  /** API-equivalent cost of the task on screen, listed with today's. */
+  let { taskCost }: { taskCost?: number } = $props();
+
   // Re-evaluate every 30s so a window that rolled over reads empty without a new report.
   let nowMs = $state(Date.now());
   $effect(() => {
@@ -11,8 +14,8 @@
 
   const five = $derived(windowView(store.usage?.limits?.five_hour, nowMs));
   const week = $derived(windowView(store.usage?.limits?.seven_day, nowMs));
-  const title = $derived(limitsTitle(store.usage, nowMs));
-  const detail = $derived(limitsDetail(store.usage, nowMs));
+  const title = $derived(limitsTitle(store.usage, nowMs, taskCost));
+  const detail = $derived(limitsDetail(store.usage, nowMs, taskCost));
 
   // Concentric rings in one 24x24 box: the week outside, the current 5-hour session inside. Each arc fills
   // clockwise from 12 o'clock as its window fills.

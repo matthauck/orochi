@@ -38,11 +38,19 @@ describe('limitsTitle', () => {
       total: z,
       limits: { five_hour: win(0.16, '2026-11-14T14:05:00Z'), seven_day: win(0.5, '2026-11-17T12:00:00Z'), using_overage: false, updated_at: '' },
     };
-    expect(limitsTitle(u, NOW).split('\n')).toEqual([
+    expect(limitsTitle(u, NOW, 0.8).split('\n')).toEqual([
       '5-hour window: 16% used, resets in 2h 05m',
       'Weekly window: 50% used, resets in 3d 0h',
-      'API-equivalent cost: $1.50 today, $3.50 in 30 days',
+      'API-equivalent cost: $0.80 this task, $1.50 today',
     ]);
+  });
+  it('leaves the task out when it has spent nothing', () => {
+    const u: UsageResponse = {
+      days: [{ ...z, date: '2026-11-14', sessions: 1, cost_usd: 1.5 }],
+      total: z,
+      limits: { five_hour: win(0.16, '2026-11-14T11:05:00Z'), seven_day: null, using_overage: false, updated_at: '' },
+    };
+    expect(limitsTitle(u, NOW, 0).split('\n').at(-1)).toBe('API-equivalent cost: $1.50 today');
   });
 });
 
