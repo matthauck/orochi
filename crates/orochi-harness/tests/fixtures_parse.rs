@@ -550,6 +550,40 @@ fn unstreamed_assistant_text_is_kept_in_partial_mode() {
     assert!(matches!(evs.last(), Some(HarnessEvent::TurnEnd { .. })));
 }
 
+/// The usage-limit notice is tagged (`api_error: "usage_limit_reached"`): one `UsageLimit`
+/// with the reset from `api_error_params.rate_limit_info.resetsAt`, before the error.
+#[test]
+fn usage_limit_comes_from_the_api_error_fields() {
+    let evs = parse("synthetic_unstreamed.jsonl", true);
+    let limits: Vec<_> = evs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            HarnessEvent::UsageLimit { resets_at } => Some((i, *resets_at)),
+            _ => None,
+        })
+        .collect();
+    let [(at, resets_at)] = limits[..] else {
+        panic!("{evs:?}")
+    };
+    assert_eq!(resets_at.map(|t| t.timestamp()), Some(1794604200));
+    let err = evs
+        .iter()
+        .position(|e| matches!(e, HarnessEvent::Error { .. }))
+        .expect("an Error");
+    assert!(at < err);
+
+    // Only the result is tagged: still reported, without a reset.
+    let mut p = StreamParser::new(true);
+    let evs = p.parse_line(
+        r#"{"type":"result","subtype":"success","is_error":true,"api_error":"usage_limit_reached","result":"limit"}"#,
+    );
+    assert!(
+        matches!(evs[0], HarnessEvent::UsageLimit { resets_at: None }),
+        "{evs:?}"
+    );
+}
+
 /// Streamed text is not repeated from the whole `assistant` blocks; text with only a streamed
 /// prefix gets its remainder.
 #[test]

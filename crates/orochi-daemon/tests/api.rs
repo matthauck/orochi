@@ -6392,3 +6392,36 @@ async fn usage_limit_schedules_auto_resume_and_a_message_cancels_it() {
     assert!(v.get("auto_resume").is_none(), "{v}");
     assert_eq!(v["auto_resume_on_limit"], true);
 }
+
+/// A tagged usage limit (`HarnessEvent::UsageLimit`) schedules the resume from its reset time,
+/// whatever the error's wording.
+#[tokio::test]
+async fn tagged_usage_limit_schedules_auto_resume_at_its_reset() {
+    use orochi_core::Usage;
+    let reset = orochi_core::now() + chrono::Duration::minutes(10);
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::UsageLimit {
+            resets_at: Some(reset),
+        },
+        HarnessEvent::Error {
+            message: "Some wording orochi has never seen".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("the limit resume to be scheduled", || async {
+        e.task(&tid).await["limit_resume_at"].is_string()
+    })
+    .await;
+    let v = e.task(&tid).await;
+    let at: chrono::DateTime<chrono::Utc> = v["limit_resume_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(at, reset + orochi_core::limits::LIMIT_GRACE, "{v}");
+}

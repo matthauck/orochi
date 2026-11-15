@@ -27,6 +27,8 @@ pub struct StreamParser {
     /// Set when claude rejects `stop_task` as an unknown control subtype (old CLI).
     stop_unsupported: Option<Arc<AtomicBool>>,
     stop_warned: bool,
+    /// This turn already produced a [`HarnessEvent::UsageLimit`].
+    limit_seen: bool,
     /// Partial mode: text streamed as deltas for the current top-level message, so its whole
     /// `assistant` text blocks can be matched against it (see [`Streamed`]).
     streamed: Streamed,
@@ -84,6 +86,7 @@ impl StreamParser {
             bg_commands: HashMap::new(),
             stop_unsupported: None,
             stop_warned: false,
+            limit_seen: false,
             streamed: Streamed::default(),
         }
     }
@@ -348,6 +351,10 @@ impl StreamParser {
 
     fn assistant(&mut self, v: &Value) -> Vec<HarnessEvent> {
         let mut out = Vec::new();
+        if let Some(e) = usage_limit(v) {
+            self.limit_seen = true;
+            out.push(e);
+        }
         let Some(blocks) = v["message"]["content"].as_array() else {
             return out;
         };
@@ -454,6 +461,10 @@ impl StreamParser {
         // (interrupted while a tool ran) are both an interrupt, not a failure.
         let aborted = terminal.is_some_and(|t| t.starts_with("aborted"));
         if is_error && !aborted {
+            // The API-error assistant line normally said so already, with the reset time.
+            if !self.limit_seen && v["api_error"] == USAGE_LIMIT_REACHED {
+                out.push(HarnessEvent::UsageLimit { resets_at: None });
+            }
             let message = v["errors"]
                 .as_array()
                 .map(|a| {
@@ -472,6 +483,7 @@ impl StreamParser {
                 });
             out.push(HarnessEvent::Error { message });
         }
+        self.limit_seen = false;
         if let Some(w) = self.window_of(v) {
             out.push(HarnessEvent::Context {
                 tokens: None,
@@ -547,6 +559,27 @@ impl StreamParser {
             })
             .collect()
     }
+}
+
+const USAGE_LIMIT_REACHED: &str = "usage_limit_reached";
+
+/// A [`HarnessEvent::UsageLimit`] for an API-error assistant line whose `api_error` is
+/// `usage_limit_reached`. stream-json spells the fields in snake_case (`api_error`,
+/// `api_error_params`), claude's on-disk transcript in camelCase (`apiError`,
+/// `apiErrorParams`, also `quotaLimits`); the reset is `rate_limit_info.resetsAt` (unix secs).
+pub(crate) fn usage_limit(v: &Value) -> Option<HarnessEvent> {
+    let code = v.get("api_error").or_else(|| v.get("apiError"))?;
+    if code != USAGE_LIMIT_REACHED {
+        return None;
+    }
+    let params = v
+        .get("api_error_params")
+        .or_else(|| v.get("apiErrorParams"));
+    let resets_at = params
+        .and_then(|p| p["rate_limit_info"]["resetsAt"].as_i64())
+        .or_else(|| v["quotaLimits"]["resetsAt"].as_i64())
+        .and_then(|s| orochi_core::Timestamp::from_timestamp(s, 0));
+    Some(HarnessEvent::UsageLimit { resets_at })
 }
 
 /// `rate_limit_event.rate_limit_info.unifiedWindows.{five_hour,seven_day}`, each

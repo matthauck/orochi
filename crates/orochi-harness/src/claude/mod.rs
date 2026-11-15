@@ -2,6 +2,7 @@
 
 mod parse;
 
+pub(crate) use parse::usage_limit;
 pub use parse::{parse_version, StreamParser};
 
 use crate::types::*;

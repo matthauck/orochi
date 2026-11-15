@@ -282,6 +282,7 @@ impl AppState {
             dirty: false,
             think_started: None,
             turn_errored: false,
+            limit_seen: false,
             last_text: String::new(),
             last_final: None,
             deliver_held: false,
@@ -1363,6 +1364,9 @@ struct Runner {
     /// When the streaming `Thinking` entry in `cur` started (for `duration_ms`).
     think_started: Option<std::time::Instant>,
     turn_errored: bool,
+    /// The current turn reported a usage limit ([`HarnessEvent::UsageLimit`]) and scheduled
+    /// the resume, so its error text is not matched.
+    limit_seen: bool,
     /// Text of the current turn's assistant output (for the turn summary).
     last_text: String,
     /// The last assistant text entry closed in the current turn (a later tool call clears it):
@@ -1407,6 +1411,7 @@ impl Runner {
                         Cmd::Send { text, attachments, steer, reply } => {
                             if !steer {
                                 self.turn_errored = false;
+                                self.limit_seen = false;
                             }
                             let msg = UserMessage::text(text).with_attachments(attachments);
                             let r = session.send(msg).await.map_err(|e| e.to_string());
@@ -1755,10 +1760,15 @@ impl Runner {
                 }
             }
             HarnessEvent::TurnEnd { stop_reason, usage } => self.turn_end(stop_reason, usage).await,
+            HarnessEvent::UsageLimit { resets_at } => {
+                self.limit_seen = true;
+                self.state.schedule_limit_resume(self.tid(), resets_at);
+            }
             HarnessEvent::Error { message } => {
                 self.flush(true).await;
                 self.turn_errored = true;
-                if orochi_core::limits::is_limit_error(&message) {
+                // Fallback for a CLI that does not tag the error (`api_error`).
+                if !self.limit_seen && orochi_core::limits::is_limit_error(&message) {
                     let hint = orochi_core::limits::limit_error_reset(&message);
                     self.state.schedule_limit_resume(self.tid(), hint);
                 }
@@ -1791,6 +1801,7 @@ impl Runner {
         }
         self.handle.begin_turn();
         self.turn_errored = false;
+        self.limit_seen = false;
         let sid = self.sid().clone();
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
@@ -2159,6 +2170,7 @@ impl Runner {
         let attachments = self.state.held_attachments(&tid, &seqs).await;
         self.handle.begin_turn();
         self.turn_errored = false;
+        self.limit_seen = false;
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
             .await;

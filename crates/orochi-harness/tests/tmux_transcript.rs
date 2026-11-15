@@ -182,6 +182,22 @@ fn garbage_and_sidechains_are_ignored() {
     );
 }
 
+/// The on-disk transcript tags a usage limit in camelCase (`apiError`, `apiErrorParams`).
+#[test]
+fn usage_limit_comes_from_the_api_error_fields() {
+    let mut p = TranscriptParser::new();
+    let line = r#"{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"apiError":"usage_limit_reached","apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":1793870400,"rateLimitType":"five_hour"}},"message":{"id":"m","content":[{"type":"text","text":"You've hit your monthly spend limit"}]}}"#;
+    let evs = p.parse_line(line);
+    assert!(
+        matches!(
+            &evs[..],
+            [HarnessEvent::UsageLimit { resets_at: Some(t) }, HarnessEvent::Error { .. }]
+                if t.timestamp() == 1793870400
+        ),
+        "{evs:?}"
+    );
+}
+
 #[test]
 fn slug_rule() {
     assert_eq!(

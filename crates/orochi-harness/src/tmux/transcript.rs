@@ -229,6 +229,7 @@ impl TranscriptParser {
         if v["isApiErrorMessage"].as_bool().unwrap_or(false) {
             let text = content_text(&msg["content"]);
             self.error_seen = true;
+            out.extend(crate::claude::usage_limit(v));
             out.push(HarnessEvent::Error {
                 message: if text.is_empty() {
                     "claude API error".into()

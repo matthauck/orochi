@@ -240,6 +240,12 @@ pub enum HarnessEvent {
     /// Subscription limit windows (claude's `rate_limit_event`): account-wide, carries only
     /// the windows the CLI reported this time.
     RateLimits(orochi_core::PlanLimits),
+    /// claude said a subscription usage limit stopped the turn (`api_error:
+    /// "usage_limit_reached"` on its API-error message), with the reset its `rate_limit_info`
+    /// carries. Comes before the turn's [`Error`](Self::Error).
+    UsageLimit {
+        resets_at: Option<orochi_core::Timestamp>,
+    },
     Error {
         message: String,
     },
