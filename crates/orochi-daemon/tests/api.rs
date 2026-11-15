@@ -6331,7 +6331,9 @@ async fn usage_limit_schedules_auto_resume_and_a_message_cancels_it() {
             },
         ]
     };
-    let fake = FakeHarness::scripted(vec![limited(), limited()]);
+    // The second turn is held open (no events) so the cancel is seen before it hits the limit
+    // again; the test emits that by hand.
+    let fake = FakeHarness::scripted(vec![limited(), vec![]]);
     let e = setup_with(fake, 1).await;
     let repo = e.add_repo().await;
     let t = e
@@ -6364,6 +6366,9 @@ async fn usage_limit_schedules_auto_resume_and_a_message_cancels_it() {
 
     // That message hits the limit again: scheduled again. Turning it off on the task cancels
     // it; the session is not recycled (it is not a claude flag).
+    for ev in limited() {
+        e.fake.emit(ev);
+    }
     wait_for("the second limit resume", || async {
         e.task(&tid).await["limit_resume_at"].is_string()
     })
