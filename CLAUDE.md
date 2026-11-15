@@ -24,6 +24,7 @@ Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `
 - Errors: `thiserror` in libs, `anyhow` in bins/daemon glue. Logging: `tracing`. IDs: ULID newtypes from orochi-core. Time: `chrono` UTC (`orochi_core::Timestamp`).
 - Never panic in request paths; no `unwrap` outside tests.
 - Tests that touch git/sqlite must use `tempfile` and never the user's real `~/.config/orochi` or data dir (set `OROCHI_DATA_DIR`/`OROCHI_CONFIG` or pass paths).
+- Daemon tests are timing-sensitive on CI's slower runners, so a race that never shows locally fails there. A `FakeHarness::scripted` turn plays out the instant a message is sent: never assert on state between two turns (a cancel, an `errored` agent state) while the next turn is scripted to change it. Script that turn empty (`vec![]`) to hold it open, check, then drive it with `fake.emit(...)`. Wait for state with `wait_for`, never a fixed sleep.
 
 ## Git history
 
@@ -36,7 +37,10 @@ cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings   # keep clean
 cargo fmt --all
+cd web && npm run check && npm test && npm run build   # when web/ changed
 ```
+
+CI (`.github/workflows`) runs all of these. After pushing to `main`, find the run for your commit (`gh run list --commit <sha>`; reading this repo's own CI is fine under the rule below) and see it through: if it fails, fix it forward before moving on, even when the failure looks unrelated, since `main` stays red for everyone until someone does.
 
 ## Hard rule: live GitHub
 
