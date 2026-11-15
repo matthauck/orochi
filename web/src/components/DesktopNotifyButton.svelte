@@ -1,12 +1,11 @@
 <script lang="ts">
   import { desktop, desktopSupport, toast, toggleDesktopNotify } from '../lib/app.svelte';
-  import { lastNotifyText } from '../lib/desktopNotify';
 
   const sup = $derived(desktopSupport());
   const on = $derived(desktop.enabled && sup.state === 'granted');
   const tip = $derived(
     on
-      ? `Desktop notifications: On (all but the one about what orochi is showing you, while its window is in front). Click to turn off.\n${lastNotifyText(desktop.last)}\nCommand palette: "Send a test desktop notification".`
+      ? 'Desktop notifications: On. Click to turn off.'
       : sup.state === 'default' || sup.state === 'granted'
         ? 'Desktop notifications: Enable'
         : `Desktop notifications unavailable. ${sup.note}`,
