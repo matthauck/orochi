@@ -70,10 +70,10 @@
       <div class="pop" role="dialog" aria-label="Plan usage limits" style="top: {pos.top}px; left: {pos.left}px; width: {POP_W}px">
         <div class="ph">Plan usage</div>
         {#each detail.rows as r (r.label)}
-          <div class="row">
+          <div class="lrow">
             <div class="rl"><span>{r.label}</span><b class={r.view.level}>{r.view.pct}%</b></div>
             <div class="bar"><i class={r.view.level} style="width: {r.view.pct}%"></i></div>
-            <div class="rw">{r.when}{#if !r.view.reset} · {r.at}{/if}</div>
+            <div class="rw">{r.view.reset ? r.when : `${r.when} · ${r.at}`}</div>
           </div>
         {/each}
         {#each detail.notes as n (n)}<div class="note">{n}</div>{/each}
@@ -98,8 +98,9 @@
   b.err { color: var(--err); }
   .pop { position: fixed; z-index: 50; padding: var(--sp-3); background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); font-size: var(--fs-sm); color: var(--fg); white-space: normal; text-align: left; }
   .ph { font-weight: 650; margin-bottom: var(--sp-2); }
-  .row { margin-bottom: var(--sp-3); }
-  .rl { display: flex; justify-content: space-between; align-items: baseline; }
+  /* Not `.row`: global.css makes that a flex row, which laid label, % and reset time side by side. */
+  .lrow { margin-bottom: var(--sp-3); }
+  .rl { display: flex; justify-content: space-between; align-items: baseline; gap: var(--sp-2); }
   .bar { height: 5px; margin: 4px 0 3px; border-radius: 3px; background: var(--bg-sunk); box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
   .bar i { display: block; height: 100%; background: var(--accent); }
   .bar i.warn { background: var(--warn); }
