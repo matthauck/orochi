@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { notifyTag, readEnabled, safeRoute, shouldShow, STORAGE_KEY, support, writeEnabled } from './desktopNotify';
+import { lastNotifyText, notifyTag, readEnabled, safeRoute, shouldShow, skipReason, STORAGE_KEY, support, writeEnabled } from './desktopNotify';
 
 function mem() {
   const m = new Map<string, string>();
@@ -47,6 +47,12 @@ describe('desktop notification helpers', () => {
     expect(shouldShow({ ...focused, route: '#/task/A', current: '#/task/A' })).toBe(false);
     expect(shouldShow({ ...focused, route: '#/task/B', current: '#/task/A' })).toBe(true);
     expect(shouldShow({ ...focused, route: '#/inbox', current: '' })).toBe(true);
+    expect(skipReason({ ...base, enabled: false })).toBe('notifications are off in this window');
+    expect(skipReason({ ...base, permission: 'default' })).toBe('no permission (default)');
+    expect(skipReason({ ...focused, route: '#/task/A', current: '#/task/A' })).toBe('it was about what this window shows');
+    expect(lastNotifyText(null)).toContain('No notification');
+    expect(lastNotifyText({ at: 0, title: 'T', skipped: 'no permission (default)' })).toMatch(/"T" skipped: no permission \(default\)\.$/);
+    expect(lastNotifyText({ at: 0, title: 'T', skipped: null })).toMatch(/"T" shown\.$/);
     expect(shouldShow({ ...base, enabled: false })).toBe(false);
     expect(shouldShow({ ...base, permission: 'default' })).toBe(false);
     expect(shouldShow({ ...base, permission: 'denied' })).toBe(false);

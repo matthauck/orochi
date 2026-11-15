@@ -16,7 +16,7 @@ import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
 import { notDoneReason } from './archive';
-import { notifyTag, readEnabled, safeRoute, shouldShow, support, writeEnabled, type Permission, type Support } from './desktopNotify';
+import { lastNotifyText, notifyTag, readEnabled, safeRoute, skipReason, support, writeEnabled, type LastNotify, type Permission, type Support } from './desktopNotify';
 import { applyEvent, emptyState, prKey, upsertEntry, addEntryIfAbsent, mergeFetched, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
@@ -287,6 +287,8 @@ const notifyApi = () => (typeof Notification === 'undefined' ? null : Notificati
 export const desktop = $state({
   enabled: readEnabled(),
   permission: notifyApi()?.permission as Permission | undefined,
+  /** What happened to the last `notification` event (shown in the bell's tooltip). */
+  last: null as LastNotify | null,
 });
 
 // The native Mac app injects a Notification shim backed by UNUserNotificationCenter; it works over plain http.
@@ -327,11 +329,24 @@ export async function setDesktopNotify(on: boolean) {
 }
 export const toggleDesktopNotify = () => setDesktopNotify(!desktop.enabled);
 
-function showDesktopNotification(e: { kind: string; title: string; body: string; route: string }) {
+/** Post a notification now, whatever the focus (command "Send a test desktop notification"). */
+export function testDesktopNotify() {
+  if (!desktop.enabled) return toast('Desktop notifications are off in this window: click the bell first', 'error');
+  showDesktopNotification({ kind: 'test', title: 'orochi test notification', body: 'Desktop notifications work in this window.', route: '' }, true);
+  toast(lastNotifyText(desktop.last));
+}
+
+function showDesktopNotification(e: { kind: string; title: string; body: string; route: string }, force = false) {
   const N = notifyApi();
-  if (!N) return;
+  if (!N) {
+    desktop.last = { at: Date.now(), title: e.title, skipped: 'this browser has no Notification API' };
+    return;
+  }
   desktop.permission = N.permission as Permission;
-  if (!shouldShow({ enabled: desktop.enabled, permission: desktop.permission, visibility: document.visibilityState, hasFocus: document.hasFocus(), route: e.route, current: location.hash })) return;
+  const input = { enabled: desktop.enabled, permission: desktop.permission, visibility: document.visibilityState, hasFocus: document.hasFocus(), route: e.route, current: location.hash };
+  const skipped = force ? skipReason({ ...input, hasFocus: false }) : skipReason(input);
+  desktop.last = { at: Date.now(), title: e.title, skipped };
+  if (skipped) return;
   try {
     const n = new N(e.title, { body: e.body, tag: notifyTag(e.kind, e.route) });
     n.onclick = () => {
@@ -340,8 +355,9 @@ function showDesktopNotification(e: { kind: string; title: string; body: string;
       if (r) location.hash = r;
       n.close();
     };
-  } catch {
-    /* some platforms only allow notifications through a service worker */
+  } catch (err) {
+    // Some platforms only allow notifications through a service worker.
+    desktop.last = { ...desktop.last!, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

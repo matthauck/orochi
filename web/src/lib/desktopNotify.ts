@@ -53,9 +53,33 @@ export interface ShowInput {
  * you look elsewhere), and a different task finishing is news either way.
  */
 export function shouldShow(i: ShowInput): boolean {
-  if (!i.enabled || i.permission !== 'granted') return false;
-  if (i.visibility !== 'visible' || !i.hasFocus) return true;
-  return !!i.route && i.route !== i.current;
+  return skipReason(i) === null;
+}
+
+/** Why a notification is not shown (for the bell's "last notification" line), or null when it is. */
+export function skipReason(i: ShowInput): string | null {
+  if (!i.enabled) return 'notifications are off in this window';
+  if (i.permission !== 'granted') return `no permission (${i.permission ?? 'unknown'})`;
+  if (i.visibility !== 'visible' || !i.hasFocus) return null;
+  return i.route && i.route !== i.current ? null : 'it was about what this window shows';
+}
+
+/** The last notification this page handled, for diagnosis. */
+export interface LastNotify {
+  at: number;
+  title: string;
+  /** null = shown. */
+  skipped: string | null;
+  /** Posting it threw (some browsers only allow service-worker notifications). */
+  error?: string;
+}
+
+/** `Last notification (4:41 PM): "Turn finished" shown` / `... skipped: no permission (default)`. */
+export function lastNotifyText(l: LastNotify | null): string {
+  if (!l) return 'No notification has arrived in this window since it loaded.';
+  const at = new Date(l.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const what = l.error ? `failed: ${l.error}` : l.skipped ? `skipped: ${l.skipped}` : 'shown';
+  return `Last notification (${at}): "${l.title}" ${what}.`;
 }
 
 export type Support =
