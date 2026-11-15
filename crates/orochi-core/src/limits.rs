@@ -64,11 +64,13 @@ pub const LIMIT_GRACE: chrono::Duration = chrono::Duration::seconds(60);
 
 /// Whether a claude turn error says the subscription usage limit stopped it (`Claude AI usage
 /// limit reached|<unix secs>`, `5-hour limit reached ∙ resets 3pm`, `You've hit your limit ·
-/// resets 3pm (America/New_York)`, ...).
+/// resets 3pm (America/New_York)`, `You've hit your monthly spend limit · ... · your 5-hour
+/// limit resets 8:30pm (America/Los_Angeles)`, ...).
 pub fn is_limit_error(message: &str) -> bool {
     let m = message.to_lowercase();
     m.contains("usage limit")
-        || m.contains("hit your limit")
+        || m.contains("spend limit")
+        || (m.contains("hit your") && m.contains("limit"))
         || (m.contains("limit reached") && !m.contains("context"))
 }
 
@@ -128,6 +130,10 @@ mod tests {
         assert!(is_limit_error("5-hour limit reached ∙ resets 3pm"));
         assert!(is_limit_error(
             "You've hit your limit · resets 3pm (America/New_York)"
+        ));
+        assert!(is_limit_error(
+            "You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage \
+             · your 5-hour limit resets 8:30pm (America/Los_Angeles)"
         ));
         assert!(is_limit_error("Weekly limit reached ∙ resets Oct 9, 10am"));
         assert!(!is_limit_error("Context limit reached; run /compact"));
