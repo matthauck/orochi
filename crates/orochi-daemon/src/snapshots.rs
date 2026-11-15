@@ -178,8 +178,8 @@ impl AppState {
 
     /// `POST /internal/snapshot` (Stop / PostToolUse hook, or manual).
     ///
-    /// While a turn is in flight the harness `TurnEnd` will snapshot, so hook calls are skipped;
-    /// otherwise a snapshot is taken only if the tree changed since the last one, which keeps
+    /// While a turn is in flight, or a subagent is still running, the harness `TurnEnd` will
+    /// snapshot, so hook calls are skipped; otherwise a snapshot is taken only if the tree changed since the last one, which keeps
     /// the hook idempotent with the TurnEnd snapshot.
     pub async fn hook_snapshot(
         &self,
@@ -191,6 +191,12 @@ impl AppState {
             return Ok(None);
         }
         if reason != "manual" && self.session_handle(task_id).is_some_and(|h| h.running()) {
+            return Ok(None);
+        }
+        // A backgrounded subagent keeps editing after the main turn ended, and each of its tool
+        // calls fires the hook: without this every edit became a one-file "turn". Its result
+        // starts a new turn whose TurnEnd snapshots all of it at once.
+        if reason != "manual" && self.store.with_subwork(task_id, |t| t.subagent_running()) {
             return Ok(None);
         }
         let session_id = self

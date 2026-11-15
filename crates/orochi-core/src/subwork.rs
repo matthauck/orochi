@@ -342,6 +342,11 @@ impl SubWorkTracker {
             .any(SubWork::is_running)
     }
 
+    /// A subagent (foreground or backgrounded) is still working.
+    pub fn subagent_running(&self) -> bool {
+        self.subagents.iter().any(SubWork::is_running)
+    }
+
     fn trim(&mut self) {
         for list in [&mut self.subagents, &mut self.background] {
             let finished = list.iter().filter(|w| !w.is_running()).count();

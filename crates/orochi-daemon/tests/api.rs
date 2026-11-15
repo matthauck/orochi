@@ -1229,6 +1229,56 @@ async fn hook_snapshot_is_idempotent() {
     assert_eq!(st, 404);
 }
 
+/// A backgrounded subagent outlives the turn that started it; its edits fire the hook, which
+/// must not record each one as a turn (the turn its result starts covers them).
+#[tokio::test]
+async fn hook_snapshot_waits_for_a_running_subagent() {
+    use orochi_core::{SubWorkEvent as W, SubWorkKind, Usage};
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::SubWork(W::Started {
+            id: "toolu_agent".into(),
+            kind: SubWorkKind::Subagent,
+            label: "write the code".into(),
+            detail: None,
+            backgrounded: true,
+        }),
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "delegate").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+    for (i, f) in ["a.txt", "b.txt"].iter().enumerate() {
+        std::fs::write(slot.join(f), "x").unwrap();
+        let (st, r) = e
+            .post(
+                "/internal/snapshot",
+                json!({"task_id": tid, "reason": "post_tool_use"}),
+            )
+            .await;
+        assert_eq!(st, 200, "{r}");
+        assert_eq!(r["created"], false, "edit {i}: {r}");
+    }
+    assert_eq!(e.task(&tid).await["turn_count"], 1);
+    // Once it is done, a hook call snapshots again (both files in one turn).
+    e.store
+        .with_subwork(&TaskId(tid.clone()), |t| t.end_all(orochi_core::now()));
+    let (_, r) = e
+        .post(
+            "/internal/snapshot",
+            json!({"task_id": tid, "reason": "post_tool_use"}),
+        )
+        .await;
+    assert_eq!(r["created"], true, "{r}");
+    assert_eq!(r["turn"]["files_touched"], json!(["a.txt", "b.txt"]));
+}
+
 #[tokio::test]
 async fn reap_resume_and_restart_recovery() {
     let e = setup().await;

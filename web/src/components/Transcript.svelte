@@ -349,14 +349,17 @@
             </div>
           {/if}
         {/if}
-        {#each turnEndsAt.get(bi) ?? [] as n (n)}
-          {@const t = turnByN.get(n)}
+        {#if turnEndsAt.get(bi)?.length}
+          <!-- Several turns ending at the same place (snapshots taken with no transcript between them) share one wrapped row. -->
           <div class="turnend">
-            <button class="ghost" onclick={() => openTurnDiff(n)} title="Show what turn {n} changed in the Diff tab">
-              <span class="tn">Turn {n}</span>{#if t?.stats}<span class="ts">{statsText(t.stats)}</span>{:else}<span class="ts">diff</span>{/if}
-            </button>
+            {#each turnEndsAt.get(bi) ?? [] as n (n)}
+              {@const t = turnByN.get(n)}
+              <button class="ghost" onclick={() => openTurnDiff(n)} title="Show what turn {n} changed in the Diff tab">
+                <span class="tn">Turn {n}</span>{#if t?.stats}<span class="ts">{statsText(t.stats)}</span>{:else}<span class="ts">diff</span>{/if}
+              </button>
+            {/each}
           </div>
-        {/each}
+        {/if}
       {/each}
       {#if task.starting}
         <div class="activity" role="status" aria-live="polite" data-activity="starting">
@@ -552,7 +555,7 @@
     .pbtns button { flex: 1; padding: 10px; font-size: var(--fs-base); }
     .pbtns kbd { display: none; }
   }
-  .turnend { display: flex; justify-content: flex-end; margin: 2px 0 10px; }
+  .turnend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 2px; margin: 2px 0 10px; }
   .turnend button { display: inline-flex; gap: 6px; align-items: baseline; font-size: var(--fs-xs); color: var(--fg-faint); background: transparent; border: 0; border-radius: 999px; padding: 1px 8px; }
   .turnend button:hover { color: var(--accent); background: var(--accent-soft); }
   .tn { font-weight: 600; }
