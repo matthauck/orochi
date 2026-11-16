@@ -309,8 +309,8 @@ window.orochiStatus = function (st) {
   var others = st.others || [];
   $('switch').hidden = others.length === 0;
   var box = $('others');
-  if (box.dataset.names !== others.join('\n')) {
-    box.dataset.names = others.join('\n');
+  if (box.dataset.names !== others.join(',')) {
+    box.dataset.names = others.join(',');
     box.textContent = '';
     others.forEach(function (n) {
       var b = document.createElement('button');
