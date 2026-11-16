@@ -168,10 +168,12 @@ export interface ToastAction { label: string; run: () => void }
 export function toast(text: string, kind: 'info' | 'error' = 'info', opts: { action?: ToastAction; sticky?: boolean } = {}) {
   const arm = (id: number) => {
     clearTimeout(toastTimers.get(id));
-    if (!opts.sticky) toastTimers.set(id, setTimeout(() => dismissToast(id), kind === 'error' ? 6000 : 2500));
+    // A toast with an action (Undo) stays long enough to reach it.
+    if (!opts.sticky) toastTimers.set(id, setTimeout(() => dismissToast(id), kind === 'error' || opts.action ? 6000 : 2500));
   };
   // An identical toast that is already visible is refreshed, not stacked.
-  const dup = ui.toasts.find((t) => t.text === text && t.kind === kind);
+  // Not one with an action: its action is for a different target (Undo for another task).
+  const dup = opts.action ? undefined : ui.toasts.find((t) => t.text === text && t.kind === kind && !t.action);
   if (dup) {
     arm(dup.id);
     return;
@@ -1398,10 +1400,15 @@ export async function archiveTask(taskId: string, force = false) {
   if ((store.tasks[taskId]?.archived_at && !force) || finishing[taskId]) return;
   finishing[taskId] = true;
   const undo = hideTask(taskId);
-  toast(force ? 'Task archived (forced)' : 'Task archived (unarchive from the Archived list)');
+  let settled: () => void = () => {};
+  const done = new Promise<void>((res) => (settled = res));
+  // Undo waits for the archive to land, then unarchives (a swipe is easy to make by accident).
+  const undoAction = { label: 'Undo', run: () => void done.then(() => { if (store.tasks[taskId]?.archived_at) void unarchiveTask(taskId); }) };
+  toast(force ? 'Task archived (forced)' : 'Task archived (unarchive from the Archived list)', 'info', { action: undoAction });
   try {
     const r = await api.archiveTask(taskId, force);
     store.tasks[r.id] = r;
+    settled();
   } catch (e) {
     undo();
     if (e instanceof ApiError && e.status === 409) {

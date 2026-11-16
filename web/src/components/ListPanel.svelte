@@ -2,8 +2,9 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks,
+    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, unarchiveTask,
   } from '../lib/app.svelte';
+  import { swipeRow } from '../lib/swipe';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
   import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, parseFilter, rowTitle, setTerm, TASK_IS_VALUES, trackSeenRows, emptySeenRows, wantsArchived, type ListMode } from '../lib/lists';
@@ -214,6 +215,12 @@
     navigate(r);
   }
 
+  // Swipe left on a task row (touch): archive it, or unarchive an archived one.
+  function swipeTask(it: (typeof flat)[number]) {
+    const t = it.task ? (store.tasks[it.task.id] ?? it.task) : null;
+    if (t) void (t.archived_at ? unarchiveTask(t.id) : archiveTask(t.id));
+  }
+
   const teamSec = (id: string) => (ui.listMode === 'inbox' ? INBOX_COLLAPSIBLE.includes(id) : collapseActive() && id !== 'all');
   function metaOf(it: (typeof flat)[number]): string {
     const t = it.task, ib = it.inbox, p = it.prView;
@@ -409,6 +416,8 @@
         <button class="row" data-listrow class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
           disabled={!openTarget(it)}
+          data-swipe-label={it.task?.archived_at ? 'Unarchive' : 'Archive'}
+          use:swipeRow={{ enabled: !!it.task, onCommit: () => swipeTask(it) }}
           onmouseenter={() => { hoverKey = it.key; prefetchFor(it); }}
           onmouseleave={() => prefetchFor(null)}
           onclick={() => open(it)}>
@@ -519,6 +528,17 @@
   .row.cursor { background: var(--ctl); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent); }
   .row.cursor.open { background: var(--bg-sel); }
   .row:disabled { opacity: 0.6; cursor: default; }
+  /* swipe left (touch): a partial swipe leaves the Archive button showing, a long one archives at once */
+  .row { touch-action: pan-y pinch-zoom; }
+  .row:global(.swiping) { overflow: hidden; transition: none; }
+  .row:global(.swiping) .l1, .row:global(.swiping) .l2 { transform: translateX(var(--swipe, 0px)); }
+  .row:global(.swiping)::after {
+    content: attr(data-swipe-label); position: absolute; top: 0; bottom: 0; right: 0; width: calc(-1 * var(--swipe, 0px));
+    display: flex; align-items: center; justify-content: flex-end; padding: 0 18px; box-sizing: border-box; overflow: hidden;
+    background: var(--accent); color: var(--accent-fg); font-size: var(--fs-sm); font-weight: 650; white-space: nowrap;
+  }
+  /* past the act-at-once point the label rides the leading edge: letting go archives */
+  .row:global(.swiping.armed)::after { justify-content: flex-start; }
   .l1, .l2 { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; width: 100%; text-align: left; }
   .title { flex: 1; min-width: 0; font-size: var(--fs-base); font-weight: 500; color: var(--fg-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title.unseen { font-weight: 700; }
