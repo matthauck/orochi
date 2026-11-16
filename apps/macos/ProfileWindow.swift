@@ -260,6 +260,9 @@ pre { background:var(--code); border-radius:8px; padding:10px 12px; margin:0 0 1
 button { font:inherit; font-size:13px; padding:5px 14px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:default; }
 button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
 .later { color:var(--mute); font-size:12px; margin-left:auto; }
+.switch { border-top:1px solid var(--line); margin-top:20px; padding-top:14px; }
+.switch .label { color:var(--mute); font-size:12px; }
+.switch .row { margin-top:0; }
 code { font:12px ui-monospace, Menlo, monospace; background:var(--code); padding:1px 4px; border-radius:4px; }
 [hidden] { display:none !important; }
 </style></head><body><div class="card" id="card">
@@ -267,6 +270,7 @@ code { font:12px ui-monospace, Menlo, monospace; background:var(--code); padding
 <div id="progress"><div class="bar" id="bar"><div class="fill" id="fill"></div></div><div class="steps"><span id="text"></span><span id="count"></span></div></div>
 <div id="failure" hidden><p class="hint" id="hint"></p><pre id="detail"></pre></div>
 <div class="row" id="actions" hidden><button class="primary" id="retry">Try Again</button><button id="edit">Edit Profiles…</button><button id="log">Show Log</button><span class="later" id="later"></span></div>
+<div class="switch" id="switch" hidden><div class="row"><span class="label">Switch to</span><span class="row" id="others"></span></div></div>
 </div><script>
 var post = function (t) { window.webkit.messageHandlers.orochiStatus.postMessage({ type: t }); };
 document.getElementById('retry').onclick = function () { post('retry'); };
@@ -300,6 +304,20 @@ window.orochiStatus = function (st) {
     $('fill').style.width = known ? Math.round(100 * st.step / st.steps) + '%' : '';
     $('text').textContent = st.text || '';
     $('count').textContent = known ? st.step + ' of ' + st.steps : '';
+  }
+  // Other profiles, so a window stuck on an unreachable host is not a dead end.
+  var others = st.others || [];
+  $('switch').hidden = others.length === 0;
+  var box = $('others');
+  if (box.dataset.names !== others.join('\n')) {
+    box.dataset.names = others.join('\n');
+    box.textContent = '';
+    others.forEach(function (n) {
+      var b = document.createElement('button');
+      b.textContent = n;
+      b.onclick = function () { window.webkit.messageHandlers.orochiStatus.postMessage({ type: 'openProfile', name: n }); };
+      box.appendChild(b);
+    });
   }
 };
 if (window.__orochiStatusState) window.orochiStatus(window.__orochiStatusState);
@@ -362,7 +380,9 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         // Failed: retry when the countdown runs out (local every 4s; remote every 30s, since
         // each try is an ssh login).
         retryTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self = self, self.showingRetry, !self.loading, let at = self.nextRetry else { return }
+            // A hidden window (switched away from) does not retry: each try may be an ssh login.
+            guard let self = self, self.showingRetry, !self.loading, self.window.isVisible,
+                  let at = self.nextRetry else { return }
             let left = Int(at.timeIntervalSinceNow.rounded(.up))
             if left <= 0 {
                 self.load(auto: true)
@@ -549,6 +569,7 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     private func renderStatus() {
         status["profile"] = name == "local" ? "orochi" : "orochi — \(name)"
         status["remote"] = isRemote
+        status["others"] = (app?.profiles ?? []).map(\.name).filter { $0 != name }
         let js = "window.__orochiStatusState = \(jsLiteral(status)); window.orochiStatus && window.orochiStatus(window.__orochiStatusState);"
         if statusLoaded {
             webView.evaluateJavaScript(js, completionHandler: nil)
@@ -711,6 +732,12 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             switch type {
             case "retry": load()
             case "editProfiles": app?.editProfiles()
+            case "openProfile":
+                // Switch away: open the other profile and hide this window, which stops retrying
+                // until it is shown again (Window menu, Cmd-1..9).
+                guard let n = d["name"] as? String, n != name, let app = app else { break }
+                app.openProfile(n)
+                window.orderOut(nil)
             case "openLog":
                 if let l = lastLog { NSWorkspace.shared.open(URL(fileURLWithPath: l)) }
             default: break
