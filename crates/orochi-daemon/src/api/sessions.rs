@@ -19,7 +19,9 @@ use std::sync::Arc;
 ///
 /// IMPORTANT: this is a deny list. Any new route that runs code on the host, decides a
 /// permission, changes repos/config/daemon state or hands out credentials must be added here
-/// (the handler-level checks cover the rest: permission modes and prompts on bypass tasks).
+/// (the handler-level checks cover the rest: permission modes, prompts on bypass tasks, and
+/// `POST /api/permissions/:id`, which a mobile client may use only to answer or skip an
+/// `AskUserQuestion`; see `misc::decide`).
 fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -29,7 +31,6 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
         ["api", "tasks", _, "shell"] if write => Some("shell"),
         ["api", "tasks", _, "shell", _, "kill"] if write => Some("shell"),
         ["api", "tasks", _, "attach"] => Some("terminal attach"),
-        ["api", "permissions", _] if write => Some("deciding permissions"),
         ["api", "repos", ..] if write => Some("repository administration"),
         ["api", "rules", ..] if write => Some("rule administration"),
         ["api", "config", ..] if write => Some("config changes"),
@@ -240,7 +241,8 @@ mod tests {
         assert!(d(Method::POST, "/api/tasks/T1/shell"));
         assert!(d(Method::POST, "/api/tasks/T1/shell/R1/kill"));
         assert!(d(Method::GET, "/api/tasks/T1/attach"));
-        assert!(d(Method::POST, "/api/permissions/P1"));
+        // Decided in the handler: questions are fine, other permissions are not.
+        assert!(!d(Method::POST, "/api/permissions/P1"));
         assert!(!d(Method::GET, "/api/permissions"));
         assert!(d(Method::DELETE, "/api/repos/R"));
         assert!(!d(Method::GET, "/api/repos"));

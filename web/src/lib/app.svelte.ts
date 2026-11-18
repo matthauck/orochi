@@ -61,7 +61,7 @@ export const store: State = $state(emptyState());
 export const ui = $state({
   conn: 'connecting' as 'connecting' | 'open' | 'closed',
   unauthorized: false,
-  /** GET /api/whoami; `mobile` hides shell, terminal attach and permission decisions. */
+  /** GET /api/whoami; `mobile` hides shell, terminal attach and permission decisions (questions stay answerable). */
   whoami: FULL_WHOAMI as Whoami,
   listMode: storedListMode(),
   /** Stable key of the list row the cursor is on (never an index: live inserts must not move it). */

@@ -1,9 +1,11 @@
 use super::parse_body;
-use crate::error::ApiResult;
+use crate::client_sessions::Caller;
+use crate::error::{ApiError, ApiResult};
+use crate::permissions::ASK_USER_QUESTION;
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::Json;
+use axum::{Extension, Json};
 use orochi_core::{Decision, InboxItem, PendingPermission, PermissionId};
 use orochi_store::UsageReport;
 use serde::Deserialize;
@@ -28,13 +30,35 @@ struct DecideReq {
 
 pub async fn decide(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let req: DecideReq = parse_body(&body)?;
+    if caller.is_mobile() {
+        // A mobile client may answer or skip a question, never decide a tool permission.
+        let rec = s
+            .store
+            .get_permission(&PermissionId(id.clone()))
+            .await
+            .map_err(|e| match e {
+                orochi_store::StoreError::NotFound(_) => {
+                    ApiError::NotFound(format!("permission {id} not found"))
+                }
+                other => other.into(),
+            })?;
+        if rec.permission.tool != ASK_USER_QUESTION {
+            return Err(ApiError::mobile_denied("deciding permissions"));
+        }
+        if req.answers.is_none() && req.decision == Decision::Allow {
+            return Err(ApiError::mobile_denied(
+                "allowing a question without answers",
+            ));
+        }
+    }
     if let Some(answers) = req.answers {
         if req.decision != Decision::Allow {
-            return Err(crate::error::ApiError::BadRequest(
+            return Err(ApiError::BadRequest(
                 "answers need decision \"allow\"".into(),
             ));
         }

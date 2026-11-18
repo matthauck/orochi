@@ -120,7 +120,7 @@ orochi session revoke --id <id>                  # one session
 ```
 
 Scope `full` is everything except the daemon's internal routes; `mobile`
-cannot open a shell, attach, approve permissions or change settings, and agents it starts run under
+cannot open a shell, attach, approve permissions (it can answer an agent's questions) or change settings, and agents it starts run under
 the auto-mode classifier. Up to 8 sessions are kept per client name (a ninth drops the oldest).
 Revoking closes that session's open connections at once. A daemon without client sessions answers
 404; update it.

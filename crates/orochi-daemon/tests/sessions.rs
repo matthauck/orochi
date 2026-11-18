@@ -272,7 +272,7 @@ async fn whoami_reports_the_caller() {
 async fn mobile_is_denied_the_dangerous_routes() {
     let e = setup(|_| {}).await;
     let (_, tok) = e.mint("ios", "mobile").await;
-    let cases: [(&str, &str, Option<Value>); 12] = [
+    let cases: [(&str, &str, Option<Value>); 11] = [
         (
             "POST",
             "/api/tasks/T1/shell",
@@ -280,11 +280,6 @@ async fn mobile_is_denied_the_dangerous_routes() {
         ),
         ("POST", "/api/tasks/T1/shell/R1/kill", None),
         ("GET", "/api/tasks/T1/attach", None),
-        (
-            "POST",
-            "/api/permissions/P1",
-            Some(json!({"decision": "allow"})),
-        ),
         ("GET", "/api/client-sessions", None),
         ("POST", "/api/client-sessions", Some(json!({"client": "x"}))),
         ("POST", "/api/repos", Some(json!({"remote_url": "x"}))),
@@ -310,6 +305,149 @@ async fn mobile_is_denied_the_dangerous_routes() {
     for p in ["/api/permissions", "/api/repos", "/api/tasks", "/api/drain"] {
         assert_eq!(e.req(&tok, "GET", p, None).await.0, 200, "{p}");
     }
+}
+
+/// A mobile client may answer or skip an `AskUserQuestion`, but not decide a tool permission.
+#[tokio::test]
+async fn mobile_answers_questions_but_not_permissions() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "ask me"})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let tid = orochi_core::TaskId(v["id"].as_str().unwrap().to_string());
+    let mut session = None;
+    for _ in 0..200 {
+        session = e.state.store.latest_session_for_task(&tid).await.unwrap();
+        if session.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let sid = session.expect("no session").id;
+    let ask = |tool: &str, input: Value| {
+        let (http, base) = (e.http.clone(), e.base.clone());
+        let body = json!({"session_id": sid, "tool_name": tool, "input": input});
+        let agent = e.state.agent_token();
+        tokio::spawn(async move {
+            http.post(format!("{base}/internal/permissions"))
+                .bearer_auth(agent)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        })
+    };
+    let pending_id = |tool: &'static str| {
+        let (e, tok) = (&e, &tok);
+        async move {
+            for _ in 0..200 {
+                let (_, list) = e.req(tok, "GET", "/api/permissions", None).await;
+                let found = list.as_array().and_then(|a| {
+                    a.iter()
+                        .find(|p| p["tool"] == tool)
+                        .and_then(|p| p["id"].as_str().map(String::from))
+                });
+                if let Some(id) = found {
+                    return id;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("no pending {tool}");
+        }
+    };
+    let question = json!({"questions": [{"question": "Which target?", "header": "Target",
+        "multiSelect": false, "options": [{"label": "A", "description": ""}, {"label": "B", "description": ""}]}]});
+
+    // A tool permission: every decision is refused, and it stays pending.
+    let bash = ask("Bash", json!({"command": "ls"}));
+    let pid = pending_id("Bash").await;
+    for body in [
+        json!({"decision": "allow"}),
+        json!({"decision": "deny"}),
+        json!({"decision": "allow", "remember": true}),
+    ] {
+        let (st, v) = e
+            .req(&tok, "POST", &format!("/api/permissions/{pid}"), Some(body))
+            .await;
+        assert_eq!(st, 403, "{v}");
+        assert_eq!(v["error"]["code"], "forbidden");
+    }
+    assert!(!bash.is_finished());
+    let (st, _) = e
+        .req(
+            TOKEN,
+            "POST",
+            &format!("/api/permissions/{pid}"),
+            Some(json!({"decision": "deny"})),
+        )
+        .await;
+    assert_eq!(st, 200);
+    bash.await.unwrap();
+
+    // A question: a bare allow is refused, answers go through.
+    let pending = ask("AskUserQuestion", question.clone());
+    let pid = pending_id("AskUserQuestion").await;
+    let path = format!("/api/permissions/{pid}");
+    let (st, _) = e
+        .req(&tok, "POST", &path, Some(json!({"decision": "allow"})))
+        .await;
+    assert_eq!(st, 403);
+    let answers = json!({"Which target?": "B"});
+    let (st, v) = e
+        .req(
+            &tok,
+            "POST",
+            &path,
+            Some(json!({"decision": "allow", "answers": answers})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let res = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res["behavior"], "allow");
+    assert_eq!(res["updatedInput"]["answers"], answers);
+
+    // Skipping a question is a deny, which is fine too.
+    let pending = ask("AskUserQuestion", question);
+    let pid = pending_id("AskUserQuestion").await;
+    let (st, _) = e
+        .req(
+            &tok,
+            "POST",
+            &format!("/api/permissions/{pid}"),
+            Some(json!({"decision": "deny"})),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let res = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res["behavior"], "deny");
+
+    // An unknown id is a 404, as for any caller.
+    let (st, _) = e
+        .req(
+            &tok,
+            "POST",
+            "/api/permissions/P1",
+            Some(json!({"decision": "deny"})),
+        )
+        .await;
+    assert_eq!(st, 404);
 }
 
 #[tokio::test]

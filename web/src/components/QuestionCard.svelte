@@ -1,6 +1,6 @@
 <script lang="ts">
   // An AskUserQuestion prompt: the agent's multiple-choice questions, answered in place.
-  import { answerQuestion, decide, ui } from '../lib/app.svelte';
+  import { answerQuestion, decide } from '../lib/app.svelte';
   import { buildAnswers, givenAnswers, parseQuestions, setOther, togglePick, type Pick } from '../lib/questions';
 
   let {
@@ -99,9 +99,7 @@
       {/if}
     </div>
   {/each}
-  {#if live && ui.whoami.scope === 'mobile'}
-    <p class="dim">Answer on a desktop client.</p>
-  {:else if live}
+  {#if live}
     <div class="btns">
       <button class="primary" disabled={!answers || busy} onclick={submit}>Answer <kbd>enter</kbd></button>
       <button class="ghost" onclick={() => decide(permissionId, 'deny')} title="Tell the agent you'd rather not answer">Skip</button>
