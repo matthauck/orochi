@@ -60,6 +60,7 @@ fn spawn_shell(
     command: &str,
     cwd: &Path,
     base_env: Option<&[(String, String)]>,
+    agent_sock: Option<&Path>,
 ) -> std::io::Result<(tokio::process::Child, tokio::net::unix::pipe::Receiver)> {
     let (tx, rx) = tokio::net::unix::pipe::pipe()?;
     let out = tx.into_blocking_fd()?;
@@ -77,6 +78,9 @@ fn spawn_shell(
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("SUDO_ASKPASS")
         .kill_on_drop(true);
+    if let Some(sock) = agent_sock {
+        cmd.env("SSH_AUTH_SOCK", sock);
+    }
     // SAFETY: setsid(2) is async-signal-safe and touches no memory of the parent.
     unsafe {
         cmd.pre_exec(|| {
@@ -201,9 +205,12 @@ impl AppState {
         };
         let this = self.clone();
         let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
+        // `[ssh_agent]`: the task's agent socket, as its agent session has.
+        let agent_sock = self.ssh_agent_socket(task_id).await;
         tokio::spawn(async move {
             let run_id = live.run.run_id.clone();
-            this.drive_shell(live, cwd, timeout, stop_rx, pgid).await;
+            this.drive_shell(live, cwd, timeout, stop_rx, pgid, agent_sock)
+                .await;
             lock(&this.shell_runs).remove(&run_id);
             drop(done_tx);
         });
@@ -217,6 +224,7 @@ impl AppState {
         timeout: Duration,
         mut stop_rx: watch::Receiver<bool>,
         pgid: Arc<AtomicI32>,
+        agent_sock: Option<PathBuf>,
     ) {
         let shell = self.user_env.shell();
         let base = self.user_env.get().await;
@@ -225,6 +233,7 @@ impl AppState {
             &live.run.command,
             &cwd,
             base.as_deref().map(|v| &v[..]),
+            agent_sock.as_deref(),
         );
         let (mut child, mut rd) = match spawned {
             Ok(x) => x,

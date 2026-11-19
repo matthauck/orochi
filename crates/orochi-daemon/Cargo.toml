@@ -37,7 +37,11 @@ ulid.workspace = true
 dirs.workspace = true
 directories.workspace = true
 libc.workspace = true
+ssh-key = { workspace = true, features = ["encryption"] }
+ssh-agent-lib.workspace = true
+signature.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+ssh-key = { workspace = true, features = ["getrandom", "encryption"] }
 

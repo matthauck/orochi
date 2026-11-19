@@ -99,8 +99,9 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "pr_count": 12,                       // open PRs mirrored
   "poll_errors": [ { "pr": "acme/widgets#42", "message": "..." } ],           // per-PR failures of the last poll (the cycle still succeeded, e.g. a 403 from org SAML enforcement); at most 20, messages truncated to 300 chars
   "octobot": {                          // present only when the forge has a [forge.octobot] table; omitted otherwise
-    "state": "disabled|connecting|connected|disconnected",   // "disabled" = `enabled = false` (no stream; plain polling)
+    "state": "disabled|locked|connecting|connected|disconnected",   // "disabled" = `enabled = false` (no stream; plain polling); "locked" = the encrypted key_file waits for its passphrase (POST /api/keys/unlock, docs/api.md; plain polling meanwhile)
     "endpoint": "https://octobot.example.com",
+    "key_file": "~/.config/orochi/octobot_ed25519",   // the configured key_file as written; omitted when signing with an agent
     "since": "...|null",                // when `state` last changed
     "last_error": null,                 // why the stream is down (while disconnected); null otherwise
     "last_cause": null,                 // "config" | "unreachable" | "ended" while disconnected, else null. "config" needs the user to fix something (no key accepted, signer unusable, bad endpoint or username); the others retry on their own

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, openPr, pollNow, store, ui } from '../lib/app.svelte';
+  import { api, openKeyUnlock, openPr, pollNow, store, ui } from '../lib/app.svelte';
   import { activityText, eventText, octobotText } from '../lib/forgeevents';
   import { relTime } from '../lib/format';
   import { agoText } from '../lib/forgesync';
@@ -49,7 +49,8 @@
         · {f.polling ? 'syncing now' : f.last_poll_at ? `last synced ${agoText(relTime(f.last_poll_at, ui.now))}` : 'never synced'}
         {#if f.rate_limit}· rate limit {f.rate_limit.remaining.toLocaleString()}/{f.rate_limit.limit.toLocaleString()}{f.rate_limit.reset ? `, ${resetAt(f.rate_limit.reset)}` : ''}{/if}
       </div>
-      <div class="line {o.tone}">{o.text}</div>
+      <div class="line {o.tone}">{o.text}
+        {#if f.octobot?.state === 'locked' && f.octobot.key_file && ui.whoami.scope !== 'mobile'}<button class="unlock" onclick={() => openKeyUnlock(f.octobot?.key_file)}>Unlock…</button>{/if}</div>
       {#if activityText(f)}<div class="line dim" title="Forge API traffic since the daemon started; hints are octobot and webhook change notices">{activityText(f)}</div>{/if}
       {#if f.last_error}<div class="line err">Last error: {f.last_error}</div>{/if}
       {#each f.poll_errors as e}<div class="line warn">{e.pr}: {e.message}</div>{/each}
@@ -85,6 +86,7 @@
   p.dim { font-size: var(--fs-xs); }
   .card { border-radius: var(--r-lg); padding: 8px 10px; margin: 8px 0; background: var(--bg-elev); }
   .line { font-size: var(--fs-sm); margin-top: 3px; }
+  .unlock { font-size: var(--fs-xs); padding: 1px 8px; margin-left: 8px; }
   .ok { color: var(--ok); }
   .warn { color: var(--warn); }
   .err { color: var(--err); }

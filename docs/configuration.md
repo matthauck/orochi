@@ -77,7 +77,7 @@ endpoint = "https://octobot.example.com"
 # username = "mylogin"                          # default: your login on this forge
 # ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"    # default: $SSH_AUTH_SOCK
 # key = "ssh-ed25519 AAAA..."                   # with an agent: only try this key
-# key_file = "~/.config/orochi/octobot_ed25519"   # unencrypted key file instead of an agent
+# key_file = "~/.config/orochi/octobot_ed25519"   # key file instead of an agent; if encrypted, the web UI asks for its passphrase
 # fallback_poll_secs = 1800
 # enabled = true
 
@@ -119,7 +119,7 @@ secret = "a long random string"   # or OROCHI_WEBHOOK_SECRET; same value as in t
 
 If your team runs [octobot](https://github.com/tanium/octobot), `[forge.octobot]` subscribes to its event stream so orochi refetches a PR within seconds of a review, comment or update instead of waiting for the next poll. Polling remains the baseline: while the stream is connected orochi polls every `fallback_poll_secs` (default 1800, also when `poll_interval_secs = 0`), because hints do not cover team review requests, watched authors or repos octobot does not see; when the stream is down the normal `poll_interval_secs` applies again, and every (re)connect triggers one full poll. Details: `docs/api-m4.md`.
 
-orochi proves who you are by signing a challenge with an ssh key; the **public key must be on your GitHub account**. Any ssh-agent works: by default `$SSH_AUTH_SOCK`, or set `ssh_auth_sock` to an explicit socket (1Password, Secretive, gpg-agent, ...). A launchd/systemd service usually has no `SSH_AUTH_SOCK`, so `orochi service install` copies it from your environment, or set `ssh_auth_sock` explicitly. With `key` (an OpenSSH public key line) only that agent key is used; otherwise each agent key is tried. On a server without an agent, use `key_file` for a dedicated **unencrypted** OpenSSH private key (mode 0600; orochi refuses encrypted or group/other-readable files); it cannot be combined with `ssh_auth_sock` or `key`. One example for gpg-agent users: `ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"` with `enable-ssh-support` in `gpg-agent.conf`. `username` defaults to your login on the forge.
+orochi proves who you are by signing a challenge with an ssh key; the **public key must be on your GitHub account**. Any ssh-agent works: by default `$SSH_AUTH_SOCK`, or set `ssh_auth_sock` to an explicit socket (1Password, Secretive, gpg-agent, ...). A launchd/systemd service usually has no `SSH_AUTH_SOCK`, so `orochi service install` copies it from your environment, or set `ssh_auth_sock` explicitly. With `key` (an OpenSSH public key line) only that agent key is used; otherwise each agent key is tried. Without an agent, use `key_file` for an OpenSSH private key (mode 0600; orochi refuses group/other-readable files); it cannot be combined with `ssh_auth_sock` or `key`. If the key is encrypted, the stream waits (`octobot: locked`; PRs still sync by polling) and the web UI asks for the passphrase in a dialog (also: the header chip, the Forge page, or "Unlock ssh key" in the palette). It can be the same file as `[ssh_agent]`'s key; one unlock serves both. The daemon keeps the decrypted key in memory only, so it asks again after every restart; phones cannot unlock it. One example for gpg-agent users: `ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"` with `enable-ssh-support` in `gpg-agent.conf`. `username` defaults to your login on the forge.
 
 `GET /api/forge/status` shows the stream under `octobot` (state, last error and cause, retry time, hints received); the web client's forge chip shows "live", "reconnecting", or "fix config". Changes to `[[forge]]` need a restart.
 
@@ -182,7 +182,26 @@ max_output_bytes = 262144  # beyond this the head and tail are kept
 
 ## Reloading
 
-`orochi config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]`, `[shell]` (for commands started afterwards), `[env]` (the login-shell environment is resolved again) and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
+`orochi config reload` (also `POST /api/config/reload`, `kill -HUP <daemon pid>`, or the palette command "Reload config") re-reads `config.toml` without restarting. A parse or validation error is rejected (HTTP 400) and the running config stays. Applied live: permission mode/model/effort defaults, `max_sessions`, `pool_size`, `branch_prefix`, `idle_reap_minutes`, retention settings, `[notifications]` (except `long_run_secs`), `[pr_commands]`, `[shell]` (for commands started afterwards), `[env]` (the login-shell environment is resolved again), `[ssh_agent]` and `[rules]` (rules are reloaded too). Needs a restart (listed in the response's `restart_required`): `bind`, `data_dir`, `claude_bin`, `tmux_bin`, `tmux_socket`, `web_dir`, `[[forge]]`, `[webhook]`, `notifications.long_run_secs`, `rules.watch_file`.
+
+## ssh agent for agent sessions (`[ssh_agent]`)
+
+Agents push and fetch over ssh with whatever key their environment offers. If that is a hardware key (YubiKey, Secretive) every login waits for a touch, so work stalls while you are away. With `[ssh_agent]` the daemon runs its own ssh agent instead, holding one key kept for this machine:
+
+```toml
+[ssh_agent]
+key_file = "~/.ssh/orochi_ed25519"   # ed25519 or ecdsa; may be encrypted
+hosts = ["github.com"]               # default: the hosts of your [[forge]]s
+# enabled = true
+```
+
+Create the key on the machine the daemon runs on (`ssh-keygen -t ed25519 -f ~/.ssh/orochi_ed25519`, with a passphrase) and add its public key to your forge account (the key dialog has "Copy public key"). If it is encrypted, the web UI asks for the passphrase after each daemon start, like an octobot key (header chip, palette "Unlock ssh key"); until then ssh logins through the agent fail.
+
+- **Per task.** Each task gets its own socket (`<data dir>/ssh-agent/<task>.sock`, directory mode 0700; `/tmp/orochi-<uid>/ssh-agent-<hash>` when that path is too long for a socket), set as `SSH_AUTH_SOCK` for its `claude` process, its `claude-tmux` session and its `!` commands. It replaces your own agent there, and goes away when the task is archived or deleted. orochi's own git (worktree fetches, clones, pushes) uses a socket of its own on the same agent.
+- **Logins only, to `hosts` only.** The agent signs nothing but ssh logins (no commit or `ssh-keygen -Y` signatures), and only for a session ssh bound to its server (`session-bind@openssh.com`, OpenSSH 8.9 or newer) whose host key `~/.ssh/known_hosts` (or `/etc/ssh/ssh_known_hosts`) lists for one of `hosts` (`ssh-keygen -F`, so hashed entries work; write `[host]:port` for another port, e.g. `[ssh.github.com]:443`). Requests through a forwarded agent are refused. A refusal adds a warning to the task's transcript saying why (at most every 5 minutes per kind).
+- **Caveats.** An `IdentityAgent` for the host in `~/.ssh/config` overrides `SSH_AUTH_SOCK`, so agents would still use that agent. A forge account key reaches every repo the account can push to; `hosts` and the login-only rule limit where it works, not what it can do there.
+
+Changing `[ssh_agent]` applies on `orochi config reload`; tasks already running keep their socket path, which serves the new key.
 
 ## Environment of agent sessions
 

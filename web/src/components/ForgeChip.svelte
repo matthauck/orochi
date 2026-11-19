@@ -8,6 +8,7 @@
   const errors = $derived(forges.reduce((n, f) => n + f.poll_errors.length + (f.last_error ? 1 : 0), 0));
   const polling = $derived(forges.some((f) => f.polling));
   const octoConfig = $derived(forges.some((f) => f.octobot?.state === 'disconnected' && f.octobot.last_cause === 'config'));
+  const octoLocked = $derived(forges.some((f) => f.octobot?.state === 'locked'));
   const octoLive = $derived(forges.some((f) => f.octobot?.state === 'connected'));
   const octoDown = $derived(!octoConfig && forges.some((f) => f.octobot?.state === 'disconnected'));
   const bad = $derived(forges.some((f) => f.last_poll_ok === false) || octoConfig);
@@ -23,7 +24,7 @@
       rate ? `${rate.remaining.toLocaleString()}/${rate.limit.toLocaleString()} API calls left` : '',
     ].filter(Boolean).join(' · ')
     + (errors ? `\n${errors} sync error${errors === 1 ? '' : 's'}` : '')
-    + (octoConfig ? '\noctobot: needs config fix' : octoDown ? '\noctobot: reconnecting' : '')
+    + (octoConfig ? '\noctobot: needs config fix' : octoLocked ? '\noctobot: key locked, needs its passphrase' : octoDown ? '\noctobot: reconnecting' : '')
     + '\nClick for forge status and recent events',
   );
 </script>
@@ -37,12 +38,13 @@
       {#if rate}<span class:low={rate.low} title={rate.reset ? `Rate limit resets ${new Date(rate.reset).toLocaleTimeString()}` : ''}>rate {rate.remaining}/{rate.limit}{rate.low ? ' (low)' : ''}</span>{/if}
       <span>{errors} error{errors === 1 ? '' : 's'}</span>
       {#if octoConfig}<span class="octo-err">octobot: fix config</span>
+      {:else if octoLocked}<span class="octo-down">octobot: locked</span>
       {:else if octoDown}<span class="octo-down">octobot: reconnecting</span>
       {:else if octoLive}<span class="octo-live">live</span>{/if}
     {:else}
       <span class="hide-sm">{lowest ? `${lowest.remaining}/${lowest.limit}` : 'forge'}</span>
       {#if errors}<span class="n">{errors}</span>{/if}
-      {#if octoConfig}<span class="octo-err">!</span>{:else if octoLive}<span class="octo-live">live</span>{/if}
+      {#if octoConfig}<span class="octo-err">!</span>{:else if octoLocked}<span class="octo-down">locked</span>{:else if octoLive}<span class="octo-live">live</span>{/if}
     {/if}
   </button>
 {/if}

@@ -9,6 +9,7 @@ pub mod completions;
 pub mod config;
 pub mod event;
 pub mod ids;
+pub mod keys;
 pub mod limits;
 pub mod model;
 pub mod pr;
@@ -27,6 +28,7 @@ pub use completions::{CompletionItem, CompletionSource, Completions, InitCommand
 pub use config::Config;
 pub use event::{Event, StartPhase};
 pub use ids::*;
+pub use keys::{KeyState, KeyStatus};
 pub use limits::{LimitWindow, PlanLimits};
 pub use model::*;
 pub use pr::*;

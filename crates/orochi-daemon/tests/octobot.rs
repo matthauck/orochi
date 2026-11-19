@@ -716,3 +716,106 @@ do = { notify = { title = "re-review", body = "x" } }
     assert!(after >= Duration::from_secs(3), "{after:?}");
     assert!(after < Duration::from_millis(5500), "{after:?}");
 }
+
+/// An ed25519 key file, encrypted with `passphrase` if given (mode 0600).
+fn key_file(dir: &std::path::Path, passphrase: Option<&str>) -> String {
+    let mut key =
+        ssh_key::PrivateKey::random(&mut ssh_key::rand_core::OsRng, ssh_key::Algorithm::Ed25519)
+            .unwrap();
+    if let Some(p) = passphrase {
+        key = key.encrypt(&mut ssh_key::rand_core::OsRng, p).unwrap();
+    }
+    let path = dir.join("octobot_ed25519");
+    let text = key.to_openssh(ssh_key::LineEnding::LF).unwrap();
+    std::fs::write(&path, text.as_bytes()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    path.display().to_string()
+}
+
+fn key_file_cfg(path: &str) -> ForgeConfig {
+    let mut cfg = octobot_cfg(0, 3600, &[]);
+    let o = cfg.octobot.as_mut().unwrap();
+    o.key_file = Some(path.into());
+    o.username = Some("me".into());
+    cfg
+}
+
+#[tokio::test]
+async fn encrypted_key_file_waits_locked_until_unlocked() {
+    use orochi_daemon::keyring::UnlockError;
+    let keys = tempfile::tempdir().unwrap();
+    let path = key_file(keys.path(), Some("hunter2"));
+    let e = setup(key_file_cfg(&path), false, Duration::from_secs(30)).await;
+    wait_for("locked", || async {
+        e.octobot().state == OctobotState::Locked
+    })
+    .await;
+    assert_eq!(e.octobot().key_file.as_deref(), Some(path.as_str()));
+    assert!(
+        e.settings.lock().unwrap().is_empty(),
+        "no stream while locked"
+    );
+
+    let key = e.state.keys.status(&path).expect("key registered");
+    assert_eq!(key.state, orochi_core::KeyState::Locked);
+    assert_eq!(key.used_by, vec![format!("octobot:{}", e.rt.cfg.id)]);
+    let unlock = |p: &str| e.state.unlock_key(&path, p.to_string());
+    assert!(matches!(unlock("").await, Err(UnlockError::Empty)));
+    assert!(matches!(unlock("hunter3").await, Err(UnlockError::Wrong)));
+    assert_eq!(e.octobot().state, OctobotState::Locked);
+    assert!(matches!(
+        e.state.unlock_key("/nope", "x".into()).await,
+        Err(UnlockError::NoKey(_))
+    ));
+
+    let st = unlock("hunter2").await.expect("unlocked");
+    assert_eq!(st.state, orochi_core::KeyState::Unlocked);
+    wait_for("subscribed", || async {
+        e.settings.lock().unwrap().len() == 1
+    })
+    .await;
+    let signer = format!("{:?}", e.settings.lock().unwrap()[0].signer);
+    assert_eq!(signer, "Key(LoadedKey(..))");
+    assert!(matches!(
+        unlock("hunter2").await,
+        Err(UnlockError::NotLocked(_))
+    ));
+    e.send(Update::Connected);
+    wait_for("connected", || async {
+        e.octobot().state == OctobotState::Connected
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unencrypted_key_file_subscribes_without_unlocking() {
+    let keys = tempfile::tempdir().unwrap();
+    let path = key_file(keys.path(), None);
+    let e = setup(key_file_cfg(&path), false, Duration::from_secs(30)).await;
+    wait_for("subscribed", || async {
+        e.settings.lock().unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(e.octobot().state, OctobotState::Connecting);
+    assert!(matches!(
+        e.state.unlock_key(&path, "x".into()).await,
+        Err(orochi_daemon::keyring::UnlockError::NotLocked(_))
+    ));
+}
+
+#[tokio::test]
+async fn missing_key_file_is_a_config_error() {
+    let keys = tempfile::tempdir().unwrap();
+    let path = keys.path().join("nope").display().to_string();
+    let e = setup(key_file_cfg(&path), false, Duration::from_secs(30)).await;
+    wait_for("config error", || async {
+        e.octobot().last_cause == Some(OctobotCause::Config)
+    })
+    .await;
+    assert_eq!(e.octobot().state, OctobotState::Disconnected);
+    assert!(e.octobot().last_error.unwrap().contains("key_file"));
+}

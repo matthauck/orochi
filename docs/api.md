@@ -304,6 +304,13 @@ While draining:
 
 `orochi drain` calls `POST /api/drain` first (`reason` `orochi drain` / `orochi stop`), then polls as above. It leaves the daemon draining on success and after the cap (the restart follows); Ctrl-C turns it off, and `orochi drain --cancel` turns it off explicitly. A `404` from `POST` (older daemon) falls back to plain polling.
 
+### `GET /api/keys`, `POST /api/keys/unlock`  (ssh keys the daemon holds)
+The key files the daemon uses: octobot `key_file`s (`docs/api-m4.md`) and the `[ssh_agent]` key (docs/configuration.md). Each file is loaded once and shared by everything that names it. An encrypted key waits `locked` until a client sends its passphrase; the decrypted key stays in daemon memory only (never written or logged), so after a restart it is `locked` again.
+- `GET /api/keys` -> `KeyStatus[]`: `{ "key_file": string (as configured; the id below), "state": "locked"|"unlocked"|"unusable", "error"?: string (why unusable: missing, unreadable, permissions too open, not an OpenSSH key), "public_key"?: string (OpenSSH line, also while locked), "fingerprint"?: "SHA256:...", "used_by": ["ssh_agent", "octobot:<forge>"], "since": ts }`.
+- `POST /api/keys/unlock { "key_file", "passphrase" }` decrypts a `locked` key (a slow KDF, well under a second) and everything waiting on it continues -> `200 KeyStatus` (`unlocked`). Errors: `400` for an empty or wrong passphrase (`"wrong passphrase"`; it stays `locked`, try again) or a file that became unusable; `404` for a key no config names; `409` when it is not `locked`. Mobile clients get `403`: the endpoint would let a phone guess the passphrase of an ssh key.
+- Event: `{ "type": "key_status", "key": KeyStatus }` when a key is loaded, changes state, gains or loses a user.
+- An older daemon answers `404`.
+
 ### `GET /api/claude/auth`, `POST|DELETE /api/claude/auth/login`, `POST /api/claude/auth/login/code`  (sign the host's `claude` in remotely)
 Read the daemon host's Claude Code login and renew it from any client, so an expired login can be fixed without being at the machine.
 - `GET /api/claude/auth[?refresh=true]` -> `ClaudeAuthStatus`: `{ "logged_in": bool, "auth_method": "claude.ai"|"console"|"none"|..., "email"?: string, "login_expires_at"?: string, "checked_at": ts, "error"?: string, "login": ClaudeLoginFlow|null }`. Read from `claude auth status --json` (with the agents' environment) and cached for a minute unless `refresh`. `error` is set (and `logged_in` false) when `claude` could not be run or its output not parsed.
@@ -648,6 +655,7 @@ Event types (`type`) and payloads:
 | `pr_updated`, `forge_status`, `notification` | M3, see `docs/api-m3.md` |
 | `drain_status` | `{ "status": DrainStatus }`; see `GET|POST|DELETE /api/drain` |
 | `claude_auth` | `{ "status": ClaudeAuthStatus }`; see `GET /api/claude/auth` |
+| `key_status` | `{ "key": KeyStatus }`; see `GET /api/keys` |
 | `plan_limits` | `{ "limits": PlanLimits }`; the merged snapshot, see `GET /api/usage` |
 | `rule_fired` | M4, see `docs/api-m4.md` |
 

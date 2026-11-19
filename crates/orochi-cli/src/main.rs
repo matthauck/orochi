@@ -542,10 +542,12 @@ fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new(if matches!(cli.command, Command::Tui { .. }) {
             "off" // stderr would corrupt the screen
+                  // ssh-agent-lib logs every refused agent request as an error; orochi's own
+                  // warning says why.
         } else if quiet {
-            "warn"
+            "warn,ssh_agent_lib=off"
         } else {
-            "info"
+            "info,ssh_agent_lib=off"
         })
     });
     tracing_subscriber::fmt()

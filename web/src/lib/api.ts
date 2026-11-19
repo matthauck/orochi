@@ -17,6 +17,7 @@ import type {
   ForgeEventItem,
   DrainStatus,
   ClaudeAuthStatus,
+  KeyStatus,
   ForgeStatus,
   IgnoringEntry,
   InboxItem,
@@ -300,6 +301,10 @@ export interface Api {
   claudeLoginCancel(): Promise<ClaudeAuthStatus>;
   forgeStatus(): Promise<ForgeStatus[]>;
   forgePoll(forge?: string): Promise<ForgeStatus[]>;
+  /** ssh keys the daemon holds. */
+  keys(): Promise<KeyStatus[]>;
+  /** Decrypt a locked key; `400` for a wrong passphrase. */
+  unlockKey(keyFile: string, passphrase: string): Promise<KeyStatus>;
   forgeEvents(opts?: { limit?: number; forge?: string }): Promise<ForgeEventItem[]>;
   // M4: rules (docs/api-m4.md)
   listRules(): Promise<RuleView[]>;
@@ -555,6 +560,8 @@ export function createHttpApi(): Api {
     claudeLoginCancel: () => req('DELETE', '/api/claude/auth/login'),
     forgeStatus: () => req('GET', '/api/forge/status'),
     forgePoll: (forge) => req('POST', '/api/forge/poll', forge ? { forge } : {}),
+    keys: () => req('GET', '/api/keys'),
+    unlockKey: (key_file, passphrase) => req('POST', '/api/keys/unlock', { key_file, passphrase }),
     forgeEvents: (o = {}) => {
       const q = new URLSearchParams();
       if (o.limit) q.set('limit', String(o.limit));

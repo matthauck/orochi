@@ -7,7 +7,7 @@ import { isSnoozed } from './snooze';
 import { mockPrFiles } from './mockprfiles';
 import { computeSignals } from './prsignals';
 import type {
-  ForgeEventItem, ForgeStatus, InboxItem, InboxReason, OrochiEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
+  ForgeEventItem, ForgeStatus, InboxItem, KeyStatus, InboxReason, OrochiEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
   Repo, SnoozeBody, TaskKind, TaskView,
 } from './types';
 
@@ -245,7 +245,18 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
     last_poll_at: ago(42), last_poll_ok: true, last_error: null, last_poll_ms: 812, next_poll_at: null,
     rate_limit: { limit: 5000, remaining: 4890, reset: new Date(Date.now() + 40 * 60_000).toISOString() }, pr_count: 12,
     poll_errors: [{ pr: 'vendor/sdk#3', message: '403 Resource protected by organization SAML enforcement' }],
+    // Locked until its key is "unlocked" with the passphrase `hunter2`.
+    octobot: {
+      state: 'locked', endpoint: 'https://octobot.example.com', key_file: '~/.config/orochi/octobot_ed25519', since: ago(30),
+      last_error: null, last_cause: null, retry_at: null, last_change_at: null, changes_received: 0,
+    },
   };
+
+  // One encrypted key for octobot and the ssh agent; the passphrase is `hunter2`.
+  const keys: KeyStatus[] = [{
+    key_file: '~/.config/orochi/octobot_ed25519', state: 'locked', used_by: ['octobot:github', 'ssh_agent'], since: ago(30),
+    fingerprint: 'SHA256:mock0Fingerprint0mock0Fingerprint0mock0Fin', public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMock orochi',
+  }];
 
   const same = (a: PrRef, b: PrRef) =>
     a.forge === b.forge && a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase() && a.number === b.number;
@@ -489,6 +500,24 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
         mk(2, 2 * D, c, 'pr_closed'),
       ];
       return all.filter((e) => !o.forge || e.forge === o.forge).slice(0, o.limit ?? 100);
+    },
+    async keys() {
+      return structuredClone(keys);
+    },
+    async unlockKey(keyFile, passphrase) {
+      const k = keys.find((x) => x.key_file === keyFile);
+      if (!k) throw new ApiError(404, 'not_found', `no key ${keyFile} is configured`);
+      if (k.state !== 'locked') throw new ApiError(409, 'conflict', `key ${keyFile} is not waiting for a passphrase`);
+      if (!passphrase) throw new ApiError(400, 'bad_request', 'passphrase is empty');
+      await new Promise((res) => setTimeout(res, 400));
+      if (passphrase !== 'hunter2') throw new ApiError(400, 'bad_request', 'wrong passphrase');
+      Object.assign(k, { state: 'unlocked', since: now() });
+      deps.emit({ type: 'key_status', key: structuredClone(k) });
+      if (forge.octobot?.key_file === keyFile) {
+        forge.octobot = { ...forge.octobot, state: 'connected', since: now() };
+        deps.emit({ type: 'forge_status', status: structuredClone(forge) });
+      }
+      return structuredClone(k);
     },
     async forgePoll(id) {
       if (id && id !== forge.id && id !== gheForge.id) throw new ApiError(404, 'not_found', `forge ${id} not found`);

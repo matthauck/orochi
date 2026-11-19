@@ -19,6 +19,7 @@ mod drain;
 pub mod drain_hook;
 pub mod error;
 pub mod forge;
+pub mod keyring;
 mod limit_resume;
 pub mod mcp;
 pub mod notify;
@@ -33,6 +34,7 @@ pub mod rule_engine;
 pub mod rules;
 mod shell;
 mod snapshots;
+pub mod ssh_agent;
 pub mod state;
 pub mod stop_hook;
 mod supervisor;
@@ -353,6 +355,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
     // Resolve the login-shell environment in the background; the first spawn waits for it.
     state.user_env.activate(state.config().env.login_shell);
+    // Before sessions resume: they get the agent socket.
+    state.start_ssh_agent().await;
     state.recover().await.context("recovering sessions")?;
     state.install_all_clone_hooks().await;
     // Before tasks start, so tasks of a repo still cloning find its clone and wait for it.

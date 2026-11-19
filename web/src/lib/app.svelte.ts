@@ -50,6 +50,7 @@ function storedListMode(): ListMode {
 
 import { asTab, type Tab } from './tabs';
 import { repoLabel } from './repoclone';
+import { lockedKeys } from './keyunlock';
 export type { Tab };
 /** Tabs inside the PR detail view. */
 export type PrTab = 'overview' | 'files';
@@ -99,6 +100,8 @@ export const ui = $state({
   /** M3: snooze picker modal. */
   /** The "sign in to Claude on the host" dialog (`ClaudeLogin.svelte`). */
   claudeLogin: false,
+  /** `key_file` the ssh key dialog is about (`KeyUnlock.svelte`). */
+  keyUnlock: null as string | null,
   snooze: { open: false, target: null as null | { kind: 'task'; id: string } | { kind: 'pr'; ref: PrRef } },
   ignoring: [] as IgnoringEntry[],
   /** PR rows order in the inbox and PRs views. */
@@ -160,6 +163,20 @@ export async function refetchClaudeAuth(refresh = false) {
   try {
     store.claudeAuth = await api.claudeAuth(refresh);
   } catch { /* older daemon, or offline: the chip stays as it was */ }
+}
+
+/** Open the ssh key dialog for `keyFile`, else the first locked key. */
+export function openKeyUnlock(keyFile?: string) {
+  const k = keyFile ?? lockedKeys(store.keys)[0]?.key_file;
+  if (!k) { toast('No ssh key is waiting for a passphrase'); return; }
+  ui.keyUnlock = k;
+}
+
+/** Re-read the daemon's ssh keys. An older daemon (404) leaves the list empty. */
+export async function refetchKeys() {
+  try {
+    store.keys = await api.keys();
+  } catch { /* older daemon, or offline */ }
 }
 
 export function openClaudeLogin() {
@@ -458,6 +475,7 @@ export async function refetchAll() {
     store.drain = drain;
     // Not awaited: `claude auth status` can take a moment and nothing else waits on it.
     void refetchClaudeAuth();
+    void refetchKeys();
     store.usage = usage;
     if (who) ui.whoami = who;
     if (ui.rulesOpen) void refetchRules(true);

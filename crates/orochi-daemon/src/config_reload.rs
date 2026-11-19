@@ -60,6 +60,9 @@ impl AppState {
         self.user_env.set_enabled(login_shell);
         self.set_notifier(hub);
         self.retire_removed_forges(&old).await;
+        if old.ssh_agent != self.config().ssh_agent {
+            self.start_ssh_agent().await;
+        }
         self.reload_rules().await;
         tracing::info!(path = %path.display(), ?restart, "config reloaded");
         self.audit(

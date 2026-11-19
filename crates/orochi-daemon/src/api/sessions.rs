@@ -40,6 +40,9 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
         ["api", "config", ..] if write => Some("config changes"),
         ["api", "shutdown"] => Some("daemon control"),
         ["api", "drain"] if write => Some("daemon control"),
+        // A passphrase-guessing oracle for what may be the user's main ssh key; while it is
+        // locked the forge just polls.
+        ["api", "keys", "unlock"] => Some("unlocking an ssh key"),
         _ => None,
     }
 }
@@ -259,6 +262,8 @@ mod tests {
         assert!(!d(Method::POST, "/api/tasks/T1/messages"));
         assert!(!d(Method::POST, "/api/claude/auth/login"));
         assert!(!d(Method::POST, "/api/claude/auth/login/code"));
+        assert!(d(Method::POST, "/api/keys/unlock"));
+        assert!(!d(Method::GET, "/api/keys"));
     }
 
     #[test]

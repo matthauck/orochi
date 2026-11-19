@@ -44,6 +44,7 @@ export function octobotText(f: ForgeStatus): { text: string; tone: 'ok' | 'warn'
   if (!o) return { text: 'octobot: not configured', tone: 'dim' };
   const why = o.last_error ? `: ${o.last_error}` : '';
   if (o.state === 'disabled') return { text: 'octobot: disabled', tone: 'dim' };
+  if (o.state === 'locked') return { text: 'octobot: locked, needs the key passphrase', tone: 'warn' };
   if (o.state === 'connected') return { text: 'octobot: live', tone: 'ok' };
   if (o.state === 'connecting') return { text: 'octobot: connecting', tone: 'dim' };
   if (o.last_cause === 'config') return { text: `octobot: needs a config fix${why}`, tone: 'err' };

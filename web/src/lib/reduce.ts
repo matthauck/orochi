@@ -4,6 +4,7 @@ import type {
   Comment,
   DrainStatus,
   ClaudeAuthStatus,
+  KeyStatus,
   ForgeStatus,
   InboxItem,
   OrochiEvent,
@@ -44,6 +45,8 @@ export interface State {
   drain: DrainStatus | null;
   /** The daemon host's Claude login; `null` until loaded (or an older daemon). */
   claudeAuth: ClaudeAuthStatus | null;
+  /** ssh keys the daemon holds (`GET /api/keys`). */
+  keys: KeyStatus[];
   /** Usage report (subscription limits + cost); `null` until loaded. */
   usage: UsageResponse | null;
   people: Person[];
@@ -75,6 +78,7 @@ export function emptyState(): State {
     forge: [],
     drain: null,
     claudeAuth: null,
+    keys: [],
     usage: null,
     people: [],
     teams: [],
@@ -255,6 +259,9 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return {};
     case 'claude_auth':
       s.claudeAuth = ev.status;
+      return {};
+    case 'key_status':
+      upsertBy(s.keys, ev.key, (k) => k.key_file === ev.key.key_file);
       return {};
     case 'plan_limits':
       // A turn just reported: show the windows now, and refresh the cost beside them.

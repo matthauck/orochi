@@ -86,6 +86,8 @@ pub struct Config {
     pub shell: ShellConfig,
     /// The environment agent sessions and `!` commands start from (`[env]`).
     pub env: EnvConfig,
+    /// orochi's own ssh agent for agent sessions (`[ssh_agent]`); off when absent.
+    pub ssh_agent: Option<SshAgentConfig>,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
@@ -93,6 +95,46 @@ pub struct Config {
     /// Full path of the file this config was loaded from (for reloads).
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
+}
+
+/// `[ssh_agent]` section: an ssh agent the daemon runs for agent sessions, so `git push` and
+/// friends work unattended with a key kept for this machine (unlocked from a client).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshAgentConfig {
+    /// OpenSSH private key (ed25519 or ecdsa; a leading `~/` is expanded). If encrypted, it is
+    /// locked until a client sends its passphrase (`POST /api/keys/unlock`).
+    pub key_file: String,
+    /// Hosts the key may log in to, as in `known_hosts` (`github.com`, `[ssh.github.com]:443`).
+    /// Empty (default): the hosts of the enabled `[[forge]]`s.
+    pub hosts: Vec<String>,
+    pub enabled: bool,
+}
+
+impl Default for SshAgentConfig {
+    fn default() -> Self {
+        Self {
+            key_file: String::new(),
+            hosts: Vec::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl SshAgentConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.key_file.trim().is_empty() {
+            return Err("ssh_agent.key_file is required".into());
+        }
+        if let Some(h) = self
+            .hosts
+            .iter()
+            .find(|h| h.trim().is_empty() || h.contains(char::is_whitespace))
+        {
+            return Err(format!("ssh_agent.hosts: bad host {h:?}"));
+        }
+        Ok(())
+    }
 }
 
 /// `[env]` section: the environment agent sessions and `!` commands start from.
@@ -287,7 +329,8 @@ pub struct OctobotConfig {
     pub ssh_auth_sock: Option<String>,
     /// OpenSSH public key line; with an agent, only this key is tried.
     pub key: Option<String>,
-    /// Sign with this unencrypted OpenSSH private key file instead of an agent.
+    /// Sign with this OpenSSH private key file instead of an agent. If it is encrypted, the
+    /// daemon waits for a client to unlock it (`POST /api/forge/octobot/unlock`).
     pub key_file: Option<String>,
     /// Seconds between full polls while the stream is connected (hints do not cover CI
     /// checks, team review requests, watched authors or repos octobot does not see).
@@ -479,6 +522,7 @@ impl Default for Config {
             webhook: WebhookConfig::default(),
             shell: ShellConfig::default(),
             env: EnvConfig::default(),
+            ssh_agent: None,
             source_dir: None,
             source_path: None,
         }
@@ -546,7 +590,7 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # username = "mylogin"                          # default: your login on this forge
 # ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"    # default: $SSH_AUTH_SOCK
 # key = "ssh-ed25519 AAAA..."                   # with an agent: only try this key
-# key_file = "~/.config/orochi/octobot_ed25519"   # unencrypted key file instead of an agent
+# key_file = "~/.config/orochi/octobot_ed25519"   # key file instead of an agent; if encrypted, the web UI asks for its passphrase
 # fallback_poll_secs = 1800
 # enabled = true
 
@@ -589,6 +633,15 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## Set login_shell = false to use the daemon's own environment instead.
 # [env]
 # login_shell = true
+
+## ---- orochi's ssh agent for agent sessions (off until you uncomment this) ----
+## Agents get their own SSH_AUTH_SOCK, served by the daemon with this key, so `git push` works
+## while you are away (no hardware key touch). Use a key just for this machine and add its
+## public key to your forge account. It only signs ssh logins to `hosts` (checked against the
+## host key in known_hosts). An encrypted key is unlocked from the web UI after each start.
+# [ssh_agent]
+# key_file = "~/.ssh/orochi_ed25519"
+# hosts = ["github.com"]          # default: the hosts of your [[forge]]s
 "##;
 
 fn home() -> PathBuf {

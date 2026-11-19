@@ -719,6 +719,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         | Event::TurnSnapshotted { .. }
         | Event::DrainStatus { .. }
         | Event::ClaudeAuth { .. }
+        | Event::KeyStatus { .. }
         | Event::PlanLimits { .. } => {}
     }
 }

@@ -126,6 +126,10 @@ pub enum Event {
     ClaudeAuth {
         status: crate::claude_auth::ClaudeAuthStatus,
     },
+    /// A key the daemon holds changed state (`/api/keys`): loaded, locked, unlocked, unusable.
+    KeyStatus {
+        key: crate::keys::KeyStatus,
+    },
     /// A push the notification hub delivered (after coalescing and quiet hours), published for
     /// any backend including `none`. `route` is an in-app hash route; `kind` is a notify kind
     /// or `"summary"`.

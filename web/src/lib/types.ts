@@ -431,8 +431,11 @@ export interface Team {
 export type OctobotCause = 'config' | 'unreachable' | 'ended';
 
 export interface OctobotStatus {
-  state: 'disabled' | 'connecting' | 'connected' | 'disconnected';
+  /** `locked`: `key_file` is encrypted and waits for its passphrase (`POST /api/forge/octobot/unlock`). */
+  state: 'disabled' | 'locked' | 'connecting' | 'connected' | 'disconnected';
   endpoint: string;
+  /** The configured `key_file`, when the stream signs with one. */
+  key_file?: string;
   since: string | null;
   last_error: string | null;
   /** Why the stream is down; `config` needs fixing by the user. */
@@ -464,6 +467,21 @@ export interface ClaudeAuthStatus {
   /** `claude auth status` could not be run or parsed. */
   error?: string | null;
   login?: ClaudeLoginFlow | null;
+}
+
+/** An ssh key the daemon holds (`GET /api/keys`, `key_status` event). */
+export interface KeyStatus {
+  /** The path as configured; the id for `POST /api/keys/unlock`. */
+  key_file: string;
+  /** `locked`: encrypted, waiting for its passphrase. */
+  state: 'locked' | 'unlocked' | 'unusable';
+  error?: string | null;
+  /** OpenSSH public key line (also while locked). */
+  public_key?: string | null;
+  fingerprint?: string | null;
+  /** `ssh_agent`, `octobot:<forge>`. */
+  used_by: string[];
+  since: string;
 }
 
 /** Daemon draining state (`GET /api/drain`, `drain_status` event): a restart is pending. */
@@ -780,6 +798,7 @@ export type OrochiEvent =
   | { type: 'forge_removed'; forge: string }
   | { type: 'drain_status'; status: DrainStatus }
   | { type: 'claude_auth'; status: ClaudeAuthStatus }
+  | { type: 'key_status'; key: KeyStatus }
   | { type: 'plan_limits'; limits: PlanLimits }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }

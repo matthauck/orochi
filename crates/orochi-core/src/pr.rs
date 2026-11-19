@@ -464,12 +464,15 @@ pub struct ForgeActivity {
     pub dirty_prs: u32,
 }
 
-/// `disabled` | `connecting` | `connected` | `disconnected`.
+/// `disabled` | `locked` | `connecting` | `connected` | `disconnected`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OctobotState {
     /// `[forge.octobot]` is configured with `enabled = false`: no stream, plain polling.
     Disabled,
+    /// `key_file` is encrypted: waiting for a client to send its passphrase
+    /// (`POST /api/forge/octobot/unlock`). Plain polling meanwhile.
+    Locked,
     Connecting,
     Connected,
     Disconnected,
@@ -492,6 +495,9 @@ pub enum OctobotCause {
 pub struct OctobotStatus {
     pub state: OctobotState,
     pub endpoint: String,
+    /// The configured `key_file` (as written in config), when the stream signs with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
     /// When `state` last changed.
     pub since: Option<Timestamp>,
     pub last_error: Option<String>,

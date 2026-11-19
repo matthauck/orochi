@@ -7,7 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 octobot_events.workspace = true
-ssh-key.workspace = true
+# `encryption`: decrypt a passphrase-protected key_file.
+ssh-key = { workspace = true, features = ["encryption"] }
 tokio.workspace = true
 tokio-stream.workspace = true
 futures.workspace = true

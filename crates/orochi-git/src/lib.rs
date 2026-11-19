@@ -20,6 +20,7 @@ pub use branch::{branch_name, slugify};
 pub use cleanup::{
     assess_branch, branch_exists, create_branch_at, delete_branch, BranchDisposition,
 };
+pub use cmd::set_ssh_auth_sock;
 pub use diff::{
     diff, file_diff_from_patch, file_lines, language_for, Diff, DiffLine, DiffSide, DiffStats,
     FileDiff, FileStatus, Hunk, LineKind,

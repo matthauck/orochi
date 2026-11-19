@@ -243,6 +243,9 @@ impl Config {
                 o.validate(&f.id)?;
             }
         }
+        if let Some(a) = &self.ssh_agent {
+            a.validate()?;
+        }
         Ok(())
     }
 }

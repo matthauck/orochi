@@ -10,11 +10,21 @@ use crate::state::AppState;
 use crate::webhook::Target;
 use futures::stream::BoxStream;
 use futures::StreamExt;
-use orochi_core::{now, OctobotCause, OctobotState, OctobotStatus};
-use orochi_octobot::{Change, DisconnectCause, Kind, Settings, SignerSpec, Update};
+use orochi_core::{now, KeyState, OctobotCause, OctobotState, OctobotStatus};
+use orochi_octobot::{Change, DisconnectCause, Kind, LoadedKey, Settings, SignerSpec, Update};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
+
+/// Sleep `d`; false if `stop` fired first.
+async fn sleep_or_stop(d: Duration, stop: &watch::Receiver<bool>) -> bool {
+    let mut stop = stop.clone();
+    tokio::select! {
+        _ = tokio::time::sleep(d) => true,
+        _ = stop.wait_for(|v| *v) => false,
+    }
+}
 
 /// Where octobot updates come from; tests inject a channel instead of a real stream.
 pub type OctobotSource =
@@ -73,15 +83,6 @@ impl AppState {
                 let _ = tx.send(true);
             });
             let mut stop = rx;
-            let sleep = |d: Duration, stop: &mut tokio::sync::watch::Receiver<bool>| {
-                let mut stop = stop.clone();
-                async move {
-                    tokio::select! {
-                        _ = tokio::time::sleep(d) => true,
-                        _ = stop.wait_for(|v| *v) => false,
-                    }
-                }
-            };
             let username = match ocfg.username.clone().filter(|u| !u.trim().is_empty()) {
                 Some(u) => u,
                 None => {
@@ -95,7 +96,7 @@ impl AppState {
                                 state.set_octobot(&rt, |o| {
                                     o.last_error = Some(format!("waiting for forge login: {e}"));
                                 });
-                                if !sleep(wait, &mut stop).await {
+                                if !sleep_or_stop(wait, &stop).await {
                                     return;
                                 }
                                 wait = (wait * 2).min(Duration::from_secs(300));
@@ -105,7 +106,10 @@ impl AppState {
                 }
             };
             let signer = match &ocfg.key_file {
-                Some(f) => SignerSpec::KeyFile(orochi_octobot::expand_tilde(f)),
+                Some(f) => match state.octobot_key(&rt, f, &stop).await {
+                    Some(k) => SignerSpec::Key(k),
+                    None => return,
+                },
                 None => SignerSpec::Agent {
                     socket: ocfg
                         .ssh_auth_sock
@@ -133,7 +137,7 @@ impl AppState {
                                 },
                             )
                             .await;
-                        if !sleep(wait, &mut stop).await {
+                        if !sleep_or_stop(wait, &stop).await {
                             return;
                         }
                         wait = (wait * 2).min(Duration::from_secs(300));
@@ -161,13 +165,67 @@ impl AppState {
                                 },
                             )
                             .await;
-                        if !sleep(wait, &mut stop).await {
+                        if !sleep_or_stop(wait, &stop).await {
                             return;
                         }
                     }
                 }
             }
         });
+    }
+
+    /// Load `key_file` from the keyring, retrying while it is unusable and waiting (`locked`)
+    /// while it is encrypted until a client unlocks it. `None` once `stop` fires.
+    async fn octobot_key(
+        self: &Arc<Self>,
+        rt: &Arc<ForgeRuntime>,
+        key_file: &str,
+        stop: &watch::Receiver<bool>,
+    ) -> Option<LoadedKey> {
+        let user = format!("octobot:{}", rt.cfg.id);
+        let mut wait = Duration::from_secs(30);
+        loop {
+            let st = self.load_key(key_file, &user).await;
+            match st.state {
+                KeyState::Unlocked => {
+                    if let Some(k) = self.keys.key(key_file) {
+                        return Some(LoadedKey::from_arc(k));
+                    }
+                }
+                KeyState::Locked => {
+                    self.set_octobot(rt, |o| {
+                        if o.state != OctobotState::Locked {
+                            o.since = Some(now());
+                        }
+                        o.state = OctobotState::Locked;
+                        o.last_error = None;
+                        o.last_cause = None;
+                        o.retry_at = None;
+                    });
+                    let k = self.keys.wait_unlocked(key_file, stop).await?;
+                    self.set_octobot(rt, |o| {
+                        o.state = OctobotState::Connecting;
+                        o.since = Some(now());
+                    });
+                    return Some(LoadedKey::from_arc(k));
+                }
+                KeyState::Unusable => {
+                    self.octobot_update(
+                        rt,
+                        Update::Disconnected {
+                            cause: DisconnectCause::Config,
+                            error: st.error.unwrap_or_else(|| "key_file is unusable".into()),
+                            retry_in: wait,
+                        },
+                    )
+                    .await;
+                    if !sleep_or_stop(wait, stop).await {
+                        return None;
+                    }
+                    wait = (wait * 2).min(Duration::from_secs(300));
+                }
+            }
+        }
     }
 
     /// My login on the forge, connecting if no poll has yet.

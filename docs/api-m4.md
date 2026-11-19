@@ -159,7 +159,7 @@ endpoint = "https://octobot.example.com"   # required, http(s)
 # username = "mylogin"                     # default: the forge's own login (the token's user)
 # ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"   # ssh-agent socket; default $SSH_AUTH_SOCK
 # key = "ssh-ed25519 AAAA..."              # with an agent: only try this key
-# key_file = "~/.config/orochi/octobot_ed25519"  # unencrypted key file instead of an agent (not with ssh_auth_sock/key)
+# key_file = "~/.config/orochi/octobot_ed25519"  # key file instead of an agent (not with ssh_auth_sock/key); if encrypted, unlocked from a client
 # fallback_poll_secs = 1800                # poll interval while the stream is connected (> 0)
 # enabled = true
 ```
@@ -188,6 +188,8 @@ Every hint (an octobot change, a webhook delivery) for a PR goes through the sam
 `ForgeStatus.activity` counts polls, refreshes, API requests (and `304`s) and what happened to hints, in total and over the last hour.
 
 `ForgeStatus.octobot` (`docs/api-m3.md`) reports `state`, `last_cause`, `last_error` and `retry_at`, and is published as a `forge_status` event on every state change. A `last_cause` of `config` is logged at `warn` once per transition (not on every retry) and the web client shows it as an error to fix instead of "reconnecting". `orochi service install` passes `SSH_AUTH_SOCK` into the service environment.
+
+An encrypted `key_file` puts the stream in `state: "locked"` (no stream, normal polling) until a client unlocks the key with `POST /api/keys/unlock` (`docs/api.md`, "ssh keys"); the web client asks with a dialog. Its `key_status` lists `octobot:<forge>` in `used_by`; one unlock serves every user of the same key file (also `[ssh_agent]`). A missing, unreadable or too-open key file is a `config` disconnect and is retried with backoff, as before.
 
 ## Retention
 

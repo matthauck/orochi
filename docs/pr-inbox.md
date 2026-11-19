@@ -22,7 +22,7 @@ endpoint = "https://octobot.example.com"
 # username = "mylogin"                            # default: your login on this forge
 # ssh_auth_sock = "~/.gnupg/S.gpg-agent.ssh"      # default: $SSH_AUTH_SOCK
 # key = "ssh-ed25519 AAAA..."                     # with an agent: only try this key
-# key_file = "~/.config/orochi/octobot_ed25519"   # an unencrypted key file instead of an agent
+# key_file = "~/.config/orochi/octobot_ed25519"   # a key file instead of an agent; if encrypted, the web UI asks for its passphrase (can be [ssh_agent]'s key)
 # fallback_poll_secs = 1800                       # full poll interval while the stream is up
 ```
 

@@ -257,6 +257,11 @@ impl AppState {
                 self.info.socket_path.display().to_string(),
             ),
         ];
+        // `[ssh_agent]`: the task's own agent socket replaces the user's agent.
+        if let Some(sock) = self.ssh_agent_socket(&task.id).await {
+            spec.env
+                .push(("SSH_AUTH_SOCK".into(), sock.display().to_string()));
+        }
         let harness = self.harness_for(&session.harness)?;
         let hs = match resume_id {
             Some(id) => harness.resume(spec, id).await?,

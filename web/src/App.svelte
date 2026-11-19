@@ -20,6 +20,9 @@
   import DrainChip from './components/DrainChip.svelte';
   import ClaudeAuthChip from './components/ClaudeAuthChip.svelte';
   import ClaudeLogin from './components/ClaudeLogin.svelte';
+  import KeyChip from './components/KeyChip.svelte';
+  import KeyUnlock from './components/KeyUnlock.svelte';
+  import { nextUnlockPrompt } from './lib/keyunlock';
   import ForgeChip from './components/ForgeChip.svelte';
   import CloneChip from './components/CloneChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
@@ -51,7 +54,19 @@
     which = null;
   }
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.confirmReviewRemoval || ui.snooze.open || ui.claudeLogin;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.confirmReviewRemoval || ui.snooze.open || ui.claudeLogin || !!ui.keyUnlock;
+
+  // An encrypted ssh key waits for its passphrase: ask once per key per page load, when no
+  // other dialog is up ("Not now" leaves it to the header chip and the palette).
+  const unlockPrompted = new Set<string>();
+  $effect(() => {
+    if (modalOpen() || ui.unauthorized) return;
+    const k = nextUnlockPrompt(store.keys, unlockPrompted, ui.whoami.scope === 'mobile');
+    if (k) {
+      unlockPrompted.add(k);
+      ui.keyUnlock = k;
+    }
+  });
 
   function isTyping(t: EventTarget | null): boolean {
     const el = t as HTMLElement | null;
@@ -231,6 +246,7 @@
     <span class="spacer"></span>
     <CloneChip />
     <ClaudeAuthChip />
+    <KeyChip />
     <DrainChip />
     <ForgeChip />
     <DesktopNotifyButton />
@@ -272,6 +288,7 @@
 {#if ui.confirmReviewRemoval}<ConfirmReviewRemoval />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
 {#if ui.claudeLogin}<ClaudeLogin />{/if}
+{#if ui.keyUnlock}<KeyUnlock />{/if}
 
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">

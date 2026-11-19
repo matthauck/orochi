@@ -1,9 +1,20 @@
 //! Thin async wrapper around the `git` CLI (and `sh -c` for hooks).
 
 use crate::error::{GitError, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::RwLock;
 use tokio::process::Command;
+
+/// `SSH_AUTH_SOCK` for every git command (fetch, clone, push over ssh); `None` leaves the
+/// process environment's.
+static SSH_AUTH_SOCK: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Make git's ssh use the agent at `sock` (the daemon's own socket of orochi's ssh agent), or
+/// the inherited `SSH_AUTH_SOCK` again with `None`.
+pub fn set_ssh_auth_sock(sock: Option<PathBuf>) {
+    *SSH_AUTH_SOCK.write().unwrap_or_else(|e| e.into_inner()) = sock;
+}
 
 fn git_cmd(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
     let mut c = Command::new("git");
@@ -14,6 +25,13 @@ fn git_cmd(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C");
+    if let Some(sock) = SSH_AUTH_SOCK
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        c.env("SSH_AUTH_SOCK", sock);
+    }
     for (k, v) in envs {
         c.env(k, v);
     }

@@ -3,12 +3,13 @@
 import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
-  api, cancelEditor, currentTask, openClaudeLogin, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
+  api, cancelEditor, currentTask, openClaudeLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
+import { lockedKeys } from './keyunlock';
 import { openTarget } from './nav';
 import { pageRows } from './paging';
 import { workSessionOf } from './headmeta';
@@ -194,6 +195,7 @@ export const COMMANDS: Command[] = [
   { id: 'cmdline.open', title: 'Command line', category: 'Global', hidden: true, run: () => openPalette('commands') },
   { id: 'palette.files', title: 'Find file in diff…', label: 'Find file', category: 'Global', when: inFileView, run: () => openPalette('files') },
   { id: 'claude.login', title: 'Sign in to Claude on the host…', label: 'Claude sign-in', category: 'Global', run: openClaudeLogin },
+  { id: 'keys.unlock', title: 'Unlock ssh key…', label: 'Unlock key', category: 'Global', when: () => ui.whoami.scope !== 'mobile' && lockedKeys(store.keys).length > 0, run: () => openKeyUnlock() },
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', when: () => !touchOnly(), run: () => { ui.help = !ui.help; } },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 

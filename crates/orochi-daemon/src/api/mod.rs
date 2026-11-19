@@ -4,6 +4,7 @@ mod claude;
 mod comments;
 mod diff;
 mod internal;
+mod keys;
 mod misc;
 mod prs;
 mod repos;
@@ -262,6 +263,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/shutdown", post(shutdown))
         .route("/api/usage", get(misc::usage))
+        .route("/api/keys", get(keys::list))
+        .route("/api/keys/unlock", post(keys::unlock))
         .route("/api/claude/auth", get(claude::status))
         .route(
             "/api/claude/auth/login",

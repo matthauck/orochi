@@ -14,7 +14,7 @@ use octobot_events::Kind as RawKind;
 
 mod signer;
 
-pub use signer::expand_tilde;
+pub use signer::{expand_tilde, load_key_file, KeyFileError, LoadedKey};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OctobotError {
@@ -111,8 +111,8 @@ pub enum SignerSpec {
         socket: Option<PathBuf>,
         key: Option<String>,
     },
-    /// An unencrypted OpenSSH private key file.
-    KeyFile(PathBuf),
+    /// A private key the caller loaded with [`load_key_file`].
+    Key(LoadedKey),
 }
 
 fn map_kind(k: RawKind) -> Kind {
@@ -309,15 +309,26 @@ mod tests {
     fn key_file_unencrypted_is_loaded() {
         let d = tempfile::tempdir().expect("tempdir");
         let p = write_key(d.path(), "k", 0o600, None);
-        assert!(signer::load_key_file(&p).is_ok());
+        assert!(load_key_file(&p, None).is_ok());
+        // A passphrase is ignored for an unencrypted key.
+        assert!(load_key_file(&p, Some("x")).is_ok());
     }
 
     #[test]
-    fn key_file_encrypted_is_refused() {
+    fn key_file_encrypted_needs_the_right_passphrase() {
         let d = tempfile::tempdir().expect("tempdir");
         let p = write_key(d.path(), "k", 0o600, Some("hunter2"));
-        let e = signer::load_key_file(&p).expect_err("encrypted");
-        assert!(e.to_string().contains("encrypted"), "{e}");
+        assert!(matches!(
+            load_key_file(&p, None),
+            Err(KeyFileError::Encrypted(_))
+        ));
+        let e = load_key_file(&p, Some("hunter3")).expect_err("wrong");
+        assert!(matches!(e, KeyFileError::WrongPassphrase(_)), "{e}");
+        assert!(!e.to_string().contains("hunter3"));
+        let k = load_key_file(&p, Some("hunter2")).expect("decrypted");
+        assert!(!k.is_encrypted());
+        assert!(signer::build(SignerSpec::Key(LoadedKey::new(k.clone()))).is_ok());
+        assert_eq!(format!("{:?}", LoadedKey::new(k)), "LoadedKey(..)");
     }
 
     #[cfg(unix)]
@@ -325,14 +336,17 @@ mod tests {
     fn key_file_group_readable_is_refused() {
         let d = tempfile::tempdir().expect("tempdir");
         let p = write_key(d.path(), "k", 0o644, None);
-        let e = signer::load_key_file(&p).expect_err("too open");
+        let e = load_key_file(&p, None).expect_err("too open");
         assert!(e.to_string().contains("too open"), "{e}");
     }
 
     #[test]
     fn key_file_missing_is_an_error() {
         let d = tempfile::tempdir().expect("tempdir");
-        assert!(signer::load_key_file(&d.path().join("nope")).is_err());
+        assert!(matches!(
+            load_key_file(&d.path().join("nope"), None),
+            Err(KeyFileError::Unusable { .. })
+        ));
     }
 
     #[test]

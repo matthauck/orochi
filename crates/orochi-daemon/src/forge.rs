@@ -533,6 +533,7 @@ impl AppState {
                     OctobotState::Disabled
                 },
                 endpoint: o.endpoint.clone(),
+                key_file: o.key_file.clone(),
                 since: Some(now()),
                 last_error: None,
                 last_cause: None,
@@ -699,6 +700,7 @@ impl AppState {
             drop(rt.conn.lock().await);
             tracing::info!(forge = %rt.cfg.id, "forge removed from the config; stopped");
             self.purge_forge_data(&rt.cfg.id).await;
+            self.release_keys(&format!("octobot:{}", rt.cfg.id));
             ids.push(rt.cfg.id.clone());
         }
         ids
