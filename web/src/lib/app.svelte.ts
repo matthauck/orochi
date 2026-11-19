@@ -97,6 +97,8 @@ export const ui = $state({
   /** M3: show the "Snoozed" section in the inbox. */
   showSnoozed: lsGet('orochi.showSnoozed') === '1',
   /** M3: snooze picker modal. */
+  /** The "sign in to Claude on the host" dialog (`ClaudeLogin.svelte`). */
+  claudeLogin: false,
   snooze: { open: false, target: null as null | { kind: 'task'; id: string } | { kind: 'pr'; ref: PrRef } },
   ignoring: [] as IgnoringEntry[],
   /** PR rows order in the inbox and PRs views. */
@@ -150,6 +152,20 @@ setInterval(() => (ui.now = Date.now()), 15_000);
 setInterval(() => {
   if (store.drain?.draining) void api.drainStatus().then((d) => (store.drain = d)).catch(() => {});
 }, 5_000);
+// The host's Claude login can lapse while nothing happens here; look every few minutes.
+setInterval(() => void refetchClaudeAuth(), 5 * 60_000);
+
+/** Re-read the host's Claude login (`refresh` skips the daemon's one-minute cache). An older daemon (404) leaves it `null`. */
+export async function refetchClaudeAuth(refresh = false) {
+  try {
+    store.claudeAuth = await api.claudeAuth(refresh);
+  } catch { /* older daemon, or offline: the chip stays as it was */ }
+}
+
+export function openClaudeLogin() {
+  ui.claudeLogin = true;
+  void refetchClaudeAuth(true);
+}
 
 authHooks.onUnauthorized = (v) => (ui.unauthorized = v);
 
@@ -440,6 +456,8 @@ export async function refetchAll() {
     store.people = people;
     store.forge = forge;
     store.drain = drain;
+    // Not awaited: `claude auth status` can take a moment and nothing else waits on it.
+    void refetchClaudeAuth();
     store.usage = usage;
     if (who) ui.whoami = who;
     if (ui.rulesOpen) void refetchRules(true);

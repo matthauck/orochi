@@ -22,6 +22,10 @@ use std::sync::Arc;
 /// (the handler-level checks cover the rest: permission modes, prompts on bypass tasks, and
 /// `POST /api/permissions/:id`, which a mobile client may use only to answer or skip an
 /// `AskUserQuestion`; see `misc::decide`).
+///
+/// `/api/claude/auth/login*` is allowed on purpose: re-signing the host's `claude` in from a
+/// phone is the point of it, and it only stores whatever account the user signs in to (the
+/// code comes from a browser sign-in, not from the client).
 fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -253,6 +257,8 @@ mod tests {
         assert!(d(Method::DELETE, "/api/drain"));
         assert!(!d(Method::GET, "/api/drain"));
         assert!(!d(Method::POST, "/api/tasks/T1/messages"));
+        assert!(!d(Method::POST, "/api/claude/auth/login"));
+        assert!(!d(Method::POST, "/api/claude/auth/login/code"));
     }
 
     #[test]

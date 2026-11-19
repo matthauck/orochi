@@ -16,6 +16,7 @@ import type {
   TaskBranch,
   ForgeEventItem,
   DrainStatus,
+  ClaudeAuthStatus,
   ForgeStatus,
   IgnoringEntry,
   InboxItem,
@@ -290,6 +291,13 @@ export interface Api {
   ignoring(): Promise<IgnoringEntry[]>;
   /** Whether a daemon restart is pending (agents are asked to wrap up). */
   drainStatus(): Promise<DrainStatus>;
+  /** The daemon host's Claude login; `refresh` skips the daemon's one-minute cache. */
+  claudeAuth(refresh?: boolean): Promise<ClaudeAuthStatus>;
+  /** Start `claude auth login` on the host; resolves once it printed the sign-in URL. */
+  claudeLoginStart(console?: boolean): Promise<ClaudeAuthStatus>;
+  /** Hand the code from the sign-in page to the waiting login; resolves once it finished. */
+  claudeLoginCode(code: string, id?: string): Promise<ClaudeAuthStatus>;
+  claudeLoginCancel(): Promise<ClaudeAuthStatus>;
   forgeStatus(): Promise<ForgeStatus[]>;
   forgePoll(forge?: string): Promise<ForgeStatus[]>;
   forgeEvents(opts?: { limit?: number; forge?: string }): Promise<ForgeEventItem[]>;
@@ -541,6 +549,10 @@ export function createHttpApi(): Api {
     unsnoozeTask: (id) => req('DELETE', `/api/tasks/${id}/snooze`),
     ignoring: () => req('GET', '/api/reports/ignoring'),
     drainStatus: () => req('GET', '/api/drain'),
+    claudeAuth: (refresh) => req('GET', refresh ? '/api/claude/auth?refresh=true' : '/api/claude/auth'),
+    claudeLoginStart: (console) => req('POST', '/api/claude/auth/login', { console: !!console }),
+    claudeLoginCode: (code, id) => req('POST', '/api/claude/auth/login/code', { code, id }),
+    claudeLoginCancel: () => req('DELETE', '/api/claude/auth/login'),
     forgeStatus: () => req('GET', '/api/forge/status'),
     forgePoll: (forge) => req('POST', '/api/forge/poll', forge ? { forge } : {}),
     forgeEvents: (o = {}) => {

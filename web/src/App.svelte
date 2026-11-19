@@ -18,6 +18,8 @@
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import DrainChip from './components/DrainChip.svelte';
+  import ClaudeAuthChip from './components/ClaudeAuthChip.svelte';
+  import ClaudeLogin from './components/ClaudeLogin.svelte';
   import ForgeChip from './components/ForgeChip.svelte';
   import CloneChip from './components/CloneChip.svelte';
   import DesktopNotifyButton from './components/DesktopNotifyButton.svelte';
@@ -49,7 +51,7 @@
     which = null;
   }
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.confirmReviewRemoval || ui.snooze.open;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.confirmReviewRemoval || ui.snooze.open || ui.claudeLogin;
 
   function isTyping(t: EventTarget | null): boolean {
     const el = t as HTMLElement | null;
@@ -228,6 +230,7 @@
     <span class="conn" class:ok={ui.conn === 'open'} title={`events: ${ui.conn}`} role="img" aria-label={`Event stream ${ui.conn}`}></span>
     <span class="spacer"></span>
     <CloneChip />
+    <ClaudeAuthChip />
     <DrainChip />
     <ForgeChip />
     <DesktopNotifyButton />
@@ -268,6 +271,7 @@
 {#if ui.confirmDelete}<ConfirmDelete />{/if}
 {#if ui.confirmReviewRemoval}<ConfirmReviewRemoval />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
+{#if ui.claudeLogin}<ClaudeLogin />{/if}
 
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">

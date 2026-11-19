@@ -3,7 +3,7 @@
 import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
-  api, cancelEditor, currentTask, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
+  api, cancelEditor, currentTask, openClaudeLogin, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
@@ -193,6 +193,7 @@ export const COMMANDS: Command[] = [
   { id: 'palette.people', title: 'Find person…', category: 'Global', run: () => openPalette('people') },
   { id: 'cmdline.open', title: 'Command line', category: 'Global', hidden: true, run: () => openPalette('commands') },
   { id: 'palette.files', title: 'Find file in diff…', label: 'Find file', category: 'Global', when: inFileView, run: () => openPalette('files') },
+  { id: 'claude.login', title: 'Sign in to Claude on the host…', label: 'Claude sign-in', category: 'Global', run: openClaudeLogin },
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', when: () => !touchOnly(), run: () => { ui.help = !ui.help; } },
   { id: 'list.filter', title: 'Filter list', category: 'List', run: () => { ui.focus = 'list'; ui.mobilePane = false; document.querySelector<HTMLInputElement>('[data-filter]')?.focus(); } },
 

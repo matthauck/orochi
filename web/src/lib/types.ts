@@ -442,6 +442,30 @@ export interface OctobotStatus {
   changes_received: number;
 }
 
+/** A remote `claude auth login` on the daemon host (`POST /api/claude/auth/login`). */
+export interface ClaudeLoginFlow {
+  id: string;
+  state: 'starting' | 'awaiting_code' | 'verifying' | 'succeeded' | 'failed';
+  /** Open in any browser; the page it ends on shows the code to paste back. */
+  url?: string | null;
+  /** `claude`'s last words (why it failed, or "Login successful."). */
+  message?: string | null;
+  console: boolean;
+  started_at: string;
+}
+
+/** The daemon host's Claude Code login (`GET /api/claude/auth`, `claude_auth` event). */
+export interface ClaudeAuthStatus {
+  logged_in: boolean;
+  auth_method?: string | null;
+  email?: string | null;
+  login_expires_at?: string | null;
+  checked_at?: string | null;
+  /** `claude auth status` could not be run or parsed. */
+  error?: string | null;
+  login?: ClaudeLoginFlow | null;
+}
+
 /** Daemon draining state (`GET /api/drain`, `drain_status` event): a restart is pending. */
 export interface DrainStatus {
   draining: boolean;
@@ -755,6 +779,7 @@ export type OrochiEvent =
   | { type: 'forge_status'; status: ForgeStatus }
   | { type: 'forge_removed'; forge: string }
   | { type: 'drain_status'; status: DrainStatus }
+  | { type: 'claude_auth'; status: ClaudeAuthStatus }
   | { type: 'plan_limits'; limits: PlanLimits }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }

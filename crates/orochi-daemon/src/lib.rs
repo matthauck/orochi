@@ -8,6 +8,7 @@ pub mod auth;
 mod branches;
 pub mod bus;
 mod ci_status;
+pub mod claude_auth;
 pub mod client;
 pub mod client_sessions;
 mod comments;

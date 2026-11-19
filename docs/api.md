@@ -304,6 +304,17 @@ While draining:
 
 `orochi drain` calls `POST /api/drain` first (`reason` `orochi drain` / `orochi stop`), then polls as above. It leaves the daemon draining on success and after the cap (the restart follows); Ctrl-C turns it off, and `orochi drain --cancel` turns it off explicitly. A `404` from `POST` (older daemon) falls back to plain polling.
 
+### `GET /api/claude/auth`, `POST|DELETE /api/claude/auth/login`, `POST /api/claude/auth/login/code`  (sign the host's `claude` in remotely)
+Read the daemon host's Claude Code login and renew it from any client, so an expired login can be fixed without being at the machine.
+- `GET /api/claude/auth[?refresh=true]` -> `ClaudeAuthStatus`: `{ "logged_in": bool, "auth_method": "claude.ai"|"console"|"none"|..., "email"?: string, "login_expires_at"?: string, "checked_at": ts, "error"?: string, "login": ClaudeLoginFlow|null }`. Read from `claude auth status --json` (with the agents' environment) and cached for a minute unless `refresh`. `error` is set (and `logged_in` false) when `claude` could not be run or its output not parsed.
+- `ClaudeLoginFlow`: `{ "id", "state": "starting"|"awaiting_code"|"verifying"|"succeeded"|"failed", "url"?: string, "message"?: string, "console": bool, "started_at": ts }`.
+- `POST /api/claude/auth/login { "console"?: bool }` (body optional) runs `claude auth login [--console]` with piped stdio and `BROWSER=true`, so nothing opens on the host. Any flow already running is killed and replaced. Waits (up to 30s) for `claude` to print its sign-in URL, then answers `200 -> ClaudeAuthStatus` with `login.state` `awaiting_code` and `login.url`. If `claude` fails first, the state is `failed` and `message` says why. If it cannot be started, the answer is `500`. Open the URL in any browser; the page it ends on shows a code.
+- `POST /api/claude/auth/login/code { "code", "id"? }` writes the code to the waiting `claude` and waits (up to 60s) for it to finish, then reads the status again. `200 -> ClaudeAuthStatus` with `login.state` `succeeded` (and `logged_in` true) or `failed` (`message` is `claude`'s error, e.g. a rejected code; start a new flow to try again). Errors: `400` for an empty code, one with spaces / control characters, or one without the `#` that joins its two halves (`claude` would keep waiting on such a code); `404` when there is no flow; `409` when `id` is not the current flow or the flow is not `awaiting_code`.
+- `DELETE /api/claude/auth/login` kills the flow (if any) and forgets it -> `ClaudeAuthStatus` with `login: null`.
+- Flows live in memory only (a restart drops them) and are killed after 15 minutes. A finished flow stays in `login` until it is cancelled or replaced. Mobile clients may use all of these (signing in from the phone is the point).
+- Event: `{ "type": "claude_auth", "status": ClaudeAuthStatus }` when a flow starts, changes state or is cancelled.
+- An older daemon answers `404`.
+
 ## Repos
 
 ### `GET /api/repos`
@@ -636,6 +647,7 @@ Event types (`type`) and payloads:
 | `repo_removed` | `{ "repo_id" }` (a failed clone was removed) |
 | `pr_updated`, `forge_status`, `notification` | M3, see `docs/api-m3.md` |
 | `drain_status` | `{ "status": DrainStatus }`; see `GET|POST|DELETE /api/drain` |
+| `claude_auth` | `{ "status": ClaudeAuthStatus }`; see `GET /api/claude/auth` |
 | `plan_limits` | `{ "limits": PlanLimits }`; the merged snapshot, see `GET /api/usage` |
 | `rule_fired` | M4, see `docs/api-m4.md` |
 

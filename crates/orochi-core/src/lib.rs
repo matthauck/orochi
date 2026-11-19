@@ -3,6 +3,7 @@
 //! Everything here is pure (no IO except config file parsing helpers) so every other
 //! crate and the web client contract (docs/api.md) can depend on it.
 
+pub mod claude_auth;
 pub mod comment;
 pub mod completions;
 pub mod config;
@@ -20,6 +21,7 @@ pub mod subwork;
 pub mod task_status;
 pub mod transcript;
 
+pub use claude_auth::{ClaudeAuthStatus, ClaudeLoginFlow, ClaudeLoginState};
 pub use comment::{Comment, CommentAnchor, CommentAuthor, CommentSide, CommentStatus};
 pub use completions::{CompletionItem, CompletionSource, Completions, InitCommands};
 pub use config::Config;

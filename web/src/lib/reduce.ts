@@ -3,6 +3,7 @@
 import type {
   Comment,
   DrainStatus,
+  ClaudeAuthStatus,
   ForgeStatus,
   InboxItem,
   OrochiEvent,
@@ -41,6 +42,8 @@ export interface State {
   forge: ForgeStatus[];
   /** Restart pending (daemon draining); `null` until loaded. */
   drain: DrainStatus | null;
+  /** The daemon host's Claude login; `null` until loaded (or an older daemon). */
+  claudeAuth: ClaudeAuthStatus | null;
   /** Usage report (subscription limits + cost); `null` until loaded. */
   usage: UsageResponse | null;
   people: Person[];
@@ -71,6 +74,7 @@ export function emptyState(): State {
     prDetail: {},
     forge: [],
     drain: null,
+    claudeAuth: null,
     usage: null,
     people: [],
     teams: [],
@@ -248,6 +252,9 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
     }
     case 'drain_status':
       s.drain = ev.status;
+      return {};
+    case 'claude_auth':
+      s.claudeAuth = ev.status;
       return {};
     case 'plan_limits':
       // A turn just reported: show the windows now, and refresh the cost beside them.

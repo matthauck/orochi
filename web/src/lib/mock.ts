@@ -12,6 +12,7 @@ import { isSnoozed } from './snooze';
 import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
+  ClaudeAuthStatus,
   Completions,
   AgentState,
   AttachmentRef,
@@ -81,6 +82,13 @@ function mockCompletions(source: 'session' | 'repo' | 'scan', userOnly = false):
 export function createMockApi(): Api {
   const handlers = new Set<EventHandlers>();
   const emit = (e: OrochiEvent) => handlers.forEach((h) => h.onEvent(e));
+  // The host's Claude login: signed in; "Sign in to Claude on the host" walks the remote flow (`a#b` works, `bad#b` is refused).
+  let claudeAuth: ClaudeAuthStatus = {
+    logged_in: true, auth_method: 'claude.ai', email: 'you@example.com',
+    login_expires_at: new Date(Date.now() + 5 * 86_400_000).toISOString(), checked_at: new Date().toISOString(),
+  };
+  let claudeLogin: ClaudeAuthStatus['login'] = null;
+  const claudeStatus = (): ClaudeAuthStatus => ({ ...claudeAuth, login: claudeLogin ? { ...claudeLogin } : null });
 
   const repos: Repo[] = [
     mkRepo('R1', 'orochi', 'mhauck/orochi'),
@@ -721,6 +729,36 @@ export function createMockApi(): Api {
     ...(ruleApi as Required<typeof ruleApi>),
     async drainStatus() {
       return { draining: false, since: null, running: 0 };
+    },
+    async claudeAuth() {
+      return claudeStatus();
+    },
+    async claudeLoginStart(console) {
+      claudeLogin = {
+        id: `L${Date.now()}`, state: 'awaiting_code', console: !!console, started_at: new Date().toISOString(),
+        url: 'https://claude.com/cai/oauth/authorize?code=true&state=mock',
+      };
+      emit({ type: 'claude_auth', status: claudeStatus() });
+      return claudeStatus();
+    },
+    async claudeLoginCode(code, id) {
+      const code_ = code.trim();
+      if (!code_ || /\s/.test(code_)) throw new ApiError(400, 'bad_request', 'the code must be a single line without spaces');
+      if (!claudeLogin) throw new ApiError(404, 'not_found', 'no login in progress');
+      if (id && id !== claudeLogin.id) throw new ApiError(409, 'conflict', 'that login is no longer the current one; start a new one');
+      if (claudeLogin.state !== 'awaiting_code') throw new ApiError(409, 'conflict', `the login is not waiting for a code (it is ${claudeLogin.state})`);
+      if (!/^[^#]+#[^#]/.test(code_)) throw new ApiError(400, 'bad_request', 'the code looks incomplete: copy all of it (it has a # in the middle)');
+      // `bad#…` fails, like an expired code.
+      const ok = !code_.startsWith('bad#');
+      claudeLogin = { ...claudeLogin, state: ok ? 'succeeded' : 'failed', message: ok ? 'Login successful.' : "Login failed: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code." };
+      if (ok) claudeAuth = { ...claudeAuth, logged_in: true, auth_method: 'claude.ai', email: 'you@example.com', login_expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString() };
+      emit({ type: 'claude_auth', status: claudeStatus() });
+      return claudeStatus();
+    },
+    async claudeLoginCancel() {
+      claudeLogin = null;
+      emit({ type: 'claude_auth', status: claudeStatus() });
+      return claudeStatus();
     },
     async snoozeTask(tid, b) {
       const t = get(tid);

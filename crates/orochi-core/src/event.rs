@@ -121,6 +121,11 @@ pub enum Event {
     DrainStatus {
         status: crate::pr::DrainStatus,
     },
+    /// The daemon host's Claude login changed or a remote login flow moved on
+    /// (`/api/claude/auth`); same body as `GET /api/claude/auth`.
+    ClaudeAuth {
+        status: crate::claude_auth::ClaudeAuthStatus,
+    },
     /// A push the notification hub delivered (after coalescing and quiet hours), published for
     /// any backend including `none`. `route` is an in-app hash route; `kind` is a notify kind
     /// or `"summary"`.

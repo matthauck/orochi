@@ -167,6 +167,8 @@ pub struct AppState {
     pub user_env: Arc<crate::userenv::UserEnv>,
     /// Draining: a restart is pending (`POST /api/drain`). In memory only.
     pub(crate) drain: Mutex<Option<crate::drain::DrainInfo>>,
+    /// The host's Claude login status cache and remote login flow ([`crate::claude_auth`]).
+    pub(crate) claude_auth: crate::claude_auth::ClaudeAuthState,
     /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
     /// ([`crate::ci_status`]).
     pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
@@ -227,6 +229,7 @@ impl AppState {
             shell_runs: Mutex::new(HashMap::new()),
             user_env: Arc::new(crate::userenv::UserEnv::new()),
             drain: Mutex::new(None),
+            claude_auth: Default::default(),
             shutting_down: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
             stop_requested: tokio::sync::Notify::new(),
