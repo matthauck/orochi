@@ -53,9 +53,20 @@ describe('renderMarkdown', () => {
     expect(html).toContain('[image: pic]');
   });
 
-  it('drops html comments from PR templates, even unterminated ones', () => {
+  it('drops closed html comments from PR templates', () => {
     expect(renderMarkdown('hello <!-- fill me in\nplease --> world')).toBe('<p>hello  world</p>');
-    expect(renderMarkdown('a\n\n<!-- never closed')).toBe('<p>a</p>');
+  });
+
+  it('keeps the text after an unclosed html comment', () => {
+    expect(renderMarkdown('a\n\n<!-- never closed\n\nb')).toBe('<p>a</p><p>&lt;!-- never closed</p><p>b</p>');
+  });
+
+  it('keeps html comment markers inside code', () => {
+    const inline = renderMarkdown('strips an `<!--` up to the end\n\n1. next');
+    expect(inline).toContain('<code>&lt;!--</code>');
+    expect(inline).toContain('next');
+    expect(renderMarkdown('use `<!-- x -->` here')).toContain('<code>&lt;!-- x --&gt;</code>');
+    expect(renderMarkdown('```html\n<!-- keep\n```\nafter')).toContain('&lt;!-- keep');
   });
 
   it('renders simple tables', () => {

@@ -97,13 +97,14 @@ export function escapeHtml(s: string): string {
  * Small, safe markdown for PR bodies, reviews and comments: headings, quotes, rules, bullet /
  * numbered / task lists, simple tables, fenced code, inline code, bold, italic, strikethrough,
  * links and bare URLs. Everything is escaped first and only http(s) and file:/// links become anchors; images
- * and raw HTML are never rendered (PR text is untrusted). HTML comments (PR templates) are dropped.
+ * and raw HTML are never rendered (PR text is untrusted). Closed HTML comments (PR templates) are
+ * dropped outside code; an unclosed `<!--` stays as text, or it would hide the rest of the message.
  */
 export function renderMarkdown(src: string): string {
-  const parts = src.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/```([^\n]*)\n([\s\S]*?)(?:```|$)/g);
+  const parts = src.split(/```([^\n]*)\n([\s\S]*?)(?:```|$)/g);
   let out = '';
   for (let i = 0; i < parts.length; i += 3) {
-    out += blocks(parts[i] ?? '');
+    out += blocks(dropComments(parts[i] ?? ''));
     if (i + 2 < parts.length) {
       out += `<pre class="code"><code>${escapeHtml(parts[i + 2])}</code></pre>`;
     }
@@ -111,7 +112,12 @@ export function renderMarkdown(src: string): string {
   return out;
 }
 
-const isTableSep = (l: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l);
+/** Remove closed `<!-- … -->` comments from prose, leaving inline code spans as they are. */
+function dropComments(text: string): string {
+  return text.replace(/(`+)[^`][\s\S]*?\1|<!--[\s\S]*?-->/g, (m) => (m.startsWith('`') ? m : ''));
+}
+
+const isTableSep =(l: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l);
 const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 
 function blocks(text: string): string {
