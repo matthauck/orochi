@@ -70,6 +70,9 @@
   onDestroy(() => clearInterval(timer));
 
   let open = $state<Record<number, boolean>>({});
+  /** `!` shell runs the user collapsed (they start expanded), by transcript seq. */
+  let shellShut = $state<Record<number, boolean>>({});
+  const lineCount = (s: string) => s.replace(/\n$/, '').split('\n').length;
   /** Subagents whose every call is listed (by the Agent call's seq); others show the last few. */
   let allKids = $state<Record<number, boolean>>({});
   /** The markdown plan of an ExitPlanMode approval, else null. */
@@ -334,8 +337,12 @@
             <pre class="code orphan">{e.summary}</pre>
           {:else if e.type === 'shell_run'}
             {@const live = e.status === 'running'}
-            <div class="shellrun" class:live class:bad={shellFailed(e)} data-shell-run={e.run_id}>
+            {@const shut = !!shellShut[e.seq] && !!e.output}
+            <div class="shellrun" class:live class:bad={shellFailed(e)} class:shut data-shell-run={e.run_id}>
               <div class="shhead">
+                {#if e.output}
+                  <button type="button" class="shfold" onclick={() => (shellShut[e.seq] = !shellShut[e.seq])} aria-expanded={!shut} title={shut ? 'Show the output' : 'Hide the output'}>{shut ? '▸' : '▾'}</button>
+                {/if}
                 <span class="shprompt" aria-hidden="true">$</span>
                 <span class="shcmd mono" title={`Ran in ${e.cwd}`}>{e.command}</span>
                 <span class="shstat">{#if live}<span class="spin" aria-hidden="true"></span> running{:else}{shellStatusText(e)}{/if}</span>
@@ -345,8 +352,8 @@
                   <button type="button" class="shbtn" onclick={() => sendShellToComposer(task.id, e)} title="Attach the command and its output to your next message (the agent has not seen it)">Send to agent</button>
                 {/if}
               </div>
-              {#if e.output}<pre class="shout">{e.output}</pre>{/if}
-              <div class="shnote">your command · not sent to the agent</div>
+              {#if e.output && !shut}<pre class="shout">{e.output}</pre>{/if}
+              <div class="shnote">your command · not sent to the agent{#if shut} · <button type="button" class="shmore" onclick={() => (shellShut[e.seq] = false)}>{lineCount(e.output)} {lineCount(e.output) === 1 ? 'line' : 'lines'} of output hidden</button>{/if}</div>
             </div>
           {/if}
         {/if}
@@ -463,6 +470,9 @@
   .shellrun { border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--r); background: var(--bg-sunk); font-size: var(--fs-sm); }
   .shellrun.bad { border-left-color: var(--err); }
   .shhead { display: flex; align-items: center; gap: var(--sp-2); padding: 4px var(--sp-2) 4px var(--sp-3); }
+  .shfold { flex: none; width: 16px; padding: 0; margin-left: calc(-1 * var(--sp-1)); background: none; border: 0; color: var(--fg-faint); font-size: 10px; cursor: pointer; }
+  .shfold:hover, .shmore:hover { color: var(--fg); }
+  .shmore { padding: 0; background: none; border: 0; color: var(--fg-dim); font: inherit; text-decoration: underline dotted; cursor: pointer; }
   .shprompt { font-family: var(--mono); font-weight: 700; color: var(--warn); }
   .shcmd { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--fg-title); }
   .shstat { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 600; color: var(--ok); }
