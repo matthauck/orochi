@@ -60,7 +60,19 @@ struct Env {
 }
 
 async fn setup() -> Env {
-    let tmp = tempfile::tempdir().unwrap();
+    // Short enough for socket paths under the data dir (macOS's $TMPDIR is not).
+    let tmp = tempfile::Builder::new()
+        .prefix("orochi-t")
+        .tempdir_in("/tmp")
+        .unwrap();
+    setup_in(tmp).await
+}
+
+fn data_dir(tmp: &tempfile::TempDir) -> std::path::PathBuf {
+    tmp.path().join("data")
+}
+
+async fn setup_in(tmp: tempfile::TempDir) -> Env {
     let key = new_key();
     let key_file = write_key(tmp.path(), &key, "hunter2");
     let github = new_key();
@@ -72,7 +84,7 @@ async fn setup() -> Env {
     .unwrap();
     let config = Config {
         repos_root: tmp.path().join("src"),
-        data_dir: Some(tmp.path().join("data")),
+        data_dir: Some(data_dir(&tmp)),
         ssh_agent: Some(SshAgentConfig {
             key_file: key_file.clone(),
             hosts: vec!["github.com".into()],
@@ -81,8 +93,8 @@ async fn setup() -> Env {
         ..Config::default()
     };
     let info = DaemonInfo {
-        data_dir: tmp.path().join("data"),
-        socket_path: tmp.path().join("data/orochi.sock"),
+        data_dir: data_dir(&tmp),
+        socket_path: data_dir(&tmp).join("orochi.sock"),
         url: "http://127.0.0.1:0".into(),
         web_dir: None,
     };
@@ -249,6 +261,40 @@ async fn no_socket_without_ssh_agent_config() {
     cfg.ssh_agent = None;
     e.state.set_config(cfg);
     assert!(e.state.ssh_agent_socket(&TaskId::new()).await.is_none());
+}
+
+/// A data dir too long for socket paths: no agent, and nothing made outside the data dir.
+#[tokio::test]
+async fn no_socket_when_the_data_dir_path_is_too_long() {
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("orochi-t-{}", "x".repeat(80)))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let e = setup_in(tmp).await;
+    assert!(e.state.ssh_agent_socket(&TaskId::new()).await.is_none());
+    assert!(!e.state.info.data_dir.join("ssh-agent").exists());
+    // The old fallback was `/tmp/orochi-<uid>/ssh-agent-<hash>`.
+    // SAFETY: geteuid has no preconditions.
+    let shared = format!("/tmp/orochi-{}", unsafe { libc::geteuid() });
+    let planted: Vec<_> = std::fs::read_dir(shared)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("ssh-agent"))
+        .collect();
+    assert!(planted.is_empty(), "made outside the data dir: {planted:?}");
+}
+
+/// A planted symlink in place of the socket directory is refused.
+#[tokio::test]
+async fn refuses_a_symlinked_socket_dir() {
+    let e = setup().await;
+    let elsewhere = e._tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(&e.state.info.data_dir).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, e.state.info.data_dir.join("ssh-agent")).unwrap();
+    assert!(e.state.ssh_agent_socket(&TaskId::new()).await.is_none());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
 
 /// Real OpenSSH end to end: a throwaway `sshd` on localhost, `ssh` logging in through a task's

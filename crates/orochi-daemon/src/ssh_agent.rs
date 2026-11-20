@@ -54,14 +54,9 @@ pub struct AgentSockets {
 }
 
 impl Drop for AgentSockets {
-    /// Close every socket, and remove a `/tmp` socket directory (the data dir one stays).
+    /// Close every socket.
     fn drop(&mut self) {
         lock(&self.listeners).clear();
-        if let Some(d) = lock(&self.dir).take() {
-            if d.to_string_lossy().starts_with("/tmp/orochi-") {
-                let _ = std::fs::remove_dir(d);
-            }
-        }
     }
 }
 
@@ -407,43 +402,24 @@ impl AppState {
         lock(&self.ssh_agent.notices).retain(|(t, _), _| t != task);
     }
 
-    /// The socket directory (mode 0700), made on first use with stale sockets removed. Under
-    /// the data dir, or `/tmp/orochi-<uid>` when that path would be too long for a socket
-    /// (`sun_path` is 104 bytes on macOS).
+    /// The socket directory, `<data dir>/ssh-agent` (mode 0700, ours, not a symlink), made on
+    /// first use with stale sockets removed. There is deliberately no fallback outside the data
+    /// dir (a shared `/tmp` can be planted): when that path is too long for a socket address
+    /// (`sun_path` is 104 bytes on macOS), the agent is unavailable.
     fn agent_dir(&self) -> Option<PathBuf> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if let Some(d) = lock(&self.ssh_agent.dir).clone() {
             return Some(d);
         }
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let primary = self.info.data_dir.join("ssh-agent");
-        // "<dir>/<26-char task id>.sock" plus a margin.
-        let dir = if primary.as_os_str().len() + 40 < 100 {
-            primary
-        } else {
-            // One directory per data dir: each daemon clears stale sockets in its own, so two
-            // daemons (a test one, say) must not share it.
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            self.info.data_dir.hash(&mut h);
-            PathBuf::from(format!("/tmp/orochi-{uid}"))
-                .join(format!("ssh-agent-{:08x}", h.finish() as u32))
-        };
-        let prepare = |d: &Path| -> std::io::Result<()> {
-            std::fs::create_dir_all(d)?;
-            for p in [d.parent(), Some(d)].into_iter().flatten() {
-                if p == d || p.to_string_lossy().starts_with("/tmp/orochi-") {
-                    let m = std::fs::metadata(p)?;
-                    if m.uid() != uid {
-                        return Err(std::io::Error::other(format!(
-                            "{} belongs to another user",
-                            p.display()
-                        )));
-                    }
-                    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
-                }
-            }
+        let dir = self.info.data_dir.join("ssh-agent");
+        // "<dir>/<26-char task id>.sock"
+        if dir.as_os_str().len() + 32 > orochi_core::config::MAX_SOCKET_PATH {
+            tracing::warn!(dir = %dir.display(),
+                "ssh agent: the data dir path is too long for a socket; agents keep your own ssh agent");
+            return None;
+        }
+        let prepare = |d: &Path| -> anyhow::Result<()> {
+            std::fs::create_dir_all(&self.info.data_dir)?;
+            crate::prepare_socket_dir(d)?;
             for e in std::fs::read_dir(d)?.flatten() {
                 if e.path().extension().is_some_and(|x| x == "sock") {
                     let _ = std::fs::remove_file(e.path());

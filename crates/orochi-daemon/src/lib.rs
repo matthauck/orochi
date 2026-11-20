@@ -160,10 +160,10 @@ pub async fn serve_unix(
     .await
 }
 
-/// Make sure the directory of a fallback socket path (`/tmp/orochi-<euid>`) exists, is a real
-/// directory (not a symlink) owned by us and private (0700). Refuses it otherwise: /tmp is
-/// shared, so someone else could have planted it.
-fn prepare_socket_dir(dir: &Path) -> anyhow::Result<()> {
+/// Make sure a socket directory (the `/tmp/orochi-<euid>` fallback of the daemon's socket, or
+/// `<data dir>/ssh-agent`) exists, is a real directory (not a symlink) owned by us and private
+/// (0700). Refuses it otherwise: someone else could have planted it.
+pub(crate) fn prepare_socket_dir(dir: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     // SAFETY: geteuid has no preconditions and cannot fail.
     let me = unsafe { libc::geteuid() };
