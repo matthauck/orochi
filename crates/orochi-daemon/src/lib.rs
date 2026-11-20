@@ -160,8 +160,7 @@ pub async fn serve_unix(
     .await
 }
 
-/// Make sure a socket directory (the `/tmp/orochi-<euid>` fallback of the daemon's socket, or
-/// `<data dir>/ssh-agent`) exists, is a real directory (not a symlink) owned by us and private
+/// Make sure a socket directory (`<data dir>/ssh-agent`) exists, is a real directory (not a symlink) owned by us and private
 /// (0700). Refuses it otherwise: someone else could have planted it.
 pub(crate) fn prepare_socket_dir(dir: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -190,11 +189,18 @@ pub(crate) fn prepare_socket_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Bind the daemon's Unix socket at `path` (see `orochi_core::config::socket_path_for`),
-/// creating the private fallback directory first when `path` is not under `data_dir`.
-fn bind_unix(path: &Path, data_dir: &Path) -> anyhow::Result<tokio::net::UnixListener> {
-    if let Some(dir) = path.parent().filter(|d| *d != data_dir) {
-        prepare_socket_dir(dir)?;
+/// Bind the daemon's Unix socket at `path` (`<data dir>/orochi.sock`, see
+/// `Config::socket_path`). A path too long for a socket address is an error, not a reason to
+/// bind somewhere else.
+fn bind_unix(path: &Path) -> anyhow::Result<tokio::net::UnixListener> {
+    let len = path.as_os_str().len();
+    if len > orochi_core::config::MAX_SOCKET_PATH {
+        anyhow::bail!(
+            "{} is {len} bytes, too long for a Unix socket (at most {}); use a shorter data dir \
+             (`data_dir` in the config, or OROCHI_DATA_DIR)",
+            path.display(),
+            orochi_core::config::MAX_SOCKET_PATH
+        );
     }
     let _ = std::fs::remove_file(path);
     let l = tokio::net::UnixListener::bind(path)
@@ -349,7 +355,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let addr = listener.local_addr()?;
     // The socket is how local clients authenticate (peer credentials), so it must exist.
     let socket_path = config.socket_path();
-    let unix = bind_unix(&socket_path, &data_dir)
+    let unix = bind_unix(&socket_path)
         .context("the daemon needs its Unix socket (local clients have no other credential)")?;
     let url = client_url(&addr);
 
@@ -480,5 +486,19 @@ mod web_dir_tests {
         assert!(c.contains(&PathBuf::from("/cwd/web/dist")));
         assert!(c.contains(&PathBuf::from("/home/u/.local/share/orochi/web")));
         assert_eq!(c.last().map(PathBuf::as_path), Some(Path::new("/data/web")));
+    }
+}
+
+#[cfg(test)]
+mod socket_tests {
+    use super::*;
+
+    #[test]
+    fn a_socket_path_too_long_is_refused_not_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("d".repeat(120)).join("orochi.sock");
+        let e = bind_unix(&path).unwrap_err().to_string();
+        assert!(e.contains("too long"), "{e}");
+        assert!(!path.parent().unwrap().exists());
     }
 }

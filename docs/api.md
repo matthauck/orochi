@@ -11,7 +11,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 - **Errors**: non-2xx responses have body `{"error": {"code": "not_found", "message": "task X not found"}}`. Codes: `bad_request` (400), `unauthorized` (401), `not_found` (404), `conflict` (409), `internal` (500).
 - Lists are returned bare (JSON arrays) unless noted. No pagination in v1.
 - Web client static files are served at `/` (no auth, SPA fallback to `index.html`, except missing `/assets/*` files which 404) from `OROCHI_WEB_DIR`, else config `web_dir`, else a `web/dist` found next to the executable/cwd. If none exists a small page says to run `npm run build` in `web/`. Unknown `/api/*` paths return the JSON `not_found` error.
-- The same router is also served on a Unix socket, `<data_dir>/orochi.sock` (0600), the Local credential above. If that path is too long for a socket address (over 100 bytes) the socket is `/tmp/orochi-<euid>/orochi.sock` instead, in a directory created 0700 that the daemon refuses unless it is owned by its user; clients compute the same path (`orochi_core::config::socket_path_for`), and `OROCHI_SOCKET` overrides it. The daemon does not start without its socket.
+- The same router is also served on a Unix socket, `<data_dir>/orochi.sock` (0600), the Local credential above. There is no fallback location: if that path is too long for a socket address (over 100 bytes) the daemon refuses to start and asks for a shorter data dir. Clients compute the same path (`Config::socket_path`), and `OROCHI_SOCKET` overrides it. The daemon does not start without its socket.
 
 ## Shared shapes
 
