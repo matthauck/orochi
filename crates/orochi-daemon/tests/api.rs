@@ -4376,6 +4376,90 @@ async fn diff_base_follows_the_live_worktree() {
     assert_eq!(v["base_commit"], old_base.as_str());
 }
 
+/// A stacked PR (base = another feature branch): the diff starts at that branch, not main.
+#[tokio::test]
+async fn diff_base_is_the_prs_base_branch() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let full = repo["repo"]["full_name"].as_str().unwrap().to_string();
+    let (owner, name) = full.split_once('/').unwrap();
+    let t = e.new_task(&rid, "Stacked").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let v = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &v).await;
+
+    // `stack` is a feature branch on origin; the task's work sits on top of it.
+    git(&e.remote, &["switch", "-q", "-c", "stack"]);
+    std::fs::write(e.remote.join("stack.txt"), "s\n").unwrap();
+    git(&e.remote, &["add", "-A"]);
+    git(&e.remote, &["commit", "-q", "-m", "stack"]);
+    git(&e.remote, &["switch", "-q", "main"]);
+    git(&slot, &["fetch", "-q", "origin"]);
+    git(&slot, &["switch", "-q", "-c", "on-stack", "origin/stack"]);
+    std::fs::write(slot.join("mine.txt"), "mine\n").unwrap();
+    git(&slot, &["add", "-A"]);
+    git(&slot, &["commit", "-q", "-m", "mine"]);
+    let (_, d) = e.get(&format!("/api/tasks/{tid}/diff")).await;
+    assert_eq!(
+        diff_paths(&d),
+        vec!["mine.txt".to_string(), "stack.txt".to_string()],
+        "without a PR the base is main: {d}"
+    );
+
+    let pr = orochi_core::PullRequest {
+        forge: "github".into(),
+        owner: owner.to_string(),
+        repo: name.to_string(),
+        number: 9,
+        title: "t".into(),
+        author: "me".into(),
+        my_role: orochi_core::PrRole::Author,
+        state: orochi_core::PrState::Open,
+        draft: false,
+        review_state: orochi_core::ReviewDecision::None,
+        ci_state: orochi_core::CiState::None,
+        review_requested: false,
+        requested_teams: vec![],
+        html_url: String::new(),
+        head_sha: "abc".into(),
+        head_ref: "on-stack".into(),
+        base_ref: "stack".into(),
+        last_activity: orochi_core::now(),
+        attention_since: None,
+        last_seen: None,
+        snoozed_until: None,
+        snooze_until_activity: false,
+    };
+    e.store
+        .upsert_pr_from_poll(
+            &orochi_store::PrRow {
+                pr,
+                detail: json!({}),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    e.store
+        .update_task(
+            &orochi_core::TaskId(tid.clone()),
+            &orochi_store::TaskPatch {
+                pr_number: Some(Some(9)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (st, d) = e.get(&format!("/api/tasks/{tid}/diff")).await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(diff_paths(&d), vec!["mine.txt".to_string()], "{d}");
+    assert_eq!(
+        d["from_commit"],
+        git_out(&slot, &["rev-parse", "origin/stack"]).as_str()
+    );
+}
+
 #[tokio::test]
 async fn config_reload_applies_new_values_and_rejects_bad_toml() {
     let e = setup().await;

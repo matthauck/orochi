@@ -85,15 +85,31 @@ async fn turn_side(s: &AppState, task: &Task, n: u32) -> ApiResult<DiffSide> {
 }
 
 impl AppState {
-    /// Recompute the task's base from the live worktree (merge-base of HEAD with the default
-    /// branch) and persist it when it moved. Falls back to the stored base on any git error
-    /// (detached HEAD, unrelated history, missing refs).
+    /// Recompute the task's base from the live worktree (merge-base of HEAD with the branch it
+    /// targets: its PR's base branch, else the default branch) and persist it when it moved.
+    /// Falls back to the default branch when the PR's base is not fetched, and to the stored
+    /// base on any other git error (detached HEAD, unrelated history, missing refs).
     pub(crate) async fn refresh_base(&self, task: &Task, slot_path: &std::path::Path) -> String {
         let stored = task.base_commit.clone().unwrap_or_default();
         let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
             return stored;
         };
-        match orochi_git::live_base(slot_path, &repo.default_branch).await {
+        let pr_base = match task.pr_number {
+            Some(n) => self
+                .repo_pr(&repo, n)
+                .await
+                .map(|p| p.base_ref)
+                .filter(|b| !b.is_empty() && *b != repo.default_branch),
+            None => None,
+        };
+        let live = match pr_base {
+            Some(b) => match orochi_git::live_base(slot_path, &b).await {
+                Ok(x) => Ok(x),
+                Err(_) => orochi_git::live_base(slot_path, &repo.default_branch).await,
+            },
+            None => orochi_git::live_base(slot_path, &repo.default_branch).await,
+        };
+        match live {
             Ok(b) if !b.is_empty() && b != stored => {
                 let patch = orochi_store::TaskPatch {
                     base_commit: Some(Some(b.clone())),

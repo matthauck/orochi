@@ -568,7 +568,7 @@ Commits of the task's worktree for the diff view's commit picker.
 - So "uncommitted changes" is `from=head&to=live`, and one commit is `from=commit:<parent>&to=commit:<sha>`.
 - `path` (optional, repeatable, repo-relative): only those files are returned and `stats` is computed over the returned files. Unknown paths yield no file.
 
-`base` is the merge-base of the worktree's current HEAD with the default branch (the newer of `origin/<default>` and the local `<default>`), recomputed on each request (and when a turn snapshot is taken); the task's `base_commit` is updated when it moves, so merging or rebasing onto newer main, or switching branches, never pulls unrelated commits into the diff. If it cannot be computed (detached HEAD, unrelated history) the stored `base_commit` is used. Review tasks also use the repo default branch, not the PR's base branch.
+`base` is the merge-base of the worktree's current HEAD with the branch the task targets: the base branch of the task's PR (`pr_number`, as mirrored) when there is one, else the default branch (the newer of `origin/<branch>` and the local `<branch>`; a PR base not fetched yet falls back to the default branch), recomputed on each request (and when a turn snapshot is taken); the task's `base_commit` is updated when it moves, so merging or rebasing onto newer main, or switching branches, never pulls unrelated commits into the diff. If it cannot be computed (detached HEAD, unrelated history) the stored `base_commit` is used. Review tasks use their PR's base branch the same way, so a stacked PR shows only its own changes.
 
 Examples: whole change `from=base&to=live`; per turn N `from=turn:N-1&to=turn:N`; since I looked `from=seen&to=live`.
 
