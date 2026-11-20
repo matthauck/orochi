@@ -54,7 +54,7 @@ import { lockedKeys } from './keyunlock';
 export type { Tab };
 /** Tabs inside the PR detail view. */
 export type PrTab = 'overview' | 'files';
-export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people';
+export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people' | 'archived';
 
 /** Server-derived state, updated by the event reducer. */
 export const store: State = $state(emptyState());
@@ -1546,6 +1546,12 @@ export async function unarchiveTask(id: string) {
     store.tasks[r.id] = r;
     toast('Task restored; message it to continue');
   }
+}
+
+/** Unarchive a task picked from the palette and open it (it left the list when archived). */
+export async function unarchiveAndOpen(id: string) {
+  await unarchiveTask(id);
+  if (store.tasks[id] && !store.tasks[id].archived_at) openTask(id);
 }
 
 /** First step of delete: dry run, then the confirm dialog shows exactly what will go. */

@@ -313,6 +313,8 @@ Zed-style global finder: `⌘K` / `ctrl-k` in web, `space space` in both clients
 
 Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files.
 
+"Unarchive a task…" (web) opens the palette on archived tasks only (title, repo, branch, PR number; most recently archived first, loading them if the list does not show archived tasks); choosing one unarchives it and opens it.
+
 ### Keymap (Helix-flavored, shared)
 
 | Keys | Action |

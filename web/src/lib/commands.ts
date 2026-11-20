@@ -189,6 +189,7 @@ export const COMMANDS: Command[] = [
   { id: 'palette.open', title: 'Command palette', label: 'Palette', category: 'Global', hidden: true, run: () => openPalette('all') },
   { id: 'palette.commands', title: 'Run command…', category: 'Global', hidden: true, run: () => openPalette('commands') },
   { id: 'palette.tasks', title: 'Find task…', label: 'Find task', category: 'Global', run: () => openPalette('tasks') },
+  { id: 'palette.archived', title: 'Unarchive a task…', label: 'Unarchive…', category: 'Task', run: () => openPalette('archived') },
   { id: 'palette.repos', title: 'New task in repo…', category: 'Global', run: () => openPalette('repos') },
   { id: 'palette.prs', title: 'Find PR…', label: 'Find PR', category: 'Global', run: () => openPalette('prs') },
   { id: 'palette.people', title: 'Find person…', category: 'Global', run: () => openPalette('people') },

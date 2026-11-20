@@ -2,7 +2,8 @@
   import { fitVisualViewport } from '../lib/viewport';
   import { isPageKey, pageRows } from '../lib/paging';
   import { onMount, tick } from 'svelte';
-  import { ensureTeams, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui } from '../lib/app.svelte';
+  import { ensureArchivedTasks, ensureTeams, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui, unarchiveAndOpen } from '../lib/app.svelte';
+  import { relTime } from '../lib/format';
   import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
   import { collectPeople, personDetail } from '../lib/people';
   import { fuzzyFilterFields, highlightRuns } from '../lib/fuzzy';
@@ -47,6 +48,17 @@
         kind: 'task', label: t.archived_at ? `${t.title} (archived)` : t.title,
         detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · '),
         run: () => openTask(t.id),
+      }),
+    ),
+  );
+  /** `archived` scope: archived tasks, most recently archived first; choosing one unarchives and opens it. */
+  const archivedEntries = $derived(
+    scope !== 'archived' ? [] : Object.values(store.tasks).filter((t) => t.archived_at).sort((a, b) => ((a.archived_at ?? '') < (b.archived_at ?? '') ? 1 : -1)).map(
+      (t): Entry => ({
+        kind: 'task', label: t.title,
+        detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null, `archived ${relTime(t.archived_at, ui.now || Date.now())}`].filter(Boolean).join(' · '),
+        fields: [t.title, [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · ')],
+        run: () => void unarchiveAndOpen(t.id),
       }),
     ),
   );
@@ -113,6 +125,7 @@
       case 'repos': return rank(repoEntries, q, 80);
       case 'files': return rank(fileEntries, q, 80);
       case 'prs': return rank(prEntries, q, 80);
+      case 'archived': return rank(archivedEntries, q, 80);
       case 'people':
         return person ? plain(personActions) : rank(peopleEntries, q, 80);
       default: {
@@ -128,7 +141,7 @@
   });
 
   const scopeLabel: Record<PaletteScope, string> = {
-    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People',
+    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People', archived: 'Unarchive',
   };
 
   function close() { ui.palette.open = false; }
@@ -166,6 +179,7 @@
   }
   onMount(() => input?.focus());
   $effect(() => { if (scope === 'people') void ensureTeams(); });
+  $effect(() => { if (scope === 'archived') void ensureArchivedTasks(); });
   void items;
 </script>
 
@@ -173,7 +187,7 @@
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
       <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
       <button class="ghost close-x" onclick={close} aria-label="Close">✕</button>
     </div>
     <div class="list" bind:this={list} role="listbox">
@@ -193,7 +207,7 @@
           {#if r.keys}<kbd class="keys">{r.keys}</kbd>{/if}
         </div>
       {:else}
-        <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'files' && !fileEntries.length ? 'Open the Diff tab or a PR\'s Files tab first.' : 'No matches.'}</div>
+        <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'archived' && !archivedEntries.length ? 'No archived tasks.' : scope === 'files' && !fileEntries.length ? 'Open the Diff tab or a PR\'s Files tab first.' : 'No matches.'}</div>
       {/each}
     </div>
   </div>
