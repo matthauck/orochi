@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyLineOp, isRealCtrl, isTextFieldCtrlKey, lineEnd, lineStart, opForKey, unixWordStart, wordEnd, wordStart } from './lineedit';
+import { applyLineOp, inOpenFence, isRealCtrl, isTextFieldCtrlKey, lineEnd, lineStart, opForKey, unixWordStart, wordEnd, wordStart } from './lineedit';
 import { normalizeKey } from './keymap';
 
 const run = (op: Parameters<typeof applyLineOp>[0], v: string, s: number, e = s, kill = '') => applyLineOp(op, v, s, e, kill);
@@ -124,5 +124,30 @@ describe('key mapping', () => {
     expect(opForKey({ key: '∫', code: 'KeyB', altKey: true }, true, false)).toBe('wordBack');
     expect(opForKey({ key: 'd', code: 'KeyD', altKey: true }, false, false)).toBe('killWordForward');
     expect(opForKey({ key: 'Backspace', code: 'Backspace', altKey: true }, true, false)).toBeNull();
+  });
+});
+
+describe('inOpenFence', () => {
+  const at = (v: string) => inOpenFence(v.replace('|', ''), v.indexOf('|'));
+  it('is inside after an opener, also on the opener line itself', () => {
+    expect(at('look:\n```ts|')).toBe(true);
+    expect(at('```\nlet a = 1;|')).toBe(true);
+    expect(at('  ~~~\nx|')).toBe(true);
+  });
+  it('is outside before, after a close, and with no fence', () => {
+    expect(at('plain text|')).toBe(false);
+    expect(at('```\ncode\n```|')).toBe(false);
+    expect(at('|```\ncode')).toBe(false);
+    expect(at('```\na\n```\nb\n```\nc|')).toBe(true);
+  });
+  it('closes only with the same character and at least the same length', () => {
+    expect(at('````\n```\nstill|')).toBe(true);
+    expect(at('```\n~~~\nstill|')).toBe(true);
+    expect(at('````\n`````\nout|')).toBe(false);
+  });
+  it('ignores inline code and indented fences', () => {
+    expect(at('use ```x``` inline|')).toBe(false);
+    expect(at('```js `x`|')).toBe(false);
+    expect(at('    ```\ncode|')).toBe(false);
   });
 });

@@ -6,6 +6,7 @@
   import { appendRestored, queuedOf, restoreWithSnap } from '../lib/interrupt';
   import { expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, type Pastes } from '../lib/pastes';
   import { splitCommentRefs } from '../lib/comments';
+  import { inOpenFence } from '../lib/lineedit';
   import SlashComplete from './SlashComplete.svelte';
   import CommentChip from './CommentChip.svelte';
   import type { AttachmentRef, TaskView } from '../lib/types';
@@ -311,6 +312,8 @@
       e.preventDefault();
       interruptOnce();
     } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
+      // Inside an unclosed ``` block plain enter is a newline (the default); ⌘/ctrl-enter still sends.
+      if (!e.metaKey && !e.ctrlKey && el && el.selectionStart === el.selectionEnd && inOpenFence(text, el.selectionStart)) return;
       e.preventDefault();
       // While the agent works, ⌘/ctrl-enter writes to it right away; plain enter holds the message.
       // In an empty box it steers every queued message instead.

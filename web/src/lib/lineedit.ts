@@ -67,6 +67,27 @@ export function lineEnd(v: string, pos: number): number {
   return i < 0 ? v.length : i;
 }
 
+/**
+ * Is `pos` inside a fenced code block (``` or ~~~, up to 3 spaces of indent) that is still open at that point?
+ * The caret's own line counts up to the caret, so right after typing "```ts" the caret is inside.
+ */
+export function inOpenFence(v: string, pos: number): boolean {
+  let open: { ch: string; len: number } | null = null;
+  for (const line of v.slice(0, pos).split('\n')) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!m) continue;
+    const ch = m[1]![0]!, len = m[1]!.length;
+    if (!open) {
+      // A backtick opener's info string cannot contain backticks (CommonMark).
+      if (ch === '`' && m[2]!.includes('`')) continue;
+      open = { ch, len };
+    } else if (ch === open.ch && len >= open.len && !m[2]!.trim()) {
+      open = null;
+    }
+  }
+  return open !== null;
+}
+
 function replace(v: string, from: number, to: number, text: string, caret: number, killed?: string): LineEdit {
   return { value: v.slice(0, from) + text + v.slice(to), caret, killed, range: { from, to, text } };
 }
