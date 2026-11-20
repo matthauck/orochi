@@ -123,6 +123,8 @@ orochi proves who you are by signing a challenge with an ssh key; the **public k
 
 `GET /api/forge/status` shows the stream under `octobot` (state, last error and cause, retry time, hints received); the web client's forge chip shows "live", "reconnecting", or "fix config". Changes to `[[forge]]` need a restart.
 
+Where the API requests go: every 10 minutes with any traffic, `daemon.log` gets a `forge API requests in the last 10 min` line (total, `not_modified`) followed by one `forge API usage` line per reason and endpoint, busiest first (`why` such as `scheduled poll`, `hint check_suite.completed > pr refresh`, `ci_status wait`, `ui: PR files`; `endpoint` a path template like `GET /repos/:owner/:repo/pulls/:n`, without repo names). For one line per request, run the daemon with `RUST_LOG=info,orochi_forge::api=debug`. Requests the agents make themselves (`gh`) are not counted.
+
 `POST /api/forge/poll` polls immediately; `GET /api/forge/status` shows the last poll, rate limit and errors. Add a repo with `orochi repo add` for the PRs' `owner/repo` to open review tasks from a PR.
 
 ## Rules

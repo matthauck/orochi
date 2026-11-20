@@ -98,6 +98,9 @@ pub struct AppState {
     pub(crate) queue_lock: tokio::sync::Mutex<()>,
     /// Serializes creating / updating the shared main checkouts.
     pub(crate) main_lock: tokio::sync::Mutex<()>,
+    /// When each repo's shared main checkout was last refreshed from origin (throttles the
+    /// refresh a turn at the clone root starts).
+    pub(crate) main_refreshed: Mutex<HashMap<orochi_core::RepoId, std::time::Instant>>,
     /// One `PUT /api/config/pr_commands` edits config.toml at a time.
     pub(crate) config_write_lock: tokio::sync::Mutex<()>,
     /// Serializes enter/exit-worktree calls (idempotent per task).
@@ -208,6 +211,7 @@ impl AppState {
             snapshot_locks: Mutex::new(HashMap::new()),
             queue_lock: tokio::sync::Mutex::new(()),
             main_lock: tokio::sync::Mutex::new(()),
+            main_refreshed: Mutex::new(HashMap::new()),
             config_write_lock: tokio::sync::Mutex::new(()),
             enter_lock: tokio::sync::Mutex::new(()),
             spawn_lock: tokio::sync::Mutex::new(()),

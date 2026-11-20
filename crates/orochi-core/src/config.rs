@@ -419,7 +419,8 @@ pub struct NotificationsConfig {
     pub web_base_url: Option<String>,
     /// "Turn finished" only notifies after a run at least this long.
     pub long_run_secs: u64,
-    /// Bursts within this window are combined into one push.
+    /// Pushes within this window of the previous one are combined into one (the first after a
+    /// quiet spell goes out at once).
     pub coalesce_secs: u64,
     pub kinds: NotifyKinds,
 }

@@ -453,6 +453,9 @@ impl AppState {
         if let (Ok(_), Some(n)) = (&out, ci_wait) {
             n.notify_one();
         }
+        if out.is_ok() {
+            self.refresh_main_for_turn(task_id);
+        }
         out
     }
 
@@ -1954,7 +1957,10 @@ impl Runner {
                     // The agent created a PR the mirror does not have yet: fetch and link it
                     // off the turn's path (a forge round trip).
                     let (state, tid) = (self.state.clone(), tid.clone());
-                    tokio::spawn(async move { state.link_created_pr(&tid, n).await });
+                    tokio::spawn(orochi_forge::api_log::scope(
+                        "agent opened a PR",
+                        async move { state.link_created_pr(&tid, n).await },
+                    ));
                 }
                 Ok(None) => {}
                 Err(e) => tracing::debug!(%tid, error = %e, "following the task's branch failed"),

@@ -629,6 +629,8 @@ impl NotifyHub {
                     }
                 }
             };
+            // When the last push went out: only pushes inside its window wait for the window.
+            let mut last_sent: Option<tokio::time::Instant> = None;
             let mut tick = tokio::time::interval(cfg.quiet_poll);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -656,7 +658,16 @@ impl NotifyHub {
                     _ = tick.tick() => continue,
                 };
                 let mut batch = vec![first];
-                let deadline = tokio::time::sleep(cfg.window);
+                // Leading edge: after a quiet spell the first candidate goes out almost at once
+                // (a short gather catches events of the same moment, like a permission and its
+                // turn); one arriving within `window` of the last push waits out that window.
+                let now = tokio::time::Instant::now();
+                let soon = now + cfg.window.min(LEAD_GATHER);
+                let until = match last_sent {
+                    Some(t) if t + cfg.window > soon => t + cfg.window,
+                    _ => soon,
+                };
+                let deadline = tokio::time::sleep_until(until);
                 tokio::pin!(deadline);
                 loop {
                     tokio::select! {
@@ -683,6 +694,7 @@ impl NotifyHub {
                 let Some(push) = compose(&batch, cfg.web_base_url.as_deref()) else {
                     continue;
                 };
+                last_sent = Some(tokio::time::Instant::now());
                 send(push).await;
             }
         });
@@ -730,6 +742,9 @@ pub fn hub_from_config(
     hc.held_path = Some(data_dir.join("held-notifications.json"));
     NotifyHub::spawn(notifier, hc, local_clock())
 }
+
+/// How long a candidate arriving after a quiet spell waits for others of the same moment.
+const LEAD_GATHER: Duration = Duration::from_millis(400);
 
 /// Watch the bus for task transitions into `turn == me` and submit candidates.
 pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Duration) {
@@ -989,6 +1004,26 @@ mod tests {
         let sent = settle(&rec, 2).await;
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].title, "CI failed");
+    }
+
+    #[tokio::test]
+    async fn after_a_quiet_spell_the_first_push_does_not_wait_out_the_window() {
+        let rec = RecordingNotifier::new();
+        let h = hub(&rec, cfg(10_000), Arc::new(|| t(12, 0)));
+        let began = Instant::now();
+        h.submit(cand(NotifyKind::Permission, "a", "Permission needed: a"));
+        h.submit(cand(NotifyKind::CiFailed, "b", "CI failed: b"));
+        let sent = settle(&rec, 1).await;
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(sent.len(), 1, "same-moment events still coalesce");
+        assert_eq!(sent[0].title, "2 items need you");
+        // Inside the window of that push, the next one is held for the rest of it.
+        h.submit(cand(NotifyKind::Rule, "c", "Rule fired: c"));
+        assert_eq!(settle(&rec, 2).await.len(), 1);
     }
 
     type Now = Arc<Mutex<NaiveTime>>;

@@ -763,7 +763,7 @@ impl AppState {
                 }
                 match due {
                     Some(d) if d <= TInstant::now() => {
-                        state.poll_forge(&rt).await;
+                        orochi_forge::api_log::scope("scheduled poll", state.poll_forge(&rt)).await;
                     }
                     Some(d) => tokio::select! {
                         _ = tokio::time::sleep_until(d) => {}
@@ -942,6 +942,16 @@ impl AppState {
     }
 
     async fn refresh_one(self: &Arc<Self>, forge_id: &str, pr: orochi_forge::PrRef, direct: bool) {
+        let why = if direct { "pr fetch" } else { "pr refresh" };
+        orochi_forge::api_log::scope(why, self.refresh_one_inner(forge_id, pr, direct)).await
+    }
+
+    async fn refresh_one_inner(
+        self: &Arc<Self>,
+        forge_id: &str,
+        pr: orochi_forge::PrRef,
+        direct: bool,
+    ) {
         let Some(rt) = self.forge_runtime(forge_id) else {
             return;
         };
@@ -993,7 +1003,7 @@ impl AppState {
     async fn fallback_poll(self: &Arc<Self>, rt: &Arc<ForgeRuntime>) {
         match rt.fallback_decision() {
             FallbackDecision::Now => {
-                self.poll_forge(rt).await;
+                orochi_forge::api_log::scope("fallback poll", self.poll_forge(rt)).await;
             }
             FallbackDecision::Covered => {
                 tracing::debug!(forge = %rt.cfg.id, "fallback poll already scheduled");
@@ -1012,7 +1022,8 @@ impl AppState {
                         g.last = Some(tokio::time::Instant::now());
                         g.trailing = false;
                     }
-                    state.poll_forge(&rt).await;
+                    let poll = state.poll_forge(&rt);
+                    orochi_forge::api_log::scope("deferred fallback poll", poll).await;
                 });
             }
         }

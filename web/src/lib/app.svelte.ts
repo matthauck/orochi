@@ -197,12 +197,12 @@ export function dismissToast(id: number) {
   ui.toasts = ui.toasts.filter((t) => t.id !== id);
 }
 export interface ToastAction { label: string; run: () => void }
-/** `sticky`: stays until dismissed (or its action is used). */
-export function toast(text: string, kind: 'info' | 'error' = 'info', opts: { action?: ToastAction; sticky?: boolean } = {}) {
+/** `sticky`: stays until dismissed (or its action is used). `ms`: how long it stays otherwise. */
+export function toast(text: string, kind: 'info' | 'error' = 'info', opts: { action?: ToastAction; sticky?: boolean; ms?: number } = {}) {
   const arm = (id: number) => {
     clearTimeout(toastTimers.get(id));
     // A toast with an action (Undo) stays long enough to reach it.
-    if (!opts.sticky) toastTimers.set(id, setTimeout(() => dismissToast(id), kind === 'error' || opts.action ? 6000 : 2500));
+    if (!opts.sticky) toastTimers.set(id, setTimeout(() => dismissToast(id), opts.ms ?? (kind === 'error' || opts.action ? 6000 : 2500)));
   };
   // An identical toast that is already visible is refreshed, not stacked.
   // Not one with an action: its action is for a different target (Undo for another task).
@@ -1642,7 +1642,8 @@ export async function moveRepo(id: string, path: string): Promise<boolean> {
   }
 }
 function onRepoReady(repo: Repo) {
-  toast(`${repoLabel(repo)} is cloned and ready`, 'info', { sticky: true, action: { label: 'New task', run: () => startNewTask(repo.id) } });
+  // Long enough to notice after a slow clone, but it goes away on its own.
+  toast(`${repoLabel(repo)} is cloned and ready`, 'info', { ms: 15000, action: { label: 'New task', run: () => startNewTask(repo.id) } });
 }
 function onRepoFailed(repo: Repo) {
   toast(`Cloning ${repoLabel(repo)} failed: ${repo.clone?.error ?? 'unknown error'}`, 'error', {

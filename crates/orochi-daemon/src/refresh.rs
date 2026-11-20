@@ -140,6 +140,8 @@ pub(crate) struct Pending {
     involve: bool,
     /// Refetch even if nothing depends on the PR (a follow-up after a push).
     force: bool,
+    /// What opened the burst, for [`orochi_forge::api_log`].
+    why: String,
 }
 
 /// Coalescing key: forge plus the PR, case-folded (hints and the store may disagree on case).
@@ -204,6 +206,10 @@ impl AppState {
         }
         let class = classify(&t.event, &t.action);
         let involve = may_involve_me(&t.event, &t.action);
+        let why = match t.action.as_str() {
+            "" => format!("hint {}", t.event),
+            a => format!("hint {}.{a}", t.event),
+        };
         let mut started = 0;
         for n in &t.numbers {
             Self::count_hint(&rt, |a| a.hints += 1);
@@ -211,7 +217,7 @@ impl AppState {
             if class == HintClass::Dirty {
                 Self::count_hint(&rt, |a| a.hints_ignored += 1);
             }
-            if self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false) {
+            if self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false, &why) {
                 started += 1;
             } else {
                 Self::count_hint(&rt, |a| a.hints_coalesced += 1);
@@ -232,7 +238,7 @@ impl AppState {
                 _ = tokio::time::sleep(delay) => {}
                 _ = stop.wait_for(|v| *v) => return,
             }
-            state.enqueue(&rt, pr, true, false, true);
+            state.enqueue(&rt, pr, true, false, true, "push follow-up");
         });
     }
 
@@ -244,6 +250,7 @@ impl AppState {
         refresh: bool,
         involve: bool,
         force: bool,
+        why: &str,
     ) -> bool {
         let key = queue_key(&rt.cfg.id, &pr);
         let now = Instant::now();
@@ -264,6 +271,7 @@ impl AppState {
                     refresh,
                     involve,
                     force,
+                    why: why.to_string(),
                 },
             );
         }
@@ -290,7 +298,8 @@ impl AppState {
             let Some(p) = lock(&state.webhook_pending).remove(&key) else {
                 return;
             };
-            state.run_refresh(&rt, pr, p).await;
+            let why = p.why.clone();
+            orochi_forge::api_log::scope(why, state.run_refresh(&rt, pr, p)).await;
         });
         true
     }

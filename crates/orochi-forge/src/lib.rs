@@ -1,5 +1,6 @@
 //! orochi-forge: the `Forge` trait, a GitHub/GHE implementation, event normalization and a poller.
 
+pub mod api_log;
 mod auth;
 mod error;
 mod events;

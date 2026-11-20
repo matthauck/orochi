@@ -265,7 +265,8 @@ impl AppState {
                 // Changes may have been missed: resync fully (refetching the PRs that matter
                 // even where GitHub did not bump `updated_at`), then go to the slow cadence.
                 rt.request_resync();
-                self.poll_forge(rt).await;
+                orochi_forge::api_log::scope("octobot connected: resync poll", self.poll_forge(rt))
+                    .await;
                 rt.octobot_live.store(true, Ordering::SeqCst);
                 rt.wake.notify_one();
             }

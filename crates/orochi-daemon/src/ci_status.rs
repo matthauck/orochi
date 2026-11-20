@@ -24,6 +24,8 @@ pub const MAX_WAIT: Duration = Duration::from_secs(1800);
 const POLL_EVERY: Duration = Duration::from_secs(3);
 /// How often a forge refresh of the PR is requested while waiting.
 const NUDGE_EVERY: Duration = Duration::from_secs(30);
+/// With octobot connected, a refresh is still requested this often in case a hint was lost.
+const OCTOBOT_NUDGE_EVERY: Duration = Duration::from_secs(300);
 /// A PR orochi does not mirror yet (just opened) gets this long to be fetched, even when the
 /// caller does not wait: the hint that triggers its fetch is debounced for up to ~15 s.
 const MIRROR_GRACE: Duration = Duration::from_secs(45);
@@ -44,9 +46,18 @@ impl AppState {
     ) -> ApiResult<Value> {
         let session = self.store.get_session(session_id).await?;
         let task = self.store.get_task(&session.task_id).await?;
-        let number = task.pr_number.ok_or_else(|| {
-            ApiError::Conflict("this task has no pull request yet; push and open one first".into())
-        })?;
+        let wait = wait.min(MAX_WAIT);
+        let start = Instant::now();
+        let number = match task.pr_number {
+            Some(n) => n,
+            None => self.await_task_pr(&task.id, wait).await?.ok_or_else(|| {
+                ApiError::Conflict(
+                    "this task has no pull request yet; push and open one first (if you just \
+                     opened it, call again shortly)"
+                        .into(),
+                )
+            })?,
+        };
         let repo = self.store.get_repo(&task.repo_id).await?;
         let (owner, name) = repo
             .full_name
@@ -56,14 +67,12 @@ impl AppState {
         let forge = self.ci_forge(&repo, owner)?;
         let key = PrKey::new(&forge, owner, name, number);
 
-        let wait = wait.min(MAX_WAIT);
         // While held open the task shows "waiting on CI" (cleared on any exit, even when the
         // request is dropped because the agent was stopped).
         let blocked = (!wait.is_zero()).then(|| WaitingOnCi::new(self, &task.id));
         if blocked.is_some() {
             self.emit_task_updated_quiet(&task.id).await;
         }
-        let start = Instant::now();
         let mut last_nudge: Option<Instant> = None;
         loop {
             let detail = self.mirrored_pr(&key).await?;
@@ -102,8 +111,10 @@ impl AppState {
                                     owner: owner.to_string(),
                                     repo: name.to_string(),
                                     numbers: vec![number],
-                                    event: "check_suite".into(),
-                                    action: "completed".into(),
+                                    // Refreshes like a finished check suite would (an
+                                    // unknown event always refreshes); named for the API log.
+                                    event: "ci_status wait".into(),
+                                    action: String::new(),
                                 },
                             );
                         }
@@ -115,7 +126,9 @@ impl AppState {
                         let state = self.clone();
                         let (forge, pr) =
                             (forge.clone(), orochi_forge::PrRef::new(owner, name, number));
-                        tokio::spawn(async move { state.fetch_pr_now(&forge, pr).await });
+                        tokio::spawn(orochi_forge::api_log::scope("ci_status", async move {
+                            state.fetch_pr_now(&forge, pr).await
+                        }));
                     }
                 }
             }
@@ -178,6 +191,37 @@ impl AppState {
         )))
     }
 
+    /// The task has no PR linked yet; the agent may have just opened one (links are made at
+    /// turn end). Follow the task's branch now, fetching a PR the agent's output names, and
+    /// keep trying for up to `wait` (capped at [`MIRROR_GRACE`]; one try when not waiting).
+    async fn await_task_pr(
+        self: &Arc<Self>,
+        task: &TaskId,
+        wait: Duration,
+    ) -> ApiResult<Option<u64>> {
+        let start = Instant::now();
+        let mut fetched: Option<u64> = None;
+        loop {
+            match self.follow_branch(task).await {
+                Ok(Some(n)) if fetched != Some(n) => {
+                    fetched = Some(n);
+                    orochi_forge::api_log::scope("ci_status", self.link_created_pr(task, n)).await;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::debug!(%task, error = %e, "ci_status: following the branch failed")
+                }
+            }
+            if let Some(n) = self.store.get_task(task).await?.pr_number {
+                return Ok(Some(n));
+            }
+            if start.elapsed() + POLL_EVERY > wait.min(MIRROR_GRACE) {
+                return Ok(None);
+            }
+            tokio::time::sleep(POLL_EVERY).await;
+        }
+    }
+
     async fn mirrored_pr(&self, key: &PrKey) -> ApiResult<Option<PrDetail>> {
         // The lookup ignores the case of owner and repo (the task's repo name may differ from
         // the forge's), so the stored key may not equal `key`.
@@ -224,17 +268,21 @@ impl Drop for WaitingOnCi {
 fn settled(d: &PrDetail, sha: Option<&str>, waited: Duration, out_of_time: bool) -> (bool, bool) {
     let on_sha = sha.is_none_or(|s| !s.trim().is_empty() && d.head_sha.starts_with(s.trim()));
     let c = d.checks.conclusion;
+    // A failed check settles it even while others still run: the fix need not wait for them.
     let settled = d.state != PrState::Open
         || (on_sha
             && (c.is_terminal()
+                || d.checks.failed > 0
                 || (c == ChecksConclusion::None && (waited >= NO_CHECKS_GRACE || out_of_time))));
     (settled, on_sha)
 }
 
 fn render(d: &PrDetail, settled: bool, on_sha: bool, waited: Duration) -> Value {
     let c = &d.checks;
+    let failing = c.conclusion == ChecksConclusion::Pending && c.failed > 0;
     let state = match c.conclusion {
         ChecksConclusion::None => "none",
+        ChecksConclusion::Pending if failing => "failure",
         ChecksConclusion::Pending => "pending",
         ChecksConclusion::Success => "success",
         ChecksConclusion::Failure => "failure",
@@ -253,6 +301,14 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, waited: Duration) -> Value 
         format!(
             "orochi has not seen that commit on the PR yet (it has {}); call again shortly.",
             d.head_sha.chars().take(8).collect::<String>()
+        )
+    } else if failing {
+        format!(
+            "CI is failing: {} ({} of {} checks still running). Read the failing check's log \
+             (`gh run view --log-failed`, or its url) and fix it; no need to wait for the rest.",
+            c.failed_names.join(", "),
+            c.pending,
+            c.total
         )
     } else if !settled {
         format!(
@@ -292,7 +348,8 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, waited: Duration) -> Value 
 fn nudge_due(octobot: bool, mirrored: bool, since_last: Option<Duration>) -> bool {
     match since_last {
         None => !octobot || !mirrored,
-        Some(t) => !octobot && t >= NUDGE_EVERY,
+        Some(t) if octobot => t >= OCTOBOT_NUDGE_EVERY,
+        Some(t) => t >= NUDGE_EVERY,
     }
 }
 
@@ -319,6 +376,8 @@ mod tests {
         assert!(!nudge_due(true, true, later));
         assert!(nudge_due(true, false, None));
         assert!(!nudge_due(true, false, later));
+        // ... but a lost hint does not leave a wait hanging forever.
+        assert!(nudge_due(true, true, Some(OCTOBOT_NUDGE_EVERY)));
         // Not connected: refresh at once, then every NUDGE_EVERY.
         for mirrored in [true, false] {
             assert!(nudge_due(false, mirrored, None));
@@ -339,6 +398,24 @@ mod tests {
         assert_eq!(settled(&pending, None, S, false), (false, true));
         assert_eq!(settled(&pending, None, S, true), (false, true));
         assert!(settled(&detail(ChecksConclusion::Failure, "a"), None, S, false).0);
+    }
+
+    #[test]
+    fn the_first_failed_check_settles_while_others_still_run() {
+        let mut d = detail(ChecksConclusion::Pending, "abc1234");
+        d.checks.total = 3;
+        d.checks.pending = 2;
+        d.checks.failed = 1;
+        d.checks.failed_names = vec!["lint".into()];
+        assert_eq!(settled(&d, Some("abc"), S, false), (true, true));
+        // Not for an older head's failure.
+        assert_eq!(settled(&d, Some("ffff"), S, false), (false, false));
+        let v = render(&d, true, true, S);
+        assert_eq!(v["ci"], "failure");
+        assert!(v["message"]
+            .as_str()
+            .unwrap()
+            .contains("2 of 3 checks still running"));
     }
 
     #[test]

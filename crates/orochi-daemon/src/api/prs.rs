@@ -90,7 +90,10 @@ pub async fn detail(
         let st = s.clone();
         let pr = orochi_forge::PrRef::new(&key.owner, &key.repo, key.number);
         let forge = key.forge.clone();
-        let job = tokio::spawn(async move { st.refresh_pr(&forge, pr).await });
+        let job = tokio::spawn(orochi_forge::api_log::scope(
+            "ui: open a dirty PR",
+            async move { st.refresh_pr(&forge, pr).await },
+        ));
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), job).await;
     }
     detail_value(&s, &key).await.map(Json)
@@ -134,8 +137,7 @@ pub async fn diff(
         }
     }
     let client = s.forge_client(&key.forge).await?;
-    let files = client
-        .pr_files(&pref)
+    let files = orochi_forge::api_log::scope("ui: PR files", client.pr_files(&pref))
         .await
         .map_err(|e| ApiError::Upstream(e.to_string()))?;
     let truncated = files.len() > MAX_DIFF_FILES;
@@ -182,11 +184,8 @@ pub async fn refresh(
 ) -> ApiResult<Json<Value>> {
     let key = parse_key(forge, owner, repo, number)?;
     s.store.get_pr(&key).await?;
-    s.refresh_pr(
-        &key.forge,
-        orochi_forge::PrRef::new(&key.owner, &key.repo, key.number),
-    )
-    .await;
+    let pr = orochi_forge::PrRef::new(&key.owner, &key.repo, key.number);
+    orochi_forge::api_log::scope("ui: refresh PR", s.refresh_pr(&key.forge, pr)).await;
     if let Some(rt) = s.forge_runtime(&key.forge) {
         crate::state::lock(&rt.files_cache).clear();
     }
@@ -524,6 +523,7 @@ pub async fn forge_poll(
             .ok_or_else(|| ApiError::NotFound(format!("forge {id} not found")))?],
         None => s.forge_runtimes(),
     };
-    futures::future::join_all(targets.iter().map(|rt| s.poll_forge(rt))).await;
+    let polls = futures::future::join_all(targets.iter().map(|rt| s.poll_forge(rt)));
+    orochi_forge::api_log::scope("ui: manual poll", polls).await;
     Ok(Json(targets.iter().map(|f| f.status()).collect()))
 }

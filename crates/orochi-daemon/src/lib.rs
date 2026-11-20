@@ -223,6 +223,17 @@ fn spawn_maintenance(state: Arc<AppState>) {
             }
         }
     });
+    tokio::spawn(async {
+        // Where the forge API requests went, for diagnosing heavy use: totals per reason and
+        // endpoint template (no repo names) every API_LOG_EVERY, in daemon.log. Per-request
+        // lines: RUST_LOG=info,orochi_forge::api=debug.
+        let mut t = tokio::time::interval(API_LOG_EVERY);
+        t.tick().await;
+        loop {
+            t.tick().await;
+            log_api_usage(&orochi_forge::api_log::take());
+        }
+    });
     tokio::spawn(async move {
         // The first tick fires immediately, so a sweep also runs at startup.
         let mut t = tokio::time::interval(Duration::from_secs(3600));
@@ -249,6 +260,35 @@ fn spawn_maintenance(state: Arc<AppState>) {
             }
         }
     });
+}
+
+/// How often the forge API usage summary is logged.
+const API_LOG_EVERY: Duration = Duration::from_secs(600);
+
+/// Log one summary line plus one per (reason, endpoint), busiest first; nothing when idle.
+fn log_api_usage(rows: &[orochi_forge::api_log::TallyRow]) {
+    let total: u64 = rows.iter().map(|r| r.tally.calls).sum();
+    if total == 0 {
+        return;
+    }
+    let not_modified: u64 = rows.iter().map(|r| r.tally.not_modified).sum();
+    let mins = API_LOG_EVERY.as_secs() / 60;
+    tracing::info!(
+        target: "orochi_daemon::forge_api",
+        total,
+        not_modified,
+        "forge API requests in the last {mins} min"
+    );
+    for r in rows.iter().take(40) {
+        tracing::info!(
+            target: "orochi_daemon::forge_api",
+            calls = r.tally.calls,
+            not_modified = r.tally.not_modified,
+            why = %r.why,
+            endpoint = %r.endpoint,
+            "forge API usage"
+        );
+    }
 }
 
 /// Name of the pid file in the data dir (written while the daemon runs; used by `orochi stop`).

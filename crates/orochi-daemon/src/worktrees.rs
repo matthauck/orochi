@@ -10,7 +10,9 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::{lock, AppState};
 use orochi_core::transcript::SystemLevel;
 use orochi_core::TaskKind;
-use orochi_core::{AgentState, Event, Repo, Session, SessionId, Slot, SlotId, SlotState, Task};
+use orochi_core::{
+    AgentState, Event, Repo, Session, SessionId, Slot, SlotId, SlotState, Task, TaskId,
+};
 use orochi_store::{TaskFilter, TaskPatch};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -438,42 +440,35 @@ impl AppState {
     }
 
     /// Start a task at the clone root: create the shared `wt/main` checkout lazily (local, no
-    /// network), then start the session in the root folder. Fast-forwarding `wt/main` from
-    /// origin (a fetch, slow on a big repo) runs beside the start instead of before it, so the
-    /// first message is not held for it; a dirty checkout is never reset (a note says so).
+    /// network), then start the session in the root folder. `wt/main` is fast-forwarded from
+    /// origin first, but the start waits at most [`MAIN_REFRESH_WAIT`] for it (a fetch is slow
+    /// on a big repo): past that the refresh finishes beside the start. A dirty checkout is never
+    /// reset (a note says so).
     async fn activate_main(self: &Arc<Self>, task: &Task, session: &Session) -> ApiResult<()> {
         let repo = self.store.get_repo(&task.repo_id).await?;
-        let path = {
+        {
             let _g = self.main_lock.lock().await;
             let wt = repo.root_path.join("wt");
-            orochi_git::ensure_main(&repo.bare_path, &wt, &repo.default_branch).await?
-        };
+            orochi_git::ensure_main(&repo.bare_path, &wt, &repo.default_branch).await?;
+        }
         let cwd = repo.root_path.clone();
-        {
-            let (this, task_id, session_id) = (self.clone(), task.id.clone(), session.id.clone());
-            let default_branch = repo.default_branch.clone();
+        let refresh = {
+            let (this, repo, task_id, session_id) = (
+                self.clone(),
+                repo.clone(),
+                task.id.clone(),
+                session.id.clone(),
+            );
             tokio::spawn(async move {
-                let refreshed = {
-                    let _g = this.main_lock.lock().await;
-                    orochi_git::refresh_main(&path, &default_branch).await
-                };
-                match refreshed {
-                    Ok(
-                        orochi_git::MainRefresh::Dirty { reason }
-                        | orochi_git::MainRefresh::Skipped { reason },
-                    ) => {
-                        this.system_note(
-                            &task_id,
-                            Some(&session_id),
-                            SystemLevel::Warning,
-                            format!("the main checkout was not updated from origin: {reason}"),
-                        )
-                        .await;
-                    }
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(error = %e, "refreshing the main checkout failed"),
-                }
-            });
+                this.refresh_main_checkout(&repo, Some((&task_id, &session_id)))
+                    .await
+            })
+        };
+        if tokio::time::timeout(MAIN_REFRESH_WAIT, refresh)
+            .await
+            .is_err()
+        {
+            tracing::info!(task = %task.id, "main checkout refresh is slow; starting without it");
         }
         self.install_clone_hooks(&repo, &cwd);
         self.set_start_phase(&task.id, Some(orochi_core::StartPhase::Agent))
@@ -483,6 +478,66 @@ impl AppState {
         self.spawn_session(task, &cwd, session, None, prompt, None)
             .await?;
         Ok(())
+    }
+
+    /// Fetch and fast-forward `repo`'s shared main checkout (see [`orochi_git::refresh_main`]).
+    /// With `note`, a checkout left alone (dirty, diverged) gets a warning in that task's
+    /// transcript.
+    async fn refresh_main_checkout(&self, repo: &Repo, note: Option<(&TaskId, &SessionId)>) {
+        let path = orochi_git::main_path(&repo.root_path.join("wt"));
+        if !path.join(".git").exists() {
+            return;
+        }
+        lock(&self.main_refreshed).insert(repo.id.clone(), std::time::Instant::now());
+        let refreshed = {
+            let _g = self.main_lock.lock().await;
+            orochi_git::refresh_main(&path, &repo.default_branch).await
+        };
+        match refreshed {
+            Ok(
+                orochi_git::MainRefresh::Dirty { reason }
+                | orochi_git::MainRefresh::Skipped { reason },
+            ) => {
+                let Some((task_id, session_id)) = note else {
+                    return;
+                };
+                self.system_note(
+                    task_id,
+                    Some(session_id),
+                    SystemLevel::Warning,
+                    format!("the main checkout was not updated from origin: {reason}"),
+                )
+                .await;
+            }
+            Ok(o) => tracing::debug!(repo = %repo.id, outcome = ?o, "main checkout refreshed"),
+            Err(e) => tracing::warn!(error = %e, "refreshing the main checkout failed"),
+        }
+    }
+
+    /// A turn is starting for `task_id`: when its agent works at the clone root (no worktree of
+    /// its own), fast-forward `wt/main` in the background, at most once per
+    /// [`MAIN_REFRESH_EVERY`] per repo, so a long-running task does not read a stale checkout.
+    /// (A checkout left alone is not noted again: the task start said why.)
+    pub(crate) fn refresh_main_for_turn(self: &Arc<Self>, task_id: &TaskId) {
+        let this = self.clone();
+        let task_id = task_id.clone();
+        tokio::spawn(async move {
+            let Ok(task) = this.store.get_task(&task_id).await else {
+                return;
+            };
+            if !matches!(this.store.slot_for_task(&task_id).await, Ok(None)) {
+                return;
+            }
+            let Ok(repo) = this.store.get_repo(&task.repo_id).await else {
+                return;
+            };
+            let fresh = lock(&this.main_refreshed)
+                .get(&repo.id)
+                .is_some_and(|t| t.elapsed() < MAIN_REFRESH_EVERY);
+            if !fresh {
+                this.refresh_main_checkout(&repo, None).await;
+            }
+        });
     }
 
     /// `POST /internal/enter-worktree` (`WorktreeCreate`): for an orochi session, give its task a
@@ -1115,6 +1170,11 @@ pub struct ExitWorktreeReq {
     pub path: Option<PathBuf>,
 }
 
+/// How long a task start waits for `wt/main` to be fast-forwarded before starting without it.
+const MAIN_REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+/// A turn at the clone root refreshes `wt/main` when it was last refreshed longer ago than this.
+const MAIN_REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(180);
+
 const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
 
 fn sh_quote(s: &str) -> String {
@@ -1223,13 +1283,18 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
             .to_string()
     } else {
         "You start in the root folder of this repository's orochi clone. It is not a checkout: \
-         `.bare/` is the bare git repository and `wt/main/` is a shared, up-to-date checkout of \
-         the default branch that other tasks use too. Read, search and run read-only commands \
-         in `wt/main/` to investigate; never edit there. Before you edit, create or delete any \
-         file, or create a branch or commit, call the EnterWorktree tool (the user explicitly \
-         asks you to use a worktree for every change): it gives you a private worktree on a \
-         fresh branch and switches your working directory into it. Do all editing, testing and \
-         committing inside that worktree."
+         `.bare/` is the bare git repository and `wt/main/` is a shared checkout of the default \
+         branch that other tasks use too. orochi fast-forwards it from origin when a task \
+         starts and every few minutes while you work, but it can lag behind origin (and is left \
+         alone when dirty): when exact freshness matters, compare against `origin/<default \
+         branch>` in your worktree. Read, search and run read-only commands in `wt/main/` to \
+         investigate; never edit there. Before you edit, create or delete any file, or create \
+         a branch or commit, call the EnterWorktree tool (the user explicitly asks you to use a \
+         worktree for every change): it gives you a private worktree on a fresh branch and \
+         switches your working directory into it. Do all editing, testing and committing \
+         inside that worktree. Claude Code does not load the worktree's own instruction files \
+         when you enter it: right after entering, read `CLAUDE.md` and `AGENTS.md` at the \
+         worktree root (whichever exist) and follow them."
             .to_string()
     }
 }

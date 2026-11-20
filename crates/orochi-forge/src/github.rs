@@ -227,7 +227,9 @@ impl GitHubForge {
             }
         }
         self.count_request();
-        let resp = self.apply(req).send().await?;
+        let resp = self.apply(req).send().await;
+        crate::api_log::record("GET", url, answered(&resp));
+        let resp = resp?;
         self.record_rate(resp.headers());
         let status = resp.status();
         if status == StatusCode::NOT_MODIFIED {
@@ -317,10 +319,9 @@ impl GitHubForge {
 
     async fn delete_json(&self, url: &str, body: &Value) -> Result<Value> {
         self.count_request();
-        let resp = self
-            .apply(self.client.delete(url).json(body))
-            .send()
-            .await?;
+        let resp = self.apply(self.client.delete(url).json(body)).send().await;
+        crate::api_log::record("DELETE", url, answered(&resp));
+        let resp = resp?;
         self.record_rate(resp.headers());
         let status = resp.status();
         let bytes = resp.bytes().await?;
@@ -335,7 +336,9 @@ impl GitHubForge {
 
     async fn post_json(&self, url: &str, body: &Value) -> Result<Value> {
         self.count_request();
-        let resp = self.apply(self.client.post(url).json(body)).send().await?;
+        let resp = self.apply(self.client.post(url).json(body)).send().await;
+        crate::api_log::record("POST", url, answered(&resp));
+        let resp = resp?;
         self.record_rate(resp.headers());
         let status = resp.status();
         let bytes = resp.bytes().await?;
@@ -481,6 +484,11 @@ impl GitHubForge {
         };
         Ok(s)
     }
+}
+
+/// The HTTP status of a sent request, 0 when it got no answer (for [`crate::api_log`]).
+fn answered(r: &std::result::Result<reqwest::Response, reqwest::Error>) -> u16 {
+    r.as_ref().map_or(0, |r| r.status().as_u16())
 }
 
 #[async_trait]
