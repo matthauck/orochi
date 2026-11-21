@@ -207,33 +207,22 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
      LIMIT 1) AS pr_ci,
-  -- When I last submitted a review on the linked PR: approve, request changes, or comment (an
-  -- agent posting the review for me usually comments). Drafts and dismissals are not verdicts.
-  (SELECT MAX(json_extract(j.value, '$.submitted_at')) FROM prs p
+  -- Did I submit a review of the linked PR's head commit: approve, request changes, or comment
+  -- (an agent posting the review for me usually comments)? Drafts and dismissals are not verdicts.
+  (SELECT COUNT(*) > 0 FROM prs p
      JOIN forge_state f ON f.forge = p.forge, json_each(p.detail, '$.reviews') j
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
        AND f.me IS NOT NULL AND lower(json_extract(j.value, '$.author')) = lower(f.me)
-       AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested', 'commented')) AS pr_my_verdict_at,
+       AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested', 'commented')
+       AND json_extract(j.value, '$.commit_id') = json_extract(p.detail, '$.head_sha')) AS pr_reviewed_head,
   (SELECT p.my_role FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
-     LIMIT 1) AS pr_my_role,
-  (SELECT MAX(u.created_at) FROM turns u WHERE u.task_id=t.id) AS last_turn_at
+     LIMIT 1) AS pr_my_role
 FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
-
-/// Did I submit a review (approve, request changes, comment) after the review's last turn started? Both are RFC 3339 strings
-/// (the forge's `submitted_at`, the store's turn time), compared as instants. Unknown either
-/// way (no verdict, no recorded turn, unparsable) is "no": the review keeps waiting for me.
-fn verdict_after_review(verdict_at: Option<&str>, last_turn_at: Option<&str>) -> bool {
-    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
-    match (verdict_at.and_then(parse), last_turn_at.and_then(parse)) {
-        (Some(v), Some(t)) => v > t,
-        _ => false,
-    }
-}
 
 /// The linked PR's facts from the view row, when the mirror has the PR.
 fn pr_facts(r: &SqliteRow) -> Result<Option<PrFacts>> {
@@ -259,11 +248,10 @@ fn pr_facts(r: &SqliteRow) -> Result<Option<PrFacts>> {
         ci_failed: r.try_get::<Option<String>, _>("pr_ci")?.as_deref() == Some("failure"),
         review,
         mine: r.try_get::<Option<String>, _>("pr_my_role")?.as_deref() == Some("author"),
-        my_verdict_after_last_turn: verdict_after_review(
-            r.try_get::<Option<String>, _>("pr_my_verdict_at")?
-                .as_deref(),
-            r.try_get::<Option<String>, _>("last_turn_at")?.as_deref(),
-        ),
+        i_reviewed_head: r
+            .try_get::<Option<i64>, _>("pr_reviewed_head")?
+            .unwrap_or(0)
+            != 0,
     }))
 }
 

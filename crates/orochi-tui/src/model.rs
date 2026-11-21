@@ -1598,6 +1598,7 @@ pub fn task_badge(t: &TaskView) -> (String, Tone) {
         S::Merged => ("merged", Tone::Merged),
         S::Waiting => ("waiting", Tone::Dim),
         S::YourVerdict => ("verdict", Tone::Warn),
+        S::WaitingOnAuthor => ("author", Tone::Dim),
         S::ReviewSubmitted => ("reviewed", Tone::Dim),
         S::Unpushed => ("push", Tone::Warn),
         S::NoPr => ("no PR", Tone::Warn),

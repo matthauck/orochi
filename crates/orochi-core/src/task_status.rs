@@ -36,8 +36,12 @@ pub enum TaskStatus {
     Merged,
     /// The agent is waiting on something external that resolves by itself.
     Waiting,
-    /// A finished review of an open PR that is not mine: my verdict is next.
+    /// A finished review of an open PR that is not mine, and I have not reviewed its head
+    /// commit yet: my verdict is next.
     YourVerdict,
+    /// A finished review of an open PR that is not mine, and I have reviewed its head commit:
+    /// the author's move (new commits make it my verdict again).
+    WaitingOnAuthor,
     /// A finished review with nothing left for me to do.
     ReviewSubmitted,
     /// Done, but uncommitted changes or commits on no remote.
@@ -107,8 +111,8 @@ pub struct PrFacts {
     pub review: ReviewDecision,
     /// I authored it.
     pub mine: bool,
-    /// I submitted a review (approve, request changes or comment) after the task's last turn started.
-    pub my_verdict_after_last_turn: bool,
+    /// I submitted a review (approve, request changes or comment) of the PR's head commit.
+    pub i_reviewed_head: bool,
 }
 
 /// Everything [`TaskStatus::derive`] looks at; the store fills it from its rows.
@@ -203,8 +207,12 @@ impl TaskStatus {
             Some(AgentStatus::Done) if i.kind == TaskKind::Review => {
                 // Not in the mirror (yet): assume it is still open.
                 let open = i.pr.is_none_or(|p| p.state == PrState::Open);
-                if i.has_pr && open && !pr.mine && !pr.my_verdict_after_last_turn {
-                    S::YourVerdict
+                if i.has_pr && open && !pr.mine {
+                    if pr.i_reviewed_head {
+                        S::WaitingOnAuthor
+                    } else {
+                        S::YourVerdict
+                    }
                 } else {
                     S::ReviewSubmitted
                 }
@@ -245,7 +253,7 @@ impl TaskStatus {
         match self {
             S::Archived | S::Done => Turn::Nobody,
             S::Starting | S::Running => Turn::Agent,
-            S::WaitingOnCi | S::Waiting | S::InReview => Turn::Others,
+            S::WaitingOnCi | S::Waiting | S::InReview | S::WaitingOnAuthor => Turn::Others,
             _ => Turn::Me,
         }
     }
@@ -275,6 +283,7 @@ impl TaskStatus {
             S::Merged => "merged",
             S::Waiting => "waiting",
             S::YourVerdict => "your verdict",
+            S::WaitingOnAuthor => "waiting on author",
             S::ReviewSubmitted => "review submitted",
             S::Unpushed => "ready to push",
             S::NoPr => "ready for PR",
@@ -479,11 +488,12 @@ mod tests {
         assert_eq!(review(None, false), S::ReviewSubmitted);
         // Not in the mirror (yet): still my verdict.
         assert_eq!(review(None, true), S::YourVerdict);
+        // I reviewed the head: the author's move, not mine.
         let gave = PrFacts {
-            my_verdict_after_last_turn: true,
+            i_reviewed_head: true,
             ..open_pr()
         };
-        assert_eq!(review(Some(gave), true), S::ReviewSubmitted);
+        assert_eq!(review(Some(gave), true), S::WaitingOnAuthor);
         let mine = PrFacts {
             mine: true,
             ..open_pr()
@@ -511,7 +521,7 @@ mod tests {
         assert_eq!(S::Archived.turn(), Turn::Nobody);
         assert_eq!(S::Running.turn(), Turn::Agent);
         assert_eq!(S::Starting.turn(), Turn::Agent);
-        for s in [S::WaitingOnCi, S::Waiting, S::InReview] {
+        for s in [S::WaitingOnCi, S::Waiting, S::InReview, S::WaitingOnAuthor] {
             assert_eq!(s.turn(), Turn::Others, "{s:?}");
         }
         for s in [S::NeedsApproval, S::NeedsInput, S::Idle, S::New, S::Ready] {
@@ -520,7 +530,14 @@ mod tests {
         for s in [S::NeedsApproval, S::NeedsInput, S::Errored, S::YourVerdict] {
             assert!(s.needs_me(), "{s:?}");
         }
-        for s in [S::Idle, S::Ready, S::Blocked, S::Merged, S::Waiting] {
+        for s in [
+            S::Idle,
+            S::Ready,
+            S::Blocked,
+            S::Merged,
+            S::Waiting,
+            S::WaitingOnAuthor,
+        ] {
             assert!(!s.needs_me(), "{s:?}");
         }
     }

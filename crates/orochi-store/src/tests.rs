@@ -1476,7 +1476,7 @@ async fn in_review_reads_approved_once_the_linked_pr_is_approved() {
 }
 
 #[tokio::test]
-async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_inbox() {
+async fn your_verdict_holds_until_i_review_the_head_then_waits_on_the_author() {
     let (s, repo) = setup().await;
     let mut nt = NewTask::new(repo.id.clone(), "review", TaskKind::Review);
     nt.pr_number = Some(9);
@@ -1521,13 +1521,13 @@ async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_i
                 .unwrap();
         }
     };
-    let review = |author: &str, state: &str, at: &str| json!({"id": 1, "author": author, "state": state, "body": "", "submitted_at": at, "commit_id": null});
-    // My change request from before the review, someone else's approval and a dismissal of
-    // mine after it: still my verdict to give.
-    put(json!({"reviews": [
-        review("me", "changes_requested", "2026-01-01T00:00:00Z"),
-        review("bob", "approved", "2026-01-03T00:00:00Z"),
-        review("me", "dismissed", "2026-01-03T12:00:00Z"),
+    let review = |author: &str, state: &str, sha: &str| json!({"id": 1, "author": author, "state": state, "body": "", "submitted_at": "2026-01-03T00:00:00Z", "commit_id": sha});
+    // My change request on an older head, someone else's approval of this one and a dismissal
+    // of mine: still my verdict to give.
+    put(json!({"head_sha": "h2", "reviews": [
+        review("me", "changes_requested", "h1"),
+        review("bob", "approved", "h2"),
+        review("me", "dismissed", "h2"),
     ]}))
     .await;
     let v = s.get_task_view(&t.id).await.unwrap();
@@ -1540,33 +1540,48 @@ async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_i
         .expect("in the inbox");
     assert_eq!(item.reason.as_deref(), Some("your_verdict"));
     // A draft (pending) review of mine is not a verdict yet.
-    put(json!({"reviews": [review("me", "pending", "2026-01-04T00:00:00Z")]})).await;
+    put(json!({"head_sha": "h2", "reviews": [review("me", "pending", "h2")]})).await;
     assert_eq!(
         s.get_task_view(&t.id).await.unwrap().status,
         TaskStatus::YourVerdict
     );
-    // A plain "comment" review (what an agent posting the review for me submits) is one.
-    put(json!({"reviews": [review("me", "commented", "2026-01-04T00:00:00Z")]})).await;
-    assert_eq!(
-        s.get_task_view(&t.id).await.unwrap().status,
-        TaskStatus::ReviewSubmitted
-    );
-    // I requested changes after the review: nothing left to do (an approval counts the same).
-    put(json!({"reviews": [
-        review("me", "changes_requested", "2026-01-01T00:00:00Z"),
-        review("ME", "changes_requested", "2026-01-04T00:00:00Z"),
-    ]}))
-    .await;
-    assert_eq!(
-        s.get_task_view(&t.id).await.unwrap().status,
-        TaskStatus::ReviewSubmitted
-    );
+    // A plain "comment" review of the head (what an agent posting the review for me submits)
+    // is a verdict: the author's move, out of my inbox.
+    put(json!({"head_sha": "h2", "reviews": [review("ME", "commented", "h2")]})).await;
+    let v = s.get_task_view(&t.id).await.unwrap();
+    assert_eq!(v.status, TaskStatus::WaitingOnAuthor);
+    assert_eq!(v.turn, orochi_core::Turn::Others);
     assert!(s
         .inbox()
         .await
         .unwrap()
         .iter()
         .all(|i| i.task_id.as_ref() != Some(&t.id) || i.pr.is_some()));
+    // Another turn on the same head (a chat with the agent) does not hand it back to me.
+    s.record_turn(&TurnRecord {
+        n: 2,
+        task_id: t.id.clone(),
+        session_id: None,
+        snapshot_ref: None,
+        summary: None,
+        files_touched: vec![],
+        usage: Usage::default(),
+        created_at: "2026-01-05T00:00:00Z".parse().unwrap(),
+        prompt: None,
+        stats: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::WaitingOnAuthor
+    );
+    // New commits: my verdict again.
+    put(json!({"head_sha": "h3", "reviews": [review("me", "commented", "h2")]})).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::YourVerdict
+    );
 }
 
 #[tokio::test]

@@ -31,6 +31,7 @@ describe('taskSignal', () => {
     expect(taskSignal(t({ status: 'ready' }))).toMatchObject({ text: 'ready for review', tone: 'ok' });
     expect(taskSignal(t({ status: 'review_submitted' }))).toMatchObject({ text: 'review submitted', tone: 'dim' });
     expect(taskSignal(t({ status: 'your_verdict' }))).toMatchObject({ text: 'your verdict', tone: 'warn' });
+    expect(taskSignal(t({ status: 'waiting_on_author' }))).toMatchObject({ text: 'waiting on author', tone: 'dim' });
     expect(taskSignal(t({ status: 'unpushed' }))).toMatchObject({ text: 'ready to push', tone: 'warn' });
     expect(taskSignal(t({ status: 'no_pr' }))).toMatchObject({ text: 'ready for PR', tone: 'warn' });
     expect(taskSignal(t({ status: 'in_review' }))).toMatchObject({ text: 'waiting on review', tone: 'dim' });

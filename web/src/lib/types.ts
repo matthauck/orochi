@@ -13,7 +13,7 @@ export type AgentStatus = 'needs_input' | 'done' | 'blocked' | 'waiting';
 export type TaskStatus =
   | 'archived' | 'done' | 'starting' | 'needs_approval' | 'running' | 'waiting_on_ci'
   | 'needs_input' | 'blocked' | 'errored' | 'merged' | 'waiting'
-  | 'your_verdict' | 'review_submitted'
+  | 'your_verdict' | 'waiting_on_author' | 'review_submitted'
   | 'unpushed' | 'no_pr' | 'in_review' | 'conflicts' | 'ci_failed' | 'changes_requested' | 'approved' | 'ready'
   | 'idle' | 'stopped' | 'new';
 export type TaskKind = 'work' | 'review' | 'triage' | 'scratch';

@@ -2797,6 +2797,7 @@ pub(crate) mod tests {
         assert_eq!(b(S::Blocked), ("blocked".into(), Tone::Err));
         assert_eq!(b(S::Waiting), ("waiting".into(), Tone::Dim));
         assert_eq!(b(S::ReviewSubmitted), ("reviewed".into(), Tone::Dim));
+        assert_eq!(b(S::WaitingOnAuthor), ("author".into(), Tone::Dim));
         assert_eq!(b(S::Unpushed), ("push".into(), Tone::Warn));
         assert_eq!(b(S::NoPr), ("no PR".into(), Tone::Warn));
         assert_eq!(b(S::InReview), ("in review".into(), Tone::Dim));

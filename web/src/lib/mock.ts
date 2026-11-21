@@ -138,7 +138,7 @@ export function createMockApi(): Api {
     if (t.status === 'merged') return 'merged';
     if (t.agent_status === 'waiting') return 'waiting';
     if (t.agent_status === 'done') {
-      if (t.kind === 'review') return t.pr_number ? 'your_verdict' : 'review_submitted';
+      if (t.kind === 'review') return t.pr_number ? (t.status === 'waiting_on_author' ? t.status : 'your_verdict') : 'review_submitted';
       const shipped: TaskStatus[] = ['unpushed', 'no_pr', 'in_review', 'conflicts', 'ci_failed', 'changes_requested', 'approved'];
       return shipped.includes(t.status) ? t.status : 'ready';
     }

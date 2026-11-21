@@ -80,6 +80,7 @@ const STATUS: Record<TaskStatus, { text: string; tone: Tone; live?: boolean }> =
   merged: { text: 'merged', tone: 'merged' },
   waiting: { text: 'waiting', tone: 'dim' },
   your_verdict: { text: 'your verdict', tone: 'warn' },
+  waiting_on_author: { text: 'waiting on author', tone: 'dim' },
   // Nothing left to do on a submitted review: grey. Green is for an approved PR of your own.
   review_submitted: { text: 'review submitted', tone: 'dim' },
   unpushed: { text: 'ready to push', tone: 'warn' },
