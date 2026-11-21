@@ -5937,6 +5937,20 @@ async fn user_messages(e: &Env, tid: &str) -> Vec<(String, bool, bool)> {
         .collect()
 }
 
+/// The `notice` tags of a task's user messages, in order (`None` for one a user sent).
+async fn notices(e: &Env, tid: &str) -> Vec<Option<orochi_core::Notice>> {
+    e.store
+        .list_transcript(&TaskId(tid.to_string()), 0, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|x| match x.kind {
+            TranscriptKind::UserMessage { notice, .. } => Some(notice),
+            _ => None,
+        })
+        .collect()
+}
+
 fn running_turn() -> Vec<HarnessEvent> {
     vec![HarnessEvent::AssistantText {
         delta: "working".into(),
@@ -6011,6 +6025,10 @@ async fn drain_steers_running_turns_only() {
     assert!(m1
         .iter()
         .any(|(t, q, s)| t.contains("about to restart") && !q && *s));
+    assert_eq!(
+        notices(&e, &id1).await,
+        vec![None, Some(orochi_core::Notice::RestartPending)]
+    );
     let m2 = user_messages(&e, &id2).await;
     assert!(
         m2.iter().all(|(t, _, _)| !t.contains("about to restart")),
@@ -6162,6 +6180,13 @@ async fn recover_continues_steered_tasks_and_delivers_held_messages() {
         );
         assert!(!e._tmp.path().join("data/drain-steered.json").exists());
         assert!(!state2.is_draining());
+        // Tagged, so clients show them as one quiet line each.
+        let n = notices(&e, &tid).await;
+        assert!(
+            n.contains(&Some(orochi_core::Notice::RestartPending)),
+            "{n:?}"
+        );
+        assert!(n.contains(&Some(orochi_core::Notice::Restarted)), "{n:?}");
     }
 }
 

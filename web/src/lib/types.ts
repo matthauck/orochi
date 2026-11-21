@@ -172,6 +172,8 @@ export type TranscriptEntry = EntryBase &
         attachments?: AttachmentRef[];
         /** Parts of `text` pasted as large blocks (code point ranges); shown collapsed. */
         pasted?: Array<{ start: number; len: number }>;
+        /** Set when orochi wrote the message to the agent itself: shown as one quiet line. */
+        notice?: Notice;
       }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }
@@ -483,6 +485,9 @@ export interface KeyStatus {
   used_by: string[];
   since: string;
 }
+
+/** What a message orochi wrote to the agent itself is about (`user_message.notice`). */
+export type Notice = 'restart_pending' | 'restart_cancelled' | 'restarted' | 'restart_stopped_work';
 
 /** Daemon draining state (`GET /api/drain`, `drain_status` event): a restart is pending. */
 export interface DrainStatus {

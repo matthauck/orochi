@@ -1364,6 +1364,7 @@ mod tests {
                             steered: false,
                             attachments: vec![],
                             pasted: vec![],
+                            notice: None,
                         },
                     ),
                     mk(

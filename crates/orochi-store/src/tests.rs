@@ -421,6 +421,7 @@ async fn transcript_append_upsert_list() {
                 steered: false,
                 attachments: vec![],
                 pasted: vec![],
+                notice: None,
             },
         )
         .await
@@ -1125,6 +1126,7 @@ async fn delete_task_rows_removes_owned_data_and_keeps_history() {
                 steered: false,
                 attachments: vec![],
                 pasted: vec![],
+                notice: None,
             },
         )
         .await
@@ -1964,4 +1966,61 @@ async fn shell_runs_are_transcript_entries_filled_from_their_rows() {
         .await
         .unwrap();
     assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn migration_0025_tags_legacy_restart_messages() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "one").await;
+    let user = |text: &str| json!({"type": "user_message", "text": text, "queued": false});
+    let rows = [
+        user("orochi is about to restart, which will kill this session's subagents"),
+        user("orochi restarted as planned. Continue where you left off"),
+        user("The orochi daemon restarted while you were working, which interrupted your turn."),
+        user("The orochi daemon restarted while you were working, which interrupted your turn.\n\nThe restart also stopped these subagents / background jobs"),
+        user("The orochi daemon restarted, which stopped these subagents / background jobs"),
+        user("The pending orochi restart was cancelled. You may start"),
+        user("please restart: orochi is about to restart, which will kill"),
+        json!({"type": "system", "level": "warning", "text": "daemon restarted while a turn was in progress; resuming the turn"}),
+        json!({"type": "system", "level": "error", "text": "daemon stopped unexpectedly while a turn was in progress; the turn was interrupted"}),
+    ];
+    for (i, k) in rows.iter().enumerate() {
+        sqlx::query("INSERT INTO transcript (task_id, seq, session_id, ts, kind) VALUES (?, ?, NULL, '2026-01-01T00:00:00Z', ?)")
+            .bind(t.id.as_str())
+            .bind(i as i64 + 1)
+            .bind(k.to_string())
+            .execute(&s.pool)
+            .await
+            .unwrap();
+    }
+    // Already applied on open (to no rows): run it again over the legacy rows.
+    sqlx::raw_sql(include_str!("../migrations/0025_restart_notices.sql"))
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let got: Vec<_> = s
+        .list_transcript(&t.id, 0, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| match e.kind {
+            TranscriptKind::UserMessage { notice, .. } => format!("{notice:?}"),
+            TranscriptKind::System { level, .. } => format!("{level:?}"),
+            k => panic!("{k:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "Some(RestartPending)",
+            "Some(Restarted)",
+            "Some(Restarted)",
+            "Some(RestartStoppedWork)",
+            "Some(RestartStoppedWork)",
+            "Some(RestartCancelled)",
+            "None",
+            "Info",
+            "Error",
+        ]
+    );
 }

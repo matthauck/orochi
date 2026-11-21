@@ -41,8 +41,8 @@ pub use subwork::{
 };
 pub use task_status::{PrFacts, Shipped, StatusInputs, TaskStatus};
 pub use transcript::{
-    normalize_spans, AttachmentRef, RestoredMessage, TextSpan, TranscriptEntry, TranscriptKind,
-    WithdrawReason,
+    normalize_spans, AttachmentRef, Notice, RestoredMessage, TextSpan, TranscriptEntry,
+    TranscriptKind, WithdrawReason,
 };
 
 /// All timestamps are UTC, serialized as RFC 3339 strings.

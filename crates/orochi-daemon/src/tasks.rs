@@ -166,6 +166,7 @@ impl AppState {
                 steered: false,
                 attachments: vec![],
                 pasted: vec![],
+                notice: None,
             }
         };
         let entry = self.store.append_transcript(&task.id, None, first).await?;

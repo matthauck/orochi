@@ -7,6 +7,7 @@
   import { isInlineImage } from '../lib/attachments';
   import { splitFences } from '../lib/usertext';
   import { displayParts, splitPasted } from '../lib/pastes';
+  import { noticeLabel } from '../lib/drain';
   import { decide, killShell, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { sentShellCommand, shellFailed, shellStatusText } from '../lib/shell';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput, toolLabel } from '../lib/format';
@@ -83,6 +84,8 @@
   /** User messages longer than this many lines are clamped until expanded (by seq). */
   const LONG_USER_LINES = 24;
   let expanded = $state<Record<number, boolean>>({});
+  /** orochi's own messages to the agent the user opened (one line by default), by seq. */
+  let noticeOpen = $state<Record<number, boolean>>({});
   /** Pasted blocks opened by the user, by `seq:index`. */
   let pasteOpen = $state<Record<string, boolean>>({});
   /** Lines of the typed (not pasted) parts: what decides whether a message is clamped. */
@@ -253,7 +256,12 @@
           </div>
         {:else}
           {@const e = b.e}
-          {#if e.type === 'user_message'}
+          {#if e.type === 'user_message' && e.notice && !e.withdrawn}
+            <div class="notice">
+              <button type="button" class="nhead" aria-expanded={!!noticeOpen[e.seq]} onclick={() => (noticeOpen[e.seq] = !noticeOpen[e.seq])} title={noticeOpen[e.seq] ? 'Hide the message' : 'Show the message orochi sent the agent'}><span class="caret" aria-hidden="true">{noticeOpen[e.seq] ? '▾' : '▸'}</span> ↻ {noticeLabel(e.notice)} · <time>{clockTime(e.ts)}</time></button>
+              {#if noticeOpen[e.seq]}<div class="ntext">{e.text}</div>{/if}
+            </div>
+          {:else if e.type === 'user_message'}
             {@const parts = displayParts(e.text, e.pasted)}
             {@const long = typedLines(parts) > LONG_USER_LINES}
             <div class="user" class:withdrawn={e.withdrawn}>
@@ -551,6 +559,11 @@
   .pbtns { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
   .pbtns kbd { margin-left: 4px; }
   .sys { font-size: var(--fs-xs); color: var(--fg-faint); text-align: center; }
+  /* orochi's own messages to the agent: one quiet line, opens to the full text */
+  .notice { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .nhead { background: none; border: 0; padding: 0; font: inherit; font-size: var(--fs-xs); color: var(--fg-faint); cursor: pointer; }
+  .nhead:hover { color: var(--fg-dim); }
+  .ntext { max-width: 100%; font-size: var(--fs-sm); color: var(--fg-dim); white-space: pre-wrap; padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--border-strong); border-radius: var(--r-lg); background: var(--ctl); }
   .callout { display: flex; gap: var(--sp-3); align-items: flex-start; padding: var(--sp-3); border-radius: var(--r-lg); border: 0; border-left: 3px solid; font-size: var(--fs-sm); }
   .callout.error { background: var(--err-soft); border-color: var(--err); color: var(--err); }
   .callout.warning { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }

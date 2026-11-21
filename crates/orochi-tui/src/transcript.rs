@@ -310,6 +310,22 @@ pub fn transcript_lines_with(
     };
     for e in verdict_order(entries, running) {
         match &e.kind {
+            // orochi's own messages to the agent: one quiet line (the full text when expanded).
+            TranscriptKind::UserMessage {
+                text,
+                notice: Some(n),
+                withdrawn: false,
+                ..
+            } => {
+                in_run = false;
+                out.push(Line::styled(format!("↻ {}", n.label()), faint));
+                if expand {
+                    for l in wrap(text, body_w) {
+                        out.push(Line::styled(format!("  {l}"), faint));
+                    }
+                }
+                last_blank = false;
+            }
             TranscriptKind::UserMessage {
                 text,
                 queued,
@@ -875,6 +891,41 @@ mod tests {
     }
 
     #[test]
+    fn orochi_notices_are_one_line_until_expanded() {
+        let msg = e(
+            1,
+            TranscriptKind::UserMessage {
+                text: "orochi is about to restart, which will kill this session's subagents".into(),
+                queued: false,
+                withdrawn: false,
+                steered: true,
+                attachments: vec![],
+                pasted: vec![],
+                notice: Some(orochi_core::Notice::RestartPending),
+            },
+        );
+        let lines = transcript_lines(
+            std::slice::from_ref(&msg),
+            100,
+            false,
+            &none(),
+            orochi_core::now(),
+        );
+        let out = text(&lines);
+        assert!(out.contains("↻ Restart pending"), "{out}");
+        assert!(!out.contains("about to restart"), "{out}");
+        assert!(!out.contains("sent mid-turn"), "{out}");
+        let out = text(&transcript_lines(
+            &[msg],
+            100,
+            true,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(out.contains("about to restart"), "{out}");
+    }
+
+    #[test]
     fn comment_refs_and_agent_replies_render_as_chips() {
         use crate::review::tests::comment;
         use orochi_core::{CommentSide, CommentStatus};
@@ -898,6 +949,7 @@ mod tests {
                     steered: false,
                     attachments: vec![],
                     pasted: vec![],
+                    notice: None,
                 },
             ),
             e(
@@ -1017,6 +1069,7 @@ mod tests {
                     steered: false,
                     attachments: vec![],
                     pasted: vec![],
+                    notice: None,
                 },
             )
         };
@@ -1066,6 +1119,7 @@ mod tests {
                     steered: false,
                     attachments: vec![],
                     pasted: vec![],
+                    notice: None,
                 },
             ),
             e(
@@ -1147,6 +1201,7 @@ mod tests {
                     steered: false,
                     attachments: vec![],
                     pasted: vec![],
+                    notice: None,
                 },
             ),
             e(

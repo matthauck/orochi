@@ -68,6 +68,35 @@ pub fn normalize_spans(text: &str, mut spans: Vec<TextSpan>) -> Vec<TextSpan> {
     out
 }
 
+/// What a user message orochi wrote to the agent on its own is about. Clients show such a
+/// message as one quiet line (opening to the full text) instead of a message bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Notice {
+    /// A restart is pending: the agent is asked to wrap up its turn.
+    RestartPending,
+    /// The pending restart was cancelled: the agent may carry on.
+    RestartCancelled,
+    /// The daemon restarted: the agent is asked to continue.
+    Restarted,
+    /// The daemon restarted and stopped some of the agent's subagents / background jobs.
+    RestartStoppedWork,
+}
+
+impl Notice {
+    /// The one line clients show for the message.
+    pub fn label(self) -> &'static str {
+        match self {
+            Notice::RestartPending => "Restart pending: asked the agent to wrap up",
+            Notice::RestartCancelled => "Restart cancelled: told the agent to carry on",
+            Notice::Restarted => "orochi restarted: asked the agent to continue",
+            Notice::RestartStoppedWork => {
+                "orochi restarted: told the agent which subagents / background jobs it stopped"
+            }
+        }
+    }
+}
+
 /// Why queued messages were withdrawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,6 +129,9 @@ pub enum TranscriptKind {
         /// sorted, non-overlapping, in range. Omitted when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pasted: Vec<TextSpan>,
+        /// Set when orochi sent the message itself (not a user): what it is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notice: Option<Notice>,
     },
     /// Assistant prose. Streaming deltas are coalesced by the daemon into one
     /// entry per assistant message; `partial` is true while it is still growing

@@ -436,6 +436,9 @@ export function createMockApi(): Api {
   // B: waiting on permission
   mkTask('T2', 'Add retry with backoff to HTTP client', 'R2', 'mhauck/http-retry', 'me', 'waiting_permission', 240, { pending_permissions: 1, usage: mkUsage(171_800, 200_000, 1.37) });
   put('T2', { type: 'user_message', text: 'Add exponential backoff with jitter to src/http/client.ts. Retry on 429 and 5xx, max 4 attempts.', queued: false }, ago(900));
+  put('T2', { type: 'user_message', text: "orochi is about to restart, which will kill this session's subagents and background jobs. Do not start new subagents or background jobs. Let the ones already running finish, then wrap up at a good stopping point and end your turn; you will be told to continue after the restart.", queued: false, steered: true, notice: 'restart_pending' }, ago(700));
+  put('T2', { type: 'system', level: 'info', text: 'daemon restarted while a turn was in progress; resuming the turn' }, ago(650));
+  put('T2', { type: 'user_message', text: 'The orochi daemon restarted while you were working, which interrupted your turn. Continue where you left off; check the state of anything you were in the middle of (a command, a push) before redoing it.', queued: false, notice: 'restarted' }, ago(650));
   put('T2', { type: 'assistant_text', message_id: 'm2', text: 'I added `retryWithBackoff` and wired it into `request()`. Now I want to run the unit tests to confirm the timing behavior.\n\n- jitter is full-jitter, capped at 8s\n- `Retry-After` is respected when present', partial: false }, ago(300));
   const p: PendingPermission = { id: 'P1', task_id: 'T2', session_id: 'SES-T2', tool: 'Bash', input: { command: 'npm test -- --run src/http/client.test.ts', description: 'Run HTTP client tests' }, requested_at: ago(240) };
   perms.P1 = p;

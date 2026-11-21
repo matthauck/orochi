@@ -5,7 +5,7 @@
 //! were steered (`<data_dir>/drain-steered.json`), so `recover` can tell them to continue.
 
 use crate::state::{lock, AppState};
-use orochi_core::{DrainStatus, Event, TaskId, Timestamp};
+use orochi_core::{DrainStatus, Event, Notice, TaskId, Timestamp};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -122,7 +122,12 @@ impl AppState {
             for t in steered {
                 if self.task_wants_continue(&t).await {
                     if let Err(e) = self
-                        .send_message_full(&t, DRAIN_CANCELLED.to_string(), true, &[])
+                        .send_notice(
+                            &t,
+                            Notice::RestartCancelled,
+                            DRAIN_CANCELLED.to_string(),
+                            true,
+                        )
                         .await
                     {
                         tracing::warn!(task = %t, error = %e, "telling agent the drain was cancelled failed");
@@ -161,7 +166,7 @@ impl AppState {
             async move {
                 // steer: written into the running turn, not queued behind it
                 let r = s
-                    .send_message_full(&t, DRAIN_STEER.to_string(), true, &[])
+                    .send_notice(&t, Notice::RestartPending, DRAIN_STEER.to_string(), true)
                     .await;
                 (t, r)
             }

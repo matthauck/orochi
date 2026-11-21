@@ -391,7 +391,31 @@ impl AppState {
         steer: bool,
         attachment_ids: &[String],
     ) -> ApiResult<(bool, TranscriptEntry)> {
-        self.send_message_inner(task_id, text, steer, attachment_ids, Vec::new(), false)
+        self.send_message_inner(
+            task_id,
+            text,
+            steer,
+            attachment_ids,
+            Shown::default(),
+            false,
+        )
+        .await
+    }
+
+    /// A message orochi writes to the agent itself, tagged with what it is about (clients show
+    /// it as one quiet line). With `steer` it goes into a running turn right away.
+    pub async fn send_notice(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        notice: orochi_core::Notice,
+        text: String,
+        steer: bool,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        let shown = Shown {
+            notice: Some(notice),
+            ..Shown::default()
+        };
+        self.send_message_inner(task_id, text, steer, &[], shown, false)
             .await
     }
 
@@ -408,7 +432,11 @@ impl AppState {
         let pasted = orochi_core::normalize_spans(&text, pasted);
         // The user took over: a pending usage-limit auto-resume is not wanted any more.
         self.cancel_limit_resume(task_id).await;
-        self.send_message_inner(task_id, text, steer, attachment_ids, pasted, false)
+        let shown = Shown {
+            pasted,
+            notice: None,
+        };
+        self.send_message_inner(task_id, text, steer, attachment_ids, shown, false)
             .await
     }
 
@@ -420,7 +448,7 @@ impl AppState {
         task_id: &TaskId,
         text: String,
     ) -> ApiResult<(bool, TranscriptEntry)> {
-        self.send_message_inner(task_id, text, false, &[], Vec::new(), true)
+        self.send_message_inner(task_id, text, false, &[], Shown::default(), true)
             .await
     }
 
@@ -430,7 +458,7 @@ impl AppState {
         text: String,
         steer: bool,
         attachment_ids: &[String],
-        pasted: Vec<orochi_core::TextSpan>,
+        shown: Shown,
         hold_for_drain: bool,
     ) -> ApiResult<(bool, TranscriptEntry)> {
         // An agent held in a `ci_status` wait cannot read anything until it returns: a message
@@ -446,7 +474,7 @@ impl AppState {
                 text,
                 steer || ci_wait.is_some(),
                 attachment_ids,
-                pasted,
+                shown,
                 hold_for_drain,
             )
             .await;
@@ -465,7 +493,7 @@ impl AppState {
         text: String,
         steer: bool,
         attachment_ids: &[String],
-        pasted: Vec<orochi_core::TextSpan>,
+        shown: Shown,
         hold_for_drain: bool,
     ) -> ApiResult<(bool, TranscriptEntry)> {
         if text.trim().is_empty() && attachment_ids.is_empty() {
@@ -477,7 +505,7 @@ impl AppState {
         // the message as queued now instead of waiting (and showing nothing) until it exists.
         if self.is_activating(task_id) {
             return self
-                .queue_while_activating(task_id, text, att_refs, pasted)
+                .queue_while_activating(task_id, text, att_refs, shown)
                 .await;
         }
         let handle = self.ensure_session(task_id).await?;
@@ -504,7 +532,8 @@ impl AppState {
                     withdrawn: false,
                     steered,
                     attachments: att_refs,
-                    pasted,
+                    pasted: shown.pasted,
+                    notice: shown.notice,
                 },
             )
             .await?;
@@ -582,7 +611,7 @@ impl AppState {
         task_id: &TaskId,
         text: String,
         attachments: Vec<orochi_core::AttachmentRef>,
-        pasted: Vec<orochi_core::TextSpan>,
+        shown: Shown,
     ) -> ApiResult<(bool, TranscriptEntry)> {
         let entry = self
             .store
@@ -595,7 +624,8 @@ impl AppState {
                     withdrawn: false,
                     steered: false,
                     attachments,
-                    pasted,
+                    pasted: shown.pasted,
+                    notice: shown.notice,
                 },
             )
             .await?;
@@ -1059,7 +1089,7 @@ impl AppState {
             if matches!(s.state, AgentState::Running | AgentState::WaitingPermission) {
                 let (level, note) = if clean {
                     (
-                        SystemLevel::Warning,
+                        SystemLevel::Info,
                         "daemon restarted while a turn was in progress; resuming the turn",
                     )
                 } else {
@@ -1131,11 +1161,13 @@ impl AppState {
         let to_continue_ids: Vec<TaskId> = to_continue.iter().map(|(t, _)| t.clone()).collect();
         for (task_id, stale) in to_continue {
             let mut msg = CONTINUE_AFTER_RESTART.to_string();
+            let mut notice = orochi_core::Notice::Restarted;
             if let Some(list) = killed.remove(&task_id) {
                 msg.push_str("\n\n");
                 msg.push_str(&subwork_lost_continue(&list));
+                notice = orochi_core::Notice::RestartStoppedWork;
             }
-            match self.send_message(&task_id, msg).await {
+            match self.send_notice(&task_id, notice, msg, false).await {
                 Ok(_) => {
                     // Still `queued` in the transcript: hold them again behind the new turn.
                     if let Some(h) = self.session_handle(&task_id) {
@@ -1191,7 +1223,12 @@ impl AppState {
                     continue;
                 }
                 if let Err(e) = self
-                    .send_message(&t, crate::drain::CONTINUE_AFTER_DRAIN.to_string())
+                    .send_notice(
+                        &t,
+                        orochi_core::Notice::Restarted,
+                        crate::drain::CONTINUE_AFTER_DRAIN.to_string(),
+                        false,
+                    )
                     .await
                 {
                     tracing::warn!(task = %t, error = %e, "continue after drain failed");
@@ -1208,7 +1245,12 @@ impl AppState {
                     continue;
                 }
                 if let Err(e) = self
-                    .send_message(&task_id, subwork_lost_message(&list))
+                    .send_notice(
+                        &task_id,
+                        orochi_core::Notice::RestartStoppedWork,
+                        subwork_lost_message(&list),
+                        false,
+                    )
                     .await
                 {
                     tracing::warn!(task = %task_id, error = %e, "telling agent about lost sub-work failed");
@@ -1328,6 +1370,15 @@ fn subwork_lost_message(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)
         "The orochi daemon restarted, which stopped these subagents / background jobs before they reported back:\n{}\nTheir results will not arrive. Check what they got done (files, output) and restart the ones you still need.",
         subwork_bullets(list)
     )
+}
+
+/// How a sent message's transcript entry is shown (display only: the agent gets the text).
+#[derive(Default)]
+struct Shown {
+    /// Spans of the text the user pasted (normalized).
+    pasted: Vec<orochi_core::TextSpan>,
+    /// Set when orochi wrote the message itself.
+    notice: Option<orochi_core::Notice>,
 }
 
 /// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).
