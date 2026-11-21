@@ -207,13 +207,14 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number AND p.state = 'open'
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
      LIMIT 1) AS pr_ci,
-  -- When I last approved or requested changes on the linked PR (a dismissal is not a verdict).
+  -- When I last submitted a review on the linked PR: approve, request changes, or comment (an
+  -- agent posting the review for me usually comments). Drafts and dismissals are not verdicts.
   (SELECT MAX(json_extract(j.value, '$.submitted_at')) FROM prs p
      JOIN forge_state f ON f.forge = p.forge, json_each(p.detail, '$.reviews') j
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
        AND f.me IS NOT NULL AND lower(json_extract(j.value, '$.author')) = lower(f.me)
-       AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested')) AS pr_my_verdict_at,
+       AND json_extract(j.value, '$.state') IN ('approved', 'changes_requested', 'commented')) AS pr_my_verdict_at,
   (SELECT p.my_role FROM prs p
      WHERE t.pr_number IS NOT NULL AND p.number = t.pr_number
        AND (r.forge_id IS NULL OR p.forge = r.forge_id) AND (p.owner || '/' || p.repo) = r.full_name COLLATE NOCASE
@@ -223,7 +224,7 @@ FROM tasks t
 LEFT JOIN repos r ON r.id = t.repo_id
 LEFT JOIN slots s ON s.id = t.slot_id";
 
-/// Did I approve or request changes after the review's last turn? Both are RFC 3339 strings
+/// Did I submit a review (approve, request changes, comment) after the review's last turn started? Both are RFC 3339 strings
 /// (the forge's `submitted_at`, the store's turn time), compared as instants. Unknown either
 /// way (no verdict, no recorded turn, unparsable) is "no": the review keeps waiting for me.
 fn verdict_after_review(verdict_at: Option<&str>, last_turn_at: Option<&str>) -> bool {

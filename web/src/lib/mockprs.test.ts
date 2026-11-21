@@ -96,6 +96,8 @@ describe('computeSignals', () => {
   it('mirrors the daemon: priority order and ready_to_merge', () => {
     expect(computeSignals({ ...core, review_state: 'approved', ci_state: 'success' }, detail(), 'me').reasons).toEqual(['ready_to_merge']);
     expect(computeSignals({ ...core, review_state: 'approved', ci_state: 'success' }, detail({ mergeable_state: 'blocked' }), 'me').reasons).toEqual(['approved']);
+    // Mergeability not computed yet: approved, not ready.
+    expect(computeSignals({ ...core, review_state: 'approved', ci_state: 'success' }, detail({ mergeable: null, mergeable_state: 'unknown' }), 'me').reasons).toEqual(['approved']);
     expect(
       computeSignals({ ...core, review_state: 'changes_requested', ci_state: 'failure', review_requested: true }, detail({ mergeable: false, mergeable_state: 'dirty' }), 'me').reasons,
     ).toEqual(['changes_requested', 'ci_failed', 'review_requested', 'conflicts']);

@@ -1539,6 +1539,18 @@ async fn your_verdict_holds_until_i_give_one_after_the_review_and_stays_in_the_i
         .find(|i| i.task_id.as_ref() == Some(&t.id))
         .expect("in the inbox");
     assert_eq!(item.reason.as_deref(), Some("your_verdict"));
+    // A draft (pending) review of mine is not a verdict yet.
+    put(json!({"reviews": [review("me", "pending", "2026-01-04T00:00:00Z")]})).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::YourVerdict
+    );
+    // A plain "comment" review (what an agent posting the review for me submits) is one.
+    put(json!({"reviews": [review("me", "commented", "2026-01-04T00:00:00Z")]})).await;
+    assert_eq!(
+        s.get_task_view(&t.id).await.unwrap().status,
+        TaskStatus::ReviewSubmitted
+    );
     // I requested changes after the review: nothing left to do (an approval counts the same).
     put(json!({"reviews": [
         review("me", "changes_requested", "2026-01-01T00:00:00Z"),

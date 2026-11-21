@@ -107,8 +107,8 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // archived/done, `starting`, pending permissions, the latest session's `agent_state`, `waiting_on`, the verdict
 // (`agent_status`), the task kind, whether `pr_number` is set, the linked PR in the mirror (state, conflicts from the
 // stored detail's `mergeable: false` / `mergeable_state: "dirty"`, `ci_state` failure, `review_state`, my role, and
-// whether I approved or requested changes (by the forge's `me` login; a dismissal does not count) after the task's last
-// turn), and one lazily recorded fact, "shipped" (below). Earlier rules win:
+// whether I submitted a review (approve, request changes or comment, by the forge's `me` login; a draft or a dismissal
+// does not count) after the task's last turn started), and one lazily recorded fact, "shipped" (below). Earlier rules win:
 //   archived > done > starting (no session yet) > needs_approval (a pending permission, or waiting_permission) >
 //   running / waiting_on_ci (running and held in `ci_status`) > needs_input (verdict, or waiting_input) > blocked >
 //   errored > merged (the linked PR is merged) > waiting > the `done` verdict refined below > stopped > idle > new.

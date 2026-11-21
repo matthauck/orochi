@@ -114,8 +114,11 @@ pub fn compute_signals(pr: &PullRequest, detail: Option<&PrDetail>, me: Option<&
         s.mergeable_state.as_deref(),
         Some("blocked" | "behind" | "draft")
     );
+    // Only a forge that has worked out mergeability says "ready": `mergeable` is null while
+    // GitHub computes it, and a stale `true` is rechecked by the poller.
     let ready = approved
         && !pr.draft
+        && s.mergeable == Some(true)
         && !conflicts
         && !blocked
         && matches!(pr.ci_state, CiState::Success | CiState::None);
@@ -237,6 +240,13 @@ mod tests {
         assert_eq!(
             compute_signals(&p, Some(&d), None).reasons,
             vec![PrReason::ReadyToMerge]
+        );
+        // Mergeability not computed yet: approved, not ready.
+        d.mergeable = None;
+        d.mergeable_state = Some("unknown".into());
+        assert_eq!(
+            compute_signals(&p, Some(&d), None).reasons,
+            vec![PrReason::Approved]
         );
         d.mergeable = Some(false);
         d.mergeable_state = Some("dirty".into());

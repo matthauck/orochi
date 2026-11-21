@@ -25,7 +25,7 @@ Derived by the daemon from the stored forge detail, so list rows can say why a P
 }
 ```
 
-`reasons` is the "why is this here" list, in priority order. Values: `changes_requested`, `ci_failed`, `review_requested`, `new_comments`, `conflicts`, `ready_to_merge` (approved, CI green or absent, not draft, no conflicts, not blocked/behind), `approved` (approved but not ready), `ci_pending`. PRs without a readable stored detail still get the reasons derivable from the summary fields. Merged and closed PRs have an empty `reasons`.
+`reasons` is the "why is this here" list, in priority order. Values: `changes_requested`, `ci_failed`, `review_requested`, `new_comments`, `conflicts`, `ready_to_merge` (approved, CI green or absent, not draft, `mergeable: true` (not still being computed), no conflicts, not blocked/behind), `approved` (approved but not ready), `ci_pending`. PRs without a readable stored detail still get the reasons derivable from the summary fields. Merged and closed PRs have an empty `reasons`.
 
 ## `PrDetail` additions (`detail` of `GET /api/prs/:forge/:owner/:repo/:number`)
 

@@ -107,7 +107,7 @@ pub struct PrFacts {
     pub review: ReviewDecision,
     /// I authored it.
     pub mine: bool,
-    /// I approved or requested changes after the task's last turn.
+    /// I submitted a review (approve, request changes or comment) after the task's last turn started.
     pub my_verdict_after_last_turn: bool,
 }
 

@@ -29,7 +29,7 @@ export function computeSignals(v: Core, d: PrDetail, me: string): PrSignals {
   if (v.review_requested) reasons.push('review_requested');
   if (newComments > 0) reasons.push('new_comments');
   if (conflicts) reasons.push('conflicts');
-  if (approved && !v.draft && !conflicts && !blocked && (v.ci_state === 'success' || v.ci_state === 'none')) reasons.push('ready_to_merge');
+  if (approved && !v.draft && d.mergeable === true && !conflicts && !blocked && (v.ci_state === 'success' || v.ci_state === 'none')) reasons.push('ready_to_merge');
   else if (approved) reasons.push('approved');
   if (v.ci_state === 'pending') reasons.push('ci_pending');
   return {

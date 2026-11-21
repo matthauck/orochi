@@ -72,6 +72,12 @@ pub struct Poller {
     /// did not move (state GitHub changes without bumping it, e.g. a dismissed review or a
     /// finished check, and PRs whose change hints were deferred). Cleared by the poll.
     pub force: HashSet<PrRef>,
+    /// How often my open PRs are refetched even when nothing bumped their `updated_at`, so
+    /// mergeability stays current: the base branch moving (a conflict appearing) and GitHub
+    /// finishing its mergeability computation (`mergeable: null` at first) change neither.
+    pub mergeable_recheck: Duration,
+    /// When each PR's detail was last fetched (in memory; after a restart every one is due).
+    fetched_at: HashMap<PrRef, Timestamp>,
 }
 
 /// Cap on `author:` searches per cycle (each costs a search request).
@@ -88,6 +94,8 @@ impl Poller {
             watched_authors: Vec::new(),
             force: HashSet::new(),
             exclude: ExcludeSet::default(),
+            mergeable_recheck: Duration::minutes(5),
+            fetched_at: HashMap::new(),
         }
     }
 
@@ -96,6 +104,7 @@ impl Poller {
     pub async fn poll_pr(&mut self, pr: &PrRef) -> Result<PollResult> {
         self.exclude.check(&pr.owner)?;
         let detail = self.forge.pr_detail(pr).await?;
+        self.fetched_at.insert(pr.clone(), Utc::now());
         let mut result = PollResult::default();
         let unchanged = self.state.seen.get(pr) == Some(&detail);
         if !unchanged {
@@ -184,6 +193,25 @@ impl Poller {
             })
             .map(|(pr, _)| pr)
             .collect();
+
+        // My open PRs whose mergeability may have gone stale (see `mergeable_recheck`).
+        let mut recheck: Vec<PrRef> = self
+            .state
+            .seen
+            .iter()
+            .filter(|(pr, d)| {
+                d.state == PrState::Open
+                    && d.author.eq_ignore_ascii_case(&self.me)
+                    && matched.contains(*pr)
+                    && !to_fetch.contains(pr)
+                    && self
+                        .fetched_at
+                        .get(*pr)
+                        .is_none_or(|at| started - *at >= self.mergeable_recheck)
+            })
+            .map(|(pr, _)| pr.clone())
+            .collect();
+        to_fetch.append(&mut recheck);
         to_fetch.sort();
 
         // Open PRs whose CI was still pending or red: a check finishing (or a failed job
@@ -261,6 +289,7 @@ impl Poller {
         for (pr, r) in fetched {
             match r {
                 Ok(detail) => {
+                    self.fetched_at.insert(pr.clone(), started);
                     // Still open but no search matches it (archived repos are excluded from
                     // searches; an archived repo's PR is dropped even while the index lags).
                     if detail.state == PrState::Open
@@ -283,6 +312,7 @@ impl Poller {
                 Err(e) if e.is_not_found() && !matched.contains(&pr) => {
                     tracing::info!(%pr, error = %e, "PR is gone; forgetting it");
                     self.state.seen.remove(&pr);
+                    self.fetched_at.remove(&pr);
                     result.gone.push(pr);
                 }
                 Err(e) => {

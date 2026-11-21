@@ -157,3 +157,31 @@ async fn unsettled_ci_is_rechecked_without_an_updated_at_bump() {
         2 * searches_and_notifications
     );
 }
+
+/// A conflict from the base branch moving (or GitHub finishing its mergeability computation)
+/// does not bump the PR's `updated_at`: my open PRs are refetched every `mergeable_recheck`.
+#[tokio::test]
+async fn my_open_prs_recheck_mergeability_without_an_updated_at_bump() {
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "r", 1);
+    let mut d = sample_pr(pr.clone(), "me", Utc::now());
+    d.mergeable = Some(true);
+    d.mergeable_state = Some("clean".into());
+    forge.set_pr(d);
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    assert_eq!(poller.poll().await.unwrap().updated.len(), 1);
+    forge.update_pr(&pr, |d| {
+        d.mergeable = Some(false);
+        d.mergeable_state = Some("dirty".into());
+    });
+    // Fetched just now: not due yet.
+    assert!(poller.poll().await.unwrap().updated.is_empty());
+    poller.mergeable_recheck = chrono::Duration::zero();
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert_eq!(r.updated[0].mergeable, Some(false));
+    assert_eq!(
+        poller.state.seen[&pr].mergeable_state.as_deref(),
+        Some("dirty")
+    );
+}
