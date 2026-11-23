@@ -35,7 +35,10 @@ pub use pr::*;
 pub use rule::*;
 pub use settings::{EffectiveSettings, Resolved, SettingSource};
 pub use shell::{OutputBuffer, ShellRun, ShellStatus};
-pub use status::{classify_final_text, last_pr_number_in_text, parse_status_line, AgentStatus};
+pub use status::{
+    classify_final_text, last_pr_number_in_text, parse_status_line, split_status_line,
+    streaming_visible, AgentStatus,
+};
 pub use subwork::{
     SubWork, SubWorkActivity, SubWorkEvent, SubWorkKind, SubWorkStatus, SubWorkTracker,
 };

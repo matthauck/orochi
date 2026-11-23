@@ -1338,13 +1338,13 @@ pub(crate) const DAEMON_ACCESS_PROMPT: &str = "This session is supervised by an 
      you start yourself for testing (its own temporary data dir and port, with `OROCHI_SOCKET` \
      and `OROCHI_DAEMON_URL` unset) is fine.";
 
-/// Add-on asking for the end-of-turn verdict via the `set_status` tool (fallback: the
-/// `orochi-status:` line, parsed by `orochi_core::status`).
+/// Add-on asking for the end-of-turn verdict as a last `orochi-status:` line of the final reply
+/// (parsed by `orochi_core::status`; the daemon never shows the line to clients).
 pub(crate) fn status_prompt() -> String {
-    "Before the final reply of every turn (the reply after which you stop and wait), call the \
-     orochi `set_status` tool with a `status` and a short `reason` (under 80 characters), then \
-     write that final reply normally; if you keep working afterwards, call it again before you \
-     stop. `status` is one of: `needs_input` (you asked the user a question, offered options, \
+    "End the final reply of every turn (the reply after which you stop and wait) with one last \
+     line, exactly: `orochi-status: <status> — <reason>`, where the reason is short (under 80 \
+     characters). orochi removes the line from what the user sees and shows the status \
+     instead. `status` is one of: `needs_input` (you asked the user a question, offered options, \
      or want a go-ahead before continuing), `done` (the requested work is finished and ready \
      for the user to review), `blocked` (you cannot continue without something outside your \
      control: missing access, a broken environment, a failing external service), `waiting` \
@@ -1354,9 +1354,8 @@ pub(crate) fn status_prompt() -> String {
      with `wait_secs` (up to 1800, i.e. 30 minutes: builds can be slow) and `sha` (your pushed commit), instead of watching CI yourself (no `gh run watch`, `gh pr checks --watch` or \
      sleep loops); it returns when CI passes or fails, naming the failed checks, so you can \
      fix them in the same turn. If it says CI is still running, call it again, or set \
-     `waiting` and end your turn: orochi also wakes you with a message when CI finishes. Do not mention the status or the tool in your reply. If the tool is not \
-     available, end the final reply with one last line, exactly: \
-     `orochi-status: <status> — <short reason>` (orochi hides that line from the user)."
+     `waiting` and end your turn: orochi also wakes you with a message when CI finishes. Do not \
+     mention the status anywhere else in your reply."
         .to_string()
 }
 

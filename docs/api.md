@@ -72,28 +72,32 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // ("getting a worktree…", "creating a new worktree…") land in the transcript; a failure ends as an errored session with
 // a "could not start task" note. Messages sent meanwhile wait for the start and are delivered after it.
 //
-// Agent status (additive). The agent reports its end-of-turn verdict with the `set_status {status, reason}` MCP tool
-// (Claude sees `mcp__orochi__set_status`; pre-allowed like `comment_reply`, never a permission prompt), called right
-// before its final message of the turn; if it keeps working it calls it again (the last call wins). The tool POSTs
-// `/internal/status` {session_id, status, reason} (agent or user token): 400 for an unknown status or blank reason,
-// 404 for a session that is not live; the daemon holds the verdict in memory for the turn and clears it when a new turn
-// begins or a steered message is written mid-turn. At turn end precedence is: tool call > `orochi-status:` line > the
-// trailing-`?` heuristic. A tool verdict still has any `orochi-status:` line stripped from the final text; everything
-// downstream (ship state, notifications, rules, `agent_status`) behaves the same whichever source set it.
-// Transcript entries for the tool are ordinary `tool_use` / `tool_result` entries named `mcp__orochi__set_status`
-// (input {status, reason}); clients render the call as a status chip (web: a small chip; TUI: one quiet
-// `◦ status: done — <reason>` line) and hide its result. The `hook-stop-status` Stop hook blocks once when the turn
-// has neither a `set_status` call nor a status line. Fallback, when the tool is unavailable: orochi's system prompt asks
-// the agent to write, as the very last line of the
-// final reply of the turn, `orochi-status: <status> — <short reason>` with status `needs_input` (asked a
-// question / wants a go-ahead), `done` (work finished, ready for review), `blocked` (cannot continue without
-// something outside its control) or `waiting` (it did its part and is waiting on something external that will finish
-// by itself: CI running, a reviewer, a deploy; not the user's turn, not broken). The daemon parses it at turn end (orochi_core::status::parse_status_line): the line
-// must be the last non-empty line of the turn's final assistant text; key is case-insensitive (`orochi_status` also accepted), surrounding
-// backticks/bold are tolerated, the separator may be `-`, `–`, `—` or `:`, the reason is optional (capped at 200
-// chars). Unknown status -> ignored. A status line in an assistant text that turns out not to be final (a tool call, a newer text or queued messages follow) is removed from that entry but not applied. When the line is missing and the final text's last line ends with `?`, the
-// status is `needs_input` with no reason. The line is stripped from the stored `assistant_text` entry (a final
-// `transcript_appended` replaces the streamed partial with the same seq). `agent_status`/`agent_status_reason` are
+// Agent status (additive). orochi's system prompt asks the agent to end the final reply of every turn with one last
+// line, `orochi-status: <status> — <short reason>`, with status `needs_input` (asked a question / wants a go-ahead),
+// `done` (work finished, ready for review), `blocked` (cannot continue without something outside its control) or
+// `waiting` (it did its part and is waiting on something external that will finish by itself: CI running, a
+// reviewer, a deploy; not the user's turn, not broken). Format (orochi_core::status::parse_status_line): the last
+// non-empty line of an assistant message; key case-insensitive (`orochi_status` also accepted), surrounding
+// backticks/bold tolerated, separator `-`, `–`, `—` or `:`, reason optional (capped at 200 chars); an unknown status
+// means it is not a status line.
+// The line never reaches clients: the daemon keeps each streaming assistant message's raw text to itself and stores /
+// broadcasts only `orochi_core::streaming_visible` of it, which leaves out a finished status line and holds back a
+// last line that could still become one (`o`, `` `orochi-st ``, `orochi-status: ne`) until it is finished; if it
+// then is not a status line it is shown. When the message closes, the line is parsed and dropped from the stored
+// `assistant_text`. Its status counts only if the message is the turn's last word: a later tool call, or queued
+// messages starting the next turn, discard it. At turn end the verdict is that line's status, else, when the final
+// reply's last line ends with `?`, `needs_input` with no reason. The daemon then appends an `agent_status`
+// transcript entry `{ "type": "agent_status", "status": "done", "reason": "..." }` (`reason` omitted when there is
+// none), so clients draw the status at the end of the turn where it is, with no reordering of their own.
+// The `hook-stop-status` Stop hook blocks once when the turn's final reply has no status line (and no trailing `?`):
+// its message asks the agent to write its answer as reply text if it has not yet, then the line.
+// Sessions started before the line came back may still call the `set_status {status, reason}` MCP tool
+// (`mcp__orochi__set_status`; no longer listed or pre-allowed for new sessions): it POSTs `/internal/status`
+// {session_id, status, reason} (agent or user token; 400 for an unknown status or blank reason, 404 for a session
+// that is not live); the daemon holds the verdict for the turn (cleared when a new turn begins or a steered message
+// is written mid-turn) and it wins over a line. No `agent_status` entry is added for it: clients draw the
+// `tool_use` itself as the chip, where it was made. Everything downstream (ship state, notifications, rules,
+// `agent_status`) behaves the same whichever source set it. `agent_status`/`agent_status_reason` are
 // stored on the task and cleared when the agent starts running again (a message is sent) or the task is marked
 // done. A `needs_input` turn settles the session in `waiting_input` instead of `idle`, and the notification
 // reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>". A `waiting` turn stays
@@ -205,6 +209,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // tool_result is only the launch ack: use `TaskView.activity` (by `id` = `tool_use_id`) for whether it still runs.
 { "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
 { "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
+{ "seq": 7, ..., "type": "agent_status", "status": "needs_input|done|blocked|waiting", "reason": "..." }   // turn's status, see "Agent status"
 // shell_run: a `!` command the user ran in the worktree (`POST /api/tasks/:id/shell`). The agent never sees it
 // (until the user sends it in a message). `session_id` is null. Re-sent with the same seq via `transcript_appended`
 // when it finishes; live output arrives as `shell_output` events in between.
@@ -664,7 +669,7 @@ Example: `{"type":"diff_changed","task_id":"01J..."}`
 
 ## Internal endpoints (not for the web client)
 
-Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task. `POST /internal/status` (`set_status` tool, see "Agent status") records the agent's end-of-turn verdict.
+Same bearer auth, but these also accept the per-daemon **agent token** (`<data_dir>/agent-token`), which the daemon gives to sessions and which is rejected everywhere under `/api` (M4, `docs/api-m4.md`). Used by processes the daemon spawns/installs. `POST /internal/comment-reply` (`comment_reply` tool, `docs/api-m2.md` "Agent replies") lets the agent answer a diff line comment of its own task. `POST /internal/status` (`set_status` tool of sessions from before the status line, see "Agent status") records the agent's end-of-turn verdict.
 
 ### `POST /internal/permissions`  -- long-poll from `orochi mcp-approve`
 Request (from the MCP `approve` tool call that claude makes via `--permission-prompt-tool mcp__orochi__approve`):

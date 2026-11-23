@@ -402,13 +402,11 @@ export function createMockApi(): Api {
     await sleep(4500); // long enough to try queueing a message and interrupting
     if (!alive()) return;
     push(tid, { type: 'tool_result', tool_use_id: tu, ok: true, summary: 'src/config.rs:12\nsrc/main.rs:4' });
-    // The verdict comes as the orochi `set_status` tool, right before the final message.
-    const st = id('toolu_');
     const reason = 'change made, build green';
-    push(tid, { type: 'tool_use', tool_use_id: st, name: 'mcp__orochi__set_status', input: { status: 'done', reason } });
-    push(tid, { type: 'tool_result', tool_use_id: st, ok: true, summary: 'status recorded: done' });
     await stream(tid, 'Found two relevant places. I made the change and the build is green. (This reply is simulated by the mock backend.)', alive);
     if (!alive()) return;
+    // The daemon takes the status from the reply's last line and adds it as an entry.
+    push(tid, { type: 'agent_status', status: 'done', reason });
     await finishTurn(tid);
     setTask(tid, { agent_status: 'done', agent_status_reason: reason });
     deliverHeld(tid);
@@ -595,6 +593,7 @@ export function createMockApi(): Api {
   });
   put('T12', { type: 'user_message', text: 'The lease test is flaky. Figure out why.', queued: false }, ago(260));
   put('T12', { type: 'assistant_text', message_id: 'm12', text: "The failure is a race between release and the next lease. I'd add a failing test first, then fix the release path.\n\nSay go and I'll start with the failing tests.", partial: false }, ago(205));
+  put('T12', { type: 'agent_status', status: 'needs_input', reason: 'wants a go-ahead' }, ago(205));
   versions['T12'] = { '0': {}, '1': {}, live: {} };
 
   // L: finished work whose PR was merged (the daemon derives `merged` from the PR mirror)

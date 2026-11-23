@@ -289,7 +289,9 @@ impl AppState {
             turn_errored: false,
             limit_seen: false,
             last_text: String::new(),
+            raw_text: String::new(),
             last_final: None,
+            line_status: None,
             deliver_held: false,
             ordered_stream: session.harness != orochi_harness::tmux::HARNESS_NAME,
             open_tools: Vec::new(),
@@ -1428,9 +1430,16 @@ struct Runner {
     limit_seen: bool,
     /// Text of the current turn's assistant output (for the turn summary).
     last_text: String,
+    /// Raw text of the assistant message streaming now, status line included. Only what
+    /// [`orochi_core::streaming_visible`] allows is stored and broadcast; the `orochi-status:`
+    /// line never reaches a client.
+    raw_text: String,
     /// The last assistant text entry closed in the current turn (a later tool call clears it):
-    /// where the end-of-turn status line is looked for.
+    /// the reply the trailing-`?` fallback looks at.
     last_final: Option<TranscriptEntry>,
+    /// Status line of the last assistant message closed in the current turn (a later tool
+    /// call clears it): the turn's verdict if the turn ends there.
+    line_status: Option<(AgentStatus, Option<String>)>,
     /// The turn just ended with held messages waiting: the run loop delivers them next.
     deliver_held: bool,
     /// The harness streams events in order (stream-json), so main-stream output after a
@@ -1545,13 +1554,28 @@ impl Runner {
 
     /// Persist + broadcast the streaming assistant message; `final_` closes it.
     async fn flush(&mut self, final_: bool) {
+        let text_open = matches!(
+            self.cur.as_ref().map(|e| &e.kind),
+            Some(TranscriptKind::AssistantText { .. })
+        );
+        if final_ && !text_open && !self.raw_text.is_empty() {
+            self.close_hidden_text().await;
+        }
         let Some(mut e) = self.cur.take() else { return };
         if !self.dirty && !final_ {
             self.cur = Some(e);
             return;
         }
         match &mut e.kind {
-            TranscriptKind::AssistantText { partial, .. } => *partial = !final_,
+            TranscriptKind::AssistantText { partial, text, .. } => {
+                *partial = !final_;
+                if final_ {
+                    let (status, shown) =
+                        orochi_core::split_status_line(&std::mem::take(&mut self.raw_text));
+                    self.line_status = status;
+                    *text = shown;
+                }
+            }
             TranscriptKind::Thinking {
                 partial,
                 duration_ms,
@@ -1577,8 +1601,36 @@ impl Runner {
             self.cur = Some(e);
         } else if matches!(e.kind, TranscriptKind::AssistantText { .. }) {
             // A newer text supersedes the previous one as the turn's final reply.
-            let prev = self.last_final.replace(e);
-            self.strip_status_line(prev).await;
+            self.last_final = Some(e);
+        }
+    }
+
+    /// Close an assistant message none of which was shown yet (all of it could still have
+    /// become the status line): record its status line, and add what remains as an entry.
+    async fn close_hidden_text(&mut self) {
+        let (status, shown) = orochi_core::split_status_line(&std::mem::take(&mut self.raw_text));
+        self.line_status = status;
+        if shown.trim().is_empty() {
+            return;
+        }
+        let kind = TranscriptKind::AssistantText {
+            message_id: format!("msg_{}", ulid::Ulid::new()),
+            text: shown,
+            partial: false,
+        };
+        match self
+            .state
+            .store
+            .append_transcript(self.tid(), Some(self.sid()), kind)
+            .await
+        {
+            Ok(entry) => {
+                self.state.publish(Event::TranscriptAppended {
+                    entry: entry.clone(),
+                });
+                self.last_final = Some(entry);
+            }
+            Err(e) => tracing::warn!(error = %e, "append assistant failed"),
         }
     }
 
@@ -1637,10 +1689,12 @@ impl Runner {
             }
             HarnessEvent::Thinking { delta } => {
                 self.resume_unprompted_turn().await;
-                if matches!(
-                    self.cur.as_ref().map(|e| &e.kind),
-                    Some(TranscriptKind::AssistantText { .. })
-                ) {
+                if !self.raw_text.is_empty()
+                    || matches!(
+                        self.cur.as_ref().map(|e| &e.kind),
+                        Some(TranscriptKind::AssistantText { .. })
+                    )
+                {
                     self.flush(true).await;
                 }
                 if let Some(TranscriptEntry {
@@ -1685,17 +1739,21 @@ impl Runner {
                     self.flush(true).await;
                 }
                 self.last_text.push_str(&delta);
+                self.raw_text.push_str(&delta);
+                let shown = orochi_core::streaming_visible(&self.raw_text);
                 if let Some(TranscriptEntry {
                     kind: TranscriptKind::AssistantText { text, .. },
                     ..
                 }) = self.cur.as_mut()
                 {
-                    text.push_str(&delta);
-                    self.dirty = true;
-                } else {
+                    if *text != shown {
+                        *text = shown;
+                        self.dirty = true;
+                    }
+                } else if !shown.trim().is_empty() {
                     let kind = TranscriptKind::AssistantText {
                         message_id: format!("msg_{}", ulid::Ulid::new()),
-                        text: delta,
+                        text: shown,
                         partial: true,
                     };
                     match self
@@ -1725,9 +1783,9 @@ impl Runner {
                 if parent.is_none() {
                     self.resume_unprompted_turn().await;
                     self.flush(true).await;
-                    // More work follows: not the final reply, but hide a premature status line.
-                    let e = self.last_final.take();
-                    self.strip_status_line(e).await;
+                    // More work follows: the text so far is not the final reply.
+                    self.last_final = None;
+                    self.line_status = None;
                     self.open_tools.push(id.clone());
                 }
                 self.append(TranscriptKind::ToolUse {
@@ -1952,7 +2010,7 @@ impl Runner {
                 .system_note(&tid, Some(&sid), SystemLevel::Info, "turn interrupted")
                 .await;
         }
-        let summary = summarize(&self.last_text);
+        let summary = summarize(&orochi_core::split_status_line(&self.last_text).1);
         self.last_text.clear();
         if remaining == 0 {
             if self.handle.has_held()
@@ -1962,9 +2020,9 @@ impl Runner {
                 // Messages were queued behind this turn: the run loop sends them next, so the
                 // task stays running.
                 self.deliver_held = true;
-                // The queued messages start another turn: no verdict yet, but hide the line.
-                let e = self.last_final.take();
-                self.strip_status_line(e).await;
+                // The queued messages start another turn: no verdict yet.
+                self.last_final = None;
+                self.line_status = None;
                 self.state.emit_task_updated_quiet(&tid).await;
             } else {
                 self.settle_idle().await;
@@ -2001,6 +2059,7 @@ impl Runner {
         };
         let final_text = self.last_final.take();
         let tool_status = self.handle.take_tool_status();
+        let line_status = self.line_status.take();
         if st == AgentState::Idle {
             // The linked PR follows the branch the worktree has checked out now.
             match self.state.follow_branch(&tid).await {
@@ -2016,7 +2075,10 @@ impl Runner {
                 Ok(None) => {}
                 Err(e) => tracing::debug!(%tid, error = %e, "following the task's branch failed"),
             }
-            if let Some(status) = self.apply_status(&tid, final_text, tool_status).await {
+            if let Some(status) = self
+                .apply_status(&tid, final_text, tool_status, line_status)
+                .await
+            {
                 // `waiting` (on CI, a reviewer...) is not the user's turn: the session stays Idle.
                 if status == AgentStatus::NeedsInput {
                     st = AgentState::WaitingInput;
@@ -2140,48 +2202,30 @@ impl Runner {
         Some(found)
     }
 
-    /// End-of-turn verdict: the `set_status` tool's call if there was one (the final text is
-    /// then only stripped of any `orochi-status:` line), else [`Self::apply_status_line`].
+    /// End-of-turn verdict: the `set_status` tool's call if there was one (sessions started
+    /// before the status line came back), else the final reply's status line, else the
+    /// trailing-`?` fallback on its text. The latter two also add an `agent_status` entry, so
+    /// clients draw the status at the end of the turn.
     async fn apply_status(
         &self,
         tid: &TaskId,
-        entry: Option<TranscriptEntry>,
+        final_text: Option<TranscriptEntry>,
         tool_status: Option<(AgentStatus, String)>,
+        line_status: Option<(AgentStatus, Option<String>)>,
     ) -> Option<AgentStatus> {
-        let Some((status, reason)) = tool_status else {
-            return self.apply_status_line(tid, entry).await;
+        let (status, reason, entry) = if let Some((status, reason)) = tool_status {
+            let reason = Some(reason.trim().to_string()).filter(|r| !r.is_empty());
+            (status, reason, false)
+        } else if let Some((status, reason)) = line_status {
+            (status, reason, true)
+        } else {
+            let text = match final_text.map(|e| e.kind) {
+                Some(TranscriptKind::AssistantText { text, .. }) => text,
+                _ => return None,
+            };
+            let (status, reason, _) = orochi_core::classify_final_text(&text)?;
+            (status, reason, true)
         };
-        self.strip_status_line(entry).await;
-        let reason = Some(reason.trim()).filter(|r| !r.is_empty());
-        if let Err(e) = self
-            .state
-            .store
-            .set_agent_status(tid, Some((status, reason)))
-            .await
-        {
-            tracing::warn!(%tid, error = %e, "store agent status failed");
-        }
-        Some(status)
-    }
-
-    /// Read the turn's final assistant text for the `orochi-status:` line (else the trailing-`?`
-    /// heuristic), store the verdict on the task and rewrite the entry without the line.
-    async fn apply_status_line(
-        &self,
-        tid: &TaskId,
-        entry: Option<TranscriptEntry>,
-    ) -> Option<AgentStatus> {
-        let mut entry = entry?;
-        let TranscriptKind::AssistantText { text, .. } = &entry.kind else {
-            return None;
-        };
-        let (status, reason, stripped) = orochi_core::classify_final_text(text)?;
-        if stripped != *text {
-            if let TranscriptKind::AssistantText { text, .. } = &mut entry.kind {
-                *text = stripped;
-            }
-            self.rewrite_entry(entry).await;
-        }
         if let Err(e) = self
             .state
             .store
@@ -2190,28 +2234,11 @@ impl Runner {
         {
             tracing::warn!(%tid, error = %e, "store agent status failed");
         }
-        Some(status)
-    }
-
-    /// Remove an `orochi-status:` line from an assistant text that turned out not to be the
-    /// turn's final reply (a tool call or queued messages follow). The status is not applied.
-    async fn strip_status_line(&self, entry: Option<TranscriptEntry>) {
-        let Some(mut entry) = entry else { return };
-        let TranscriptKind::AssistantText { text, .. } = &mut entry.kind else {
-            return;
-        };
-        let Some((_, _, stripped)) = orochi_core::parse_status_line(text) else {
-            return;
-        };
-        *text = stripped;
-        self.rewrite_entry(entry).await;
-    }
-
-    async fn rewrite_entry(&self, entry: TranscriptEntry) {
-        match self.state.store.upsert_transcript(&entry).await {
-            Ok(()) => self.state.publish(Event::TranscriptAppended { entry }),
-            Err(e) => tracing::warn!(error = %e, "rewrite transcript without status line failed"),
+        if entry {
+            self.append(TranscriptKind::AgentStatus { status, reason })
+                .await;
         }
+        Some(status)
     }
 
     /// Send the held messages to the agent as one user turn (they were typed while it worked).

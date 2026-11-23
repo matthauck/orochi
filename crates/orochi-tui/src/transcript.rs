@@ -217,42 +217,20 @@ pub fn transcript_lines(
     sub: &SubWorkActivity,
     now: orochi_core::Timestamp,
 ) -> Vec<Line<'static>> {
-    transcript_lines_with(entries, width, expand, sub, now, &[], false)
+    transcript_lines_with(entries, width, expand, sub, now, &[])
 }
 
 fn is_set_status(name: &str) -> bool {
     name == "set_status" || name == "mcp__orochi__set_status"
 }
 
-/// Entries in drawing order. The agent calls `set_status` before its final reply, but the
-/// verdict reads as the turn's last word: hold it until the turn ends (the next delivered user
-/// message, or the end of the transcript once the agent is no longer running) and draw it
-/// there. While the turn runs, a trailing verdict stays hidden.
-pub fn verdict_order(entries: &[TranscriptEntry], running: bool) -> Vec<&TranscriptEntry> {
-    let mut out = Vec::with_capacity(entries.len());
-    let mut held: Option<&TranscriptEntry> = None;
-    for e in entries {
-        match &e.kind {
-            TranscriptKind::UserMessage {
-                queued, withdrawn, ..
-            } if !*queued || *withdrawn => out.extend(held.take()),
-            TranscriptKind::ToolUse {
-                name,
-                parent_tool_use_id: None,
-                ..
-            } if is_set_status(name) => {
-                out.extend(held.take());
-                held = Some(e);
-                continue;
-            }
-            _ => {}
-        }
-        out.push(e);
+/// `◦ status: done — all green`, the reason on one line.
+fn status_line(status: &str, reason: &str) -> String {
+    if reason.trim().is_empty() {
+        format!("◦ status: {status}")
+    } else {
+        format!("◦ status: {status} — {}", reason.replace('\n', " "))
     }
-    if !running {
-        out.extend(held);
-    }
-    out
 }
 
 /// [`transcript_lines`] that also knows the task's diff comments: `[c:<id>]` tokens in your
@@ -265,7 +243,6 @@ pub fn transcript_lines_with(
     sub: &SubWorkActivity,
     now: orochi_core::Timestamp,
     comments: &[orochi_core::Comment],
-    running: bool,
 ) -> Vec<Line<'static>> {
     let th = theme::theme();
     let dim = th.dim;
@@ -308,7 +285,7 @@ pub fn transcript_lines_with(
             *last_blank = true;
         }
     };
-    for e in verdict_order(entries, running) {
+    for e in entries {
         match &e.kind {
             // orochi's own messages to the agent: one quiet line (the full text when expanded).
             TranscriptKind::UserMessage {
@@ -511,7 +488,18 @@ pub fn transcript_lines_with(
                 }
                 last_blank = false;
             }
-            // The end-of-turn verdict: one quiet line; its result is hidden (the call is `used`).
+            // The end-of-turn status (added by the daemon as the turn ends): one quiet line.
+            TranscriptKind::AgentStatus { status, reason } => {
+                if !in_run {
+                    gap(&mut out, &mut last_blank);
+                    in_run = true;
+                }
+                let line = status_line(status.as_str(), reason.as_deref().unwrap_or(""));
+                out.push(Line::styled(truncate(&line, width.max(10)), faint));
+                last_blank = false;
+            }
+            // A `set_status` call (sessions from before the status line): the same quiet line;
+            // its result is hidden (the call is `used`).
             TranscriptKind::ToolUse { name, input, .. } if is_set_status(name) => {
                 if !in_run {
                     gap(&mut out, &mut last_blank);
@@ -519,12 +507,10 @@ pub fn transcript_lines_with(
                 }
                 let status = input.get("status").and_then(Value::as_str).unwrap_or("?");
                 let reason = input.get("reason").and_then(Value::as_str).unwrap_or("");
-                let line = if reason.trim().is_empty() {
-                    format!("◦ status: {status}")
-                } else {
-                    format!("◦ status: {status} — {}", reason.replace('\n', " "))
-                };
-                out.push(Line::styled(truncate(&line, width.max(10)), faint));
+                out.push(Line::styled(
+                    truncate(&status_line(status, reason), width.max(10)),
+                    faint,
+                ));
                 last_blank = false;
             }
             TranscriptKind::ToolUse {
@@ -978,7 +964,6 @@ mod tests {
             &none(),
             orochi_core::now(),
             &[c],
-            false,
         ));
         assert!(
             out.contains("💬 loader.rs:14-15 src/config/loader.rs:14-15 @ abc"),
@@ -1037,74 +1022,36 @@ mod tests {
     }
 
     #[test]
-    fn set_status_waits_for_the_end_of_the_turn() {
-        let status = |n| {
+    fn agent_status_entry_renders_one_quiet_line_where_it_is() {
+        let entries = vec![
             e(
-                n,
-                TranscriptKind::ToolUse {
-                    tool_use_id: format!("s{n}"),
-                    name: "mcp__orochi__set_status".into(),
-                    input: json!({"status": "done", "reason": "r"}),
-                    parent_tool_use_id: None,
-                },
-            )
-        };
-        let reply = |n, t: &str| {
-            e(
-                n,
+                1,
                 TranscriptKind::AssistantText {
-                    message_id: format!("m{n}"),
-                    text: t.into(),
+                    message_id: "m1".into(),
+                    text: "final words".into(),
                     partial: false,
                 },
-            )
-        };
-        let user = |n| {
+            ),
             e(
-                n,
-                TranscriptKind::UserMessage {
-                    text: "next".into(),
-                    queued: false,
-                    withdrawn: false,
-                    steered: false,
-                    attachments: vec![],
-                    pasted: vec![],
-                    notice: None,
+                2,
+                TranscriptKind::AgentStatus {
+                    status: orochi_core::AgentStatus::NeedsInput,
+                    reason: Some("go-ahead?".into()),
                 },
-            )
-        };
-        let seqs = |v: Vec<&TranscriptEntry>| v.iter().map(|e| e.seq).collect::<Vec<_>>();
-        let entries = vec![status(1), reply(2, "final words")];
-        // Mid-turn: the verdict is held back, even though it is the last call.
-        assert_eq!(seqs(verdict_order(&entries, true)), vec![2]);
-        // Turn over: after the final reply.
-        assert_eq!(seqs(verdict_order(&entries, false)), vec![2, 1]);
-        // A later user message closes the earlier turn even while a new one runs.
-        let entries = vec![status(1), reply(2, "a"), user(3), reply(4, "b")];
-        assert_eq!(seqs(verdict_order(&entries, true)), vec![2, 1, 3, 4]);
+            ),
+        ];
         let out = text(&transcript_lines(
-            &[status(1), reply(2, "final words")],
+            &entries,
             100,
             false,
             &none(),
             orochi_core::now(),
         ));
-        let (a, b) = (out.find("final words"), out.find("◦ status"));
-        assert!(a < b, "{out}");
-        // Prose written with the call and after it both stay (the captured set_status runs).
-        let out = text(&transcript_lines(
-            &[reply(1, "starting now"), status(2), reply(3, "final words")],
-            100,
-            false,
-            &none(),
-            orochi_core::now(),
-        ));
-        let (a, b, c) = (
-            out.find("starting now"),
+        let (a, b) = (
             out.find("final words"),
-            out.find("◦ status"),
+            out.find("◦ status: needs_input — go-ahead?"),
         );
-        assert!(a.is_some() && a < b && b < c, "{out}");
+        assert!(a.is_some() && a < b, "{out}");
     }
 
     #[test]

@@ -3713,6 +3713,108 @@ async fn status_line_sets_waiting_input_and_new_message_clears_it() {
 }
 
 #[tokio::test]
+async fn status_line_never_reaches_clients_and_ends_the_turn_as_an_entry() {
+    // The turn stays open until the test drives it.
+    let fake = FakeHarness::scripted(vec![vec![]]);
+    let probe = fake.clone();
+    let (e, tid) = running_task(fake).await;
+    let mut rx = e.state.bus.subscribe();
+    // No `o` in the reply itself, so any `o` a client sees came from the status line.
+    let reply = "Here it is.\n\n";
+    let line = "`orochi-status: needs_input \u{2014} go-ahead?`\n";
+    for c in reply.chars().chain(line.chars()) {
+        probe.emit(HarnessEvent::AssistantText {
+            delta: c.to_string(),
+        });
+    }
+    // A reply that only looks like the line starts out held back, then shows.
+    probe.emit(HarnessEvent::ToolUse {
+        id: "t1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "true"}),
+        parent: None,
+    });
+    probe.emit(HarnessEvent::ToolResult {
+        id: "t1".into(),
+        ok: true,
+        summary: String::new(),
+        parent: None,
+    });
+    // Held back while it streams (it starts like the line), shown once it is clearly not one.
+    for c in "orochi-status: is a line format, right?".chars() {
+        probe.emit(HarnessEvent::AssistantText {
+            delta: c.to_string(),
+        });
+    }
+    probe.end_turns();
+    wait_for("waiting_input", || async {
+        let v = e.task(&tid).await;
+        v["agent_state"] == "waiting_input" && v["turn_count"] == 1
+    })
+    .await;
+
+    let mut seen = vec![];
+    while let Ok(ev) = rx.try_recv() {
+        let v = serde_json::to_value(&ev).unwrap();
+        if v["type"] == "transcript_appended" && v["entry"]["type"] == "assistant_text" {
+            seen.push(v["entry"]["text"].as_str().unwrap().to_string());
+        }
+    }
+    let first: Vec<&String> = seen
+        .iter()
+        .take_while(|t| !t.contains("line format"))
+        .collect();
+    assert!(!first.is_empty());
+    assert!(
+        first.iter().all(|t| !t.contains('o') && !t.contains('`')),
+        "{first:?}"
+    );
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let entries = tr["entries"].as_array().unwrap();
+    let texts: Vec<&str> = entries
+        .iter()
+        .filter(|x| x["type"] == "assistant_text")
+        .map(|x| x["text"].as_str().unwrap())
+        .collect();
+    // The earlier line was followed by more work, so it is dropped but does not count.
+    assert_eq!(
+        texts,
+        vec!["Here it is.", "orochi-status: is a line format, right?"]
+    );
+    let v = e.task(&tid).await;
+    assert_eq!(v["agent_status"], "needs_input");
+    assert!(v.get("agent_status_reason").is_none());
+    // The verdict is an entry at the end of the turn (from the `?` fallback here).
+    let last = entries.last().unwrap();
+    assert_eq!(last["type"], "agent_status", "{last}");
+    assert_eq!(last["status"], "needs_input");
+    assert!(last.get("reason").is_none());
+}
+
+#[tokio::test]
+async fn status_line_verdict_is_added_as_an_entry() {
+    let fake = FakeHarness::scripted(vec![vec![]]);
+    let probe = fake.clone();
+    let (e, tid) = running_task(fake).await;
+    probe.emit(HarnessEvent::AssistantText {
+        delta: "Shipped.\norochi-status: done \u{2014} all green\n".into(),
+    });
+    probe.end_turns();
+    wait_for("done", || async {
+        let v = e.task(&tid).await;
+        v["agent_status"] == "done" && v["turn_count"] == 1
+    })
+    .await;
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let entries = tr["entries"].as_array().unwrap();
+    let n = entries.len();
+    assert_eq!(entries[n - 2]["text"], "Shipped.");
+    assert_eq!(entries[n - 1]["type"], "agent_status");
+    assert_eq!(entries[n - 1]["status"], "done");
+    assert_eq!(entries[n - 1]["reason"], "all green");
+}
+
+#[tokio::test]
 async fn set_status_tool_beats_the_line_and_a_new_turn_clears_it() {
     use orochi_core::Usage;
     let second = vec![

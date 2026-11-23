@@ -105,6 +105,40 @@ pub fn parse_status_line(text: &str) -> Option<(AgentStatus, Option<String>, Str
     Some((status, reason, body[..start].trim_end().to_string()))
 }
 
+/// What of a still-streaming reply `raw` may be shown: everything but a complete status line,
+/// and a last line that could still grow into one (`o`, `` `orochi-st ``, `orochi-status: ne`).
+/// Such a line is held back until it is finished: dropped if it parses, shown otherwise.
+pub fn streaming_visible(raw: &str) -> String {
+    if let Some((_, _, stripped)) = parse_status_line(raw) {
+        return stripped;
+    }
+    let start = raw.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    if could_become_status_line(&raw[start..]) {
+        raw[..start].trim_end().to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// A closed reply split into its status line (if it ends with one) and the text to show.
+pub fn split_status_line(raw: &str) -> (Option<(AgentStatus, Option<String>)>, String) {
+    match parse_status_line(raw) {
+        Some((status, reason, stripped)) => (Some((status, reason)), stripped),
+        None => (None, raw.to_string()),
+    }
+}
+
+/// Whether an unfinished last line may still turn into the status line: after any markdown
+/// decoration, it is a prefix of the key or starts with it.
+fn could_become_status_line(line: &str) -> bool {
+    let l = line.trim_start_matches(is_deco);
+    ["orochi-status:", "orochi_status:"].iter().any(|key| {
+        let n = l.len().min(key.len());
+        l.get(..n)
+            .is_some_and(|p| p.eq_ignore_ascii_case(&key[..n]))
+    })
+}
+
 /// [`parse_status_line`], else the fallback heuristic: a final line ending in `?` means the
 /// agent is waiting for an answer (`needs_input`, no reason, text unchanged).
 pub fn classify_final_text(text: &str) -> Option<(AgentStatus, Option<String>, String)> {
@@ -236,5 +270,47 @@ mod tests {
         // The last match wins; other repos in between are ignored.
         let t = "https://github.com/acme/widgets/pull/1 then https://github.com/acme/widgets/pull/2 and https://github.com/x/y/pull/3";
         assert_eq!(f(t), Some(2));
+    }
+
+    #[test]
+    fn streaming_holds_back_a_line_that_may_become_the_status_line() {
+        let full = "Done.\n\norochi-status: needs_input — go-ahead?";
+        // Character by character, the line never shows.
+        for i in 0..=full.len() {
+            if let Some(prefix) = full.get(..i) {
+                let v = streaming_visible(prefix);
+                assert!("Done.".starts_with(&v), "{prefix:?} showed {v:?}");
+            }
+        }
+        assert_eq!(streaming_visible("`orochi-st"), "");
+        assert_eq!(streaming_visible("a\n**Orochi_Status: wai"), "a");
+        assert_eq!(streaming_visible("a\norochi-status: nonsense"), "a");
+    }
+
+    #[test]
+    fn streaming_shows_ordinary_lines_at_once() {
+        assert_eq!(streaming_visible("ortho"), "ortho");
+        assert_eq!(streaming_visible("Hello\nworld"), "Hello\nworld");
+        // An earlier line naming the key is prose, not the status line.
+        assert_eq!(
+            streaming_visible("orochi-status: is a format\nmore"),
+            "orochi-status: is a format\nmore"
+        );
+    }
+
+    #[test]
+    fn split_keeps_text_that_only_looked_like_the_line() {
+        assert_eq!(
+            split_status_line("x\norochi-status: is the key"),
+            (None, "x\norochi-status: is the key".to_string())
+        );
+        assert_eq!(
+            split_status_line("x\n\norochi-status: done — shipped\n"),
+            (
+                Some((AgentStatus::Done, Some("shipped".into()))),
+                "x".to_string()
+            )
+        );
+        assert_eq!(split_status_line("o"), (None, "o".to_string()));
     }
 }

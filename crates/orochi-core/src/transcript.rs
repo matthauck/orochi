@@ -179,6 +179,14 @@ pub enum TranscriptKind {
     },
     /// System notices and errors (init, interrupted, process exited, ...).
     System { level: SystemLevel, text: String },
+    /// The turn's end-of-turn status, added by the daemon as the turn ends: from the final
+    /// reply's `orochi-status:` line (removed from the reply), or `needs_input` with no reason
+    /// when the reply ends in a question. Not added for a status reported with `set_status`.
+    AgentStatus {
+        status: crate::status::AgentStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// A `!` command the user ran in the worktree (never shown to the agent). Re-sent with the
     /// same `seq` when its status changes; live output arrives as `shell_output` events.
     ShellRun(crate::shell::ShellRun),

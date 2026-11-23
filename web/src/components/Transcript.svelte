@@ -19,7 +19,7 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
-  import { hideStreamingStatus, inTurn, isSetStatusTool, statusCall } from '../lib/agentstatus';
+  import { isSetStatusTool, statusCall, statusChip, type StatusChip } from '../lib/agentstatus';
   import { buildBlocks, resultsById } from '../lib/transcriptblocks';
   import { statsText, turnEnds } from '../lib/turnlabel';
   import { KIDS_SHOWN, editPreview, subDigest, visibleKids, type EditPreview } from '../lib/editpreview';
@@ -36,7 +36,7 @@
   const results = $derived(resultsById(entries));
   const nested = $derived(nestedByParent(entries));
 
-  const blocks = $derived(buildBlocks(entries, inTurn(task.agent_state), results));
+  const blocks = $derived(buildBlocks(entries, results));
 
   // Where each turn ends (its snapshot time), for a "Turn N · 4 files +30 −5" link to that turn's diff.
   const turnList = $derived(store.turns[task.id] ?? []);
@@ -71,6 +71,8 @@
   onDestroy(() => clearInterval(timer));
 
   let open = $state<Record<number, boolean>>({});
+  /** Thoughts with text start open; the ones the user folded, by transcript seq. */
+  let thoughtFolded = $state<Record<number, boolean>>({});
   /** `!` shell runs the user collapsed (they start expanded), by transcript seq. */
   let shellShut = $state<Record<number, boolean>>({});
   const lineCount = (s: string) => s.replace(/\n$/, '').split('\n').length;
@@ -134,6 +136,11 @@
   </div>
 {/snippet}
 
+{#snippet statusLine(s: StatusChip, failed: string | null)}
+  <div class="setstatus st-{s.status}" class:err={failed !== null} title={failed ?? (s.reason ? `${s.label}: ${s.reason}` : s.label)}>
+    <i></i><span class="slabel">{s.label || 'status'}</span>{#if s.reason}<span class="sreason">{s.reason}</span>{/if}{#if failed !== null}<span class="sbad">failed</span>{/if}
+  </div>
+{/snippet}
 {#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{/if}{/each}{/snippet}
 
 <div class="wrap">
@@ -227,10 +234,7 @@
             <div class="cbody">{r.body}</div>
           </div>
         {:else if b.kind === 'tool' && isSetStatusTool(b.use.name)}
-          {@const s = statusCall(b.use.input)}
-          <div class="setstatus st-{s.status}" class:err={b.result && !b.result.ok} title={b.result && !b.result.ok ? b.result.summary : 'The agent reported its status (orochi set_status tool)'}>
-            <i></i><span class="slabel">{s.label || 'status'}</span>{#if s.reason}<span class="sreason">{s.reason}</span>{/if}{#if b.result && !b.result.ok}<span class="sbad">failed</span>{/if}
-          </div>
+          {@render statusLine(statusCall(b.use.input), b.result && !b.result.ok ? b.result.summary : null)}
         {:else if b.kind === 'tool'}
           {@const u = b.use}
           <div class="tool" class:err={b.result && !b.result.ok && !isInterruptedResult(b.result)} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
@@ -275,16 +279,18 @@
             </div>
           {:else if e.type === 'assistant_text'}
             <div class="asst">
-              <div class="md">{@html renderMarkdown(e.partial ? hideStreamingStatus(e.text) : e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
+              <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
             </div>
+          {:else if e.type === 'agent_status'}
+            {@render statusLine(statusChip(e.status, e.reason), null)}
           {:else if e.type === 'thinking'}
             <div class="think">
               {#if e.text.trim()}
-                <button class="thead" onclick={() => (open[e.seq] = !open[e.seq])} aria-expanded={!!open[e.seq]}>
-                  <span class="caret">{open[e.seq] ? '▾' : '▸'}</span>
+                <button class="thead" onclick={() => (thoughtFolded[e.seq] = !thoughtFolded[e.seq])} aria-expanded={!thoughtFolded[e.seq]} title={thoughtFolded[e.seq] ? 'Show what the agent thought' : 'Fold this thought'}>
+                  <span class="caret">{thoughtFolded[e.seq] ? '▸' : '▾'}</span>
                   <span class="tlabel">{thoughtLabel(e)}</span>
                 </button>
-                {#if open[e.seq]}<div class="ttext">{e.text}</div>{/if}
+                {#if !thoughtFolded[e.seq]}<div class="ttext">{e.text}</div>{/if}
               {:else if !e.partial}
                 <div class="thead static"><span class="caret"></span><span class="tlabel">{thoughtLabel(e)}</span></div>
               {/if}

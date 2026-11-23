@@ -1,10 +1,10 @@
 //! `orochi hook-stop-status`: a Claude Code `Stop` hook that enforces the end-of-turn verdict.
 //!
-//! The agent reports it by calling the `mcp__orochi__set_status` MCP tool before its final reply;
-//! the fallback is a trailing `orochi-status:` line (see [`orochi_core::classify_final_text`]). If
-//! the current turn has neither, the hook answers `{"decision":"block","reason":...}`; Claude
-//! then continues the same turn and calls the tool. Everything here is silent and fail-open:
-//! any problem means "allow".
+//! The agent ends its final reply with an `orochi-status:` line (see
+//! [`orochi_core::classify_final_text`]); sessions started before the line came back may call the
+//! `mcp__orochi__set_status` MCP tool instead. If the current turn has neither, the hook answers
+//! `{"decision":"block","reason":...}`; Claude then continues the same turn and writes the line.
+//! Everything here is silent and fail-open: any problem means "allow".
 //!
 //! Choices: the current turn is the transcript after the last real user message (tool results
 //! are `user` entries too, but carry only `tool_result` blocks); a `set_status` `tool_use` in it
@@ -24,14 +24,15 @@ pub const SESSION_ENV: &str = "OROCHI_SESSION_ID";
 /// Marker in the hook command, used to recognise orochi's own entry in a settings file.
 pub const HOOK_MARKER: &str = "hook-stop-status";
 
-/// Full name of the MCP tool the agent reports its verdict with.
+/// Full name of the MCP tool sessions started before the status line came back report with.
 pub const SET_STATUS_TOOL: &str = "mcp__orochi__set_status";
 
-const NUDGE: &str = "Call the `mcp__orochi__set_status` tool now with your status \
-(needs_input = you asked a question or want a go-ahead, done = work finished and ready for \
-review, blocked = cannot continue without something outside your control, waiting = you did \
-your part and are waiting on something external that finishes on its own, such as CI, a \
-reviewer or a deploy) and a short reason, then end your turn without repeating your answer.";
+const NUDGE: &str = "Your reply did not end with the status line. If you have not written your \
+answer to the user as reply text yet, write it now. Then end with one last line, exactly: \
+`orochi-status: <status> — <short reason>` (needs_input = you asked a question or want a \
+go-ahead, done = work finished and ready for review, blocked = cannot continue without \
+something outside your control, waiting = you did your part and are waiting on something \
+external that finishes on its own, such as CI, a reviewer or a deploy).";
 
 /// Most of a transcript file we look at (its tail).
 const TAIL_BYTES: u64 = 1 << 20;
@@ -161,11 +162,7 @@ mod tests {
     fn is_block(out: Option<String>) -> bool {
         let Some(out) = out else { return false };
         let v: Value = serde_json::from_str(&out).unwrap();
-        v["decision"] == "block"
-            && v["reason"]
-                .as_str()
-                .unwrap()
-                .contains("mcp__orochi__set_status")
+        v["decision"] == "block" && v["reason"].as_str().unwrap().contains("orochi-status:")
     }
     fn msg(m: &str) -> String {
         json!({"last_assistant_message": m}).to_string()

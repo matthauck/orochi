@@ -930,8 +930,6 @@ pub fn transcript_content(m: &Model, id: &str, expand: bool, pane_w: u16) -> Vec
         &sub,
         m.now,
         m.comments_of(id),
-        // Mid-turn (running or asking for a permission): hold the set_status line back.
-        running || m.task(id).and_then(|t| t.agent_state) == Some(AgentState::WaitingPermission),
     );
     if let Some(l) = activity_line(entries, running, m.now, &sub) {
         if lines.last().is_none_or(|l| l.width() != 0) {

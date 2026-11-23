@@ -187,6 +187,8 @@ export type TranscriptEntry = EntryBase &
         decision: Decision | null;
       }
     | { type: 'system'; level: SystemLevel; text: string }
+    /** The turn's status, added by the daemon as the turn ends (from the reply's status line). */
+    | { type: 'agent_status'; status: AgentStatus; reason?: string }
     | {
         /** A `!` command the user ran in the worktree; the agent never sees it (docs/api.md). */
         type: 'shell_run';
