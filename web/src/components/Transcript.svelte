@@ -8,7 +8,8 @@
   import { splitFences } from '../lib/usertext';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
-  import { decide, killShell, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { decide, killShell, openClaudeLogin, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { offerSignIn } from '../lib/claudeauth';
   import { sentShellCommand, shellFailed, shellStatusText } from '../lib/shell';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput, toolLabel } from '../lib/format';
   import type { TaskView } from '../lib/types';
@@ -342,7 +343,15 @@
             {#if e.level === 'error' || e.level === 'warning'}
               <div class="callout {e.level}" role={e.level === 'error' ? 'alert' : undefined}>
                 <span class="cicon" aria-hidden="true">{e.level === 'error' ? '!' : '▲'}</span>
-                <div><strong>{e.level === 'error' ? 'Error' : 'Warning'}</strong><div class="ctext">{e.text}</div></div>
+                <div>
+                  <strong>{e.level === 'error' ? 'Error' : 'Warning'}</strong><div class="ctext">{e.text}</div>
+                  {#if offerSignIn(e.text, store.claudeAuth)}
+                    <div class="cacts">
+                      <button class="primary" onclick={openClaudeLogin}>Sign in to Claude</button>
+                      <span class="small dim">Renews the host's login from here. Then send the agent a message to go on.</span>
+                    </div>
+                  {/if}
+                </div>
               </div>
             {:else}
               <div class="sys">{e.text}</div>
@@ -577,6 +586,7 @@
   .callout.error .cicon { background: var(--err); }
   .callout.warning .cicon { background: var(--warn); }
   .ctext { color: var(--fg); margin-top: 2px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .cacts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); }
   @media (prefers-reduced-motion: reduce) {
     .spin, .cursor { animation: none; }
     .activity .spin { border-top-color: var(--accent); border-right-color: var(--accent); }

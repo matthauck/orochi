@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountLine, claudeChip, loginActive } from './claudeauth';
+import { accountLine, claudeChip, isAuthError, loginActive, offerSignIn } from './claudeauth';
 import type { ClaudeAuthStatus, ClaudeLoginFlow } from './types';
 
 const flow = (state: ClaudeLoginFlow['state']): ClaudeLoginFlow => ({ id: 'L1', state, console: false, started_at: '2026-01-01T00:00:00Z' });
@@ -17,6 +17,18 @@ describe('claude auth', () => {
     expect(claudeChip(refused)?.text).toBe('Claude signed out');
     expect(claudeChip(refused)?.tip).toContain('Failed to authenticate');
     expect(claudeChip({ ...refused, login: flow('awaiting_code') })?.tone).toBe('error');
+  });
+
+  it('offers a sign-in on auth errors while the host needs one', () => {
+    const msg = 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again';
+    expect(isAuthError(msg)).toBe(true);
+    expect(isAuthError('Invalid API key · Please run /login')).toBe(true);
+    expect(isAuthError('Claude AI usage limit reached|1759280400')).toBe(false);
+    expect(offerSignIn(msg, null)).toBe(true);
+    expect(offerSignIn(msg, { ...ok, logged_in: false, rejected: 'x' })).toBe(true);
+    expect(offerSignIn(msg, { ...ok, login: flow('awaiting_code') })).toBe(true);
+    expect(offerSignIn(msg, ok)).toBe(false);
+    expect(offerSignIn('API Error: 500', { logged_in: false })).toBe(false);
   });
 
   it('knows which flows are still running', () => {

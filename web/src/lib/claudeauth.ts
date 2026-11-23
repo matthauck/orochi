@@ -5,6 +5,20 @@ export function loginActive(f: ClaudeLoginFlow | null | undefined): boolean {
   return !!f && (f.state === 'starting' || f.state === 'awaiting_code' || f.state === 'verifying');
 }
 
+/** Whether a turn error says the host's login is unusable (mirrors `is_auth_error` in
+ *  `orochi-core`): `Failed to authenticate: ...`, an expired OAuth token, `Please run /login`. */
+export function isAuthError(text: string): boolean {
+  const m = text.toLowerCase();
+  return ['failed to authenticate', 'authentication_error', 'oauth token has expired', 'oauth token has been revoked',
+    'invalid api key', 'not logged in', 'please run /login', 'run `claude auth login`'].some((p) => m.includes(p));
+}
+
+/** Offer "Sign in" on an auth error in the transcript: only while the host still needs it
+ *  (old errors stay in the transcript after the login is fixed). */
+export function offerSignIn(text: string, s: ClaudeAuthStatus | null): boolean {
+  return isAuthError(text) && (!s || !s.logged_in || loginActive(s.login));
+}
+
 /** The header chip for the host's Claude login: only when something needs the user. */
 export function claudeChip(s: ClaudeAuthStatus | null): { text: string; tip: string; tone: 'warn' | 'error' } | null {
   if (!s) return null;
