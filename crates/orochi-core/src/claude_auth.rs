@@ -23,6 +23,11 @@ pub struct ClaudeAuthStatus {
     /// Set when `claude auth status` could not be run or parsed.
     #[serde(default)]
     pub error: Option<String>,
+    /// An agent's request was refused for authentication since the last sign-in (`claude`'s
+    /// message, e.g. a subscription login past its time limit, which `claude auth status`
+    /// still reports as signed in). `logged_in` is `false` while it is set.
+    #[serde(default)]
+    pub rejected: Option<String>,
     /// The remote login flow started with `POST /api/claude/auth/login`, until it is cancelled
     /// or replaced (a finished flow stays here so clients can show how it ended).
     #[serde(default)]
@@ -62,4 +67,45 @@ pub struct ClaudeLoginFlow {
     #[serde(default)]
     pub console: bool,
     pub started_at: Timestamp,
+}
+
+/// Whether a claude turn error says its login is unusable: an expired or revoked OAuth login
+/// (`Failed to authenticate: this login reached its time limit and cannot be renewed. Run
+/// \`claude auth login\` ...`, `OAuth token has expired`), a bad API key or no login at all
+/// (`Invalid API key · Please run /login`, `Not logged in · Please run /login`).
+pub fn is_auth_error(message: &str) -> bool {
+    let m = message.to_lowercase();
+    [
+        "failed to authenticate",
+        "authentication_error",
+        "oauth token has expired",
+        "oauth token has been revoked",
+        "invalid api key",
+        "not logged in",
+        "please run /login",
+        "run `claude auth login`",
+    ]
+    .iter()
+    .any(|p| m.contains(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_errors_are_recognized() {
+        assert!(is_auth_error(
+            "Failed to authenticate: this login reached its time limit and cannot be renewed. \
+             Run `claude auth login` to sign in again, or use `claude setup-token` and set \
+             CLAUDE_CODE_OAUTH_TOKEN for unattended jobs"
+        ));
+        assert!(is_auth_error("Invalid API key · Please run /login"));
+        assert!(is_auth_error("Not logged in · Please run /login"));
+        assert!(is_auth_error(
+            r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}"#
+        ));
+        assert!(!is_auth_error("Claude AI usage limit reached|1759280400"));
+        assert!(!is_auth_error("API Error: 500 Internal server error"));
+    }
 }

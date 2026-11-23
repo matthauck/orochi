@@ -753,7 +753,7 @@ export function createMockApi(): Api {
       // `bad#…` fails, like an expired code.
       const ok = !code_.startsWith('bad#');
       claudeLogin = { ...claudeLogin, state: ok ? 'succeeded' : 'failed', message: ok ? 'Login successful.' : "Login failed: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code." };
-      if (ok) claudeAuth = { ...claudeAuth, logged_in: true, auth_method: 'claude.ai', email: 'you@example.com', login_expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString() };
+      if (ok) claudeAuth = { ...claudeAuth, logged_in: true, rejected: null, auth_method: 'claude.ai', email: 'you@example.com', login_expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString() };
       emit({ type: 'claude_auth', status: claudeStatus() });
       return claudeStatus();
     },

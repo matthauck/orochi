@@ -1889,6 +1889,10 @@ impl Runner {
                     let hint = orochi_core::limits::limit_error_reset(&message);
                     self.state.schedule_limit_resume(self.tid(), hint);
                 }
+                if orochi_core::claude_auth::is_auth_error(&message) {
+                    let (state, message) = (self.state.clone(), message.clone());
+                    tokio::spawn(async move { state.claude_auth_rejected(&message).await });
+                }
                 self.state
                     .system_note(self.tid(), Some(self.sid()), SystemLevel::Error, message)
                     .await;

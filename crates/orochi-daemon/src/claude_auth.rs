@@ -8,6 +8,12 @@
 //!
 //! One flow at a time: starting another (or cancelling) kills the previous `claude`. Flows are
 //! in memory only and give up after [`FLOW_TIMEOUT`].
+//!
+//! `claude auth status` keeps saying "logged in" for a subscription login that has reached its
+//! time limit: the credentials are still stored, only using them fails. So an agent turn that
+//! fails to authenticate marks the login as rejected ([`AppState::claude_auth_rejected`]),
+//! which reports it as signed out, and starts a login flow by itself so clients have a sign-in
+//! URL ready. A login whose `loginExpiresAt` has passed counts as signed out too.
 
 use crate::state::{lock, AppState};
 use orochi_core::{ClaudeAuthStatus, ClaudeLoginFlow, ClaudeLoginState, Event};
@@ -27,6 +33,8 @@ const VERIFY_WAIT: Duration = Duration::from_secs(60);
 /// `claude auth status` is cached this long (unless a refresh is asked for).
 const STATUS_TTL: Duration = Duration::from_secs(60);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
+/// Agent auth failures within this long of an automatic login start no other one.
+const AUTO_LOGIN_GAP: Duration = Duration::from_secs(120);
 /// Output kept from `claude auth login` (it prints a few lines).
 const OUTPUT_CAP: usize = 64 * 1024;
 const MAX_CODE_LEN: usize = 1024;
@@ -36,6 +44,17 @@ pub(crate) struct ClaudeAuthState {
     /// The last `claude auth status`, without `login`.
     cached: std::sync::Mutex<Option<(Instant, ClaudeAuthStatus)>>,
     flow: std::sync::Mutex<Option<FlowHandle>>,
+    /// Set by an agent's auth failure; cleared by a sign-in.
+    rejected: std::sync::Mutex<Option<Rejection>>,
+    /// When a login flow was last started automatically.
+    last_auto: std::sync::Mutex<Option<Instant>>,
+}
+
+struct Rejection {
+    message: String,
+    /// `login_expires_at` of the refused login (as last read). A different one later means
+    /// the host was signed in again some other way (at the machine).
+    expires_at: Option<String>,
 }
 
 struct FlowHandle {
@@ -104,6 +123,29 @@ pub fn parse_status(out: &[u8]) -> Result<ClaudeAuthStatus, String> {
     })
 }
 
+/// Apply what `claude auth status` does not know: a login past its `loginExpiresAt`, or one
+/// an agent saw refused (`rejected`), is not usable.
+pub fn effective_status(
+    mut s: ClaudeAuthStatus,
+    rejected: Option<&str>,
+    now: orochi_core::Timestamp,
+) -> ClaudeAuthStatus {
+    let expired = s
+        .login_expires_at
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .is_some_and(|t| t <= now);
+    if s.logged_in && expired {
+        s.logged_in = false;
+        s.rejected = Some("The login has expired.".into());
+    }
+    if let Some(m) = rejected {
+        s.logged_in = false;
+        s.rejected = Some(m.to_string());
+    }
+    s
+}
+
 /// A login code as pasted: trimmed, one token, printable ASCII, `<code>#<state>`. `claude`
 /// answers a code without both halves with "Invalid code" and keeps waiting, which would leave
 /// the flow stuck in `verifying`, so such a code is refused here.
@@ -161,16 +203,59 @@ impl AppState {
             .as_ref()
             .filter(|(at, _)| !refresh && at.elapsed() < STATUS_TTL)
             .map(|(_, s)| s.clone());
-        let mut status = match cached {
+        let status = match cached {
             Some(s) => s,
             None => {
                 let s = self.read_claude_auth().await;
                 *lock(&self.claude_auth.cached) = Some((Instant::now(), s.clone()));
+                let mut rej = lock(&self.claude_auth.rejected);
+                // Signed in again outside orochi: the refusal was about the old login.
+                if s.error.is_none()
+                    && rej
+                        .as_ref()
+                        .is_some_and(|r| r.expires_at != s.login_expires_at)
+                {
+                    *rej = None;
+                }
                 s
             }
         };
+        let rejected = lock(&self.claude_auth.rejected)
+            .as_ref()
+            .map(|r| r.message.clone());
+        let mut status = effective_status(status, rejected.as_deref(), orochi_core::now());
         status.login = self.current_login();
         status
+    }
+
+    /// An agent's turn failed to authenticate (`message`: claude's error). Report the login as
+    /// signed out and start a login flow, unless one is running or was started just now (a
+    /// refused login fails every task at once).
+    pub async fn claude_auth_rejected(self: &Arc<Self>, message: &str) {
+        // The expiry of the login that was refused, read fresh (a cached one may predate a
+        // sign-in at the machine, which would then clear the rejection at once).
+        lock(&self.claude_auth.cached).take();
+        let current = self.read_claude_auth().await;
+        *lock(&self.claude_auth.cached) = Some((Instant::now(), current.clone()));
+        *lock(&self.claude_auth.rejected) = Some(Rejection {
+            message: message.trim().chars().take(500).collect(),
+            expires_at: current.login_expires_at.clone(),
+        });
+        tracing::warn!(message, "claude login refused");
+        let busy = self.current_login().is_some_and(|f| !f.state.is_finished());
+        let recent = lock(&self.claude_auth.last_auto)
+            .replace(Instant::now())
+            .is_some_and(|at| at.elapsed() < AUTO_LOGIN_GAP);
+        if busy || recent {
+            self.publish_claude_auth(false).await;
+            return;
+        }
+        let console = current.auth_method.as_deref() == Some("console");
+        tracing::info!(console, "starting a claude login after an auth failure");
+        if let Err(e) = self.start_claude_login(console).await {
+            tracing::warn!(error = %e, "automatic claude login failed to start");
+            self.publish_claude_auth(false).await;
+        }
     }
 
     async fn read_claude_auth(&self) -> ClaudeAuthStatus {
@@ -405,6 +490,9 @@ async fn drive_login(
     tracing::info!(flow = %id, state = state_name(state_now), ?message, "claude login ended");
     let st = state.upgrade();
     if let Some(st) = &st {
+        if state_now == ClaudeLoginState::Succeeded {
+            *lock(&st.claude_auth.rejected) = None;
+        }
         // The stored login changed (or not): read it again before anyone waiting on the flow
         // sees it end, so their reply has the new status.
         st.claude_auth_status(true).await;
@@ -495,6 +583,33 @@ mod tests {
         assert_eq!(s.login_expires_at, None);
         assert!(parse_status(b"error: unknown command").is_err());
         assert!(parse_status(b"{}").is_err());
+    }
+
+    #[test]
+    fn expired_or_refused_logins_count_as_signed_out() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-23T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let at = |t: &str| ClaudeAuthStatus {
+            logged_in: true,
+            auth_method: Some("claude.ai".into()),
+            login_expires_at: Some(t.into()),
+            ..Default::default()
+        };
+        let live = effective_status(at("2026-12-21T22:30:30.785Z"), None, now);
+        assert!(live.logged_in);
+        assert_eq!(live.rejected, None);
+        let expired = effective_status(at("2026-11-23T11:59:59.000Z"), None, now);
+        assert!(!expired.logged_in);
+        assert!(expired.rejected.is_some());
+        let refused = effective_status(at("2026-12-21T22:30:30.785Z"), Some("Failed"), now);
+        assert!(!refused.logged_in);
+        assert_eq!(refused.rejected.as_deref(), Some("Failed"));
+        // No or unparseable expiry: trust `loggedIn`.
+        let mut none = at("x");
+        assert!(effective_status(none.clone(), None, now).logged_in);
+        none.login_expires_at = None;
+        assert!(effective_status(none, None, now).logged_in);
     }
 
     #[test]

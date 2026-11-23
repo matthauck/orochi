@@ -470,6 +470,9 @@ export interface ClaudeAuthStatus {
   checked_at?: string | null;
   /** `claude auth status` could not be run or parsed. */
   error?: string | null;
+  /** Why a login `claude auth status` calls signed in is not usable: an agent's request was
+   *  refused (claude's message), or it is past `login_expires_at`. `logged_in` is false then. */
+  rejected?: string | null;
   login?: ClaudeLoginFlow | null;
 }
 

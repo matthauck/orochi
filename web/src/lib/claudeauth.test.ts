@@ -13,6 +13,10 @@ describe('claude auth', () => {
     expect(claudeChip({ logged_in: false })?.tone).toBe('error');
     expect(claudeChip({ logged_in: false, error: 'boom' })?.text).toBe('Claude?');
     expect(claudeChip({ ...ok, login: flow('awaiting_code') })?.text).toBe('Claude sign-in');
+    const refused = { ...ok, logged_in: false, rejected: 'Failed to authenticate' };
+    expect(claudeChip(refused)?.text).toBe('Claude signed out');
+    expect(claudeChip(refused)?.tip).toContain('Failed to authenticate');
+    expect(claudeChip({ ...refused, login: flow('awaiting_code') })?.tone).toBe('error');
   });
 
   it('knows which flows are still running', () => {
@@ -27,5 +31,6 @@ describe('claude auth', () => {
     expect(accountLine({ logged_in: true, auth_method: 'none' })).toBe('Signed in.');
     expect(accountLine({ logged_in: false })).toBe('Not signed in.');
     expect(accountLine({ logged_in: false, error: 'x' })).toBe('Could not check: x');
+    expect(accountLine({ ...ok, logged_in: false, rejected: 'Expired.' })).toBe('The login of a@b.c (claude.ai) no longer works: Expired.');
   });
 });

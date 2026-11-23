@@ -34,6 +34,7 @@ exit 2
 
 struct Env {
     _tmp: tempfile::TempDir,
+    state: Arc<AppState>,
     bin: PathBuf,
     base: String,
     http: reqwest::Client,
@@ -72,9 +73,10 @@ async fn setup_with_bin(make_bin: bool) -> Env {
         TOKEN.to_string(),
         info,
     );
-    tokio::spawn(orochi_daemon::serve_tcp(state, listener));
+    tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
     Env {
         _tmp: tmp,
+        state,
         bin,
         base,
         http: reqwest::Client::new(),
@@ -206,6 +208,46 @@ async fn login_with_a_bad_then_a_good_code() {
     assert_eq!(st, 200, "{v}");
     assert!(v["login"].is_null(), "{v}");
     assert_eq!(v["logged_in"], true);
+}
+
+/// A subscription login past its time limit still reads as logged in; an agent's auth failure
+/// reports it signed out and starts a login flow by itself (once, however many tasks fail).
+#[tokio::test]
+async fn an_agent_auth_failure_starts_a_login() {
+    let e = setup_with_bin(true).await;
+    std::fs::write(e.dir().join("loggedin"), "").unwrap();
+    let (_, v) = e.req("GET", "/api/claude/auth", None).await;
+    assert_eq!(v["logged_in"], true, "{v}");
+    assert!(v["rejected"].is_null(), "{v}");
+
+    let msg = "Failed to authenticate: this login reached its time limit and cannot be renewed.";
+    e.state.claude_auth_rejected(msg).await;
+    let (_, v) = e.req("GET", "/api/claude/auth", None).await;
+    assert_eq!(v["logged_in"], false, "{v}");
+    assert_eq!(v["rejected"], msg);
+    assert_eq!(v["login"]["state"], "awaiting_code", "{v}");
+    assert_eq!(v["login"]["console"], false);
+    let id = v["login"]["id"].clone();
+    // A refresh still trusts the refusal over `claude auth status`.
+    let (_, v) = e.req("GET", "/api/claude/auth?refresh=true", None).await;
+    assert_eq!(v["logged_in"], false, "{v}");
+
+    // Another task failing does not replace the waiting flow.
+    e.state.claude_auth_rejected(msg).await;
+    let (_, v) = e.req("GET", "/api/claude/auth", None).await;
+    assert_eq!(v["login"]["id"], id, "{v}");
+
+    let (st, v) = e
+        .req(
+            "POST",
+            "/api/claude/auth/login/code",
+            Some(json!({"code": "good#code"})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["login"]["state"], "succeeded", "{v}");
+    assert_eq!(v["logged_in"], true, "{v}");
+    assert!(v["rejected"].is_null(), "{v}");
 }
 
 #[tokio::test]
