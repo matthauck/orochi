@@ -315,10 +315,21 @@ impl AppState {
                     o.changes_received += 1;
                     o.last_change_at = Some(now());
                 });
+                let pr = match c.number {
+                    Some(n) => format!("{}/{}#{n}", c.owner, c.repo),
+                    None => format!("{}/{}", c.owner, c.repo),
+                };
                 let Some((number, event)) = refetchable(&c) else {
-                    tracing::debug!(forge = %rt.cfg.id, kind = ?c.kind, "octobot: change ignored");
+                    let why = match c.kind {
+                        Kind::CommitComment | Kind::Push => "not visible on a PR",
+                        _ => "no PR number",
+                    };
+                    tracing::info!(forge = %rt.cfg.id, %pr, kind = ?c.kind, action = %c.action,
+                        "octobot change ignored: {why}");
                     return;
                 };
+                tracing::info!(forge = %rt.cfg.id, %pr, kind = ?c.kind, action = %c.action,
+                    "octobot change received");
                 self.queue_forge_refresh(
                     &rt.cfg.id,
                     Target {

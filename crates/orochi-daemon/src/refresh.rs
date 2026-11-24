@@ -200,16 +200,16 @@ impl AppState {
         let Some(rt) = self.forge_runtime(forge) else {
             return 0;
         };
-        if rt.cfg.is_excluded(&t.owner) {
-            tracing::debug!("refresh hint: owner excluded; ignored");
-            return 0;
-        }
-        let class = classify(&t.event, &t.action);
-        let involve = may_involve_me(&t.event, &t.action);
         let why = match t.action.as_str() {
             "" => format!("hint {}", t.event),
             a => format!("hint {}.{a}", t.event),
         };
+        if rt.cfg.is_excluded(&t.owner) {
+            tracing::info!(forge, owner = %t.owner, %why, "refresh hint ignored: owner excluded");
+            return 0;
+        }
+        let class = classify(&t.event, &t.action);
+        let involve = may_involve_me(&t.event, &t.action);
         let mut started = 0;
         for n in &t.numbers {
             Self::count_hint(&rt, |a| a.hints += 1);
@@ -217,10 +217,20 @@ impl AppState {
             if class == HintClass::Dirty {
                 Self::count_hint(&rt, |a| a.hints_ignored += 1);
             }
+            let label = pr.to_string();
             if self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false, &why) {
                 started += 1;
+                let quiet = rt.timing().refresh_quiet;
+                match class {
+                    HintClass::Refresh => tracing::info!(forge, pr = %label, %why,
+                        "refresh hint: refetch queued once the PR is quiet for {quiet:?}"),
+                    HintClass::Dirty => tracing::info!(forge, pr = %label, %why,
+                        "refresh hint: no refetch needed; the PR will be marked to refetch lazily"),
+                }
             } else {
                 Self::count_hint(&rt, |a| a.hints_coalesced += 1);
+                tracing::info!(forge, pr = %label, %why,
+                    "refresh hint coalesced into the PR's pending refresh");
             }
         }
         started
@@ -314,12 +324,16 @@ impl AppState {
                 return;
             }
         };
+        let forge = rt.cfg.id.as_str();
+        let why = p.why.as_str();
         let Some(row) = row else {
             // Not mirrored: only worth a (gated) full poll when it could become mine.
             if p.involve {
+                tracing::info!(forge, %pr, why,
+                    "refresh: PR not tracked but may now involve me; checking with a poll");
                 self.refresh_pr(&rt.cfg.id, pr).await;
             } else {
-                tracing::debug!(%pr, "refresh hint for an untracked PR dropped");
+                tracing::info!(forge, %pr, why, "refresh dropped: PR not tracked");
             }
             return;
         };
@@ -333,6 +347,10 @@ impl AppState {
         if !p.refresh || !live {
             if p.refresh {
                 Self::count_hint(rt, |a| a.hints_deferred += 1);
+                tracing::info!(forge, %pr, why,
+                    "refresh deferred: nothing depends on the PR now; marked to refetch lazily");
+            } else {
+                tracing::info!(forge, %pr, why, "refresh: PR marked to refetch lazily");
             }
             if let Err(e) = self.store.set_pr_dirty(&row.key(), true).await {
                 tracing::warn!(error = %e, "marking the PR dirty failed");
@@ -340,6 +358,7 @@ impl AppState {
             self.publish_dirty_count(rt).await;
             return;
         }
+        tracing::info!(forge, pr = %canon, why, "refresh: refetching the PR");
         self.refresh_pr(&rt.cfg.id, canon).await;
     }
 

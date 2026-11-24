@@ -968,6 +968,7 @@ impl AppState {
             .is_some_and(|c| c.poller.state.seen.contains_key(&pr));
         if !known && !direct {
             drop(conn);
+            tracing::info!(forge = forge_id, %pr, "refresh: the poller has not seen the PR; full poll instead");
             self.fallback_poll(&rt).await;
             return;
         }
@@ -1404,6 +1405,7 @@ impl AppState {
                 let v = serde_json::to_value(ev).map_err(ApiError::internal)?;
                 let kind = v["type"].as_str().unwrap_or("event").to_string();
                 self.store.append_forge_event(&key, &kind, &v).await?;
+                tracing::info!(forge = %forge_id, pr = %key, %kind, "forge event");
                 if !suppress_notify {
                     self.feed_rules(crate::rule_engine::ForgeNote {
                         key: key.clone(),
