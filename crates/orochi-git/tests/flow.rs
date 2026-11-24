@@ -307,6 +307,40 @@ async fn clean_release_without_force_and_watcher() {
         .is_some());
 }
 
+/// Directories made after the watch starts are watched too (Linux adds a watch per
+/// directory); symlink cycles and excluded `node_modules` are not walked.
+#[cfg(unix)]
+#[tokio::test]
+async fn watcher_follows_new_dirs_not_symlinks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let slot = tmp.path().join("slot");
+    std::fs::create_dir_all(slot.join("node_modules/.pnpm/a/node_modules")).unwrap();
+    // pnpm-style links pointing back up the tree.
+    std::os::unix::fs::symlink(&slot, slot.join("node_modules/.pnpm/a/node_modules/up")).unwrap();
+    std::os::unix::fs::symlink(&slot, slot.join("loop")).unwrap();
+
+    let mut w = watch_slot(&slot, &["node_modules".into()], Duration::from_millis(100)).unwrap();
+    std::fs::create_dir_all(slot.join("new/deeper")).unwrap();
+    // Let the creation tick settle, then change a file only the new directory's watch sees.
+    assert!(tokio::time::timeout(Duration::from_secs(5), w.changed())
+        .await
+        .unwrap()
+        .is_some());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while tokio::time::timeout(Duration::from_millis(300), w.changed())
+        .await
+        .is_ok()
+    {}
+    write(&slot.join("new/deeper/f.rs"), "x");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), w.changed())
+            .await
+            .unwrap()
+            .is_some(),
+        "a file in a directory made after the watch started must tick"
+    );
+}
+
 #[tokio::test]
 async fn prepare_slot_for_pr_checks_out_pull_head() {
     let tmp = tempfile::tempdir().unwrap();
