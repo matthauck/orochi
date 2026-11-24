@@ -6141,6 +6141,36 @@ async fn drain_steers_running_turns_only() {
     assert_eq!(e.fake.sent().len(), before + 1);
 }
 
+/// A rule message (a review, CI finishing) reaches a running turn at once, like a review
+/// comment, instead of waiting behind it.
+#[tokio::test]
+async fn rule_messages_are_steered_into_a_running_turn() {
+    let fake = FakeHarness::scripted(vec![running_turn()]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let task_id = TaskId(tid.clone());
+    wait_for("turn running", || async {
+        e.state
+            .session_handle(&task_id)
+            .is_some_and(|h| h.running())
+    })
+    .await;
+    let (queued, _) = e
+        .state
+        .send_message_automated(&task_id, "new review".into())
+        .await
+        .unwrap();
+    assert!(!queued);
+    assert!(e.fake.sent().iter().any(|s| s == "new review"));
+    let m = user_messages(&e, &tid).await;
+    assert!(
+        m.contains(&("new review".to_string(), false, true)),
+        "{m:?}"
+    );
+}
+
 #[tokio::test]
 async fn drain_holds_rule_messages_but_not_user_ones() {
     let e = setup().await;

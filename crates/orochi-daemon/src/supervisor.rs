@@ -442,15 +442,17 @@ impl AppState {
             .await
     }
 
-    /// A message orochi sends on its own (a rule firing), not one a user typed. While the daemon
-    /// is draining it never starts a turn: it is recorded as queued and held (also for an
-    /// idle session) and delivered once the drain ends or after the restart.
+    /// A message orochi sends on its own (a rule firing), not one a user typed. Like a review
+    /// comment it is steered into a running turn (and releases a `ci_status` wait), so an
+    /// agent hears about a new review or CI result while it is still working. While the daemon
+    /// is draining it is never steered and never starts a turn: it is recorded as queued and
+    /// held (also for an idle session) and delivered once the drain ends or after the restart.
     pub async fn send_message_automated(
         self: &Arc<Self>,
         task_id: &TaskId,
         text: String,
     ) -> ApiResult<(bool, TranscriptEntry)> {
-        self.send_message_inner(task_id, text, false, &[], Shown::default(), true)
+        self.send_message_inner(task_id, text, true, &[], Shown::default(), true)
             .await
     }
 
@@ -463,9 +465,13 @@ impl AppState {
         shown: Shown,
         hold_for_drain: bool,
     ) -> ApiResult<(bool, TranscriptEntry)> {
+        // While draining, an automated message is held, never written into the running turn
+        // (which is busy wrapping up for the restart).
+        let held_for_drain = hold_for_drain && self.is_draining();
+        let steer = steer && !held_for_drain;
         // An agent held in a `ci_status` wait cannot read anything until it returns: a message
-        // a user types is steered to it right away and releases the wait, so it can answer.
-        let ci_wait = if hold_for_drain {
+        // is steered to it right away and releases the wait, so it can answer.
+        let ci_wait = if held_for_drain {
             None
         } else {
             lock(&self.ci_waits).get(task_id).cloned()
