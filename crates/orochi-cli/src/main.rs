@@ -180,6 +180,13 @@ enum Command {
     /// report its end-of-turn status (the `set_status` tool, or a trailing `orochi-status:` line)
     /// when it forgot. No-op outside orochi sessions.
     HookStopStatus,
+    /// Runs a worktree's own `.claude/settings.json` hooks for a session that started at the
+    /// clone root and entered the worktree (installed in the clone root's
+    /// `.claude/settings.local.json`). No-op elsewhere.
+    HookRepo {
+        /// Hook event name (`PreToolUse`, `Stop`, ...).
+        event: String,
+    },
     /// `WorktreeCreate` / `WorktreeRemove` hook (installed in each clone's
     /// `.claude/settings.local.json`): `create` prints the path of a pooled worktree for the
     /// session; `remove` releases it unless it holds work.
@@ -537,6 +544,7 @@ fn main() -> ExitCode {
             | Command::HookPermission { .. }
             | Command::HookWorktree { .. }
             | Command::HookStopStatus
+            | Command::HookRepo { .. }
             | Command::Tui { .. }
     );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -598,6 +606,7 @@ fn uses_profile(c: &Command) -> bool {
             | Command::HookPreToolUse { .. }
             | Command::HookWorktree { .. }
             | Command::HookStopStatus
+            | Command::HookRepo { .. }
             | Command::Init
             | Command::Doctor
             | Command::Service { .. }
@@ -704,6 +713,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         } => orochi_daemon::mcp_approve(session, daemon, &token_file).await,
         Command::HookStopStatus => {
             orochi_daemon::hook_stop_status();
+            Ok(())
+        }
+        Command::HookRepo { event } => {
+            let code = orochi_daemon::hook_repo(&event).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
             Ok(())
         }
         Command::HookPermission {

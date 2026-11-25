@@ -1068,7 +1068,11 @@ impl AppState {
         if let Err(e) = exclude_local_settings(&repo.bare_path) {
             tracing::warn!(repo = %repo.name, error = %e, "could not update info/exclude");
         }
-        if let Err(e) = merge_hooks(clone, &self.clone_hooks()) {
+        let mut hooks = self.clone_hooks();
+        if clone == repo.root_path {
+            add_repo_hook_dispatch(&mut hooks, &repo.root_path);
+        }
+        if let Err(e) = merge_hooks(clone, &hooks) {
             tracing::warn!(path = %clone.display(), error = %e, "could not install worktree hooks");
         }
     }
@@ -1206,12 +1210,44 @@ pub(crate) fn exclude_local_settings(bare: &std::path::Path) -> std::io::Result<
     std::fs::write(&path, next)
 }
 
+/// At the clone root, add `orochi hook-repo <event>` for every hook event the default branch's
+/// `.claude/settings.json` (as checked out in `wt/main`) uses, so a session started at the root
+/// still runs the repo's own hooks once it enters a worktree (see [`crate::repo_hooks`]).
+fn add_repo_hook_dispatch(hooks: &mut serde_json::Value, root: &std::path::Path) {
+    let main = orochi_git::main_path(&root.join("wt"));
+    let Some(settings) = crate::repo_hooks::read_project_settings(&main) else {
+        return;
+    };
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "orochi".into());
+    let Some(obj) = hooks.as_object_mut() else {
+        return;
+    };
+    for event in crate::repo_hooks::events_in(&settings) {
+        if event == "WorktreeCreate" || event == "WorktreeRemove" {
+            continue; // orochi's own pool handles these at the root
+        }
+        let group = serde_json::json!({"hooks": [{"type": "command",
+            "timeout": crate::repo_hooks::DISPATCH_TIMEOUT_SECS,
+            "command": format!("{} {} {}", sh_quote(&exe), crate::repo_hooks::HOOK_MARKER, sh_quote(&event))}]});
+        match obj.get_mut(&event).and_then(|v| v.as_array_mut()) {
+            Some(list) => list.push(group),
+            None => {
+                obj.insert(event, serde_json::json!([group]));
+            }
+        }
+    }
+}
+
 /// Is this hook group one orochi installed (its command runs an orochi hook subcommand)?
 fn is_orochi_group(group: &serde_json::Value) -> bool {
     group["hooks"].as_array().is_some_and(|hs| {
         hs.iter().any(|h| {
             h["command"].as_str().is_some_and(|c| {
-                c.contains(crate::stop_hook::HOOK_MARKER) || c.contains("hook-worktree")
+                c.contains(crate::stop_hook::HOOK_MARKER)
+                    || c.contains("hook-worktree")
+                    || c.contains(crate::repo_hooks::HOOK_MARKER)
             })
         })
     })
@@ -1382,6 +1418,33 @@ fn requested_branch(task: &Task, name: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_root_dispatches_the_repo_hook_events() {
+        let root = tempfile::tempdir().unwrap();
+        let main = orochi_git::main_path(&root.path().join("wt"));
+        std::fs::create_dir_all(main.join(".claude")).unwrap();
+        let repo = serde_json::json!({"hooks": {
+            "PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "fmt"}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "lint"}]}],
+            "WorktreeCreate": [{"hooks": [{"type": "command", "command": "theirs"}]}],
+        }});
+        std::fs::write(main.join(".claude/settings.json"), repo.to_string()).unwrap();
+        let stop = serde_json::json!([{"hooks": [{"command": "orochi hook-stop-status"}]}]);
+        let mut hooks = serde_json::json!({"Stop": stop, "WorktreeCreate": []});
+        add_repo_hook_dispatch(&mut hooks, root.path());
+        let cmd = |e: &str, i: usize| {
+            hooks[e][i]["hooks"][0]["command"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        };
+        assert!(cmd("PostToolUse", 0).ends_with("hook-repo PostToolUse"));
+        assert!(cmd("Stop", 0).contains("hook-stop-status"));
+        assert!(cmd("Stop", 1).ends_with("hook-repo Stop"));
+        assert_eq!(hooks["WorktreeCreate"], serde_json::json!([]));
+        assert!(is_orochi_group(&hooks["PostToolUse"][0]));
+    }
 
     #[test]
     fn merge_hooks_keeps_other_settings_and_is_idempotent() {
