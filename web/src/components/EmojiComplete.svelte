@@ -100,7 +100,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <li id={`${uid}-opt-${i}`} role="option" aria-selected={i === sel} class:sel={i === sel}
         onmousedown={(e) => e.preventDefault()} onclick={() => accept(i)} onmousemove={() => (sel = i)}>
-        <span class="glyph" aria-hidden="true">{it.emoji}</span>
+        <span class="glyph" aria-hidden="true">{#if it.img}<img class="emoji-img" src={it.img} alt="" />{:else}{it.emoji}{/if}</span>
         <span class="nm">:{#each [...it.name] as ch, ci}{#if it.indices.includes(ci)}<b>{ch}</b>{:else}{ch}{/if}{/each}:</span>
       </li>
     {/each}

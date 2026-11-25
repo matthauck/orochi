@@ -251,3 +251,6 @@ kbd {
 @media (hover: none) and (pointer: coarse) {
   kbd:not(.md kbd) { display: none; }
 }
+
+/* Image emoji (`:shipit:`): sized like a glyph in the surrounding text. */
+.emoji-img { height: 1.25em; width: auto; vertical-align: -0.25em; display: inline-block; }

@@ -1,6 +1,7 @@
 // Slack-style `:shortcode:` emoji: rendering them in messages, and the `:word` autocomplete in
 // the message box. A curated set of the common Slack/GitHub names (not all of Unicode). Pure.
 import { fuzzyMatch } from './fuzzy';
+import shipitPng from '../assets/shipit.png';
 
 /** Shortcode (without colons) -> emoji. Aliases share a glyph; the first name is the main one. */
 const TABLE: Array<[string, string]> = [
@@ -49,7 +50,7 @@ const TABLE: Array<[string, string]> = [
   ['key', '🔑'], ['hourglass', '⌛'], ['hourglass_flowing_sand', '⏳'], ['stopwatch', '⏱️'], ['alarm_clock', '⏰'],
   ['calendar', '📆'], ['date', '📅'],
   // work & tools
-  ['shipit squirrel', '🐿️'], ['rocket', '🚀'], ['ship', '🚢'], ['package', '📦'], ['bug', '🐛'],
+  ['squirrel chipmunk', '🐿️'], ['rocket', '🚀'], ['ship', '🚢'], ['package', '📦'], ['bug', '🐛'],
   ['beetle lady_beetle', '🐞'], ['wrench', '🔧'], ['hammer', '🔨'], ['hammer_and_wrench', '🛠️'], ['gear', '⚙️'],
   ['nut_and_bolt', '🔩'], ['toolbox', '🧰'], ['construction', '🚧'], ['rotating_light', '🚨'], ['traffic_light vertical_traffic_light', '🚦'],
   ['memo pencil', '📝'], ['pencil2', '✏️'], ['clipboard', '📋'], ['bookmark', '🔖'], ['books', '📚'], ['book open_book', '📖'],
@@ -84,9 +85,14 @@ const TABLE: Array<[string, string]> = [
   ['superhero', '🦸'], ['detective sleuth_or_spy', '🕵️'], ['construction_worker', '👷'], ['technologist', '🧑‍💻'],
 ];
 
+/** Image emoji (no Unicode glyph): shortcode -> image URL. `:shipit:` is GitHub's squirrel. */
+const IMAGES: Record<string, string> = { shipit: shipitPng };
+
 const BY_NAME = new Map<string, string>();
 /** Main name per glyph, in table order (for the autocomplete list). */
-const NAMES: Array<{ name: string; emoji: string; aliases: string[] }> = [];
+const NAMES: Array<{ name: string; emoji: string; img?: string; aliases: string[] }> = Object.entries(IMAGES).map(
+  ([name, img]) => ({ name, emoji: `:${name}:`, img, aliases: [] }),
+);
 for (const [names, emoji] of TABLE) {
   const all = names.split(' ');
   for (const n of all) if (!BY_NAME.has(n)) BY_NAME.set(n, emoji);
@@ -101,6 +107,29 @@ export function emojify(text: string): string {
   if (!text.includes(':')) return text;
   return text.replace(/:([a-z0-9_+-]+):/gi, (m, name: string) => emojiFor(name) ?? m);
 }
+
+/** The image of an image emoji shortcode (without colons), if it is one. */
+export const emojiImage = (name: string): string | undefined =>
+  Object.hasOwn(IMAGES, name.toLowerCase()) ? IMAGES[name.toLowerCase()] : undefined;
+
+/** Text split around image emoji shortcodes (the rest emojified), for rendering as nodes. */
+export function emojiParts(text: string): Array<{ text: string } | { img: string; name: string }> {
+  const out: Array<{ text: string } | { img: string; name: string }> = [];
+  let last = 0;
+  for (const m of text.matchAll(/:([a-z0-9_+-]+):/gi)) {
+    const img = emojiImage(m[1]);
+    if (!img) continue;
+    if (m.index > last) out.push({ text: emojify(text.slice(last, m.index)) });
+    out.push({ img, name: m[1].toLowerCase() });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ text: emojify(text.slice(last)) });
+  return out;
+}
+
+/** `<img>` HTML for an image emoji (for the markdown renderer). */
+export const emojiImgHtml = (img: string, name: string): string =>
+  `<img class="emoji-img" src="${img}" alt=":${name}:" title=":${name}:">`;
 
 export interface EmojiTrigger {
   /** Index of the `:`. */
@@ -126,7 +155,9 @@ export function emojiTrigger(text: string, caret: number): EmojiTrigger | null {
 
 export interface EmojiItem {
   name: string;
+  /** The glyph, or the `:shortcode:` text of an image emoji. */
   emoji: string;
+  img?: string;
   indices: number[];
 }
 
@@ -139,7 +170,7 @@ export function filterEmoji(query: string, limit = 8): EmojiItem[] {
     for (const name of [n.name, ...n.aliases]) {
       const prefix = name.startsWith(q);
       const m = prefix ? { score: 1000 - name.length, indices: [...q].map((_, k) => k) } : fuzzyMatch(q, name);
-      if (m && (!best || m.score > best.score)) best = { item: { name, emoji: n.emoji, indices: m.indices }, score: m.score };
+      if (m && (!best || m.score > best.score)) best = { item: { name, emoji: n.emoji, img: n.img, indices: m.indices }, score: m.score };
     }
     if (best) scored.push({ ...best, order });
   });

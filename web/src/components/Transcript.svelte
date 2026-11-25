@@ -6,7 +6,7 @@
   import AttachmentFile from './AttachmentFile.svelte';
   import { isInlineImage } from '../lib/attachments';
   import { splitFences } from '../lib/usertext';
-  import { emojify } from '../lib/emoji';
+  import { emojiParts } from '../lib/emoji';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
   import { decide, killShell, openClaudeLogin, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
@@ -143,7 +143,7 @@
     <i></i><span class="slabel">{s.label || 'status'}</span>{#if s.reason}<span class="sreason">{s.reason}</span>{/if}{#if failed !== null}<span class="sbad">failed</span>{/if}
   </div>
 {/snippet}
-{#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{emojify(part.text)}{/if}{/each}{/if}{/each}{/snippet}
+{#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{#each emojiParts(part.text) as ep}{#if 'img' in ep}<img class="emoji-img" src={ep.img} alt={`:${ep.name}:`} title={`:${ep.name}:`} />{:else}{ep.text}{/if}{/each}{/if}{/each}{/if}{/each}{/snippet}
 
 <div class="wrap">
   <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll} onwheel={release}>

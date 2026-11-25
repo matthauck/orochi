@@ -1,4 +1,4 @@
-import { emojify } from './emoji';
+import { emojiImage, emojiImgHtml, emojify } from './emoji';
 
 export function relTime(ts: string | null | undefined, now = Date.now()): string {
   if (!ts) return '';
@@ -196,6 +196,10 @@ function span(s: string): string {
   );
   t = t.replace(/(^|[\s(])(https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g, (_, pre: string, url: string) => pre + anchor(url, url));
   // Slack-style `:shortcode:` emoji (code spans and links are already held out).
+  t = t.replace(/:([a-z0-9_+-]+):/gi, (m: string, name: string) => {
+    const img = emojiImage(name);
+    return img ? hold(emojiImgHtml(img, name.toLowerCase())) : m;
+  });
   t = escapeHtml(emojify(t))
     .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a?: string, b?: string) => `<strong>${a ?? b}</strong>`)
     .replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, '$1<em>$2</em>')
