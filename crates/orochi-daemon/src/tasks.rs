@@ -128,10 +128,9 @@ impl AppState {
             }
         }
         let settings = self.validate_task_settings(&req.settings)?;
-        let title = req
-            .title
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| derive_title(&req.prompt));
+        let given = req.title.filter(|t| !t.trim().is_empty());
+        let named = given.is_some();
+        let title = given.unwrap_or_else(|| derive_title(&req.prompt));
         let mut new = NewTask::new(
             req.repo_id.clone(),
             title,
@@ -143,6 +142,9 @@ impl AppState {
         new.model = settings.model;
         new.effort = settings.effort;
         let task = self.store.create_task(&new).await?;
+        if !named {
+            self.auto_title(&task, &req.prompt);
+        }
         // Held from here (the task becomes visible below) until its session has been spawned.
         let activation = self.begin_activation(&task.id);
         // Review and PR tasks check out a PR head, so they need a slot of their own now; others

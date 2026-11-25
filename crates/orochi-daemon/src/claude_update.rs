@@ -14,8 +14,6 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub(crate) struct UpdateState {
-    /// Set by the real daemon ([`crate::run`]); tests leave it off.
-    enabled: AtomicBool,
     running: AtomicBool,
     last: Mutex<Option<Instant>>,
 }
@@ -26,16 +24,17 @@ fn due(last: Option<Instant>, now: Instant) -> bool {
 }
 
 impl AppState {
-    /// Allow [`Self::maybe_update_claude`] to run (only the real daemon does).
-    pub(crate) fn enable_claude_updates(&self) {
-        self.claude_update.enabled.store(true, Ordering::SeqCst);
+    /// Allow side jobs that run the real `claude` CLI (`claude update`, auto titles); only the
+    /// real daemon ([`crate::run`]) does, so tests never run it.
+    pub(crate) fn enable_claude_side_jobs(&self) {
+        self.claude_side_jobs.store(true, Ordering::SeqCst);
     }
 
     /// Run `claude update` in the background if updates are on, no session is live, none ran
     /// in the last [`MIN_GAP`] and none is running. `why` is for the log.
     pub(crate) fn maybe_update_claude(self: &Arc<Self>, why: &'static str) {
         let u = &self.claude_update;
-        if !u.enabled.load(Ordering::SeqCst)
+        if !self.claude_side_jobs.load(Ordering::SeqCst)
             || !self.config().claude_auto_update
             || self.shutting_down.load(Ordering::SeqCst)
             || !lock(&self.sessions).is_empty()

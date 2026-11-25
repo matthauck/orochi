@@ -179,9 +179,11 @@ pub struct AppState {
     /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
     /// ([`crate::ci_status`]).
     pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
-    /// `claude update` bookkeeping ([`crate::claude_update`]); off until the real daemon
-    /// enables it, so tests never run the real binary.
+    /// `claude update` bookkeeping ([`crate::claude_update`]).
     pub(crate) claude_update: crate::claude_update::UpdateState,
+    /// Side jobs may run the real `claude` CLI (updates, auto titles): only the real daemon
+    /// turns this on, so tests never run the binary.
+    pub(crate) claude_side_jobs: AtomicBool,
     pub shutting_down: AtomicBool,
     /// Flips to `true` when the servers should stop (closes WebSockets).
     pub shutdown: watch::Sender<bool>,
@@ -234,6 +236,7 @@ impl AppState {
             webhook_pending: Mutex::new(Default::default()),
             ci_waits: Mutex::new(Default::default()),
             claude_update: Default::default(),
+            claude_side_jobs: AtomicBool::new(false),
             task_commands: Mutex::new(HashMap::new()),
             claude_config_dir: Mutex::new(None),
             repo_commands: Mutex::new(HashMap::new()),

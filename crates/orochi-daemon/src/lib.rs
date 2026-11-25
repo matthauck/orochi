@@ -5,6 +5,7 @@ pub mod api;
 mod archive;
 mod attachments;
 pub mod auth;
+mod auto_title;
 mod branches;
 pub mod bus;
 mod ci_status;
@@ -391,7 +392,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ),
     }
     let state = AppState::new(config, store, harness, info);
-    state.enable_claude_updates();
+    state.enable_claude_side_jobs();
     state.maybe_update_claude("daemon start");
     auth::write_token(&agent_token_path, &state.agent_token()).context("agent token file")?;
     {

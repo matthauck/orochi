@@ -28,6 +28,11 @@ pub struct Config {
     /// Run `claude update` when the daemon starts and when its last session ends (never while a
     /// session runs; at most every few hours).
     pub claude_auto_update: bool,
+    /// Name a task from its first message with a one-shot model call (`auto_title_model`) when
+    /// no title was given. Nothing of that call is kept (no session history).
+    pub auto_title: bool,
+    /// Model for [`Config::auto_title`] (a `claude --model` value).
+    pub auto_title_model: String,
     /// Default harness for new sessions: `claude` (headless stream-json) or `claude-tmux`
     /// (interactive claude in a tmux session). Overridden per task kind by `harnesses`, per repo
     /// by `.orochi/repo.toml` `default_harness`, and per task at creation.
@@ -501,6 +506,8 @@ impl Default for Config {
             idle_reap_minutes: 30,
             claude_bin: "claude".into(),
             claude_auto_update: true,
+            auto_title: true,
+            auto_title_model: "haiku".into(),
             default_harness: "claude".into(),
             harnesses: BTreeMap::new(),
             tmux_bin: "tmux".into(),
