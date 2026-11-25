@@ -222,7 +222,7 @@ impl AppState {
         }
     }
 
-    async fn mirrored_pr(&self, key: &PrKey) -> ApiResult<Option<PrDetail>> {
+    pub(crate) async fn mirrored_pr(&self, key: &PrKey) -> ApiResult<Option<PrDetail>> {
         // The lookup ignores the case of owner and repo (the task's repo name may differ from
         // the forge's), so the stored key may not equal `key`.
         let m = self.store.pr_details(Some(key)).await?;

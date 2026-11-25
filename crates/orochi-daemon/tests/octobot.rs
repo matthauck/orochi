@@ -148,6 +148,11 @@ async fn setup_full(cfg: ForgeConfig, loop_: bool, window: Duration, rules: Opti
         refresh_quiet: Duration::from_millis(100),
         refresh_max_wait: Duration::from_millis(400),
         resync_min_gap: Duration::ZERO,
+        check_followups: [
+            Duration::from_millis(600),
+            Duration::from_millis(1200),
+            Duration::from_millis(1800),
+        ],
     });
     let (tx, rx) = mpsc::unbounded_channel();
     let rx = Arc::new(Mutex::new(Some(rx)));
@@ -587,6 +592,64 @@ async fn a_push_to_an_approved_pr_is_checked_again_for_dismissed_approvals() {
         e.review_state(1).await == ReviewDecision::None
     })
     .await;
+}
+
+/// Failed checks of the stored detail of acme/r#n.
+async fn stored_failed(e: &Env, n: u64) -> u64 {
+    let key = PrKey::new(&e.rt.cfg.id, "acme", "r", n);
+    let m = e.state.store.pr_details(Some(&key)).await.unwrap();
+    m.values()
+        .next()
+        .and_then(|v| v["checks"]["failed"].as_u64())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_failed_run_hint_read_too_early_is_followed_up_until_it_shows() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    let mut d = pr("acme", 1);
+    d.checks.total = 2;
+    d.checks.pending = 2;
+    d.checks.conclusion = orochi_forge::ChecksConclusion::Pending;
+    e.forge.inner.set_pr(d);
+    e.state.poll_forge(&e.rt).await;
+    let details = e.details();
+    // The hint arrives, but GitHub does not show the failed run yet when it is refetched.
+    e.change_action("acme", 1, Kind::CheckRun, "completed");
+    wait_for("hint refresh", || async { e.details() == details + 1 }).await;
+    assert_eq!(stored_failed(&e, 1).await, 0);
+    e.forge.inner.update_pr(&PrRef::new("acme", "r", 1), |d| {
+        d.checks.pending = 1;
+        d.checks.failed = 1;
+        d.checks.failed_names = vec!["lint".into()];
+    });
+    // No other hint comes: the follow-up catches it.
+    wait_for("failure mirrored", || async {
+        stored_failed(&e, 1).await == 1
+    })
+    .await;
+    let n = e.details();
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(e.details(), n, "no more refetches once it shows");
+}
+
+#[tokio::test]
+async fn a_failed_run_hint_that_reads_the_result_costs_no_follow_up() {
+    let e = setup(octobot_cfg(0, 3600, &[]), false, Duration::from_secs(30)).await;
+    let mut d = pr("acme", 1);
+    d.checks.total = 2;
+    d.checks.pending = 2;
+    e.forge.inner.set_pr(d);
+    e.state.poll_forge(&e.rt).await;
+    let details = e.details();
+    e.forge.inner.update_pr(&PrRef::new("acme", "r", 1), |d| {
+        d.checks.pending = 1;
+        d.checks.failed = 1;
+    });
+    e.change_action("acme", 1, Kind::CheckRun, "completed");
+    wait_for("hint refresh", || async { e.details() == details + 1 }).await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(e.details(), details + 1);
 }
 
 #[tokio::test]

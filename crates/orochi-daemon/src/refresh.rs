@@ -218,6 +218,9 @@ impl AppState {
                 Self::count_hint(&rt, |a| a.hints_ignored += 1);
             }
             let label = pr.to_string();
+            if t.event == "check_run" && t.action == "completed" {
+                self.verify_check_hint(&rt, pr.clone());
+            }
             if self.enqueue(&rt, pr, class == HintClass::Refresh, involve, false, &why) {
                 started += 1;
                 let quiet = rt.timing().refresh_quiet;
@@ -234,6 +237,50 @@ impl AppState {
             }
         }
         started
+    }
+
+    /// A check run of `pr` completed: make sure the mirror ends up showing it. The hint's
+    /// refetch can read GitHub before the run's result is visible, and no further hint comes
+    /// until something else changes (octobot hints only failed runs and whole suites), so a
+    /// `ci_status` wait could sit on a failure for the rest of the suite. At each of
+    /// [`crate::forge::Timing::check_followups`], if the stored checks still show no more
+    /// completed runs than at the hint, refetch once more. Driven by the hint, not a poll: it
+    /// stops as soon as the result shows, and after the last follow-up.
+    fn verify_check_hint(self: &Arc<Self>, rt: &Arc<ForgeRuntime>, pr: PrRef) {
+        let state = self.clone();
+        let rt = rt.clone();
+        let mut stop = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            let key = PrKey::new(&rt.cfg.id, &pr.owner, &pr.repo, pr.number);
+            let Some(before) = state.completed_checks(&key).await else {
+                return; // Not mirrored: nothing waits on it.
+            };
+            let start = Instant::now();
+            for at in rt.timing().check_followups {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(start + at) => {}
+                    _ = stop.wait_for(|v| *v) => return,
+                    _ = rt.retired() => return,
+                }
+                // Done once the run shows, or a new push replaced the commit it ran on.
+                match state.completed_checks(&key).await {
+                    Some((sha, n)) if sha == before.0 && n <= before.1 => {}
+                    _ => return,
+                }
+                tracing::info!(forge = %rt.cfg.id, %pr, after = ?at,
+                    "check run hint: the mirror does not show it yet; refetching");
+                state.enqueue(&rt, pr.clone(), true, false, true, "check run follow-up");
+            }
+        });
+    }
+
+    /// Completed (not pending) checks of the stored detail of `key`; `None` if not mirrored.
+    async fn completed_checks(&self, key: &PrKey) -> Option<(String, u32)> {
+        let d = self.mirrored_pr(key).await.ok()??;
+        Some((
+            d.head_sha.clone(),
+            d.checks.total.saturating_sub(d.checks.pending),
+        ))
     }
 
     /// Re-check a PR after `delay` even if no hint arrives (state GitHub may change a moment

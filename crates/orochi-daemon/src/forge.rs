@@ -67,6 +67,11 @@ pub struct Timing {
     pub refresh_max_wait: Duration,
     /// At most one full resync (refetching every PR that matters) per this window.
     pub resync_min_gap: Duration,
+    /// After a "check run completed" hint, when (from the hint) to check that the mirror shows
+    /// it: a refetch that read GitHub too early would otherwise wait for the next hint, which
+    /// for a failed run in a long suite is its completion, minutes later. Each check that
+    /// still finds no new completed run refetches once more.
+    pub check_followups: [Duration; 3],
 }
 
 impl Default for Timing {
@@ -77,6 +82,11 @@ impl Default for Timing {
             refresh_quiet: Duration::from_secs(15),
             refresh_max_wait: Duration::from_secs(60),
             resync_min_gap: Duration::from_secs(600),
+            check_followups: [
+                Duration::from_secs(30),
+                Duration::from_secs(75),
+                Duration::from_secs(150),
+            ],
         }
     }
 }
