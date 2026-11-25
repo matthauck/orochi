@@ -164,6 +164,17 @@ fn map_update(u: Raw) -> Option<Update> {
     }
 }
 
+/// The kinds octobot sends us (it sends nothing else): only those that name a PR orochi
+/// refetches. Pushes arrive as `pull_request`/`synchronize`; commit comments are not PR-visible.
+const SUBSCRIBED: &[RawKind] = &[
+    RawKind::PullRequest,
+    RawKind::PullRequestReview,
+    RawKind::PullRequestReviewComment,
+    RawKind::IssueComment,
+    RawKind::CheckRun,
+    RawKind::CheckSuite,
+];
+
 /// Subscribe and stay subscribed. Must be called inside a tokio runtime (the client spawns its
 /// reconnect loop). Dropping the stream stops it.
 pub fn subscribe(s: Settings) -> Result<impl Stream<Item = Update> + Send + Unpin, OctobotError> {
@@ -179,13 +190,7 @@ pub fn subscribe(s: Settings) -> Result<impl Stream<Item = Update> + Send + Unpi
         client::Config {
             endpoint: uri.to_string(),
             username: s.username,
-            // Only kinds that name a PR orochi refetches; pushes arrive as pull_request/synchronize.
-            kinds: vec![
-                RawKind::PullRequest,
-                RawKind::PullRequestReview,
-                RawKind::PullRequestReviewComment,
-                RawKind::IssueComment,
-            ],
+            kinds: SUBSCRIBED.to_vec(),
         },
         signer,
     );
@@ -203,6 +208,23 @@ mod tests {
         for bad in ["", "org", "/repo", "org/", "a/b/c"] {
             assert_eq!(split_repo(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn subscribes_to_every_pr_kind() {
+        // Anything mapped but left out here is silently never delivered.
+        let mut got: Vec<Kind> = SUBSCRIBED.iter().map(|k| map_kind(*k)).collect();
+        got.sort_by_key(|k| format!("{k:?}"));
+        let mut want = vec![
+            Kind::PullRequest,
+            Kind::PullRequestReview,
+            Kind::PullRequestReviewComment,
+            Kind::IssueComment,
+            Kind::CheckRun,
+            Kind::CheckSuite,
+        ];
+        want.sort_by_key(|k| format!("{k:?}"));
+        assert_eq!(got, want);
     }
 
     #[test]
