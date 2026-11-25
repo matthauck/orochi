@@ -873,15 +873,27 @@ async fn builtin_respond_rule_batches_reviews_into_one_slash_command() {
         [format!("/respond-pr {PR_URL}")]
     );
 
-    // An approval alone does not trigger it.
+    // A bare approval (no body, no inline comments) does not trigger it.
     e.forge.update_pr(&key, |d| {
-        d.reviews
-            .push(review_by(14, "carol", orochi_forge::ReviewState::Approved));
+        let mut r = review_by(14, "carol", orochi_forge::ReviewState::Approved);
+        r.body = String::new();
+        d.reviews.push(r);
         d.updated_at = Utc::now();
     });
     e.poll().await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(e.firings().await.len(), 2);
+    // An approval with a nit does.
+    e.forge.update_pr(&key, |d| {
+        d.reviews
+            .push(review_by(15, "dave", orochi_forge::ReviewState::Approved));
+        d.updated_at = Utc::now();
+    });
+    e.poll().await;
+    wait_for("approval with feedback fires", || async {
+        e.firings().await.len() == 3
+    })
+    .await;
 }
 
 #[tokio::test]

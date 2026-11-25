@@ -276,7 +276,8 @@ impl AppState {
                 agent_status,
             };
             if let Some(clause) = r.when.mismatch(&ctx) {
-                tracing::info!(rule = %r.name, %pr, event = name, clause,
+                let got = crate::rules::Matchers::clause_value(clause, &ctx);
+                tracing::info!(rule = %r.name, %pr, event = name, clause, got = %got,
                     role = ?n.role, agent_status = ?agent_status.map(|s| s.as_str()),
                     "rule not applied: its `when.{clause}` did not match");
                 continue;

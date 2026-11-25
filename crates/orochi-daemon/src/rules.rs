@@ -3,7 +3,7 @@
 //! `rule_engine.rs`.
 
 use orochi_core::{AgentStatus, PersonTag, PrRole, TaskKind};
-use orochi_forge::{ForgeEvent, PrDetail};
+use orochi_forge::{ForgeEvent, PrDetail, ReviewState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -110,6 +110,10 @@ pub struct Matchers {
     /// action would act on ended its last turn with. No such task, or one without a status,
     /// never matches.
     pub agent_status: Option<Any>,
+    /// `ReviewSubmitted`: whether the review gives me something to respond to: it requests
+    /// changes, or has a body or inline comments (an approval with nits counts). Other events
+    /// never match while it is set.
+    pub feedback: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -427,8 +431,64 @@ impl Matchers {
                 _ => return Some("agent_status"),
             }
         }
+        if let Some(want) = self.feedback {
+            if review_feedback(c.event, c.detail) != Some(want) {
+                return Some("feedback");
+            }
+        }
         None
     }
+
+    /// What the event had for `clause` (for the log line of a rule that did not match).
+    pub fn clause_value(clause: &str, c: &MatchCtx<'_>) -> String {
+        match clause {
+            "author_tag" => c
+                .author_tags
+                .iter()
+                .map(snake)
+                .collect::<Vec<_>>()
+                .join(","),
+            "repo" => c.detail.pr.full_repo(),
+            "role" => snake(&c.role),
+            "state" => event_state(c.event, c.detail),
+            "conclusion" => event_conclusion(c.event, c.detail),
+            "author" => c.detail.author.clone(),
+            "actor" => event_actor(c.event).unwrap_or("").to_string(),
+            "agent_status" => c
+                .agent_status
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_else(|| "none".into()),
+            "feedback" => review_feedback(c.event, c.detail)
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "not a review".into()),
+            _ => String::new(),
+        }
+    }
+}
+
+/// For a `ReviewSubmitted`, whether the review asks for something (see [`Matchers::feedback`]);
+/// `None` for other events.
+fn review_feedback(ev: &ForgeEvent, d: &PrDetail) -> Option<bool> {
+    let ForgeEvent::ReviewSubmitted {
+        state, review_id, ..
+    } = ev
+    else {
+        return None;
+    };
+    if *state == ReviewState::ChangesRequested {
+        return Some(true);
+    }
+    let body = d
+        .reviews
+        .iter()
+        .find(|r| r.id == *review_id)
+        .is_some_and(|r| !r.body.trim().is_empty());
+    let inline = d
+        .threads
+        .iter()
+        .flat_map(|t| &t.comments)
+        .any(|c| c.review_id == Some(*review_id));
+    Some(body || inline)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -704,10 +764,10 @@ pub fn builtin_rules(
             "ReviewSubmitted",
             Matchers {
                 role: any(&["author"]),
-                state: any(&["changes_requested", "commented"]),
+                feedback: Some(true),
                 ..Default::default()
             },
-            serde_json::json!({"role": "author", "state": ["changes_requested", "commented"]}),
+            serde_json::json!({"role": "author", "feedback": true}),
             &cmds.respond,
             TaskKind::Work,
             false,
@@ -1066,6 +1126,57 @@ mod tests {
         let m: Matchers = toml::from_str(toml_text).unwrap();
         m.validate().unwrap();
         m
+    }
+
+    #[test]
+    fn feedback_matcher_takes_approvals_with_nits_but_not_bare_ones() {
+        let m = when("feedback = true");
+        let review = |state: ReviewState, body: &str, inline: bool| {
+            let mut d = detail();
+            d.reviews = vec![Review {
+                id: 9,
+                author: "bob".into(),
+                state,
+                body: body.into(),
+                ..Default::default()
+            }];
+            d.threads[0].comments[0].review_id = inline.then_some(9);
+            let ev = ForgeEvent::ReviewSubmitted {
+                pr: d.pr.clone(),
+                state,
+                author: "bob".into(),
+                review_id: 9,
+            };
+            let c = ctx(&ev, &d, PrRole::Author, &[]);
+            (
+                m.matches(&c),
+                m.mismatch(&c).map(|k| Matchers::clause_value(k, &c)),
+            )
+        };
+        assert!(review(ReviewState::Approved, "", true).0, "inline nits");
+        assert!(review(ReviewState::Approved, "lgtm, one nit", false).0);
+        assert_eq!(
+            review(ReviewState::Approved, " ", false),
+            (false, Some("false".into())),
+            "a bare approval"
+        );
+        assert!(review(ReviewState::ChangesRequested, "", false).0);
+        assert!(!review(ReviewState::Commented, "", false).0);
+        // Not a review: never matches while set.
+        let d = detail();
+        let rr = ForgeEvent::ReviewRequested { pr: d.pr.clone() };
+        let c = ctx(&rr, &d, PrRole::Author, &[]);
+        assert_eq!(m.mismatch(&c), Some("feedback"));
+        assert_eq!(Matchers::clause_value("feedback", &c), "not a review");
+        // The log names what the state clause saw.
+        let ev = ForgeEvent::ReviewSubmitted {
+            pr: d.pr.clone(),
+            state: ReviewState::Approved,
+            author: "bob".into(),
+            review_id: 7,
+        };
+        let c = ctx(&ev, &d, PrRole::Author, &[]);
+        assert_eq!(Matchers::clause_value("state", &c), "approved");
     }
 
     #[test]
