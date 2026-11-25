@@ -92,3 +92,23 @@ export function slashPlacement(
   const base = { side, left: anchor.left, width: anchor.width, maxHeight: Math.min(want, room) } as const;
   return side === 'below' ? { ...base, top: anchor.bottom + gap } : { ...base, bottom: viewportH - anchor.top + gap };
 }
+
+/** orochi's own `/commands` in a task's message box: handled here, never sent to the agent. */
+export const OROCHI_SLASH = [
+  { name: 'rewind', description: 'Rewind to before a message (orochi)', command: 'task.rewind' },
+  { name: 'fork', description: 'Fork the task from a message (orochi)', command: 'task.fork' },
+] as const;
+
+/** The command id when the whole message is one of orochi's `/commands`, else null. */
+export function orochiSlash(text: string): string | null {
+  const t = text.trim();
+  return OROCHI_SLASH.find((c) => t === `/${c.name}`)?.command ?? null;
+}
+
+/** The agent's completions plus orochi's own commands (which replace an agent command of the same name). */
+export function withOrochiSlash(c: Completions | null): Completions {
+  const own = OROCHI_SLASH.map(({ name, description }) => ({ name, description }));
+  const base: Completions = c ?? { skills: [], commands: [], source: 'scan' };
+  const taken = new Set<string>(own.map((o) => o.name));
+  return { ...base, commands: [...own, ...base.commands.filter((x) => !taken.has(x.name))] };
+}

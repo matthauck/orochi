@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptSlash, filterSlash, moveSelection, slashPlacement, slashTrigger } from './slash';
+import { acceptSlash, filterSlash, moveSelection, orochiSlash, slashPlacement, slashTrigger, withOrochiSlash } from './slash';
 import type { Completions } from './types';
 
 const C: Completions = {
@@ -91,5 +91,26 @@ describe('slashPlacement', () => {
   });
   it('never asks for less than a sliver', () => {
     expect(slashPlacement(box(5, 795), 800).maxHeight).toBe(80);
+  });
+});
+
+describe('orochi slash commands', () => {
+  it('are the whole message only', () => {
+    expect(orochiSlash(' /rewind \n')).toBe('task.rewind');
+    expect(orochiSlash('/fork')).toBe('task.fork');
+    expect(orochiSlash('/rewind please')).toBeNull();
+    expect(orochiSlash('/forks')).toBeNull();
+    expect(orochiSlash('rewind')).toBeNull();
+  });
+  it('join the completions, replacing a same-named agent command', () => {
+    const c = withOrochiSlash({
+      skills: [{ name: 'pdf' }],
+      commands: [{ name: 'fork', description: 'theirs' }, { name: 'review' }],
+      source: 'session',
+    });
+    expect(c.commands.map((x) => x.name)).toEqual(['rewind', 'fork', 'review']);
+    expect(c.commands[1].description).toContain('orochi');
+    expect(c.skills).toHaveLength(1);
+    expect(withOrochiSlash(null).commands).toHaveLength(2);
   });
 });

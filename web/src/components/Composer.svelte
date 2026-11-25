@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { completionsFor, interrupt, runShell, sendMessage, store, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
+  import { completionsFor, interrupt, runShell, sendMessage, store, toast, ui, steerAllQueued, steerQueuedMessage, uploadAttachment, withdrawMessage } from '../lib/app.svelte';
+  import { runCommand } from '../lib/commands';
+  import { orochiSlash, withOrochiSlash } from '../lib/slash';
   import { attachToDraft, shellCommand } from '../lib/shell';
   import { attachmentCountLabel, canSendMessage, fileBadge, fileItems, formatBytes, isInlineImage, planAdd } from '../lib/attachments';
   import { appendRestored, queuedOf, restoreWithSnap } from '../lib/interrupt';
@@ -127,7 +129,7 @@
   }
 
   // `/skill` autocomplete: SlashComplete listens to the textarea (and takes Esc first while open).
-  const loadCompletions = () => completionsFor(task.id);
+  const loadCompletions = () => completionsFor(task.id).then(withOrochiSlash);
 
   /** `url` (a preview blob URL) only for inline images; other files show as a chip. */
   type Pending = { key: number; file: File; url?: string; ref?: AttachmentRef };
@@ -232,6 +234,18 @@
   });
   async function send(steer = false) {
     if (!canSend) return;
+    // `/rewind`, `/fork`: orochi's own commands, never sent to the agent.
+    const own = shellCmd === null && pending.length === 0 ? orochiSlash(text) : null;
+    if (own) {
+      if (runCommand(own)) {
+        text = '';
+        saveDraft(task.id, '');
+        queueMicrotask(autosize);
+      } else {
+        toast(own === 'task.rewind' ? 'Rewind waits until the agent is idle and nothing is held' : 'Nothing to fork', 'error');
+      }
+      return;
+    }
     sending = true;
     const msg = text;
     const sentPastes = { ...pastes };

@@ -1401,6 +1401,15 @@ pub fn shell_command(text: &str) -> Option<&str> {
     text.trim_start().strip_prefix('!').map(str::trim)
 }
 
+/// orochi's own `/commands` in the message input (the whole message): the command id they run.
+pub fn orochi_slash(text: &str) -> Option<&'static str> {
+    match text.trim() {
+        "/rewind" => Some("task.rewind"),
+        "/fork" => Some("task.fork"),
+        _ => None,
+    }
+}
+
 /// The task's latest finished `!` run (for `shell.send_last`).
 pub fn last_finished_run(m: &Model, task: &str) -> Option<orochi_core::ShellRun> {
     m.transcripts
@@ -2292,6 +2301,18 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 task: t,
                                 seqs: queued,
                             });
+                        } else if let Some(cmd) = orochi_slash(&text) {
+                            // `/rewind`, `/fork`: orochi's own commands, never sent to the agent.
+                            if commands::enabled(m, cmd) {
+                                m.composers.remove(&t);
+                                run_command(m, cmd, fx);
+                            } else {
+                                m.set_toast(
+                                    "rewind waits until the agent is idle and nothing is held",
+                                    true,
+                                );
+                                m.overlay = Some(Overlay::Input(st));
+                            }
                         } else if let Some(command) = shell_command(&text) {
                             // `!command` runs in the worktree; the agent never sees it.
                             if !command.is_empty() {
@@ -3762,10 +3783,33 @@ pub(crate) mod tests {
             matches!(&fx[..], [Effect::Fork { task, seq: Some(3) }] if task == "T1"),
             "{fx:?}"
         );
+        // `/rewind` and `/fork` in the message input open the same pickers, never sent.
+        press(&mut m, "i");
+        type_text(&mut m, "/rewind");
+        let fx = press(&mut m, "enter");
+        assert!(fx.is_empty(), "{fx:?}");
+        assert!(
+            matches!(&m.overlay, Some(Overlay::Palette(st)) if st.mode == PaletteMode::Rewind),
+            "{:?}",
+            m.overlay
+        );
         // Not while the agent runs; forking still works.
         m.tasks.get_mut("T1").unwrap().agent_state = Some(orochi_core::AgentState::Running);
         assert!(!commands::enabled(&m, "task.rewind"));
         assert!(commands::enabled(&m, "task.fork"));
+        press(&mut m, "esc i");
+        type_text(&mut m, "/rewind");
+        let fx = press(&mut m, "enter");
+        assert!(fx.is_empty(), "{fx:?}");
+        assert!(matches!(&m.overlay, Some(Overlay::Input(st)) if st.buf == "/rewind"));
+        m.overlay = None;
+        m.composers.remove("T1");
+        press(&mut m, "i");
+        type_text(&mut m, " /fork ");
+        let fx = press(&mut m, "enter");
+        assert!(fx.is_empty(), "{fx:?}");
+        assert!(matches!(&m.overlay, Some(Overlay::Palette(st)) if st.mode == PaletteMode::Fork));
+        assert!(!m.composers.contains_key("T1"));
     }
 
     #[test]
