@@ -90,6 +90,7 @@ export function createMockApi(): Api {
   let claudeLogin: ClaudeAuthStatus['login'] = null;
   const claudeStatus = (): ClaudeAuthStatus => ({ ...claudeAuth, login: claudeLogin ? { ...claudeLogin } : null });
 
+  const agentRules: Record<string, string> = {};
   const repos: Repo[] = [
     mkRepo('R1', 'orochi', 'mhauck/orochi'),
     mkRepo('R2', 'webapp', 'acme/webapp'),
@@ -826,6 +827,13 @@ export function createMockApi(): Api {
     async discoverRepos() { return { imported: [], already_known: repos.length }; },
     async listSlots(rid) {
       return [0, 1, 2].map((i) => ({ id: `S${rid}${i}`, repo_id: rid, name: `0${i}`, path: `/wt/0${i}`, state: 'free' as const, leased_task: null, last_reset: null }));
+    },
+    async getAgentRules(rid) {
+      return { text: agentRules[rid] ?? '', path: `/src/${rid}/.orochi/AGENTS.md` };
+    },
+    async putAgentRules(rid, text) {
+      agentRules[rid] = text.trim() ? `${text.trimEnd()}\n` : '';
+      return { text: agentRules[rid], path: `/src/${rid}/.orochi/AGENTS.md` };
     },
     async listTasks(q: TaskQuery = {}) {
       return Object.values(tasks)

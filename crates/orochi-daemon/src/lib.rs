@@ -1,6 +1,7 @@
 //! orochi-daemon: supervisor, event bus, HTTP/WS + Unix-socket API (docs/api.md) and the
 //! `orochi mcp-approve` MCP server implementation.
 
+pub mod agent_rules;
 pub mod api;
 mod archive;
 mod attachments;

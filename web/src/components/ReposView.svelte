@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import TrustNote from './TrustNote.svelte';
-  import { addRepo, api, discoverRepos, moveRepo, planRepoMove, refreshRepos, removeRepo, startNewTask, store, ui } from '../lib/app.svelte';
+  import { addRepo, api, discoverRepos, moveRepo, planRepoMove, refreshRepos, removeRepo, startNewTask, store, toast, ui } from '../lib/app.svelte';
   import { cloneText } from '../lib/repoclone';
   import { repoRows, slotText } from '../lib/repos';
   import type { Slot } from '../lib/types';
@@ -14,6 +14,43 @@
   let busy = $state(false);
   let urlInput: HTMLInputElement | undefined = $state();
   let discovering = $state(false);
+
+  // Agent rules (`.orochi/AGENTS.md`): my instructions for every agent in a repo.
+  let rulesId: string | null = $state(null);
+  let rulesText = $state('');
+  let rulesSaved = $state('');
+  let rulesPath = $state('');
+  let rulesBusy = $state(false);
+  async function openRules(id: string) {
+    if (rulesId === id) {
+      rulesId = null;
+      return;
+    }
+    try {
+      const r = await api.getAgentRules(id);
+      rulesText = r.text;
+      rulesSaved = r.text;
+      rulesPath = r.path;
+      rulesId = id;
+    } catch (e) {
+      toast(`Could not load the repo's agent rules: ${String(e)}`, 'error');
+    }
+  }
+  async function saveRules() {
+    if (!rulesId || rulesBusy) return;
+    rulesBusy = true;
+    try {
+      const r = await api.putAgentRules(rulesId, rulesText);
+      rulesText = r.text;
+      rulesSaved = r.text;
+      toast('Agent rules saved; new and resumed sessions get them');
+      rulesId = null;
+    } catch (e) {
+      toast(`Saving the agent rules failed: ${String(e)}`, 'error');
+    } finally {
+      rulesBusy = false;
+    }
+  }
 
   async function submit() {
     const u = url.trim();
@@ -130,6 +167,7 @@
           <button class="ghost" onclick={() => void addRepo(r.repo.remote_url)}>Retry</button>
           <button class="ghost danger" onclick={() => askRemove(r.repo.id)}>Remove</button>
         {:else}
+          <button class="ghost" aria-expanded={rulesId === r.repo.id} onclick={() => void openRules(r.repo.id)} title="Your own instructions for every agent in this repo (kept by orochi, outside the repo)">Rules…</button>
           <button class="ghost" onclick={() => void askMove(r.repo.id, r.repo.root_path)} title="Move its clone to another directory under repos_root">Move…</button>
           <button class="ghost danger" onclick={() => { movingId = null; askRemove(r.repo.id); }} title="Unregister this repo">Remove</button>
         {/if}
@@ -150,6 +188,21 @@
           {/if}
           <button class="ghost" onclick={() => (confirming = null)}>Cancel</button>
         </div>
+      {/if}
+      {#if rulesId === r.repo.id}
+        <form class="rules" aria-label="Agent rules for {r.label}" onsubmit={(e) => { e.preventDefault(); void saveRules(); }}>
+          <label for="rules-{r.repo.id}" class="dim">Rules for every agent in {r.label}, added to its system prompt like an AGENTS.md (markdown). Saved in <span class="mono">{rulesPath}</span>, outside the repo; running sessions keep the rules they started with.</label>
+          <textarea id="rules-{r.repo.id}" class="mono" rows="8" bind:value={rulesText} spellcheck="false"
+            placeholder="e.g. Run `make lint` before pushing. Never touch the generated/ dir."
+            onkeydown={(e) => {
+              if (e.key === 'Escape') { e.stopPropagation(); rulesId = null; }
+              else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void saveRules(); }
+            }}></textarea>
+          <div class="rbtns">
+            <button type="submit" disabled={rulesBusy || rulesText === rulesSaved}>Save <kbd>⌘↵</kbd></button>
+            <button type="button" class="ghost" onclick={() => (rulesId = null)}>Cancel</button>
+          </div>
+        </form>
       {/if}
       {#if movingId === r.repo.id}
         <form class="confirm" aria-label="Move {r.label}" onsubmit={(e) => { e.preventDefault(); void doMove(r.repo.id); }}>
@@ -195,6 +248,9 @@
   .err { color: var(--err); font-size: var(--fs-sm); margin-top: 4px; }
   .danger { color: var(--err); }
   .move { flex: 1; min-width: 12em; }
+  .rules { display: grid; gap: 6px; margin-top: 8px; }
+  .rules textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: var(--fs-sm); }
+  .rbtns { display: flex; gap: 8px; }
   @media (max-width: 800px) {
     .repos { padding: var(--sp-3) var(--sp-3) calc(40px + env(safe-area-inset-bottom)); overflow-x: hidden; }
     .add { flex-wrap: wrap; }

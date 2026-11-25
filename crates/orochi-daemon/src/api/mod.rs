@@ -140,6 +140,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/repos/{id}/move", post(repos::move_repo))
         .route("/api/repos/{id}/slots", get(repos::slots))
         .route("/api/repos/{id}/completions", get(repos::completions))
+        .route(
+            "/api/repos/{id}/agent-rules",
+            get(repos::get_agent_rules).put(repos::put_agent_rules),
+        )
         .route("/api/completions", get(repos::global_completions))
         // tasks
         .route("/api/tasks", get(tasks::list).post(tasks::create))

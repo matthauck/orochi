@@ -230,6 +230,17 @@ impl AppState {
                 p.push_str(crate::worktrees::PR_SESSION_PROMPT);
             }
         }
+        // My rules for this repo (`.orochi/AGENTS.md`), read fresh at each start or resume.
+        if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
+            let rules = crate::agent_rules::read_rules(&repo).await;
+            if let (Some(sec), Some(p)) = (
+                crate::agent_rules::prompt_section(&rules),
+                spec.append_system_prompt.as_mut(),
+            ) {
+                p.push_str("\n\n");
+                p.push_str(&sec);
+            }
+        }
         if let (Some(extra), Some(p)) = (extra_system, spec.append_system_prompt.as_mut()) {
             p.push_str("\n\n");
             p.push_str(extra);

@@ -11,6 +11,38 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[derive(Deserialize)]
+struct AgentRulesReq {
+    text: String,
+}
+
+/// `GET /api/repos/:id/agent-rules`: my extra instructions for agents in this repo.
+pub async fn get_agent_rules(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let repo = s.store.get_repo(&RepoId(id)).await?;
+    Ok(Json(crate::agent_rules::rules_json(&repo).await?))
+}
+
+/// `PUT /api/repos/:id/agent-rules` `{"text"}`: replace them (blank removes them).
+pub async fn put_agent_rules(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let req: AgentRulesReq = parse_body(&body)?;
+    let repo = s.store.get_repo(&RepoId(id)).await?;
+    crate::agent_rules::write_rules(&repo, &req.text).await?;
+    s.audit(
+        "agent_rules_changed",
+        Some(repo.id.as_str()),
+        json!({"bytes": req.text.trim().len()}),
+    )
+    .await;
+    Ok(Json(crate::agent_rules::rules_json(&repo).await?))
+}
+
 pub async fn list(State(s): State<Arc<AppState>>) -> ApiResult<Json<Vec<Repo>>> {
     Ok(Json(s.list_repos_view().await?))
 }

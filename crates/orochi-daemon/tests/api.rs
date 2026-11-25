@@ -3235,6 +3235,55 @@ async fn delete_keeps_branch_with_unpushed_commits_but_deletes_pushed_one() {
 
 // ---- per-task permission mode / model / effort ----
 
+#[tokio::test]
+async fn repo_agent_rules_reach_new_sessions() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let url = format!("/api/repos/{rid}/agent-rules");
+    let (st, v) = e.get(&url).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["text"], "");
+    let (st, v) = e
+        .req(
+            "PUT",
+            &url,
+            Some(json!({"text": "Run `make lint` before pushing.\n\n"})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["text"], "Run `make lint` before pushing.\n");
+    let path = std::path::PathBuf::from(v["path"].as_str().unwrap());
+    assert!(path.ends_with(".orochi/AGENTS.md"), "{path:?}");
+    // Too big is refused and leaves them.
+    let (st, _) = e
+        .req("PUT", &url, Some(json!({"text": "x".repeat(70 * 1024)})))
+        .await;
+    assert_eq!(st, 400);
+
+    let t = e.new_task(&rid, "x").await;
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+    let prompt = e
+        .fake
+        .specs()
+        .last()
+        .unwrap()
+        .append_system_prompt
+        .clone()
+        .unwrap();
+    assert!(
+        prompt.contains("Repository rules from the user")
+            && prompt.contains("Run `make lint` before pushing."),
+        "{prompt}"
+    );
+
+    // Blank removes them.
+    let (st, v) = e.req("PUT", &url, Some(json!({"text": "  "}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["text"], "");
+    assert!(!path.exists());
+}
+
 async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {
     e.req("PATCH", &format!("/api/tasks/{id}"), Some(body))
         .await
