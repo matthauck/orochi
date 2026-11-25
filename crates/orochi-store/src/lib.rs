@@ -14,6 +14,7 @@ mod inbox;
 mod permissions;
 mod pr;
 mod repos;
+mod rewind;
 mod rules;
 mod sessions;
 mod shell;

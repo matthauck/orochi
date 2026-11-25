@@ -29,6 +29,7 @@ fn turn_from_row(r: &SqliteRow) -> Result<TurnRecord> {
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
         prompt: r.try_get("prompt")?,
         stats,
+        rewound: r.try_get::<i64, _>("rewound")? != 0,
     })
 }
 
@@ -49,8 +50,8 @@ impl Store {
             "INSERT OR REPLACE INTO turns
              (task_id,n,session_id,snapshot_ref,summary,files_touched,
               input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cost_usd,created_at,
-              prompt,stat_files,stat_additions,stat_deletions)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              prompt,stat_files,stat_additions,stat_deletions,rewound)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(t.task_id.as_str())
         .bind(t.n as i64)
@@ -68,6 +69,7 @@ impl Store {
         .bind(t.stats.as_ref().map(|s| i64::from(s.files)))
         .bind(t.stats.as_ref().map(|s| i64::from(s.additions)))
         .bind(t.stats.as_ref().map(|s| i64::from(s.deletions)))
+        .bind(i64::from(t.rewound))
         .execute(&self.pool)
         .await?;
         self.touch_task(&t.task_id).await
@@ -91,11 +93,14 @@ impl Store {
         row.as_ref().map(turn_from_row).transpose()
     }
 
+    /// The newest turn the conversation was not rewound past.
     pub async fn latest_turn(&self, task_id: &TaskId) -> Result<Option<TurnRecord>> {
-        let row = sqlx::query("SELECT * FROM turns WHERE task_id=? ORDER BY n DESC LIMIT 1")
-            .bind(task_id.as_str())
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(
+            "SELECT * FROM turns WHERE task_id=? AND rewound=0 ORDER BY n DESC LIMIT 1",
+        )
+        .bind(task_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
         row.as_ref().map(turn_from_row).transpose()
     }
 }

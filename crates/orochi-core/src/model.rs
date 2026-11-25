@@ -238,6 +238,30 @@ pub struct TurnRecord {
     /// Diff stats of `turn:n-1` -> `turn:n`, computed when the snapshot was taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<DiffStats>,
+    /// The conversation was rewound to before this turn: it is not part of the agent's
+    /// conversation any more (its snapshot is kept, to diff or fork from).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewound: bool,
+}
+
+/// A point in a harness session's message chain: resume (or fork) `harness_session_id` with
+/// everything after `message_uuid` dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainPoint {
+    pub harness_session_id: String,
+    pub message_uuid: String,
+}
+
+/// Where the conversation and the code stood just before a user message was delivered (the
+/// point a rewind or fork "before this message" goes back to).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    /// Transcript `seq` of the user message.
+    pub seq: u64,
+    /// `None` = the message started the conversation (nothing to resume).
+    pub chain: Option<ChainPoint>,
+    /// The latest turn when it was sent (0 = the base): the code state before it.
+    pub turn: u32,
 }
 
 /// File/line counts of a diff (`stats` of the diff response).

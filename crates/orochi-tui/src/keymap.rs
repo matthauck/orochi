@@ -98,6 +98,8 @@ pub fn default_bindings() -> Vec<Binding> {
         b("space E", "task.set_effort"),
         b("space w", "pr.workOn"),
         b("space A", "task.archiveToggle"),
+        b("space z", "task.rewind"),
+        b("space F", "task.fork"),
         b("space s", "task.snooze"),
         bs("space a", "repos.add", Repos),
         bs("space d", "repos.discover", Repos),

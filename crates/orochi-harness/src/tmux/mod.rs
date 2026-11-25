@@ -337,6 +337,12 @@ impl TmuxClaudeAdapter {
         spec: SessionSpec,
         resume: Option<&str>,
     ) -> Result<Box<dyn HarnessSession>> {
+        if spec.fork_session {
+            // `--resume-session-at` only works in print mode.
+            return Err(HarnessError::Unsupported(
+                "claude-tmux sessions cannot be forked or rewound".into(),
+            ));
+        }
         let tmux = Tmux::new(&self.cfg);
         check_tmux(&self.cfg.tmux_bin).await?;
         let version = claude_version(&self.cfg.claude.binary).await?;

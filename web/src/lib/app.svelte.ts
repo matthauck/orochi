@@ -27,7 +27,7 @@ import { queuedOf, refreshAfter, snapBackPrompt } from './interrupt';
 import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, SnoozeBody, TaskDeleteSummary, TaskView,
+  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -54,7 +54,7 @@ import { lockedKeys } from './keyunlock';
 export type { Tab };
 /** Tabs inside the PR detail view. */
 export type PrTab = 'overview' | 'files';
-export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people' | 'archived';
+export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people' | 'archived' | 'rewind' | 'fork';
 
 /** Server-derived state, updated by the event reducer. */
 export const store: State = $state(emptyState());
@@ -422,6 +422,8 @@ export function startSync(): () => void {
       }
       const fx = applyEvent(store, e);
       if (e.type === 'transcript_appended') liveDuringFetch.get(e.entry.task_id)?.add(e.entry.seq);
+      // A rewind marks turns rewound: their list is not in any event.
+      if (e.type === 'transcript_appended' && e.entry.type === 'rewind' && store.turns[e.entry.task_id]) void refetchTurns(e.entry.task_id);
       // An archive in flight stays hidden while the daemon streams updates for the task.
       if (e.type === 'task_updated' && finishing[e.task.id] && !store.tasks[e.task.id]?.archived_at) {
         store.tasks[e.task.id] = { ...store.tasks[e.task.id], archived_at: new Date().toISOString() };
@@ -1434,6 +1436,53 @@ export async function withdrawMessage(taskId: string, seq: number): Promise<bool
     toast(e instanceof ApiError && e.status === 409 ? 'Too late: the agent already has that message' : errMsg(e), e instanceof ApiError && e.status === 409 ? 'info' : 'error');
     return false;
   }
+}
+
+async function refetchTurns(taskId: string) {
+  try {
+    store.turns[taskId] = await api.turns(taskId);
+  } catch {
+    /* the next load refreshes them */
+  }
+}
+
+const RESTORE_LABEL: Record<RewindRestore, string> = {
+  both: 'Rewound the conversation and the files',
+  conversation: 'Rewound the conversation (files kept)',
+  code: 'Restored the files (the conversation goes on)',
+};
+
+/**
+ * Go back to before user message `seq` of the task. A conversation rewind puts the message back into the box, to edit
+ * and send again; the rewound part stays in the transcript, collapsed.
+ */
+export async function rewindTask(taskId: string, seq: number, restore: RewindRestore = 'both'): Promise<boolean> {
+  try {
+    const r = await api.rewind(taskId, seq, restore);
+    store.transcripts[taskId] ??= [];
+    upsertEntry(store.transcripts[taskId], r.entry);
+    void refetchTurns(taskId);
+    if (r.restored) restoreToComposer(taskId, [r.restored.text]);
+    const files = restore === 'both' && !r.code ? ' (no snapshot of the files to restore)' : '';
+    toast(`${RESTORE_LABEL[restore]}${files}${r.restored ? '; the message is back in the box' : ''}`);
+    return true;
+  } catch (e) {
+    toast(e instanceof ApiError && e.status === 409 ? `Not now: ${errMsg(e)}` : errMsg(e), 'error');
+    return false;
+  }
+}
+
+/** Fork the task (from before user message `seq`, else from now) into a new task, and open it. */
+export async function forkTask(taskId: string, seq?: number): Promise<boolean> {
+  const r = await guard(api.fork(taskId, seq));
+  if (!r) return false;
+  store.tasks[r.task.id] = r.task;
+  // The new task's box starts with the message forked before (its composer reads the draft when it mounts).
+  if (r.restored?.text) lsSet(`orochi.draft.${r.task.id}`, r.restored.text);
+  openTask(r.task.id, { focusPane: true });
+  ui.composerFocusFor = r.task.id;
+  toast(r.restored ? 'Forked into a new task; edit the message and send it' : 'Forked into a new task');
+  return true;
 }
 
 /** Ask the composer of `taskId` to append these texts (blank-line separated, caret at the end). */

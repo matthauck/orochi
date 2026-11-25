@@ -380,6 +380,7 @@ async fn turns_record_and_list() {
                 additions: 10,
                 deletions: 3,
             }),
+            rewound: false,
         })
         .await
         .unwrap();
@@ -1504,6 +1505,7 @@ async fn your_verdict_holds_until_i_review_the_head_then_waits_on_the_author() {
         created_at: "2026-01-02T00:00:00Z".parse().unwrap(),
         prompt: None,
         stats: None,
+        rewound: false,
     })
     .await
     .unwrap();
@@ -1573,6 +1575,7 @@ async fn your_verdict_holds_until_i_review_the_head_then_waits_on_the_author() {
         created_at: "2026-01-05T00:00:00Z".parse().unwrap(),
         prompt: None,
         stats: None,
+        rewound: false,
     })
     .await
     .unwrap();

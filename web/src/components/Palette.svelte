@@ -2,7 +2,8 @@
   import { fitVisualViewport } from '../lib/viewport';
   import { isPageKey, pageRows } from '../lib/paging';
   import { onMount, tick } from 'svelte';
-  import { ensureArchivedTasks, ensureTeams, isWatched, items, openPr, openTask, setPrWatch, watchPrLink, startNewTask, store, tagsOf, toggleTag, ui, unarchiveAndOpen } from '../lib/app.svelte';
+  import { ensureArchivedTasks, ensureTeams, forkTask, isWatched, items, openPr, openTask, rewindTask, setPrWatch, watchPrLink, startNewTask, store, tagsOf, toggleTag, ui, unarchiveAndOpen } from '../lib/app.svelte';
+  import { pointLabel, points } from '../lib/rewind';
   import { relTime } from '../lib/format';
   import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
   import { collectPeople, personDetail } from '../lib/people';
@@ -65,6 +66,19 @@
       }),
     ),
   );
+  /** `rewind` / `fork` scopes: the open task's messages, newest first (fork also offers "from now" and rewound ones). */
+  const pointEntries = $derived.by((): Entry[] => {
+    const tid = ui.taskId;
+    if ((scope !== 'rewind' && scope !== 'fork') || !tid) return [];
+    const fork = scope === 'fork';
+    const msgs = points(store.transcripts[tid], !fork).map((e): Entry => ({
+      kind: 'action', label: pointLabel(e.text),
+      detail: `${fork ? 'fork from before this message' : 'rewind to before this message (conversation + files)'} · ${relTime(e.ts, ui.now || Date.now())}`,
+      fields: [e.text],
+      run: () => void (fork ? forkTask(tid, e.seq) : rewindTask(tid, e.seq, 'both')),
+    }));
+    return fork ? [{ kind: 'action', label: 'From now', detail: 'fork with the whole conversation and the current files', run: () => void forkTask(tid) }, ...msgs] : msgs;
+  });
   const repoEntries = $derived(
     store.repos.map((r): Entry => ({ kind: 'repo', label: r.full_name ?? r.name, detail: 'new task in repo', run: () => startNewTask(r.id) })),
   );
@@ -151,6 +165,7 @@
       case 'files': return rank(fileEntries, q, 80);
       case 'prs': return rank(prEntries, prQuery.text, 80);
       case 'archived': return rank(archivedEntries, q, 80);
+      case 'rewind': case 'fork': return q ? rank(pointEntries, q, 80) : plain(pointEntries);
       case 'people':
         return person ? plain(personActions) : rank(peopleEntries, q, 80);
       default: {
@@ -166,7 +181,7 @@
   });
 
   const scopeLabel: Record<PaletteScope, string> = {
-    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People', archived: 'Unarchive',
+    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People', archived: 'Unarchive', rewind: 'Rewind', fork: 'Fork',
   };
 
   // ---- `#` scope: autocomplete filter terms (`is:`, `author:`, ...) like the list filter. Tab accepts
@@ -243,7 +258,7 @@
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
       <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} onkeyup={syncCaret} onclick={syncCaret} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : scope === 'prs' ? 'Filter PRs  is:merged author:x  (or paste a PR link to watch it)…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} onkeyup={syncCaret} onclick={syncCaret} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : scope === 'rewind' ? 'Message to go back to before (conversation and files)…' : scope === 'fork' ? 'Message to fork from before…' : scope === 'prs' ? 'Filter PRs  is:merged author:x  (or paste a PR link to watch it)…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
       <button class="ghost close-x" onclick={close} aria-label="Close">✕</button>
     </div>
     {#if ac}
@@ -273,7 +288,7 @@
           {#if r.keys}<kbd class="keys">{r.keys}</kbd>{/if}
         </div>
       {:else}
-        <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'archived' && !archivedEntries.length ? 'No archived tasks.' : scope === 'files' && !fileEntries.length ? 'Open the Diff tab or a PR\'s Files tab first.' : 'No matches.'}</div>
+        <div class="none">{scope === 'prs' ? 'No PRs yet. Is a forge configured?' : scope === 'archived' && !archivedEntries.length ? 'No archived tasks.' : (scope === 'rewind' || scope === 'fork') && !pointEntries.length ? 'No messages to go back to.' : scope === 'files' && !fileEntries.length ? 'Open the Diff tab or a PR\'s Files tab first.' : 'No matches.'}</div>
       {/each}
     </div>
   </div>

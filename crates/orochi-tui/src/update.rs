@@ -127,6 +127,17 @@ pub enum Effect {
         steer: bool,
     },
     Interrupt(String),
+    /// Go back to before user message `seq` (`POST /api/tasks/:id/rewind`).
+    Rewind {
+        task: String,
+        seq: u64,
+        restore: orochi_core::RewindRestore,
+    },
+    /// A new task from before user message `seq`, or from now (`POST /api/tasks/:id/fork`).
+    Fork {
+        task: String,
+        seq: Option<u64>,
+    },
     /// Run a `!` command in the task's worktree (`POST /api/tasks/:id/shell`).
     RunShell {
         task: String,
@@ -1501,6 +1512,16 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "palette.tasks" => m.overlay = palette(PaletteMode::Tasks),
         "palette.repos" | "task.new" => m.overlay = palette(PaletteMode::Repos),
         "palette.prs" => m.overlay = palette(PaletteMode::Prs),
+        "task.rewind" | "task.fork" => {
+            if m.task_pane().is_some() {
+                let mode = if id == "task.fork" {
+                    PaletteMode::Fork
+                } else {
+                    PaletteMode::Rewind
+                };
+                m.overlay = palette(mode);
+            }
+        }
         "help.toggle" => m.overlay = Some(Overlay::Help { scroll: 0 }),
         "list.filter" => {
             m.overlay = Some(Overlay::Input(InputState {
@@ -2686,6 +2707,17 @@ fn palette_select(m: &mut Model, action: PaletteAction, fx: &mut Vec<Effect>) {
             fx.push(Effect::PrSeen(k.clone()));
             m.overlay = Some(Overlay::Pr(k));
         }
+        PaletteAction::RewindTo(seq) => {
+            m.overlay = Some(Overlay::Palette(PaletteState {
+                mode: PaletteMode::RewindHow(seq),
+                query: String::new(),
+                sel: 0,
+            }));
+        }
+        PaletteAction::Rewind { task, seq, restore } => {
+            fx.push(Effect::Rewind { task, seq, restore })
+        }
+        PaletteAction::Fork { task, seq } => fx.push(Effect::Fork { task, seq }),
     }
 }
 
@@ -3662,6 +3694,78 @@ pub(crate) mod tests {
         m.transcripts
             .insert("T1".into(), vec![user(1, "go", false)]);
         assert!(!commands::enabled(&m, "message.steer_queued"));
+    }
+
+    #[test]
+    fn rewind_and_fork_pick_a_message_from_the_palette() {
+        let mut m = sample_model();
+        let said = |seq| {
+            entry(
+                seq,
+                json!({"type": "assistant_text", "message_id": "m", "text": "ok", "partial": false}),
+            )
+        };
+        m.transcripts.insert(
+            "T1".into(),
+            vec![
+                user(1, "first", false),
+                said(2),
+                user(3, "\n second line one \nmore", false),
+                said(4),
+                entry(
+                    5,
+                    json!({"type": "rewind", "from_seq": 3, "to_seq": 4, "turn": 1, "code": false}),
+                ),
+                user(6, "third", false),
+                user(7, "held", true),
+            ],
+        );
+        // Not without an open task.
+        assert!(!commands::enabled(&m, "task.rewind"));
+        press(&mut m, "enter");
+        // A held message blocks rewinding.
+        assert!(!commands::enabled(&m, "task.rewind"));
+        m.transcripts.get_mut("T1").unwrap().pop();
+        assert!(commands::enabled(&m, "task.rewind"));
+        // Rewind lists live points newest first, then asks what to restore.
+        press(&mut m, "space z");
+        let Some(Overlay::Palette(st)) = &m.overlay else {
+            panic!("{:?}", m.overlay)
+        };
+        let items = m.palette_items(st.mode, &st.query);
+        let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["third", "first"]);
+        assert_eq!(items[0].action, PaletteAction::RewindTo(6));
+        press(&mut m, "enter");
+        let Some(Overlay::Palette(st)) = &m.overlay else {
+            panic!()
+        };
+        assert_eq!(st.mode, PaletteMode::RewindHow(6));
+        assert_eq!(m.palette_items(st.mode, &st.query).len(), 3);
+        let fx = press(&mut m, "tab enter");
+        assert!(
+            matches!(&fx[..], [Effect::Rewind { task, seq: 6, restore: orochi_core::RewindRestore::Conversation }] if task == "T1"),
+            "{fx:?}"
+        );
+        assert!(m.overlay.is_none());
+        // Fork also offers now and the rewound message.
+        press(&mut m, "space F");
+        let Some(Overlay::Palette(st)) = &m.overlay else {
+            panic!()
+        };
+        let items = m.palette_items(st.mode, &st.query);
+        let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["From now", "third", "second line one", "first"]);
+        assert!(items[2].detail.contains("rewound"));
+        let fx = press(&mut m, "tab tab enter");
+        assert!(
+            matches!(&fx[..], [Effect::Fork { task, seq: Some(3) }] if task == "T1"),
+            "{fx:?}"
+        );
+        // Not while the agent runs; forking still works.
+        m.tasks.get_mut("T1").unwrap().agent_state = Some(orochi_core::AgentState::Running);
+        assert!(!commands::enabled(&m, "task.rewind"));
+        assert!(commands::enabled(&m, "task.fork"));
     }
 
     #[test]

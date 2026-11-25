@@ -286,7 +286,45 @@ pub fn transcript_lines_with(
         }
     };
     for e in entries {
+        // A rewound part of the conversation: one line at its `rewind` entry, the entries
+        // themselves only when expanded.
+        if !expand && orochi_core::rewound(e.seq, entries) {
+            continue;
+        }
         match &e.kind {
+            TranscriptKind::Rewind {
+                from_seq,
+                to_seq,
+                turn,
+                code,
+            } => {
+                in_run = false;
+                let msgs = entries
+                    .iter()
+                    .filter(|x| (*from_seq..=*to_seq).contains(&x.seq))
+                    .filter(|x| matches!(x.kind, TranscriptKind::UserMessage { notice: None, .. }))
+                    .count();
+                let to = match turn {
+                    0 => "the start".to_string(),
+                    n => format!("turn {n}"),
+                };
+                let files = if *code { ", files restored" } else { "" };
+                let tail = if expand {
+                    " · above, not part of the conversation"
+                } else {
+                    ""
+                };
+                gap(&mut out, &mut last_blank);
+                out.push(Line::styled(
+                    format!(
+                        "↶ Rewound {msgs} message{} · back to {to}{files}{tail}",
+                        if msgs == 1 { "" } else { "s" }
+                    ),
+                    dim,
+                ));
+                out.push(Line::raw(""));
+                last_blank = true;
+            }
             // orochi's own messages to the agent: one quiet line (the full text when expanded).
             TranscriptKind::UserMessage {
                 text,
@@ -825,7 +863,9 @@ pub fn activity_line(
         return Some(Line::styled(format!("{spin} {s} running"), style));
     }
     let last = entries.iter().rev().find(|e| match &e.kind {
-        TranscriptKind::System { .. } | TranscriptKind::ShellRun(_) => false,
+        TranscriptKind::System { .. }
+        | TranscriptKind::ShellRun(_)
+        | TranscriptKind::Rewind { .. } => false,
         TranscriptKind::ToolUse {
             parent_tool_use_id, ..
         }

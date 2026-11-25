@@ -29,6 +29,8 @@ import type {
   PrRef,
   PrView,
   RemoveReviewRequestBody,
+  RestoredMessage,
+  RewindRestore,
   SnoozeBody,
   NewComment,
   OrochiEvent,
@@ -234,6 +236,10 @@ export interface Api {
   runShell(id: string, command: string): Promise<{ entry: TranscriptEntry }>;
   /** Stop a running shell command; resolves with its entry once it ended. */
   killShell(id: string, runId: string): Promise<{ entry: TranscriptEntry }>;
+  /** Go back to before user message `seq` (conversation, files or both); `restored` is that message, for the box. */
+  rewind(id: string, seq: number, restore: RewindRestore): Promise<{ entry: TranscriptEntry; restored?: RestoredMessage; turn: number; code: boolean }>;
+  /** A new task continuing from before user message `seq` (from now when absent). */
+  fork(id: string, seq?: number, title?: string): Promise<{ task: TaskView; restored?: RestoredMessage }>;
   /** Take back one queued message (409 if it was already delivered). */
   withdrawMessage(id: string, seq: number): Promise<{ restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
   /** Write one queued (held) message to the agent now (409 if it is not held any more). */
@@ -526,6 +532,8 @@ export function createHttpApi(): Api {
     runShell: (id, command) => req('POST', `/api/tasks/${id}/shell`, { command }),
     killShell: (id, runId) => req('POST', `/api/tasks/${id}/shell/${encodeURIComponent(runId)}/kill`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),
+    rewind: (id, seq, restore) => req('POST', `/api/tasks/${id}/rewind`, { seq, restore }),
+    fork: (id, seq, title) => req('POST', `/api/tasks/${id}/fork`, { ...(seq !== undefined ? { seq } : {}), ...(title ? { title } : {}) }),
     steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),
     archiveTask: (id, force = false) => req('POST', `/api/tasks/${id}/archive`, { force }),
     unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),

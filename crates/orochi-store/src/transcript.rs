@@ -6,7 +6,7 @@ use orochi_core::{
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
-fn entry_from_row(r: &SqliteRow) -> Result<TranscriptEntry> {
+pub(crate) fn entry_from_row(r: &SqliteRow) -> Result<TranscriptEntry> {
     Ok(TranscriptEntry {
         seq: r.try_get::<i64, _>("seq")? as u64,
         task_id: TaskId(r.try_get("task_id")?),

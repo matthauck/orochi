@@ -320,6 +320,47 @@ pub async fn interrupt(
 }
 
 #[derive(Deserialize)]
+struct RewindReq {
+    seq: u64,
+    #[serde(default)]
+    restore: orochi_core::RewindRestore,
+}
+
+/// `POST /api/tasks/:id/rewind`: go back to before user message `seq`.
+pub async fn rewind(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let req: RewindReq = parse_body(&body)?;
+    let r = s.rewind_task(&TaskId(id), req.seq, req.restore).await?;
+    Ok(Json(
+        serde_json::to_value(r).map_err(|e| ApiError::Internal(e.to_string()))?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct ForkReq {
+    seq: Option<u64>,
+    title: Option<String>,
+}
+
+/// `POST /api/tasks/:id/fork`: a new task continuing from before user message `seq` (or from
+/// now).
+pub async fn fork(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let req: ForkReq = parse_body_or_empty(&body)?;
+    let r = s.fork_task(&TaskId(id), req.seq, req.title).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(r).map_err(|e| ApiError::Internal(e.to_string()))?),
+    ))
+}
+
+#[derive(Deserialize)]
 struct ShellReq {
     command: String,
 }

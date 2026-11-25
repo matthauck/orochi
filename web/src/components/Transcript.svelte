@@ -9,7 +9,9 @@
   import { emojiParts } from '../lib/emoji';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
-  import { decide, killShell, openClaudeLogin, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { decide, forkTask, killShell, openClaudeLogin, rewindTask, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { isPoint, isRewound, rewindSummary, rewindsOf, shownWithRewinds } from '../lib/rewind';
+  import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { offerSignIn } from '../lib/claudeauth';
   import { sentShellCommand, shellFailed, shellStatusText } from '../lib/shell';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput, toolLabel } from '../lib/format';
@@ -22,7 +24,7 @@
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
   import { isSetStatusTool, statusCall, statusChip, type StatusChip } from '../lib/agentstatus';
-  import { buildBlocks, resultsById } from '../lib/transcriptblocks';
+  import { buildBlocks, resultsById, type Block } from '../lib/transcriptblocks';
   import { statsText, turnEnds } from '../lib/turnlabel';
   import { KIDS_SHOWN, editPreview, subDigest, visibleKids, type EditPreview } from '../lib/editpreview';
 
@@ -39,6 +41,23 @@
   const nested = $derived(nestedByParent(entries));
 
   const blocks = $derived(buildBlocks(entries, results));
+
+  // Rewound ranges are collapsed behind their `rewind` entry until opened (by that entry's seq).
+  const rewinds = $derived(rewindsOf(entries));
+  let rewindOpen = $state<Record<number, boolean>>({});
+  /** "Rewind / fork from before this message" for a message the conversation can go back to. */
+  function pointMenu(seq: number): MenuItem[] {
+    const fork: MenuItem = { label: 'Fork from here', title: 'A new task that continues from before this message, with the files of that point', run: () => void forkTask(task.id, seq) };
+    if (isRewound(seq, rewinds) || task.done_at) return [fork];
+    const busy = task.agent_state === 'running';
+    const why = busy ? 'The agent is working: interrupt it first' : undefined;
+    return [
+      { label: 'Rewind here', title: why ?? 'Go back to before this message: the conversation and the files. The message returns to the box', disabled: busy, run: () => void rewindTask(task.id, seq, 'both') },
+      { label: 'Rewind the conversation only', title: why ?? 'Go back to before this message, keeping the files as they are', disabled: busy, run: () => void rewindTask(task.id, seq, 'conversation') },
+      { label: 'Restore the files only', title: why ?? 'Put the files back as they were before this message; the conversation goes on', disabled: busy, run: () => void rewindTask(task.id, seq, 'code') },
+      fork,
+    ];
+  }
 
   // Where each turn ends (its snapshot time), for a "Turn N · 4 files +30 −5" link to that turn's diff.
   const turnList = $derived(store.turns[task.id] ?? []);
@@ -145,253 +164,268 @@
 {/snippet}
 {#snippet userText(text: string)}{#each splitFences(text) as seg}{#if seg.kind === 'code'}<pre class="ucode" data-lang={seg.lang || undefined}><code>{seg.code}</code></pre>{:else}{#each splitCommentRefs(seg.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{#each emojiParts(part.text) as ep}{#if 'img' in ep}<img class="emoji-img" src={ep.img} alt={`:${ep.name}:`} title={`:${ep.name}:`} />{:else}{ep.text}{/if}{/each}{/if}{/each}{/if}{/each}{/snippet}
 
+{#snippet blockView(b: Block, bi: number)}
+  {#if b.kind === 'tool' && b.sub}
+    {@const u = b.use}
+    {@const st = subState(u, b.result, task.activity)}
+    {@const kids = nested.get(u.tool_use_id) ?? []}
+    {@const inp = (u.input ?? {}) as Record<string, unknown>}
+    {@const dig = b.sub === 'subagent' ? subDigest(kids, results) : null}
+    {@const vis = visibleKids(kids, !!allKids[u.seq])}
+    <div class="tool subw" class:err={st.status === 'failed'} class:run={st.status === 'running'} class:chain={blocks[bi - 1]?.kind === 'tool'}
+      data-subwork={st.status} data-kind={b.sub} data-tool-use={u.tool_use_id}>
+      <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
+        <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
+        <span class="tname">{subTitle(b.sub, u.name, u.input)}</span>
+        <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', dig?.files.length ? `${dig.files.length} file${dig.files.length === 1 ? '' : 's'} changed` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
+        <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
+      </button>
+      {#if st.status === 'running'}
+        <button class="stopbtn" onclick={() => stopActivity(task.id, u.tool_use_id)} title="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}" aria-label="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}">×</button>
+      {/if}
+      {#if open[u.seq]}
+        <div class="tbody">
+          {#if b.sub === 'subagent'}
+            {#if typeof inp.subagent_type === 'string'}<div class="lbl">Type</div><div class="mono small">{inp.subagent_type}{#if inp.run_in_background === true} · in background{/if}</div>{/if}
+            {#if typeof inp.prompt === 'string'}
+              <details class="prompt"><summary class="lbl">Prompt</summary><pre class="code">{inp.prompt}</pre></details>
+            {/if}
+            {#if st.status !== 'running' || !b.result}
+              <div class="lbl">Report</div>
+              {#if st.status === 'running'}<div class="small dim">{inp.run_in_background === true && b.result ? 'running in the background…' : 'running…'}</div>
+              {:else if b.result}<div class="md report">{@html renderMarkdown(b.result.summary)}</div>
+              {:else}<div class="small dim">none</div>{/if}
+            {/if}
+            {#if dig && dig.files.length}
+              <div class="lbl">Files changed ({dig.files.length})</div>
+              <ul class="files">
+                {#each dig.files as f (f.path)}
+                  <li class:err={f.failed}><span class="mono" title={f.path}>{f.short}</span><span class="estat">{#if f.added}<span class="add">+{f.added}</span>{/if}{#if f.removed}<span class="del">−{f.removed}</span>{/if}{#if f.edits > 1}<span class="dim">{f.edits} edits</span>{/if}{#if f.failed}<span class="bad">failed edit</span>{/if}</span></li>
+                {/each}
+              </ul>
+            {/if}
+            <div class="lbl">Tool calls{kids.length ? ` (${kids.length})` : ''}{#if dig?.other.length}<span class="dim"> · {dig.other.join(' · ')}</span>{/if}</div>
+            {#if kids.length === 0}<div class="small dim">{st.status === 'running' ? 'none yet…' : 'none'}</div>{/if}
+            {#if vis.hidden}
+              <button class="morekids" onclick={() => (allKids[u.seq] = true)}>Show {vis.hidden} earlier call{vis.hidden === 1 ? '' : 's'}</button>
+            {/if}
+            {#each vis.shown as k (k.seq)}
+              {@const kr = results.get(k.tool_use_id)}
+              {@const ep = editPreview(k.name, k.input)}
+              <div class="kid" class:err={kr && !kr.ok}>
+                <button class="thead" onclick={() => (open[k.seq] = !open[k.seq])} aria-expanded={!!open[k.seq]}>
+                  <span class="caret">{open[k.seq] ? '▾' : '▸'}</span>
+                  <span class="tname">{toolLabel(k.name)}</span>
+                  <span class="tsum mono">{summarizeInput(k.name, k.input)}</span>
+                  {#if ep}<span class="estat">{#if ep.added}<span class="add">+{ep.added}</span>{/if}{#if ep.removed}<span class="del">−{ep.removed}</span>{/if}</span>{/if}
+                  <span class="tstat">{#if !kr}<span class="spin"></span>{:else if kr.ok}✓{:else}✗{/if}</span>
+                </button>
+                {#if open[k.seq]}
+                  <div class="tbody">
+                    {#if ep}{@render editDiff(ep, kr && !kr.ok ? kr.summary : null)}
+                    {:else}<pre class="code">{prettyJson(k.input)}</pre><pre class="code">{kr ? kr.summary : '(running…)'}</pre>{/if}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+            {#if allKids[u.seq] && kids.length > KIDS_SHOWN}
+              <button class="morekids" onclick={() => (allKids[u.seq] = false)}>Show only the latest calls</button>
+            {/if}
+          {:else}
+            <div class="lbl">Command</div>
+            <pre class="code">{typeof inp.command === 'string' ? inp.command : prettyJson(u.input)}</pre>
+            {#if typeof inp.description === 'string'}<div class="small dim">{inp.description}</div>{/if}
+            {#if st.status !== 'running' && b.result}<div class="lbl">Launch output</div><pre class="code">{b.result.summary}</pre>{/if}
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {:else if b.kind === 'tool' && isCommentReplyTool(b.use.name)}
+    {@const r = replyInput(b.use.input)}
+    <div class="creply" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'} data-comment-reply={r.comment_id}>
+      <div class="chead">
+        <span>Replied to</span> <CommentChip taskId={task.id} id={r.comment_id} />
+        {#if r.resolve}<span class="rtag">resolved</span>{/if}
+        {#if b.result && !b.result.ok}<span class="rtag bad" title={b.result.summary}>failed</span>{/if}
+      </div>
+      <div class="cbody">{r.body}</div>
+    </div>
+  {:else if b.kind === 'tool' && isSetStatusTool(b.use.name)}
+    {@render statusLine(statusCall(b.use.input), b.result && !b.result.ok ? b.result.summary : null)}
+  {:else if b.kind === 'tool'}
+    {@const u = b.use}
+    <div class="tool" class:err={b.result && !b.result.ok && !isInterruptedResult(b.result)} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
+      <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
+        <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
+        <span class="tname">{toolLabel(u.name)}</span>
+        <span class="tsum mono">{summarizeInput(u.name, u.input)}</span>
+        <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else if isInterruptedResult(b.result)}■ interrupted{:else}✗ failed{/if}</span>
+      </button>
+      {#if open[u.seq]}
+        {@const ep = editPreview(u.name, u.input)}
+        <div class="tbody">
+          {#if ep}
+            {@render editDiff(ep, b.result && !b.result.ok ? b.result.summary : null)}
+          {:else}
+            <div class="lbl">Input</div>
+            <pre class="code">{prettyJson(u.input)}</pre>
+            <div class="lbl">Output</div>
+            <pre class="code">{b.result ? b.result.summary : '(running…)'}</pre>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {:else}
+    {@const e = b.e}
+    {#if e.type === 'user_message' && e.notice && !e.withdrawn}
+      <div class="notice">
+        <button type="button" class="nhead" aria-expanded={!!noticeOpen[e.seq]} onclick={() => (noticeOpen[e.seq] = !noticeOpen[e.seq])} title={noticeOpen[e.seq] ? 'Hide the message' : 'Show the message orochi sent the agent'}><span class="caret" aria-hidden="true">{noticeOpen[e.seq] ? '▾' : '▸'}</span> ↻ {noticeLabel(e.notice)} · <time>{clockTime(e.ts)}</time></button>
+        {#if noticeOpen[e.seq]}<div class="ntext">{e.text}</div>{/if}
+      </div>
+    {:else if e.type === 'user_message'}
+      {@const parts = displayParts(e.text, e.pasted)}
+      {@const long = typedLines(parts) > LONG_USER_LINES}
+      <div class="user" class:withdrawn={e.withdrawn}>
+        <div class="bubble" class:clamped={long && !expanded[e.seq]}>{#each parts as p, i}{#if p.pasted}{@const k = `${e.seq}:${i}`}<span class="paste" class:open={pasteOpen[k]}><button type="button" class="pasteTag" aria-expanded={!!pasteOpen[k]} onclick={() => (pasteOpen[k] = !pasteOpen[k])} title={pasteOpen[k] ? 'Collapse the pasted text' : 'Show the pasted text'}><span class="caret" aria-hidden="true">▸</span>{#if sentShellCommand(p.text) !== null}Shell output · <span class="mono">$ {sentShellCommand(p.text)}</span>{:else}Pasted text · {p.lines + 1} {p.lines ? 'lines' : 'line'}{/if}</button>{#if pasteOpen[k]}<span class="pasteBody">{@render userText(p.text)}</span>{/if}</span>{:else}{@render userText(p.text)}{/if}{/each}{#if long}<button type="button" class="more" onclick={() => (expanded[e.seq] = !expanded[e.seq])}>{expanded[e.seq] ? 'Show less' : `Show all ${typedLines(parts)} lines`}</button>{/if}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}{#if isInlineImage(a.media_type)}<AttachmentImg taskId={task.id} att={a} />{:else}<AttachmentFile taskId={task.id} att={a} />{/if}{/each}</div>{/if}</div>
+        <div class="umeta">
+          {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
+          {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
+          {/if}
+          <time>{clockTime(e.ts)}</time>
+          {#if isPoint(e)}<span class="pmenu"><OverflowMenu items={pointMenu(e.seq)} label="Rewind or fork from before this message" /></span>{/if}
+        </div>
+      </div>
+    {:else if e.type === 'rewind'}
+      {@const shown = !!rewindOpen[e.seq]}
+      <div class="rwbar" class:open={shown}>
+        <button type="button" class="ghost" aria-expanded={shown} onclick={() => (rewindOpen[e.seq] = !shown)} title={shown ? 'Hide the rewound part' : "Show the rewound part (no longer part of the agent's conversation; its messages can be forked from)"}>
+          <span class="caret" aria-hidden="true">{shown ? '▴' : '▸'}</span> ↶ {rewindSummary(e, entries)}{#if shown}<span class="dim"> · above, not part of the conversation</span>{/if}
+        </button>
+      </div>
+    {:else if e.type === 'assistant_text'}
+      <div class="asst">
+        <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
+        {#if !e.partial}<div class="ameta"><time>{clockTime(e.ts)}</time></div>{/if}
+      </div>
+    {:else if e.type === 'agent_status'}
+      {@render statusLine(statusChip(e.status, e.reason), null)}
+    {:else if e.type === 'thinking'}
+      <div class="think">
+        {#if e.text.trim()}
+          <button class="thead" onclick={() => (thoughtFolded[e.seq] = !thoughtFolded[e.seq])} aria-expanded={!thoughtFolded[e.seq]} title={thoughtFolded[e.seq] ? 'Show what the agent thought' : 'Fold this thought'}>
+            <span class="caret">{thoughtFolded[e.seq] ? '▸' : '▾'}</span>
+            <span class="tlabel">{thoughtLabel(e)}</span>
+          </button>
+          {#if !thoughtFolded[e.seq]}<div class="ttext">{e.text}</div>{/if}
+        {:else if !e.partial}
+          <div class="thead static"><span class="caret"></span><span class="tlabel">{thoughtLabel(e)}</span></div>
+        {/if}
+      </div>
+    {:else if e.type === 'permission_prompt'}
+      {@const live = e.decision === null && pendingIds.has(e.permission_id) && !task.done_at}
+      {#if isQuestionTool(e.tool)}
+        <QuestionCard permissionId={e.permission_id} input={e.input} decision={e.decision} {live} focus={live && e.permission_id === firstPending} />
+      {:else}
+      {@const plan = planOf(e.tool, e.input)}
+      <div class="perm" class:live class:plan={plan !== null} class:focus={live && e.permission_id === firstPending}>
+        <div class="phead">
+          {#if e.tool === 'EnterPlanMode'}
+            <strong>{e.decision ? (e.decision === 'allow' ? 'Switched to planning' : 'Asked to go ahead without a plan') : 'The agent wants to plan first'}</strong>
+          {:else if plan !== null}
+            <strong>{e.decision ? (e.decision === 'allow' ? 'Plan approved' : 'Plan sent back') : 'Plan ready for review'}</strong>
+          {:else}
+            <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>
+            <span class="tname mono">{e.tool}</span>
+          {/if}
+        </div>
+        {#if e.tool === 'EnterPlanMode'}
+          {#if live}<p class="pnote">It explores and writes a plan for you to approve before changing anything.</p>{/if}
+        {:else if plan !== null}
+          <div class="md planbody">{@html renderMarkdown(plan)}</div>
+        {:else}
+          <pre class="code">{permText(e.input)}</pre>
+        {/if}
+        {#if live && ui.whoami.scope === 'mobile'}
+          <p class="pnote">Approve on a desktop client.</p>
+        {:else if live}
+          <div class="pbtns">
+            {#if e.tool === 'EnterPlanMode'}
+              <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Plan first <kbd>y</kbd></button>
+              <button class="ghost" onclick={() => decide(e.permission_id, 'deny')} title="Decline: the agent carries on without plan mode">Just do it <kbd>x</kbd></button>
+            {:else if plan !== null}
+              <button class="primary" onclick={() => decide(e.permission_id, 'allow')} title="The agent leaves plan mode and starts on it">Approve plan <kbd>y</kbd></button>
+              <button class="ghost" onclick={() => decide(e.permission_id, 'deny')} title="The agent stays in plan mode; send a message saying what to change">Keep planning <kbd>x</kbd></button>
+            {:else}
+              <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Approve <kbd>y</kbd></button>
+              <button class="danger" onclick={() => decide(e.permission_id, 'deny')}>Deny <kbd>x</kbd></button>
+              <button class="ghost" onclick={() => decide(e.permission_id, 'allow', true)} title="Allow this tool for the rest of the task">Always allow</button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      {/if}
+    {:else if e.type === 'system'}
+      {#if e.level === 'error' || e.level === 'warning'}
+        <div class="callout {e.level}" role={e.level === 'error' ? 'alert' : undefined}>
+          <span class="cicon" aria-hidden="true">{e.level === 'error' ? '!' : '▲'}</span>
+          <div>
+            <strong>{e.level === 'error' ? 'Error' : 'Warning'}</strong><div class="ctext">{e.text}</div>
+            {#if offerSignIn(e.text, store.claudeAuth)}
+              <div class="cacts">
+                <button class="primary" onclick={openClaudeLogin}>Sign in to Claude</button>
+                <span class="small dim">Renews the host's login from here. Then send the agent a message to go on.</span>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="sys">{e.text}</div>
+      {/if}
+    {:else if e.type === 'tool_result'}
+      <pre class="code orphan">{e.summary}</pre>
+    {:else if e.type === 'shell_run'}
+      {@const live = e.status === 'running'}
+      {@const shut = !!shellShut[e.seq] && !!e.output}
+      <div class="shellrun" class:live class:bad={shellFailed(e)} class:shut data-shell-run={e.run_id}>
+        <div class="shhead">
+          {#if e.output}
+            <button type="button" class="shfold" onclick={() => (shellShut[e.seq] = !shellShut[e.seq])} aria-expanded={!shut} title={shut ? 'Show the output' : 'Hide the output'}>{shut ? '▸' : '▾'}</button>
+          {/if}
+          <span class="shprompt" aria-hidden="true">$</span>
+          <span class="shcmd mono" title={`Ran in ${e.cwd}`}>{e.command}</span>
+          <span class="shstat">{#if live}<span class="spin" aria-hidden="true"></span> running{:else}{shellStatusText(e)}{/if}</span>
+          {#if live}
+            <button type="button" class="shbtn" onclick={() => killShell(task.id, e.run_id)} title="Stop the command (its whole process group)">Stop</button>
+          {:else if !task.done_at}
+            <button type="button" class="shbtn" onclick={() => sendShellToComposer(task.id, e)} title="Attach the command and its output to your next message (the agent has not seen it)">Send to agent</button>
+          {/if}
+        </div>
+        {#if e.output && !shut}<pre class="shout">{e.output}</pre>{/if}
+        <div class="shnote">your command · not sent to the agent{#if shut} · <button type="button" class="shmore" onclick={() => (shellShut[e.seq] = false)}>{lineCount(e.output)} {lineCount(e.output) === 1 ? 'line' : 'lines'} of output hidden</button>{/if}</div>
+      </div>
+    {/if}
+  {/if}
+  {#if turnEndsAt.get(bi)?.length}
+    <!-- Several turns ending at the same place (snapshots taken with no transcript between them) share one wrapped row. -->
+    <div class="turnend">
+      {#each turnEndsAt.get(bi) ?? [] as n (n)}
+        {@const t = turnByN.get(n)}
+        <button class="ghost" onclick={() => openTurnDiff(n)} title="Show what turn {n} changed in the Diff tab">
+          <span class="tn">Turn {n}</span>{#if t?.stats}<span class="ts">{statsText(t.stats)}</span>{:else}<span class="ts">diff</span>{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
 <div class="wrap">
   <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll} onwheel={release}>
     <div class="col">
       {#if entries.length === 0}<div class="empty">No messages yet. The agent's first reply will appear here.</div>{/if}
       {#each blocks as b, bi (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
-        {#if b.kind === 'tool' && b.sub}
-          {@const u = b.use}
-          {@const st = subState(u, b.result, task.activity)}
-          {@const kids = nested.get(u.tool_use_id) ?? []}
-          {@const inp = (u.input ?? {}) as Record<string, unknown>}
-          {@const dig = b.sub === 'subagent' ? subDigest(kids, results) : null}
-          {@const vis = visibleKids(kids, !!allKids[u.seq])}
-          <div class="tool subw" class:err={st.status === 'failed'} class:run={st.status === 'running'} class:chain={blocks[bi - 1]?.kind === 'tool'}
-            data-subwork={st.status} data-kind={b.sub} data-tool-use={u.tool_use_id}>
-            <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
-              <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
-              <span class="tname">{subTitle(b.sub, u.name, u.input)}</span>
-              <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', dig?.files.length ? `${dig.files.length} file${dig.files.length === 1 ? '' : 's'} changed` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
-              <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
-            </button>
-            {#if st.status === 'running'}
-              <button class="stopbtn" onclick={() => stopActivity(task.id, u.tool_use_id)} title="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}" aria-label="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}">×</button>
-            {/if}
-            {#if open[u.seq]}
-              <div class="tbody">
-                {#if b.sub === 'subagent'}
-                  {#if typeof inp.subagent_type === 'string'}<div class="lbl">Type</div><div class="mono small">{inp.subagent_type}{#if inp.run_in_background === true} · in background{/if}</div>{/if}
-                  {#if typeof inp.prompt === 'string'}
-                    <details class="prompt"><summary class="lbl">Prompt</summary><pre class="code">{inp.prompt}</pre></details>
-                  {/if}
-                  {#if st.status !== 'running' || !b.result}
-                    <div class="lbl">Report</div>
-                    {#if st.status === 'running'}<div class="small dim">{inp.run_in_background === true && b.result ? 'running in the background…' : 'running…'}</div>
-                    {:else if b.result}<div class="md report">{@html renderMarkdown(b.result.summary)}</div>
-                    {:else}<div class="small dim">none</div>{/if}
-                  {/if}
-                  {#if dig && dig.files.length}
-                    <div class="lbl">Files changed ({dig.files.length})</div>
-                    <ul class="files">
-                      {#each dig.files as f (f.path)}
-                        <li class:err={f.failed}><span class="mono" title={f.path}>{f.short}</span><span class="estat">{#if f.added}<span class="add">+{f.added}</span>{/if}{#if f.removed}<span class="del">−{f.removed}</span>{/if}{#if f.edits > 1}<span class="dim">{f.edits} edits</span>{/if}{#if f.failed}<span class="bad">failed edit</span>{/if}</span></li>
-                      {/each}
-                    </ul>
-                  {/if}
-                  <div class="lbl">Tool calls{kids.length ? ` (${kids.length})` : ''}{#if dig?.other.length}<span class="dim"> · {dig.other.join(' · ')}</span>{/if}</div>
-                  {#if kids.length === 0}<div class="small dim">{st.status === 'running' ? 'none yet…' : 'none'}</div>{/if}
-                  {#if vis.hidden}
-                    <button class="morekids" onclick={() => (allKids[u.seq] = true)}>Show {vis.hidden} earlier call{vis.hidden === 1 ? '' : 's'}</button>
-                  {/if}
-                  {#each vis.shown as k (k.seq)}
-                    {@const kr = results.get(k.tool_use_id)}
-                    {@const ep = editPreview(k.name, k.input)}
-                    <div class="kid" class:err={kr && !kr.ok}>
-                      <button class="thead" onclick={() => (open[k.seq] = !open[k.seq])} aria-expanded={!!open[k.seq]}>
-                        <span class="caret">{open[k.seq] ? '▾' : '▸'}</span>
-                        <span class="tname">{toolLabel(k.name)}</span>
-                        <span class="tsum mono">{summarizeInput(k.name, k.input)}</span>
-                        {#if ep}<span class="estat">{#if ep.added}<span class="add">+{ep.added}</span>{/if}{#if ep.removed}<span class="del">−{ep.removed}</span>{/if}</span>{/if}
-                        <span class="tstat">{#if !kr}<span class="spin"></span>{:else if kr.ok}✓{:else}✗{/if}</span>
-                      </button>
-                      {#if open[k.seq]}
-                        <div class="tbody">
-                          {#if ep}{@render editDiff(ep, kr && !kr.ok ? kr.summary : null)}
-                          {:else}<pre class="code">{prettyJson(k.input)}</pre><pre class="code">{kr ? kr.summary : '(running…)'}</pre>{/if}
-                        </div>
-                      {/if}
-                    </div>
-                  {/each}
-                  {#if allKids[u.seq] && kids.length > KIDS_SHOWN}
-                    <button class="morekids" onclick={() => (allKids[u.seq] = false)}>Show only the latest calls</button>
-                  {/if}
-                {:else}
-                  <div class="lbl">Command</div>
-                  <pre class="code">{typeof inp.command === 'string' ? inp.command : prettyJson(u.input)}</pre>
-                  {#if typeof inp.description === 'string'}<div class="small dim">{inp.description}</div>{/if}
-                  {#if st.status !== 'running' && b.result}<div class="lbl">Launch output</div><pre class="code">{b.result.summary}</pre>{/if}
-                {/if}
-              </div>
-            {/if}
-          </div>
-        {:else if b.kind === 'tool' && isCommentReplyTool(b.use.name)}
-          {@const r = replyInput(b.use.input)}
-          <div class="creply" class:err={b.result && !b.result.ok} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'} data-comment-reply={r.comment_id}>
-            <div class="chead">
-              <span>Replied to</span> <CommentChip taskId={task.id} id={r.comment_id} />
-              {#if r.resolve}<span class="rtag">resolved</span>{/if}
-              {#if b.result && !b.result.ok}<span class="rtag bad" title={b.result.summary}>failed</span>{/if}
-            </div>
-            <div class="cbody">{r.body}</div>
-          </div>
-        {:else if b.kind === 'tool' && isSetStatusTool(b.use.name)}
-          {@render statusLine(statusCall(b.use.input), b.result && !b.result.ok ? b.result.summary : null)}
-        {:else if b.kind === 'tool'}
-          {@const u = b.use}
-          <div class="tool" class:err={b.result && !b.result.ok && !isInterruptedResult(b.result)} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
-            <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
-              <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
-              <span class="tname">{toolLabel(u.name)}</span>
-              <span class="tsum mono">{summarizeInput(u.name, u.input)}</span>
-              <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else if isInterruptedResult(b.result)}■ interrupted{:else}✗ failed{/if}</span>
-            </button>
-            {#if open[u.seq]}
-              {@const ep = editPreview(u.name, u.input)}
-              <div class="tbody">
-                {#if ep}
-                  {@render editDiff(ep, b.result && !b.result.ok ? b.result.summary : null)}
-                {:else}
-                  <div class="lbl">Input</div>
-                  <pre class="code">{prettyJson(u.input)}</pre>
-                  <div class="lbl">Output</div>
-                  <pre class="code">{b.result ? b.result.summary : '(running…)'}</pre>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        {:else}
-          {@const e = b.e}
-          {#if e.type === 'user_message' && e.notice && !e.withdrawn}
-            <div class="notice">
-              <button type="button" class="nhead" aria-expanded={!!noticeOpen[e.seq]} onclick={() => (noticeOpen[e.seq] = !noticeOpen[e.seq])} title={noticeOpen[e.seq] ? 'Hide the message' : 'Show the message orochi sent the agent'}><span class="caret" aria-hidden="true">{noticeOpen[e.seq] ? '▾' : '▸'}</span> ↻ {noticeLabel(e.notice)} · <time>{clockTime(e.ts)}</time></button>
-              {#if noticeOpen[e.seq]}<div class="ntext">{e.text}</div>{/if}
-            </div>
-          {:else if e.type === 'user_message'}
-            {@const parts = displayParts(e.text, e.pasted)}
-            {@const long = typedLines(parts) > LONG_USER_LINES}
-            <div class="user" class:withdrawn={e.withdrawn}>
-              <div class="bubble" class:clamped={long && !expanded[e.seq]}>{#each parts as p, i}{#if p.pasted}{@const k = `${e.seq}:${i}`}<span class="paste" class:open={pasteOpen[k]}><button type="button" class="pasteTag" aria-expanded={!!pasteOpen[k]} onclick={() => (pasteOpen[k] = !pasteOpen[k])} title={pasteOpen[k] ? 'Collapse the pasted text' : 'Show the pasted text'}><span class="caret" aria-hidden="true">▸</span>{#if sentShellCommand(p.text) !== null}Shell output · <span class="mono">$ {sentShellCommand(p.text)}</span>{:else}Pasted text · {p.lines + 1} {p.lines ? 'lines' : 'line'}{/if}</button>{#if pasteOpen[k]}<span class="pasteBody">{@render userText(p.text)}</span>{/if}</span>{:else}{@render userText(p.text)}{/if}{/each}{#if long}<button type="button" class="more" onclick={() => (expanded[e.seq] = !expanded[e.seq])}>{expanded[e.seq] ? 'Show less' : `Show all ${typedLines(parts)} lines`}</button>{/if}{#if e.attachments?.length}<div class="atts">{#each e.attachments as a (a.id)}{#if isInlineImage(a.media_type)}<AttachmentImg taskId={task.id} att={a} />{:else}<AttachmentFile taskId={task.id} att={a} />{/if}{/each}</div>{/if}</div>
-              <div class="umeta">
-                {#if e.withdrawn}<span class="wd">withdrawn: back in your message box</span>
-                {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
-                {/if}
-                <time>{clockTime(e.ts)}</time>
-              </div>
-            </div>
-          {:else if e.type === 'assistant_text'}
-            <div class="asst">
-              <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
-              {#if !e.partial}<div class="ameta"><time>{clockTime(e.ts)}</time></div>{/if}
-            </div>
-          {:else if e.type === 'agent_status'}
-            {@render statusLine(statusChip(e.status, e.reason), null)}
-          {:else if e.type === 'thinking'}
-            <div class="think">
-              {#if e.text.trim()}
-                <button class="thead" onclick={() => (thoughtFolded[e.seq] = !thoughtFolded[e.seq])} aria-expanded={!thoughtFolded[e.seq]} title={thoughtFolded[e.seq] ? 'Show what the agent thought' : 'Fold this thought'}>
-                  <span class="caret">{thoughtFolded[e.seq] ? '▸' : '▾'}</span>
-                  <span class="tlabel">{thoughtLabel(e)}</span>
-                </button>
-                {#if !thoughtFolded[e.seq]}<div class="ttext">{e.text}</div>{/if}
-              {:else if !e.partial}
-                <div class="thead static"><span class="caret"></span><span class="tlabel">{thoughtLabel(e)}</span></div>
-              {/if}
-            </div>
-          {:else if e.type === 'permission_prompt'}
-            {@const live = e.decision === null && pendingIds.has(e.permission_id) && !task.done_at}
-            {#if isQuestionTool(e.tool)}
-              <QuestionCard permissionId={e.permission_id} input={e.input} decision={e.decision} {live} focus={live && e.permission_id === firstPending} />
-            {:else}
-            {@const plan = planOf(e.tool, e.input)}
-            <div class="perm" class:live class:plan={plan !== null} class:focus={live && e.permission_id === firstPending}>
-              <div class="phead">
-                {#if e.tool === 'EnterPlanMode'}
-                  <strong>{e.decision ? (e.decision === 'allow' ? 'Switched to planning' : 'Asked to go ahead without a plan') : 'The agent wants to plan first'}</strong>
-                {:else if plan !== null}
-                  <strong>{e.decision ? (e.decision === 'allow' ? 'Plan approved' : 'Plan sent back') : 'Plan ready for review'}</strong>
-                {:else}
-                  <strong>{e.decision ? (e.decision === 'allow' ? 'Approved' : 'Denied') : 'Permission requested'}</strong>
-                  <span class="tname mono">{e.tool}</span>
-                {/if}
-              </div>
-              {#if e.tool === 'EnterPlanMode'}
-                {#if live}<p class="pnote">It explores and writes a plan for you to approve before changing anything.</p>{/if}
-              {:else if plan !== null}
-                <div class="md planbody">{@html renderMarkdown(plan)}</div>
-              {:else}
-                <pre class="code">{permText(e.input)}</pre>
-              {/if}
-              {#if live && ui.whoami.scope === 'mobile'}
-                <p class="pnote">Approve on a desktop client.</p>
-              {:else if live}
-                <div class="pbtns">
-                  {#if e.tool === 'EnterPlanMode'}
-                    <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Plan first <kbd>y</kbd></button>
-                    <button class="ghost" onclick={() => decide(e.permission_id, 'deny')} title="Decline: the agent carries on without plan mode">Just do it <kbd>x</kbd></button>
-                  {:else if plan !== null}
-                    <button class="primary" onclick={() => decide(e.permission_id, 'allow')} title="The agent leaves plan mode and starts on it">Approve plan <kbd>y</kbd></button>
-                    <button class="ghost" onclick={() => decide(e.permission_id, 'deny')} title="The agent stays in plan mode; send a message saying what to change">Keep planning <kbd>x</kbd></button>
-                  {:else}
-                    <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Approve <kbd>y</kbd></button>
-                    <button class="danger" onclick={() => decide(e.permission_id, 'deny')}>Deny <kbd>x</kbd></button>
-                    <button class="ghost" onclick={() => decide(e.permission_id, 'allow', true)} title="Allow this tool for the rest of the task">Always allow</button>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-            {/if}
-          {:else if e.type === 'system'}
-            {#if e.level === 'error' || e.level === 'warning'}
-              <div class="callout {e.level}" role={e.level === 'error' ? 'alert' : undefined}>
-                <span class="cicon" aria-hidden="true">{e.level === 'error' ? '!' : '▲'}</span>
-                <div>
-                  <strong>{e.level === 'error' ? 'Error' : 'Warning'}</strong><div class="ctext">{e.text}</div>
-                  {#if offerSignIn(e.text, store.claudeAuth)}
-                    <div class="cacts">
-                      <button class="primary" onclick={openClaudeLogin}>Sign in to Claude</button>
-                      <span class="small dim">Renews the host's login from here. Then send the agent a message to go on.</span>
-                    </div>
-                  {/if}
-                </div>
-              </div>
-            {:else}
-              <div class="sys">{e.text}</div>
-            {/if}
-          {:else if e.type === 'tool_result'}
-            <pre class="code orphan">{e.summary}</pre>
-          {:else if e.type === 'shell_run'}
-            {@const live = e.status === 'running'}
-            {@const shut = !!shellShut[e.seq] && !!e.output}
-            <div class="shellrun" class:live class:bad={shellFailed(e)} class:shut data-shell-run={e.run_id}>
-              <div class="shhead">
-                {#if e.output}
-                  <button type="button" class="shfold" onclick={() => (shellShut[e.seq] = !shellShut[e.seq])} aria-expanded={!shut} title={shut ? 'Show the output' : 'Hide the output'}>{shut ? '▸' : '▾'}</button>
-                {/if}
-                <span class="shprompt" aria-hidden="true">$</span>
-                <span class="shcmd mono" title={`Ran in ${e.cwd}`}>{e.command}</span>
-                <span class="shstat">{#if live}<span class="spin" aria-hidden="true"></span> running{:else}{shellStatusText(e)}{/if}</span>
-                {#if live}
-                  <button type="button" class="shbtn" onclick={() => killShell(task.id, e.run_id)} title="Stop the command (its whole process group)">Stop</button>
-                {:else if !task.done_at}
-                  <button type="button" class="shbtn" onclick={() => sendShellToComposer(task.id, e)} title="Attach the command and its output to your next message (the agent has not seen it)">Send to agent</button>
-                {/if}
-              </div>
-              {#if e.output && !shut}<pre class="shout">{e.output}</pre>{/if}
-              <div class="shnote">your command · not sent to the agent{#if shut} · <button type="button" class="shmore" onclick={() => (shellShut[e.seq] = false)}>{lineCount(e.output)} {lineCount(e.output) === 1 ? 'line' : 'lines'} of output hidden</button>{/if}</div>
-            </div>
-          {/if}
-        {/if}
-        {#if turnEndsAt.get(bi)?.length}
-          <!-- Several turns ending at the same place (snapshots taken with no transcript between them) share one wrapped row. -->
-          <div class="turnend">
-            {#each turnEndsAt.get(bi) ?? [] as n (n)}
-              {@const t = turnByN.get(n)}
-              <button class="ghost" onclick={() => openTurnDiff(n)} title="Show what turn {n} changed in the Diff tab">
-                <span class="tn">Turn {n}</span>{#if t?.stats}<span class="ts">{statsText(t.stats)}</span>{:else}<span class="ts">diff</span>{/if}
-              </button>
-            {/each}
-          </div>
+        {@const bseq = b.kind === 'tool' ? b.use.seq : b.e.seq}
+        {#if shownWithRewinds(bseq, rewinds, rewindOpen)}
+          {#if isRewound(bseq, rewinds)}<div class="rwd">{@render blockView(b, bi)}</div>{:else}{@render blockView(b, bi)}{/if}
         {/if}
       {/each}
       {#if task.starting}
@@ -599,6 +633,17 @@
     .pbtns button { flex: 1; padding: 10px; font-size: var(--fs-base); }
     .pbtns kbd { display: none; }
   }
+  /* rewound part of the conversation: shown dimmed under its open `rewind` bar */
+  .rwd { display: flex; flex-direction: column; gap: var(--sp-4); opacity: 0.55; }
+  .rwd:hover { opacity: 0.8; }
+  .rwbar { display: flex; justify-content: center; }
+  .rwbar button { display: inline-flex; gap: 6px; align-items: baseline; font-size: var(--fs-xs); color: var(--fg-dim); background: var(--ctl); border: 1px dashed var(--border-strong); border-radius: var(--r-pill); padding: 2px 10px; }
+  .rwbar button:hover { color: var(--fg); border-color: var(--accent); }
+  .rwbar.open button { border-style: solid; }
+  .umeta { align-items: center; }
+  .pmenu { opacity: 0; transition: opacity var(--ease); }
+  .user:hover .pmenu, .pmenu:focus-within { opacity: 1; }
+  @media (hover: none) { .pmenu { opacity: 1; } }
   .turnend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 2px; margin: 2px 0 10px; }
   .turnend button { display: inline-flex; gap: 6px; align-items: baseline; font-size: var(--fs-xs); color: var(--fg-faint); background: transparent; border: 0; border-radius: 999px; padding: 1px 8px; }
   .turnend button:hover { color: var(--accent); background: var(--accent-soft); }

@@ -24,6 +24,7 @@ import { DEFAULT_BINDINGS, formatKeys, type Binding, type Scope } from './keymap
 import { setTerm, type ListMode } from './lists';
 import { profileCommands } from './host';
 import { commandAllowedFor } from './scope';
+import { points } from './rewind';
 
 export interface Command {
   id: string;
@@ -38,6 +39,11 @@ export interface Command {
 }
 
 const hasTask = () => !!ui.taskId;
+/** The open task can be rewound: not done, has a message, and the agent is not working (the daemon says 409 then). */
+const canRewind = () => {
+  const t = ui.taskId ? store.tasks[ui.taskId] : undefined;
+  return !!t && !t.done_at && t.agent_state !== 'running' && points(store.transcripts[t.id], true).length > 0;
+};
 const canSet = () => !!ui.taskId && !store.tasks[ui.taskId]?.done_at;
 
 /**
@@ -302,6 +308,9 @@ export const COMMANDS: Command[] = [
   { id: 'task.set_mode', title: 'Task: set permission mode…', label: 'Mode', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },
   { id: 'task.set_model', title: 'Task: set model…', label: 'Model', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
   { id: 'task.set_effort', title: 'Task: set effort…', label: 'Effort', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
+  // Rewind / fork pick a message of the open task in the palette (the transcript's ⋯ menus offer the same per message).
+  { id: 'task.rewind', title: 'Rewind to before a message…', label: 'Rewind', category: 'Task', when: canRewind, run: () => openPalette('rewind') },
+  { id: 'task.fork', title: 'Fork task from a message…', label: 'Fork', category: 'Task', when: hasTask, run: () => openPalette('fork') },
   { id: 'task.archive', title: 'Archive task', label: 'Archive', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
   // Bound to `space A`: archives, or unarchives an archived task (the two plain commands are for the palette).
   { id: 'task.archiveToggle', title: 'Archive / unarchive task', label: 'Archive / unarchive', category: 'Task', hidden: true, when: () => !!targetTask(), run: () => { const t = targetTask(); if (t) void (t.archived_at ? unarchiveTask(t.id) : archiveTask(t.id)); } },

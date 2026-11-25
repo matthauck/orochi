@@ -57,6 +57,24 @@ fn args_pin_required_flags() {
 }
 
 #[test]
+fn fork_flags_go_with_resume_only() {
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mcp = Path::new("/run/sess1.mcp.json");
+    let plain = adapter().build_args(&spec, Some("abc"), mcp);
+    assert!(!plain.iter().any(|a| a.starts_with("--fork-session")));
+    assert!(!plain.iter().any(|a| a == "--resume-session-at"));
+    spec.fork_session = true;
+    spec.resume_at = Some("u-7".into());
+    let args = adapter().build_args(&spec, Some("abc"), mcp);
+    let has = |a: &[&str]| args.windows(a.len()).any(|w| w == a);
+    assert!(has(&["--resume", "abc", "--fork-session"]));
+    assert!(has(&["--resume-session-at", "u-7"]));
+    // Without a session to resume there is nothing to fork.
+    let fresh = adapter().build_args(&spec, None, mcp);
+    assert!(!fresh.iter().any(|a| a == "--fork-session"));
+}
+
+#[test]
 fn mcp_config_and_hooks() {
     let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
     let mcp = adapter().mcp_config_json(&spec);

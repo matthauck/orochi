@@ -915,7 +915,7 @@ impl AppState {
     }
 
     /// Give back a slot we just leased and failed to prepare (nothing of value is in it).
-    async fn hand_back(&self, repo: &Repo, slot: &Slot, cfg: &orochi_git::RepoConfig) {
+    pub(crate) async fn hand_back(&self, repo: &Repo, slot: &Slot, cfg: &orochi_git::RepoConfig) {
         let clean = orochi_git::release_slot(&slot.path, &repo.default_branch, cfg, true).await;
         if let Err(e) = self.store.release_slot(&slot.id, clean.is_ok()).await {
             tracing::warn!(error = %e, "releasing slot after failed enter failed");

@@ -232,7 +232,14 @@ impl Harness for FakeHarness {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(harness_id.to_string());
-        Ok(self.open(spec, harness_id.to_string()))
+        // A fork continues under a new id, like claude's `--fork-session`.
+        let id = if spec.fork_session {
+            let n = self.shared.started.fetch_add(1, Ordering::SeqCst);
+            format!("fake-{n}")
+        } else {
+            harness_id.to_string()
+        };
+        Ok(self.open(spec, id))
     }
 }
 
@@ -278,10 +285,16 @@ impl FakeSession {
     }
 }
 
+/// Message ids of default turns, unique per process.
+static NEXT_UUID: AtomicUsize = AtomicUsize::new(1);
+
 fn default_turn(text: &str) -> FakeTurn {
     vec![
         HarnessEvent::AssistantText {
             delta: format!("(fake) got: {text}"),
+        },
+        HarnessEvent::Checkpoint {
+            uuid: format!("uuid-{}", NEXT_UUID.fetch_add(1, Ordering::SeqCst)),
         },
         HarnessEvent::TurnEnd {
             stop_reason: "end_turn".into(),

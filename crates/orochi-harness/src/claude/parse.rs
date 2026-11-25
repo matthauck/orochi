@@ -133,6 +133,14 @@ impl StreamParser {
     }
 
     fn parse_value(&mut self, v: &Value) -> Vec<HarnessEvent> {
+        let mut out = self.parse_kind(v);
+        if let Some(uuid) = chain_uuid(v) {
+            out.push(HarnessEvent::Checkpoint { uuid });
+        }
+        out
+    }
+
+    fn parse_kind(&mut self, v: &Value) -> Vec<HarnessEvent> {
         match v.get("type").and_then(Value::as_str) {
             Some("system") => self.system(v),
             Some("stream_event") => self.stream_event(v),
@@ -559,6 +567,23 @@ impl StreamParser {
             })
             .collect()
     }
+}
+
+/// The `uuid` of a main-conversation `user` / `assistant` line: an entry of the session's
+/// message chain (what `--resume-session-at` takes). Subagent lines (`parent_tool_use_id`,
+/// `isSidechain`) are not part of it.
+fn chain_uuid(v: &Value) -> Option<String> {
+    let t = v.get("type").and_then(Value::as_str)?;
+    if t != "user" && t != "assistant" {
+        return None;
+    }
+    if parent_of(v).is_some() || v["isSidechain"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    v.get("uuid")
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
 }
 
 const USAGE_LIMIT_REACHED: &str = "usage_limit_reached";

@@ -190,6 +190,49 @@ pub enum TranscriptKind {
     /// A `!` command the user ran in the worktree (never shown to the agent). Re-sent with the
     /// same `seq` when its status changes; live output arrives as `shell_output` events.
     ShellRun(crate::shell::ShellRun),
+    /// The conversation was rewound to before the user message `from_seq`: entries
+    /// `from_seq..=to_seq` are no longer part of the agent's conversation (clients show them
+    /// collapsed; they can still be forked from). `turn` is the turn the task went back to;
+    /// `code` = the worktree's files were restored to that turn's snapshot as well.
+    Rewind {
+        from_seq: u64,
+        to_seq: u64,
+        turn: u32,
+        #[serde(default)]
+        code: bool,
+    },
+}
+
+/// Whether `seq` lies in the range of any of these `rewind` entries.
+pub fn rewound(seq: u64, entries: &[TranscriptEntry]) -> bool {
+    entries.iter().any(|e| match e.kind {
+        TranscriptKind::Rewind {
+            from_seq, to_seq, ..
+        } => (from_seq..=to_seq).contains(&seq),
+        _ => false,
+    })
+}
+
+/// What a rewind restores (`POST /api/tasks/:id/rewind`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindRestore {
+    /// Conversation and files.
+    #[default]
+    Both,
+    /// Only the conversation; the files stay as they are.
+    Conversation,
+    /// Only the files; the conversation goes on.
+    Code,
+}
+
+impl RewindRestore {
+    pub fn conversation(self) -> bool {
+        self != Self::Code
+    }
+    pub fn code(self) -> bool {
+        self != Self::Conversation
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

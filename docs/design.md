@@ -211,6 +211,14 @@ Comments work like a forge review, but aimed at the agent:
 
 A single comment can also be sent immediately (`s` on the comment) for a quick redirect. Comments are stored per task and remain visible in later turns, anchored by quote when line numbers shift.
 
+### Rewind and fork
+
+Every user message that starts a turn is a point to go back to (orochi records the agent's conversation position and the turn's snapshot when it is delivered; steered and held-then-joined messages are not points of their own).
+
+- **Rewind** (`space z`, or the message's menu in the web) goes back to before a message and asks what to restore: conversation and files (default), conversation only, or files only. The conversation restarts from that point: the next message resumes the agent's session there (Claude Code `--fork-session --resume-session-at`), so the agent no longer sees the later turns. Files come back to the snapshot taken before that message; the current files are snapshotted first, so nothing is lost. The rewound message is put back in the message box. Not while the agent runs or messages are held.
+- **Rewound turns stay in the transcript**, collapsed behind a "Rewound N messages" line that expands; they are no longer part of the agent's conversation and their turns are marked rewound, but their messages can still be forked from.
+- **Fork** (`space F`) makes a new task from before a message (any, rewound ones too) or from now: its own branch at the commit the task had then, its own worktree with that turn's files, the transcript up to that point, and the agent's conversation resumed there. The original task is untouched. The forked-at message waits in the new task's message box.
+
 ## Forge integration, PR inbox and rules
 
 Polling is the baseline and webhooks are an optional accelerator, so the daemon works on hosts that cannot receive inbound traffic.
@@ -327,6 +335,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `space t` · `space p` | **pick**: task finder · PR finder (on the Diff and PR Files tabs `space f` finds a file) |
 | `space r` `m` `M` `E` | **act** on the current task: rename (inline in the web header, a one-line input in the TUI) · permission mode · model · effort  |
 | `space w` · `space c` `n` | act on the current PR (only in PR contexts: a PR page, a task's PR tab, or the list cursor on a PR row): work on this PR (opens its running session of any kind, else starts one on the PR head with no first message) · comment tray / note. Review and address feedback are palette commands |
+| `space z` / `space F` | rewind the task to before a message / fork it into a new task (pickers) |
 | `space A` | archive the task (unarchive if archived). `space a` = Add repo on the Repos page, `space d` = Discover repos |
 | `n` · `cmd-n` / `ctrl-n` | new task: repo picker, then prompt (`cmd-n` works from text fields too; browsers may keep it, the macOS app takes it) |
 | `enter` | open task |

@@ -242,6 +242,12 @@ pub enum PaletteMode {
     Tasks,
     Repos,
     Prs,
+    /// Rewind the open task: pick the message to go back to before.
+    Rewind,
+    /// Rewind to before message `seq`: pick what to restore.
+    RewindHow(u64),
+    /// Fork the open task: pick the message to fork before (or now).
+    Fork,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +263,17 @@ pub enum PaletteAction {
     Task(String),
     Repo(String),
     Pr(PrKey),
+    /// Pick what to restore for a rewind to before `seq`.
+    RewindTo(u64),
+    Rewind {
+        task: String,
+        seq: u64,
+        restore: orochi_core::RewindRestore,
+    },
+    Fork {
+        task: String,
+        seq: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1384,6 +1401,42 @@ impl Model {
                 });
             }
         }
+        if matches!(mode, PaletteMode::Rewind | PaletteMode::Fork) {
+            out.extend(self.point_items(mode, query));
+        }
+        if let (PaletteMode::RewindHow(seq), Some(task)) =
+            (mode, self.task_pane().map(|p| p.id.clone()))
+        {
+            use orochi_core::RewindRestore as R;
+            let opts = [
+                (
+                    R::Both,
+                    "Conversation and files",
+                    "back to before the message",
+                ),
+                (
+                    R::Conversation,
+                    "Conversation only",
+                    "keep the files as they are",
+                ),
+                (R::Code, "Files only", "keep the conversation"),
+            ];
+            for ((restore, label, detail), hl) in
+                fuzzy::rank(opts.to_vec(), query, |(_, l, _)| l.to_string())
+            {
+                out.push(PaletteItem {
+                    label: label.into(),
+                    detail: detail.into(),
+                    source: "rewind",
+                    action: PaletteAction::Rewind {
+                        task: task.clone(),
+                        seq,
+                        restore,
+                    },
+                    hl,
+                });
+            }
+        }
         if matches!(mode, PaletteMode::All | PaletteMode::Prs) {
             let prs: Vec<&PrView> = self
                 .prs
@@ -1406,6 +1459,74 @@ impl Model {
             }
         }
         out
+    }
+
+    /// The open task's messages to rewind or fork to before (docs/api.md "Rewind and fork"),
+    /// newest first: delivered ones that started a turn. Rewind skips rewound ones; fork can
+    /// also go from now.
+    fn point_items(&self, mode: PaletteMode, query: &str) -> Vec<PaletteItem> {
+        let Some(task) = self.task_pane().map(|p| p.id.clone()) else {
+            return vec![];
+        };
+        let entries = self
+            .transcripts
+            .get(&task)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let fork = mode == PaletteMode::Fork;
+        let mut pts: Vec<(Option<u64>, String, String)> = vec![];
+        if fork {
+            pts.push((None, "From now".into(), "the whole conversation".into()));
+        }
+        for e in entries.iter().rev() {
+            let TranscriptKind::UserMessage {
+                text,
+                queued: false,
+                withdrawn: false,
+                steered: false,
+                ..
+            } = &e.kind
+            else {
+                continue;
+            };
+            let gone = orochi_core::rewound(e.seq, entries);
+            if gone && !fork {
+                continue;
+            }
+            let detail = format!("#{}{}", e.seq, if gone { " · rewound" } else { "" });
+            pts.push((Some(e.seq), point_label(text, 90), detail));
+        }
+        fuzzy::rank(pts, query, |(_, l, _)| l.clone())
+            .into_iter()
+            .map(|((seq, label, detail), hl)| PaletteItem {
+                label,
+                detail,
+                source: if fork { "fork" } else { "rewind" },
+                action: match seq {
+                    Some(s) if !fork => PaletteAction::RewindTo(s),
+                    _ => PaletteAction::Fork {
+                        task: task.clone(),
+                        seq,
+                    },
+                },
+                hl,
+            })
+            .collect()
+    }
+}
+
+/// One line for a message in a picker: its first non-empty line, cut to `max` chars.
+pub fn point_label(text: &str, max: usize) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("(attachments only)");
+    if line.chars().count() > max {
+        let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+        format!("{cut}…")
+    } else {
+        line.to_string()
     }
 }
 

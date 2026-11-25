@@ -42,6 +42,7 @@ impl AppState {
                 created_at: now(),
                 prompt,
                 stats: None,
+                rewound: false,
             };
             self.store.record_turn(&rec).await?;
             self.publish(Event::TurnSnapshotted {
@@ -96,6 +97,7 @@ impl AppState {
             created_at: now(),
             prompt,
             stats,
+            rewound: false,
         };
         // Re-anchor comments first so they are consistent as soon as the turn is visible.
         self.reevaluate_comments(
@@ -106,6 +108,15 @@ impl AppState {
         )
         .await;
         self.store.record_turn(&rec).await?;
+        // Where the branch stood: a fork from this turn branches there.
+        match orochi_git::head_commit(&slot.path).await {
+            Ok(head) => {
+                if let Err(e) = self.store.set_turn_head(task_id, n, &head).await {
+                    tracing::warn!(error = %e, "recording the turn's HEAD failed");
+                }
+            }
+            Err(e) => tracing::debug!(error = %e, "no HEAD for the turn"),
+        }
         self.publish(Event::TurnSnapshotted {
             task_id: task_id.clone(),
             turn: rec.clone(),

@@ -219,6 +219,12 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "signal": null,      // signal number when one ended it
   "output": "...",     // stdout+stderr interleaved; capped: head + "\n… N bytes omitted …\n" + tail
   "output_bytes": 1234, "omitted_bytes": 0 }
+// rewind: the conversation went back to before user message `from_seq` (POST /api/tasks/:id/rewind).
+// Entries from_seq..=to_seq are no longer part of the agent's conversation: clients show them collapsed
+// (expandable) and offer "fork from here" on their user messages. `turn` = the turn the task went back to
+// (0 = the start); `code` = the worktree's files were restored to it too. Ranges of later rewinds may
+// contain earlier ones.
+{ "seq": 9, ..., "type": "rewind", "from_seq": 4, "to_seq": 8, "turn": 2, "code": true }
 // Streaming: an assistant_text with partial=true is re-sent (same seq, same message_id, growing text)
 // via WS `transcript_appended` until partial=false. Clients replace by seq.
 // `thinking` entries stream the same way (same seq, growing `text`, `partial` true until the block closes).
@@ -244,7 +250,8 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "usage": { "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0 },
   "created_at": "...",
   "prompt": "first line of the user message that started the turn|omitted",
-  "stats": { "files": 2, "additions": 10, "deletions": 3 } }   // omitted for turns recorded before this field existed
+  "stats": { "files": 2, "additions": 10, "deletions": 3 },   // omitted for turns recorded before this field existed
+  "rewound": true }   // the conversation was rewound past this turn (snapshot kept); omitted when false
 ```
 
 ## Config reload
@@ -452,6 +459,18 @@ Stop a running command: SIGTERM to its process group, SIGKILL 2s later if it is 
 
 ### `POST /api/tasks/:id/interrupt`
 Interrupt the running turn (its unfinished tool calls are closed with a synthetic `tool_result`, see Transcript; running subagents are marked `stopped`) and also stop the task's running background jobs (`stop_task`, stream-json harness only; skipped for claude-tmux). With a task that is idle but has background jobs the jobs are still stopped. It also withdraws every queued message that has not been delivered (they are never sent). `200` -> `{ "ok": true, "restored": [ { "seq": 12, "text": "...", "attachments": [ AttachmentRef ] } ] }` in send order (`attachments` omitted when empty); `restored` is empty when nothing was queued; interrupting an idle task is otherwise a no-op. Clients put the restored texts back in the message box. "Snap back" (client side, like Claude Code): when nothing was held and the transcript has no non-empty `assistant_text` after the last delivered user message, clients also put that last prompt's text back into the box (unless it is already there). The agent did receive that prompt; the daemon cannot unsend it, so the UI says so.
+
+### Rewind and fork: `POST /api/tasks/:id/rewind`, `POST /api/tasks/:id/fork`
+Go back to before one of the task's user messages, in the same task (rewind) or in a new one (fork). As each user message that starts a turn goes out, the daemon records a checkpoint: the point of the claude session's message chain before it (session id + message `uuid`, from the stream's `user`/`assistant` lines) and the latest turn (its snapshot is the code before the message). The task's first message is always a point (an empty conversation, turn 0 = the base). Points exist only for messages sent since this feature; a message steered into a running turn, a queued or withdrawn one is not a point (`400`).
+
+`POST /api/tasks/:id/rewind` `{ "seq": 12, "restore": "both" | "conversation" | "code" }` (`restore` defaults to `both`):
+- **conversation**: the live session is stopped and a new one begins as a fork of the point (`claude --resume <id> --fork-session --resume-session-at <uuid>` when the next message goes out; a fresh session for the first message), so claude's own session files are never cut. Turns after the point are marked `rewound` (kept with their snapshots), and a `rewind` transcript entry covers `seq` through the last entry. The next turn's snapshot follows the point's turn.
+- **code**: the worktree's files are put back to the point's turn snapshot (`turn 0` = the base): files in it are written, other tracked and untracked files removed, ignored files (build output) left alone. HEAD and the branch do not move (commits made since stay; the restored files show as uncommitted changes) and the index is reset to HEAD. What was there is snapshotted first (a `snapshot (before rewind)` turn) so nothing is lost. A code-only rewind adds a `system` note instead of a `rewind` entry and leaves the conversation as it is.
+- `both`: code, then conversation. Without a worktree or snapshot it rewinds the conversation only (`code: false`); `code` alone is `400` then.
+
+`200` -> `{ "entry": TranscriptEntry, "restored": { "seq", "text", "attachments"? }, "turn": 2, "code": true }`: `restored` (conversation rewinds) is the message gone back to, for the client to put back into the message box. `400` not a point, already inside a rewound range (fork from it instead), or a `claude-tmux` conversation (`--resume-session-at` needs print mode; code-only works); `404` unknown task or entry; `409` while the agent works or messages are queued (interrupt first), or the task is starting / done. Audit: `task_rewound`.
+
+`POST /api/tasks/:id/fork` `{ "seq": 12, "title": "..." }` (both optional; no `seq` = fork from where the task stands now): a new task in the same repo with the source's kind, harness and settings (no PR link), titled `<title> (fork)` unless given. Its transcript starts with a copy of the conversation path up to the point (earlier entries minus ranges rewound before it; shell runs are left out), then a note; the source gets a note too. Its session begins as a fork of the point when its first message goes out. When the source had a worktree, the fork gets its own on a new branch at the HEAD recorded with the point's turn (else the source's base), with that turn's snapshot files on top (in the background, `starting: "worktree"` meanwhile); otherwise it starts in the main checkout. Works from any message, rewound ones included, and on done or archived tasks while their snapshots last. `201` -> `{ "task": TaskView, "restored"?: { "seq", "text", "attachments"? } }` (the message forked before, for the new task's message box). Errors as for rewind (`400`/`404`); a fork never needs the agent idle. Audit: `task_forked`.
 
 ### `GET /api/tasks/:id/attach`
 Where a human can attach to the task's interactive session. Only `claude-tmux` sessions have one.

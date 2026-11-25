@@ -59,6 +59,13 @@ pub struct SessionSpec {
     pub base_env: Option<std::sync::Arc<Vec<(String, String)>>>,
     /// `--add-dir` directories the agent may read without asking (e.g. the task's attachments).
     pub add_dirs: Vec<PathBuf>,
+    /// With `resume`: continue in a copy of the session under a new harness id instead of
+    /// appending to it (`--fork-session`). The new id arrives in `Init`.
+    pub fork_session: bool,
+    /// With `resume`: drop everything after this message of the session's chain (claude's
+    /// message `uuid`, see [`HarnessEvent::Checkpoint`]; `--resume-session-at`). Only valid
+    /// together with `fork_session`, so the original session stays intact.
+    pub resume_at: Option<String>,
 }
 
 impl SessionSpec {
@@ -75,6 +82,8 @@ impl SessionSpec {
             env: Vec::new(),
             base_env: None,
             add_dirs: Vec::new(),
+            fork_session: false,
+            resume_at: None,
         }
     }
 }
@@ -186,6 +195,13 @@ pub enum HarnessEvent {
     /// the first one. The daemon pins a default effort to it.
     Effort {
         level: String,
+    },
+    /// A message of the main conversation was recorded under this id (claude's message
+    /// `uuid`): the newest point a later session can be resumed or forked at
+    /// ([`SessionSpec::resume_at`]). Comes after the message's other events. Subagent
+    /// messages never produce one.
+    Checkpoint {
+        uuid: String,
     },
     /// Incremental assistant text (a full block when partial messages are off).
     AssistantText {

@@ -133,6 +133,20 @@ async fn commit_snapshot(
     })
 }
 
+/// Make the slot's files match the tree of `commit` (a snapshot): files in it are written,
+/// tracked and untracked files that are not in it are removed. Ignored files (build output)
+/// are left alone, and so are HEAD and the branch; the index ends up equal to HEAD, so the
+/// restored state shows as uncommitted changes against it.
+pub async fn restore_tree(slot: &Path, commit: &str) -> Result<()> {
+    let tree = tree_of(slot, commit).await?;
+    // Index := tree, files updated to match (overwriting untracked ones in the way).
+    run(slot, &["read-tree", "--reset", "-u", &tree]).await?;
+    // Untracked (not ignored) files the tree does not have.
+    run(slot, &["clean", "-fdq"]).await?;
+    run(slot, &["reset", "-q"]).await?;
+    Ok(())
+}
+
 /// All snapshots for a task, ascending by `n`. `repo` may be a slot or the bare repo.
 pub async fn list_snapshots(repo: &Path, task_id: &str) -> Result<Vec<Snapshot>> {
     check_task_id(task_id)?;

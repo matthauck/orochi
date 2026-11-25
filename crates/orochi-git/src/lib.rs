@@ -50,8 +50,8 @@ pub use slot::{
     PrepareResult, ReleaseOutcome, SlotStatus,
 };
 pub use snapshot::{
-    list_snapshots, prune_snapshots, show_file, snapshot, snapshot_if_changed, snapshot_ref,
-    snapshot_tree, tree_of, Snapshot,
+    list_snapshots, prune_snapshots, restore_tree, show_file, snapshot, snapshot_if_changed,
+    snapshot_ref, snapshot_tree, tree_of, Snapshot,
 };
 pub use url::{parse_remote_url, RemoteSpec};
 pub use watch::{watch_slot, SlotWatcher};

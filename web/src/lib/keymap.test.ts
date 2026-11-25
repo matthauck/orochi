@@ -173,6 +173,7 @@ describe('space = pickers and actions', () => {
     const want: Record<string, string> = {
       space: 'palette.open', t: 'palette.tasks', p: 'palette.prs', r: 'task.rename', m: 'task.set_mode', M: 'task.set_model',
       E: 'task.set_effort', w: 'pr.workOn', A: 'task.archiveToggle', c: 'comments.tray', n: 'comments.note',
+      z: 'task.rewind', F: 'task.fork',
     };
     for (const [key, command] of Object.entries(want)) expect(feedSeq(['list'], 'space', key), key).toMatchObject({ command });
   });

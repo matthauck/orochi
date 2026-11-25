@@ -185,6 +185,9 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                 PaletteMode::Tasks => "Find task",
                 PaletteMode::Repos => "New task: pick a repo",
                 PaletteMode::Prs => "Find PR",
+                PaletteMode::Rewind => "Rewind to before…",
+                PaletteMode::RewindHow(_) => "Rewind: restore what?",
+                PaletteMode::Fork => "Fork from before…",
             };
             let iw = r.width.saturating_sub(4) as usize;
             let mut lines = vec![

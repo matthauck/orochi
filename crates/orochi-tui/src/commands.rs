@@ -120,6 +120,13 @@ pub static COMMANDS: &[Command] = &[
         "Steer all queued messages now",
         "Task",
     ),
+    l(
+        "task.rewind",
+        "Rewind to before a message…",
+        "Rewind",
+        "Task",
+    ),
+    l("task.fork", "Fork task from a message…", "Fork", "Task"),
     l("task.rename", "Rename task", "Rename", "Task"),
     l("task.archive", "Archive task", "Archive", "Task"),
     // Bound to `space A`: archives, or unarchives an archived task.
@@ -357,6 +364,13 @@ pub fn enabled(m: &Model, id: &str) -> bool {
                 && t.agent_state == Some(orochi_core::AgentState::Running)
                 && !crate::update::queued_seqs(m, &t.task.id.0).is_empty()
         }),
+        // Rewind needs an idle agent with no held messages (the daemon says 409 otherwise).
+        "task.rewind" => open_task_id(m).is_some_and(|t| {
+            m.task(&t).is_some_and(|x| {
+                x.task.done_at.is_none() && x.agent_state != Some(orochi_core::AgentState::Running)
+            }) && crate::update::queued_seqs(m, &t).is_empty()
+        }),
+        "task.fork" => open_task_id(m).is_some(),
         "task.rename" => target_task(m).is_some(),
         "task.archiveToggle" => target_task(m).is_some(),
         "task.archive" => target_task(m).is_some_and(|t| t.task.archived_at.is_none()),
@@ -487,6 +501,8 @@ mod tests {
             "permission.deny",
             "task.interrupt",
             "message.steer_queued",
+            "task.rewind",
+            "task.fork",
             "task.rename",
             "task.archive",
             "task.unarchive",

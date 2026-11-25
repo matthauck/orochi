@@ -319,6 +319,49 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             // Always reported: with nothing held the reducer may snap the last prompt back.
             Ok(vec![Msg::Restored { task, texts }])
         }
+        Effect::Rewind { task, seq, restore } => {
+            let v = env
+                .send(
+                    "POST",
+                    &format!("/api/tasks/{task}/rewind"),
+                    Some(json!({"seq": seq, "restore": restore})),
+                )
+                .await?;
+            let texts: Vec<String> = v["restored"]["text"]
+                .as_str()
+                .map(|t| vec![t.to_string()])
+                .unwrap_or_default();
+            let what = match restore {
+                orochi_core::RewindRestore::Both => "rewound",
+                orochi_core::RewindRestore::Conversation => "rewound the conversation",
+                orochi_core::RewindRestore::Code => "restored the files",
+            };
+            Ok(vec![
+                Msg::Restored { task, texts },
+                Msg::Notice(what.into()),
+            ])
+        }
+        Effect::Fork { task, seq } => {
+            let v = env
+                .send(
+                    "POST",
+                    &format!("/api/tasks/{task}/fork"),
+                    Some(json!({"seq": seq})),
+                )
+                .await?;
+            let t: orochi_core::event::TaskView =
+                serde_json::from_value(v["task"].clone()).context("decoding forked task")?;
+            let id = t.task.id.0.clone();
+            let mut out = vec![Msg::TaskCreated(Box::new(t))];
+            if let Some(text) = v["restored"]["text"].as_str() {
+                out.push(Msg::Restored {
+                    task: id,
+                    texts: vec![text.to_string()],
+                });
+            }
+            out.push(Msg::Notice("forked into a new task".into()));
+            Ok(out)
+        }
         Effect::SteerQueued { task, seqs } => {
             let mut done = 0;
             for seq in &seqs {

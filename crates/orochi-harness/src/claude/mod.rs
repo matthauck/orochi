@@ -199,6 +199,12 @@ impl ClaudeAdapter {
         }
         if let Some(id) = resume {
             a.extend(["--resume".into(), id.into()]);
+            if spec.fork_session {
+                a.push("--fork-session".into());
+                if let Some(at) = &spec.resume_at {
+                    a.extend(["--resume-session-at".into(), at.clone()]);
+                }
+            }
         }
         if let Some(m) = &spec.model {
             a.extend(["--model".into(), m.clone()]);
@@ -320,7 +326,8 @@ impl ClaudeAdapter {
         tracing::info!(?pid, cwd = %spec.cwd.display(), resume = ?resume, "spawned claude");
 
         let harness_id = Arc::new(OnceLock::new());
-        if let Some(id) = resume {
+        // A fork gets a new id, reported by its `init`.
+        if let Some(id) = resume.filter(|_| !spec.fork_session) {
             let _ = harness_id.set(id.to_string());
         }
         let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));

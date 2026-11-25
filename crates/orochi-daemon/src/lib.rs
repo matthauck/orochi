@@ -35,6 +35,7 @@ pub mod refresh;
 pub mod repo_hooks;
 mod repo_move;
 mod repos;
+mod rewind;
 pub mod rule_engine;
 pub mod rules;
 mod shell;

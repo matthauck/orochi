@@ -207,7 +207,29 @@ export type TranscriptEntry = EntryBase &
         output_bytes: number;
         omitted_bytes: number;
       }
+    | {
+        /**
+         * The conversation went back to before user message `from_seq`: entries `from_seq..=to_seq` are no longer
+         * part of the agent's conversation (shown collapsed; they can be forked from). `turn` = the turn gone back
+         * to (0 = the start); `code` = the files were restored too.
+         */
+        type: 'rewind';
+        from_seq: number;
+        to_seq: number;
+        turn: number;
+        code: boolean;
+      }
   );
+
+/** A message handed back to the message box (interrupt, withdraw, rewind, fork). */
+export interface RestoredMessage {
+  seq: number;
+  text: string;
+  attachments?: AttachmentRef[];
+}
+
+/** What a rewind restores (`POST /api/tasks/:id/rewind`). */
+export type RewindRestore = 'both' | 'conversation' | 'code';
 
 export interface PendingPermission {
   id: string;
@@ -605,6 +627,8 @@ export interface TurnRecord {
   prompt?: string | null;
   /** Diff stats of `turn:n-1` -> `turn:n`; absent for turns recorded before this existed. */
   stats?: DiffStats | null;
+  /** The conversation was rewound past this turn (its snapshot is kept). */
+  rewound?: boolean;
 }
 
 export interface DiffStats { files: number; additions: number; deletions: number }

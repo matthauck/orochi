@@ -65,9 +65,23 @@ fn simple_without_partials() {
         }
         e => panic!("expected TurnEnd, got {e:?}"),
     }
-    // the replayed user message and post_turn_summary are skipped; the rate_limit_event becomes
-    // the account's limit windows
-    assert_eq!(evs.len(), 5);
+    // the replayed user message and the reply are only checkpoints (their uuids);
+    // post_turn_summary is skipped; the rate_limit_event becomes the account's limit windows
+    assert_eq!(evs.len(), 7);
+    let marks: Vec<&str> = evs
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Checkpoint { uuid } => Some(uuid.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            "379fa858-dcd3-4617-a7e0-6468f6f5d202",
+            "e65ce359-91dd-44ad-b39b-cabed029833a"
+        ]
+    );
     let limits = evs
         .iter()
         .find_map(|e| match e {

@@ -36,6 +36,9 @@ pub(crate) enum Cmd {
         attachments: Vec<orochi_harness::Attachment>,
         /// Written into a running turn ("steer now"): not a new turn.
         steer: bool,
+        /// Transcript seq of the (first) user message this starts a turn with: its checkpoint
+        /// is recorded as the message goes out.
+        seq: Option<u64>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Interrupt,
@@ -278,9 +281,29 @@ impl AppState {
                 .push(("SSH_AUTH_SOCK".into(), sock.display().to_string()));
         }
         let harness = self.harness_for(&session.harness)?;
-        let hs = match resume_id {
-            Some(id) => harness.resume(spec, id).await?,
-            None => harness.start(spec).await?,
+        // A session made by a rewind or fork begins as a fork of an earlier conversation point.
+        let fork = match resume_id {
+            Some(_) => None,
+            None => self.store.session_fork(&session.id).await?,
+        };
+        let chain = match &fork {
+            Some(p) => Some(p.clone()),
+            None => self.store.session_chain(&session.id).await?,
+        };
+        if initial_prompt.is_some() {
+            // The task's first message (transcript seq 1) starts the conversation.
+            self.record_checkpoint(&task.id, 1, chain.clone()).await;
+        }
+        let hs = match (resume_id, &fork) {
+            (Some(id), _) => harness.resume(spec, id).await?,
+            (None, Some(p)) => {
+                self.place_claude_session(cwd, &p.harness_session_id).await;
+                spec.fork_session = true;
+                spec.resume_at = Some(p.message_uuid.clone());
+                tracing::info!(task = %task.id, from = %p.harness_session_id, at = %p.message_uuid, "forking session");
+                harness.resume(spec, &p.harness_session_id).await?
+            }
+            (None, None) => harness.start(spec).await?,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let handle = Arc::new(SessionHandle {
@@ -311,6 +334,9 @@ impl AppState {
             ordered_stream: session.harness != orochi_harness::tmux::HARNESS_NAME,
             open_tools: Vec::new(),
             interrupted: false,
+            hid: None,
+            chain,
+            chain_dirty: false,
         };
         // Held by the runner task, so every way the session ends (shutdown, crash, recycle,
         // kill, even a panic) unregisters the pid.
@@ -351,7 +377,10 @@ impl AppState {
                 task = self.store.get_task(task_id).await?;
                 self.system_note(task_id, Some(&session.id), SystemLevel::Info, note)
                     .await;
-                recap = Some((session, self.continuation_prompt(&task).await));
+                // A pending fork (rewind) brings its conversation along: no recap.
+                if self.store.session_fork(&session.id).await?.is_none() {
+                    recap = Some((session, self.continuation_prompt(&task).await));
+                }
             }
         }
         let cwd = self.task_cwd(&task).await?;
@@ -619,6 +648,7 @@ impl AppState {
                 text,
                 attachments: att_files,
                 steer: steered,
+                seq: (!steered).then_some(entry.seq),
                 reply,
             })
             .is_err()
@@ -839,6 +869,7 @@ impl AppState {
                     text,
                     attachments,
                     steer: false,
+                    seq: seqs.first().copied(),
                     reply,
                 })
                 .is_ok()
@@ -961,6 +992,7 @@ impl AppState {
                 text: text.clone(),
                 attachments,
                 steer: true,
+                seq: None,
                 reply,
             })
             .is_ok();
@@ -1502,6 +1534,13 @@ struct Runner {
     open_tools: Vec<String>,
     /// An interrupt was sent for the running turn.
     interrupted: bool,
+    /// The harness session id of this process (from `Init`).
+    hid: Option<String>,
+    /// The newest point of the conversation's message chain (see [`HarnessEvent::Checkpoint`]):
+    /// what a rewind to "before the next message" resumes at.
+    chain: Option<orochi_core::ChainPoint>,
+    /// `chain` changed since it was last stored.
+    chain_dirty: bool,
 }
 
 impl Runner {
@@ -1528,10 +1567,13 @@ impl Runner {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { break };
                     match cmd {
-                        Cmd::Send { text, attachments, steer, reply } => {
+                        Cmd::Send { text, attachments, steer, seq, reply } => {
                             if !steer {
                                 self.turn_errored = false;
                                 self.limit_seen = false;
+                            }
+                            if let Some(seq) = seq.filter(|_| !steer) {
+                                self.record_checkpoint(seq).await;
                             }
                             let msg = UserMessage::text(text).with_attachments(attachments);
                             let r = session.send(msg).await.map_err(|e| e.to_string());
@@ -1686,6 +1728,26 @@ impl Runner {
         }
     }
 
+    /// Persist `chain` (a later process resumes from it).
+    async fn store_chain(&mut self) {
+        if !std::mem::take(&mut self.chain_dirty) {
+            return;
+        }
+        if let Some(p) = &self.chain {
+            if let Err(e) = self.state.store.set_session_chain(self.sid(), p).await {
+                tracing::warn!(error = %e, "storing the session's chain point failed");
+            }
+        }
+    }
+
+    /// Remember where conversation and code stand before the user message `seq` goes out.
+    async fn record_checkpoint(&mut self, seq: u64) {
+        self.store_chain().await;
+        self.state
+            .record_checkpoint(self.tid(), seq, self.chain.clone())
+            .await;
+    }
+
     async fn append(&self, kind: TranscriptKind) {
         match self
             .state
@@ -1725,6 +1787,7 @@ impl Runner {
                 {
                     tracing::warn!(error = %e, "store harness id failed");
                 }
+                self.hid = Some(harness_id);
                 if let Some(m) = &model {
                     self.state.pin_default_model(self.tid(), m).await;
                 }
@@ -1738,6 +1801,15 @@ impl Runner {
             }
             HarnessEvent::Effort { level } => {
                 self.state.pin_default_effort(self.tid(), &level).await;
+            }
+            HarnessEvent::Checkpoint { uuid } => {
+                if let Some(h) = &self.hid {
+                    self.chain = Some(orochi_core::ChainPoint {
+                        harness_session_id: h.clone(),
+                        message_uuid: uuid,
+                    });
+                    self.chain_dirty = true;
+                }
             }
             HarnessEvent::Thinking { delta } => {
                 self.resume_unprompted_turn().await;
@@ -2034,6 +2106,7 @@ impl Runner {
 
     async fn turn_end(&mut self, stop_reason: String, usage: Usage) {
         self.flush(true).await;
+        self.store_chain().await;
         let interrupted =
             std::mem::take(&mut self.interrupted) || stop_reason == "aborted_streaming";
         if interrupted {
@@ -2313,6 +2386,10 @@ impl Runner {
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
         let seqs: Vec<u64> = items.iter().map(|(s, _)| *s).collect();
         let attachments = self.state.held_attachments(&tid, &seqs).await;
+        // Queued messages go out together: only "before the first" is a point to go back to.
+        if let Some(first) = seqs.first() {
+            self.record_checkpoint(*first).await;
+        }
         self.handle.begin_turn();
         self.turn_errored = false;
         self.limit_seen = false;
@@ -2351,6 +2428,7 @@ impl Runner {
     /// Process is gone: clean up registry, permissions and (if unexpected) state.
     async fn finish(&mut self, code: Option<i32>) {
         self.flush(true).await;
+        self.store_chain().await;
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
         // On a daemon shutdown the held messages stay `queued` in the transcript: `recover`
         // holds them again behind the resumed session (after a crash it withdraws them).

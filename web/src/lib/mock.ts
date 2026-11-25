@@ -9,6 +9,7 @@ import * as D from './mockdata';
 import { createMockRules } from './mockrules';
 import { createMockPrs } from './mockprs';
 import { isSnoozed } from './snooze';
+import { isRewound, rewindsOf } from './rewind';
 import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
@@ -1141,6 +1142,49 @@ export function createMockApi(): Api {
     },
     async inbox() { return inbox(); },
     async turns(tid) { get(tid); return turns[tid].map((x) => ({ ...x })); },
+    async rewind(tid, seq, restore) {
+      const t = get(tid);
+      if (t.done_at) throw new ApiError(409, 'conflict', `task ${tid} is done`);
+      if (t.agent_state === 'running') throw new ApiError(409, 'conflict', 'the agent is working: interrupt it first');
+      const list = transcripts[tid];
+      const msg = list.find((e) => e.seq === seq);
+      if (!msg) throw new ApiError(404, 'not_found', `no transcript entry ${seq}`);
+      if (msg.type !== 'user_message' || msg.queued || msg.withdrawn || msg.steered) throw new ApiError(400, 'bad_request', 'not a message the conversation can go back to');
+      if (isRewound(seq, rewindsOf(list))) throw new ApiError(400, 'bad_request', 'this message was already rewound; fork from it instead');
+      const before = turns[tid].filter((x) => !x.rewound && x.created_at <= msg.ts);
+      const turn = before.length ? before[before.length - 1].n : 0;
+      const code = restore !== 'conversation' && !!t.slot_id;
+      if (restore === 'code') {
+        const entry = push(tid, { type: 'system', level: 'info', text: `restored the files to ${turn ? `turn ${turn}` : 'the start'} (before message ${seq}); the conversation goes on` });
+        return { entry, turn, code };
+      }
+      for (const x of turns[tid]) if (x.n > turn) x.rewound = true;
+      const entry = push(tid, { type: 'rewind', from_seq: seq, to_seq: list.length, turn, code });
+      setTask(tid, { agent_state: 'idle', turn: 'me' });
+      return { entry, restored: { seq, text: msg.text }, turn, code };
+    },
+    async fork(tid, seq, title) {
+      const src = get(tid);
+      const list = transcripts[tid];
+      const msg = seq === undefined ? undefined : list.find((e) => e.seq === seq);
+      if (seq !== undefined && msg?.type !== 'user_message') throw new ApiError(400, 'bad_request', 'not a message the conversation can go back to');
+      const upTo = seq ?? list.length + 1;
+      // The conversation path to the point: earlier entries minus ranges rewound before it.
+      const dead = rewindsOf(list).filter((r) => r.seq < upTo);
+      const nid = id('T');
+      mkTask(nid, title || `${src.title} (fork)`, src.repo_id, `me/task-${nid.slice(-8).toLowerCase()}`, 'me', 'idle', 0, { kind: src.kind });
+      versions[nid] = { '0': {}, live: {} };
+      for (const e of list) {
+        if (e.seq >= upTo || e.type === 'rewind' || e.type === 'shell_run' || dead.some((r) => r.from_seq <= e.seq && e.seq <= r.to_seq)) continue;
+        const { seq: _s, task_id: _t, ...rest } = e as unknown as Record<string, unknown>;
+        put(nid, rest, e.ts);
+      }
+      put(nid, { type: 'system', level: 'info', text: `forked from "${src.title}" ${seq === undefined ? 'at its latest point' : `before message ${seq}`}; the conversation continues from there` });
+      push(tid, { type: 'system', level: 'info', text: `forked into "${tasks[nid].title}"` });
+      emit({ type: 'task_updated', task: { ...tasks[nid] } });
+      emit({ type: 'inbox_changed' });
+      return { task: { ...tasks[nid] }, restored: msg?.type === 'user_message' ? { seq: msg.seq, text: msg.text } : undefined };
+    },
     async taskBranches(tid) {
       const t = get(tid);
       if (!t.branch) return [];

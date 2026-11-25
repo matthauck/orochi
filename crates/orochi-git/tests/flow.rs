@@ -605,3 +605,49 @@ async fn upstream_branch_and_worktree_heads() {
         "{heads:?}"
     );
 }
+
+#[tokio::test]
+async fn restore_tree_brings_back_a_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let wt = tmp.path().join("wt");
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            wt.to_str().unwrap(),
+        ],
+    );
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    // Turn 1: an edit, a new file, a deleted file, and build output.
+    write(&wt.join("src/lib.rs"), "fn a() { 1 }\n");
+    write(&wt.join("new.txt"), "new\n");
+    std::fs::remove_file(wt.join("old.txt")).unwrap();
+    write(&wt.join("target/out"), "build\n");
+    let s1 = snapshot(&wt, "t1", 1, &head).await.unwrap();
+    // Later: more changes, a commit, more untracked files.
+    write(&wt.join("README.md"), "changed\n");
+    write(&wt.join("later.txt"), "later\n");
+    git(&wt, &["add", "src/lib.rs"]);
+    git(&wt, &["commit", "-q", "-m", "later"]);
+    let later_head = git(&wt, &["rev-parse", "HEAD"]);
+    write(&wt.join("target/out2"), "build2\n");
+
+    restore_tree(&wt, &s1.commit).await.unwrap();
+    let read = |p: &str| std::fs::read_to_string(wt.join(p)).ok();
+    assert_eq!(read("src/lib.rs").as_deref(), Some("fn a() { 1 }\n"));
+    assert_eq!(read("new.txt").as_deref(), Some("new\n"));
+    assert_eq!(read("old.txt"), None);
+    assert_eq!(read("later.txt"), None);
+    assert_eq!(
+        read("README.md").as_deref(),
+        Some("# proj\nline two\nline three\n")
+    );
+    // Ignored files stay; HEAD stays; the index is HEAD's.
+    assert!(wt.join("target/out").is_file() && wt.join("target/out2").is_file());
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), later_head);
+    assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(snapshot_tree(&wt).await.unwrap(), s1.tree);
+}
