@@ -29,13 +29,15 @@ pub const MIN_CLAUDE_VERSION: (u32, u32, u32) = (2, 1, 0);
 pub const APPROVE_TOOL: &str = "mcp__orochi__approve";
 
 /// `orochi` MCP tools that are pre-allowed: `comment_reply` answers a diff line comment,
-/// `ci_status` reads (and can wait for) the PR's CI and `todo_write` keeps the agent's task list;
-/// they write only to orochi's own state (or nothing at all), so they
+/// `ci_status` reads (and can wait for) the PR's CI, `todo_write` keeps the agent's task list
+/// and `set_base_branch` picks the branch the task's diff is against; they write only to
+/// orochi's own state (or nothing at all), so they
 /// never raise a permission prompt, even in the read-only review/triage permission modes.
-pub const PREALLOWED_TOOLS: [&str; 3] = [
+pub const PREALLOWED_TOOLS: [&str; 4] = [
     "mcp__orochi__comment_reply",
     "mcp__orochi__ci_status",
     "mcp__orochi__todo_write",
+    "mcp__orochi__set_base_branch",
 ];
 
 #[derive(Debug, Clone)]

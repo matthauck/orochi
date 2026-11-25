@@ -125,10 +125,13 @@ struct SettingsReq {
     effort: Option<Option<String>>,
     #[serde(default)]
     title: Option<String>,
+    /// The branch the diff is against; `null` = the PR's base / the default branch.
+    #[serde(default, deserialize_with = "double_option")]
+    base_branch: Option<Option<String>>,
 }
 
-/// `PATCH /api/tasks/:id`: change title / permission mode / model / effort / auto_resume
-/// (`null` = back to default).
+/// `PATCH /api/tasks/:id`: change title / permission mode / model / effort / auto_resume /
+/// base_branch (`null` = back to default).
 pub async fn patch_settings(
     State(s): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -141,6 +144,9 @@ pub async fn patch_settings(
     }
     if let Some(v) = req.auto_resume {
         s.set_task_auto_resume(&TaskId(id.clone()), v).await?;
+    }
+    if let Some(b) = req.base_branch {
+        s.set_base_branch(&TaskId(id.clone()), b, "user").await?;
     }
     let view = s
         .update_task_settings(

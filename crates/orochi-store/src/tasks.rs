@@ -49,6 +49,7 @@ pub struct TaskPatch {
     pub slot_id: Option<Option<SlotId>>,
     pub branch: Option<Option<String>>,
     pub base_commit: Option<Option<String>>,
+    pub base_branch: Option<Option<String>>,
     pub pr_number: Option<Option<u64>>,
     pub done_at: Option<Option<Timestamp>>,
     pub archived_at: Option<Option<Timestamp>>,
@@ -146,6 +147,7 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
         branch: r.try_get("branch")?,
         kind: parse_enum(&r.try_get::<String, _>("kind")?)?,
         base_commit: r.try_get("base_commit")?,
+        base_branch: r.try_get("base_branch")?,
         pr_number: r.try_get::<Option<i64>, _>("pr_number")?.map(|n| n as u64),
         harness: r.try_get("harness")?,
         permission_mode: r.try_get("permission_mode")?,
@@ -416,6 +418,7 @@ impl Store {
                model         = CASE WHEN ?19 THEN ?20 ELSE model END,
                effort        = CASE WHEN ?21 THEN ?22 ELSE effort END,
                auto_resume   = CASE WHEN ?27 THEN ?28 ELSE auto_resume END,
+               base_branch   = CASE WHEN ?29 THEN ?30 ELSE base_branch END,
                updated_at    = ?23
              WHERE id = ?24 RETURNING *",
         )
@@ -447,6 +450,8 @@ impl Store {
         .bind(p.archived_at.flatten().map(|t| ts(&t)))
         .bind(p.auto_resume.is_some())
         .bind(p.auto_resume.flatten().map(i64::from))
+        .bind(p.base_branch.is_some())
+        .bind(p.base_branch.clone().flatten())
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref()

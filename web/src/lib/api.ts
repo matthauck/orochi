@@ -201,7 +201,8 @@ export interface Api {
   }): Promise<TaskView>;
   getTask(id: string): Promise<TaskView>;
   /** `null` clears a field back to the configured default. */
-  updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort', string | null>> & { title?: string; auto_resume?: boolean | null }): Promise<TaskView>;
+  updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort' | 'base_branch', string | null>> & { title?: string; auto_resume?: boolean | null }): Promise<TaskView>;
+  listBaseBranches(repoId: string): Promise<{ default_branch: string; branches: string[] }>;
   options(): Promise<Options>;
   /** `steer`: write to the agent right away even if a turn is running (not withdrawable). */
   sendMessage(
@@ -493,6 +494,7 @@ export function createHttpApi(): Api {
     createTask: (r) => req('POST', '/api/tasks', r),
     getTask: (id) => req('GET', `/api/tasks/${id}`),
     updateTaskSettings: (id, body) => req('PATCH', `/api/tasks/${id}`, body),
+    listBaseBranches: (id) => req('GET', `/api/repos/${encodeURIComponent(id)}/branches`),
     options: () => req('GET', '/api/options'),
     sendMessage: (id, text, steer, attachments, pasted) =>
       req('POST', `/api/tasks/${id}/messages`, {

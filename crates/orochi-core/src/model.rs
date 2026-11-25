@@ -140,6 +140,10 @@ pub struct Task {
     pub kind: TaskKind,
     /// Merge-base commit recorded at lease time (turn 0 of snapshots).
     pub base_commit: Option<String>,
+    /// Branch the diff is against, when picked (`PATCH /api/tasks/:id`, the agent's
+    /// `set_base_branch`); `None` = the PR's base branch, else the repo's default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
     pub pr_number: Option<u64>,
     /// Harness requested for this task at creation (`claude`, `claude-tmux`); `None` = resolve
     /// from `.orochi/repo.toml` / config at session start.

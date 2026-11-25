@@ -87,6 +87,8 @@ export interface TaskView {
   branch: string | null;
   kind: TaskKind;
   base_commit: string | null;
+  /** The branch the diff is against when picked; absent = the PR's base / the default branch. */
+  base_branch?: string | null;
   pr_number: number | null;
   created_at: string;
   updated_at: string;
@@ -660,6 +662,9 @@ export interface DiffResponse {
   files: DiffFile[];
   /** The task works at the clone root and has not entered a worktree yet. */
   no_worktree?: boolean;
+  /** The branch `base` is measured against, and where that came from. */
+  base_branch?: string;
+  base_source?: 'task' | 'pr' | 'default';
 }
 
 export interface LimitWindow {

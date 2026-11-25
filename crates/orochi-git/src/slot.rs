@@ -269,6 +269,54 @@ pub async fn live_base(dir: &Path, default_branch: &str) -> Result<String> {
     }
 }
 
+/// Branch names a diff can be based on: `origin`'s branches and local ones, most recently
+/// committed first, without duplicates or `HEAD`; at most `limit`.
+pub async fn base_branches(dir: &Path, limit: usize) -> Result<Vec<String>> {
+    let out = run(
+        dir,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)",
+            "refs/remotes/origin",
+            "refs/heads",
+        ],
+    )
+    .await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for r in out.lines() {
+        let name = r
+            .strip_prefix("refs/remotes/origin/")
+            .or_else(|| r.strip_prefix("refs/heads/"))
+            .unwrap_or(r);
+        if name.is_empty() || name == "HEAD" || !seen.insert(name.to_string()) {
+            continue;
+        }
+        names.push(name.to_string());
+        if names.len() >= limit {
+            break;
+        }
+    }
+    Ok(names)
+}
+
+/// Whether `branch` names a branch of `origin` or a local one in `dir`.
+pub async fn base_branch_exists(dir: &Path, branch: &str) -> bool {
+    for r in [
+        format!("refs/remotes/origin/{branch}"),
+        format!("refs/heads/{branch}"),
+    ] {
+        if succeeds(dir, &["show-ref", "--verify", "--quiet", &r])
+            .await
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// What would be lost by resetting a slot.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SlotStatus {

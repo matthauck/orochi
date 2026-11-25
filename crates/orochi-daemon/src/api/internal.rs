@@ -131,6 +131,30 @@ pub async fn ci_status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult
 }
 
 #[derive(Deserialize)]
+struct BaseBranchReq {
+    session_id: String,
+    /// `null` / absent = back to the PR's base / the default branch.
+    branch: Option<String>,
+}
+
+/// `POST /internal/base-branch` (`set_base_branch` MCP tool): the agent picks the branch its
+/// task's diff is against (stacked work, or the default branch again after a rebase).
+pub async fn base_branch(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: BaseBranchReq = parse_body(&body)?;
+    let session = s.store.get_session(&SessionId(req.session_id)).await?;
+    let view = s
+        .set_base_branch(&session.task_id, req.branch, "agent")
+        .await?;
+    let repo = s.store.get_repo(&view.task.repo_id).await?;
+    let (branch, source) = s.effective_base_branch(&view.task, &repo).await;
+    Ok(Json(json!({
+        "base_branch": branch,
+        "source": source,
+        "message": format!("the task's diff is now against {branch}"),
+    })))
+}
+
+#[derive(Deserialize)]
 struct SnapReq {
     task_id: String,
     reason: Option<String>,

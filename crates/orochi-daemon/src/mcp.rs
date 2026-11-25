@@ -29,6 +29,23 @@ pub trait Approver: Send + Sync {
     async fn ci_status(&self, _args: Value) -> Result<Value, String> {
         Err("ci_status is not available here".into())
     }
+    /// Pick the branch the task's diff is against: `args` = `{branch?}`.
+    async fn set_base_branch(&self, _args: Value) -> Result<Value, String> {
+        Err("set_base_branch is not available here".into())
+    }
+}
+
+/// MCP tool name for picking the task's diff base branch (pre-allowed).
+pub const SET_BASE_BRANCH_TOOL: &str = "set_base_branch";
+
+fn set_base_branch_schema() -> Value {
+    json!({
+        "name": SET_BASE_BRANCH_TOOL,
+        "description": "Pick the branch this task's diff (in the user's diff view) is measured against. Call it when you start work stacked on another branch (before a PR exists, the diff is otherwise against the repo's default branch), or with no `branch` after rebasing back onto the default branch, so the user reviews only your changes. A PR's base branch is used when you never call it.",
+        "inputSchema": {"type": "object", "properties": {
+            "branch": {"type": "string", "description": "A branch of origin (or a local one), e.g. `feature/parser`; omit to go back to the PR's base / the default branch"}
+        }}
+    })
 }
 
 /// MCP tool name for answering a diff line comment (pre-allowed).
@@ -174,6 +191,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(comment_reply_schema());
             tools.push(ci_status_schema());
             tools.push(todo_write_schema());
+            tools.push(set_base_branch_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -203,6 +221,24 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     }
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("no CI status: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == SET_BASE_BRANCH_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let result = match approver.set_base_branch(args).await {
+                    Ok(v) => {
+                        let text = v
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| v.to_string(), str::to_string);
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("base branch not changed: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -385,6 +421,17 @@ impl Approver for HttpApprover {
             std::time::Duration::from_secs(wait + 30),
         )
         .await
+    }
+
+    async fn set_base_branch(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Null => serde_json::Map::new(),
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/base-branch", Value::Object(body))
+            .await
     }
 }
 
@@ -859,7 +906,13 @@ mod tests {
         let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["approve", "comment_reply", "ci_status", "todo_write"]
+            [
+                "approve",
+                "comment_reply",
+                "ci_status",
+                "todo_write",
+                "set_base_branch"
+            ]
         );
         assert_eq!(tools[0]["name"], "approve");
         assert_eq!(

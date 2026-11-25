@@ -45,8 +45,9 @@ pub use repo::{
     RepoConfig, RepoInfo, RepoLayout, SlotInfo, REFSPEC,
 };
 pub use slot::{
-    fetch, fetch_pr_head, live_base, merge_base, pr_head_ref, prepare_slot, prepare_slot_for_pr,
-    refresh_slot_to_pr_head, release_slot, slot_status, PrepareResult, ReleaseOutcome, SlotStatus,
+    base_branch_exists, base_branches, fetch, fetch_pr_head, live_base, merge_base, pr_head_ref,
+    prepare_slot, prepare_slot_for_pr, refresh_slot_to_pr_head, release_slot, slot_status,
+    PrepareResult, ReleaseOutcome, SlotStatus,
 };
 pub use snapshot::{
     list_snapshots, prune_snapshots, show_file, snapshot, snapshot_if_changed, snapshot_ref,

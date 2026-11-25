@@ -2557,6 +2557,66 @@ async fn review_tasks_and_worktree_flag_lease_a_slot_at_creation() {
 }
 
 #[tokio::test]
+async fn base_branch_is_picked_by_me_or_the_agent_and_drives_the_diff() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    let main = repo["repo"]["default_branch"].as_str().unwrap().to_string();
+    git(&bare, &["branch", "feature/parser", &main]);
+    // The picker lists it.
+    let (st, v) = e.get(&format!("/api/repos/{rid}/branches")).await;
+    assert_eq!(st, 200, "{v}");
+    let names: Vec<&str> = v["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b.as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"feature/parser") && names.contains(&main.as_str()),
+        "{v}"
+    );
+
+    let t = e.new_task(&rid, "stacked").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    // Unknown branches are refused.
+    let (st, v) = patch_task(&e, &id, json!({"base_branch": "nope"})).await;
+    assert_eq!(st, 400, "{v}");
+    let (st, v) = patch_task(&e, &id, json!({"base_branch": "origin/feature/parser"})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["base_branch"], "feature/parser");
+    let (_, d) = e.get(&format!("/api/tasks/{id}/diff")).await;
+    if d["no_worktree"] != true {
+        assert_eq!(d["base_branch"], "feature/parser", "{d}");
+        assert_eq!(d["base_source"], "task", "{d}");
+    }
+
+    // The agent goes back to the default branch (after a rebase).
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let r: Value = e
+        .http
+        .post(format!("{}/internal/base-branch", e.base))
+        .bearer_auth(e.state.agent_token())
+        .json(&json!({"session_id": session.id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["base_branch"], main.as_str(), "{r}");
+    assert_eq!(r["source"], "default", "{r}");
+    assert!(e.task(&id).await["base_branch"].is_null());
+}
+
+#[tokio::test]
 async fn retention_sweep_prunes_old_snapshots_and_forge_events_only() {
     let e = setup().await;
     let repo = e.add_repo().await;

@@ -20,6 +20,7 @@
   import { statsText, turnTitle } from '../lib/turnlabel';
   import type { Comment, CommitsResponse, DiffFile, DiffResponse, TaskView } from '../lib/types';
   import RevMenu, { type RevRow } from './RevMenu.svelte';
+  import BaseBranchPicker from './BaseBranchPicker.svelte';
   import CommentCard from './CommentCard.svelte';
   import CommentEditor from './CommentEditor.svelte';
   import DiffFileView from './DiffFileView.svelte';
@@ -148,14 +149,19 @@
   let wholeLoaded = false;
   let lastKey = '';
   let prevVersion = -1;
+  let prevBase: string | null = null;
 
   $effect(() => {
     const { from, to } = refs;
     const unviewed = ui.diff.mode === 'unviewed';
     version; // refetch on DiffChanged / turn_snapshotted while live
     const id = task.id;
+    // A new base branch (or the base commit it gives) changes every diff from `base`.
+    const baseKey = `${task.base_branch ?? ''}|${task.base_commit ?? ''}`;
+    const baseMoved = prevBase !== null && prevBase !== baseKey;
+    prevBase = baseKey;
     // Dedupe: a re-run with the same request (e.g. ui.diff and the live version changing together) is a no-op.
-    const key = `${id}|${from}|${to}|${unviewed}|${version}`;
+    const key = `${id}|${from}|${to}|${unviewed}|${version}|${baseKey}`;
     if (key === lastKey) return;
     lastKey = key;
     const my = ++reqSeq;
@@ -175,7 +181,7 @@
     });
     if (hit && immutable) return;
     // A version bump means the data changed: don't join a request that started before it.
-    const changed = prevVersion !== -1 && prevVersion !== version;
+    const changed = (prevVersion !== -1 && prevVersion !== version) || baseMoved;
     prevVersion = version;
     const load: Promise<DiffResponse> = unviewed
       ? loadUnviewed(id, changed).then((u) => {
@@ -768,6 +774,9 @@
       <span class="dim uvnote">{uv.hidden.size ? `${uv.hidden.size} viewed file${uv.hidden.size === 1 ? '' : 's'} hidden` : 'Nothing marked viewed yet'}{uv.since.size ? ` · ${uv.since.size} changed since viewed` : ''}</span>
     {/if}
 
+    {#if data?.base_branch && (ui.diff.mode === 'whole' || ui.diff.mode === 'unviewed')}
+      <BaseBranchPicker {task} current={data.base_branch} source={data.base_source} />
+    {/if}
     <span class="spacer"></span>
     {#if diffSel.cursor || diffSel.select}
       <span class="selbar">

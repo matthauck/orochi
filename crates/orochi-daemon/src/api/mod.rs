@@ -140,6 +140,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/repos/{id}/move", post(repos::move_repo))
         .route("/api/repos/{id}/slots", get(repos::slots))
         .route("/api/repos/{id}/completions", get(repos::completions))
+        .route("/api/repos/{id}/branches", get(repos::base_branches))
         .route(
             "/api/repos/{id}/agent-rules",
             get(repos::get_agent_rules).put(repos::put_agent_rules),
@@ -296,6 +297,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/comment-reply", post(internal::comment_reply))
         .route("/internal/status", post(internal::status))
         .route("/internal/ci-status", post(internal::ci_status))
+        .route("/internal/base-branch", post(internal::base_branch))
         .route("/internal/drain", get(internal::drain))
         .route("/api/{*rest}", any(api_not_found))
         // Inner of the two: runs after `require_token` has set the `Caller`.

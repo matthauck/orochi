@@ -828,6 +828,10 @@ export function createMockApi(): Api {
     async listSlots(rid) {
       return [0, 1, 2].map((i) => ({ id: `S${rid}${i}`, repo_id: rid, name: `0${i}`, path: `/wt/0${i}`, state: 'free' as const, leased_task: null, last_reset: null }));
     },
+    async listBaseBranches(rid) {
+      const r = repos.find((x) => x.id === rid);
+      return { default_branch: r?.default_branch ?? 'main', branches: [r?.default_branch ?? 'main', 'feature/parser', 'release/1.2'] };
+    },
     async getAgentRules(rid) {
       return { text: agentRules[rid] ?? '', path: `/src/${rid}/.orochi/AGENTS.md` };
     },
@@ -878,7 +882,14 @@ export function createMockApi(): Api {
     async options() { return structuredClone(MOCK_OPTIONS); },
     async updateTaskSettings(tid, body) {
       const t = get(tid);
-      const { title, auto_resume, ...rest } = body;
+      const { title, auto_resume, base_branch, ...rest } = body;
+      if (base_branch !== undefined) {
+        t.base_branch = base_branch || null;
+        if (title === undefined && auto_resume === undefined && !Object.keys(rest).length) {
+          setTask(tid, {});
+          return { ...t };
+        }
+      }
       if (auto_resume !== undefined) {
         if (auto_resume === null) delete t.auto_resume;
         else t.auto_resume = auto_resume;

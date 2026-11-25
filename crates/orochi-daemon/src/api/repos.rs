@@ -43,6 +43,18 @@ pub async fn put_agent_rules(
     Ok(Json(crate::agent_rules::rules_json(&repo).await?))
 }
 
+/// `GET /api/repos/:id/branches`: branches a task's diff can be based on, newest first.
+pub async fn base_branches(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let repo = s.store.get_repo(&RepoId(id)).await?;
+    let branches = s.base_branch_choices(&repo).await?;
+    Ok(Json(
+        json!({"default_branch": repo.default_branch, "branches": branches}),
+    ))
+}
+
 pub async fn list(State(s): State<Arc<AppState>>) -> ApiResult<Json<Vec<Repo>>> {
     Ok(Json(s.list_repos_view().await?))
 }

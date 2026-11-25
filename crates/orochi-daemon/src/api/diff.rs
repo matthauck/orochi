@@ -86,22 +86,17 @@ async fn turn_side(s: &AppState, task: &Task, n: u32) -> ApiResult<DiffSide> {
 
 impl AppState {
     /// Recompute the task's base from the live worktree (merge-base of HEAD with the branch it
-    /// targets: its PR's base branch, else the default branch) and persist it when it moved.
-    /// Falls back to the default branch when the PR's base is not fetched, and to the stored
+    /// targets: the one picked for it, else its PR's base branch, else the default branch) and
+    /// persist it when it moved. Falls back to the default branch when that one is not fetched, and to the stored
     /// base on any other git error (detached HEAD, unrelated history, missing refs).
     pub(crate) async fn refresh_base(&self, task: &Task, slot_path: &std::path::Path) -> String {
         let stored = task.base_commit.clone().unwrap_or_default();
         let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
             return stored;
         };
-        let pr_base = match task.pr_number {
-            Some(n) => self
-                .repo_pr(&repo, n)
-                .await
-                .map(|p| p.base_ref)
-                .filter(|b| !b.is_empty() && *b != repo.default_branch),
-            None => None,
-        };
+        // The task's own pick, else its PR's base (see `crate::base_branch`).
+        let (branch, _) = self.effective_base_branch(task, &repo).await;
+        let pr_base = (branch != repo.default_branch).then_some(branch);
         let live = match pr_base {
             Some(b) => match orochi_git::live_base(slot_path, &b).await {
                 Ok(x) => Ok(x),
@@ -197,10 +192,13 @@ pub async fn diff(
         };
     }
     let mut v = serde_json::to_value(&d).map_err(ApiError::internal)?;
+    let (base_branch, base_source) = s.effective_base_branch(&task, &repo).await;
     if let Some(o) = v.as_object_mut() {
         o.insert("task_id".into(), json!(id));
         o.insert("from".into(), json!(from));
         o.insert("to".into(), json!(to));
+        o.insert("base_branch".into(), json!(base_branch));
+        o.insert("base_source".into(), json!(base_source));
     }
     Ok(Json(v))
 }
