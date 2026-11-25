@@ -25,6 +25,11 @@ describe('suggestFilter', () => {
     expect(s.items[0].label).toBe('failing');
     expect(s.items[0].insert).toBe('is:failing ');
   });
+  it('offers the PR state and watch values', () => {
+    expect(at('is:mer')!.items[0]).toMatchObject({ label: 'merged', insert: 'is:merged ', hint: 'merged PRs' });
+    expect(at('-is:clo')!.items[0].insert).toBe('-is:closed ');
+    expect(at('is:watch')!.items[0].label).toBe('watched');
+  });
   it('keeps negation on values', () => {
     expect(at('-is:dr')!.items[0].insert).toBe('-is:draft ');
   });

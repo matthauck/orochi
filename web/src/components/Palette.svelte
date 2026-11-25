@@ -11,6 +11,7 @@
   import type { PaletteScope } from '../lib/app.svelte';
   import { parsePrLink } from '../lib/prlink';
   import { parseFilter, prTermMatches, wantsClosedPrs } from '../lib/lists';
+  import { applySuggestion, suggestData, suggestFilter, type Suggestion } from '../lib/filtersuggest';
 
   interface Entry {
     id?: string;
@@ -168,6 +169,29 @@
     all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People', archived: 'Unarchive',
   };
 
+  // ---- `#` scope: autocomplete filter terms (`is:`, `author:`, ...) like the list filter. Tab accepts
+  // (Enter still opens the selected PR, so free text is never rewritten by accident). ----
+  let caret = $state(0);
+  let acOff = $state(false);
+  let acSel = $state(0);
+  const acData = $derived(scope === 'prs' ? suggestData(store.prs, store.repos, store.forge.filter((f) => f.enabled).map((f) => f.host)) : null);
+  const ac = $derived(acData && !acOff ? suggestFilter(query, caret, acData, 6) : null);
+  $effect(() => {
+    ac;
+    acSel = 0;
+  });
+  function syncCaret() {
+    caret = input?.selectionStart ?? query.length;
+  }
+  function acAccept(pick: Suggestion | undefined) {
+    if (!ac || !pick) return;
+    const r = applySuggestion(query, ac, pick);
+    query = r.text;
+    caret = r.caret;
+    acOff = false;
+    void tick().then(() => { input?.focus(); input?.setSelectionRange(r.caret, r.caret); });
+  }
+
   function close() { ui.palette.open = false; }
   function choose(e: Entry | undefined) {
     if (!e) return;
@@ -180,6 +204,8 @@
     setTimeout(() => e.run(), 0);
   }
   function oninput() {
+    acOff = false;
+    syncCaret();
     if (scope === 'all' && query.length > 0) {
       const m: Record<string, PaletteScope> = { '>': 'commands', '/': 'files', '#': 'prs', '@': 'people' };
       if (m[query[0]] && (query[0] !== '/' || inFileView())) {
@@ -189,6 +215,12 @@
     }
   }
   function onkeydown(e: KeyboardEvent) {
+    if (ac) {
+      const n = ac.items.length;
+      if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); acAccept(ac.items[acSel]); return; }
+      if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); acSel = (acSel + 1) % n; return; }
+      if (e.key === 'Escape') { e.preventDefault(); acOff = true; return; }
+    }
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     else if (e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'))) { e.preventDefault(); sel = Math.min(results.length - 1, sel + 1); scrollSel(); }
     else if (e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'))) { e.preventDefault(); sel = Math.max(0, sel - 1); scrollSel(); }
@@ -211,9 +243,19 @@
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
       <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : scope === 'prs' ? 'Filter PRs  is:merged author:x  (or paste a PR link to watch it)…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} onkeyup={syncCaret} onclick={syncCaret} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : scope === 'prs' ? 'Filter PRs  is:merged author:x  (or paste a PR link to watch it)…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
       <button class="ghost close-x" onclick={close} aria-label="Close">✕</button>
     </div>
+    {#if ac}
+      <div class="ac" role="listbox" aria-label="Filter suggestions">
+        {#each ac.items as it, i}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <span class="aci" role="option" tabindex="-1" aria-selected={i === acSel} class:sel={i === acSel}
+            onmousedown={(e) => { e.preventDefault(); acAccept(it); }} title={it.hint}>{it.label}</span>
+        {/each}
+        <span class="acf"><kbd>tab</kbd> complete{#if ac.items.length > 1} · <kbd>⇧tab</kbd> next{/if} · <kbd>esc</kbd></span>
+      </div>
+    {/if}
     <div class="list" bind:this={list} role="listbox">
       {#snippet hl(text: string, field: number, row: Row)}
         {#if row.field === field && row.indices.length > 0}{#each highlightRuns(text, row.indices) as run}{#if run.hit}<mark>{run.text}</mark>{:else}{run.text}{/if}{/each}{:else}{text}{/if}
@@ -240,6 +282,10 @@
 <style>
   .modal { width: min(680px, 100%); }
   .top { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3); box-shadow: 0 1px 0 var(--border); }
+  .ac { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); padding: var(--sp-1) var(--sp-3); box-shadow: 0 1px 0 var(--border); }
+  .aci { font-family: var(--mono, monospace); font-size: var(--fs-sm); color: var(--fg-title); padding: 2px 8px; border-radius: var(--r); border: 1px solid var(--border); cursor: pointer; }
+  .aci.sel { background: var(--bg-sel); border-color: var(--accent); }
+  .acf { margin-left: auto; font-size: var(--fs-xs); color: var(--fg-faint); white-space: nowrap; }
   .scope { font-size: var(--fs-xs); font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-pill); padding: 0 var(--sp-2); line-height: 20px; white-space: nowrap; }
   input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-md); padding: var(--sp-1); }
   .list { overflow-y: auto; padding: var(--sp-1); }

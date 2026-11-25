@@ -39,6 +39,7 @@ const IS_HINT: Record<string, string> = {
   draft: 'draft PRs', failing: 'CI failing', passing: 'CI passing', pending: 'CI running', approved: 'approved', changes: 'changes requested',
   unseen: 'unseen activity', seen: 'seen', mine: 'you are the author', review: 'review requested of you', snoozed: 'snoozed',
   conflicts: 'merge conflicts', ready: 'ready to merge', new: 'new comments', muted: 'muted authors',
+  watched: 'kept by a watch', open: 'open PRs', closed: 'closed, not merged', merged: 'merged PRs',
   archived: 'archived tasks', archive: 'archived tasks', others: "tasks on others' PRs",
 };
 /** Hints that read differently for tasks. */

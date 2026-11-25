@@ -262,7 +262,7 @@
     <div class="fwrap">
       <input type="text" data-filter aria-label="Filter list" placeholder={prMode ? (ui.listMode === 'inbox' ? 'Filter…  is:failing is:draft host:ghe' : 'Filter…  is:failing -is:draft host:ghe') : 'Filter…  is:archived is:others host:github.com'} bind:value={ui.filter} bind:this={filterEl}
         role="combobox" aria-expanded={!!ac} aria-controls="filter-ac" aria-autocomplete="list" aria-activedescendant={ac ? `filter-ac-${acSel}` : undefined} autocomplete="off" spellcheck="false"
-        title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted, author:, repo:, label:, role:, host:. Prefix with - to negate (-is:draft hides drafts; the inbox hides them unless is:draft). Tab completes.' : '/ to focus. is:archived (or is:archive) lists archived tasks, is:mine / is:others your own work or work on others\' PRs, host: the repo remote host (host:github.com). Prefix with - to negate.'}
+        title={prMode ? 'Free text, plus: is:failing|passing|pending|approved|changes|draft|unseen|new|ready|conflicts|review|mine|snoozed|muted|watched|open|closed|merged, author:, repo:, label:, role:, host:. Prefix with - to negate (-is:draft hides drafts; the inbox hides them unless is:draft). Tab completes.' : '/ to focus. is:archived (or is:archive) lists archived tasks, is:mine / is:others your own work or work on others\' PRs, host: the repo remote host (host:github.com). Prefix with - to negate.'}
         oninput={() => { acOff = false; syncCaret(); }} onkeyup={syncCaret} onclick={syncCaret}
         onfocus={() => { acFocus = true; syncCaret(); }} onblur={() => (acFocus = false)}
         onkeydown={filterKey} />
