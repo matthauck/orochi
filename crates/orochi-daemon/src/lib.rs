@@ -368,6 +368,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
     cc.protected_paths = protected_paths(&config);
+    cc.trust_workspaces = true;
     let claude_cfg = cc.clone();
     let adapter = ClaudeAdapter::new(cc);
     match adapter.check_version().await {

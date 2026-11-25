@@ -1,6 +1,7 @@
 //! Claude Code adapter: drives `claude -p --input-format stream-json --output-format stream-json`.
 
 mod parse;
+pub mod trust;
 
 pub(crate) use parse::usage_limit;
 pub use parse::{parse_version, StreamParser};
@@ -62,6 +63,9 @@ pub struct ClaudeConfig {
     /// Claude config dir used to find the session transcript for the effort lookup (default
     /// `$CLAUDE_CONFIG_DIR` / the session env, else `~/.claude`). Tests inject a temp dir.
     pub claude_config_dir: Option<PathBuf>,
+    /// Mark each session's workspace trusted in Claude's global config before launching (see
+    /// [`trust`]). Off by default so tests never touch the real `~/.claude.json`.
+    pub trust_workspaces: bool,
 }
 
 impl ClaudeConfig {
@@ -81,6 +85,7 @@ impl ClaudeConfig {
             runtime_dir: std::env::temp_dir().join("orochi-harness"),
             shutdown_timeout: Duration::from_secs(5),
             claude_config_dir: None,
+            trust_workspaces: false,
         }
     }
 
@@ -263,6 +268,12 @@ impl ClaudeAdapter {
         )
         .await?;
         let system_prompt = write_system_prompt(&self.cfg, &spec).await?;
+        if self.cfg.trust_workspaces {
+            let mut env: Vec<(String, String)> =
+                spec.base_env.as_deref().cloned().unwrap_or_default();
+            env.extend(spec.env.iter().cloned());
+            trust::trust_workspace(spec.cwd.clone(), env).await;
+        }
 
         let args = self.build_args(&spec, resume, &mcp_path);
         let mut cmd = Command::new(&self.cfg.binary);
