@@ -25,6 +25,9 @@ pub struct Config {
     pub idle_reap_minutes: u32,
     /// Path to the `claude` binary.
     pub claude_bin: String,
+    /// Run `claude update` when the daemon starts and when its last session ends (never while a
+    /// session runs; at most every few hours).
+    pub claude_auto_update: bool,
     /// Default harness for new sessions: `claude` (headless stream-json) or `claude-tmux`
     /// (interactive claude in a tmux session). Overridden per task kind by `harnesses`, per repo
     /// by `.orochi/repo.toml` `default_harness`, and per task at creation.
@@ -497,6 +500,7 @@ impl Default for Config {
             max_sessions: 6,
             idle_reap_minutes: 30,
             claude_bin: "claude".into(),
+            claude_auto_update: true,
             default_harness: "claude".into(),
             harnesses: BTreeMap::new(),
             tmux_bin: "tmux".into(),

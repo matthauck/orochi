@@ -2381,6 +2381,10 @@ impl Runner {
                 s.remove(&tid);
             }
         }
+        // The last session gone (not for a daemon shutdown): a safe moment to update claude.
+        if mode != Some(ExitMode::Daemon) {
+            self.state.maybe_update_claude("last session ended");
+        }
         self.state
             .deny_session_permissions(&sid, "agent session ended")
             .await;

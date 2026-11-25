@@ -172,7 +172,7 @@ fn clean_code(code: &str) -> Result<&str, LoginError> {
 
 impl AppState {
     /// A `claude` command with the environment agent sessions get.
-    async fn claude_command(&self) -> Command {
+    pub(crate) async fn claude_command(&self) -> Command {
         let mut cmd = Command::new(&self.config().claude_bin);
         let remove = match self.user_env.get().await {
             Some(base) => {

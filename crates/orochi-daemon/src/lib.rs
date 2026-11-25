@@ -9,6 +9,7 @@ mod branches;
 pub mod bus;
 mod ci_status;
 pub mod claude_auth;
+mod claude_update;
 pub mod client;
 pub mod client_sessions;
 mod comments;
@@ -390,6 +391,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ),
     }
     let state = AppState::new(config, store, harness, info);
+    state.enable_claude_updates();
+    state.maybe_update_claude("daemon start");
     auth::write_token(&agent_token_path, &state.agent_token()).context("agent token file")?;
     {
         let mut tc = TmuxClaudeConfig::new(claude_cfg);
