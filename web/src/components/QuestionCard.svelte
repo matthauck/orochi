@@ -1,7 +1,7 @@
 <script lang="ts">
   // An AskUserQuestion prompt: the agent's multiple-choice questions, answered in place.
   import { answerQuestion, decide } from '../lib/app.svelte';
-  import { buildAnswers, givenAnswers, parseQuestions, setOther, togglePick, type Pick } from '../lib/questions';
+  import { buildAnswers, emptyPick, givenAnswers, parseQuestions, setOther, toggleOther, togglePick, type Pick } from '../lib/questions';
 
   let {
     permissionId,
@@ -16,7 +16,7 @@
   let picks = $state<Pick[]>([]);
   let busy = $state(false);
   $effect(() => {
-    if (picks.length !== qs.length) picks = qs.map(() => ({ labels: [], other: '' }));
+    if (picks.length !== qs.length) picks = qs.map(() => emptyPick());
   });
   const answers = $derived(buildAnswers(qs, picks));
 
@@ -45,13 +45,26 @@
     }
     const n = Number(ev.key);
     if (Number.isInteger(n) && n >= 1 && n <= 9) {
-      const i = Math.max(0, picks.findIndex((p) => !p.labels.length && !p.other.trim()));
+      const i = Math.max(0, picks.findIndex((p) => !p.labels.length && !p.otherOn));
       const q = qs[i];
       if (q?.options[n - 1]) {
         ev.preventDefault();
         picks[i] = togglePick(q, picks[i], q.options[n - 1].label);
+      } else if (q && n === q.options.length + 1) {
+        // The number after the last option is "Other": choose it and type.
+        ev.preventDefault();
+        if (!picks[i].otherOn) picks[i] = toggleOther(q, picks[i]);
+        otherInputs[i]?.focus();
       }
     }
+  }
+
+  let otherInputs = $state<(HTMLInputElement | null)[]>([]);
+
+  /** Clicking the "Other" row chooses it and puts the cursor in its text. */
+  function pickOther(i: number) {
+    picks[i] = toggleOther(qs[i], picks[i]);
+    if (picks[i].otherOn) queueMicrotask(() => otherInputs[i]?.focus());
   }
 </script>
 
@@ -86,13 +99,29 @@
               </span>
             </button>
           {/each}
-          <input
-            class="other"
-            placeholder="Other…"
-            aria-label="Other answer"
-            value={picks[i]?.other ?? ''}
-            oninput={(ev) => (picks[i] = setOther(q, picks[i], (ev.target as HTMLInputElement).value))}
-          />
+          <div class="opt otherrow" class:on={picks[i]?.otherOn ?? false}>
+            <button
+              class="othermark"
+              role={q.multiSelect ? 'checkbox' : 'radio'}
+              aria-checked={picks[i]?.otherOn ?? false}
+              aria-label="Other"
+              onclick={() => pickOther(i)}
+            >
+              <span class="mark" class:box={q.multiSelect} aria-hidden="true"></span>
+              <span class="olabel">{#if i === 0 && q.options.length < 9}<kbd>{q.options.length + 1}</kbd>{/if}Other</span>
+            </button>
+            <input
+              class="other"
+              placeholder="Type your own answer…"
+              aria-label="Other answer"
+              bind:this={otherInputs[i]}
+              value={picks[i]?.other ?? ''}
+              onfocus={() => {
+                if (!picks[i].otherOn && picks[i].other.trim()) picks[i] = toggleOther(q, picks[i]);
+              }}
+              oninput={(ev) => (picks[i] = setOther(q, picks[i], (ev.target as HTMLInputElement).value))}
+            />
+          </div>
         </div>
       {:else if given[q.question]}
         <div class="ans">{given[q.question]}</div>
@@ -126,7 +155,9 @@
   .otext { display: grid; gap: 2px; min-width: 0; }
   .olabel { font-weight: 600; display: flex; gap: 6px; align-items: baseline; }
   .odesc { color: var(--fg-dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-  .other { padding: var(--sp-2) var(--sp-3); border: 1px dashed var(--border-strong); border-radius: var(--r); background: var(--bg-elev); color: var(--fg); font: inherit; }
+  .otherrow { align-items: center; cursor: default; }
+  .othermark { display: flex; gap: var(--sp-2); align-items: flex-start; flex: none; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+  .other { flex: 1; min-width: 0; padding: var(--sp-1) var(--sp-2); border: 1px dashed var(--border-strong); border-radius: var(--r); background: var(--bg-elev); color: var(--fg); font: inherit; }
   .other:focus { border-style: solid; border-color: var(--accent); outline: none; }
   .ans { padding: var(--sp-1) var(--sp-3); border-left: 3px solid var(--accent); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
   .btns { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }

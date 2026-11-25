@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerText, buildAnswers, givenAnswers, parseQuestions, setOther, togglePick, type Pick } from './questions';
+import { answerText, buildAnswers, emptyPick, givenAnswers, parseQuestions, setOther, toggleOther, togglePick, type Pick } from './questions';
 
 const input = {
   questions: [
@@ -19,32 +19,42 @@ describe('questions', () => {
     expect(parseQuestions({ questions: 'x' })).toEqual([]);
   });
 
-  it('single select replaces, multi select toggles, other mixes in', () => {
+  it('single select replaces, and Other is one more choice', () => {
     const [single, multi] = parseQuestions(input);
-    let p: Pick = { labels: [], other: '' };
+    let p: Pick = emptyPick();
     p = togglePick(single, p, 'PR');
     p = togglePick(single, p, 'Branch');
     expect(p.labels).toEqual(['Branch']);
+    // Typing chooses Other instead of the option.
     p = setOther(single, p, 'PR 42');
-    expect(answerText(single, p)).toBe('Branch, PR 42');
+    expect(p).toEqual({ labels: [], other: 'PR 42', otherOn: true });
+    expect(answerText(single, p)).toBe('PR 42');
+    // Picking an option leaves Other but keeps its text for later.
     p = togglePick(single, p, 'PR');
-    expect(p).toEqual({ labels: ['PR'], other: 'PR 42' });
-    expect(answerText(single, togglePick(single, p, 'PR'))).toBe('PR 42');
+    expect(p).toEqual({ labels: ['PR'], other: 'PR 42', otherOn: false });
+    expect(answerText(single, p)).toBe('PR');
+    p = toggleOther(single, p);
+    expect(answerText(single, p)).toBe('PR 42');
+    expect(answerText(single, toggleOther(single, p))).toBe('');
+    // Clearing the text keeps the choice (an empty Other is no answer yet).
+    expect(setOther(single, p, '')).toEqual({ labels: [], other: '', otherOn: true });
 
-    let m: Pick = { labels: [], other: '' };
+    let m: Pick = emptyPick();
     m = togglePick(multi, m, 'Lint');
     m = togglePick(multi, m, 'Tests');
     m = setOther(multi, m, 'types');
     expect(answerText(multi, m)).toBe('Tests, Lint, types');
     m = togglePick(multi, m, 'Lint');
     expect(answerText(multi, m)).toBe('Tests, types');
+    m = toggleOther(multi, m);
+    expect(answerText(multi, m)).toBe('Tests');
   });
 
   it('builds answers only when every question is answered', () => {
     const qs = parseQuestions(input);
-    const picks: Pick[] = [{ labels: ['PR'], other: '' }, { labels: [], other: '  ' }];
+    const picks: Pick[] = [{ labels: ['PR'], other: '', otherOn: false }, { labels: [], other: '  ', otherOn: true }];
     expect(buildAnswers(qs, picks)).toBeNull();
-    picks[1] = { labels: ['Tests'], other: '' };
+    picks[1] = { labels: ['Tests'], other: '', otherOn: false };
     expect(buildAnswers(qs, picks)).toEqual({ 'Which target?': 'PR', 'Which checks?': 'Tests' });
     expect(buildAnswers([], [])).toBeNull();
   });

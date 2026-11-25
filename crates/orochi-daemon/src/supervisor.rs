@@ -6,14 +6,18 @@ use crate::state::{lock, AppState};
 use futures::StreamExt;
 use orochi_core::transcript::{RestoredMessage, SystemLevel, WithdrawReason};
 use orochi_core::{
-    AgentState, AgentStatus, Event, Session, SessionId, Task, TaskId, TranscriptEntry,
-    TranscriptKind, Usage,
+    AgentState, AgentStatus, Decision, Event, PermissionId, Session, SessionId, Task, TaskId,
+    TranscriptEntry, TranscriptKind, Usage,
 };
 use orochi_harness::{HarnessEvent, HarnessSession, SessionSpec, UserMessage};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+
+/// What the agent is told when a message I send skips its pending question.
+pub(crate) const QUESTION_SUPERSEDED: &str = "The user sent a message instead of answering \
+     this question; read their message (it follows) and do what it says.";
 
 /// Why a session process is being shut down (decides what happens to its DB state).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,11 +480,26 @@ impl AppState {
         } else {
             lock(&self.ci_waits).get(task_id).cloned()
         };
+        // A message I type while the agent waits on its question answers it: the question is
+        // skipped and the message steered in, so the agent reads that instead. (Automated
+        // messages leave a question to me.)
+        let questions: Vec<PermissionId> = if hold_for_drain {
+            Vec::new()
+        } else {
+            self.store
+                .list_pending_permissions_for_task(task_id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| p.tool == crate::permissions::ASK_USER_QUESTION)
+                .map(|p| p.id)
+                .collect()
+        };
         let out = self
             .send_message_core(
                 task_id,
                 text,
-                steer || ci_wait.is_some(),
+                steer || ci_wait.is_some() || !questions.is_empty(),
                 attachment_ids,
                 shown,
                 hold_for_drain,
@@ -488,6 +507,22 @@ impl AppState {
             .await;
         if let (Ok(_), Some(n)) = (&out, ci_wait) {
             n.notify_one();
+        }
+        if out.is_ok() {
+            for id in &questions {
+                if let Err(e) = self
+                    .resolve_permission(
+                        id,
+                        Decision::Deny,
+                        Some(QUESTION_SUPERSEDED.into()),
+                        false,
+                        "superseded_by_message",
+                    )
+                    .await
+                {
+                    tracing::debug!(permission = %id, error = %e, "skipping the question failed");
+                }
+            }
         }
         if out.is_ok() {
             self.refresh_main_for_turn(task_id);

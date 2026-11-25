@@ -1015,6 +1015,38 @@ async fn ask_user_question_is_answered_through_its_permission() {
         .unwrap()
         .unwrap();
     assert_eq!(res["behavior"], "deny");
+
+    // A message I send while it is asking skips the question: the agent reads that instead.
+    let pending = ask(input.clone());
+    let pid = pending_id().await;
+    let (st, r) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "never mind, do B"}),
+        )
+        .await;
+    assert!((200..300).contains(&st), "{st} {r}");
+    let res = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res["behavior"], "deny");
+    assert!(
+        res["message"]
+            .as_str()
+            .unwrap()
+            .contains("instead of answering"),
+        "{res}"
+    );
+    let (_, list) = e.get("/api/permissions").await;
+    assert!(
+        !list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == pid.as_str()),
+        "{list}"
+    );
 }
 
 #[tokio::test]

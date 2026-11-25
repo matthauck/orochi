@@ -517,7 +517,7 @@ Request:
 `remember: true` adds a per-task allowlist entry for this tool (+ exact input pattern for Bash) so repeats auto-approve.
 `200` -> `{ "ok": true }`. `404` if unknown, `409` if already resolved.
 
-Answering Claude's `AskUserQuestion` tool: the optional `answers` field is a map from question text to the answer string (a multi-select answer is the chosen labels joined with `", "`; free text from the "Other" field is appended). It implies `allow` and is only valid with `"decision": "allow"` on an `AskUserQuestion` permission:
+Answering Claude's `AskUserQuestion` tool: the optional `answers` field is a map from question text to the answer string (a multi-select answer is the chosen labels joined with `", "`; free text from the "Other" field is appended). It implies `allow` and is only valid with `"decision": "allow"` on an `AskUserQuestion` permission. A message I send to the task (`POST /api/tasks/:id/messages`, not a rule's automated one) while a question is pending skips it: the question is denied with a note that the user wrote instead, and the message is steered into the turn so the agent reads it next:
 ```json
 { "decision": "allow", "answers": { "Which target?": "Branch", "Which checks?": "Tests, Lint" } }
 ```
