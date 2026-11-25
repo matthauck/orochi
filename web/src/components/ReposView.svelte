@@ -20,6 +20,7 @@
   let rulesText = $state('');
   let rulesSaved = $state('');
   let rulesPath = $state('');
+  let rulesRevision = $state('');
   let rulesBusy = $state(false);
   async function openRules(id: string) {
     if (rulesId === id) {
@@ -31,6 +32,7 @@
       rulesText = r.text;
       rulesSaved = r.text;
       rulesPath = r.path;
+      rulesRevision = r.revision;
       rulesId = id;
     } catch (e) {
       toast(`Could not load the repo's agent rules: ${String(e)}`, 'error');
@@ -40,8 +42,10 @@
     if (!rulesId || rulesBusy) return;
     rulesBusy = true;
     try {
-      const r = await api.putAgentRules(rulesId, rulesText);
+      // Names the revision loaded, so an agent's edit since is not silently overwritten.
+      const r = await api.putAgentRules(rulesId, rulesText, rulesRevision);
       rulesText = r.text;
+      rulesRevision = r.revision;
       rulesSaved = r.text;
       toast('Agent rules saved; new and resumed sessions get them');
       rulesId = null;

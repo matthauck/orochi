@@ -2,12 +2,25 @@
 //! orochi (not in the repo's git) at `<clone root>/.orochi/AGENTS.md` and edited in the repos
 //! view (`GET`/`PUT /api/repos/:id/agent-rules`) or any editor. They are appended to each
 //! session's system prompt when it starts or resumes, so an edit reaches the next session, not
-//! one already running.
+//! one already running. The agent reads them with the `get_repo_rules` MCP tool and changes them
+//! with `set_repo_rules` (asks permission), which must name the `revision` it read: a write
+//! against rules that changed since is refused, so it never overwrites text it has not seen.
 
 use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
 use orochi_core::Repo;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+
+/// Serialises read-check-write of the rules files (the user and agents may write at once).
+static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Revision of a rules text: the first 12 hex digits of its SHA-256 (`""` has one too).
+pub fn revision(text: &str) -> String {
+    let d = Sha256::digest(text.as_bytes());
+    d.iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
 
 /// Largest rules file accepted.
 pub const MAX_BYTES: usize = 64 * 1024;
@@ -29,7 +42,7 @@ pub async fn read_rules(repo: &Repo) -> String {
 }
 
 /// Replace the rules; blank text removes the file.
-pub async fn write_rules(repo: &Repo, text: &str) -> ApiResult<()> {
+async fn write_rules(repo: &Repo, text: &str) -> ApiResult<()> {
     if text.len() > MAX_BYTES {
         return Err(ApiError::BadRequest(format!(
             "agent rules are limited to {} KiB",
@@ -61,7 +74,41 @@ pub async fn write_rules(repo: &Repo, text: &str) -> ApiResult<()> {
 }
 
 pub async fn rules_json(repo: &Repo) -> ApiResult<Value> {
-    Ok(json!({"text": read_rules(repo).await, "path": rules_path(repo)}))
+    let text = read_rules(repo).await;
+    Ok(json!({"revision": revision(&text), "text": text, "path": rules_path(repo)}))
+}
+
+impl AppState {
+    /// Replace `repo`'s rules (blank removes them) if they are still at `expected` (`None`: no
+    /// check). `by` = `user` / `agent`, for the audit log. Returns [`rules_json`].
+    pub(crate) async fn set_agent_rules(
+        &self,
+        repo: &Repo,
+        text: &str,
+        expected: Option<&str>,
+        by: &str,
+    ) -> ApiResult<Value> {
+        {
+            let _guard = WRITE_LOCK.lock().await;
+            if let Some(want) = expected {
+                let now = revision(&read_rules(repo).await);
+                if want.trim() != now {
+                    return Err(ApiError::Conflict(format!(
+                        "the rules changed since revision {want} (now {now}); read them again \
+                         and apply your change to the current text"
+                    )));
+                }
+            }
+            write_rules(repo, text).await?;
+        }
+        self.audit(
+            "agent_rules_changed",
+            Some(repo.id.as_str()),
+            json!({"bytes": text.trim().len(), "by": by}),
+        )
+        .await;
+        rules_json(repo).await
+    }
 }
 
 /// The system prompt section for `text`, `None` when blank.

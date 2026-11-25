@@ -155,6 +155,41 @@ pub async fn base_branch(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResu
 }
 
 #[derive(Deserialize)]
+struct RepoRulesReq {
+    session_id: String,
+    /// Set for a write; absent for a read.
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    revision: Option<String>,
+}
+
+/// `POST /internal/repo-rules` (`get_repo_rules` / `set_repo_rules` MCP tools): the user's rules
+/// for the session's repo. Without `text` it reads them; with `text` it replaces them, and then
+/// `revision` (from a read) is required and must still be current (`409` otherwise).
+pub async fn repo_rules(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: RepoRulesReq = parse_body(&body)?;
+    let session = s.store.get_session(&SessionId(req.session_id)).await?;
+    let task = s.store.get_task(&session.task_id).await?;
+    let repo = s.store.get_repo(&task.repo_id).await?;
+    let Some(text) = req.text else {
+        return Ok(Json(crate::agent_rules::rules_json(&repo).await?));
+    };
+    let Some(rev) = req.revision.filter(|r| !r.trim().is_empty()) else {
+        return Err(ApiError::BadRequest(
+            "`revision` is required: read the rules with get_repo_rules first and pass the \
+             revision it returned"
+                .into(),
+        ));
+    };
+    let mut out = s.set_agent_rules(&repo, &text, Some(&rev), "agent").await?;
+    out["message"] = json!(
+        "rules saved; they reach sessions that start (or resume) from now on, not ones already running"
+    );
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
 struct SnapReq {
     task_id: String,
     reason: Option<String>,

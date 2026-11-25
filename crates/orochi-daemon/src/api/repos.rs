@@ -14,6 +14,9 @@ use std::sync::Arc;
 #[derive(Deserialize)]
 struct AgentRulesReq {
     text: String,
+    /// The revision the edit started from; a mismatch is `409`. Absent: no check.
+    #[serde(default)]
+    revision: Option<String>,
 }
 
 /// `GET /api/repos/:id/agent-rules`: my extra instructions for agents in this repo.
@@ -25,7 +28,7 @@ pub async fn get_agent_rules(
     Ok(Json(crate::agent_rules::rules_json(&repo).await?))
 }
 
-/// `PUT /api/repos/:id/agent-rules` `{"text"}`: replace them (blank removes them).
+/// `PUT /api/repos/:id/agent-rules` `{"text", "revision"?}`: replace them (blank removes them).
 pub async fn put_agent_rules(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -33,14 +36,10 @@ pub async fn put_agent_rules(
 ) -> ApiResult<Json<Value>> {
     let req: AgentRulesReq = parse_body(&body)?;
     let repo = s.store.get_repo(&RepoId(id)).await?;
-    crate::agent_rules::write_rules(&repo, &req.text).await?;
-    s.audit(
-        "agent_rules_changed",
-        Some(repo.id.as_str()),
-        json!({"bytes": req.text.trim().len()}),
-    )
-    .await;
-    Ok(Json(crate::agent_rules::rules_json(&repo).await?))
+    Ok(Json(
+        s.set_agent_rules(&repo, &req.text, req.revision.as_deref(), "user")
+            .await?,
+    ))
 }
 
 /// `GET /api/repos/:id/branches`: branches a task's diff can be based on, newest first.

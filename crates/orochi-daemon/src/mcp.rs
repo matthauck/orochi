@@ -33,6 +33,34 @@ pub trait Approver: Send + Sync {
     async fn set_base_branch(&self, _args: Value) -> Result<Value, String> {
         Err("set_base_branch is not available here".into())
     }
+    /// Read (`args` = `{}`) or replace (`{text, revision}`) the user's rules for the repo.
+    async fn repo_rules(&self, _args: Value) -> Result<Value, String> {
+        Err("repo rules are not available here".into())
+    }
+}
+
+/// MCP tool name for reading the user's per-repo agent rules (pre-allowed).
+pub const GET_REPO_RULES_TOOL: &str = "get_repo_rules";
+/// MCP tool name for replacing them (asks permission: they reach every later session).
+pub const SET_REPO_RULES_TOOL: &str = "set_repo_rules";
+
+fn get_repo_rules_schema() -> Value {
+    json!({
+        "name": GET_REPO_RULES_TOOL,
+        "description": "Read the user's rules for this repository: their own instructions for every agent working in it, kept by orochi outside the repo and added to each session's system prompt (yours shows the version from when this session started). Returns `{text, revision}`; pass `revision` to set_repo_rules to change them.",
+        "inputSchema": {"type": "object", "properties": {}}
+    })
+}
+
+fn set_repo_rules_schema() -> Value {
+    json!({
+        "name": SET_REPO_RULES_TOOL,
+        "description": "Replace the user's rules for this repository (see get_repo_rules) with `text`, the whole new rules text in Markdown (an empty text removes them). Only when the user asks you to change their rules. Call get_repo_rules first and pass the `revision` it returned: if the rules changed since, the write is refused and you must read them again. The change reaches sessions that start from now on.",
+        "inputSchema": {"type": "object", "properties": {
+            "text": {"type": "string", "description": "The complete new rules (not a diff)"},
+            "revision": {"type": "string", "description": "The revision get_repo_rules returned"}
+        }, "required": ["text", "revision"]}
+    })
 }
 
 /// MCP tool name for picking the task's diff base branch (pre-allowed).
@@ -192,6 +220,8 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(ci_status_schema());
             tools.push(todo_write_schema());
             tools.push(set_base_branch_schema());
+            tools.push(get_repo_rules_schema());
+            tools.push(set_repo_rules_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -239,6 +269,33 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     }
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("base branch not changed: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == GET_REPO_RULES_TOOL || name == SET_REPO_RULES_TOOL {
+                let mut args = params
+                    .get("arguments")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                if name == GET_REPO_RULES_TOOL {
+                    args = json!({});
+                }
+                let missing_text = name == SET_REPO_RULES_TOOL
+                    && args.get("text").and_then(Value::as_str).is_none();
+                let res = if missing_text {
+                    Err("`text` (the complete new rules) is required".to_string())
+                } else {
+                    approver.repo_rules(args).await
+                };
+                let result = match res {
+                    Ok(v) => {
+                        let text =
+                            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string());
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("repo rules: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -431,6 +488,17 @@ impl Approver for HttpApprover {
         };
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/base-branch", Value::Object(body))
+            .await
+    }
+
+    async fn repo_rules(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Null => serde_json::Map::new(),
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/repo-rules", Value::Object(body))
             .await
     }
 }
@@ -897,6 +965,43 @@ mod tests {
             self.0.lock().unwrap().push(json!({"set_status": args}));
             self.1.clone()
         }
+        async fn repo_rules(&self, args: Value) -> Result<Value, String> {
+            self.0.lock().unwrap().push(json!({"repo_rules": args}));
+            self.1.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn repo_rules_tools_read_and_write_but_never_write_without_text() {
+        let m = mock(Ok(json!({"text": "x", "revision": "abc"})));
+        let call = |name: &str, args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name": name, "arguments": args}});
+        // A read ignores stray arguments.
+        let r = handle_message(&call("get_repo_rules", json!({"text": "boo"})), &m)
+            .await
+            .unwrap();
+        assert!(r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("abc"));
+        // A write without text is refused here (never an empty write that deletes them).
+        let r = handle_message(&call("set_repo_rules", json!({"revision": "abc"})), &m)
+            .await
+            .unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        handle_message(
+            &call("set_repo_rules", json!({"text": "y", "revision": "abc"})),
+            &m,
+        )
+        .await
+        .unwrap();
+        let seen = m.0.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            [
+                json!({"repo_rules": {}}),
+                json!({"repo_rules": {"text": "y", "revision": "abc"}})
+            ]
+        );
     }
 
     fn mock(r: Result<Value, String>) -> Mock {
@@ -972,7 +1077,9 @@ mod tests {
                 "comment_reply",
                 "ci_status",
                 "todo_write",
-                "set_base_branch"
+                "set_base_branch",
+                "get_repo_rules",
+                "set_repo_rules"
             ]
         );
         assert_eq!(tools[0]["name"], "approve");

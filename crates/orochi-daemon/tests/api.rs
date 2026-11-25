@@ -3337,6 +3337,66 @@ async fn repo_agent_rules_reach_new_sessions() {
         "{prompt}"
     );
 
+    // The agent reads them and writes back with the revision it read.
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(t["id"].as_str().unwrap().to_string()))
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = |body: Value| {
+        let (http, base, tok) = (e.http.clone(), e.base.clone(), e.state.agent_token());
+        async move {
+            let r = http
+                .post(format!("{base}/internal/repo-rules"))
+                .bearer_auth(tok)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            (r.status().as_u16(), r.json::<Value>().await.unwrap())
+        }
+    };
+    let (st, read) = agent(json!({"session_id": session.id})).await;
+    assert_eq!(st, 200, "{read}");
+    assert_eq!(read["text"], "Run `make lint` before pushing.\n");
+    let rev = read["revision"].as_str().unwrap().to_string();
+    // No revision: refused (it has to read first).
+    let (st, v) = agent(json!({"session_id": session.id, "text": "nope"})).await;
+    assert_eq!(st, 400, "{v}");
+    // I edit them meanwhile (my edit names the revision I loaded).
+    let (st, mine) = e
+        .req(
+            "PUT",
+            &url,
+            Some(json!({"text": "Run `make lint`.\nNo force pushes.", "revision": rev})),
+        )
+        .await;
+    assert_eq!(st, 200, "{mine}");
+    // The agent's write against the old revision is refused and changes nothing.
+    let (st, v) =
+        agent(json!({"session_id": session.id, "text": "agent's", "revision": rev})).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(
+        e.get(&url).await.1["text"],
+        "Run `make lint`.\nNo force pushes.\n"
+    );
+    // Re-read, then the write goes through.
+    let (_, read) = agent(json!({"session_id": session.id})).await;
+    assert_eq!(read["revision"], mine["revision"]);
+    let (st, v) = agent(json!({"session_id": session.id,
+        "text": "Run `make lint`.\nNo force pushes.\nSign commits.",
+        "revision": read["revision"]}))
+    .await;
+    assert_eq!(st, 200, "{v}");
+    assert_ne!(v["revision"], read["revision"]);
+    assert!(v["message"].as_str().unwrap().contains("from now on"));
+    // My stale editor is refused too.
+    let (st, _) = e
+        .req("PUT", &url, Some(json!({"text": "x", "revision": rev})))
+        .await;
+    assert_eq!(st, 409);
+
     // Blank removes them.
     let (st, v) = e.req("PUT", &url, Some(json!({"text": "  "}))).await;
     assert_eq!(st, 200, "{v}");

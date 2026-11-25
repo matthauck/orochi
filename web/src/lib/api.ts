@@ -47,6 +47,12 @@ import type {
   UsageResponse,
 } from './types';
 
+export interface AgentRules {
+  text: string;
+  revision: string;
+  path: string;
+}
+
 /** Key an older build stored the token under; removed on start. */
 const LEGACY_TOKEN_KEY = 'orochi.token';
 const MOCK_KEY = 'orochi.mock';
@@ -187,8 +193,9 @@ export interface Api {
   moveRepo(id: string, opts?: { path?: string; dry_run?: boolean; force?: boolean }): Promise<RepoMove>;
   discoverRepos(path?: string): Promise<{ imported: Repo[]; already_known: number }>;
   listSlots(repoId: string): Promise<Slot[]>;
-  getAgentRules(repoId: string): Promise<{ text: string; path: string }>;
-  putAgentRules(repoId: string, text: string): Promise<{ text: string; path: string }>;
+  /** `revision` changes with the text; a put naming an older one is refused (409). */
+  getAgentRules(repoId: string): Promise<AgentRules>;
+  putAgentRules(repoId: string, text: string, revision?: string): Promise<AgentRules>;
   listTasks(q?: TaskQuery): Promise<TaskView[]>;
   createTask(req: {
     repo_id: string;
@@ -488,7 +495,8 @@ export function createHttpApi(): Api {
     discoverRepos: (path) => req('POST', '/api/repos/discover', path ? { path } : {}),
     listSlots: (id) => req('GET', `/api/repos/${id}/slots`),
     getAgentRules: (id) => req('GET', `/api/repos/${encodeURIComponent(id)}/agent-rules`),
-    putAgentRules: (id, text) => req('PUT', `/api/repos/${encodeURIComponent(id)}/agent-rules`, { text }),
+    putAgentRules: (id, text, revision) =>
+      req('PUT', `/api/repos/${encodeURIComponent(id)}/agent-rules`, { text, revision }),
     listTasks: (q = {}) =>
       req('GET', `/api/tasks${qs({ include_done: q.include_done, archived: q.archived, repo_id: q.repo_id, turn: q.turn })}`),
     createTask: (r) => req('POST', '/api/tasks', r),

@@ -91,6 +91,8 @@ export function createMockApi(): Api {
   const claudeStatus = (): ClaudeAuthStatus => ({ ...claudeAuth, login: claudeLogin ? { ...claudeLogin } : null });
 
   const agentRules: Record<string, string> = {};
+  // Stand-in for the daemon's content hash.
+  const mockRevision = (t: string) => `${t.length}-${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16)}`;
   const repos: Repo[] = [
     mkRepo('R1', 'orochi', 'mhauck/orochi'),
     mkRepo('R2', 'webapp', 'acme/webapp'),
@@ -833,11 +835,16 @@ export function createMockApi(): Api {
       return { default_branch: r?.default_branch ?? 'main', branches: [r?.default_branch ?? 'main', 'feature/parser', 'release/1.2'] };
     },
     async getAgentRules(rid) {
-      return { text: agentRules[rid] ?? '', path: `/src/${rid}/.orochi/AGENTS.md` };
+      const text = agentRules[rid] ?? '';
+      return { text, revision: mockRevision(text), path: `/src/${rid}/.orochi/AGENTS.md` };
     },
-    async putAgentRules(rid, text) {
+    async putAgentRules(rid, text, revision) {
+      if (revision !== undefined && revision !== mockRevision(agentRules[rid] ?? '')) {
+        throw new Error('the rules changed since you opened them; open them again');
+      }
       agentRules[rid] = text.trim() ? `${text.trimEnd()}\n` : '';
-      return { text: agentRules[rid], path: `/src/${rid}/.orochi/AGENTS.md` };
+      const now = agentRules[rid];
+      return { text: now, revision: mockRevision(now), path: `/src/${rid}/.orochi/AGENTS.md` };
     },
     async listTasks(q: TaskQuery = {}) {
       return Object.values(tasks)
