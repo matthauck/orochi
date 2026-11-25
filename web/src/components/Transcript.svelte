@@ -281,6 +281,7 @@
           {:else if e.type === 'assistant_text'}
             <div class="asst">
               <div class="md">{@html renderMarkdown(e.text)}{#if e.partial}<span class="cursor">▍</span>{/if}</div>
+              {#if !e.partial}<div class="ameta"><time>{clockTime(e.ts)}</time></div>{/if}
             </div>
           {:else if e.type === 'agent_status'}
             {@render statusLine(statusChip(e.status, e.reason), null)}
@@ -466,6 +467,7 @@
 
   /* the agent: set as a document */
   .asst { max-width: 100%; }
+  .ameta { font-size: var(--fs-xs); color: var(--fg-faint); margin-top: 2px; }
   .md { font-family: var(--serif); font-size: var(--fs-md); line-height: var(--lh-read); overflow-wrap: anywhere; color: var(--fg); font-variant-numeric: normal; }
   .md :global(p) { margin: 0 0 0.8em; }
   .md :global(p:last-child) { margin-bottom: 0; }
