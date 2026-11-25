@@ -1090,6 +1090,14 @@ impl AppState {
             );
         }
         c.poller.force = force;
+        c.poller.watched = self
+            .store
+            .watched_prs(&rt.cfg.id, &now())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| orochi_forge::PrRef::new(k.owner, k.repo, k.number))
+            .collect();
         let res = match c.poller.poll().await {
             Ok(r) => r,
             Err(ForgeError::RateLimited { reset }) => {
@@ -1242,20 +1250,72 @@ impl AppState {
         let mut removed = false;
         let mut res = res;
         let mut kept = Vec::new();
+        let dropped_team_info = match res.dropped.is_empty() {
+            true => None,
+            false => self.store.forge_team_info(&forge_id).await?,
+        };
         for pr in &res.dropped {
             let key = PrKey::new(&forge_id, &pr.owner, &pr.repo, pr.number);
             let Some(row) = self.store.find_pr(&key).await? else {
                 continue;
             };
+            let fresh = res.dropped_details.iter().find(|d| &d.pr == pr);
+            // A teammate's review fulfils my team's request, which takes the PR out of
+            // `review-requested:@me` although I may still want to follow it: keep it watched.
+            // A request someone removed (no teammate reviewed) is a real drop.
+            let prev: Option<PrDetail> = self
+                .store
+                .pr_details(Some(&key))
+                .await?
+                .into_values()
+                .next()
+                .and_then(|v| serde_json::from_value(v).ok());
+            if let (Some(prev), Some(d)) = (prev.as_ref(), fresh) {
+                if !d.repo_archived {
+                    if let Some(team) = teammate_fulfilled(prev, d, me, dropped_team_info.as_ref())
+                    {
+                        tracing::info!(
+                            forge = %forge_id, %pr, %team,
+                            "a teammate's review fulfilled my team's request; watching the PR"
+                        );
+                        let until = now() + chrono::Duration::days(orochi_core::WATCH_DAYS);
+                        self.store
+                            .set_pr_watch(
+                                &key,
+                                Some(until),
+                                Some(orochi_core::WatchReason::TeamReviewed),
+                            )
+                            .await?;
+                        self.log_tracking(
+                            &key,
+                            "pr_watched",
+                            &d.title,
+                            serde_json::json!({"reason": "team_reviewed", "team": team, "until": until}),
+                        )
+                        .await;
+                        kept.push(d.clone());
+                        continue;
+                    }
+                }
+            }
             // Keep it when a task is attached to it, updated to its last state (it is not
             // polled any more, so a stale "CI failed" would otherwise stay forever).
             if self.pr_has_task(&row).await {
-                if let Some(d) = res.dropped_details.iter().find(|d| &d.pr == pr) {
+                if let Some(d) = fresh {
                     kept.push(d.clone());
                 }
+                tracing::info!(forge = %forge_id, %pr, "dropped PR kept: a task uses it");
                 continue;
             }
+            tracing::info!(forge = %forge_id, %pr, "no search matches the PR any more; forgetting it");
             self.store.delete_pr(&key).await?;
+            self.log_tracking(
+                &key,
+                "pr_dropped",
+                &row.title,
+                serde_json::json!({"reason": "no_search_match"}),
+            )
+            .await;
             removed = true;
         }
         res.updated.extend(kept);
@@ -1263,8 +1323,15 @@ impl AppState {
         // left to show or poll).
         for pr in &res.gone {
             let key = PrKey::new(&forge_id, &pr.owner, &pr.repo, pr.number);
-            if self.store.find_pr(&key).await?.is_some() {
+            if let Some(row) = self.store.find_pr(&key).await? {
                 self.store.delete_pr(&key).await?;
+                self.log_tracking(
+                    &key,
+                    "pr_dropped",
+                    &row.title,
+                    serde_json::json!({"reason": "gone"}),
+                )
+                .await;
                 removed = true;
             }
         }
@@ -1367,6 +1434,8 @@ impl AppState {
                 last_seen: prev.as_ref().and_then(|p| p.last_seen),
                 snoozed_until: prev.as_ref().and_then(|p| p.snoozed_until),
                 snooze_until_activity: prev.as_ref().is_some_and(|p| p.snooze_until_activity),
+                watch_until: prev.as_ref().and_then(|p| p.watch_until),
+                watch_reason: prev.as_ref().and_then(|p| p.watch_reason),
             };
             let detail = serde_json::to_value(d).map_err(ApiError::internal)?;
             self.store
@@ -1378,6 +1447,16 @@ impl AppState {
                     !evs.is_empty(),
                 )
                 .await?;
+            // First sight (not the bulk first sync of a new forge): say why it is tracked.
+            if prev.is_none() && !suppress_notify {
+                self.log_tracking(
+                    &key,
+                    "pr_tracked",
+                    &pr.title,
+                    serde_json::json!({"author": pr.author, "role": role}),
+                )
+                .await;
+            }
             if role == PrRole::Author && pr.state == PrState::Open {
                 self.link_branch_tasks(&pr).await;
             }
@@ -1688,7 +1767,7 @@ impl AppState {
     /// My PR's head branch equals a task's branch (the agent opened the PR itself): record the
     /// PR number on that task so the UI and rules agree.
     /// Whether any task is linked to this PR (by number or by head branch).
-    async fn pr_has_task(&self, pr: &PullRequest) -> bool {
+    pub(crate) async fn pr_has_task(&self, pr: &PullRequest) -> bool {
         let Ok(view) = self.pr_view(pr.clone()).await else {
             return false;
         };
@@ -1902,6 +1981,70 @@ impl AppState {
         }
         Ok(task)
     }
+}
+
+impl AppState {
+    /// Record why orochi started or stopped tracking a PR in the forge event log (kinds
+    /// `pr_tracked`, `pr_watched`, `pr_unwatched`, `pr_dropped`). The title is stored with the
+    /// event, so the feed can still name a PR that is no longer mirrored.
+    pub(crate) async fn log_tracking(
+        &self,
+        key: &PrKey,
+        kind: &str,
+        title: &str,
+        extra: serde_json::Value,
+    ) {
+        let mut v = serde_json::json!({"type": kind, "title": title});
+        if let (Some(o), serde_json::Value::Object(x)) = (v.as_object_mut(), extra) {
+            o.extend(x);
+        }
+        tracing::info!(forge = %key.forge, pr = %key, %kind, event = %v, "tracking");
+        if let Err(e) = self.store.append_forge_event(key, kind, &v).await {
+            tracing::warn!(pr = %key, error = %e, "record tracking event failed");
+        }
+    }
+}
+
+/// The team of mine whose review request on `prev` is gone from `now` because someone on it
+/// (not the author, not me) reviewed in between. Without a known roster (a team over the size
+/// cap, or memberships unreadable) any such new review counts.
+pub(crate) fn teammate_fulfilled(
+    prev: &PrDetail,
+    now: &PrDetail,
+    me: &str,
+    info: Option<&orochi_core::TeamInfo>,
+) -> Option<String> {
+    let mine = info.map(|i| i.teams.as_slice());
+    let before = orochi_core::matching_teams(&prev.pr.owner, &prev.requested_teams, mine);
+    let still = orochi_core::matching_teams(&now.pr.owner, &now.requested_teams, mine);
+    let seen: HashSet<u64> = prev.reviews.iter().map(|r| r.id).collect();
+    let reviewers: Vec<String> = now
+        .reviews
+        .iter()
+        .filter(|r| {
+            !seen.contains(&r.id)
+                && !r.author.eq_ignore_ascii_case(&now.author)
+                && !r.author.eq_ignore_ascii_case(me)
+        })
+        .map(|r| r.author.to_ascii_lowercase())
+        .collect();
+    if reviewers.is_empty() {
+        return None;
+    }
+    before
+        .into_iter()
+        .filter(|t| !still.iter().any(|s| s.eq_ignore_ascii_case(t)))
+        .find(|team| {
+            let roster = info.and_then(|i| {
+                i.members.iter().find(|m| {
+                    m.org.eq_ignore_ascii_case(&now.pr.owner) && m.slug.eq_ignore_ascii_case(team)
+                })
+            });
+            match roster {
+                Some(m) if !m.logins.is_empty() => reviewers.iter().any(|r| m.logins.contains(r)),
+                _ => true,
+            }
+        })
 }
 
 #[cfg(test)]

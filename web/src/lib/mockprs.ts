@@ -5,6 +5,7 @@ import { ApiError } from './api';
 import { compareInbox, GROUP_ORDER } from './lists';
 import { isSnoozed } from './snooze';
 import { mockPrFiles } from './mockprfiles';
+import { parsePrLink } from './prlink';
 import { computeSignals } from './prsignals';
 import type {
   ForgeEventItem, ForgeStatus, InboxItem, KeyStatus, InboxReason, OrochiEvent, PersonTag, PrCheckItem, PrDetail, PrDetailView, PrDiffResponse, PrEvent, PrRef, PrView,
@@ -430,6 +431,30 @@ export function createMockPrs(deps: MockPrDeps): Partial<Api> & { inboxItems(): 
       const p = find(r);
       p.v.snoozed_until = null;
       p.v.snooze_until_activity = false;
+      emitPr(p);
+      return view(p);
+    },
+    async prWatch(r) {
+      const p = find(r);
+      p.v.watch_until = new Date(Date.now() + 30 * 86400 * 1000).toISOString();
+      p.v.watch_reason = 'manual';
+      emitPr(p);
+      return view(p);
+    },
+    async prUnwatch(r) {
+      const p = find(r);
+      p.v.watch_until = null;
+      p.v.watch_reason = null;
+      emitPr(p);
+      return view(p);
+    },
+    async prWatchLink(url) {
+      const l = parsePrLink(url);
+      if (!l) throw new ApiError(400, 'bad_request', `not a PR link: ${JSON.stringify(url)}`);
+      const p = prs.find((x) => x.v.owner === l.owner && x.v.repo === l.repo && x.v.number === l.number);
+      if (!p) throw new ApiError(400, 'bad_request', `could not fetch ${l.owner}/${l.repo}#${l.number} (mock)`);
+      p.v.watch_until = new Date(Date.now() + 30 * 86400 * 1000).toISOString();
+      p.v.watch_reason = 'manual';
       emitPr(p);
       return view(p);
     },

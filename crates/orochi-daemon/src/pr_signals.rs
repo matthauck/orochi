@@ -169,6 +169,8 @@ mod tests {
             last_seen: None,
             snoozed_until: None,
             snooze_until_activity: false,
+            watch_until: None,
+            watch_reason: None,
         }
     }
 

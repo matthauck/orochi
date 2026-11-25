@@ -206,6 +206,18 @@ impl Forge for FakeForge {
         Ok(lock(&self.inner).prs.get(pr).map(|d| d.checks.clone()))
     }
 
+    async fn pr_updated_at(&self, pr: &PrRef) -> Result<Option<Timestamp>> {
+        self.check()?;
+        match lock(&self.inner).prs.get(pr) {
+            Some(d) => Ok(Some(d.updated_at)),
+            None => Err(ForgeError::Status {
+                status: 404,
+                url: pr.to_string(),
+                body: "not found".into(),
+            }),
+        }
+    }
+
     async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
         self.check()?;
         Ok(lock(&self.inner).files.get(pr).cloned().unwrap_or_default())

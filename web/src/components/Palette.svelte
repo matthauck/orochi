@@ -2,13 +2,15 @@
   import { fitVisualViewport } from '../lib/viewport';
   import { isPageKey, pageRows } from '../lib/paging';
   import { onMount, tick } from 'svelte';
-  import { ensureArchivedTasks, ensureTeams, items, openPr, openTask, startNewTask, store, tagsOf, toggleTag, ui, unarchiveAndOpen } from '../lib/app.svelte';
+  import { ensureArchivedTasks, ensureTeams, isWatched, items, openPr, openTask, setPrWatch, watchPrLink, startNewTask, store, tagsOf, toggleTag, ui, unarchiveAndOpen } from '../lib/app.svelte';
   import { relTime } from '../lib/format';
   import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
   import { collectPeople, personDetail } from '../lib/people';
   import { fuzzyFilterFields, highlightRuns } from '../lib/fuzzy';
   import { formatKeys } from '../lib/keymap';
   import type { PaletteScope } from '../lib/app.svelte';
+  import { parsePrLink } from '../lib/prlink';
+  import { parseFilter, prTermMatches, wantsClosedPrs } from '../lib/lists';
 
   interface Entry {
     id?: string;
@@ -83,15 +85,17 @@
     return [...top, ...ctx, ...commandEntries.filter((e) => !seen.has(e))];
   });
 
+  /** PR finder: the list's filter terms work here too (`is:merged author:x`); the rest is fuzzy text. */
+  const prQuery = $derived(parseFilter(scope === 'prs' ? query : ''));
   const prEntries = $derived(
     Object.values(store.prs)
-      .filter((p) => p.state === 'open')
+      .filter((p) => (wantsClosedPrs(prQuery) || p.state === 'open') && prQuery.terms.every((t) => prTermMatches(p, t, ui.now || Date.now())))
       .sort((a, b) => (a.last_activity < b.last_activity ? 1 : -1))
       .map((p): Entry => ({
         kind: 'pr', label: p.title,
         detail: '',
         fields: [p.title, `${p.owner}/${p.repo}#${p.number}`, `@${p.author}`],
-        pr: { ref: `${p.owner}/${p.repo}#${p.number}`, login: `@${p.author}`, extra: p.group ? p.group.replace('_', ' ') : '' },
+        pr: { ref: `${p.owner}/${p.repo}#${p.number}`, login: `@${p.author}`, extra: p.state !== 'open' ? p.state : p.group ? p.group.replace('_', ' ') : '' },
         run: () => openPr(p),
       })),
   );
@@ -112,19 +116,39 @@
     }));
   });
 
+  /** A pasted PR link (or `owner/repo#n`): open it when orochi has it, and offer to watch it. */
+  const linkEntries = $derived.by((): Entry[] => {
+    if (scope !== 'all' && scope !== 'prs') return [];
+    const raw = query.trim();
+    const l = parsePrLink(raw);
+    if (!l) return [];
+    const ref = `${l.owner}/${l.repo}#${l.number}`;
+    const lc = (s: string) => s.toLowerCase();
+    const have = Object.values(store.prs).find((p) => lc(p.owner) === lc(l.owner) && lc(p.repo) === lc(l.repo) && p.number === l.number);
+    const out: Entry[] = [];
+    if (have) out.push({ kind: 'pr', label: have.title, detail: `open ${ref}`, run: () => openPr(have) });
+    if (!have) out.push({ kind: 'action', label: `Watch ${ref} for 30 days`, detail: 'fetch it from the forge and keep it in the PR list', run: () => void watchPrLink(raw) });
+    else if (have.state === 'open' && !isWatched(have)) out.push({ kind: 'action', label: `Watch ${ref} for 30 days`, detail: 'keep it although no search lists it', run: () => void setPrWatch(have, true) });
+    return out;
+  });
+
   interface Row { e: Entry; field: number; indices: number[] }
   const fieldsOf = (e: Entry) => e.fields ?? [e.label, e.detail];
   const rank = (entries: Entry[], q: string, limit: number): Row[] =>
     fuzzyFilterFields(entries, q, fieldsOf, limit).map((r) => ({ e: r.item, field: r.match.field, indices: r.match.indices }));
   const plain = (entries: Entry[]): Row[] => entries.map((e) => ({ e, field: 0, indices: [] }));
   const results = $derived.by((): Row[] => {
+    const links = plain(linkEntries);
+    return links.length ? links : baseResults;
+  });
+  const baseResults = $derived.by((): Row[] => {
     const q = query.trim();
     switch (scope) {
       case 'commands': return rank(commandEntries, q, 80);
       case 'tasks': return rank(taskEntries, q, 80);
       case 'repos': return rank(repoEntries, q, 80);
       case 'files': return rank(fileEntries, q, 80);
-      case 'prs': return rank(prEntries, q, 80);
+      case 'prs': return rank(prEntries, prQuery.text, 80);
       case 'archived': return rank(archivedEntries, q, 80);
       case 'people':
         return person ? plain(personActions) : rank(peopleEntries, q, 80);
@@ -187,7 +211,7 @@
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
       <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : scope === 'prs' ? 'Filter PRs  is:merged author:x  (or paste a PR link to watch it)…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
       <button class="ghost close-x" onclick={close} aria-label="Close">✕</button>
     </div>
     <div class="list" bind:this={list} role="listbox">

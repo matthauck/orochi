@@ -992,6 +992,29 @@ export async function confirmRemoveReviewRequest(team?: string) {
 export const cancelRemoveReviewRequest = () => (ui.confirmReviewRemoval = null);
 
 /** Re-fetch just this PR from the forge now. */
+/** Is `p` watched right now (kept although no search may match it)? */
+export const isWatched = (p: Pick<PrView, 'watch_until'> | null | undefined, now = Date.now()): boolean =>
+  !!p?.watch_until && Date.parse(p.watch_until) > now;
+
+/** Watch `ref` for 30 days, or stop watching it. */
+export async function setPrWatch(ref: PrRef, on: boolean) {
+  const v = await guard(on ? api.prWatch(ref) : api.prUnwatch(ref));
+  if (v) {
+    store.prs[prKey(ref)] = v;
+    toast(on ? 'Watching this PR for 30 days' : 'Stopped watching; it goes at the next sync unless you are involved');
+  }
+}
+
+/** Watch any PR by link (fetched first when orochi does not have it), then open it. */
+export async function watchPrLink(url: string) {
+  const v = await guard(api.prWatchLink(url));
+  if (v) {
+    store.prs[prKey(v)] = v;
+    toast(`Watching ${v.owner}/${v.repo}#${v.number} for 30 days`);
+    openPr(v);
+  }
+}
+
 export async function refreshPr(ref: PrRef) {
   const k = prKey(ref);
   const d = await guard(api.prRefresh(ref));

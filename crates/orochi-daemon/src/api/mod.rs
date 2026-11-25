@@ -216,6 +216,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/inbox", get(misc::inbox))
         // M3: PRs, people, reports, forge
         .route("/api/prs", get(prs::list))
+        .route("/api/prs/watch", post(prs::watch_link))
         .route("/api/prs/{forge}/{owner}/{repo}/{number}", get(prs::detail))
         .route(
             "/api/prs/{forge}/{owner}/{repo}/{number}/seen",
@@ -232,6 +233,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/api/prs/{forge}/{owner}/{repo}/{number}/snooze",
             post(prs::snooze).delete(prs::unsnooze),
+        )
+        .route(
+            "/api/prs/{forge}/{owner}/{repo}/{number}/watch",
+            post(prs::watch).delete(prs::unwatch),
         )
         .route(
             "/api/prs/{forge}/{owner}/{repo}/{number}/review-request/remove",

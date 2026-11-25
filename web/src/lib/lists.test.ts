@@ -211,6 +211,27 @@ describe('PRs view and sort', () => {
       ['mine', [1]], ['reviewing', [2]], ['involved', [5]], ['snoozed', [4]], ['muted', [3]],
     ]);
   });
+  it('is:merged / is:closed list PRs that are no longer open; is:open keeps them out', () => {
+    const more = { ...prs, 'github/o/r#7': full(7, { state: 'closed', my_role: 'author' }) };
+    const nums = (f: string) => buildSections('prs', {}, [], [], f, false, { prs: more }).flatMap((x) => x.items.map((i) => i.pr?.number));
+    expect(nums('is:merged')).toEqual([6]);
+    expect(nums('is:closed')).toEqual([7]);
+    expect(nums('is:open')).toEqual([1, 2, 5]);
+    expect(nums('')).toEqual([1, 2, 5]);
+  });
+  it('watched PRs get their own section while the watch runs', () => {
+    const w = {
+      ...prs,
+      'github/o/r#8': full(8, { watch_until: '2999-01-01T00:00:00Z', watch_reason: 'team_reviewed' }),
+      'github/o/r#9': full(9, { watch_until: '2000-01-01T00:00:00Z', watch_reason: 'manual' }),
+    };
+    const s = buildSections('prs', {}, [], [], '', false, { prs: w });
+    expect(s.map((x) => [x.id, x.items.map((i) => i.pr?.number)])).toEqual([
+      ['mine', [1]], ['reviewing', [2]], ['watched', [8]], ['involved', [9, 5]],
+    ]);
+    const f = buildSections('prs', {}, [], [], 'is:watched', false, { prs: w });
+    expect(f.flatMap((x) => x.items.map((i) => i.pr?.number))).toEqual([8]);
+  });
   it('sorts by activity', () => {
     const extra = { prs: { a: full(1, { my_role: 'author' }), b: full(5, { my_role: 'author' }), c: full(3, { my_role: 'author' }) } };
     const nums = (sort: 'newest' | 'oldest') =>

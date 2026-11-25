@@ -134,8 +134,13 @@ export interface ParsedFilter {
 export const FILTER_KEYS = ['author', 'repo', 'label', 'is', 'role', 'host'];
 export const IS_VALUES = [
   'draft', 'failing', 'passing', 'pending', 'approved', 'changes', 'unseen', 'seen', 'mine', 'review',
-  'snoozed', 'conflicts', 'ready', 'new', 'muted',
+  'snoozed', 'conflicts', 'ready', 'new', 'muted', 'watched', 'open', 'closed', 'merged',
 ];
+
+/** Does the filter ask for merged or closed PRs (`is:merged` / `is:closed`, not negated)? Lists
+ * show open PRs only otherwise. */
+export const wantsClosedPrs = (raw: string | ParsedFilter): boolean =>
+  (typeof raw === 'string' ? parseFilter(raw) : raw).terms.some((t) => t.key === 'is' && !t.neg && (t.value === 'closed' || t.value === 'merged'));
 /** `is:` values of the Tasks list (`archive` is an alias of `archived`). */
 export const TASK_IS_VALUES = ['archived', 'archive', 'mine', 'others'];
 
@@ -267,6 +272,10 @@ export function prTermMatches(p: PrView, t: FilterTerm, now = Date.now()): boole
         case 'ready': r = !!s?.reasons.includes('ready_to_merge'); break;
         case 'new': r = (s?.new_comments ?? 0) > 0; break;
         case 'muted': r = p.author_tags.includes('mute'); break;
+        case 'watched': r = !!p.watch_until && Date.parse(p.watch_until) > now; break;
+        case 'open': r = p.state === 'open'; break;
+        case 'closed': r = p.state === 'closed'; break;
+        case 'merged': r = p.state === 'merged'; break;
         default: r = false;
       }
       break;
@@ -286,9 +295,11 @@ export function rowMatchesFilter(f: ParsedFilter, text: string, p: PrView | null
   return f.terms.every((t) => prTermMatches(p, t, now));
 }
 
-const PRS_SECTIONS: Array<[string, string, (p: PrView) => boolean]> = [
+const PRS_SECTIONS: Array<[string, string, (p: PrView, now: number) => boolean]> = [
   ['mine', 'My PRs', (p) => p.my_role === 'author'],
   ['reviewing', 'Reviewing', (p) => p.my_role === 'reviewer'],
+  // Kept although no search lists them: watched by hand, or a teammate reviewed for my team.
+  ['watched', 'Watching', (p, now) => !!p.watch_until && Date.parse(p.watch_until) > now],
   ['involved', 'Involved', () => true],
 ];
 
@@ -367,9 +378,11 @@ export function buildSections(
       sections.push({ id: 'snoozed', label: 'Snoozed', items: [...snoozedTasks, ...snoozedPrs] });
     }
   } else if (mode === 'prs') {
-    // Every open mirrored PR, by my role. Snoozed PRs and PRs by muted authors (unless I'm asked to
+    // Every open mirrored PR (or, asked for, merged/closed ones), by my role. Snoozed PRs and PRs by muted authors (unless I'm asked to
     // review them) are hidden behind the "show snoozed" toggle and land in their own sections.
-    const open = Object.values(prs).filter((p) => p.state === 'open');
+    // `is:merged` / `is:closed` bring in PRs that are no longer open (the filter then narrows them).
+    const withClosed = wantsClosedPrs(pf);
+    const open = Object.values(prs).filter((p) => withClosed || p.state === 'open');
     const isSnz = (p: PrView) => p.snoozed || isSnoozed(p, now);
     const isMuted = (p: PrView) => p.author_tags.includes('mute') && !p.review_requested && p.my_role !== 'author';
     const live = open.filter((p) => !isSnz(p) && !isMuted(p));
@@ -377,7 +390,7 @@ export function buildSections(
     const sort = extra.sort ?? 'newest';
     const rows = (list: PrView[]) => sortPrRows(list.map((p) => rowOf(prAsInboxItem(p, p.last_activity))), sort === 'default' ? 'newest' : sort);
     sections = PRS_SECTIONS.map(([id, label, pred]) => {
-      const mine = live.filter((p) => !placed.has(p) && pred(p));
+      const mine = live.filter((p) => !placed.has(p) && pred(p, now));
       mine.forEach((p) => placed.add(p));
       return { id, label, items: rows(mine) };
     });

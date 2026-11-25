@@ -197,5 +197,6 @@ An encrypted `key_file` puts the stream in `state: "locked"` (no stream, normal 
 
 - Snapshot refs (`refs/orochi/<task>/<n>`) are pruned `snapshot_retention_days` (default 7; `0` = at once) after a task is done, by a sweep that runs at startup and hourly.
 - `forge_events` older than `forge_event_retention_days` (default 30; `0` = keep) are deleted by the same sweep.
+- Merged/closed PRs whose last activity is older than `pr_retention_days` (default 30; `0` = keep) are deleted by the same sweep, except PRs a task uses.
 - Transcript entries, turns and the audit log are never pruned.
 - The forge ETag cache is persisted (table `forge_etags`, at most 200 entries) so a restart revalidates with `If-None-Match` instead of re-downloading.

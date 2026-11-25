@@ -78,6 +78,10 @@ pub struct Poller {
     pub mergeable_recheck: Duration,
     /// When each PR's detail was last fetched (in memory; after a restart every one is due).
     fetched_at: HashMap<PrRef, Timestamp>,
+    /// Open PRs kept although no search may match them (a manual watch, or a teammate's
+    /// review that took one out of my team's review requests). They count as matched, and
+    /// ones no search lists are checked with [`Forge::pr_updated_at`] each cycle.
+    pub watched: HashSet<PrRef>,
 }
 
 /// Cap on `author:` searches per cycle (each costs a search request).
@@ -93,6 +97,7 @@ impl Poller {
             concurrency: 4,
             watched_authors: Vec::new(),
             force: HashSet::new(),
+            watched: HashSet::new(),
             exclude: ExcludeSet::default(),
             mergeable_recheck: Duration::minutes(5),
             fetched_at: HashMap::new(),
@@ -103,6 +108,19 @@ impl Poller {
     /// Works for PRs not seen before too (they get a baseline without events).
     pub async fn poll_pr(&mut self, pr: &PrRef) -> Result<PollResult> {
         self.exclude.check(&pr.owner)?;
+        // Merged is final: nothing about the PR changes any more that we act on.
+        if self
+            .state
+            .seen
+            .get(pr)
+            .is_some_and(|d| d.state == PrState::Merged)
+        {
+            tracing::debug!(%pr, "refresh: PR is merged; not refetching it");
+            return Ok(PollResult {
+                rate_limit: self.forge.rate_limit(),
+                ..PollResult::default()
+            });
+        }
         let detail = self.forge.pr_detail(pr).await?;
         self.fetched_at.insert(pr.clone(), Utc::now());
         let mut result = PollResult::default();
@@ -135,6 +153,12 @@ impl Poller {
                     matched.insert(s.pr.clone());
                     bump(&mut cands, s.pr, Some(s.updated_at));
                 }
+            }
+        }
+
+        for pr in &self.watched {
+            if !self.exclude.contains(&pr.owner) {
+                matched.insert(pr.clone());
             }
         }
 
@@ -176,6 +200,38 @@ impl Poller {
                 && !self.exclude.contains(&pr.owner)
             {
                 cands.insert(pr.clone(), None);
+            }
+        }
+
+        // Watched PRs no search listed: new ones are fetched, known ones only when their
+        // `updated_at` moved (a cheap conditional request each).
+        let mut probe_errors: Vec<(PrRef, String)> = Vec::new();
+        let mut probe: Vec<PrRef> = self
+            .watched
+            .iter()
+            .filter(|pr| !cands.contains_key(*pr) && !self.exclude.contains(&pr.owner))
+            .cloned()
+            .collect();
+        probe.sort();
+        for pr in probe {
+            if !self.state.seen.contains_key(&pr) {
+                cands.insert(pr, None);
+                continue;
+            }
+            match self.forge.pr_updated_at(&pr).await {
+                Ok(Some(ts)) => bump(&mut cands, pr, Some(ts)),
+                Ok(None) => {
+                    cands.insert(pr, None);
+                }
+                Err(e @ ForgeError::RateLimited { .. }) => return Err(e),
+                // Gone: the detail fetch below reports it.
+                Err(e) if e.is_not_found() => {
+                    cands.insert(pr, None);
+                }
+                Err(e) => {
+                    tracing::warn!(%pr, error = %e, "watched PR check failed");
+                    probe_errors.push((pr, e.to_string()));
+                }
             }
         }
 
@@ -245,7 +301,10 @@ impl Poller {
             .buffered(self.concurrency.max(1))
             .collect()
             .await;
-        let mut result = PollResult::default();
+        let mut result = PollResult {
+            errors: probe_errors,
+            ..PollResult::default()
+        };
         for (pr, r) in checked {
             match r {
                 Ok(None) => to_fetch.push(pr),
@@ -295,6 +354,10 @@ impl Poller {
                     if detail.state == PrState::Open
                         && (!matched.contains(&pr) || detail.repo_archived)
                     {
+                        tracing::info!(
+                            %pr, archived = detail.repo_archived,
+                            "open PR no longer matches any search; dropping it"
+                        );
                         self.state.seen.remove(&pr);
                         result.dropped.push(pr);
                         result.dropped_details.push(detail);
@@ -309,7 +372,10 @@ impl Poller {
                     result.updated.push(detail);
                 }
                 Err(e @ ForgeError::RateLimited { .. }) => return Err(e),
-                Err(e) if e.is_not_found() && !matched.contains(&pr) => {
+                Err(e)
+                    if e.is_not_found()
+                        && (!matched.contains(&pr) || self.watched.contains(&pr)) =>
+                {
                     tracing::info!(%pr, error = %e, "PR is gone; forgetting it");
                     self.state.seen.remove(&pr);
                     self.fetched_at.remove(&pr);

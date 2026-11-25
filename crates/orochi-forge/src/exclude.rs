@@ -52,6 +52,11 @@ impl Forge for ExcludingForge {
         self.inner.pr_checks(pr, sha).await
     }
 
+    async fn pr_updated_at(&self, pr: &PrRef) -> Result<Option<Timestamp>> {
+        self.exclude.check(&pr.owner)?;
+        self.inner.pr_updated_at(pr).await
+    }
+
     async fn pr_files(&self, pr: &PrRef) -> Result<Vec<PrFile>> {
         self.exclude.check(&pr.owner)?;
         self.inner.pr_files(pr).await

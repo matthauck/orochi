@@ -4733,6 +4733,8 @@ async fn diff_base_is_the_prs_base_branch() {
         last_seen: None,
         snoozed_until: None,
         snooze_until_activity: false,
+        watch_until: None,
+        watch_reason: None,
     };
     e.store
         .upsert_pr_from_poll(
@@ -5440,6 +5442,8 @@ async fn done_turn_detects_a_synced_pr_by_branch() {
         last_seen: None,
         snoozed_until: None,
         snooze_until_activity: false,
+        watch_until: None,
+        watch_reason: None,
     };
     e.store
         .upsert_pr_from_poll(
@@ -5514,6 +5518,8 @@ async fn linked_pr_follows_the_worktree_branch() {
             last_seen: None,
             snoozed_until: None,
             snooze_until_activity: false,
+            watch_until: None,
+            watch_reason: None,
         },
         detail: json!({}),
     };

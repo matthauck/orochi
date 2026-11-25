@@ -7,7 +7,7 @@ import {
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
-  openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
+  openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, isWatched, setPrWatch, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { lockedKeys } from './keyunlock';
 import { openTarget } from './nav';
@@ -341,6 +341,9 @@ export const COMMANDS: Command[] = [
     when: () => !!ui.prRef && !ui.taskId && ui.focus === 'pane' && !!openPrWork(),
     run: () => { const t = openPrWork(); if (t) openTask(t.id); },
   },
+  { id: 'pr.watch', title: 'PR: watch for 30 days (keep it although no search lists it)', category: 'PR', when: () => currentPr()?.state === 'open' && !isWatched(currentPr()), run: () => void setPrWatch(currentPr()!, true) },
+  { id: 'pr.unwatch', title: 'PR: stop watching', category: 'PR', when: () => isWatched(currentPr()), run: () => void setPrWatch(currentPr()!, false) },
+  { id: 'pr.watchLink', title: 'PR: watch a PR by link…', category: 'PR', run: () => openPalette('prs') },
   { id: 'pr.refresh', title: 'PR: refresh this PR from the forge', category: 'PR', when: () => !!currentPr(), run: () => void refreshPr(currentPr()!) },
   { id: 'pr.tab.overview', title: 'PR: Overview tab', category: 'PR', when: () => inPrView(), run: () => { ui.prTab = 'overview'; } },
   { id: 'pr.file.next', title: 'PR: next file', category: 'PR', hidden: true, when: inPrFiles, run: () => prFilesCtl.nextFile?.() },

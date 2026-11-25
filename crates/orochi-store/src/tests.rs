@@ -753,6 +753,8 @@ fn mk_pr(owner: &str, repo: &str, n: u64, author: &str, role: PrRole) -> PullReq
         last_seen: None,
         snoozed_until: None,
         snooze_until_activity: false,
+        watch_until: None,
+        watch_reason: None,
     }
 }
 

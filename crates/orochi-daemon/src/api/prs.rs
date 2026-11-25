@@ -254,6 +254,92 @@ pub async fn unsnooze(
     Ok(Json(s.emit_pr_changed(pr).await?))
 }
 
+#[derive(Deserialize)]
+pub struct WatchLinkReq {
+    pub url: String,
+}
+
+/// `POST /api/prs/watch` with `{"url": "https://<host>/<owner>/<repo>/pull/<n>"}` (or
+/// `"owner/repo#n"` with a single forge): fetch the PR if it is not mirrored yet and watch it
+/// for [`orochi_core::WATCH_DAYS`] days.
+pub async fn watch_link(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<PrView>> {
+    let req: WatchLinkReq = parse_body(&body)?;
+    let link = orochi_core::parse_pr_link(&req.url)
+        .ok_or_else(|| ApiError::BadRequest(format!("not a PR link: {:?}", req.url)))?;
+    let rts = s.forge_runtimes();
+    let rt = match &link.host {
+        Some(h) => rts
+            .iter()
+            .find(|r| r.cfg.host.eq_ignore_ascii_case(h))
+            .cloned(),
+        None => match rts.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        },
+    }
+    .ok_or_else(|| {
+        ApiError::BadRequest(match &link.host {
+            Some(h) => format!("no forge is configured for {h}"),
+            None => "give the full PR URL (more than one forge is configured)".into(),
+        })
+    })?;
+    if rt.cfg.is_excluded(&link.owner) {
+        return Err(ApiError::BadRequest(format!(
+            "{} is excluded on this forge (exclude_owners)",
+            link.owner
+        )));
+    }
+    let key = PrKey::new(&rt.cfg.id, &link.owner, &link.repo, link.number);
+    if s.store.pr_details(Some(&key)).await?.is_empty() {
+        let pr = orochi_forge::PrRef::new(&link.owner, &link.repo, link.number);
+        orochi_forge::api_log::scope("ui: watch PR", s.fetch_pr_now(&rt.cfg.id, pr)).await;
+        if s.store.pr_details(Some(&key)).await?.is_empty() {
+            return Err(ApiError::BadRequest(format!(
+                "could not fetch {key} from {} (see the daemon log)",
+                rt.cfg.host
+            )));
+        }
+    }
+    start_watch(&s, &key).await
+}
+
+async fn start_watch(s: &Arc<AppState>, key: &PrKey) -> ApiResult<Json<PrView>> {
+    let until = now() + chrono::Duration::days(orochi_core::WATCH_DAYS);
+    let pr = s
+        .store
+        .set_pr_watch(key, Some(until), Some(orochi_core::WatchReason::Manual))
+        .await?;
+    s.log_tracking(
+        &pr.key(),
+        "pr_watched",
+        &pr.title,
+        json!({"reason": "manual", "until": until}),
+    )
+    .await;
+    Ok(Json(s.emit_pr_changed(pr).await?))
+}
+
+/// `POST .../watch`: watch a mirrored PR for [`orochi_core::WATCH_DAYS`] days. `DELETE`
+/// stops (the next poll forgets it unless a search still matches it).
+pub async fn watch(
+    State(s): State<Arc<AppState>>,
+    Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
+) -> ApiResult<Json<PrView>> {
+    let key = parse_key(forge, owner, repo, number)?;
+    start_watch(&s, &key).await
+}
+
+pub async fn unwatch(
+    State(s): State<Arc<AppState>>,
+    Path((forge, owner, repo, number)): Path<(String, String, String, String)>,
+) -> ApiResult<Json<PrView>> {
+    let key = parse_key(forge, owner, repo, number)?;
+    let pr = s.store.set_pr_watch(&key, None, None).await?;
+    s.log_tracking(&pr.key(), "pr_unwatched", &pr.title, json!({}))
+        .await;
+    Ok(Json(s.emit_pr_changed(pr).await?))
+}
+
 #[derive(Deserialize, Default)]
 pub struct RemoveReviewRequestReq {
     #[serde(default)]
@@ -500,7 +586,9 @@ pub async fn forge_events(
                 json!({
                     "id": e.row.id, "forge": e.row.pr.forge, "owner": e.row.pr.owner,
                     "repo": e.row.pr.repo, "number": e.row.pr.number, "kind": e.row.kind,
-                    "at": e.row.at, "title": e.title, "event": e.row.event,
+                    "at": e.row.at,
+                    "title": e.title.or_else(|| e.row.event["title"].as_str().map(String::from)),
+                    "event": e.row.event,
                 })
             })
             .collect(),

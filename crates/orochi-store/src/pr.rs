@@ -4,7 +4,7 @@ use crate::util::*;
 use crate::{Result, Store, StoreError};
 use orochi_core::{
     now, CiState, Person, PersonTag, PrKey, PrRole, PrState, PullRequest, ReviewDecision, TeamInfo,
-    Timestamp,
+    Timestamp, WatchReason,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -83,10 +83,15 @@ pub(crate) fn pr_from_row(r: &SqliteRow) -> Result<PullRequest> {
         last_seen: parse_ts_opt(r.try_get("last_seen")?)?,
         snoozed_until: parse_ts_opt(r.try_get("snoozed_until")?)?,
         snooze_until_activity: r.try_get::<i64, _>("snooze_until_activity")? != 0,
+        watch_until: parse_ts_opt(r.try_get("watch_until")?)?,
+        watch_reason: r
+            .try_get::<Option<String>, _>("watch_reason")?
+            .map(|s| parse_enum::<WatchReason>(&s))
+            .transpose()?,
     })
 }
 
-const LIST_COLS: &str = "forge, owner, repo, number, title, author, my_role, state, draft, review_state, ci_state, review_requested, requested_teams, html_url, head_sha, head_ref, base_ref, last_activity, attention_since, last_seen, snoozed_until, snooze_until_activity";
+const LIST_COLS: &str = "forge, owner, repo, number, title, author, my_role, state, draft, review_state, ci_state, review_requested, requested_teams, html_url, head_sha, head_ref, base_ref, last_activity, attention_since, last_seen, snoozed_until, snooze_until_activity, watch_until, watch_reason";
 
 pub(crate) fn normalize_login(login: &str) -> String {
     login.trim().trim_start_matches('@').to_ascii_lowercase()
@@ -366,6 +371,81 @@ impl Store {
             return Err(StoreError::NotFound(format!("pr {}:{key}", key.forge)));
         }
         self.get_pr(key).await
+    }
+
+    /// Start (`until` set) or stop watching a PR.
+    pub async fn set_pr_watch(
+        &self,
+        key: &PrKey,
+        until: Option<Timestamp>,
+        reason: Option<WatchReason>,
+    ) -> Result<PullRequest> {
+        let n = sqlx::query(
+            "UPDATE prs SET watch_until = ?, watch_reason = ?
+             WHERE forge = ? AND owner = ? COLLATE NOCASE AND repo = ? COLLATE NOCASE
+               AND number = ?",
+        )
+        .bind(ts_opt(&until))
+        .bind(until.and(reason).as_ref().map(enum_str))
+        .bind(&key.forge)
+        .bind(&key.owner)
+        .bind(&key.repo)
+        .bind(key.number as i64)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("pr {}:{key}", key.forge)));
+        }
+        // The key may be typed (case differs from the forge's).
+        let sql = format!(
+            "SELECT {LIST_COLS} FROM prs
+             WHERE forge = ? AND owner = ? COLLATE NOCASE AND repo = ? COLLATE NOCASE
+               AND number = ?"
+        );
+        let row = sqlx::query(&sql)
+            .bind(&key.forge)
+            .bind(&key.owner)
+            .bind(&key.repo)
+            .bind(key.number as i64)
+            .fetch_one(&self.pool)
+            .await?;
+        pr_from_row(&row)
+    }
+
+    /// Open PRs of a forge whose watch is still running at `at`.
+    pub async fn watched_prs(&self, forge: &str, at: &Timestamp) -> Result<Vec<PrKey>> {
+        let rows = sqlx::query(
+            "SELECT forge, owner, repo, number FROM prs
+             WHERE forge = ? AND state = 'open' AND watch_until > ?",
+        )
+        .bind(forge)
+        .bind(ts(at))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(PrKey::new(
+                    r.try_get::<String, _>("forge")?,
+                    r.try_get::<String, _>("owner")?,
+                    r.try_get::<String, _>("repo")?,
+                    r.try_get::<i64, _>("number")? as u64,
+                ))
+            })
+            .collect()
+    }
+
+    /// Merged or closed PRs whose last forge activity is before `cutoff` (retention candidates).
+    pub async fn closed_prs_before(&self, cutoff: &Timestamp) -> Result<Vec<PullRequest>> {
+        let sql = format!(
+            "SELECT {LIST_COLS} FROM prs WHERE state != 'open' AND last_activity < ?
+             ORDER BY last_activity"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(ts(cutoff))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(pr_from_row).collect()
     }
 
     // ---- my teams ----

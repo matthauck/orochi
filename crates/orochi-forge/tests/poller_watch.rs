@@ -185,3 +185,56 @@ async fn my_open_prs_recheck_mergeability_without_an_updated_at_bump() {
         Some("dirty")
     );
 }
+
+#[tokio::test]
+async fn watched_prs_stay_and_are_refetched_only_when_they_move() {
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "r", 7);
+    forge.set_pr(sample_pr(pr.clone(), "bob", Utc::now())); // no search matches it
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    poller.watched.insert(pr.clone());
+    // First sight: fetched, kept.
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert!(r.dropped.is_empty());
+    // Unchanged: only the cheap check, no refetch, still not dropped.
+    let r = poller.poll().await.unwrap();
+    assert!(r.updated.is_empty() && r.dropped.is_empty(), "{r:?}");
+    // It moves: refetched.
+    forge.update_pr(&pr, |d| {
+        d.title = "new".into();
+        d.updated_at = Utc::now() + chrono::Duration::minutes(1);
+    });
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.updated.len(), 1);
+    assert_eq!(r.updated[0].title, "new");
+    // Unwatched: the next cycle drops it.
+    poller.watched.clear();
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.dropped, vec![pr.clone()]);
+}
+
+#[tokio::test]
+async fn a_merged_pr_is_never_refetched() {
+    use orochi_forge::{Forge, PrState};
+    let forge = FakeForge::new("me");
+    let pr = PrRef::new("o", "r", 8);
+    forge.set_pr(sample_pr(pr.clone(), "me", Utc::now()));
+    let mut poller = Poller::new(Arc::new(forge.clone()), "me", PollState::default());
+    poller.poll().await.unwrap();
+    forge.update_pr(&pr, |d| d.state = PrState::Merged);
+    let r = poller.poll().await.unwrap();
+    assert_eq!(r.updated[0].state, PrState::Merged);
+    // Later activity on it (a comment, a webhook) does not bring the poller back.
+    forge.update_pr(&pr, |d| {
+        d.title = "after".into();
+        d.updated_at = Utc::now() + chrono::Duration::minutes(1);
+    });
+    let before = forge.api_calls().requests;
+    assert!(poller.poll_pr(&pr).await.unwrap().updated.is_empty());
+    let r = poller.poll().await.unwrap();
+    assert!(r.updated.is_empty(), "{r:?}");
+    // The cycle's searches and notifications ran, but no detail fetch for the merged PR.
+    let cycle = orochi_forge::PrQuery::ALL.len() as u64 + 1;
+    assert_eq!(forge.api_calls().requests - before, cycle);
+}

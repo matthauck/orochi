@@ -17,6 +17,10 @@ export function eventText(e: Pick<ForgeEventItem, 'kind' | 'event'>): string {
     case 'review_requested': return 'Review requested';
     case 'pr_merged': return 'Merged';
     case 'pr_closed': return 'Closed';
+    case 'pr_tracked': return 'Now tracked';
+    case 'pr_watched': return ev.reason === 'team_reviewed' ? `Watching: a teammate reviewed for ${str(ev.team) ? `@${str(ev.team)}` : 'my team'}` : 'Watching (by hand)';
+    case 'pr_unwatched': return 'Stopped watching';
+    case 'pr_dropped': return ev.reason === 'gone' ? 'Forgotten: deleted or no access' : 'Forgotten: no search lists it any more';
     default: return e.kind.replace(/_/g, ' ');
   }
 }

@@ -33,6 +33,8 @@ Everything here is **backward compatible**: existing endpoints keep their shape,
   "last_seen": "...|null",              // set by POST .../seen
   "snoozed_until": "...|null",
   "snooze_until_activity": false,
+  "watch_until": "...|null",            // kept and polled until then although no search may match it (see "Watching a PR")
+  "watch_reason": "manual|team_reviewed|null",
   "repo_id": "01J...|null",             // registered repo this PR belongs to
   "author_tags": ["watch"],             // tags on `author` (see People); [] if none
   "group": "my_prs",                    // inbox group the PR belongs to right now, ignoring snooze: "my_prs" | "review_requests" | "team_review_requests" | "watching" | null
@@ -198,6 +200,20 @@ Request: `{ "until": "2026-11-06T09:00:00Z", "until_activity": false }`. At leas
 ### `DELETE /api/prs/:forge/:owner/:repo/:number/snooze`
 Clears both snooze fields. `200 -> PrView` (no-op if not snoozed). Emits `pr_updated`, `inbox_changed`.
 
+### `POST /api/prs/watch`
+Request: `{ "url": "https://<host>/<owner>/<repo>/pull/<n>" }` (anything after the number is ignored) or `{ "url": "<owner>/<repo>#<n>" }` (only with a single forge). Fetches the PR if it is not mirrored yet and watches it for 30 days. `200 -> PrView`. `400`: not a PR link, no forge for the host (or several forges and the short form), an excluded owner, or the fetch failed.
+
+### `POST /api/prs/:forge/:owner/:repo/:number/watch`
+Watch a mirrored PR for 30 days (restarts the 30 days if already watched). `200 -> PrView`; `404` unknown PR. `DELETE` stops watching (`watch_until`/`watch_reason` null); the next poll forgets the PR unless a search still lists it. Both emit `pr_updated`, `inbox_changed`.
+
+### Watching a PR
+The searches only list open PRs I am directly involved in, and an open PR none of them lists any more is forgotten. A **watched** PR is kept anyway until `watch_until`:
+
+- `manual`: `POST .../watch` (web: `pr.watch` / `pr.unwatch`, or paste a PR link into the palette).
+- `team_reviewed`: a PR requested from one of my teams fell out of the searches because a teammate reviewed it (GitHub then drops the team's request, so `review-requested:@me` stops listing it). Detected when the PR drops: one of my teams was requested in the stored detail, is no longer requested, and the fresh detail has a review the stored one lacked by a member of that team (by anyone but the author and me when the team's roster is unknown). A request that was simply removed (no such review) drops the PR as before.
+
+A watched PR counts as matched by the poller; when no search lists it, each cycle checks only its `updated_at` (`GET /repos/{o}/{r}/pulls/{n}`, a `304` when unchanged) and refetches the detail when it moved. It stays out of the inbox; the web PRs list shows it under "Watching". Once it is merged or closed it is no longer watched, and a watch past `watch_until` lapses (the PR is then forgotten at the next poll unless a search lists it).
+
 ### `POST /api/prs/:forge/:owner/:repo/:number/task`  -- open a task for a PR
 Request: `{ "kind": "review", "prompt": "optional", "blank": false }` (`kind`: `review` | `work`; `prompt` optional; `blank: true` starts the session with no first message, so it waits for the user's; `blank` with a non-empty `prompt` is `400`).
 
@@ -256,7 +272,9 @@ Query: `limit` (default 100, clamped to 1..=500; non-numeric is `400`), `forge` 
   "kind": "checks_completed", "at": "...", "title": "Fix the thing" | null,
   "event": { "type": "checks_completed", "conclusion": "failure", ... } }
 ```
-`kind` is the stored snake_case event type (same as `event.type`); `title` is the PR's title while it is still mirrored (null once it is gone); `event` is the stored payload. Events are not pushed over the socket: clients refetch when a `forge_status` event shows a poll finished.
+`kind` is the stored snake_case event type (same as `event.type`); `title` is the PR's title while it is still mirrored, else the `title` stored in the event (tracking events carry one), else null; `event` is the stored payload.
+
+Besides the normalized forge events, orochi logs why it tracks a PR: `pr_tracked` (first seen; `author`, `role`; not logged for the bulk first sync of a new forge), `pr_watched` (`reason`: `manual` | `team_reviewed`, with `team`; `until`), `pr_unwatched`, and `pr_dropped` (`reason`: `no_search_match` | `gone`). Each also carries the PR `title`, and is logged at `info` (target `tracking`). Forgetting a PR deletes its earlier events; the `pr_dropped` row is written after, so the feed still says what happened. Events are not pushed over the socket: clients refetch when a `forge_status` event shows a poll finished.
 
 ### `POST /api/forge/poll`
 Request (optional): `{ "forge": "github" }` to poll one forge; default all. Runs the poll(s) now and **returns when they finish** (a poll already in progress is awaited, not duplicated).
@@ -330,7 +348,7 @@ Pushes fire on transitions into "my move": a permission is requested; an agent t
 ## Implementation notes (no wire deviations)
 
 - Poll state: the PR mirror's last fetched `detail` is the poller's diff baseline (restarts do not replay history). `forge_state` keeps the notifications cursor; HTTP ETag caches are in-memory only.
-- Merged/closed PRs stay in the mirror (`state` set) but leave the inbox.
+- Merged/closed PRs stay in the mirror (`state` set) but leave the inbox, until `pr_retention_days` (default 30, `0` = forever) after their last activity; PRs a task uses are kept while the task exists. A merged PR is never refetched (polls, webhooks and `.../refresh` skip it); a closed one is refetched only if a search lists it again (reopened).
 
 ## Dropping a review request
 

@@ -539,6 +539,21 @@ impl Forge for GitHubForge {
         Ok(all.into_iter().filter(|s| self.keep(s)).collect())
     }
 
+    async fn pr_updated_at(&self, pr: &PrRef) -> Result<Option<Timestamp>> {
+        self.exclude.check(&pr.owner)?;
+        let url = self.url(
+            &format!("/repos/{}/{}/pulls/{}", pr.owner, pr.repo, pr.number),
+            &[],
+        )?;
+        // Same URL (and cache) as the detail's pull fetch, so an unchanged PR costs a 304.
+        let page = self.get_page(&url, Cache::Detail).await?;
+        #[derive(serde::Deserialize)]
+        struct Updated {
+            updated_at: Timestamp,
+        }
+        Ok(Some(parse::<Updated>(page.body)?.updated_at))
+    }
+
     async fn pr_detail(&self, pr: &PrRef) -> Result<PrDetail> {
         self.exclude.check(&pr.owner)?;
         let base = format!("/repos/{}/{}", pr.owner, pr.repo);

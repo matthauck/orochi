@@ -2625,3 +2625,161 @@ async fn ci_status_fetches_its_pr_when_searches_miss_it() {
     assert_eq!(v["pr"], "origin/proj#9", "{v}");
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+/// My team `core` (with tina) is requested on #40 by stranger; the poll mirrors it.
+async fn team_requested_pr(e: &Env) -> PrRef {
+    let pr = PrRef::new("acme", "widgets", 40);
+    team_pr(&e.forge, 40, "stranger", &["core"]);
+    e.forge.set_teams(Some(vec![team("core")]));
+    e.forge
+        .set_team_members("acme", "core", vec!["tina".into(), "me".into()]);
+    e.poll().await;
+    assert_eq!(e.get("/api/prs/github/acme/widgets/40").await.0, 200);
+    pr
+}
+
+#[tokio::test]
+async fn a_teammates_review_keeps_the_pr_watched_until_it_merges() {
+    let e = setup().await;
+    let pr = team_requested_pr(&e).await;
+    // Tina reviews: GitHub drops the team request, so no search matches the PR any more.
+    e.forge.update_pr(&pr, |d| {
+        d.requested_teams.clear();
+        d.reviews = vec![review(1, "Tina", ReviewState::Approved)];
+        d.updated_at = Utc::now() + CD::minutes(1);
+    });
+    e.poll().await;
+    let (st, v) = e.get("/api/prs/github/acme/widgets/40").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["watch_reason"], "team_reviewed", "{v}");
+    assert!(v["watch_until"].is_string(), "{v}");
+    let kinds: Vec<Value> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].clone())
+        .collect();
+    assert!(kinds.contains(&json!("pr_watched")), "{kinds:?}");
+    // Out of the inbox (the team's request is fulfilled), still in the PR list.
+    assert!(e.inbox_prs().await.iter().all(|(_, n)| *n != 40));
+    // It stays across polls and follows changes.
+    e.poll().await;
+    e.forge.update_pr(&pr, |d| {
+        d.title = "renamed".into();
+        d.updated_at = Utc::now() + CD::minutes(2);
+    });
+    e.poll().await;
+    let (_, v) = e.get("/api/prs/github/acme/widgets/40").await;
+    assert_eq!(v["title"], "renamed", "{v}");
+    // Merged: stored as merged, no longer listed as open.
+    e.forge.update_pr(&pr, |d| {
+        d.state = orochi_forge::PrState::Merged;
+        d.updated_at = Utc::now() + CD::minutes(3);
+    });
+    e.poll().await;
+    let (_, v) = e.get("/api/prs/github/acme/widgets/40").await;
+    assert_eq!(v["state"], "merged", "{v}");
+    let (_, open) = e.get("/api/prs").await;
+    assert!(open.as_array().unwrap().iter().all(|p| p["number"] != 40));
+}
+
+#[tokio::test]
+async fn a_removed_team_request_drops_the_pr() {
+    let e = setup().await;
+    let pr = team_requested_pr(&e).await;
+    // Someone removes the team request; nobody on the team reviewed (the author commented).
+    e.forge.update_pr(&pr, |d| {
+        d.requested_teams.clear();
+        d.reviews = vec![review(1, "stranger", ReviewState::Commented)];
+        d.updated_at = Utc::now() + CD::minutes(1);
+    });
+    e.poll().await;
+    assert_eq!(e.get("/api/prs/github/acme/widgets/40").await.0, 404);
+    // The feed says what happened, with the title of the PR that is gone.
+    let (_, feed) = e.get("/api/forge/events").await;
+    let ev = feed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["number"] == 40 && e["kind"] == "pr_dropped")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(ev["event"]["reason"], "no_search_match", "{feed}");
+    assert_eq!(ev["title"], "PR 40", "{feed}");
+}
+
+#[tokio::test]
+async fn a_pr_can_be_watched_by_link_and_unwatched() {
+    let e = setup().await;
+    let pr = PrRef::new("acme", "widgets", 41);
+    e.forge.set_pr(sample_pr(pr.clone(), "erin", Utc::now())); // not involved
+    e.poll().await;
+    assert_eq!(e.get("/api/prs/github/acme/widgets/41").await.0, 404);
+    let (st, v) = e.post("/api/prs/watch", json!({"url": "nope"})).await;
+    assert_eq!(st, 400, "{v}");
+    let (st, v) = e
+        .post(
+            "/api/prs/watch",
+            json!({"url": "https://other.host/acme/widgets/pull/41"}),
+        )
+        .await;
+    assert_eq!(st, 400, "{v}");
+    let (st, v) = e
+        .post("/api/prs/watch", json!({"url": "acme/widgets#41"}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["watch_reason"], "manual", "{v}");
+    assert_eq!(v["number"], 41, "{v}");
+    // Kept and followed by later polls.
+    e.poll().await;
+    e.forge.update_pr(&pr, |d| {
+        d.title = "moved".into();
+        d.updated_at = Utc::now() + CD::minutes(1);
+    });
+    e.poll().await;
+    let (st, v) = e.get("/api/prs/github/acme/widgets/41").await;
+    assert_eq!((st, v["title"].clone()), (200, json!("moved")), "{v}");
+    // Unwatched: the next poll forgets it.
+    let (st, v) = e
+        .req("DELETE", "/api/prs/github/acme/widgets/41/watch", None)
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert!(v["watch_until"].is_null(), "{v}");
+    e.poll().await;
+    assert_eq!(e.get("/api/prs/github/acme/widgets/41").await.0, 404);
+    // Watching by key needs a mirrored PR.
+    let (st, _) = e
+        .post("/api/prs/github/acme/widgets/41/watch", json!({}))
+        .await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn old_merged_prs_are_pruned_unless_a_task_uses_them() {
+    let e = setup().await;
+    let old = Utc::now() - CD::days(40);
+    for n in [50, 51, 52] {
+        let at = if n == 52 { Utc::now() } else { old };
+        e.forge
+            .set_pr(sample_pr(PrRef::new("origin", "proj", n), "me", at));
+    }
+    e.poll().await;
+    for n in [50, 51, 52] {
+        e.forge.update_pr(&PrRef::new("origin", "proj", n), |d| {
+            d.state = orochi_forge::PrState::Merged
+        });
+    }
+    e.poll().await;
+    // #51 has a task.
+    let repo = e.add_repo().await;
+    let rid = orochi_core::RepoId(repo["repo"]["id"].as_str().unwrap().to_string());
+    let mut new = orochi_store::NewTask::new(rid, "t", orochi_core::TaskKind::Work);
+    new.pr_number = Some(51);
+    e.state.store.create_task(&new).await.unwrap();
+    e.state.run_retention_sweep().await;
+    let st = |v: (u16, Value)| v.0;
+    let p = "/api/prs/github/origin/proj";
+    assert_eq!(st(e.get(&format!("{p}/50")).await), 404, "old: pruned");
+    assert_eq!(st(e.get(&format!("{p}/51")).await), 200, "a task uses it");
+    assert_eq!(st(e.get(&format!("{p}/52")).await), 200, "recent: kept");
+}

@@ -72,6 +72,9 @@ pub struct Config {
     /// Days to keep `forge_events` rows (0 = keep forever). The audit log and transcripts are
     /// never pruned.
     pub forge_event_retention_days: u32,
+    /// Days to keep a merged or closed PR after its last forge activity (0 = keep forever).
+    /// PRs a task uses are kept while the task exists.
+    pub pr_retention_days: u32,
     /// Directory with the built web client to serve at `/` (optional).
     pub web_dir: Option<PathBuf>,
     /// Colour theme of `orochi tui`: `auto` (default; follows `COLORFGBG`, `NO_COLOR`), `dark`,
@@ -524,6 +527,7 @@ impl Default for Config {
             attachment_retention_days: 30,
             archive_done_after_days: 0,
             forge_event_retention_days: 30,
+            pr_retention_days: 30,
             web_dir: None,
             tui_theme: None,
             data_dir: None,
@@ -884,6 +888,7 @@ ci_failed = false
         let c = Config::from_toml("").unwrap();
         assert!(!c.webhook.enabled);
         assert_eq!(c.forge_event_retention_days, 30);
+        assert_eq!(c.pr_retention_days, 30);
         let c = Config::from_toml(
             "forge_event_retention_days = 3\n[webhook]\nenabled = true\nbind = \"0.0.0.0:9\"\nsecret = \"s\"",
         )

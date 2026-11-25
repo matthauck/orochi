@@ -315,6 +315,9 @@ export interface PrView extends PrRef {
   last_seen: string | null;
   snoozed_until: string | null;
   snooze_until_activity: boolean;
+  /** Kept and polled until then although no search may match it (docs/api-m3.md, "Watching a PR"). */
+  watch_until?: string | null;
+  watch_reason?: 'manual' | 'team_reviewed' | null;
   repo_id: string | null;
   author_tags: PersonTag[];
   group: 'my_prs' | 'review_requests' | 'team_review_requests' | 'watching' | null;

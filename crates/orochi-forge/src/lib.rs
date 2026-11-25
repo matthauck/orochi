@@ -37,6 +37,11 @@ pub trait Forge: Send + Sync {
     async fn pr_checks(&self, _pr: &PrRef, _sha: &str) -> Result<Option<ChecksSummary>> {
         Ok(None)
     }
+    /// Only the PR's `updated_at` (one conditional request; the poller uses it for watched PRs
+    /// no search lists). Default: `None` (unsupported; the caller refetches the whole detail).
+    async fn pr_updated_at(&self, _pr: &PrRef) -> Result<Option<Timestamp>> {
+        Ok(None)
+    }
     /// Files changed by the PR with their patches (read-only; fetched on demand, not polled).
     /// Default: none.
     async fn pr_files(&self, _pr: &PrRef) -> Result<Vec<PrFile>> {

@@ -291,6 +291,11 @@ export interface Api {
   prRemoveReviewRequest(ref: PrRef, body: RemoveReviewRequestBody): Promise<PrView>;
   prSnooze(ref: PrRef, body: SnoozeBody): Promise<PrView>;
   prUnsnooze(ref: PrRef): Promise<PrView>;
+  /** Watch a mirrored PR for 30 days / stop watching it. */
+  prWatch(ref: PrRef): Promise<PrView>;
+  prUnwatch(ref: PrRef): Promise<PrView>;
+  /** Watch any PR by link (`https://host/o/r/pull/n` or `o/r#n`), fetching it first. */
+  prWatchLink(url: string): Promise<PrView>;
   /** `blank`: start the session with no first message (it waits for the user's). */
   prTask(ref: PrRef, req: { kind: 'review' | 'work'; prompt?: string; blank?: boolean }): Promise<TaskView>;
   listPeople(): Promise<Person[]>;
@@ -560,6 +565,9 @@ export function createHttpApi(): Api {
     prRemoveReviewRequest: (r, b) => req('POST', `${prPath(r)}/review-request/remove`, b),
     prSnooze: (r, b) => req('POST', `${prPath(r)}/snooze`, b),
     prUnsnooze: (r) => req('DELETE', `${prPath(r)}/snooze`),
+    prWatch: (r) => req('POST', `${prPath(r)}/watch`, {}),
+    prUnwatch: (r) => req('DELETE', `${prPath(r)}/watch`),
+    prWatchLink: (url) => req('POST', '/api/prs/watch', { url }),
     prTask: (r, b) => req('POST', `${prPath(r)}/task`, b),
     listPeople: () => req('GET', '/api/people'),
     teams: () => req('GET', '/api/teams'),

@@ -615,7 +615,41 @@ impl AppState {
                     0
                 })
         };
+        let pr_days = self.config().pr_retention_days;
+        if pr_days > 0 {
+            let cutoff = now() - chrono::Duration::days(i64::from(pr_days));
+            let n = self.prune_closed_prs(&cutoff).await;
+            if n > 0 {
+                tracing::info!(prs = n, days = pr_days, "pruned old merged/closed PRs");
+            }
+        }
         (refs, events)
+    }
+
+    /// Forget merged/closed PRs last active before `cutoff`, except those a task uses.
+    /// Returns how many were deleted.
+    pub async fn prune_closed_prs(&self, cutoff: &orochi_core::Timestamp) -> usize {
+        let old = match self.store.closed_prs_before(cutoff).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "list old PRs failed");
+                return 0;
+            }
+        };
+        let mut n = 0;
+        for pr in old {
+            if self.pr_has_task(&pr).await {
+                continue;
+            }
+            match self.store.delete_pr(&pr.key()).await {
+                Ok(()) => n += 1,
+                Err(e) => tracing::warn!(pr = %pr.key(), error = %e, "delete old PR failed"),
+            }
+        }
+        if n > 0 {
+            self.publish(orochi_core::Event::InboxChanged);
+        }
+        n
     }
 
     /// Delete snapshot refs of tasks done longer ago than the retention period.

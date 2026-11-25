@@ -122,6 +122,83 @@ pub struct PullRequest {
     pub last_seen: Option<Timestamp>,
     pub snoozed_until: Option<Timestamp>,
     pub snooze_until_activity: bool,
+    /// Kept and polled until this time even when no search matches it (see [`WatchReason`]).
+    /// A PR past it is treated like any other again. Not set by polls.
+    #[serde(default)]
+    pub watch_until: Option<Timestamp>,
+    #[serde(default)]
+    pub watch_reason: Option<WatchReason>,
+}
+
+/// Why a PR is watched (kept although no search matches it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchReason {
+    /// I asked for it (`POST /api/prs/watch`).
+    Manual,
+    /// My team's review request was fulfilled by a teammate's review, which takes the PR out of
+    /// `review-requested:@me`.
+    TeamReviewed,
+}
+
+/// How long a watch lasts (manual or after a teammate's review).
+pub const WATCH_DAYS: i64 = 30;
+
+impl PullRequest {
+    /// Is a watch keeping this PR at `at`?
+    pub fn watched(&self, at: Timestamp) -> bool {
+        self.watch_until.is_some_and(|u| u > at)
+    }
+}
+
+/// A PR reference typed or pasted by me: `https://<host>/<owner>/<repo>/pull/<n>` (anything
+/// after the number, like `/files` or `#discussion`, is ignored) or `<owner>/<repo>#<n>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrLink {
+    /// `None` for the `owner/repo#n` form.
+    pub host: Option<String>,
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+}
+
+pub fn parse_pr_link(s: &str) -> Option<PrLink> {
+    let s = s.trim();
+    let ok = |p: &str| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if let Some(rest) = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+    {
+        let mut parts = rest.split('/');
+        let host = parts.next()?;
+        let owner = parts.next()?;
+        let repo = parts.next()?;
+        if parts.next()? != "pull" {
+            return None;
+        }
+        let num = parts.next()?;
+        let num = num.split(['#', '?']).next()?;
+        let number = num.parse().ok().filter(|n| *n > 0)?;
+        return (ok(host) && ok(owner) && ok(repo)).then(|| PrLink {
+            host: Some(host.to_ascii_lowercase()),
+            owner: owner.into(),
+            repo: repo.into(),
+            number,
+        });
+    }
+    let (full, num) = s.rsplit_once('#')?;
+    let (owner, repo) = full.split_once('/')?;
+    let number = num.parse().ok().filter(|n| *n > 0)?;
+    (ok(owner) && ok(repo)).then(|| PrLink {
+        host: None,
+        owner: owner.into(),
+        repo: repo.into(),
+        number,
+    })
 }
 
 /// Is a snooze (time and/or until-activity) currently hiding the item?
@@ -541,7 +618,25 @@ mod tests {
             last_seen: None,
             snoozed_until: None,
             snooze_until_activity: false,
+            watch_until: None,
+            watch_reason: None,
         }
+    }
+
+    #[test]
+    fn pr_links() {
+        let l = parse_pr_link("https://GHE.example/o-1/r.s/pull/12/files#x").unwrap();
+        assert_eq!(l.host.as_deref(), Some("ghe.example"));
+        assert_eq!(
+            (l.owner.as_str(), l.repo.as_str(), l.number),
+            ("o-1", "r.s", 12)
+        );
+        let l = parse_pr_link(" o/r#7 ").unwrap();
+        assert_eq!((l.host, l.number), (None, 7));
+        assert!(parse_pr_link("https://h/o/r/issues/3").is_none());
+        assert!(parse_pr_link("https://h/o/r/pull/0").is_none());
+        assert!(parse_pr_link("o/r#x").is_none());
+        assert!(parse_pr_link("o r/x#1").is_none());
     }
 
     #[test]
