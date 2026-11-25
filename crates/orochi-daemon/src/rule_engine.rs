@@ -247,11 +247,20 @@ impl AppState {
             .and_then(|m| m.get(&n.detail.author.to_ascii_lowercase()).cloned())
             .unwrap_or_default();
         let name = n.event.name();
+        let pr = n.key.to_string();
+        let mut considered = 0;
         for r in &set.rules {
-            if r.error.is_some() || r.on != name {
+            if r.on != name {
+                continue;
+            }
+            considered += 1;
+            if let Some(e) = &r.error {
+                tracing::info!(rule = %r.name, %pr, event = name, error = %e,
+                    "rule not applied: it has an error");
                 continue;
             }
             if !overrides.get(&r.name).copied().unwrap_or(r.file_enabled) {
+                tracing::info!(rule = %r.name, %pr, event = name, "rule not applied: disabled");
                 continue;
             }
             let agent_status = if r.when.agent_status.is_some() {
@@ -266,10 +275,15 @@ impl AppState {
                 author_tags: &tags,
                 agent_status,
             };
-            if !r.when.matches(&ctx) {
+            if let Some(clause) = r.when.mismatch(&ctx) {
+                tracing::info!(rule = %r.name, %pr, event = name, clause,
+                    role = ?n.role, agent_status = ?agent_status.map(|s| s.as_str()),
+                    "rule not applied: its `when.{clause}` did not match");
                 continue;
             }
             if r.debounce_secs > 0 {
+                tracing::info!(rule = %r.name, %pr, event = name, secs = r.debounce_secs,
+                    "rule matched; debouncing");
                 self.debounce_rule(r, n);
             } else {
                 // Off the engine's queue: an action can take minutes (a task start fetches
@@ -277,8 +291,12 @@ impl AppState {
                 // the push that arms a re-review's debounce. Dedupe is claimed in the store.
                 let me = self.clone();
                 let (r, n) = (r.clone(), n.clone());
+                tracing::info!(rule = %r.name, %pr, event = name, "rule matched; firing");
                 tokio::spawn(async move { me.fire_rule(&r, &n).await });
             }
+        }
+        if considered == 0 {
+            tracing::info!(%pr, event = name, "no rule listens for this event");
         }
     }
 
@@ -385,6 +403,8 @@ impl AppState {
                 .iter()
                 .find(|x| x.name == name && x.error.is_none())
             else {
+                tracing::info!(rule = %name, pr = %note.key,
+                    "debounced rule dropped: removed or broken while waiting");
                 return;
             };
             let overrides = me.store.rule_overrides().await.unwrap_or_default();
@@ -393,6 +413,8 @@ impl AppState {
                 .copied()
                 .unwrap_or(rule.file_enabled)
             {
+                tracing::info!(rule = %name, pr = %note.key,
+                    "debounced rule dropped: disabled while waiting");
                 return;
             }
             me.fire_rule(rule, &note).await;
@@ -428,6 +450,9 @@ impl AppState {
     }
 
     async fn publish_firing(&self, f: RuleFiring) {
+        tracing::info!(rule = %f.rule, pr = ?f.pr.as_ref().map(|p| p.to_string()),
+            event = %f.event, outcome = ?f.outcome, action = %f.action,
+            task = ?f.task_id.as_ref().map(|t| t.to_string()), detail = %f.detail, "rule firing");
         self.audit(
             "rule_firing",
             Some(&f.rule),
@@ -447,6 +472,7 @@ impl AppState {
 
     async fn fire_rule(self: &Arc<Self>, r: &CompiledRule, n: &ForgeNote) {
         let Some(action) = r.action.clone() else {
+            tracing::info!(rule = %r.name, pr = %n.key, "rule matched but has no action");
             return;
         };
         // Per-rule hourly rate limit.

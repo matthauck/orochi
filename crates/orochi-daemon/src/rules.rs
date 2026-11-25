@@ -382,6 +382,11 @@ fn any_eq(a: &Option<Any>, got: &str) -> bool {
 
 impl Matchers {
     pub fn matches(&self, c: &MatchCtx<'_>) -> bool {
+        self.mismatch(c).is_none()
+    }
+
+    /// The first `when` clause that rejects `c` (for logs), `None` when all match.
+    pub fn mismatch(&self, c: &MatchCtx<'_>) -> Option<&'static str> {
         if let Some(a) = &self.author_tag {
             let tags: Vec<String> = c.author_tags.iter().map(snake).collect();
             if !a
@@ -389,40 +394,40 @@ impl Matchers {
                 .iter()
                 .any(|x| tags.iter().any(|t| t.eq_ignore_ascii_case(x)))
             {
-                return false;
+                return Some("author_tag");
             }
         }
         if let Some(a) = &self.repo {
             let full = c.detail.pr.full_repo();
             if !a.0.iter().any(|g| glob_match(g, &full)) {
-                return false;
+                return Some("repo");
             }
         }
         if !any_eq(&self.role, &snake(&c.role)) {
-            return false;
+            return Some("role");
         }
         if !any_eq(&self.state, &event_state(c.event, c.detail)) {
-            return false;
+            return Some("state");
         }
         if !any_eq(&self.conclusion, &event_conclusion(c.event, c.detail)) {
-            return false;
+            return Some("conclusion");
         }
         if !any_eq(&self.author, &c.detail.author) {
-            return false;
+            return Some("author");
         }
         if let Some(a) = &self.actor {
             match event_actor(c.event) {
                 Some(who) if a.0.iter().any(|x| x.eq_ignore_ascii_case(who)) => {}
-                _ => return false,
+                _ => return Some("actor"),
             }
         }
         if let Some(a) = &self.agent_status {
             match c.agent_status {
                 Some(s) if a.0.iter().any(|x| x.eq_ignore_ascii_case(s.as_str())) => {}
-                _ => return false,
+                _ => return Some("agent_status"),
             }
         }
-        true
+        None
     }
 }
 
@@ -1111,6 +1116,16 @@ mod tests {
         assert!(m.matches(&ctx(&rr, &d, PrRole::Reviewer, &watch)));
         assert!(!m.matches(&ctx(&rr, &d, PrRole::Reviewer, &[])));
         assert!(!m.matches(&ctx(&rr, &d, PrRole::Reviewer, &[PersonTag::Mute])));
+        // The log names the clause that failed.
+        assert_eq!(
+            m.mismatch(&ctx(&rr, &d, PrRole::Reviewer, &[])),
+            Some("author_tag")
+        );
+        assert_eq!(
+            when(r#"role = "author""#).mismatch(&ctx(&rr, &d, PrRole::Reviewer, &[])),
+            Some("role")
+        );
+        assert_eq!(m.mismatch(&ctx(&rr, &d, PrRole::Reviewer, &watch)), None);
         let m = when(r#"author_tag = ["mute", "watch"]"#);
         assert!(m.matches(&ctx(&rr, &d, PrRole::Reviewer, &watch)));
         // repo glob (case-insensitive)
