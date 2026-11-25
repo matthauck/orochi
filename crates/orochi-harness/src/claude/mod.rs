@@ -16,6 +16,9 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// Per-server MCP timeout (ms) for orochi's server: a week, longer than anyone leaves a question.
+pub const MCP_TIMEOUT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -214,10 +217,14 @@ impl ClaudeAdapter {
         a
     }
 
-    /// MCP config registering the `orochi` stdio server (`orochi mcp-approve ...`).
+    /// MCP config registering the `orochi` stdio server (`orochi mcp-approve ...`). Its calls
+    /// wait on me (a permission, an `AskUserQuestion`) or on CI for as long as that takes, so
+    /// Claude's MCP tool idle timeout (30 min by default) is raised for it alone; the server
+    /// also sends progress while it waits.
     pub fn mcp_config_json(&self, spec: &SessionSpec) -> Value {
         json!({"mcpServers": {"orochi": {
             "type": "stdio",
+            "timeout": MCP_TIMEOUT_MS,
             "command": self.cfg.orochi_binary.display().to_string(),
             "args": [
                 "mcp-approve",

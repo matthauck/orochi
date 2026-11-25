@@ -473,6 +473,33 @@ impl HttpApprover {
     }
 }
 
+/// How often a long call (a permission or question waiting on me, `ci_status` waiting on CI)
+/// reports progress, so Claude's MCP idle timeout never fires while it waits.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Run `fut`, sending a `notifications/progress` for `token` every `every` until it finishes.
+async fn with_progress<F: std::future::Future>(
+    fut: F,
+    token: Value,
+    every: std::time::Duration,
+    send: impl Fn(Value),
+) -> F::Output {
+    tokio::pin!(fut);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    let mut n: u64 = 0;
+    loop {
+        tokio::select! {
+            out = &mut fut => return out,
+            _ = tick.tick() => {
+                n += 1;
+                send(json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": {"progressToken": token, "progress": n,
+                        "message": "waiting (a permission, a question or CI)"}}));
+            }
+        }
+    }
+}
+
 /// Serve MCP on stdin/stdout until stdin closes.
 pub async fn serve_stdio(approver: Arc<dyn Approver>) -> std::io::Result<()> {
     let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -525,7 +552,18 @@ pub async fn serve_stdio(approver: Arc<dyn Approver>) -> std::io::Result<()> {
         let (approver, out_tx, map) = (approver.clone(), out_tx.clone(), cancellable.clone());
         let key = rid.clone();
         let task = tokio::spawn(async move {
-            if let Some(resp) = handle_message(&msg, approver.as_ref()).await {
+            let fut = handle_message(&msg, approver.as_ref());
+            let resp = match msg.pointer("/params/_meta/progressToken") {
+                Some(token) => {
+                    let tx = out_tx.clone();
+                    with_progress(fut, token.clone(), PROGRESS_EVERY, move |n| {
+                        let _ = tx.send(n.to_string());
+                    })
+                    .await
+                }
+                None => fut.await,
+            };
+            if let Some(resp) = resp {
                 let _ = out_tx.send(resp.to_string());
             }
             if let Some(k) = key {
@@ -768,6 +806,29 @@ async fn post_json(url: &str, token: &str, body: &Value) -> Result<Value, String
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn a_long_call_reports_progress_until_it_answers() {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s = sent.clone();
+        let every = std::time::Duration::from_millis(100);
+        let out = with_progress(
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                7
+            },
+            json!("tok"),
+            every,
+            move |v| s.lock().unwrap().push(v),
+        )
+        .await;
+        assert_eq!(out, 7);
+        let sent = sent.lock().unwrap();
+        assert!(sent.len() >= 2, "{sent:?}");
+        assert_eq!(sent[0]["method"], "notifications/progress");
+        assert_eq!(sent[0]["params"]["progressToken"], "tok");
+        assert_eq!(sent[1]["params"]["progress"], 2);
+    }
 
     #[tokio::test]
     async fn local_worktree_fallback_creates_a_worktree() {

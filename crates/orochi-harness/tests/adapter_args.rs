@@ -64,6 +64,8 @@ fn mcp_config_and_hooks() {
         mcp["mcpServers"]["orochi"]["command"],
         "/usr/local/bin/orochi"
     );
+    // Questions and permissions wait on me far longer than Claude's 30-minute idle limit.
+    assert!(mcp["mcpServers"]["orochi"]["timeout"].as_u64().unwrap() >= 24 * 3600 * 1000);
     assert_eq!(
         mcp["mcpServers"]["orochi"]["args"],
         serde_json::json!([
