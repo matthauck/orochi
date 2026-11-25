@@ -1,3 +1,5 @@
+import { emojify } from './emoji';
+
 export function relTime(ts: string | null | undefined, now = Date.now()): string {
   if (!ts) return '';
   const s = Math.max(0, Math.floor((now - Date.parse(ts)) / 1000));
@@ -193,7 +195,8 @@ function span(s: string): string {
     safeUrl(url) ? anchor(url, m.startsWith('!') ? `[image: ${text || url}]` : text || url) : m,
   );
   t = t.replace(/(^|[\s(])(https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g, (_, pre: string, url: string) => pre + anchor(url, url));
-  t = escapeHtml(t)
+  // Slack-style `:shortcode:` emoji (code spans and links are already held out).
+  t = escapeHtml(emojify(t))
     .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a?: string, b?: string) => `<strong>${a ?? b}</strong>`)
     .replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, '$1<em>$2</em>')
     .replace(/(^|[^_\w])_([^_\s][^_]*)_(?!\w)/g, '$1<em>$2</em>')

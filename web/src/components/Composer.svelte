@@ -8,6 +8,7 @@
   import { splitCommentRefs } from '../lib/comments';
   import { inOpenFence } from '../lib/lineedit';
   import SlashComplete from './SlashComplete.svelte';
+  import EmojiComplete from './EmojiComplete.svelte';
   import CommentChip from './CommentChip.svelte';
   import type { AttachmentRef, TaskView } from '../lib/types';
 
@@ -350,6 +351,7 @@
   {/if}
   <div class="anchor">
   <SlashComplete {el} bind:value={text} load={loadCompletions} onaccept={autosize} />
+  <EmojiComplete {el} bind:value={text} onaccept={autosize} />
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="card" class:focused class:running class:dragging class:shell={shellCmd !== null}
     ondragenter={onDragEnter} ondragover={onDragOver} ondragleave={onDragLeave} ondrop={onDrop}
