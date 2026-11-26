@@ -47,19 +47,21 @@ fn cause_of(c: DisconnectCause) -> OctobotCause {
     }
 }
 
-/// The PR (or issue) number and GitHub event name of a change worth refetching, if any.
-/// Pushes arrive as `pull_request`/`synchronize`; commit comments are not PR-visible.
-fn refetchable(c: &Change) -> Option<(u64, &'static str)> {
-    let event = match c.kind {
-        Kind::PullRequest => "pull_request",
-        Kind::PullRequestReview => "pull_request_review",
-        Kind::PullRequestReviewComment => "pull_request_review_comment",
-        Kind::IssueComment => "issue_comment",
-        Kind::CheckRun => "check_run",
-        Kind::CheckSuite => "check_suite",
-        Kind::CommitComment | Kind::Push => return None,
+/// The PR (or issue) number, GitHub event name and action of a change worth refetching, if
+/// any. octobot hints a push to a PR as `Push` with the PR's number, never as
+/// `pull_request`/`synchronize`, so it is mapped to that; commit comments are not PR-visible.
+fn refetchable(c: &Change) -> Option<(u64, &'static str, String)> {
+    let (event, action) = match c.kind {
+        Kind::PullRequest => ("pull_request", c.action.clone()),
+        Kind::PullRequestReview => ("pull_request_review", c.action.clone()),
+        Kind::PullRequestReviewComment => ("pull_request_review_comment", c.action.clone()),
+        Kind::IssueComment => ("issue_comment", c.action.clone()),
+        Kind::CheckRun => ("check_run", c.action.clone()),
+        Kind::CheckSuite => ("check_suite", c.action.clone()),
+        Kind::Push => ("pull_request", "synchronize".to_string()),
+        Kind::CommitComment => return None,
     };
-    c.number.map(|n| (n, event))
+    c.number.map(|n| (n, event, action))
 }
 
 impl AppState {
@@ -319,9 +321,9 @@ impl AppState {
                     Some(n) => format!("{}/{}#{n}", c.owner, c.repo),
                     None => format!("{}/{}", c.owner, c.repo),
                 };
-                let Some((number, event)) = refetchable(&c) else {
+                let Some((number, event, action)) = refetchable(&c) else {
                     let why = match c.kind {
-                        Kind::CommitComment | Kind::Push => "not visible on a PR",
+                        Kind::CommitComment => "not visible on a PR",
                         _ => "no PR number",
                     };
                     tracing::info!(forge = %rt.cfg.id, %pr, kind = ?c.kind, action = %c.action,
@@ -338,7 +340,7 @@ impl AppState {
                         repo: c.repo,
                         numbers: vec![number],
                         event: event.to_string(),
-                        action: c.action,
+                        action,
                     },
                 );
             }

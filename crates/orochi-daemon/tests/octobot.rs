@@ -302,7 +302,7 @@ async fn unknown_pr_fallback_poll_is_debounced_with_one_trailing_poll() {
 }
 
 #[tokio::test]
-async fn excluded_owner_push_commit_comment_and_numberless_hints_are_ignored() {
+async fn excluded_owner_commit_comment_and_numberless_hints_are_ignored() {
     let e = setup(
         octobot_cfg(0, 3600, &["secret"]),
         false,
@@ -317,7 +317,7 @@ async fn excluded_owner_push_commit_comment_and_numberless_hints_are_ignored() {
         e.forge.connects.load(Ordering::SeqCst),
     );
     e.change("Secret", 1, Kind::PullRequest);
-    e.change("acme", 1, Kind::Push);
+    e.change_action("acme", 0, Kind::Push, "");
     e.change("acme", 1, Kind::CommitComment);
     e.change("acme", 0, Kind::PullRequest);
     wait_for("hints counted", || async {
@@ -572,7 +572,8 @@ async fn a_push_to_an_approved_pr_is_checked_again_for_dismissed_approvals() {
         d.head_sha = "pushed".into();
         d.updated_at = Utc::now() + chrono::Duration::seconds(5);
     });
-    e.change_action("acme", 1, Kind::PullRequest, "synchronize");
+    // octobot hints a push to a PR as a push with its number, not `pull_request`/`synchronize`.
+    e.change_action("acme", 1, Kind::Push, "");
     wait_for("push seen", || async {
         e.state
             .store

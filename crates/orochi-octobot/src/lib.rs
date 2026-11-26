@@ -88,6 +88,7 @@ pub enum Kind {
     PullRequestReviewComment,
     CommitComment,
     IssueComment,
+    /// A push; one per open PR of the branch, with its number (none without a PR).
     Push,
     /// A check run that completed with a failure (passing runs are covered by the suite).
     CheckRun,
@@ -164,13 +165,15 @@ fn map_update(u: Raw) -> Option<Update> {
     }
 }
 
-/// The kinds octobot sends us (it sends nothing else): only those that name a PR orochi
-/// refetches. Pushes arrive as `pull_request`/`synchronize`; commit comments are not PR-visible.
+/// The kinds octobot sends us (it sends nothing else): those that can name a PR orochi
+/// refetches. A push to a PR arrives as `Push` with the PR's number (octobot sends no hint for
+/// `pull_request`/`synchronize`); commit comments are not PR-visible.
 const SUBSCRIBED: &[RawKind] = &[
     RawKind::PullRequest,
     RawKind::PullRequestReview,
     RawKind::PullRequestReviewComment,
     RawKind::IssueComment,
+    RawKind::Push,
     RawKind::CheckRun,
     RawKind::CheckSuite,
 ];
@@ -220,6 +223,7 @@ mod tests {
             Kind::PullRequestReview,
             Kind::PullRequestReviewComment,
             Kind::IssueComment,
+            Kind::Push,
             Kind::CheckRun,
             Kind::CheckSuite,
         ];
