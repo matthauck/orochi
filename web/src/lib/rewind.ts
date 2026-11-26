@@ -39,6 +39,29 @@ export function points(entries: readonly Entry[] | undefined, live: boolean): Us
   return list.filter(isPoint).filter((e) => !live || !isRewound(e.seq, rw)).reverse();
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** When a message was sent, for a picker: local clock time (with the date when not today) and how long ago. */
+export function pointWhen(ts: string, now: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const n = new Date(now);
+  const pad = (x: number) => String(x).padStart(2, '0');
+  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+  const day = today ? '' : `${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() === n.getFullYear() ? '' : ` ${d.getFullYear()}`}, `;
+  const s = Math.max(0, Math.floor((now - d.getTime()) / 1000));
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  const ago = s < 45 ? 'just now' : m < 60 ? `${Math.max(1, m)}m ago` : h < 48 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
+  return `${day}${clock} · ${ago}`;
+}
+
+/** Each point's place in the conversation, oldest = 1 (rewound ones counted too), by seq. */
+export function pointNumbers(entries: readonly Entry[] | undefined): Map<number, number> {
+  return new Map((entries ?? []).filter(isPoint).map((e, i) => [e.seq, i + 1]));
+}
+
 /** One line for a message in a picker: its first non-empty line, cut. */
 export function pointLabel(text: string, max = 90): string {
   const line = text.split('\n').map((l) => l.trim()).find((l) => l) ?? '(attachments only)';

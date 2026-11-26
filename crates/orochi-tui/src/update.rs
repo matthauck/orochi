@@ -3777,7 +3777,14 @@ pub(crate) mod tests {
         let items = m.palette_items(st.mode, &st.query);
         let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["From now", "third", "second line one", "first"]);
-        assert!(items[2].detail.contains("rewound"));
+        // Numbered oldest first (rewound ones too), with when; rewound ones marked.
+        assert!(items[1].detail.starts_with("#3 · "), "{}", items[1].detail);
+        assert!(
+            items[2].detail.starts_with("↶ #2 · "),
+            "{}",
+            items[2].detail
+        );
+        assert!(items[3].detail.starts_with("#1 · "), "{}", items[3].detail);
         let fx = press(&mut m, "tab tab enter");
         assert!(
             matches!(&fx[..], [Effect::Fork { task, seq: Some(3) }] if task == "T1"),

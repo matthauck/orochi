@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPoint, isRewound, pointLabel, points, rewindSummary, rewindsHolding, rewindsOf, shownWithRewinds } from './rewind';
+import { isPoint, isRewound, pointLabel, pointNumbers, points, pointWhen, rewindSummary, rewindsHolding, rewindsOf, shownWithRewinds } from './rewind';
 import type { TranscriptEntry } from './types';
 
 const base = (seq: number) => ({ seq, task_id: 'T', session_id: null, ts: '' });
@@ -44,6 +44,20 @@ describe('points', () => {
     expect(points(more, true).map((e) => e.seq)).toEqual([9]);
     expect(points(more, false).map((e) => e.seq)).toEqual([9, 6, 3, 1]);
     expect(points(undefined, true)).toEqual([]);
+  });
+  it('are numbered oldest first, rewound ones included', () => {
+    const n = pointNumbers([...list, um(9, 'd')]);
+    expect([...n.entries()]).toEqual([[1, 1], [3, 2], [6, 3], [9, 4]]);
+  });
+  it('say when: clock time, the date when not today, and how long ago', () => {
+    const now = new Date(2026, 10, 25, 15, 30).getTime();
+    const at = (...a: [number, number, number, number, number]) => new Date(...a).toISOString();
+    expect(pointWhen(at(2026, 10, 25, 15, 30), now + 20_000)).toBe('15:30 · just now');
+    expect(pointWhen(at(2026, 10, 25, 15, 28), now)).toBe('15:28 · 2m ago');
+    expect(pointWhen(at(2026, 10, 25, 9, 5), now)).toBe('09:05 · 6h ago');
+    expect(pointWhen(at(2026, 10, 23, 14, 0), now)).toBe('Nov 23, 14:00 · 2d ago');
+    expect(pointWhen(at(2025, 11, 31, 8, 0), now)).toBe('Dec 31 2025, 08:00 · 329d ago');
+    expect(pointWhen('nope', now)).toBe('');
   });
   it('label is the first line, cut', () => {
     expect(pointLabel('\n  fix it \nmore')).toBe('fix it');

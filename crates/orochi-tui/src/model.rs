@@ -1478,22 +1478,28 @@ impl Model {
         if fork {
             pts.push((None, "From now".into(), "the whole conversation".into()));
         }
-        for e in entries.iter().rev() {
-            let TranscriptKind::UserMessage {
-                text,
-                queued: false,
-                withdrawn: false,
-                steered: false,
-                ..
-            } = &e.kind
-            else {
-                continue;
-            };
+        // Numbered oldest = 1 (rewound ones counted), listed newest first.
+        let all: Vec<(&TranscriptEntry, &str)> = entries
+            .iter()
+            .filter_map(|e| match &e.kind {
+                TranscriptKind::UserMessage {
+                    text,
+                    queued: false,
+                    withdrawn: false,
+                    steered: false,
+                    ..
+                } => Some((e, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        for (i, (e, text)) in all.iter().enumerate().rev() {
             let gone = orochi_core::rewound(e.seq, entries);
             if gone && !fork {
                 continue;
             }
-            let detail = format!("#{}{}", e.seq, if gone { " · rewound" } else { "" });
+            let when = point_when(e.ts, self.now, &chrono::Local);
+            let mark = if gone { "↶ " } else { "" };
+            let detail = format!("{mark}#{} · {when}", i + 1);
             pts.push((Some(e.seq), point_label(text, 90), detail));
         }
         fuzzy::rank(pts, query, |(_, l, _)| l.clone())
@@ -1513,6 +1519,23 @@ impl Model {
             })
             .collect()
     }
+}
+
+/// When a message was sent, for a picker: clock time in `tz` (with the date when not today)
+/// and how long ago (`14:02 · 12m`, `Nov 23 14:00 · 2d`).
+pub fn point_when<Tz: chrono::TimeZone>(ts: Timestamp, now: Timestamp, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let (at, today) = (ts.with_timezone(tz), now.with_timezone(tz));
+    let clock = if at.date_naive() == today.date_naive() {
+        at.format("%H:%M").to_string()
+    } else if at.format("%Y").to_string() == today.format("%Y").to_string() {
+        at.format("%b %-d %H:%M").to_string()
+    } else {
+        at.format("%b %-d %Y %H:%M").to_string()
+    };
+    format!("{clock} · {}", human_age((now - ts).num_seconds()))
 }
 
 /// One line for a message in a picker: its first non-empty line, cut to `max` chars.
@@ -1766,6 +1789,36 @@ pub fn sync_label(forges: &[ForgeStatus], now: Timestamp) -> Option<(String, boo
             false,
         )),
         None => Some(("not synced".into(), false)),
+    }
+}
+
+#[cfg(test)]
+mod point_tests {
+    use super::*;
+
+    #[test]
+    fn point_when_says_clock_date_and_age() {
+        let tz = chrono::FixedOffset::west_opt(5 * 3600).unwrap();
+        let t = |s: &str| s.parse::<Timestamp>().unwrap();
+        // 15:30 local
+        let now = t("2026-11-25T20:30:00Z");
+        assert_eq!(
+            point_when(t("2026-11-25T20:29:50Z"), now, &tz),
+            "15:29 · now"
+        );
+        assert_eq!(
+            point_when(t("2026-11-25T14:05:00Z"), now, &tz),
+            "09:05 · 6h"
+        );
+        // 01:00Z on the 25th is still the 24th locally.
+        assert_eq!(
+            point_when(t("2026-11-25T01:00:00Z"), now, &tz),
+            "Nov 24 20:00 · 19h"
+        );
+        assert_eq!(
+            point_when(t("2025-12-31T13:00:00Z"), now, &tz),
+            "Dec 31 2025 08:00 · 329d"
+        );
     }
 }
 
