@@ -18,6 +18,8 @@
   import type { TaskView } from '../lib/types';
   import Composer from './Composer.svelte';
   import LimitResumeBar from './LimitResumeBar.svelte';
+  import BackgroundOutput from './BackgroundOutput.svelte';
+  import { bgKey, lastLine } from '../lib/bgoutput';
   import QuestionCard from './QuestionCard.svelte';
   import { isQuestionTool } from '../lib/questions';
   import CommentChip from './CommentChip.svelte';
@@ -177,7 +179,7 @@
       <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
         <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
         <span class="tname" title={b.sub === 'background' && typeof inp.command === 'string' ? inp.command : undefined}>{subTitle(b.sub, u.name, u.input)}</span>
-        <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', dig?.files.length ? `${dig.files.length} file${dig.files.length === 1 ? '' : 's'} changed` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
+        <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', dig?.files.length ? `${dig.files.length} file${dig.files.length === 1 ? '' : 's'} changed` : '', st.status === 'running' ? st.currentTool : '', b.sub === 'background' && st.status === 'running' ? lastLine(store.bgOutput[bgKey(task.id, u.tool_use_id)]) : ''].filter(Boolean).join(' · ')}</span>
         <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
       </button>
       {#if b.sub === 'subagent'}
@@ -238,7 +240,7 @@
             <div class="lbl">Command</div>
             <pre class="code">{typeof inp.command === 'string' ? inp.command : prettyJson(u.input)}</pre>
             {#if typeof inp.description === 'string'}<div class="small dim">{inp.description}</div>{/if}
-            {#if st.status !== 'running' && b.result}<div class="lbl">Launch output</div><pre class="code">{b.result.summary}</pre>{/if}
+            <BackgroundOutput taskId={task.id} id={u.tool_use_id} running={st.status === 'running'} />
           {/if}
         </div>
       {/if}

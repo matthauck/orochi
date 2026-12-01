@@ -3720,6 +3720,108 @@ async fn patch_task_settings_restarts_idle_session_with_new_args() {
     assert_eq!(st, 404);
 }
 
+/// A background job's output file (named in its launch ack) is followed while the job runs:
+/// new output arrives as `background_output` events, and the endpoint gives the tail.
+#[tokio::test]
+async fn background_job_output_is_followed() {
+    use orochi_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus, Usage};
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("bq1.output");
+    std::fs::write(&out, "first\n").unwrap();
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::ToolUse {
+            id: "toolu_bg".into(),
+            name: "Bash".into(),
+            input: json!({"command": "make", "run_in_background": true}),
+            parent: None,
+        },
+        HarnessEvent::SubWork(W::Started {
+            id: "toolu_bg".into(),
+            kind: SubWorkKind::Background,
+            label: "make".into(),
+            detail: Some("make".into()),
+            backgrounded: true,
+        }),
+        HarnessEvent::ToolResult {
+            id: "toolu_bg".into(),
+            ok: true,
+            summary: "Command running in background".into(),
+            parent: None,
+        },
+        HarnessEvent::SubWork(W::OutputFile {
+            id: "toolu_bg".into(),
+            path: out.clone(),
+        }),
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let mut events = e.state.bus.subscribe();
+    let repo = e.add_repo().await;
+    let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let url = format!("/api/tasks/{tid}/activity/toolu_bg/output");
+    let (st, v) = e.get(&url).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["data"], "first\n");
+    assert_eq!(v["offset"], 0);
+    assert_eq!(v["output_bytes"], 6);
+    assert_eq!(v["running"], true);
+
+    // More output while it runs, then the rest just before it ends: all of it streams.
+    let append = |s: &str| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&out).unwrap();
+        f.write_all(s.as_bytes()).unwrap();
+    };
+    append("second\n");
+    let mut got = String::new();
+    let mut at = 0u64;
+    let mut ended = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while got != "first\nsecond\nthird\n" {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let ev = tokio::time::timeout(left, events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out; got {got:?}"))
+            .unwrap();
+        if let orochi_core::Event::BackgroundOutput {
+            task_id,
+            id,
+            offset,
+            data,
+            output_bytes,
+        } = ev
+        {
+            assert_eq!((task_id.as_str(), id.as_str()), (tid.as_str(), "toolu_bg"));
+            assert_eq!(offset, at);
+            at = output_bytes;
+            got.push_str(&data);
+            if got == "first\nsecond\n" && !ended {
+                ended = true;
+                append("third\n");
+                e.fake.emit(HarnessEvent::SubWork(W::Ended {
+                    id: "toolu_bg".into(),
+                    status: SubWorkStatus::Done,
+                }));
+            }
+        }
+    }
+    wait_for("the job to end", || async {
+        e.get(&url).await.1["running"] == false
+    })
+    .await;
+    let (_, v) = e.get(&url).await;
+    assert_eq!(v["data"], "first\nsecond\nthird\n");
+    let (st, _) = e
+        .get(&format!("/api/tasks/{tid}/activity/toolu_nope/output"))
+        .await;
+    assert_eq!(st, 404);
+}
+
 /// A subagent's prose arriving mid-reply is its own entry under the Agent call: the main reply
 /// keeps streaming into one entry, and the subagent's text is not taken for it.
 #[tokio::test]

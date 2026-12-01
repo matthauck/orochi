@@ -396,6 +396,14 @@ pub async fn stop_activity(
     Ok(Json(json!({"ok": true})))
 }
 
+/// `GET /api/tasks/:id/activity/:subwork_id/output`: the end of a background job's output.
+pub async fn background_output(
+    State(s): State<Arc<AppState>>,
+    Path((id, subwork_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(s.background_output(&TaskId(id), &subwork_id).await?))
+}
+
 pub async fn withdraw_message(
     State(s): State<Arc<AppState>>,
     Path((id, seq)): Path<(String, u64)>,

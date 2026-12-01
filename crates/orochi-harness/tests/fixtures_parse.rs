@@ -341,7 +341,7 @@ fn subagent_and_background_task() {
     );
     let subs: Vec<&W> = all
         .into_iter()
-        .filter(|w| !matches!(w, W::TaskRef { .. }))
+        .filter(|w| !matches!(w, W::TaskRef { .. } | W::OutputFile { .. }))
         .collect();
     assert_eq!(subs.len(), 5, "{subs:?}");
     assert!(
@@ -464,6 +464,80 @@ fn subagent_text_stays_apart_from_the_main_reply() {
             "partial={partial}"
         );
     }
+}
+
+/// A background Bash's launch ack names its output file (`<backgroundTaskId>.output`): reported
+/// as `OutputFile` right after the ack's own result, for that call only.
+#[test]
+fn background_bash_ack_names_its_output_file() {
+    use orochi_core::SubWorkEvent as W;
+    for (fixture, id, path) in [
+        (
+            "subagent_background.jsonl",
+            "toolu_01DUGmxNvBbMd3XYh6Wq5TeE",
+            "/tmp/out/tasks/bb694d3i3.output",
+        ),
+        (
+            "background_agent_failed_bash.jsonl",
+            "toolu_01VbbhBKaypyW3MJvkFS3zi6",
+            "/tmp/out/tasks/bjot5pjda.output",
+        ),
+    ] {
+        let evs = parse(fixture, false);
+        let files: Vec<(&str, &std::path::Path)> = evs
+            .iter()
+            .filter_map(|e| match e {
+                HarnessEvent::SubWork(W::OutputFile { id, path }) => {
+                    Some((id.as_str(), path.as_path()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(files, vec![(id, std::path::Path::new(path))], "{fixture}");
+        let at = evs
+            .iter()
+            .position(|e| matches!(e, HarnessEvent::SubWork(W::OutputFile { .. })))
+            .unwrap();
+        assert!(
+            matches!(&evs[at - 1], HarnessEvent::ToolResult { id: r, .. } if r == id),
+            "{fixture}"
+        );
+    }
+}
+
+/// Only the file the ack names for its own task is accepted.
+#[test]
+fn background_output_file_is_checked() {
+    use orochi_core::SubWorkEvent as W;
+    let ack = |text: &str, task: &str| {
+        let line = serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": text}]},
+            "tool_use_result": {"stdout": "", "stderr": "", "backgroundTaskId": task},
+        });
+        StreamParser::new(false)
+            .parse_line(&line.to_string())
+            .into_iter()
+            .find_map(|e| match e {
+                HarnessEvent::SubWork(W::OutputFile { path, .. }) => Some(path),
+                _ => None,
+            })
+    };
+    let msg = |p: &str| {
+        format!("Command running in background with ID: b1. Output is being written to: {p}. You will be notified when it completes.")
+    };
+    assert_eq!(
+        ack(&msg("/tmp/x y/tasks/b1.output"), "b1"),
+        Some("/tmp/x y/tasks/b1.output".into())
+    );
+    assert_eq!(ack(&msg("/tmp/tasks/b2.output"), "b1"), None); // another task's file
+    assert_eq!(ack(&msg("tasks/b1.output"), "b1"), None); // relative
+    assert_eq!(ack(&msg("/tmp/../etc/b1.output"), "b1"), None);
+    assert_eq!(ack(&msg("/tmp/tasks/b1.output"), "../b1"), None);
+    assert_eq!(
+        ack("Command running in background with ID: b1.", "b1"),
+        None
+    );
 }
 
 fn contexts(evs: &[HarnessEvent]) -> Vec<(Option<u64>, Option<u64>)> {

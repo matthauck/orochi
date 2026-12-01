@@ -559,6 +559,8 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         // The withdrawn entries arrive as TranscriptAppended; the interrupting client got the texts
         // from the HTTP response.
         Event::MessagesWithdrawn { .. } => {}
+        // Background job output is shown by the web client only.
+        Event::BackgroundOutput { .. } => {}
         Event::Hello { version, .. } => {
             m.server_version = Some(version);
             m.conn = Conn::Live;

@@ -55,6 +55,17 @@ pub enum Event {
         data: String,
         output_bytes: u64,
     },
+    /// Live output of a running background job (the agent's backgrounded Bash), read from the
+    /// file the harness named; `id` is its `tool_use_id` (as in `TaskView.activity`). Offsets
+    /// work as on `ShellOutput`; there is no final entry: `GET .../activity/:id/output` gives
+    /// the tail at any time.
+    BackgroundOutput {
+        task_id: TaskId,
+        id: String,
+        offset: u64,
+        data: String,
+        output_bytes: u64,
+    },
     PermissionRequested {
         permission: PendingPermission,
     },

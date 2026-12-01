@@ -83,6 +83,8 @@ function mockCompletions(source: 'session' | 'repo' | 'scan', userOnly = false):
 export function createMockApi(): Api {
   const handlers = new Set<EventHandlers>();
   const emit = (e: OrochiEvent) => handlers.forEach((h) => h.onEvent(e));
+  const bgOut: Record<string, string> = {};
+  const utf8Bytes = (x: string) => new TextEncoder().encode(x).length;
   // The host's Claude login: signed in; "Sign in to Claude on the host" walks the remote flow (`a#b` works, `bad#b` is refused).
   let claudeAuth: ClaudeAuthStatus = {
     logged_in: true, auth_method: 'claude.ai', email: 'you@example.com',
@@ -595,6 +597,25 @@ export function createMockApi(): Api {
   put('T10', { type: 'assistant_text', message_id: 'm10', text: 'The build is running in the background in watch mode. Tell me when you want me to look at the output.', partial: false }, ago(275));
   versions['T10'] = { '0': {}, '1': {}, live: {} };
 
+  // Background jobs' output files: a line every so often while the job runs (`background_output`).
+  const bgLines: Record<string, string[]> = {
+    'T9|toolu_bg1': ['   Compiling proc-macro2 v1.0.86', '   Compiling unicode-ident v1.0.12', '   Compiling serde v1.0.203', '   Compiling orochi-core v0.1.0', '   Compiling orochi-store v0.1.0', '   Compiling orochi-git v0.1.0', '   Compiling orochi-harness v0.1.0', '   Compiling orochi-daemon v0.1.0'],
+    'T10|toolu_bg2': ['vite v6.0.0 building for production...', 'watching for file changes...', '✓ 412 modules transformed.', 'dist/index.html  0.62 kB', 'dist/assets/index.js  478.15 kB │ gzip: 156.44 kB', '✓ built in 612ms', 'build started...'],
+  };
+  for (const [k, lines] of Object.entries(bgLines)) {
+    const [tid, id] = k.split('|');
+    bgOut[k] = lines.slice(0, 2).join('\n') + '\n';
+    let i = 2;
+    const timer = setInterval(() => {
+      const w = tasks[tid]?.activity?.background.find((x) => x.id === id);
+      if (!w || w.status !== 'running') return clearInterval(timer);
+      const data = `${lines[i++ % lines.length]}\n`;
+      const offset = utf8Bytes(bgOut[k]);
+      bgOut[k] += data;
+      emit({ type: 'background_output', task_id: tid, id, offset, data, output_bytes: offset + utf8Bytes(data) });
+    }, 1500);
+  }
+
   // J: the agent ended its turn waiting for a go-ahead (orochi-status: needs_input)
   mkTask('T12', 'Fix flaky lease test', 'R1', 'mhauck/flaky-lease', 'me', 'waiting_input', 200, {
     turn_count: 1, seen_turn: 0, agent_status: 'needs_input', agent_status_reason: 'wants a go-ahead',
@@ -994,6 +1015,13 @@ export function createMockApi(): Api {
         setTask(tid, { agent_state: 'idle', turn: 'me' });
       }
       return { ok: true, restored };
+    },
+    async backgroundOutput(tid, subworkId) {
+      const t = get(tid);
+      const data = bgOut[`${tid}|${subworkId}`];
+      if (data === undefined) throw new ApiError(404, 'not_found', `no output recorded for background job ${subworkId}`);
+      const running = !!t.activity?.background.some((x) => x.id === subworkId && x.status === 'running');
+      return { offset: 0, data, output_bytes: utf8Bytes(data), running };
     },
     async stopActivity(tid, subworkId) {
       const t = get(tid);

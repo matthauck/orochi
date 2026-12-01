@@ -23,6 +23,7 @@ import type {
   UsageResponse,
 } from './types';
 import { applyShellChunk } from './shell';
+import { applyBgChunk, bgKey, type BgOutput } from './bgoutput';
 
 export interface State {
   version: string | null;
@@ -34,6 +35,8 @@ export interface State {
   turns: Record<string, TurnRecord[]>;
   /** Bumped on `diff_changed`; live diff views refetch when it changes. */
   diffVersion: Record<string, number>;
+  /** Background job output by `bgKey(task, tool_use_id)` (live chunks, plus the tail a view fetched). */
+  bgOutput: Record<string, BgOutput>;
   /** M2: line comments per task, ascending by created_at. */
   comments: Record<string, Comment[]>;
   /** M3: mirrored PRs keyed by `prKey`. */
@@ -72,6 +75,7 @@ export function emptyState(): State {
     transcripts: {},
     turns: {},
     diffVersion: {},
+    bgOutput: {},
     comments: {},
     prs: {},
     prDetail: {},
@@ -187,6 +191,11 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
     case 'shell_output': {
       const e = s.transcripts[ev.task_id]?.findLast((x) => x.seq === ev.seq);
       if (e?.type === 'shell_run') applyShellChunk(e, ev);
+      return {};
+    }
+    case 'background_output': {
+      const k = bgKey(ev.task_id, ev.id);
+      s.bgOutput[k] = applyBgChunk(s.bgOutput[k], ev);
       return {};
     }
     case 'messages_withdrawn':

@@ -265,6 +265,8 @@ export interface Api {
   turns(id: string): Promise<TurnRecord[]>;
   /** Branches the task's worktree has had checked out, and their PRs (docs/api.md). */
   taskBranches(id: string): Promise<TaskBranch[]>;
+  /** The end of a background job's output (`id` = its tool_use_id); 404 when none was recorded or the file is gone. */
+  backgroundOutput(id: string, subworkId: string): Promise<{ offset: number; data: string; output_bytes: number; running: boolean }>;
   /** `signal` aborts the request (the daemon then stops its git work); it rejects with code `aborted`. */
   diff(id: string, q?: DiffQuery, signal?: AbortSignal): Promise<DiffResponse>;
   commits(id: string): Promise<CommitsResponse>;
@@ -532,6 +534,7 @@ export function createHttpApi(): Api {
     repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),
     interrupt: (id) => req('POST', `/api/tasks/${id}/interrupt`),
     stopActivity: (id, subworkId) => req('POST', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/stop`),
+    backgroundOutput: (id, subworkId) => req('GET', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/output`),
     runShell: (id, command) => req('POST', `/api/tasks/${id}/shell`, { command }),
     killShell: (id, runId) => req('POST', `/api/tasks/${id}/shell/${encodeURIComponent(runId)}/kill`),
     withdrawMessage: (id, seq) => req('DELETE', `/api/tasks/${id}/messages/${seq}`),

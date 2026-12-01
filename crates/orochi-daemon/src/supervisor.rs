@@ -1953,12 +1953,32 @@ impl Runner {
             }
             HarnessEvent::SubWork(ev) => {
                 let tid = self.tid().clone();
+                let follow = match &ev {
+                    orochi_core::SubWorkEvent::OutputFile { id, path } => {
+                        Some((id.clone(), path.clone()))
+                    }
+                    _ => None,
+                };
                 let changed = self
                     .state
                     .store
                     .with_subwork(&tid, |t| t.apply(ev, orochi_core::now()));
                 if changed {
                     self.state.subwork_changed(&tid).await;
+                }
+                // A background job's output file: follow it (if the tracker took it, i.e. the job
+                // is one it knows), and keep the path so the output stays readable later.
+                if let Some((id, path)) = follow {
+                    let known = self
+                        .state
+                        .store
+                        .with_subwork(&tid, |t| t.output_file(&id).is_some());
+                    if known {
+                        if let Err(e) = self.state.store.save_subwork(&tid).await {
+                            tracing::warn!(task_id = %tid, error = %e, "persist sub-work failed");
+                        }
+                        self.state.follow_background_output(tid, id, path);
+                    }
                 }
             }
             HarnessEvent::PermissionRequest {

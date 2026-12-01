@@ -567,17 +567,47 @@ impl StreamParser {
             return Vec::new();
         };
         let parent = parent_of(v);
-        blocks
-            .iter()
-            .filter(|b| b["type"] == "tool_result")
-            .map(|b| HarnessEvent::ToolResult {
-                id: b["tool_use_id"].as_str().unwrap_or_default().to_string(),
+        let bg_task = v["tool_use_result"]["backgroundTaskId"].as_str();
+        let mut out = Vec::new();
+        for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
+            let id = b["tool_use_id"].as_str().unwrap_or_default().to_string();
+            let text = content_text(&b["content"]);
+            // A background Bash's launch ack names the file its output goes to.
+            let output = match bg_task {
+                Some(task) if parent.is_none() => background_output_file(&text, task),
+                _ => None,
+            };
+            out.push(HarnessEvent::ToolResult {
+                id: id.clone(),
                 ok: !b["is_error"].as_bool().unwrap_or(false),
-                summary: crate::result_summary(&content_text(&b["content"]), SUMMARY_MAX),
+                summary: crate::result_summary(&text, SUMMARY_MAX),
                 parent: parent.clone(),
-            })
-            .collect()
+            });
+            if let Some(path) = output {
+                out.push(HarnessEvent::SubWork(SubWorkEvent::OutputFile { id, path }));
+            }
+        }
+        out
     }
+}
+
+/// The output file a background Bash launch ack names ("... Output is being written to:
+/// <path>. ..."): only an absolute path whose file name is `<task id>.output`, the task the
+/// ack is for, so nothing else is ever followed.
+fn background_output_file(ack: &str, task: &str) -> Option<std::path::PathBuf> {
+    const MARK: &str = "Output is being written to: ";
+    if task.is_empty() || !task.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let rest = &ack[ack.find(MARK)? + MARK.len()..];
+    let name = format!("{task}.output");
+    let path = std::path::PathBuf::from(&rest[..rest.find(&name)? + name.len()]);
+    let ok = path.is_absolute()
+        && path.file_name() == Some(std::ffi::OsStr::new(&name))
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+    ok.then_some(path)
 }
 
 /// The `uuid` of a main-conversation `user` / `assistant` line: an entry of the session's

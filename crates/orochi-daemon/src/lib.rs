@@ -8,6 +8,7 @@ mod attachments;
 pub mod auth;
 mod auto_title;
 mod base_branch;
+mod bg_output;
 mod branches;
 pub mod bus;
 mod ci_status;

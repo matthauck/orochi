@@ -120,6 +120,12 @@ pub enum SubWorkEvent {
         id: String,
         task_ref: String,
     },
+    /// The file a background job's output is written to, as the harness named it (claude's
+    /// launch ack). Internal: never on the wire; the daemon follows it while the job runs.
+    OutputFile {
+        id: String,
+        path: std::path::PathBuf,
+    },
 }
 
 /// Finished entries kept per kind (oldest dropped first).
@@ -136,6 +142,10 @@ pub struct SubWorkTracker {
     /// Harness handle (claude `task_id`) by `tool_use` id; internal, for `stop_task`.
     #[serde(skip)]
     task_refs: std::collections::HashMap<String, String>,
+    /// Output file of a background job by `tool_use` id (as the harness named it); internal,
+    /// kept across restarts so a finished job's output stays readable while the file exists.
+    #[serde(default)]
+    output_files: std::collections::HashMap<String, std::path::PathBuf>,
     /// Anything was ever tracked in this session (used to recognise unprompted turns that
     /// follow a background-task notification).
     #[serde(default)]
@@ -154,6 +164,11 @@ impl SubWorkTracker {
     /// The harness handle of an entry, when it reported one.
     pub fn task_ref(&self, id: &str) -> Option<&str> {
         self.task_refs.get(id).map(String::as_str)
+    }
+
+    /// The output file of a tracked background job, when the harness named one.
+    pub fn output_file(&self, id: &str) -> Option<&std::path::Path> {
+        self.output_files.get(id).map(|p| p.as_path())
     }
 
     /// Is the entry for this `tool_use` id running?
@@ -256,6 +271,12 @@ impl SubWorkTracker {
                 self.task_refs.insert(id, task_ref);
                 false
             }
+            SubWorkEvent::OutputFile { id, path } => {
+                if self.background.iter().any(|w| w.id == id) {
+                    self.output_files.insert(id, path);
+                }
+                false
+            }
             SubWorkEvent::Ended { id, status } => {
                 let Some(w) = self.find_mut(&id) else {
                     return false;
@@ -355,6 +376,7 @@ impl SubWorkTracker {
                 if drop > 0 && !w.is_running() {
                     drop -= 1;
                     self.task_refs.remove(&w.id);
+                    self.output_files.remove(&w.id);
                     false
                 } else {
                     true

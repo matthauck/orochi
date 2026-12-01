@@ -831,6 +831,8 @@ export type OrochiEvent =
     }
   | { type: 'transcript_appended'; entry: TranscriptEntry }
   | { type: 'shell_output'; task_id: string; seq: number; run_id: string; offset: number; data: string; output_bytes: number }
+  /** Live output of a running background job (`id` = its tool_use_id), read from the file claude names. */
+  | { type: 'background_output'; task_id: string; id: string; offset: number; data: string; output_bytes: number }
   | { type: 'messages_withdrawn'; task_id: string; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }>; reason: 'interrupt' | 'withdraw' | 'session_ended' }
   | { type: 'permission_requested'; permission: PendingPermission }
   | { type: 'permission_resolved'; permission_id: string; task_id: string; decision: Decision }
