@@ -176,7 +176,7 @@
       data-subwork={st.status} data-kind={b.sub} data-tool-use={u.tool_use_id}>
       <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
         <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
-        <span class="tname">{subTitle(b.sub, u.name, u.input)}</span>
+        <span class="tname" title={b.sub === 'background' && typeof inp.command === 'string' ? inp.command : undefined}>{subTitle(b.sub, u.name, u.input)}</span>
         <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', dig?.files.length ? `${dig.files.length} file${dig.files.length === 1 ? '' : 's'} changed` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
         <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
       </button>
@@ -563,7 +563,9 @@
   .tool.subw.run { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev)); }
   .tool.subw[data-subwork='done'] { border-left-color: color-mix(in srgb, var(--ok) 60%, var(--border)); }
   .tool.subw.err { border-left-color: var(--err); }
-  .tool.subw .tsum { font-family: var(--sans); font-variant-numeric: tabular-nums; }
+  .tool.subw .tsum { font-family: var(--sans); font-variant-numeric: tabular-nums; min-width: min(12em, 35%); }
+  /* One line however long the command; expand the block for all of it. */
+  .tool.subw .tname { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tool.subw.run .tstat { color: var(--accent); }
   .kid { margin: 2px 0; border-left: 2px solid var(--border); }
   .kid.err { border-left-color: var(--err); }

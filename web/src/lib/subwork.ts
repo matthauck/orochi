@@ -100,12 +100,24 @@ export function subStatusText(s: SubState, now = Date.now()): string {
   }
 }
 
-/** Block title: `Subagent: read the file` / `Running in background: sleep 20`. */
+/** Longest command or description a block title shows; the block's body has the whole thing. */
+export const SUB_TITLE_MAX = 120;
+
+/**
+ * Block title: `Subagent: read the file` / `Running in background: sleep 20`. Whitespace (a heredoc prompt's
+ * newlines) collapses to one space and the text is cut at `SUB_TITLE_MAX` characters, so a long command such as
+ * a review prompt handed to another agent's CLI stays one line.
+ */
 export function subTitle(kind: SubKind, name: string, input: unknown): string {
   const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : '');
-  if (kind === 'subagent') return `Subagent: ${str('description') || str('subagent_type') || name}`;
-  return `Running in background: ${str('command') || str('description') || name}`;
+  if (kind === 'subagent') return `Subagent: ${clip(str('description') || str('subagent_type') || name)}`;
+  return `Running in background: ${clip(str('command') || str('description') || name)}`;
+}
+
+function clip(s: string): string {
+  const one = s.replace(/\s+/g, ' ').trim();
+  return one.length > SUB_TITLE_MAX ? `${one.slice(0, SUB_TITLE_MAX - 1).trimEnd()}…` : one;
 }
 
 /** Subagents' own calls by parent id, in order. */

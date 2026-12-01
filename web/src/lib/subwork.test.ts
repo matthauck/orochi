@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isInterruptedResult, nestedByParent, parentOf, runningBackgroundWork, subKindOf, subState, subStatusText, subTitle, subworkSummary } from './subwork';
+import { isInterruptedResult, nestedByParent, parentOf, runningBackgroundWork, subKindOf, subState, subStatusText, subTitle, subworkSummary, SUB_TITLE_MAX } from './subwork';
 import type { SubWorkActivity, TranscriptEntry } from './types';
 
 type Use = Extract<TranscriptEntry, { type: 'tool_use' }>;
@@ -42,6 +42,15 @@ describe('summary and titles', () => {
   it('titles', () => {
     expect(subTitle('subagent', 'Agent', { description: 'read the file' })).toBe('Subagent: read the file');
     expect(subTitle('background', 'Bash', { command: 'sleep 20', run_in_background: true })).toBe('Running in background: sleep 20');
+  });
+  it('keeps a long command to one capped line', () => {
+    const cmd = `codex exec "$(cat <<'EOF'\nReview the diff.\n\n${'Check every change carefully. '.repeat(20)}\nEOF\n)"`;
+    const t = subTitle('background', 'Bash', { command: cmd, run_in_background: true });
+    const shown = t.slice('Running in background: '.length);
+    expect(shown).not.toMatch(/\n/);
+    expect(shown.length).toBe(SUB_TITLE_MAX);
+    expect(shown.endsWith('…')).toBe(true);
+    expect(shown.startsWith(`codex exec "$(cat <<'EOF' Review the diff. Check`)).toBe(true);
   });
 });
 
