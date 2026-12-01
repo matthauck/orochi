@@ -9,7 +9,7 @@
   import { emojiParts } from '../lib/emoji';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
-  import { decide, forkTask, killShell, openClaudeLogin, rewindTask, sendShellToComposer, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { decide, forkTask, killShell, openClaudeLogin, rewindTask, sendShellToComposer, openSubagents, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { isPoint, isRewound, rewindSummary, rewindsOf, shownWithRewinds } from '../lib/rewind';
   import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { offerSignIn } from '../lib/claudeauth';
@@ -180,6 +180,9 @@
         <span class="tsum">{[subStatusText(st, nowMs), b.sub === 'subagent' && kids.length ? `${kids.length} tool${kids.length === 1 ? '' : 's'}` : '', dig?.files.length ? `${dig.files.length} file${dig.files.length === 1 ? '' : 's'} changed` : '', st.status === 'running' ? st.currentTool : ''].filter(Boolean).join(' · ')}</span>
         <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
       </button>
+      {#if b.sub === 'subagent'}
+        <button class="openbtn" class:shift={st.status === 'running'} onclick={() => openSubagents(task.id, u.tool_use_id)} title="Follow this subagent in the side panel" aria-label="Open this subagent in the side panel"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M9.5 3v10" /></svg></button>
+      {/if}
       {#if st.status === 'running'}
         <button class="stopbtn" onclick={() => stopActivity(task.id, u.tool_use_id)} title="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}" aria-label="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}">×</button>
       {/if}
@@ -437,6 +440,7 @@
         <div class="activity" role="status" aria-live="polite" data-activity={activity.kind}>
           <span class="spin" aria-hidden="true"></span>
           <span>{activityLabel(activity, nowMs)}</span>
+          {#if task.activity?.subagents.some((w) => w.status === 'running')}<button class="link" onclick={() => openSubagents(task.id)}>Show subagents</button>{/if}
         </div>
       {/if}
     </div>
@@ -560,6 +564,13 @@
   .tool.subw.run .thead { padding-right: 30px; }
   .stopbtn { position: absolute; top: 2px; right: 4px; width: 22px; height: 22px; line-height: 1; padding: 0; border: 0; border-radius: var(--r); background: none; color: var(--fg-dim); font-size: 16px; }
   .stopbtn:hover { background: var(--ctl); color: var(--err); }
+  .openbtn { position: absolute; top: 2px; right: 4px; width: 22px; height: 22px; padding: 3px; border: 0; border-radius: var(--r); background: none; color: var(--fg-faint); }
+  .openbtn.shift { right: 28px; }
+  .openbtn:hover { background: var(--ctl); color: var(--accent); }
+  .openbtn svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; }
+  .tool.subw[data-kind='subagent'] .thead { padding-right: 30px; }
+  .tool.subw.run[data-kind='subagent'] .thead { padding-right: 56px; }
+  .activity .link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
   .tool.subw.run { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev)); }
   .tool.subw[data-subwork='done'] { border-left-color: color-mix(in srgb, var(--ok) 60%, var(--border)); }
   .tool.subw.err { border-left-color: var(--err); }

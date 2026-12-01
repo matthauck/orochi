@@ -213,6 +213,14 @@ pub enum HarnessEvent {
     Thinking {
         delta: String,
     },
+    /// A whole text or thinking block a subagent wrote (never a delta): its working prose, and
+    /// its final report. `parent` is the tool_use id of the Task/Agent call that started it.
+    /// Kept apart from `AssistantText`/`Thinking`, which are the main conversation's.
+    SubagentText {
+        parent: String,
+        text: String,
+        thinking: bool,
+    },
     ToolUse {
         id: String,
         name: String,

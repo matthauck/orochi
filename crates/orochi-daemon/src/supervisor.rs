@@ -1897,6 +1897,19 @@ impl Runner {
                     }
                 }
             }
+            // Like a subagent's tool call: appended as is, leaving the main reply alone.
+            HarnessEvent::SubagentText {
+                parent,
+                text,
+                thinking,
+            } => {
+                self.append(TranscriptKind::SubagentText {
+                    parent_tool_use_id: parent,
+                    text,
+                    thinking,
+                })
+                .await;
+            }
             HarnessEvent::ToolUse {
                 id,
                 name,

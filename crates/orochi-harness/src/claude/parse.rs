@@ -366,11 +366,22 @@ impl StreamParser {
         let Some(blocks) = v["message"]["content"].as_array() else {
             return out;
         };
-        // A subagent's own messages: only its tool calls are kept (grouped under the parent);
-        // its prose is the report that comes back as the parent's tool result.
+        // A subagent's own messages: its tool calls nest under the parent like the main
+        // conversation's; its text and thinking come as whole blocks (its nested stream_events are
+        // skipped) and stay apart from the main reply.
         let parent = parent_of(v);
         for b in blocks {
             match b["type"].as_str() {
+                Some(kind @ ("text" | "thinking")) if parent.is_some() => {
+                    let text = b[kind].as_str().unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        out.push(HarnessEvent::SubagentText {
+                            parent: parent.clone().unwrap_or_default(),
+                            text: text.to_string(),
+                            thinking: kind == "thinking",
+                        });
+                    }
+                }
                 _ if parent.is_some() && b["type"] != "tool_use" => {}
                 Some("text") if !self.partial => {
                     if let Some(t) = b["text"].as_str().filter(|t| !t.is_empty()) {

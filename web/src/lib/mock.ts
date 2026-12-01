@@ -550,13 +550,16 @@ export function createMockApi(): Api {
   put('T9', { type: 'user_message', text: 'Check how cleanly the crates are layered. Use subagents to explore in parallel and build the workspace meanwhile.', queued: false }, ago(115));
   put('T9', { type: 'assistant_text', message_id: 'm9a', text: "I'll fan out two explorers and start a build in the background.", partial: false }, ago(112));
   put('T9', { type: 'tool_use', tool_use_id: 'toolu_sub1', name: 'Agent', input: { description: 'Map public API of orochi-store', subagent_type: 'Explore', prompt: 'List the pub items of crates/orochi-store and group them by responsibility.' } }, ago(110));
+  put('T9', { type: 'subagent_text', parent_tool_use_id: 'toolu_sub1', text: 'Start from the module list, then the pub items of each.', thinking: true }, ago(109));
   put('T9', { type: 'tool_use', tool_use_id: 'n1', name: 'Glob', input: { pattern: 'crates/orochi-store/src/**/*.rs' }, parent_tool_use_id: 'toolu_sub1' }, ago(108));
   put('T9', { type: 'tool_result', tool_use_id: 'n1', ok: true, summary: '14 files', parent_tool_use_id: 'toolu_sub1' }, ago(107));
   put('T9', { type: 'tool_use', tool_use_id: 'n2', name: 'Grep', input: { pattern: 'pub fn', path: 'crates/orochi-store/src' }, parent_tool_use_id: 'toolu_sub1' }, ago(100));
   put('T9', { type: 'tool_result', tool_use_id: 'n2', ok: true, summary: '212 matches', parent_tool_use_id: 'toolu_sub1' }, ago(98));
+  put('T9', { type: 'subagent_text', parent_tool_use_id: 'toolu_sub1', text: 'orochi-store exposes `Store` with **tasks**, **sessions**, **transcript**, **permissions**, **comments** and **rules** modules.' }, ago(48));
   put('T9', { type: 'tool_use', tool_use_id: 'toolu_sub2', name: 'Agent', input: { description: 'Find callers of derive_turn', subagent_type: 'Explore', prompt: 'Find every call site of derive_turn and say which crate it is in.' } }, ago(40));
   put('T9', { type: 'tool_use', tool_use_id: 'n3', name: 'Grep', input: { pattern: 'derive_turn', path: 'crates' }, parent_tool_use_id: 'toolu_sub2' }, ago(38));
   put('T9', { type: 'tool_result', tool_use_id: 'n3', ok: true, summary: 'crates/orochi-store/src/tasks.rs:150\ncrates/orochi-core/src/turn.rs:25', parent_tool_use_id: 'toolu_sub2' }, ago(37));
+  put('T9', { type: 'subagent_text', parent_tool_use_id: 'toolu_sub2', text: 'Two hits. The store one is the real caller; reading it to confirm.' }, ago(30));
   put('T9', { type: 'tool_use', tool_use_id: 'n4', name: 'Read', input: { file_path: 'crates/orochi-store/src/tasks.rs' }, parent_tool_use_id: 'toolu_sub2' }, ago(20));
   put('T9', { type: 'tool_result', tool_use_id: 'toolu_sub1', ok: true, summary: 'orochi-store exposes Store with tasks, sessions, transcript, permissions, comments and rules modules.' }, ago(47));
   put('T9', { type: 'tool_use', tool_use_id: 'toolu_bg1', name: 'Bash', input: { command: 'cargo build --workspace', description: 'Build the workspace in the background', run_in_background: true } }, ago(35));
@@ -565,6 +568,7 @@ export function createMockApi(): Api {
   // The second subagent finishes after a while, then the background build; the turn ends last.
   setTimeout(() => {
     push('T9', { type: 'tool_result', tool_use_id: 'n4', ok: true, summary: '210 lines', parent_tool_use_id: 'toolu_sub2' });
+    push('T9', { type: 'subagent_text', parent_tool_use_id: 'toolu_sub2', text: 'derive_turn is called from orochi-store (`view_from_row`) and tested in orochi-core.' });
     push('T9', { type: 'tool_result', tool_use_id: 'toolu_sub2', ok: true, summary: 'derive_turn is called from orochi-store (view_from_row) and tested in orochi-core.' });
     const a = tasks['T9'].activity!;
     a.subagents = a.subagents.map((x) => (x.id === 'toolu_sub2' ? { ...x, status: 'done', ended_at: now(), tool_uses: 3, current_tool: null } : x));

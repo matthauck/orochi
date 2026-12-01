@@ -261,6 +261,24 @@ export function setDiffTree(on: boolean) {
   diffNav.tree = on;
   lsSet('orochi.diffTree', on ? '1' : '0');
 }
+/**
+ * The subagent panel beside a task's transcript: open for `taskId`, showing subagent `id` (the
+ * Task/Agent call's tool_use_id; null = the latest running one, else the latest).
+ */
+export const subPanel = $state({ taskId: null as string | null, id: null as string | null });
+export function openSubagents(taskId: string, id: string | null = null) {
+  subPanel.taskId = taskId;
+  subPanel.id = id;
+  if (ui.tab !== 'transcript') setTab('transcript');
+}
+export function closeSubagents() {
+  subPanel.taskId = null;
+  subPanel.id = null;
+}
+export function toggleSubagents(taskId: string) {
+  if (subPanel.taskId === taskId) closeSubagents();
+  else openSubagents(taskId);
+}
 /** Handlers of the DOM-text find (task transcript, PR overview, Rules, Repos), registered by PaneFind while it is mounted. */
 export const paneFindCtl: { step?: (dir: 1 | -1) => void } = {};
 export function openFind() {

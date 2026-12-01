@@ -435,6 +435,37 @@ fn background_subagent_and_failed_bash() {
     );
 }
 
+/// A subagent's prose (its report "ok" here) comes as `SubagentText` under the Agent call,
+/// never as the main conversation's `AssistantText`, with or without partial messages.
+#[test]
+fn subagent_text_stays_apart_from_the_main_reply() {
+    for partial in [false, true] {
+        let evs = parse("background_agent_failed_bash.jsonl", partial);
+        let sub: Vec<(&str, &str, bool)> = evs
+            .iter()
+            .filter_map(|e| match e {
+                HarnessEvent::SubagentText {
+                    parent,
+                    text,
+                    thinking,
+                } => Some((parent.as_str(), text.as_str(), *thinking)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sub,
+            vec![("toolu_01DRfGkCyj9QQFhuWwP75U38", "ok", false)],
+            "partial={partial}"
+        );
+        assert!(
+            !evs.iter().any(
+                |e| matches!(e, HarnessEvent::AssistantText { delta } if delta.trim() == "ok")
+            ),
+            "partial={partial}"
+        );
+    }
+}
+
 fn contexts(evs: &[HarnessEvent]) -> Vec<(Option<u64>, Option<u64>)> {
     evs.iter()
         .filter_map(|e| match e {

@@ -179,6 +179,8 @@ export type TranscriptEntry = EntryBase &
       }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }
+    /** A whole text (or thinking) block a subagent wrote; shown with the subagent, never in the main reply. */
+    | { type: 'subagent_text'; parent_tool_use_id: string; text: string; thinking?: boolean }
     | { type: 'tool_use'; tool_use_id: string; name: string; input: unknown; parent_tool_use_id?: string | null }
     | { type: 'tool_result'; tool_use_id: string; ok: boolean; summary: string; parent_tool_use_id?: string | null }
     | {

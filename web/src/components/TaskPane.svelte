@@ -2,13 +2,14 @@
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { safeHref } from '../lib/format';
-  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, prLabel, setTab, store, toast, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, prLabel, setTab, store, subPanel, toast, toggleSubagents, ui } from '../lib/app.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
   import { taskHeadStatus } from '../lib/headmeta';
   import UsageMeter from './UsageMeter.svelte';
   import { chipText, chipTitle, effectiveOf, modeRisk, type SettingField } from '../lib/taskSettings';
   import Transcript from './Transcript.svelte';
   import TodoPanel from './TodoPanel.svelte';
+  import SubagentPanel from './SubagentPanel.svelte';
   import DiffView from './DiffView.svelte';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
@@ -81,7 +82,10 @@
   const onPlan = $derived(!!(store.usage?.limits?.five_hour || store.usage?.limits?.seven_day));
   const limitChip = $derived(task && !task.done_at ? limitResumeText(task.limit_resume_at, store.usage?.limits, limitNow) : null);
   /** Jump to the running subagents / background tasks in the transcript. */
+  /** Subagents open the subagent panel; background jobs alone (nothing to read but their command) are scrolled to. */
   async function showSubWork() {
+    if (!task) return;
+    if (task.activity?.subagents.length) return toggleSubagents(task.id);
     if (ui.tab !== 'transcript') {
       setTab('transcript');
       await tick();
@@ -212,7 +216,7 @@
           {#if hs}<span class="stat" title={hs.detail ?? hs.label}><i class="dot d-{hs.dot}" class:live={hs.live} aria-hidden="true"></i>{hs.label}</span>{/if}
           {#if planning}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
           <span class="usageNarrow"><UsageMeter usage={task.usage} /></span>
-          {#if subSummary && !task.done_at}<button class="subchip" onclick={showSubWork} title="Running now: {subSummary}. Click to show them in the transcript." aria-label="Running now: {subSummary}. Show in transcript"><i></i>{subSummary}</button>{/if}
+          {#if subSummary && !task.done_at}<button class="subchip" class:on={subPanel.taskId === task.id} aria-pressed={subPanel.taskId === task.id} onclick={showSubWork} title="Running now: {subSummary}. Click to see what they are doing." aria-label="Running now: {subSummary}. Show subagents"><i></i>{subSummary}</button>{/if}
           {#if limitChip}<span class="limitchip" title="A usage limit stopped the agent's turn. orochi tells it to continue once the window resets (checked at least every 30 minutes). Sending a message cancels this.">{limitChip}</span>{/if}
           <span>{task.repo_name}</span>
           {#if task.branch}<span class="branch"><span class="mono" title={task.branch}>{task.branch}</span><button type="button" class="copy" class:copied={copiedBranch === task.branch} onclick={() => copyBranch(task.branch!)} title={copiedBranch === task.branch ? 'Copied' : 'Copy branch name'} aria-label={copiedBranch === task.branch ? 'Branch name copied' : 'Copy branch name'}>{#if copiedBranch === task.branch}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>{:else}<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7" /></svg>{/if}</button></span>{/if}
@@ -246,7 +250,7 @@
     </div>
     <div class="body">
       {#if ui.tab === 'transcript'}
-        {#key task.id}<div class="withTodos"><Transcript {task} /><TodoPanel {task} /></div>{/key}
+        {#key task.id}<div class="withTodos"><Transcript {task} />{#if subPanel.taskId === task.id}<SubagentPanel {task} />{:else}<TodoPanel {task} />{/if}</div>{/key}
       {:else if ui.tab === 'diff'}
         {#if task.starting === 'worktree'}
           <div class="state" role="status">Worktree is still being prepared</div>
@@ -312,6 +316,7 @@
   .subchip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); border: 0; background: var(--accent-soft); color: var(--accent); }
   .limitchip { display: inline-flex; align-items: center; font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; border-radius: var(--r-pill); background: var(--warn-soft); color: var(--warn); font-variant-numeric: tabular-nums; }
   .subchip:hover { background: color-mix(in srgb, var(--accent) 18%, var(--bg-elev)); }
+  .subchip.on { background: var(--accent); color: var(--accent-fg); }
   .subchip i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: subpulse 1.2s ease-in-out infinite; }
   @keyframes subpulse { 50% { opacity: 0.3; } }
   @media (prefers-reduced-motion: reduce) { .subchip i, .dot.live { animation: none; } }

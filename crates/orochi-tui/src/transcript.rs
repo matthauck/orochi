@@ -431,7 +431,7 @@ pub fn transcript_lines_with(
                 }
                 last_blank = false;
             }
-            // Nested calls are drawn under their parent.
+            // Nested calls are drawn under their parent; a subagent's prose is not drawn.
             TranscriptKind::ToolUse {
                 parent_tool_use_id: Some(_),
                 ..
@@ -439,7 +439,8 @@ pub fn transcript_lines_with(
             | TranscriptKind::ToolResult {
                 parent_tool_use_id: Some(_),
                 ..
-            } => {}
+            }
+            | TranscriptKind::SubagentText { .. } => {}
             TranscriptKind::ToolUse {
                 tool_use_id,
                 name,
@@ -865,7 +866,8 @@ pub fn activity_line(
     let last = entries.iter().rev().find(|e| match &e.kind {
         TranscriptKind::System { .. }
         | TranscriptKind::ShellRun(_)
-        | TranscriptKind::Rewind { .. } => false,
+        | TranscriptKind::Rewind { .. }
+        | TranscriptKind::SubagentText { .. } => false,
         TranscriptKind::ToolUse {
             parent_tool_use_id, ..
         }

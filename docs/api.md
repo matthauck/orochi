@@ -204,9 +204,15 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // arrives via `transcript_appended`), and clients stop showing the call as running. Backgrounded calls already
 // have their launch ack; their state is `TaskView.activity`.
 // A subagent's own calls carry `"parent_tool_use_id": "<tool_use_id of the Agent/Task call>"` (omitted on top-level
-// calls); clients group them under that call and must not treat them as the agent's own current tool. Subagent
-// prose is not stored (it returns as the Agent call's tool_result). For a background subagent/Bash the call's
-// tool_result is only the launch ack: use `TaskView.activity` (by `id` = `tool_use_id`) for whether it still runs.
+// calls); clients group them under that call and must not treat them as the agent's own current tool. For a
+// background subagent/Bash the call's tool_result is only the launch ack: use `TaskView.activity` (by `id` =
+// `tool_use_id`) for whether it still runs.
+{ "seq": 5, ..., "type": "subagent_text", "parent_tool_use_id": "toolu_agent", "text": "...", "thinking": true }   // additive
+// A subagent's own prose (`thinking` omitted when false) or thinking block, whole (never partial), from the harness
+// stream (not available with the tmux backend). Not part of the main conversation: clients show it with the
+// subagent and never as the agent's reply. Its last non-thinking one is the subagent's report (a foreground
+// subagent's report also returns, framed, as the Agent call's tool_result). Entries recorded before this type
+// existed have only the subagent's calls.
 { "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
 { "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
 { "seq": 7, ..., "type": "agent_status", "status": "needs_input|done|blocked|waiting", "reason": "..." }   // turn's status, see "Agent status"

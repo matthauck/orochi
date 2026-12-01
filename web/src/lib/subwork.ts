@@ -23,6 +23,7 @@ export function subKindOf(name: string, input: unknown): SubKind | null {
 
 /** Nested (subagent-made) entries carry the parent Task/Agent call's id. */
 export function parentOf(e: TranscriptEntry): string | null {
+  if (e.type === 'subagent_text') return e.parent_tool_use_id;
   return (e.type === 'tool_use' || e.type === 'tool_result') && e.parent_tool_use_id ? e.parent_tool_use_id : null;
 }
 

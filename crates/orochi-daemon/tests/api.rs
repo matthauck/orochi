@@ -3720,6 +3720,78 @@ async fn patch_task_settings_restarts_idle_session_with_new_args() {
     assert_eq!(st, 404);
 }
 
+/// A subagent's prose arriving mid-reply is its own entry under the Agent call: the main reply
+/// keeps streaming into one entry, and the subagent's text is not taken for it.
+#[tokio::test]
+async fn subagent_text_is_kept_apart_from_the_main_reply() {
+    use orochi_core::Usage;
+    let fake = FakeHarness::scripted(vec![vec![
+        HarnessEvent::ToolUse {
+            id: "toolu_agent".into(),
+            name: "Agent".into(),
+            input: json!({"description": "look", "run_in_background": true}),
+            parent: None,
+        },
+        HarnessEvent::ToolResult {
+            id: "toolu_agent".into(),
+            ok: true,
+            summary: "Async agent launched".into(),
+            parent: None,
+        },
+        HarnessEvent::AssistantText {
+            delta: "Started it. ".into(),
+        },
+        HarnessEvent::SubagentText {
+            parent: "toolu_agent".into(),
+            text: "hmm, where is it".into(),
+            thinking: true,
+        },
+        HarnessEvent::SubagentText {
+            parent: "toolu_agent".into(),
+            text: "Found it in a.txt.".into(),
+            thinking: false,
+        },
+        HarnessEvent::AssistantText {
+            delta: "Waiting for it.".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e.new_task(repo["repo"]["id"].as_str().unwrap(), "go").await;
+    let tid = t["id"].as_str().unwrap();
+    e.wait_turns(tid, 1).await;
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let entries = tr["entries"].as_array().unwrap();
+    let main: Vec<&str> = entries
+        .iter()
+        .filter(|x| x["type"] == "assistant_text")
+        .map(|x| x["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(main, vec!["Started it. Waiting for it."]);
+    let sub: Vec<(&str, &str, bool)> = entries
+        .iter()
+        .filter(|x| x["type"] == "subagent_text")
+        .map(|x| {
+            (
+                x["parent_tool_use_id"].as_str().unwrap(),
+                x["text"].as_str().unwrap(),
+                x["thinking"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sub,
+        vec![
+            ("toolu_agent", "hmm, where is it", true),
+            ("toolu_agent", "Found it in a.txt.", false),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn subwork_is_tracked_and_nested_calls_are_grouped() {
     use orochi_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus, Usage};

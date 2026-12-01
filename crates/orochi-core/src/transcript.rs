@@ -153,6 +153,15 @@ pub enum TranscriptKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
     },
+    /// A whole text (or, with `thinking`, thinking) block a subagent wrote: its working prose
+    /// and its final report. Never part of the main conversation: clients show it with the
+    /// subagent (`parent_tool_use_id` = the `Task`/`Agent` call), not in the main reply.
+    SubagentText {
+        parent_tool_use_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        thinking: bool,
+    },
     ToolUse {
         tool_use_id: String,
         name: String,
