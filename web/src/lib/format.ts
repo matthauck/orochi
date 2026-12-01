@@ -103,16 +103,49 @@ export function escapeHtml(s: string): string {
  * dropped outside code; an unclosed `<!--` stays as text, or it would hide the rest of the message.
  */
 export function renderMarkdown(src: string): string {
-  const parts = src.split(/```([^\n]*)\n([\s\S]*?)(?:```|$)/g);
-  let out = '';
-  for (let i = 0; i < parts.length; i += 3) {
-    out += blocks(dropComments(parts[i] ?? ''));
-    if (i + 2 < parts.length) {
-      out += `<pre class="code"><code>${escapeHtml(parts[i + 2])}</code></pre>`;
-    }
+  // Leading tabs count as four spaces, so tab-indented list items nest like space-indented ones.
+  const lines = src.split('\n').map((l) => l.replace(/^[ \t]+/, (ws) => ws.replace(/\t/g, '    ')));
+  // Strip comments from the prose only, a run of lines at a time, so code keeps its `<!--`.
+  const kept: string[] = [];
+  let prose: string[] = [];
+  const flushProse = () => {
+    if (prose.length) kept.push(...dropComments(prose.join('\n')).split('\n'));
+    prose = [];
+  };
+  for (let i = 0; i < lines.length; ) {
+    const end = fenceEnd(lines, i);
+    if (end === undefined) { prose.push(lines[i++]); continue; }
+    flushProse();
+    kept.push(...lines.slice(i, end));
+    i = end;
   }
-  return out;
+  flushProse();
+  return blocks(kept);
 }
+
+const FENCE = /^(\s*)(`{3,}|~{3,})(.*)$/;
+
+/**
+ * If `lines[i]` opens a code fence, the index of its closing fence (`lines.length` if it is never
+ * closed: the code runs to the end).
+ */
+function fenceClose(lines: string[], i: number): number | undefined {
+  const f = FENCE.exec(lines[i]);
+  if (!f || (f[2][0] === '`' && f[3].includes('`'))) return undefined;
+  const close = new RegExp(`^\\s*${f[2][0]}{${f[2].length},}\\s*$`);
+  let j = i + 1;
+  while (j < lines.length && !close.test(lines[j])) j++;
+  return j;
+}
+
+/** If `lines[i]` opens a code fence, the index just past the whole fenced block. */
+function fenceEnd(lines: string[], i: number): number | undefined {
+  const c = fenceClose(lines, i);
+  return c === undefined ? undefined : Math.min(c + 1, lines.length);
+}
+
+const MARKER = /^(\s*)([-*+]|\d{1,9}[.)])(\s+|$)/;
+const indentOf = (l: string) => l.length - l.trimStart().length;
 
 /** Remove closed `<!-- … -->` comments from prose, leaving inline code spans as they are. */
 function dropComments(text: string): string {
@@ -122,39 +155,52 @@ function dropComments(text: string): string {
 const isTableSep =(l: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l);
 const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 
-function blocks(text: string): string {
-  const lines = text.split('\n');
+/** A line that starts a block of its own (so it is never a lazy continuation of a list item). */
+const startsBlock = (l: string) => MARKER.test(l) || FENCE.test(l) || isHr(l) || /^\s{0,3}(#{1,6}\s|>)/.test(l);
+
+const isHr = (l: string) => /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l);
+
+/**
+ * `tight` renders paragraphs without `<p>` (the items of a list with no blank lines in it), so
+ * a tight list stays compact while a loose one gets paragraph spacing.
+ */
+function blocks(lines: string[], tight = false): string {
   let out = '';
   let para: string[] = [];
   const flush = () => {
-    if (para.length) out += `<p>${para.map(span).join('<br>')}</p>`;
+    if (para.length) {
+      const text = para.map(span).join('<br>');
+      out += tight ? text : `<p>${text}</p>`;
+    }
     para = [];
   };
   for (let i = 0; i < lines.length; ) {
     const l = lines[i];
     if (!l.trim()) { flush(); i++; continue; }
+    const fc = indentOf(l) <= 3 ? fenceClose(lines, i) : undefined;
+    if (fc !== undefined) {
+      flush();
+      const pad = indentOf(l);
+      const code = lines.slice(i + 1, fc).map((c) => c.slice(Math.min(pad, indentOf(c))));
+      out += `<pre class="code"><code>${escapeHtml(code.map((c) => c + '\n').join(''))}</code></pre>`;
+      i = fc + 1;
+      continue;
+    }
     const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
     if (h) { flush(); out += `<p class="h h${h[1].length}">${span(h[2])}</p>`; i++; continue; }
-    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out += '<hr>'; i++; continue; }
+    if (isHr(l)) { flush(); out += '<hr>'; i++; continue; }
     if (/^\s{0,3}>/.test(l)) {
       flush();
       const q: string[] = [];
       while (i < lines.length && /^\s{0,3}>/.test(lines[i])) q.push(lines[i++].replace(/^\s{0,3}>\s?/, ''));
-      out += `<blockquote>${blocks(q.join('\n'))}</blockquote>`;
+      out += `<blockquote>${blocks(q)}</blockquote>`;
       continue;
     }
-    if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
+    if (MARKER.test(l)) {
       flush();
-      const ordered = /^\s*\d/.test(l);
-      const items: string[] = [];
-      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
-        const body = lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, '');
-        const t = /^\[([ xX])\]\s+(.*)$/.exec(body);
-        items.push(t
-          ? `<li class="task"><input type="checkbox" disabled${t[1] === ' ' ? '' : ' checked'}> ${span(t[2])}</li>`
-          : `<li>${span(body)}</li>`);
-      }
-      out += `<${ordered ? 'ol' : 'ul'}>${items.join('')}</${ordered ? 'ol' : 'ul'}>`;
+      const [html, next] = list(lines, i);
+      out += html;
+      i = next;
       continue;
     }
     if (l.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
@@ -173,6 +219,72 @@ function blocks(text: string): string {
   }
   flush();
   return out;
+}
+
+/**
+ * The list starting at `lines[i]` (a marker line) as HTML, and the index just past it. An item
+ * runs on over lines indented past its marker (more text, nested lists, code blocks), blank lines
+ * followed by such lines, and unindented text right after its own text (lazy continuation). A
+ * marker at the list's indent with the same kind (bullet / number) starts the next item; a blank
+ * line between items makes the list loose. Ordered lists keep their first number.
+ */
+function list(lines: string[], i: number): [string, number] {
+  const first = MARKER.exec(lines[i]);
+  if (!first) return ['', i + 1];
+  const base = first[1].length;
+  const ordered = /\d/.test(first[2]);
+  const start = ordered ? parseInt(first[2], 10) : 1;
+  const sibling = (l: string) => {
+    const m = MARKER.exec(l);
+    return !!m && m[1].length <= base + 1 && /\d/.test(m[2]) === ordered && !isHr(l);
+  };
+  const items: string[][] = [];
+  let loose = false;
+  while (i < lines.length && sibling(lines[i])) {
+    const m = MARKER.exec(lines[i]);
+    if (!m) break;
+    // Where the item's content starts; a nested line is indented at least this far (or near it).
+    const pad = m[1].length + m[2].length + (m[3].length >= 1 && m[3].length <= 4 ? m[3].length : 1);
+    const inner = Math.min(pad, base + 2);
+    const dedent = (l: string) => l.slice(Math.min(indentOf(l), pad));
+    const body = [lines[i].slice(m[0].length)];
+    let text = body[0].trim() !== '';
+    i++;
+    while (i < lines.length) {
+      const l = lines[i];
+      if (!l.trim()) {
+        let j = i;
+        while (j < lines.length && !lines[j].trim()) j++;
+        if (j < lines.length && sibling(lines[j])) { loose = true; i = j; break; }
+        if (j >= lines.length || indentOf(lines[j]) < inner) break;
+        loose = true;
+        body.push(...lines.slice(i, j).map(() => ''));
+        i = j;
+        text = false;
+        continue;
+      }
+      if (sibling(l)) break;
+      if (indentOf(l) >= inner) {
+        const fe = fenceEnd(lines, i);
+        const end = fe ?? i + 1;
+        body.push(...lines.slice(i, end).map(dedent));
+        text = fe === undefined;
+        i = end;
+        continue;
+      }
+      if (text && !startsBlock(l)) { body.push(l.trimStart()); i++; continue; }
+      break;
+    }
+    items.push(body);
+  }
+  const lis = items.map((body) => {
+    const t = /^\[([ xX])\]\s+/.exec(body[0]);
+    if (!t) return `<li>${blocks(body, !loose)}</li>`;
+    const rest = [body[0].slice(t[0].length), ...body.slice(1)];
+    return `<li class="task"><input type="checkbox" disabled${t[1] === ' ' ? '' : ' checked'}> ${blocks(rest, !loose)}</li>`;
+  });
+  const tag = ordered ? 'ol' : 'ul';
+  return [`<${tag}${start !== 1 ? ` start="${start}"` : ''}>${lis.join('')}</${tag}>`, i];
 }
 
 /**

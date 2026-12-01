@@ -22,6 +22,35 @@ describe('renderMarkdown', () => {
     expect(html).toContain('<pre class="code"><code>let x = &lt;T&gt;;\n</code></pre>');
   });
 
+  it('nests indented bullets under a numbered item instead of numbering them', () => {
+    const src = '**My proposal**\n\n1. **A** stops\n   - first point\n   - second point\n\n2. **B** next\n   - third point\n   - fourth\n     point';
+    expect(renderMarkdown(src)).toBe(
+      '<p><strong>My proposal</strong></p><ol>' +
+        '<li><p><strong>A</strong> stops</p><ul><li>first point</li><li>second point</li></ul></li>' +
+        '<li><p><strong>B</strong> next</p><ul><li>third point</li><li>fourth<br>point</li></ul></li></ol>',
+    );
+  });
+
+  it('keeps code blocks and later paragraphs inside list items', () => {
+    const html = renderMarkdown('1. run\n   ```sh\n   make <x>\n   ```\n2. then\n\n   more about it\n3. done\n\nafter');
+    expect(html).toBe(
+      '<ol><li><p>run</p><pre class="code"><code>make &lt;x&gt;\n</code></pre></li>' +
+        '<li><p>then</p><p>more about it</p></li><li><p>done</p></li></ol><p>after</p>',
+    );
+  });
+
+  it('keeps the first number of an ordered list and splits on a change of marker kind', () => {
+    expect(renderMarkdown('4. four\n5. five')).toBe('<ol start="4"><li>four</li><li>five</li></ol>');
+    expect(renderMarkdown('1. one\n- dot')).toBe('<ol><li>one</li></ol><ul><li>dot</li></ul>');
+    expect(renderMarkdown('- a\nlazy line\n\nnext para')).toBe('<ul><li>a<br>lazy line</li></ul><p>next para</p>');
+    expect(renderMarkdown('- a\n* * *\n- b')).toBe('<ul><li>a</li></ul><hr><ul><li>b</li></ul>');
+  });
+
+  it('handles fences with tildes, longer openers and no closer', () => {
+    expect(renderMarkdown('~~~\n```\n~~~\nx')).toBe('<pre class="code"><code>```\n</code></pre><p>x</p>');
+    expect(renderMarkdown('```\nopen to the end\n~~~')).toBe('<pre class="code"><code>open to the end\n~~~\n</code></pre>');
+  });
+
   it('links only http(s) and escapes everything else', () => {
     const html = renderMarkdown('[ok](https://example.com/a?b=1&c=2) [bad](javascript:alert(1)) see https://x.dev/y.');
     expect(html).toContain('<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer nofollow">ok</a>');

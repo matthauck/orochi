@@ -510,6 +510,9 @@
   .md :global(p.h1) { font-size: var(--fs-xl); } .md :global(p.h2) { font-size: var(--fs-lg); } .md :global(p.h3), .md :global(p.h4) { font-size: var(--fs-md); }
   .md :global(ul), .md :global(ol) { margin: 0 0 0.8em; padding-left: 1.4em; }
   .md :global(li) { margin: 0.2em 0; }
+  .md :global(li > p) { margin: 0 0 0.4em; }
+  .md :global(li > ul), .md :global(li > ol) { margin: 0.2em 0 0.4em; }
+  .md :global(li > pre.code) { margin: 0.4em 0; }
   .md :global(li.task) { list-style: none; margin-left: -1.2em; }
   .md :global(code) { font-family: var(--mono); font-size: 0.84em; background: var(--ctl); border: 0; padding: 0.1em 0.4em; border-radius: var(--r-sm); }
   .md :global(pre.code) { font-size: var(--fs-code); line-height: 1.5; background: var(--bg-sunk); border: 0; border-radius: var(--r-lg); padding: var(--sp-3); overflow-x: auto; margin: 0 0 0.9em; white-space: pre; max-height: none; }
