@@ -11,7 +11,6 @@ import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { wantsArchived, applyCollapsed, buildSections, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
-import { createMockApi } from './mock';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
@@ -32,7 +31,8 @@ import type {
 
 initFromUrl();
 export const mock = isMock();
-export const api: Api = mock ? withMockLatency(createMockApi()) : createHttpApi();
+// The mock API and its demo data load only in mock mode (`?mock=1`), so they stay out of the main bundle.
+export const api: Api = mock ? withMockLatency((await import('./mock')).createMockApi()) : createHttpApi();
 
 function lsGet(k: string): string | null {
   try { return localStorage.getItem(k); } catch { return null; }
