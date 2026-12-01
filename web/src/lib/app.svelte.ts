@@ -512,12 +512,13 @@ export const diffCache = createSwr<DiffResponse>(24);
 /** PR changed files by `pr|head_sha` (a new head is a new key). */
 export const prFilesCache = createSwr<PrDiffResponse>(12);
 export const diffCacheKey = (id: string, from: string, to: string) => `${id}|${from}|${to}`;
-/** `signal` cancels the request, also for any other caller sharing it. */
+/** `signal` cancels this caller's interest; the request stops once every caller holding it has (`Swr.load`). */
 export const loadDiff = (id: string, from: string, to: string, fresh = false, signal?: AbortSignal) =>
   diffCache.load(diffCacheKey(id, from, to), (s) => api.diff(id, { from, to }, s), { fresh, signal });
 export const prFilesKey = (ref: PrRef, headSha: string) => `${prKey(ref)}|${headSha}`;
-export const loadPrFiles = (ref: PrRef, headSha: string) =>
-  prFilesCache.load(prFilesKey(ref, headSha), () => api.prDiff(ref));
+/** `signal` as for `loadDiff`. */
+export const loadPrFiles = (ref: PrRef, headSha: string, signal?: AbortSignal) =>
+  prFilesCache.load(prFilesKey(ref, headSha), (s) => api.prDiff(ref, s), { signal });
 
 const taskInflight = new Map<string, Promise<void>>();
 const taskRevalidatedAt: Record<string, number> = {};

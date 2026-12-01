@@ -293,7 +293,7 @@ export interface Api {
   /** Re-fetch one PR from the forge now. */
   prRefresh(ref: PrRef): Promise<PrDetailView>;
   /** Changed files with patches, in the task-diff shape. */
-  prDiff(ref: PrRef): Promise<PrDiffResponse>;
+  prDiff(ref: PrRef, signal?: AbortSignal): Promise<PrDiffResponse>;
   /** Drop my (or one of my teams') review request on the forge. */
   prRemoveReviewRequest(ref: PrRef, body: RemoveReviewRequestBody): Promise<PrView>;
   prSnooze(ref: PrRef, body: SnoozeBody): Promise<PrView>;
@@ -572,7 +572,7 @@ export function createHttpApi(): Api {
     prSeen: (r) => req('POST', `${prPath(r)}/seen`),
     prUnseen: (r) => req('DELETE', `${prPath(r)}/seen`),
     prRefresh: (r) => req('POST', `${prPath(r)}/refresh`),
-    prDiff: (r) => req('GET', `${prPath(r)}/diff`),
+    prDiff: (r, signal) => req('GET', `${prPath(r)}/diff`, undefined, signal),
     prRemoveReviewRequest: (r, b) => req('POST', `${prPath(r)}/review-request/remove`, b),
     prSnooze: (r, b) => req('POST', `${prPath(r)}/snooze`, b),
     prUnsnooze: (r) => req('DELETE', `${prPath(r)}/snooze`),

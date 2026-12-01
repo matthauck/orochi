@@ -20,25 +20,50 @@
   let loading = $state(!cached);
   let q = $state('');
   let seq = 0;
+  /** Aborts the request in flight: on Cancel, when a newer one replaces it, and on leaving the view. */
+  let inflight: AbortController | null = null;
+  /** The user cancelled loading the files. */
+  let cancelled = $state(false);
+  let retries = $state(0);
+  $effect(() => () => inflight?.abort());
 
   const key = $derived(prKey(ref));
+
+  /** Stop waiting on a slow forge; the daemon drops its request too. */
+  function cancelLoad() {
+    if (!loading || !inflight) return;
+    inflight.abort();
+    inflight = null;
+    seq++;
+    loading = false;
+    cancelled = true;
+    data = null; // not the previous head's files as if they were this one's
+  }
 
   // Fetch when the PR or its head commit changes.
   $effect(() => {
     key;
+    retries;
     const sha = headSha;
     const my = ++seq;
+    const prev = inflight;
+    inflight = null;
+    untrack(() => (cancelled = false));
     // Keyed by head sha, so a cached list is exact for that commit: show it at once and skip the request.
     const hit = prFilesCache.peek(prFilesKey(ref, sha));
     if (hit) {
+      prev?.abort();
       data = hit; error = null; loading = false;
       return;
     }
     loading = true;
-    loadPrFiles(ref, sha).then(
-      (d) => { if (my === seq) { data = d; error = null; loading = false; } },
-      (e) => { if (my === seq) { error = errMsg(e); loading = false; } },
+    const ctl = (inflight = new AbortController());
+    const done = () => { if (inflight === ctl) inflight = null; };
+    loadPrFiles(ref, sha, ctl.signal).then(
+      (d) => { if (my === seq) { done(); data = d; error = null; loading = false; } },
+      (e) => { if (my === seq) { done(); error = errMsg(e); loading = false; } },
     );
+    prev?.abort(); // after starting this one, so a request they share carries on
   });
 
   // ---- viewed state, persisted per PR; a file's change signature invalidates it ----
@@ -218,8 +243,10 @@
 {/snippet}
 
 <div class="files" data-pr-files bind:this={root} style:--diff-sticky-top={diffNav.find.open ? 'calc(var(--pr-sticky, 0px) + 40px)' : undefined}>
-  {#if loading && !data}
-    <div class="state">Loading changed files…</div>
+  {#if cancelled && !data}
+    <div class="state">Stopped loading the changed files. <button class="link" onclick={() => { cancelled = false; retries++; }}>Load them</button></div>
+  {:else if loading && !data}
+    <div class="state">Loading changed files…<span class="late"> <button class="link" onclick={cancelLoad} title="Stop waiting for the forge">Cancel</button></span></div>
   {:else if error}
     <div class="state err">Could not load the diff: {error}</div>
   {:else if data}
@@ -227,6 +254,7 @@
       <strong>{data.stats.files} file{data.stats.files === 1 ? '' : 's'}</strong>
       <span class="a mono">+{data.stats.additions}</span> <span class="d mono">−{data.stats.deletions}</span>
       <span class="dim">{viewedCount}/{data.files.length} viewed</span>
+      {#if loading}<span class="dim late">Loading new head… <button class="link" onclick={cancelLoad} title="Stop waiting for the forge">Cancel</button></span>{/if}
       <input class="q" type="text" placeholder="Filter files" bind:value={q} />
       <button class="ghost hide-sm" onclick={() => markAll(true)} title="Mark the listed files viewed">Mark viewed</button>
       <button class="ghost hide-sm" onclick={() => markAll(false)}>Unmark</button>
@@ -262,6 +290,10 @@
   .files { padding-top: 6px; }
   .state { padding: 22px 4px; color: var(--fg-dim); }
   .state.err { color: var(--err); }
+  .link { border: 0; background: transparent; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
+  /* Fast loads finish before Cancel shows, so it doesn't flash. */
+  .late { animation: late 0s 600ms both; }
+  @keyframes late { from { visibility: hidden; } }
   .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: var(--fs-sm); }
   .q { flex: 1; min-width: 120px; max-width: 260px; }
   .warn { background: var(--warn-soft); border: 0; color: var(--warn); border-radius: var(--r); padding: 5px 10px; margin-bottom: 8px; font-size: var(--fs-sm); }
