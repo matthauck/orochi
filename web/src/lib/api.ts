@@ -265,7 +265,8 @@ export interface Api {
   turns(id: string): Promise<TurnRecord[]>;
   /** Branches the task's worktree has had checked out, and their PRs (docs/api.md). */
   taskBranches(id: string): Promise<TaskBranch[]>;
-  diff(id: string, q?: DiffQuery): Promise<DiffResponse>;
+  /** `signal` aborts the request (the daemon then stops its git work); it rejects with code `aborted`. */
+  diff(id: string, q?: DiffQuery, signal?: AbortSignal): Promise<DiffResponse>;
   commits(id: string): Promise<CommitsResponse>;
   /** Lines of one file on a diff side (expand context). */
   fileLines(id: string, q: FileLinesQuery): Promise<{ lines: string[]; total: number }>;
@@ -414,7 +415,7 @@ async function reqRaw<T = unknown>(method: string, path: string, body?: Blob): P
   return res as Response & { json(): Promise<T> };
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {};
   const tok = getToken();
   if (tok) headers['Authorization'] = `Bearer ${tok}`;
@@ -425,8 +426,10 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   } catch (e) {
+    if (signal?.aborted) throw new ApiError(0, 'aborted', 'cancelled');
     throw new ApiError(0, 'network', e instanceof Error ? e.message : 'network error');
   }
   if (!res.ok) {
@@ -552,10 +555,10 @@ export function createHttpApi(): Api {
     turns: (id) => req('GET', `/api/tasks/${id}/turns`),
     taskBranches: (id) => req('GET', `/api/tasks/${id}/branches`),
     fileLines: (id, q) => req('GET', `/api/tasks/${id}/file${qs({ path: q.path, rev: q.rev, start: q.start, end: q.end })}`),
-    diff: (id, q = {}) => {
+    diff: (id, q = {}, signal) => {
       const extra = (q.paths ?? []).map((p) => `&path=${encodeURIComponent(p)}`).join('');
       const base = qs({ from: q.from, to: q.to });
-      return req('GET', `/api/tasks/${id}/diff${base || (extra ? '?' : '')}${base ? extra : extra.slice(1)}`);
+      return req('GET', `/api/tasks/${id}/diff${base || (extra ? '?' : '')}${base ? extra : extra.slice(1)}`, undefined, signal);
     },
     commits: (id) => req('GET', `/api/tasks/${id}/commits`),
     usage: () => req('GET', '/api/usage'),

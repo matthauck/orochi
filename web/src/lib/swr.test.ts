@@ -47,4 +47,59 @@ describe('createSwr', () => {
     expect(s.peek('T1|a')).toBeUndefined();
     expect(s.peek('T2|a')).toBe(2);
   });
+
+  /** A loader that settles only when told to, or rejects when its signal aborts (like `fetch`). */
+  const pending = () => {
+    const seen: AbortSignal[] = [];
+    let resolve: (v: number) => void = () => {};
+    const loader = (sig: AbortSignal) =>
+      new Promise<number>((res, rej) => {
+        seen.push(sig);
+        resolve = res;
+        sig.addEventListener('abort', () => rej(new Error('aborted')));
+      });
+    return { seen, loader, resolve: (v: number) => resolve(v) };
+  };
+
+  it('aborts the request when its only caller cancels, and the next load starts afresh', async () => {
+    const s = createSwr<number>(3);
+    const l = pending();
+    const ctl = new AbortController();
+    const p = s.load('k', l.loader, { signal: ctl.signal });
+    ctl.abort();
+    await expect(p).rejects.toThrow('aborted');
+    expect(l.seen[0].aborted).toBe(true);
+    // Not joined to the aborted request.
+    expect(await s.load('k', async () => 5)).toBe(5);
+    expect(s.peek('k')).toBe(5);
+  });
+
+  it('keeps a shared request going while another caller still holds it', async () => {
+    const s = createSwr<number>(3);
+    const l = pending();
+    const a = new AbortController();
+    const b = new AbortController();
+    const pa = s.load('k', l.loader, { signal: a.signal });
+    const pb = s.load('k', l.loader, { signal: b.signal });
+    expect(pb).toBe(pa);
+    a.abort();
+    expect(l.seen[0].aborted).toBe(false);
+    l.resolve(3);
+    expect(await pb).toBe(3);
+    expect(s.peek('k')).toBe(3);
+  });
+
+  it('aborts a shared request once every signalled caller cancels', async () => {
+    const s = createSwr<number>(3);
+    const l = pending();
+    const a = new AbortController();
+    const b = new AbortController();
+    const p = s.load('k', l.loader, { signal: a.signal });
+    void s.load('k', l.loader, { signal: b.signal });
+    a.abort();
+    b.abort();
+    await expect(p).rejects.toThrow('aborted');
+    expect(l.seen).toHaveLength(1);
+    expect(l.seen[0].aborted).toBe(true);
+  });
 });

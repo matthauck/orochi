@@ -512,8 +512,9 @@ export const diffCache = createSwr<DiffResponse>(24);
 /** PR changed files by `pr|head_sha` (a new head is a new key). */
 export const prFilesCache = createSwr<PrDiffResponse>(12);
 export const diffCacheKey = (id: string, from: string, to: string) => `${id}|${from}|${to}`;
-export const loadDiff = (id: string, from: string, to: string, fresh = false) =>
-  diffCache.load(diffCacheKey(id, from, to), () => api.diff(id, { from, to }), { fresh });
+/** `signal` cancels the request, also for any other caller sharing it. */
+export const loadDiff = (id: string, from: string, to: string, fresh = false, signal?: AbortSignal) =>
+  diffCache.load(diffCacheKey(id, from, to), (s) => api.diff(id, { from, to }, s), { fresh, signal });
 export const prFilesKey = (ref: PrRef, headSha: string) => `${prKey(ref)}|${headSha}`;
 export const loadPrFiles = (ref: PrRef, headSha: string) =>
   prFilesCache.load(prFilesKey(ref, headSha), () => api.prDiff(ref));

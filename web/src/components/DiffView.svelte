@@ -97,8 +97,8 @@
     const files = u.whole.files.filter((f) => !u.hidden.has(f.path)).map((f) => (!showFull[f.path] && u.inc.get(f.path)) || f);
     return { ...u.whole, files, stats: sumStats(files) };
   }
-  async function loadUnviewed(id: string, fresh: boolean): Promise<Uv> {
-    const whole = await loadDiff(id, 'base', 'live', fresh);
+  async function loadUnviewed(id: string, fresh: boolean, signal: AbortSignal): Promise<Uv> {
+    const whole = await loadDiff(id, 'base', 'live', fresh, signal);
     const m = untrack(() => ({ ...marks }));
     const plan = unviewedPlan(whole.files, m);
     const since = new Map<string, number>();
@@ -107,7 +107,7 @@
       [...groupBySince(plan.changed)].map(async ([t, paths]) => {
         if (t === null) return;
         try {
-          const r = await api.diff(id, { from: `turn:${t}`, to: 'live', paths });
+          const r = await api.diff(id, { from: `turn:${t}`, to: 'live', paths }, signal);
           for (const f of r.files) if (paths.includes(f.path)) { inc.set(f.path, f); since.set(f.path, t); }
         } catch { /* snapshot gone: show those files in full */ }
       }),
@@ -150,11 +150,36 @@
   let lastKey = '';
   let prevVersion = -1;
   let prevBase: string | null = null;
+  /** Aborts the request in flight: on Cancel, when a newer request replaces it, and on leaving the view. */
+  let inflight: AbortController | null = null;
+  /** The user cancelled loading this view. */
+  let cancelled = $state(false);
+  let retries = $state(0);
+  $effect(() => () => inflight?.abort());
+
+  /** Stop loading a diff that takes too long (e.g. a far-off base): the daemon stops its git work too. */
+  function cancelLoad() {
+    if (!loading || !inflight) return;
+    inflight.abort();
+    inflight = null;
+    reqSeq++;
+    lastKey = ''; // the same view can be asked for again
+    loading = false;
+    cancelled = true;
+    // Don't leave the previous view's diff on screen as if it were this one.
+    data = null;
+    ui.diffFiles = [];
+  }
+  function retryLoad() {
+    cancelled = false;
+    retries++;
+  }
 
   $effect(() => {
     const { from, to } = refs;
     const unviewed = ui.diff.mode === 'unviewed';
     version; // refetch on DiffChanged / turn_snapshotted while live
+    retries;
     const id = task.id;
     // A new base branch (or the base commit it gives) changes every diff from `base`.
     const baseKey = `${task.base_branch ?? ''}|${task.base_commit ?? ''}`;
@@ -165,6 +190,11 @@
     if (key === lastKey) return;
     lastKey = key;
     const my = ++reqSeq;
+    // The request this one replaces is aborted once this one has started (so one they share carries on):
+    // e.g. a base picked by mistake, then the right one.
+    const prev = inflight;
+    const ctl = (inflight = new AbortController());
+    untrack(() => (cancelled = false));
     // Stale-while-revalidate: show a cached diff at once, then refresh it. Snapshot-to-snapshot views never change.
     const hit = unviewed ? null : diffCache.peek(diffCacheKey(id, from, to));
     const immutable = isImmutable(from, to);
@@ -179,24 +209,31 @@
       if (hit) apply(hit);
       else loading = true;
     });
-    if (hit && immutable) return;
+    if (hit && immutable) {
+      prev?.abort();
+      inflight = null;
+      return;
+    }
     // A version bump means the data changed: don't join a request that started before it.
     const changed = (prevVersion !== -1 && prevVersion !== version) || baseMoved;
     prevVersion = version;
     const load: Promise<DiffResponse> = unviewed
-      ? loadUnviewed(id, changed).then((u) => {
+      ? loadUnviewed(id, changed, ctl.signal).then((u) => {
           if (my === reqSeq) uv = u;
           return compose(u);
         })
-      : loadDiff(id, from, to, changed);
+      : loadDiff(id, from, to, changed, ctl.signal);
+    prev?.abort();
     load.then(
       (d) => {
         if (my !== reqSeq) return;
+        if (inflight === ctl) inflight = null;
         apply(d);
         if (from === 'base' && to === 'live' && !unviewed) wholeLoaded = true;
       },
       (e) => {
         if (my !== reqSeq) return;
+        if (inflight === ctl) inflight = null;
         lastKey = ''; // allow retry
         loading = false;
         if (hit) return; // keep showing the cached diff when only the revalidation failed
@@ -787,6 +824,9 @@
     {#if resolvedCount > 0}
       <button class="ghost" class:on={ui.showResolved} aria-pressed={ui.showResolved} onclick={toggleShowResolved} title="Resolved comments are one-line stubs by default">{ui.showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})</button>
     {/if}
+    {#if loading && data}
+      <span class="stale late" role="status">Loading… <button class="link" onclick={cancelLoad} title="Stop computing this diff">Cancel</button></span>
+    {/if}
     {#if stale}
       <span class="stale" role="status">Agent changed files ·
         {#if editing}<span class="dim">refresh after commenting</span>{:else}<button class="link" onclick={() => (frozen = false)}>Refresh</button>{/if}</span>
@@ -811,8 +851,10 @@
     <div class="scroll" data-scroll bind:this={scroller} bind:clientWidth={width} onscroll={onScroll} onmousedown={onDown} onmouseover={onOver} class:dragging={!!dragFrom && !!diffSel.select}>
       {#if error}
         <div class="msg err">{error}</div>
+      {:else if cancelled && !data}
+        <div class="msg">Stopped loading this diff. <button class="link" onclick={retryLoad}>Load it</button></div>
       {:else if !data}
-        <div class="msg">Loading diff…</div>
+        <div class="msg">Loading diff…{#if loading}<span class="late"> <button class="link" onclick={cancelLoad} title="Stop computing this diff">Cancel</button></span>{/if}</div>
       {:else if data.files.length === 0 && data.no_worktree}
         <div class="msg">No worktree yet. The agent is reading at the clone root and takes a worktree (EnterWorktree) when it starts changing files.</div>
       {:else if data.files.length === 0 && ui.diff.mode === 'unviewed' && uv?.hidden.size}
@@ -865,6 +907,10 @@
   .scroll { flex: 1; min-width: 0; overflow: auto; padding: 0 12px 12px; }
   .scroll::before { content: ''; display: block; height: 12px; }
   .msg { color: var(--fg-dim); padding: 30px; text-align: center; }
+  .msg .link { border: 0; background: transparent; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
+  /* Fast loads finish before Cancel shows, so it doesn't flash. */
+  .late { animation: late 0s 600ms both; }
+  @keyframes late { from { visibility: hidden; } }
   .msg.err { color: var(--err); }
   @media (max-width: 800px) {
     .hide-sm { display: none; }
