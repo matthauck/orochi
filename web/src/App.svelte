@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { closeFind, closePane, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { editProfiles, hostApp, hostProfile } from './lib/host';
   import { activeScopes, bindings, inDomFindView, REGISTRY, shortLabel } from './lib/commands';
@@ -83,6 +83,13 @@
     return true;
   }
 
+  /** A modal was up when the current key event started (it may have closed itself by now). Registered here,
+   * before any child mounts, so it runs ahead of the dialogs' own capture listeners that close on Esc. */
+  let modalAtKeydown = false;
+  const onKeydownCapture = () => (modalAtKeydown = modalOpen());
+  window.addEventListener('keydown', onKeydownCapture, true);
+  onDestroy(() => window.removeEventListener('keydown', onKeydownCapture, true));
+
   function onKeydown(e: KeyboardEvent) {
     const key = normalizeKey(e);
     if (!key) return;
@@ -117,6 +124,13 @@
         // modals handle their own esc; help closes here
         if (ui.help) { ui.help = false; e.preventDefault(); }
       }
+      if (key === 'esc') doubleEsc.reset();
+      return;
+    }
+    // An Esc something else used (a modal closing itself, a menu or find bar it closed) or a held-down
+    // Esc repeating does nothing more here, and never counts toward the double-Esc interrupt.
+    if (key === 'esc' && (modalAtKeydown || e.defaultPrevented || e.repeat)) {
+      doubleEsc.reset();
       return;
     }
     if (isTyping(e.target)) return;

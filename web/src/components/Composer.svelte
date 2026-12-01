@@ -310,7 +310,8 @@
       // Running: the first Esc interrupts (held messages and, if the agent said nothing yet, the
       // last prompt come back into the box); the next one, or Esc while idle, leaves the box.
       e.stopPropagation();
-      if (e.isComposing) return;
+      // A held-down Esc (e.g. one that closed a dialog and kept repeating into the box) never interrupts.
+      if (e.isComposing || e.repeat) return;
       if (running && !interruptSent) interruptOnce();
       else el?.blur();
     } else if ((e.key === '[' || e.code === 'BracketLeft') && e.ctrlKey && !e.metaKey && !e.altKey) {
