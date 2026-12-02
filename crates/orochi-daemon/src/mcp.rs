@@ -5,6 +5,8 @@
 //! (`POST /internal/comment-reply`); it writes only to orochi's own state.
 //! `set_status` reports the end-of-turn verdict (`POST /internal/status`).
 //! `ci_status` reports (and can wait for) the CI result of the task's PR (`POST /internal/ci-status`).
+//! `spawn_task` starts another task in the session's repo (`POST /internal/spawn-task`); it
+//! is not pre-allowed, so each call asks the user.
 //! `todo_write` keeps the agent's task list (headless Claude sessions have no TodoWrite). It
 //! only checks and acknowledges the list: clients read it from the call in the transcript.
 
@@ -36,6 +38,11 @@ pub trait Approver: Send + Sync {
     /// Read (`args` = `{}`) or replace (`{text, revision}`) the user's rules for the repo.
     async fn repo_rules(&self, _args: Value) -> Result<Value, String> {
         Err("repo rules are not available here".into())
+    }
+    /// Start another task in the session's repo:
+    /// `args` = `{prompt, title?, model?, effort?}`.
+    async fn spawn_task(&self, _args: Value) -> Result<Value, String> {
+        Err("spawn_task is not available here".into())
     }
 }
 
@@ -73,6 +80,22 @@ fn set_base_branch_schema() -> Value {
         "inputSchema": {"type": "object", "properties": {
             "branch": {"type": "string", "description": "A branch of origin (or a local one), e.g. `feature/parser`; omit to go back to the PR's base / the default branch"}
         }}
+    })
+}
+
+/// MCP tool name for starting another task (asks permission).
+pub const SPAWN_TASK_TOOL: &str = "spawn_task";
+
+fn spawn_task_schema() -> Value {
+    json!({
+        "name": SPAWN_TASK_TOOL,
+        "description": "Start a new, separate orochi task (its own Claude session) in this repository, to work on something in parallel with you. Use it only when the user asks you to hand work off or split it up. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot message it or read its results afterwards, so make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode. The user is asked to approve each call. Returns the new task's id and title.",
+        "inputSchema": {"type": "object", "properties": {
+            "prompt": {"type": "string", "description": "The new task's first message: complete instructions, since it does not see this conversation"},
+            "title": {"type": "string", "description": "Short title for the task list (default: generated from the prompt)"},
+            "model": {"type": "string", "description": "Model for the new session, e.g. `sonnet` (default: the configured default)"},
+            "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (default: the configured default)"}
+        }, "required": ["prompt"]}
     })
 }
 
@@ -222,6 +245,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(set_base_branch_schema());
             tools.push(get_repo_rules_schema());
             tools.push(set_repo_rules_schema());
+            tools.push(spawn_task_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -296,6 +320,32 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     }
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("repo rules: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == SPAWN_TASK_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let has_prompt = args
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| !p.trim().is_empty());
+                let res = if has_prompt {
+                    approver.spawn_task(args).await
+                } else {
+                    Err("`prompt` (the new task's first message) is required".to_string())
+                };
+                let result = match res {
+                    Ok(v) => {
+                        let text =
+                            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string());
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("task not started: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -499,6 +549,16 @@ impl Approver for HttpApprover {
         };
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/repo-rules", Value::Object(body))
+            .await
+    }
+
+    async fn spawn_task(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/spawn-task", Value::Object(body))
             .await
     }
 }
@@ -1063,6 +1123,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawn_task_needs_a_prompt_and_is_not_preallowed() {
+        let m = mock(Ok(json!({})));
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"spawn_task","arguments":{"prompt":" "}}});
+        let r = handle_message(&call, &m).await.unwrap();
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("`prompt`"), "{text}");
+        assert!(!orochi_harness::claude::PREALLOWED_TOOLS.contains(&"mcp__orochi__spawn_task"));
+    }
+
+    #[tokio::test]
     async fn tools_list_has_approve() {
         let m = mock(Ok(json!({})));
         let r = handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), &m)
@@ -1079,7 +1151,8 @@ mod tests {
                 "todo_write",
                 "set_base_branch",
                 "get_repo_rules",
-                "set_repo_rules"
+                "set_repo_rules",
+                "spawn_task"
             ]
         );
         assert_eq!(tools[0]["name"], "approve");

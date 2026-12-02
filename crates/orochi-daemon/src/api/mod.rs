@@ -310,6 +310,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/ci-status", post(internal::ci_status))
         .route("/internal/base-branch", post(internal::base_branch))
         .route("/internal/repo-rules", post(internal::repo_rules))
+        .route("/internal/spawn-task", post(internal::spawn_task))
         .route("/internal/drain", get(internal::drain))
         .route("/api/{*rest}", any(api_not_found))
         // Inner of the two: runs after `require_token` has set the `Caller`.

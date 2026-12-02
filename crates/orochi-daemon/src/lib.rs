@@ -41,6 +41,7 @@ pub mod rule_engine;
 pub mod rules;
 mod shell;
 mod snapshots;
+mod spawn;
 pub mod ssh_agent;
 pub mod state;
 pub mod stop_hook;

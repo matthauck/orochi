@@ -2617,6 +2617,85 @@ async fn base_branch_is_picked_by_me_or_the_agent_and_drives_the_diff() {
 }
 
 #[tokio::test]
+async fn an_agent_spawns_a_task_in_its_repo_with_its_own_permission_mode() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "parent", "permission_mode": "plan"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let parent = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&parent, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(parent.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let spawn = |body: Value| {
+        e.http
+            .post(format!("{}/internal/spawn-task", e.base))
+            .bearer_auth(e.state.agent_token())
+            .json(&body)
+            .send()
+    };
+
+    // A blank prompt is refused.
+    let r = spawn(json!({"session_id": session.id, "prompt": "  "}))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+
+    // The agent cannot pick a more permissive mode: an extra key is ignored.
+    let r = spawn(
+        json!({"session_id": session.id, "prompt": "do the other thing",
+                         "title": "other thing", "model": "haiku",
+                         "permission_mode": "bypassPermissions"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status(), 201);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["permission_mode"], "plan", "{v}");
+    let child = v["task_id"].as_str().unwrap().to_string();
+    assert_ne!(child, parent);
+
+    let c = e.task(&child).await;
+    assert_eq!(c["repo_id"], rid.as_str(), "{c}");
+    assert_eq!(c["title"], "other thing", "{c}");
+    assert_eq!(c["permission_mode"], "plan", "{c}");
+    assert_eq!(c["model"], "haiku", "{c}");
+    e.wait_turns(&child, 1).await;
+    let users = transcript_users(&e, &child).await;
+    assert_eq!(users[0]["text"], "do the other thing", "{users:?}");
+    let (_, tr) = e.get(&format!("/api/tasks/{child}/transcript")).await;
+    assert!(
+        tr["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["type"] == "system" && x["text"].as_str().unwrap_or("").contains(&parent)),
+        "{tr}"
+    );
+    let audit = e.store.list_audit(Some("task_spawned"), 10).await.unwrap();
+    assert_eq!(audit.len(), 1);
+
+    // Done tasks cannot start others.
+    let (st, v) = e
+        .post(&format!("/api/tasks/{parent}/done"), json!({}))
+        .await;
+    assert!(st == 200 || st == 204, "{st} {v}");
+    let r = spawn(json!({"session_id": session.id, "prompt": "more"}))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+}
+
+#[tokio::test]
 async fn retention_sweep_prunes_old_snapshots_and_forge_events_only() {
     let e = setup().await;
     let repo = e.add_repo().await;

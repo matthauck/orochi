@@ -189,6 +189,16 @@ pub async fn repo_rules(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResul
     Ok(Json(out))
 }
 
+/// `POST /internal/spawn-task` (`spawn_task` MCP tool): start another task in the session's repo
+/// with the session's permission mode. `201` with `{task_id, title, permission_mode, message}`.
+pub async fn spawn_task(
+    State(s): State<Arc<AppState>>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let req: crate::spawn::SpawnTaskReq = parse_body(&body)?;
+    Ok((StatusCode::CREATED, Json(s.spawn_task(req).await?)))
+}
+
 #[derive(Deserialize)]
 struct SnapReq {
     task_id: String,
