@@ -4,7 +4,7 @@ import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
   api, cancelEditor, currentTask, openClaudeLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
-  findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, openAgent, closeAgent, setSubTreeAuto, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
+  findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, isWatched, setPrWatch, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
@@ -291,7 +291,7 @@ export const COMMANDS: Command[] = [
   },
   {
     id: 'task.subagent_tree', title: "Show / hide this task's subagents in the list", label: 'Subagent tree', category: 'Task',
-    when: () => hasTask() && !!currentTask()?.activity?.subagents.length,
+    when: () => { const t = currentTask(); return !!t && listedSubagents(t).length > 0; },
     run: () => { const t = currentTask(); if (t) { toggleSubTree(t); toast(subTreeOpen(t) ? 'Subagents shown in the list' : 'Subagents hidden in the list'); } },
   },
   {
@@ -328,6 +328,7 @@ export const COMMANDS: Command[] = [
   { id: 'task.unarchive', title: 'Unarchive task', label: 'Unarchive', category: 'Task', when: () => !!targetTask()?.archived_at, run: () => void unarchiveTask(targetTask()!.id) },
   { id: 'task.delete', title: 'Delete task permanently…', category: 'Task', when: () => { const t = targetTask(); return !!t && !!t.done_at; }, run: () => void requestDelete(targetTask()!.id) },
   { id: 'view.subagentsAuto', title: 'View: expand running subagents in the task list (on / off)', category: 'View', run: () => setSubTreeAuto(!subTree.auto) },
+  { id: 'view.subagentsDone', title: 'View: show finished subagents in the task list (on / off)', category: 'View', run: () => setSubTreeDone(!subTree.done) },
   { id: 'view.showArchived', title: 'View: show archived tasks', category: 'View', run: () => { toggleShowArchived(); toast(ui.showArchived ? 'Showing archived tasks' : 'Hiding archived tasks'); } },
   { id: 'theme.dark', title: 'View: theme dark', category: 'View', run: () => setTheme('dark') },
   { id: 'theme.light', title: 'View: theme light', category: 'View', run: () => setTheme('light') },

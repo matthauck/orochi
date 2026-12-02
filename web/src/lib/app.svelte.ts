@@ -27,7 +27,7 @@ import { queuedOf, refreshAfter, snapBackPrompt } from './interrupt';
 import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, TaskDeleteSummary, TaskView,
+  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, SubWork, TaskDeleteSummary, TaskView,
 } from './types';
 
 initFromUrl();
@@ -288,7 +288,21 @@ export function closeAgent() {
  * The subagent tree under task rows in the list: tasks the user expanded or collapsed (this session),
  * else expanded while a subagent runs when `subTree.auto` is on (remembered per browser).
  */
-export const subTree = $state({ auto: lsGet('orochi.subTreeAuto') !== '0', open: {} as Record<string, boolean> });
+export const subTree = $state({
+  auto: lsGet('orochi.subTreeAuto') !== '0',
+  /** List finished subagents too (else only running ones, and the one open in the pane). */
+  done: lsGet('orochi.subTreeDone') === '1',
+  open: {} as Record<string, boolean>,
+});
+/** The subagents of a task the list shows under its row. */
+export function listedSubagents(t: Pick<TaskView, 'id' | 'activity'>): SubWork[] {
+  return (t.activity?.subagents ?? []).filter((w) => subTree.done || w.status === 'running' || (ui.taskId === t.id && ui.agent === w.id));
+}
+export function setSubTreeDone(on: boolean) {
+  subTree.done = on;
+  lsSet('orochi.subTreeDone', on ? '1' : '0');
+  toast(on ? 'Finished subagents show in the task list' : 'Only running subagents show in the task list');
+}
 export function subTreeOpen(t: Pick<TaskView, 'id' | 'activity'>): boolean {
   // One of its subagents is in the pane: keep its row in sight after it finishes.
   if (subTree.open[t.id] === undefined && ui.taskId === t.id && ui.agent) return true;

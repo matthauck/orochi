@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, unarchiveTask, subTreeOpen, toggleSubTree,
+    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
   } from '../lib/app.svelte';
   import SubagentTree from './SubagentTree.svelte';
   import { swipeRow } from '../lib/swipe';
@@ -344,6 +344,7 @@
             {#if ui.listMode === 'tasks'}
               <label class="mi"><input type="checkbox" checked={ui.groupRepo.tasks} onchange={toggleGroupByRepo} /> Group by repo</label>
             {/if}
+            <label class="mi"><input type="checkbox" checked={subTree.done} onchange={() => setSubTreeDone(!subTree.done)} /> Show finished subagents</label>
           {/if}
           <div class="sep"></div>
           <button class="tip" onclick={moreInPalette}>More in <kbd>⌘K</kbd>: type “view:”</button>
@@ -414,7 +415,7 @@
         {@const sig = signalOf(it)}
         {@const sess = it.pr ? prSessionBadge(it.prView, store.tasks) : null}
         {@const isOpen = isOpenRow(it, route)}
-        {@const subs = it.task?.activity?.subagents.length ? it.task : null}
+        {@const subs = it.task && listedSubagents(it.task).length ? it.task : null}
         {@const subsOpen = !!subs && subTreeOpen(subs)}
         <div class="rw">
         <button class="row" data-listrow class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}

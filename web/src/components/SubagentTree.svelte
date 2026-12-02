@@ -1,14 +1,14 @@
 <script lang="ts">
   // A task's subagents under its row in the list (when expanded): a tree, each row opening that
   // subagent's conversation in the pane (`#/task/<id>/agent/<tool_use_id>`).
-  import { openAgent, store, ui } from '../lib/app.svelte';
+  import { listedSubagents, openAgent, store, ui } from '../lib/app.svelte';
   import { formatSeconds } from '../lib/activity';
   import { subagentTree } from '../lib/subagents';
   import type { SubWork, TaskView } from '../lib/types';
 
   let { task }: { task: TaskView } = $props();
 
-  const rows = $derived(subagentTree(task.activity, store.transcripts[task.id]));
+  const rows = $derived(subagentTree({ subagents: listedSubagents(task), background: [] }, store.transcripts[task.id]));
   const running = $derived(rows.some((r) => r.w.status === 'running'));
 
   let nowMs = $state(Date.now());
