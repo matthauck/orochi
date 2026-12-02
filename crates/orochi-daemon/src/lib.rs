@@ -2,6 +2,7 @@
 //! `orochi mcp-approve` MCP server implementation.
 
 pub mod agent_rules;
+mod agent_tasks;
 pub mod api;
 mod archive;
 mod attachments;
@@ -41,7 +42,6 @@ pub mod rule_engine;
 pub mod rules;
 mod shell;
 mod snapshots;
-mod spawn;
 pub mod ssh_agent;
 pub mod state;
 pub mod stop_hook;

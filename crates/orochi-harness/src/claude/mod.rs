@@ -36,13 +36,17 @@ pub const APPROVE_TOOL: &str = "mcp__orochi__approve";
 /// `set_base_branch` picks the branch the task's diff is against and `get_repo_rules` reads the
 /// user's per-repo rules; they write only to orochi's own state (or nothing at all), so they
 /// never raise a permission prompt, even in the read-only review/triage permission modes.
-/// `set_repo_rules` is not here: rules reach every later session, so a write asks.
-pub const PREALLOWED_TOOLS: [&str; 5] = [
+/// `archive_task` is here for the opposite reason: the daemon asks the user before every
+/// archive itself, so Claude's own prompt (or `auto`'s classifier) would only add a second one.
+/// `set_repo_rules` is not here: rules reach every later session, so a write asks. Nor is
+/// `spawn_task`: it starts a new agent.
+pub const PREALLOWED_TOOLS: [&str; 6] = [
     "mcp__orochi__comment_reply",
     "mcp__orochi__ci_status",
     "mcp__orochi__todo_write",
     "mcp__orochi__set_base_branch",
     "mcp__orochi__get_repo_rules",
+    "mcp__orochi__archive_task",
 ];
 
 #[derive(Debug, Clone)]

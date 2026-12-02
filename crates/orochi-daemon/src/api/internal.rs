@@ -195,8 +195,15 @@ pub async fn spawn_task(
     State(s): State<Arc<AppState>>,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let req: crate::spawn::SpawnTaskReq = parse_body(&body)?;
+    let req: crate::agent_tasks::SpawnTaskReq = parse_body(&body)?;
     Ok((StatusCode::CREATED, Json(s.spawn_task(req).await?)))
+}
+
+/// `POST /internal/archive-task` (`archive_task` MCP tool): archive another task of the
+/// session's repo. With `force` the request is held until the user decides (`403` if denied).
+pub async fn archive_task(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: crate::agent_tasks::ArchiveTaskReq = parse_body(&body)?;
+    Ok(Json(s.agent_archive_task(req).await?))
 }
 
 #[derive(Deserialize)]

@@ -2696,6 +2696,130 @@ async fn an_agent_spawns_a_task_in_its_repo_with_its_own_permission_mode() {
 }
 
 #[tokio::test]
+async fn an_agent_archives_a_task_of_its_repo_and_forcing_asks_me() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let caller = e.new_task(&rid, "orchestrator").await;
+    let caller = caller["id"].as_str().unwrap().to_string();
+    e.wait_turns(&caller, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(caller.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let archive = |body: Value| {
+        let (http, base, token) = (e.http.clone(), e.base.clone(), e.state.agent_token());
+        async move {
+            let r = http
+                .post(format!("{base}/internal/archive-task"))
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let st = r.status().as_u16();
+            (st, r.json::<Value>().await.unwrap())
+        }
+    };
+
+    // Not itself, not an unknown task.
+    let (st, _) = archive(json!({"session_id": session.id, "task_id": caller})).await;
+    assert_eq!(st, 400);
+    let (st, _) = archive(json!({"session_id": session.id, "task_id": "nope"})).await;
+    assert_eq!(st, 404);
+
+    // Even a clean task is archived only once I allow it; a denial leaves it alone.
+    let clean = e.new_task(&rid, "clean").await;
+    let clean = clean["id"].as_str().unwrap().to_string();
+    e.wait_turns(&clean, 1).await;
+    let plain = json!({"session_id": session.id, "task_id": clean});
+    let pending = tokio::spawn(archive(plain.clone()));
+    let pid = wait_permission(&e).await;
+    let (_, perms) = e.get("/api/permissions").await;
+    assert_eq!(perms[0]["tool"], "archive_task", "{perms}");
+    e.post(
+        &format!("/api/permissions/{pid}"),
+        json!({"decision": "deny"}),
+    )
+    .await;
+    let (st, _) = pending.await.unwrap();
+    assert_eq!(st, 403);
+    assert!(e.task(&clean).await["archived_at"].is_null());
+    let pending = tokio::spawn(archive(plain));
+    let pid = wait_permission(&e).await;
+    e.post(
+        &format!("/api/permissions/{pid}"),
+        json!({"decision": "allow"}),
+    )
+    .await;
+    let (st, v) = pending.await.unwrap();
+    assert_eq!(st, 200, "{v}");
+    assert!(e.task(&clean).await["archived_at"].is_string());
+
+    // Unsaved work refuses a plain archive before asking me.
+    let dirty = e.new_task(&rid, "dirty").await;
+    let dirty_id = dirty["id"].as_str().unwrap().to_string();
+    e.wait_turns(&dirty_id, 1).await;
+    let slot = e.slot_path(&rid, &dirty).await;
+    std::fs::write(slot.join("wip.txt"), "unsaved").unwrap();
+    let (st, _) = archive(json!({"session_id": session.id, "task_id": dirty_id})).await;
+    assert_eq!(st, 409);
+    let (_, perms) = e.get("/api/permissions").await;
+    assert_eq!(perms.as_array().unwrap().len(), 0, "{perms}");
+
+    // `force` asks me; a denial leaves the task alone.
+    let force = json!({"session_id": session.id, "task_id": dirty_id, "force": true});
+    let pending = tokio::spawn(archive(force.clone()));
+    let pid = wait_permission(&e).await;
+    let (_, perms) = e.get("/api/permissions").await;
+    assert_eq!(
+        perms[0]["tool"], "archive_task (force: discard unsaved work)",
+        "{perms}"
+    );
+    e.post(
+        &format!("/api/permissions/{pid}"),
+        json!({"decision": "deny"}),
+    )
+    .await;
+    let (st, _) = pending.await.unwrap();
+    assert_eq!(st, 403);
+    assert!(e.task(&dirty_id).await["archived_at"].is_null());
+    assert!(slot.join("wip.txt").exists());
+
+    // Allowed, it discards the work and archives.
+    let pending = tokio::spawn(archive(force));
+    let pid = wait_permission(&e).await;
+    e.post(
+        &format!("/api/permissions/{pid}"),
+        json!({"decision": "allow"}),
+    )
+    .await;
+    let (st, v) = pending.await.unwrap();
+    assert_eq!(st, 200, "{v}");
+    assert!(e.task(&dirty_id).await["archived_at"].is_string());
+    let audit = e
+        .store
+        .list_audit(Some("task_archived_by_agent"), 10)
+        .await
+        .unwrap();
+    assert_eq!(audit.len(), 2);
+}
+
+/// The id of the first pending permission, once there is one.
+async fn wait_permission(e: &Env) -> String {
+    for _ in 0..200 {
+        let (_, list) = e.get("/api/permissions").await;
+        if let Some(p) = list.as_array().and_then(|a| a.first()) {
+            return p["id"].as_str().unwrap().to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no pending permission");
+}
+
+#[tokio::test]
 async fn retention_sweep_prunes_old_snapshots_and_forge_events_only() {
     let e = setup().await;
     let repo = e.add_repo().await;

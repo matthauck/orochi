@@ -44,6 +44,10 @@ pub trait Approver: Send + Sync {
     async fn spawn_task(&self, _args: Value) -> Result<Value, String> {
         Err("spawn_task is not available here".into())
     }
+    /// Archive another task of the session's repo: `args` = `{task_id, force?}`.
+    async fn archive_task(&self, _args: Value) -> Result<Value, String> {
+        Err("archive_task is not available here".into())
+    }
 }
 
 /// MCP tool name for reading the user's per-repo agent rules (pre-allowed).
@@ -96,6 +100,21 @@ fn spawn_task_schema() -> Value {
             "model": {"type": "string", "description": "Model for the new session, e.g. `sonnet` (default: the configured default)"},
             "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (default: the configured default)"}
         }, "required": ["prompt"]}
+    })
+}
+
+/// MCP tool name for archiving another task (pre-allowed in Claude: the daemon asks the user
+/// before every archive itself, in every permission mode).
+pub const ARCHIVE_TASK_TOOL: &str = "archive_task";
+
+fn archive_task_schema() -> Value {
+    json!({
+        "name": ARCHIVE_TASK_TOOL,
+        "description": "Archive another orochi task of this repository: stops that task's agent (even mid-turn), frees its worktree and hides it from the user's task list. Use it only on a task you started yourself with spawn_task, once its work is merged or the user has said it is no longer needed; never on a task the user started, unless they ask you to. The user is asked to approve every archive, and can unarchive the task later. It is refused when the task's worktree has unsaved work (uncommitted or unpushed changes). `force: true` discards that work for good (the user's approval says so): use it only when the user has told you the work can go. You cannot archive your own task.",
+        "inputSchema": {"type": "object", "properties": {
+            "task_id": {"type": "string", "description": "The task's id (as spawn_task returned it)"},
+            "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (asks the user; default false)"}
+        }, "required": ["task_id"]}
     })
 }
 
@@ -246,6 +265,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(get_repo_rules_schema());
             tools.push(set_repo_rules_schema());
             tools.push(spawn_task_schema());
+            tools.push(archive_task_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -346,6 +366,34 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     }
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("task not started: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == ARCHIVE_TASK_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let has_id = args
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !t.trim().is_empty());
+                let res = if has_id {
+                    approver.archive_task(args).await
+                } else {
+                    Err("`task_id` is required".to_string())
+                };
+                let result = match res {
+                    Ok(v) => {
+                        let text = v
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| v.to_string(), str::to_string);
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("task not archived: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -560,6 +608,21 @@ impl Approver for HttpApprover {
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/spawn-task", Value::Object(body))
             .await
+    }
+
+    async fn archive_task(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        // The daemon holds the request until the user approves, which may take hours.
+        self.post_internal_for(
+            "/internal/archive-task",
+            Value::Object(body),
+            std::time::Duration::from_secs(7 * 24 * 3600),
+        )
+        .await
     }
 }
 
@@ -1152,7 +1215,8 @@ mod tests {
                 "set_base_branch",
                 "get_repo_rules",
                 "set_repo_rules",
-                "spawn_task"
+                "spawn_task",
+                "archive_task"
             ]
         );
         assert_eq!(tools[0]["name"], "approve");
@@ -1282,6 +1346,12 @@ mod tests {
         assert!(allowed.contains(&"mcp__orochi__comment_reply"));
         // `approve` itself must never be on the allowlist.
         assert!(!allowed.contains(&"mcp__orochi__approve"));
+        // Starting a task goes through Claude's permission flow; archiving is asked by the
+        // daemon under names the pre-allow does not cover.
+        assert!(!allowed.contains(&"mcp__orochi__spawn_task"));
+        assert!(allowed.contains(&"mcp__orochi__archive_task"));
+        assert!(!allowed.contains(&crate::agent_tasks::ARCHIVE_PERMISSION));
+        assert!(!allowed.contains(&crate::agent_tasks::FORCE_ARCHIVE_PERMISSION));
     }
 
     #[tokio::test]
