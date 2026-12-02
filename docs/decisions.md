@@ -39,6 +39,7 @@ One line each; add new ones at the bottom with a date.
 - **Archive and delete**: `tasks.archived_at` (migration 0007). Archive is the one finishing step (migration 0012 folded `done` into it): it finishes a not-done task (409 on unsaved work unless `force`) and then hides it; `/done` is a deprecated alias. Delete removes the task and its owned rows, snapshot refs, and the local branch only if fully pushed/merged per the last-fetched remote-tracking refs; audit log, rule firings and usage stay as history. Retention may auto-archive (`archive_done_after_days`, off by default), never auto-delete.
 - **Config additions** (orochi-core): `permission_modes` (per task kind; review/triage defaulted to `plan` until every kind moved to the global default `auto`), `snapshot_retention_days` (default 7).
 - **Hook/MCP wiring**: the daemon passes `OROCHI_DAEMON_URL`, `OROCHI_SOCKET` in each session's env, and the agent token path only as `--token-file` on the hook and MCP commands; the `orochi` binary used for `mcp-approve`/`snapshot` is `$OROCHI_BIN` or the daemon's own executable.
+- **`GH_HOST`**: each session (and the task's `!` commands) gets `GH_HOST` set to the repo's forge host, or the remote URL's host when no forge is attached (none for local remotes), overriding the user's own. `gh` infers the host from the checkout's remote, but `gh api`, `gh search` and `gh` run outside the checkout default to github.com, which tripped agents up on GHE repos. The forge's host wins so a remote using an SSH alias still gets the real host.
 
 ## orochi-forge (2026-11-05)
 

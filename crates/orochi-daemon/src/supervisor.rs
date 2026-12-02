@@ -263,9 +263,13 @@ impl AppState {
         spec.effort = effort;
         // The clone's WorktreeCreate hook tells orochi sessions apart from plain `claude` runs
         // by OROCHI_SESSION_ID; (re)install it so the session's cwd always has it.
-        if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
-            self.install_clone_hooks(&repo, cwd);
-        }
+        let gh_host = match self.store.get_repo(&task.repo_id).await {
+            Ok(repo) => {
+                self.install_clone_hooks(&repo, cwd);
+                gh_host(&self.config(), &repo)
+            }
+            Err(_) => None,
+        };
         spec.base_env = self.user_env.get().await;
         spec.env = vec![
             ("OROCHI_SESSION_ID".into(), session.id.as_str().to_string()),
@@ -275,6 +279,11 @@ impl AppState {
                 self.info.socket_path.display().to_string(),
             ),
         ];
+        // `gh api`, `gh search` and `gh` outside a checkout default to github.com; point them
+        // at the repo's host. Overrides a GH_HOST in the user's environment.
+        if let Some(host) = gh_host {
+            spec.env.push(("GH_HOST".into(), host));
+        }
         // `[ssh_agent]`: the task's own agent socket replaces the user's agent.
         if let Some(sock) = self.ssh_agent_socket(&task.id).await {
             spec.env
@@ -2531,5 +2540,68 @@ impl Runner {
                     .await;
             }
         }
+    }
+}
+
+/// `GH_HOST` for `repo`'s agent sessions and `!` commands: its forge's host when one is
+/// attached (the remote may name an SSH alias), else the remote URL's host. `None` for local
+/// remotes and URLs that do not parse.
+pub(crate) fn gh_host(cfg: &orochi_core::Config, repo: &orochi_core::Repo) -> Option<String> {
+    if let Some(f) = repo
+        .forge_id
+        .as_deref()
+        .and_then(|id| cfg.forges.iter().find(|f| f.id == id))
+    {
+        return Some(f.host.clone());
+    }
+    let spec = orochi_git::parse_remote_url(&repo.remote_url).ok()?;
+    (spec.host != "local").then_some(spec.host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gh_host;
+    use orochi_core::config::ForgeConfig;
+    use orochi_core::{Config, Repo, RepoId};
+
+    fn repo(url: &str, forge: Option<&str>) -> Repo {
+        Repo {
+            id: RepoId::new(),
+            name: "r".into(),
+            full_name: None,
+            root_path: "/x".into(),
+            bare_path: "/x/.bare".into(),
+            remote_url: url.into(),
+            default_branch: "main".into(),
+            forge_id: forge.map(Into::into),
+            pool_size: 1,
+            created_at: orochi_core::now(),
+            clone: None,
+        }
+    }
+
+    #[test]
+    fn gh_host_from_forge_then_remote() {
+        let mut cfg = Config::default();
+        cfg.forges.push(ForgeConfig {
+            id: "ghe".into(),
+            host: "ghe.example.com".into(),
+            ..ForgeConfig::default()
+        });
+        let host = |url, forge| gh_host(&cfg, &repo(url, forge));
+        // The forge's host wins over an SSH alias in the remote.
+        assert_eq!(
+            host("git@work-gh:o/r.git", Some("ghe")).as_deref(),
+            Some("ghe.example.com")
+        );
+        assert_eq!(
+            host("https://GHE.example.com/o/r", None).as_deref(),
+            Some("ghe.example.com")
+        );
+        assert_eq!(
+            host("git@github.com:o/r.git", Some("gone")).as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(host("/srv/git/r.git", None), None);
     }
 }

@@ -60,7 +60,7 @@ fn spawn_shell(
     command: &str,
     cwd: &Path,
     base_env: Option<&[(String, String)]>,
-    agent_sock: Option<&Path>,
+    env: &[(String, String)],
 ) -> std::io::Result<(tokio::process::Child, tokio::net::unix::pipe::Receiver)> {
     let (tx, rx) = tokio::net::unix::pipe::pipe()?;
     let out = tx.into_blocking_fd()?;
@@ -77,10 +77,8 @@ fn spawn_shell(
         .stderr(Stdio::from(err))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("SUDO_ASKPASS")
-        .kill_on_drop(true);
-    if let Some(sock) = agent_sock {
-        cmd.env("SSH_AUTH_SOCK", sock);
-    }
+        .kill_on_drop(true)
+        .envs(env.iter().map(|(k, v)| (k, v)));
     // SAFETY: setsid(2) is async-signal-safe and touches no memory of the parent.
     unsafe {
         cmd.pre_exec(|| {
@@ -205,11 +203,19 @@ impl AppState {
         };
         let this = self.clone();
         let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
-        // `[ssh_agent]`: the task's agent socket, as its agent session has.
-        let agent_sock = self.ssh_agent_socket(task_id).await;
+        // As its agent session has: `[ssh_agent]`'s task socket and GH_HOST.
+        let mut env = Vec::new();
+        if let Some(sock) = self.ssh_agent_socket(task_id).await {
+            env.push(("SSH_AUTH_SOCK".to_string(), sock.display().to_string()));
+        }
+        if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
+            if let Some(host) = crate::supervisor::gh_host(&self.config(), &repo) {
+                env.push(("GH_HOST".to_string(), host));
+            }
+        }
         tokio::spawn(async move {
             let run_id = live.run.run_id.clone();
-            this.drive_shell(live, cwd, timeout, stop_rx, pgid, agent_sock)
+            this.drive_shell(live, cwd, timeout, stop_rx, pgid, env)
                 .await;
             lock(&this.shell_runs).remove(&run_id);
             drop(done_tx);
@@ -224,7 +230,7 @@ impl AppState {
         timeout: Duration,
         mut stop_rx: watch::Receiver<bool>,
         pgid: Arc<AtomicI32>,
-        agent_sock: Option<PathBuf>,
+        env: Vec<(String, String)>,
     ) {
         let shell = self.user_env.shell();
         let base = self.user_env.get().await;
@@ -233,7 +239,7 @@ impl AppState {
             &live.run.command,
             &cwd,
             base.as_deref().map(|v| &v[..]),
-            agent_sock.as_deref(),
+            &env,
         );
         let (mut child, mut rd) = match spawned {
             Ok(x) => x,
