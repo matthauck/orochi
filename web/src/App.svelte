@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { closeFind, closePane, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
+  import { closeAgent, closeFind, closePane, diffNav, dismissToast, mock, store, openPalette, saveToken, setListHidden, setListW, startNewTask, startSync, ui, toast } from './lib/app.svelte';
   import { editProfiles, hostApp, hostProfile } from './lib/host';
   import { activeScopes, bindings, inDomFindView, REGISTRY, shortLabel } from './lib/commands';
   import { isTextFieldCtrlKey } from './lib/lineedit';
@@ -150,6 +150,14 @@
       cancelPending();
       doubleEsc.reset();
       e.preventDefault();
+      return;
+    }
+    // Esc in a subagent's view goes back to its task, and never counts toward the interrupt (backing
+    // out of a nested subagent with Esc Esc must not stop the agent).
+    if (key === 'esc' && ui.agent && ui.tab === 'transcript' && ui.focus === 'pane') {
+      doubleEsc.reset();
+      e.preventDefault();
+      closeAgent();
       return;
     }
     if (key === 'esc') {

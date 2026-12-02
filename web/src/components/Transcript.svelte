@@ -9,7 +9,7 @@
   import { emojiParts } from '../lib/emoji';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
-  import { decide, forkTask, killShell, openClaudeLogin, rewindTask, sendShellToComposer, openSubagents, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { decide, forkTask, killShell, openClaudeLogin, rewindTask, sendShellToComposer, openAgent, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { isPoint, isRewound, rewindSummary, rewindsOf, shownWithRewinds } from '../lib/rewind';
   import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { offerSignIn } from '../lib/claudeauth';
@@ -27,6 +27,7 @@
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
   import { isSetStatusTool, statusCall, statusChip, type StatusChip } from '../lib/agentstatus';
   import { buildBlocks, resultsById, type Block } from '../lib/transcriptblocks';
+  import { subagentEntries } from '../lib/subagents';
   import { statsText, turnEnds } from '../lib/turnlabel';
   import { KIDS_SHOWN, editPreview, subDigest, visibleKids, type EditPreview } from '../lib/editpreview';
 
@@ -35,9 +36,14 @@
     return { comment_id: String(i.comment_id ?? ''), body: String(i.body ?? ''), resolve: i.resolve === true };
   };
 
-  let { task }: { task: TaskView } = $props();
+  /**
+   * `agent`: show one subagent's conversation instead (its Agent call's `tool_use_id`), read-only:
+   * no composer, rewind, fork or turn links (`subagentEntries`).
+   */
+  let { task, agent = null }: { task: TaskView; agent?: string | null } = $props();
 
-  const entries = $derived(store.transcripts[task.id] ?? []);
+  const all = $derived(store.transcripts[task.id] ?? []);
+  const entries = $derived(agent ? subagentEntries(all, agent) : all);
 
   const results = $derived(resultsById(entries));
   const nested = $derived(nestedByParent(entries));
@@ -62,7 +68,7 @@
   }
 
   // Where each turn ends (its snapshot time), for a "Turn N · 4 files +30 −5" link to that turn's diff.
-  const turnList = $derived(store.turns[task.id] ?? []);
+  const turnList = $derived(agent ? [] : (store.turns[task.id] ?? []));
   const turnByN = $derived(new Map(turnList.map((t) => [t.n, t])));
   // Block times, kept non-decreasing (a held set_status chip is older than the text above it).
   const blockTimes = $derived.by(() => {
@@ -80,7 +86,8 @@
   }
 
   // Live indicator: "Thinking…" / "Running <tool>…" with an elapsed counter, ticking once a second.
-  const activity = $derived(activityOf(task.agent_state, entries, task.activity));
+  // A subagent's own state shows in the strip above it (TaskPane), not as the task's activity line.
+  const activity = $derived(agent ? ({ kind: 'none' } as const) : activityOf(task.agent_state, entries, task.activity));
   // Sub-work blocks show an elapsed time too, so keep ticking while any is running.
   const subRunning = $derived(runningSubWork(task.activity).length > 0 || blocks.some((b) => b.kind === 'tool' && b.sub && !b.result));
   let nowMs = $state(Date.now());
@@ -183,7 +190,7 @@
         <span class="tstat">{#if st.status === 'running'}<span class="spin"></span>{:else if st.status === 'done'}✓{:else if st.status === 'failed'}✗ failed{:else}■ stopped{/if}</span>
       </button>
       {#if b.sub === 'subagent'}
-        <button class="openbtn" class:shift={st.status === 'running'} onclick={() => openSubagents(task.id, u.tool_use_id)} title="Follow this subagent in the side panel" aria-label="Open this subagent in the side panel"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M9.5 3v10" /></svg></button>
+        <button class="openbtn" class:shift={st.status === 'running'} onclick={() => openAgent(task.id, u.tool_use_id)} title="Open this subagent's conversation" aria-label="Open this subagent's conversation"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5h-2.5v9h9v-2.5M9 3.5h3.5v3.5M12.5 3.5 7.5 8.5" /></svg></button>
       {/if}
       {#if st.status === 'running'}
         <button class="stopbtn" onclick={() => stopActivity(task.id, u.tool_use_id)} title="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}" aria-label="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}">×</button>
@@ -297,7 +304,7 @@
           {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
           {/if}
           <time>{clockTime(e.ts)}</time>
-          {#if isPoint(e)}<span class="pmenu"><OverflowMenu items={pointMenu(e.seq)} label="Rewind or fork from before this message" /></span>{/if}
+          {#if !agent && isPoint(e)}<span class="pmenu"><OverflowMenu items={pointMenu(e.seq)} label="Rewind or fork from before this message" /></span>{/if}
         </div>
       </div>
     {:else if e.type === 'rewind'}
@@ -426,14 +433,16 @@
 <div class="wrap">
   <div class="scroll" data-scroll bind:this={scroller} onscroll={onScroll} onwheel={release}>
     <div class="col">
-      {#if entries.length === 0}<div class="empty">No messages yet. The agent's first reply will appear here.</div>{/if}
+      {#if entries.length === 0}<div class="empty">{agent ? 'Nothing recorded for this subagent yet.' : "No messages yet. The agent's first reply will appear here."}</div>{/if}
       {#each blocks as b, bi (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
         {@const bseq = b.kind === 'tool' ? b.use.seq : b.e.seq}
         {#if shownWithRewinds(bseq, rewinds, rewindOpen)}
           {#if isRewound(bseq, rewinds)}<div class="rwd">{@render blockView(b, bi)}</div>{:else}{@render blockView(b, bi)}{/if}
         {/if}
       {/each}
-      {#if task.starting}
+      {#if agent}
+        <!-- read-only: TaskPane's strip has its state and Stop -->
+      {:else if task.starting}
         <div class="activity" role="status" aria-live="polite" data-activity="starting">
           <span class="spin" aria-hidden="true"></span>
           <span>{startingLabel(task.starting)}</span>
@@ -442,13 +451,15 @@
         <div class="activity" role="status" aria-live="polite" data-activity={activity.kind}>
           <span class="spin" aria-hidden="true"></span>
           <span>{activityLabel(activity, nowMs)}</span>
-          {#if task.activity?.subagents.some((w) => w.status === 'running')}<button class="link" onclick={() => openSubagents(task.id)}>Show subagents</button>{/if}
+          {#if task.activity?.subagents.some((w) => w.status === 'running')}<button class="link" onclick={() => openAgent(task.id)}>Open subagent</button>{/if}
         </div>
       {/if}
     </div>
   </div>
-  <LimitResumeBar {task} />
-  <Composer {task} />
+  {#if !agent}
+    <LimitResumeBar {task} />
+    <Composer {task} />
+  {/if}
 </div>
 
 <style>

@@ -21,7 +21,8 @@ import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from '
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
 import { reviewRequestActions } from './reviewrequest';
-import { runningBackgroundWork } from './subwork';
+import { parentOf, runningBackgroundWork } from './subwork';
+import { subagentUse } from './subagents';
 import { queuedOf, refreshAfter, snapBackPrompt } from './interrupt';
 import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
@@ -122,6 +123,8 @@ export const ui = $state({
   /** `last_seen` of a PR as it was just before opening marked it seen: comments newer than this are "new". */
   prSeenBefore: {} as Record<string, string | null>,
   tab: 'transcript' as Tab,
+  /** The subagent shown in the transcript tab instead of the task's own conversation (route `/agent/<id>`). */
+  agent: null as string | null,
   focus: 'list' as 'list' | 'pane',
   mobilePane: false,
   palette: { open: false, scope: 'all' as PaletteScope, query: '' },
@@ -262,22 +265,43 @@ export function setDiffTree(on: boolean) {
   lsSet('orochi.diffTree', on ? '1' : '0');
 }
 /**
- * The subagent panel beside a task's transcript: open for `taskId`, showing subagent `id` (the
- * Task/Agent call's tool_use_id; null = the latest running one, else the latest).
+ * Open subagent `id` of a task in the pane (its Agent call's tool_use_id; route
+ * `#/task/<id>/agent/<id>`). Without one: the latest running subagent, else the latest.
  */
-export const subPanel = $state({ taskId: null as string | null, id: null as string | null });
-export function openSubagents(taskId: string, id: string | null = null) {
-  subPanel.taskId = taskId;
-  subPanel.id = id;
-  if (ui.tab !== 'transcript') setTab('transcript');
+export function openAgent(taskId: string, id?: string | null) {
+  const subs = store.tasks[taskId]?.activity?.subagents ?? [];
+  const latest = (l: typeof subs) => l.reduce<(typeof subs)[number] | null>((m, w) => (!m || w.started_at > m.started_at ? w : m), null);
+  const pick = id ?? latest(subs.filter((w) => w.status === 'running'))?.id ?? latest(subs)?.id;
+  if (!pick) return;
+  navigate({ kind: 'task', id: taskId, tab: 'transcript', agent: pick });
 }
-export function closeSubagents() {
-  subPanel.taskId = null;
-  subPanel.id = null;
+/** Back from a subagent to its task's transcript (or to the subagent that started it). */
+export function closeAgent() {
+  if (!ui.taskId) return;
+  // A nested subagent goes back to the one that started it.
+  const use = ui.agent ? subagentUse(store.transcripts[ui.taskId] ?? [], ui.agent) : null;
+  const up = use ? parentOf(use) : null;
+  navigate({ kind: 'task', id: ui.taskId, tab: 'transcript', ...(up ? { agent: up } : {}) });
 }
-export function toggleSubagents(taskId: string) {
-  if (subPanel.taskId === taskId) closeSubagents();
-  else openSubagents(taskId);
+
+/**
+ * The subagent tree under task rows in the list: tasks the user expanded or collapsed (this session),
+ * else expanded while a subagent runs when `subTree.auto` is on (remembered per browser).
+ */
+export const subTree = $state({ auto: lsGet('orochi.subTreeAuto') !== '0', open: {} as Record<string, boolean> });
+export function subTreeOpen(t: Pick<TaskView, 'id' | 'activity'>): boolean {
+  // One of its subagents is in the pane: keep its row in sight after it finishes.
+  if (subTree.open[t.id] === undefined && ui.taskId === t.id && ui.agent) return true;
+  return subTree.open[t.id] ?? (subTree.auto && !!t.activity?.subagents.some((w) => w.status === 'running'));
+}
+export function toggleSubTree(t: Pick<TaskView, 'id' | 'activity'>) {
+  subTree.open[t.id] = !subTreeOpen(t);
+}
+export function setSubTreeAuto(on: boolean) {
+  subTree.auto = on;
+  subTree.open = {};
+  lsSet('orochi.subTreeAuto', on ? '1' : '0');
+  toast(on ? 'Running subagents show under their task' : 'Subagents show under a task only when you expand it');
 }
 /** Handlers of the DOM-text find (task transcript, PR overview, Rules, Repos), registered by PaneFind while it is mounted. */
 export const paneFindCtl: { step?: (dir: 1 | -1) => void } = {};
@@ -804,7 +828,7 @@ export function currentRoute(): Route {
   if (ui.reposOpen) return { kind: 'repos' };
   if (ui.forgeOpen) return { kind: 'forge' };
   if (ui.prRef) return { kind: 'pr', ref: ui.prRef };
-  if (ui.taskId) return { kind: 'task', id: ui.taskId, tab: ui.tab };
+  if (ui.taskId) return { kind: 'task', id: ui.taskId, tab: ui.tab, ...(ui.agent && ui.tab === 'transcript' ? { agent: ui.agent } : {}) };
   return { kind: 'none' };
 }
 export const paneOpen = () => currentRoute().kind !== 'none';
@@ -821,7 +845,8 @@ function onHashChange() {
   const r = parseHash(location.hash);
   const cur = currentRoute();
   if (r.kind === 'task' && cur.kind === 'task' && r.id === cur.id) {
-    ui.tab = r.tab ?? 'transcript'; // Back/forward between the task's tabs
+    ui.tab = r.tab ?? 'transcript'; // Back/forward between the task's tabs (and its subagents)
+    ui.agent = r.agent ?? null;
     return;
   }
   if (routeEquals(r, cur) || (r.kind === 'inbox' && cur.kind === 'none' && ui.listMode === 'inbox')) return;
@@ -864,6 +889,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
   ui.rulesOpen = false;
   ui.reposOpen = false;
   ui.forgeOpen = false;
+  ui.agent = null;
   switch (r.kind) {
     case 'task':
       if (prev.kind !== 'task' || prev.id !== r.id) {
@@ -876,6 +902,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
       }
       ui.tab = r.tab ?? (prev.kind === 'task' && prev.id === r.id ? ui.tab : 'transcript');
       ui.taskId = r.id;
+      if (r.agent && ui.tab === 'transcript') ui.agent = r.agent;
       void loadTask(r.id);
       void ensureTask(r.id);
       break;
@@ -1264,9 +1291,10 @@ export async function toggleRule(name: string) {
 export function setTab(t: Tab) {
   if (!ui.taskId) return;
   const next = asTab(t);
-  if (next === ui.tab) return;
+  if (next === ui.tab && !ui.agent) return;
   if (next === 'pr' && !prForTask(ui.taskId)) return; // no linked PR, no PR tab
   ui.tab = next;
+  ui.agent = null;
   writeHash(currentRoute()); // a history entry: Back returns to the previous tab
 }
 

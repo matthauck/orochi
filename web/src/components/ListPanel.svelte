@@ -2,8 +2,9 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, unarchiveTask,
+    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, unarchiveTask, subTreeOpen, toggleSubTree,
   } from '../lib/app.svelte';
+  import SubagentTree from './SubagentTree.svelte';
   import { swipeRow } from '../lib/swipe';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
@@ -413,6 +414,9 @@
         {@const sig = signalOf(it)}
         {@const sess = it.pr ? prSessionBadge(it.prView, store.tasks) : null}
         {@const isOpen = isOpenRow(it, route)}
+        {@const subs = it.task?.activity?.subagents.length ? it.task : null}
+        {@const subsOpen = !!subs && subTreeOpen(subs)}
+        <div class="rw">
         <button class="row" data-listrow class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
           disabled={!openTarget(it)}
@@ -436,6 +440,12 @@
             {#if sess}<span class="sess {sess.tone}" title="Session on this PR: {sess.title}"><i class:live={sess.live}></i>{sess.text}</span>{/if}
           </span>
         </button>
+        {#if subs}
+          <button class="disc" class:on={subsOpen} aria-expanded={subsOpen} onclick={() => toggleSubTree(subs)}
+            title={subsOpen ? 'Hide subagents' : 'Show subagents'} aria-label={subsOpen ? `Hide subagents of ${subs.title}` : `Show subagents of ${subs.title}`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg></button>
+          {#if subsOpen}<SubagentTree task={subs} />{/if}
+        {/if}
+        </div>
       {/each}
     {/each}
   </div>
@@ -521,6 +531,11 @@
     padding: 0 var(--sp-3) 0 14px; cursor: pointer; transition: background-color var(--ease); color: inherit; position: relative;
     content-visibility: auto; contain-intrinsic-size: auto 56px; /* off-screen rows skip style/layout/paint */
   }
+  .rw { position: relative; }
+  .disc { position: absolute; left: 0; top: 28px; width: 14px; height: 22px; padding: 0; border: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; background: transparent; color: var(--fg-faint); display: grid; place-items: center; cursor: pointer; }
+  .disc:hover { color: var(--accent); background: var(--ctl); }
+  .disc svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--ease); }
+  .disc.on svg { transform: rotate(90deg); }
   .row::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: transparent; }
   .row:hover { background: var(--ctl); }
   .row.open { background: var(--bg-sel); }

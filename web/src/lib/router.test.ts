@@ -26,6 +26,16 @@ describe('router', () => {
     expect(formatRoute({ kind: 'task', id: 'T1' })).toBe('#/task/T1');
     expect(parseHash(formatRoute({ kind: 'task', id: 'T 1', tab: 'diff' }))).toEqual({ kind: 'task', id: 'T 1', tab: 'diff' });
   });
+  it('parses and formats a subagent of a task', () => {
+    expect(parseHash('#/task/T1/agent/toolu_01')).toEqual({ kind: 'task', id: 'T1', tab: 'transcript', agent: 'toolu_01' });
+    expect(formatRoute({ kind: 'task', id: 'T1', agent: 'toolu_01' })).toBe('#/task/T1/agent/toolu_01');
+    expect(formatRoute({ kind: 'task', id: 'T1', tab: 'transcript', agent: 'a b' })).toBe('#/task/T1/agent/a%20b');
+    // The diff tab has no subagent view: the agent is dropped.
+    expect(formatRoute({ kind: 'task', id: 'T1', tab: 'diff', agent: 'x' })).toBe('#/task/T1/diff');
+    expect(parseHash('#/task/T1/agent')).toEqual({ kind: 'none' });
+    expect(parseHash('#/task/T1/agent/')).toEqual({ kind: 'none' });
+    expect(parseHash('#/task/T1/agents/x')).toEqual({ kind: 'none' });
+  });
   it('rejects malformed routes', () => {
     for (const h of ['', '#', '#/', '#/task', '#/pr/github/a/b', '#/pr/github/a/b/x', '#/pr/github/a/b/0', '#/nope', '#/task/%E0%A4%A']) {
       expect(parseHash(h)).toEqual({ kind: 'none' });
