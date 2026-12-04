@@ -419,7 +419,12 @@ impl GitHubForge {
             return Ok(ChecksSummary::default());
         }
         let base = format!("/repos/{}/{}/commits/{}", pr.owner, pr.repo, sha);
-        let runs_url = self.url(&format!("{base}/check-runs"), &[("per_page", "100")])?;
+        // `filter=all`: the default (`latest`) picks by `completed_at`, so a re-run that is still
+        // queued would be hidden behind the attempt it replaces. `latest_runs` picks instead.
+        let runs_url = self.url(
+            &format!("{base}/check-runs"),
+            &[("per_page", "100"), ("filter", "all")],
+        )?;
         let status_url = self.url(&format!("{base}/status"), &[("per_page", "100")])?;
         let (runs, statuses) = tokio::try_join!(
             self.get_all(&runs_url, Some("check_runs"), Cache::Detail),
@@ -839,8 +844,9 @@ enum CheckClass {
 
 /// Keep only the newest run per (app, name): a re-run (or a second workflow run on the same
 /// sha, e.g. one cancelled by a concurrency group) supersedes the older ones, as on GitHub's
-/// own checks rollup. Newest = latest `started_at`, then highest id. Order of first
-/// appearance is kept.
+/// own checks rollup. Newest = highest id (GitHub allocates them in creation order), then
+/// latest `started_at`: a re-run still queued has no `started_at` yet, and must already win over
+/// the failed attempt it replaces. Order of first appearance is kept.
 fn latest_runs(runs: Vec<RawCheckRun>) -> Vec<RawCheckRun> {
     let mut best: HashMap<(Option<u64>, String), usize> = HashMap::new();
     let mut keep: Vec<RawCheckRun> = Vec::with_capacity(runs.len());
@@ -848,7 +854,7 @@ fn latest_runs(runs: Vec<RawCheckRun>) -> Vec<RawCheckRun> {
         let key = (r.app.as_ref().map(|a| a.id), r.name.clone());
         match best.get(&key).and_then(|&i| keep.get_mut(i)) {
             Some(old) => {
-                if (r.started_at, r.id) > (old.started_at, old.id) {
+                if (r.id, r.started_at) > (old.id, old.started_at) {
                     *old = r;
                 }
             }

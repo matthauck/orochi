@@ -74,12 +74,23 @@ impl AppState {
             self.emit_task_updated_quiet(&task.id).await;
         }
         let mut last_nudge: Option<Instant> = None;
+        let mut refetched = false;
         loop {
             let detail = self.mirrored_pr(&key).await?;
             let waited = start.elapsed();
             let out_of_time = waited >= wait;
             if let Some(d) = &detail {
                 let (settled, on_sha) = settled(d, sha, waited, out_of_time);
+                // The mirror may predate a re-run of the failed check (no hint came for it):
+                // read the PR from the forge once before reporting a failure.
+                if settled && d.checks.failed > 0 && !refetched {
+                    refetched = true;
+                    let pr = orochi_forge::PrRef::new(owner, name, number);
+                    let fetch =
+                        orochi_forge::api_log::scope("ci_status", self.fetch_pr_now(&forge, pr));
+                    let _ = tokio::time::timeout(Duration::from_secs(20), fetch).await;
+                    continue;
+                }
                 if settled || out_of_time {
                     return Ok(render(d, settled, on_sha, waited));
                 }

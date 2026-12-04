@@ -356,6 +356,14 @@ async fn only_the_newest_run_per_name_counts() {
     .await;
     assert_eq!(c.conclusion, ChecksConclusion::Pending);
     assert_eq!(c.failed, 0);
+    // So does one still queued, which has no `started_at` yet.
+    let c = checks_with(
+        r#"[{"id":10,"name":"Lint","status":"completed","conclusion":"failure","started_at":"2026-11-01T10:00:00Z"},
+            {"id":11,"name":"Lint","status":"queued","conclusion":null,"started_at":null}]"#,
+    )
+    .await;
+    assert_eq!(c.conclusion, ChecksConclusion::Pending);
+    assert_eq!((c.failed, c.pending), (0, 1));
 }
 
 #[tokio::test]
