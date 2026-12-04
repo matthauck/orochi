@@ -4,6 +4,7 @@
   import { anchorKey, anchorOf, expandGap, fileSig, gapAt, gapLines, hiddenBefore, splitRows, type GapState, type LineAnchor } from '../lib/diffmodel';
   import { escapeHtml } from '../lib/format';
   import { highlightBlock, highlightLine, highlighterReady, loadHighlighter } from '../lib/highlight';
+  import { markRanges, pairRanges, type Ranges } from '../lib/worddiff';
   import type { DiffFile, DiffHunk, DiffLine } from '../lib/types';
 
   let {
@@ -110,8 +111,18 @@
     }
     return m;
   });
-  const hl = (l: DiffLine) =>
-    hlReady ? (hunkHtml.get(lineKey(l)) ?? highlightLine(file.language, l.text)) : escapeHtml(l.text);
+  // Changed words of each paired deletion/addition, marked over the highlighting.
+  const wordRanges = $derived.by(() => {
+    const m = new Map<string, Ranges>();
+    for (const h of file.hunks) for (const [l, r] of pairRanges(h.lines)) m.set(lineKey(l), r);
+    return m;
+  });
+  const hl = (l: DiffLine) => {
+    const k = lineKey(l);
+    const html = hlReady ? (hunkHtml.get(k) ?? highlightLine(file.language, l.text)) : escapeHtml(l.text);
+    const r = l.kind === 'ctx' ? undefined : wordRanges.get(k);
+    return r ? markRanges(html, r) : html;
+  };
   const sign = (l: DiffLine) => (l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ');
   const status: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' };
 
@@ -244,6 +255,9 @@
   /* Soft, translucent tints so the diff reads as text first (the base colours are the global --add-bg / --del-bg). */
   tr.add td, td.add { background: var(--add-bg); }
   tr.del td, td.del { background: var(--del-bg); }
+  /* Changed words within a paired line. */
+  tr.add :global(mark.wd), td.add :global(mark.wd) { background: var(--add-hl); color: inherit; border-radius: 2px; }
+  tr.del :global(mark.wd), td.del :global(mark.wd) { background: var(--del-hl); color: inherit; border-radius: 2px; }
   td.empty { background: color-mix(in srgb, var(--bg-sunk) 70%, transparent); }
   table.split td.code + td.no { border-left: 1px solid var(--border); }
   tr.extras td { padding: 0; vertical-align: top; }
