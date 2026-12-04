@@ -48,21 +48,19 @@ export function wordDiff(a: string, b: string): { old: Ranges; new: Ranges } | n
 function ranges(toks: { t: string; at: number }[], keep: boolean[]): Ranges {
   const out: Ranges = [];
   for (let i = 0; i < toks.length; i++) {
-    if (keep[i]) continue;
+    // A run starts and ends on a word: changed spaces at its edges are not worth a mark.
+    if (keep[i] || !toks[i].t.trim()) continue;
     const start = toks[i].at;
     let end = start + toks[i].t.length;
-    let words = !!toks[i].t.trim();
     while (i + 1 < toks.length) {
       const next = toks[i + 1];
       const gapThenChange = keep[i + 1] && !next.t.trim() && i + 2 < toks.length && !keep[i + 2];
       if (!keep[i + 1] || gapThenChange) {
         i++;
-        end = toks[i].at + toks[i].t.length;
-        words ||= !!toks[i].t.trim();
+        if (toks[i].t.trim()) end = toks[i].at + toks[i].t.length;
       } else break;
     }
-    // A run of only whitespace is not worth marking.
-    if (words) out.push([start, end]);
+    out.push([start, end]);
   }
   return out;
 }

@@ -255,9 +255,9 @@
   /* Soft, translucent tints so the diff reads as text first (the base colours are the global --add-bg / --del-bg). */
   tr.add td, td.add { background: var(--add-bg); }
   tr.del td, td.del { background: var(--del-bg); }
-  /* Changed words within a paired line. */
-  tr.add :global(mark.wd), td.add :global(mark.wd) { background: var(--add-hl); color: inherit; border-radius: 2px; }
-  tr.del :global(mark.wd), td.del :global(mark.wd) { background: var(--del-hl); color: inherit; border-radius: 2px; }
+  /* Changed words within a paired line: full-strength text, since a dim colour (a comment) is unreadable on the tint. */
+  tr.add :global(mark.wd), td.add :global(mark.wd) { background: var(--add-hl); color: var(--fg); border-radius: 2px; }
+  tr.del :global(mark.wd), td.del :global(mark.wd) { background: var(--del-hl); color: var(--fg); border-radius: 2px; }
   td.empty { background: color-mix(in srgb, var(--bg-sunk) 70%, transparent); }
   table.split td.code + td.no { border-left: 1px solid var(--border); }
   tr.extras td { padding: 0; vertical-align: top; }

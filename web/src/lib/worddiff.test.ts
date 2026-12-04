@@ -17,6 +17,11 @@ describe('wordDiff', () => {
     const b = 'keep three four keep';
     expect(slice(b, wordDiff(a, b)!.new)).toEqual(['three four']);
   });
+  it('marks the words, not the spaces around them', () => {
+    const a = 'Resetting here instead of remounting keeps';
+    const b = 'Resetting here instead of remounting keeps the';
+    expect(slice(b, wordDiff(a, b)!.new)).toEqual(['the']);
+  });
   it('gives up on a rewritten line', () => {
     expect(wordDiff('completely different text here', 'nothing alike at all, really')).toBeNull();
   });
