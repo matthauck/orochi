@@ -244,9 +244,9 @@
 
 <div class="files" data-pr-files bind:this={root} style:--diff-sticky-top={diffNav.find.open ? 'calc(var(--pr-sticky, 0px) + 40px)' : undefined}>
   {#if cancelled && !data}
-    <div class="state">Stopped loading the changed files. <button class="link" onclick={() => { cancelled = false; retries++; }}>Load them</button></div>
+    <div class="state">Stopped loading the changed files. <button class="sm" onclick={() => { cancelled = false; retries++; }}>Load them</button></div>
   {:else if loading && !data}
-    <div class="state">Loading changed files…<span class="late"> <button class="link" onclick={cancelLoad} title="Stop waiting for the forge">Cancel</button></span></div>
+    <div class="state">Loading changed files…<span class="late"> <button class="sm ghost" onclick={cancelLoad} title="Stop waiting for the forge">Cancel</button></span></div>
   {:else if error}
     <div class="state err">Could not load the diff: {error}</div>
   {:else if data}
@@ -254,7 +254,7 @@
       <strong>{data.stats.files} file{data.stats.files === 1 ? '' : 's'}</strong>
       <span class="a mono">+{data.stats.additions}</span> <span class="d mono">−{data.stats.deletions}</span>
       <span class="dim">{viewedCount}/{data.files.length} viewed</span>
-      {#if loading}<span class="dim late">Loading new head… <button class="link" onclick={cancelLoad} title="Stop waiting for the forge">Cancel</button></span>{/if}
+      {#if loading}<span class="dim late">Loading new head… <button class="sm ghost" onclick={cancelLoad} title="Stop waiting for the forge">Cancel</button></span>{/if}
       <input class="q" type="text" placeholder="Filter files" bind:value={q} />
       <button class="ghost hide-sm" onclick={() => markAll(true)} title="Mark the listed files viewed">Mark viewed</button>
       <button class="ghost hide-sm" onclick={() => markAll(false)}>Unmark</button>
@@ -290,7 +290,6 @@
   .files { padding-top: 6px; }
   .state { padding: 22px 4px; color: var(--fg-dim); }
   .state.err { color: var(--err); }
-  .link { border: 0; background: transparent; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
   /* Fast loads finish before Cancel shows, so it doesn't flash. */
   .late { animation: late 0s 600ms both; }
   @keyframes late { from { visibility: hidden; } }

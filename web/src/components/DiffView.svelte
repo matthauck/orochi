@@ -825,7 +825,7 @@
       <button class="ghost" class:on={ui.showResolved} aria-pressed={ui.showResolved} onclick={toggleShowResolved} title="Resolved comments are one-line stubs by default">{ui.showResolved ? 'Hide' : 'Show'} resolved ({resolvedCount})</button>
     {/if}
     {#if loading && data}
-      <span class="stale late" role="status">Loading… <button class="link" onclick={cancelLoad} title="Stop computing this diff">Cancel</button></span>
+      <span class="loading late" role="status"><i class="spin"></i>Loading <button class="sm ghost" onclick={cancelLoad} title="Stop computing this diff">Cancel</button></span>
     {/if}
     {#if stale}
       <span class="stale" role="status">Agent changed files ·
@@ -852,9 +852,9 @@
       {#if error}
         <div class="msg err">{error}</div>
       {:else if cancelled && !data}
-        <div class="msg">Stopped loading this diff. <button class="link" onclick={retryLoad}>Load it</button></div>
+        <div class="msg">Stopped loading this diff.<div class="msgact"><button class="sm" onclick={retryLoad}>Load it</button></div></div>
       {:else if !data}
-        <div class="msg">Loading diff…{#if loading}<span class="late"> <button class="link" onclick={cancelLoad} title="Stop computing this diff">Cancel</button></span>{/if}</div>
+        <div class="msg"><i class="spin"></i>Loading diff…{#if loading}<div class="msgact late"><button class="sm ghost" onclick={cancelLoad} title="Stop computing this diff">Cancel</button></div>{/if}</div>
       {:else if data.files.length === 0 && data.no_worktree}
         <div class="msg">No worktree yet. The agent is reading at the clone root and takes a worktree (EnterWorktree) when it starts changing files.</div>
       {:else if data.files.length === 0 && ui.diff.mode === 'unviewed' && uv?.hidden.size}
@@ -907,11 +907,16 @@
   .scroll { flex: 1; min-width: 0; overflow: auto; padding: 0 12px 12px; }
   .scroll::before { content: ''; display: block; height: 12px; }
   .msg { color: var(--fg-dim); padding: 30px; text-align: center; }
-  .msg .link { border: 0; background: transparent; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
   /* Fast loads finish before Cancel shows, so it doesn't flash. */
   .late { animation: late 0s 600ms both; }
   @keyframes late { from { visibility: hidden; } }
   .msg.err { color: var(--err); }
+  .loading { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--fg-dim); }
+  .loading button { font-size: var(--fs-xs); padding: 1px 8px; }
+  .msgact { margin-top: 10px; }
+  .spin { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border: 1.5px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+  .loading .spin { margin-right: 0; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 800px) {
     .hide-sm { display: none; }
     .bar { padding: 2px var(--sp-3); gap: var(--sp-1) var(--sp-2); }
