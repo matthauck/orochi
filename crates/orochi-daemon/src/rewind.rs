@@ -22,6 +22,69 @@ use serde::Serialize;
 use std::path::Path;
 use std::sync::Arc;
 
+/// The last prompt the agent received, when it is still unanswered: no reply, no tool call and
+/// no rewind since. Queued, withdrawn, steered and orochi's own messages never count (a steered
+/// message is no rewind point; the others were not the user's prompt).
+pub(crate) fn unanswered_prompt(entries: &[TranscriptEntry]) -> Option<u64> {
+    let last = entries.iter().rposition(|e| {
+        matches!(&e.kind, TranscriptKind::UserMessage { queued, withdrawn, .. } if !queued && !withdrawn)
+    })?;
+    let TranscriptKind::UserMessage {
+        steered, notice, ..
+    } = &entries[last].kind
+    else {
+        return None;
+    };
+    if *steered || notice.is_some() {
+        return None;
+    }
+    let acted = entries[last + 1..].iter().any(|e| match &e.kind {
+        TranscriptKind::AssistantText { text, .. } => !text.trim().is_empty(),
+        TranscriptKind::ToolUse { .. } | TranscriptKind::Rewind { .. } => true,
+        _ => false,
+    });
+    (!acted).then_some(entries[last].seq)
+}
+
+/// How long the snap back waits for the interrupted turn to end.
+const SNAP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How many trailing transcript entries are searched for the last prompt.
+const SNAP_ENTRIES: u64 = 500;
+
+impl AppState {
+    /// Esc's "snap back", after an interrupt that took nothing held back: when the last prompt
+    /// is still unanswered, rewind the conversation to before it (files untouched: no tool
+    /// ran) so the agent no longer has it, and return it for the message box. `None` when it
+    /// cannot be taken back that way (answered or acted on, steered, claude-tmux, no
+    /// checkpoint); the prompt then stays sent.
+    pub async fn snap_back(self: &Arc<Self>, task_id: &TaskId) -> Option<RestoredMessage> {
+        let start = std::time::Instant::now();
+        while self.session_handle(task_id).is_some_and(|h| h.running()) {
+            if start.elapsed() > SNAP_WAIT {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let last = self.store.last_transcript_seq(task_id).await.ok()?;
+        let entries = self
+            .store
+            .list_transcript(task_id, last.saturating_sub(SNAP_ENTRIES), None)
+            .await
+            .ok()?;
+        let seq = unanswered_prompt(&entries)?;
+        match self
+            .rewind_task(task_id, seq, RewindRestore::Conversation)
+            .await
+        {
+            Ok(r) => r.restored,
+            Err(e) => {
+                tracing::debug!(task = %task_id, seq, error = %e, "snap back: no rewind");
+                None
+            }
+        }
+    }
+}
+
 /// Result of `POST /api/tasks/:id/rewind`.
 #[derive(Debug, Clone, Serialize)]
 pub struct Rewound {

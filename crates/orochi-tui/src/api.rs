@@ -306,9 +306,14 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
         }
         Effect::Interrupt(task) => {
             let v = env
-                .send("POST", &format!("/api/tasks/{task}/interrupt"), None)
+                .send(
+                    "POST",
+                    &format!("/api/tasks/{task}/interrupt"),
+                    Some(json!({"snap_back": true})),
+                )
                 .await?;
-            let texts: Vec<String> = v["restored"]
+            // Held messages, else an unanswered prompt the daemon rewound out of the conversation.
+            let mut texts: Vec<String> = v["restored"]
                 .as_array()
                 .map(|a| {
                     a.iter()
@@ -316,6 +321,9 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                         .collect()
                 })
                 .unwrap_or_default();
+            if let Some(t) = v["snapped"]["text"].as_str() {
+                texts.push(t.to_string());
+            }
             Ok(vec![Msg::Restored { task, texts }])
         }
         Effect::Rewind { task, seq, restore } => {

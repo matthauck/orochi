@@ -1397,23 +1397,28 @@ async function cachedCompletions(key: string, fetch: () => Promise<Completions>)
 
 /** Interrupt the agent. Queued messages it had not read come back into the message box. */
 /**
- * Interrupt the agent. Only text it never received comes back: by default (esc, ctrl-c) the
- * messages still queued behind the turn return to the box; with `keepQueued` (the Interrupt
- * buttons: "stop and read this") they stay and are delivered as the next turn. A prompt or
- * steered message the agent already has never comes back.
+ * Interrupt the agent. Only text it does not have comes back. From the keyboard (esc, ctrl-c)
+ * the messages still queued behind the turn return to the box; with none queued, a last prompt
+ * the agent has not answered or acted on is taken back too (the daemon rewinds the conversation
+ * to before it). With `keepQueued` (the Interrupt buttons: "stop and read this") queued messages
+ * stay and are delivered as the next turn, and nothing is taken back.
  */
 export async function interrupt(taskId: string, opts: { keepQueued?: boolean } = {}) {
-  const r = await guard(api.interrupt(taskId, !!opts.keepQueued));
+  const keep = !!opts.keepQueued;
+  const r = await guard(api.interrupt(taskId, keep ? { keep_queued: true } : { snap_back: true }));
   if (!r) return;
   const n = r.restored?.length ?? 0;
-  if (n) restoreToComposer(taskId, r.restored.map((m) => m.text));
-  const held = opts.keepQueued && queuedOf(store.transcripts[taskId]).length > 0;
+  const texts = [...(r.restored ?? []).map((m) => m.text), ...(r.snapped ? [r.snapped.text] : [])];
+  if (texts.length) restoreToComposer(taskId, texts);
+  const held = keep && queuedOf(store.transcripts[taskId]).length > 0;
   toast(
     n
       ? `Interrupted; ${n === 1 ? 'your queued message is' : `${n} queued messages are`} back in the message box`
-      : held
-        ? 'Interrupted · sending your queued message next'
-        : 'Interrupted',
+      : r.snapped
+        ? 'Interrupted · your message is back in the box (the agent no longer has it)'
+        : held
+          ? 'Interrupted · sending your queued message next'
+          : 'Interrupted',
   );
 }
 

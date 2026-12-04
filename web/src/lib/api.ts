@@ -229,7 +229,7 @@ export interface Api {
   /** For the New task dialog: a repo's names (repo cache, else a scan), or the user's own with no repo. */
   repoCompletions(repoId: string | null): Promise<Completions>;
   /** Interrupts the turn; queued (undelivered) messages are withdrawn and returned. */
-  interrupt(id: string, keepQueued?: boolean): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }> }>;
+  interrupt(id: string, opts?: { keep_queued?: boolean; snap_back?: boolean }): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }>; snapped?: { seq: number; text: string; attachments?: AttachmentRef[] } }>;
   /** Stop one running subagent / background job by its tool_use id (404 not running, 409 the harness cannot). */
   stopActivity(id: string, subworkId: string): Promise<{ ok: boolean }>;
   /** Run a `!` shell command in the task's worktree (409 when it has none yet). */
@@ -532,7 +532,7 @@ export function createHttpApi(): Api {
     fetchAttachment: (id, attId) => reqRaw('GET', `/api/tasks/${id}/attachments/${encodeURIComponent(attId)}`).then((r) => r.blob()),
     completions: (id) => req('GET', `/api/tasks/${id}/completions`),
     repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),
-    interrupt: (id, keepQueued) => req('POST', `/api/tasks/${id}/interrupt`, keepQueued ? { keep_queued: true } : undefined),
+    interrupt: (id, opts) => req('POST', `/api/tasks/${id}/interrupt`, opts ?? {}),
     stopActivity: (id, subworkId) => req('POST', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/stop`),
     backgroundOutput: (id, subworkId) => req('GET', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/output`),
     runShell: (id, command) => req('POST', `/api/tasks/${id}/shell`, { command }),

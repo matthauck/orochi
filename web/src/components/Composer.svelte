@@ -307,8 +307,9 @@
   });
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      // Running: the first Esc interrupts (held messages the agent never saw come back into the
-      // box); the next one, or Esc while idle, leaves the box.
+      // Running: the first Esc interrupts (held messages, or an unanswered prompt the daemon
+      // rewinds out of the conversation, come back into the box); the next one, or Esc while
+      // idle, leaves the box.
       e.stopPropagation();
       // A held-down Esc (e.g. one that closed a dialog and kept repeating into the box) never interrupts.
       if (e.isComposing || e.repeat) return;

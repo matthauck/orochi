@@ -1441,8 +1441,8 @@ pub fn queued_seqs(m: &Model, task: &str) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// Send the interrupt. Queued messages the agent never saw come back (`Msg::Restored`); a
-/// prompt it already received stays in the transcript.
+/// Send the interrupt. Queued messages the agent never saw come back (`Msg::Restored`), else a
+/// last prompt it has not answered, which the daemon rewinds out of the conversation.
 fn start_interrupt(m: &mut Model, task: String, fx: &mut Vec<Effect>) {
     m.interrupt_sent.insert(task.clone());
     fx.push(Effect::Interrupt(task));
@@ -2209,8 +2209,8 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                         && m.task(t).and_then(|x| x.agent_state)
                             == Some(orochi_core::AgentState::Running)) =>
             {
-                // While the agent runs the first Esc interrupts (held text the agent never saw
-                // comes back into the draft); the next Esc leaves.
+                // While the agent runs the first Esc interrupts (held text, or an unanswered
+                // prompt the daemon rewinds, comes back into the draft); the next Esc leaves.
                 if let InputKind::Message(t) = &st.kind {
                     start_interrupt(m, t.clone(), fx);
                 }

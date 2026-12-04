@@ -4713,6 +4713,66 @@ async fn interrupt_restores_queued_messages_and_never_delivers_them() {
 }
 
 #[tokio::test]
+async fn snap_back_rewinds_an_unanswered_prompt() {
+    // The turn says nothing until interrupted: the prompt can be taken back.
+    let fake = FakeHarness::scripted(vec![vec![]]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let (st, i) = e
+        .post(
+            &format!("/api/tasks/{tid}/interrupt"),
+            json!({"snap_back": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{i}");
+    assert_eq!(i["restored"], json!([]));
+    assert_eq!(i["snapped"]["text"], "long job", "{i}");
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    let rewind = tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["type"] == "rewind")
+        .cloned();
+    assert_eq!(
+        rewind.as_ref().map(|r| r["from_seq"].clone()),
+        Some(i["snapped"]["seq"].clone()),
+        "{tr}"
+    );
+}
+
+#[tokio::test]
+async fn snap_back_leaves_an_answered_prompt_alone() {
+    let fake = FakeHarness::scripted(vec![working_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    wait_for("the agent answered", || async {
+        transcript_users(&e, &tid).await.len() == 1
+            && e.get(&format!("/api/tasks/{tid}/transcript")).await.1["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["type"] == "assistant_text")
+    })
+    .await;
+    let (st, i) = e
+        .post(
+            &format!("/api/tasks/{tid}/interrupt"),
+            json!({"snap_back": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{i}");
+    assert!(i.get("snapped").is_none(), "{i}");
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    assert!(
+        !tr["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["type"] == "rewind"),
+        "{tr}"
+    );
+}
+
+#[tokio::test]
 async fn interrupt_keeping_queued_messages_delivers_them_next() {
     // The second turn (the held messages) stays open so the test can look at it.
     let fake = FakeHarness::scripted(vec![working_turn(), vec![]]);
