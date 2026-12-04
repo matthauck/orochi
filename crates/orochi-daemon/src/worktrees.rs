@@ -1355,7 +1355,9 @@ pub(crate) const COMMENT_HELP: &str = "The user may send diff line comments in a
      read the file there (`git show <commit>:<path>`) if it has moved since. Resolve a thread \
      (`resolve: true`) only when it asked you to change something and you have made that \
      change; a question, a discussion or anything you only answered stays open so the user can \
-     read your answer and follow up.";
+     read your answer and follow up. The user reads a reply in its thread: do not repeat it in \
+     your reply in the conversation. There, mention only what the threads do not carry (an \
+     overall summary, a question for the user), or nothing about the comments.";
 
 /// Points the agent at orochi's `todo_write` (headless Claude sessions have no TodoWrite).
 pub(crate) const TODO_HELP: &str = "For work with several steps, keep a task list with the \
