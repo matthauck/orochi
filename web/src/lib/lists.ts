@@ -21,6 +21,8 @@ export interface ListItem {
   prView: PrView | null;
   /** Timestamp the item has been waiting since (for the "waiting time" column). */
   since: string | null;
+  /** Tasks list: how deep the row sits under a parent task listed above it (0 or absent = top). */
+  depth?: number;
 }
 export interface Section {
   id: string;
@@ -412,10 +414,21 @@ export function buildSections(
     ];
   } else {
     const sorted = all.sort(byUpdated);
+    // A child task goes in its top-most listed ancestor's section, so a group stays together.
+    const byId = new Map(all.map((t) => [t.id, t]));
+    const rootOf = (t: TaskView) => {
+      const seen = new Set<string>();
+      let r = t;
+      while (r.parent_id && byId.has(r.parent_id) && !seen.has(r.id)) {
+        seen.add(r.id);
+        r = byId.get(r.parent_id)!;
+      }
+      return r;
+    };
     sections = TASK_SECTIONS.map(({ id, label }) => ({
       id,
       label,
-      items: sorted.filter((t) => mineOf(t) === (id === 'tasks:mine')).map(taskItem),
+      items: sorted.filter((t) => mineOf(rootOf(t)) === (id === 'tasks:mine')).map(taskItem),
     }));
   }
   if (extra.groupByRepo && GROUPABLE.includes(mode)) sections = groupRows(mode, sections, repos);
@@ -443,7 +456,39 @@ export function buildSections(
       }),
     }));
   }
+  if (mode === 'tasks') sections = sections.map((s) => ({ ...s, items: nestTasks(s.items) }));
   return sections.filter((s) => s.items.length > 0);
+}
+
+/**
+ * Put each task row right under its parent's row (at any depth, siblings kept in their order),
+ * with `depth` set. A row whose parent is not in `rows` (archived, filtered out, another
+ * section) stays a top-level row where it was.
+ */
+export function nestTasks(rows: ListItem[]): ListItem[] {
+  const present = new Set(rows.map((r) => r.taskId).filter((id): id is string => !!id));
+  const kids = new Map<string, ListItem[]>();
+  const tops: ListItem[] = [];
+  for (const r of rows) {
+    const p = r.task?.parent_id;
+    if (p && present.has(p) && p !== r.taskId) kids.set(p, [...(kids.get(p) ?? []), r]);
+    else tops.push(r);
+  }
+  if (!kids.size) return rows;
+  const out: ListItem[] = [];
+  const placed = new Set<string>();
+  const walk = (r: ListItem, depth: number) => {
+    if (r.taskId) {
+      if (placed.has(r.taskId)) return;
+      placed.add(r.taskId);
+    }
+    out.push(depth ? { ...r, depth } : r);
+    for (const k of (r.taskId && kids.get(r.taskId)) || []) walk(k, depth + 1);
+  };
+  tops.forEach((r) => walk(r, 0));
+  // A cycle (the daemon refuses them) would leave rows unplaced: list them at the top.
+  for (const r of rows) if (r.taskId && !placed.has(r.taskId)) walk(r, 0);
+  return out;
 }
 
 /** Regroup the rows of `sections` (order kept) into one section per repo, sorted by name; tasks of unknown repos go last in "Other". */

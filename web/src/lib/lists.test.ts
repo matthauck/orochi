@@ -17,6 +17,34 @@ describe('buildSections legacy showDone flag', () => {
   });
 });
 
+describe('task groups', () => {
+  const kid = (id: string, parent: string | null, updated: string) =>
+    ({ ...task(id, false), parent_id: parent, updated_at: updated }) as TaskView;
+  const rows = (s: ReturnType<typeof buildSections>) => flatItems(s).map((i) => `${i.taskId}:${i.depth ?? 0}`);
+  it('lists children right under their parent, at any depth', () => {
+    const ts = {
+      p: kid('p', null, '1'),
+      c1: kid('c1', 'p', '5'),
+      c2: kid('c2', 'p', '3'),
+      g: kid('g', 'c2', '9'),
+      x: kid('x', null, '4'),
+    };
+    expect(rows(buildSections('tasks', ts, [], []))).toEqual(['x:0', 'p:0', 'c1:1', 'c2:1', 'g:2']);
+  });
+  it('keeps a child whose parent is not listed (archived) at the top', () => {
+    const ts = { c: kid('c', 'gone', '2'), x: kid('x', null, '1') };
+    expect(rows(buildSections('tasks', ts, [], []))).toEqual(['c:0', 'x:0']);
+  });
+  it('a filter that hides the parent leaves the matching child at the top', () => {
+    const ts = { p: kid('p', null, '1'), cat: kid('cat', 'p', '2') };
+    expect(rows(buildSections('tasks', ts, [], [], 'cat'))).toEqual(['cat:0']);
+  });
+  it('lists each task of a cycle once', () => {
+    const ts = { a: kid('a', 'b', '1'), b: kid('b', 'a', '2') };
+    expect(flatItems(buildSections('tasks', ts, [], [])).map((i) => i.taskId).sort()).toEqual(['a', 'b']);
+  });
+});
+
 describe('collapsed sections', () => {
   const row = (key: string) => ({ key }) as never;
   const secs = [

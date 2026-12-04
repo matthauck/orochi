@@ -206,6 +206,13 @@ pub async fn archive_task(State(s): State<Arc<AppState>>, body: Bytes) -> ApiRes
     Ok(Json(s.agent_archive_task(req).await?))
 }
 
+/// `POST /internal/set-parent` (`set_parent` MCP tool): group a task of the session's repo
+/// under another, or back at the top level.
+pub async fn set_parent(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: crate::agent_tasks::SetParentReq = parse_body(&body)?;
+    Ok(Json(s.agent_set_parent(req).await?))
+}
+
 #[derive(Deserialize)]
 struct SnapReq {
     task_id: String,

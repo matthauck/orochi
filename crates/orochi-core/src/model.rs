@@ -144,6 +144,10 @@ pub struct Task {
     /// `set_base_branch`); `None` = the PR's base branch, else the repo's default branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
+    /// The task this one is grouped under: the task that spawned it (`spawn_task`), or one it
+    /// was moved under (`PATCH /api/tasks/:id`, the agent's `set_parent`). Omitted at top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<TaskId>,
     pub pr_number: Option<u64>,
     /// Harness requested for this task at creation (`claude`, `claude-tmux`); `None` = resolve
     /// from `.orochi/repo.toml` / config at session start.

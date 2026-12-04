@@ -128,10 +128,13 @@ struct SettingsReq {
     /// The branch the diff is against; `null` = the PR's base / the default branch.
     #[serde(default, deserialize_with = "double_option")]
     base_branch: Option<Option<String>>,
+    /// The task to group this one under; `null` = top level.
+    #[serde(default, deserialize_with = "double_option")]
+    parent_id: Option<Option<String>>,
 }
 
 /// `PATCH /api/tasks/:id`: change title / permission mode / model / effort / auto_resume /
-/// base_branch (`null` = back to default).
+/// base_branch / parent_id (`null` = back to default).
 pub async fn patch_settings(
     State(s): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -147,6 +150,11 @@ pub async fn patch_settings(
     }
     if let Some(b) = req.base_branch {
         s.set_base_branch(&TaskId(id.clone()), b, "user").await?;
+    }
+    if let Some(p) = req.parent_id {
+        let p = p.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        s.set_parent(&TaskId(id.clone()), p.map(TaskId), "user")
+            .await?;
     }
     let view = s
         .update_task_settings(
@@ -454,6 +462,9 @@ pub async fn steer_queued_message(
 struct DoneReq {
     #[serde(default)]
     force: bool,
+    /// Archive every task grouped under this one too.
+    #[serde(default)]
+    children: bool,
 }
 
 /// Deprecated alias of `archive` (a task is finished in one step now).
@@ -581,7 +592,8 @@ pub async fn archive(
 ) -> ApiResult<Json<TaskView>> {
     let req: DoneReq = parse_body_or_empty(&body)?;
     let force = req.force || flag(&q, "force");
-    Ok(Json(s.archive_task(&TaskId(id), force).await?))
+    let children = req.children || flag(&q, "children");
+    Ok(Json(s.archive_tree(&TaskId(id), force, children).await?))
 }
 
 pub async fn unarchive(

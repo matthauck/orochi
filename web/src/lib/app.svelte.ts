@@ -55,7 +55,7 @@ import { lockedKeys } from './keyunlock';
 export type { Tab };
 /** Tabs inside the PR detail view. */
 export type PrTab = 'overview' | 'files';
-export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people' | 'archived' | 'rewind' | 'fork';
+export type PaletteScope = 'all' | 'commands' | 'tasks' | 'repos' | 'files' | 'prs' | 'people' | 'archived' | 'rewind' | 'fork' | 'parent';
 
 /** Server-derived state, updated by the event reducer. */
 export const store: State = $state(emptyState());
@@ -84,7 +84,9 @@ export const ui = $state({
   /** Confirm before dropping a review request on the forge: `team: null` = decline for me; `choices` = teams to pick from. */
   confirmReviewRemoval: null as null | { ref: PrRef; team: string | null; choices: string[]; busy: boolean },
   /** In-app confirm dialog (replaces window.confirm). */
-  confirm: null as null | { taskId: string; title: string; message: string },
+  confirm: null as null | { taskId: string; title: string; message: string; children?: boolean },
+  /** Archiving a task with tasks grouped under it: archive them too, or only it? */
+  archiveGroup: null as null | { taskId: string; title: string; count: number },
   taskId: null as string | null,
   /** M3: PR detail open in the pane (mutually exclusive with `taskId`). */
   prRef: null as PrRef | null,
@@ -1574,35 +1576,84 @@ function hideTask(taskId: string): () => void {
   };
 }
 
-export async function archiveTask(taskId: string, force = false) {
+/** Tasks grouped under `taskId` (at any depth) that are not archived, as far as the store knows. */
+export function liveDescendants(taskId: string): TaskView[] {
+  const out: TaskView[] = [];
+  const seen = new Set([taskId]);
+  const all = Object.values(store.tasks);
+  for (let i = -1; i < out.length; i++) {
+    const id = i < 0 ? taskId : out[i].id;
+    for (const t of all) {
+      if (t.parent_id === id && !t.archived_at && !seen.has(t.id)) {
+        seen.add(t.id);
+        out.push(t);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Archive a task. When tasks are grouped under it and `children` is not given, asks first
+ * whether to archive them too.
+ */
+export async function archiveTask(taskId: string, force = false, children?: boolean) {
   if ((store.tasks[taskId]?.archived_at && !force) || finishing[taskId]) return;
-  finishing[taskId] = true;
-  const undo = hideTask(taskId);
+  const kids = liveDescendants(taskId);
+  if (children === undefined && kids.length) {
+    ui.archiveGroup = { taskId, title: store.tasks[taskId]?.title ?? taskId, count: kids.length };
+    return;
+  }
+  const all = children ? [taskId, ...kids.map((t) => t.id)] : [taskId];
+  all.forEach((id) => (finishing[id] = true));
+  const undos = all.map(hideTask);
   let settled: () => void = () => {};
   const done = new Promise<void>((res) => (settled = res));
   // Undo waits for the archive to land, then unarchives (a swipe is easy to make by accident).
-  const undoAction = { label: 'Undo', run: () => void done.then(() => { if (store.tasks[taskId]?.archived_at) void unarchiveTask(taskId); }) };
-  toast(force ? 'Task archived (forced)' : 'Task archived (unarchive from the Archived list)', 'info', { action: undoAction });
+  const undoAction = {
+    label: 'Undo',
+    run: () => void done.then(() => all.forEach((id) => { if (store.tasks[id]?.archived_at) void unarchiveTask(id); })),
+  };
+  const what = all.length > 1 ? `${all.length} tasks archived` : 'Task archived';
+  toast(force ? `${what} (forced)` : `${what} (unarchive from the Archived list)`, 'info', { action: undoAction });
   try {
-    const r = await api.archiveTask(taskId, force);
+    const r = await api.archiveTask(taskId, force, !!children);
     store.tasks[r.id] = r;
     settled();
   } catch (e) {
-    undo();
+    undos.forEach((u) => u());
     if (e instanceof ApiError && e.status === 409) {
-      ui.confirm = { taskId, title: store.tasks[taskId]?.title ?? taskId, message: e.message };
+      ui.confirm = { taskId, title: store.tasks[taskId]?.title ?? taskId, message: e.message, children: !!children };
     } else toast(`Archive failed: ${errMsg(e)}`, 'error');
   } finally {
-    delete finishing[taskId];
+    all.forEach((id) => delete finishing[id]);
   }
 }
 
 export async function confirmForceArchive() {
   const c = ui.confirm;
   ui.confirm = null;
-  if (c) await archiveTask(c.taskId, true);
+  if (c) await archiveTask(c.taskId, true, c.children ?? false);
 }
 export const cancelConfirm = () => (ui.confirm = null);
+
+/** Answer the "archive the tasks under it too?" prompt (`null` = cancel). */
+export async function answerArchiveGroup(children: boolean | null) {
+  const g = ui.archiveGroup;
+  ui.archiveGroup = null;
+  if (g && children !== null) await archiveTask(g.taskId, false, children);
+}
+
+/** Group a task under another (`null` = top level). */
+export async function setTaskParent(taskId: string, parentId: string | null) {
+  const t = await guard(api.updateTaskSettings(taskId, { parent_id: parentId }));
+  if (t) {
+    store.tasks[t.id] = t;
+    const p = parentId ? store.tasks[parentId] : null;
+    toast(p ? `Grouped under “${p.title}”` : 'Moved to the top level');
+  }
+  return t;
+}
 
 export async function loadOptions() {
   try {

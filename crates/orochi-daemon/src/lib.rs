@@ -47,6 +47,7 @@ pub mod state;
 pub mod stop_hook;
 mod supervisor;
 mod task_settings;
+mod task_tree;
 mod tasks;
 pub mod userenv;
 pub mod webhook;

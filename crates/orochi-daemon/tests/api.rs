@@ -2666,6 +2666,11 @@ async fn an_agent_spawns_a_task_in_its_repo_with_its_own_permission_mode() {
 
     let c = e.task(&child).await;
     assert_eq!(c["repo_id"], rid.as_str(), "{c}");
+    assert_eq!(
+        c["parent_id"],
+        parent.as_str(),
+        "spawned tasks group under the spawner: {c}"
+    );
     assert_eq!(c["title"], "other thing", "{c}");
     assert_eq!(c["permission_mode"], "plan", "{c}");
     assert_eq!(c["model"], "haiku", "{c}");
@@ -2693,6 +2698,131 @@ async fn an_agent_spawns_a_task_in_its_repo_with_its_own_permission_mode() {
         .await
         .unwrap();
     assert_eq!(r.status(), 409);
+}
+
+#[tokio::test]
+async fn tasks_group_under_a_parent_and_archive_together() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let top = id_of(&e.new_task(&rid, "top").await);
+    let mid = id_of(&e.new_task(&rid, "mid").await);
+    let leaf = e.new_task(&rid, "leaf").await;
+    let leaf_id = id_of(&leaf);
+    let other = id_of(&e.new_task(&rid, "other").await);
+    for t in [&top, &mid, &leaf_id, &other] {
+        e.wait_turns(t, 1).await;
+    }
+
+    // I group tasks: leaf under mid under top.
+    let (st, v) = patch_task(&e, &mid, json!({"parent_id": top})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["parent_id"], top.as_str(), "{v}");
+    let (st, _) = patch_task(&e, &leaf_id, json!({"parent_id": mid})).await;
+    assert_eq!(st, 200);
+    // No cycles, no self-parenting, no unknown parent.
+    let (st, v) = patch_task(&e, &top, json!({"parent_id": leaf_id})).await;
+    assert_eq!(st, 400, "{v}");
+    let (st, _) = patch_task(&e, &top, json!({"parent_id": top})).await;
+    assert_eq!(st, 400);
+    let (st, _) = patch_task(&e, &top, json!({"parent_id": "nope"})).await;
+    assert_eq!(st, 404);
+    // Leaving parent_id out changes nothing; null moves a task back to the top.
+    let (_, v) = patch_task(&e, &leaf_id, json!({"title": "leaf!"})).await;
+    assert_eq!(v["parent_id"], mid.as_str(), "{v}");
+    let (_, v) = patch_task(&e, &other, json!({"parent_id": top})).await;
+    assert_eq!(v["parent_id"], top.as_str(), "{v}");
+    let (_, v) = patch_task(&e, &other, json!({"parent_id": null})).await;
+    assert!(v.get("parent_id").is_none(), "{v}");
+
+    // The agent regroups tasks of its repo, `me` naming its own.
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(other.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let r = e
+        .http
+        .post(format!("{}/internal/set-parent", e.base))
+        .bearer_auth(e.state.agent_token())
+        .json(&json!({"session_id": session.id, "parent": top}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(e.task(&other).await["parent_id"], top.as_str());
+    let r = e
+        .http
+        .post(format!("{}/internal/set-parent", e.base))
+        .bearer_auth(e.state.agent_token())
+        .json(&json!({"session_id": session.id, "task_id": top, "parent": "me"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "top is above other: a cycle");
+    let r = e
+        .http
+        .post(format!("{}/internal/set-parent", e.base))
+        .bearer_auth(e.state.agent_token())
+        .json(&json!({"session_id": session.id, "parent": null}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(e.task(&other).await["parent_id"].is_null());
+
+    // An agent cannot archive a tree its own task is in.
+    patch_task(&e, &other, json!({"parent_id": leaf_id})).await;
+    let r = e
+        .http
+        .post(format!("{}/internal/archive-task", e.base))
+        .bearer_auth(e.state.agent_token())
+        .json(&json!({"session_id": session.id, "task_id": top, "children": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    patch_task(&e, &other, json!({"parent_id": null})).await;
+
+    // Archiving with children refuses, archiving nothing, while one has unsaved work.
+    let slot = e.slot_path(&rid, &leaf).await;
+    std::fs::write(slot.join("wip.txt"), "unsaved").unwrap();
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{top}/archive"),
+            json!({"children": true}),
+        )
+        .await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains("leaf"), "{v}");
+    for t in [&top, &mid, &leaf_id] {
+        assert!(e.task(t).await["archived_at"].is_null());
+    }
+    std::fs::remove_file(slot.join("wip.txt")).unwrap();
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{top}/archive"),
+            json!({"children": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    for t in [&top, &mid, &leaf_id] {
+        assert!(e.task(t).await["archived_at"].is_string(), "{t}");
+    }
+    assert!(e.task(&other).await["archived_at"].is_null());
+
+    // A plain archive leaves the children alone.
+    let (_, _) = patch_task(&e, &other, json!({"parent_id": null})).await;
+    let p = id_of(&e.new_task(&rid, "p").await);
+    e.wait_turns(&p, 1).await;
+    patch_task(&e, &other, json!({"parent_id": p})).await;
+    let (st, _) = e.post(&format!("/api/tasks/{p}/archive"), json!({})).await;
+    assert_eq!(st, 200);
+    let o = e.task(&other).await;
+    assert!(o["archived_at"].is_null(), "{o}");
+    assert_eq!(o["parent_id"], p.as_str(), "{o}");
 }
 
 #[tokio::test]

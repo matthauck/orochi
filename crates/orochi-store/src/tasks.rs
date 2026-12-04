@@ -50,6 +50,8 @@ pub struct TaskPatch {
     pub branch: Option<Option<String>>,
     pub base_commit: Option<Option<String>>,
     pub base_branch: Option<Option<String>>,
+    /// The task this one is grouped under (`Some(None)` = top level).
+    pub parent_id: Option<Option<TaskId>>,
     pub pr_number: Option<Option<u64>>,
     pub done_at: Option<Option<Timestamp>>,
     pub archived_at: Option<Option<Timestamp>>,
@@ -148,6 +150,7 @@ pub(crate) fn task_from_row(r: &SqliteRow) -> Result<Task> {
         kind: parse_enum(&r.try_get::<String, _>("kind")?)?,
         base_commit: r.try_get("base_commit")?,
         base_branch: r.try_get("base_branch")?,
+        parent_id: r.try_get::<Option<String>, _>("parent_id")?.map(TaskId),
         pr_number: r.try_get::<Option<i64>, _>("pr_number")?.map(|n| n as u64),
         harness: r.try_get("harness")?,
         permission_mode: r.try_get("permission_mode")?,
@@ -419,6 +422,7 @@ impl Store {
                effort        = CASE WHEN ?21 THEN ?22 ELSE effort END,
                auto_resume   = CASE WHEN ?27 THEN ?28 ELSE auto_resume END,
                base_branch   = CASE WHEN ?29 THEN ?30 ELSE base_branch END,
+               parent_id     = CASE WHEN ?31 THEN ?32 ELSE parent_id END,
                updated_at    = ?23
              WHERE id = ?24 RETURNING *",
         )
@@ -452,12 +456,35 @@ impl Store {
         .bind(p.auto_resume.flatten().map(i64::from))
         .bind(p.base_branch.is_some())
         .bind(p.base_branch.clone().flatten())
+        .bind(p.parent_id.is_some())
+        .bind(p.parent_id.clone().flatten().map(|t| t.0))
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref()
             .map(task_from_row)
             .transpose()?
             .ok_or_else(|| StoreError::NotFound(format!("task {id}")))
+    }
+
+    /// Every task grouped under `id`, at any depth, parents before their children. Archived
+    /// ones too; a cycle (which `set_parent` refuses) cannot loop.
+    pub async fn task_descendants(&self, id: &TaskId) -> Result<Vec<Task>> {
+        let rows = sqlx::query(
+            "WITH RECURSIVE sub(id, depth) AS (
+               SELECT id, 1 FROM tasks WHERE parent_id = ?1
+               UNION
+               SELECT t.id, sub.depth + 1 FROM tasks t JOIN sub ON t.parent_id = sub.id
+               WHERE sub.depth < 64
+             )
+             SELECT tasks.* FROM tasks JOIN (SELECT id, MIN(depth) AS depth FROM sub GROUP BY id) s
+               ON tasks.id = s.id
+             WHERE tasks.id != ?1
+             ORDER BY s.depth, tasks.created_at",
+        )
+        .bind(id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(task_from_row).collect()
     }
 
     /// Bump `updated_at` without changing anything else.

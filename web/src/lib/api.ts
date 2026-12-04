@@ -210,7 +210,7 @@ export interface Api {
   }): Promise<TaskView>;
   getTask(id: string): Promise<TaskView>;
   /** `null` clears a field back to the configured default. */
-  updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort' | 'base_branch', string | null>> & { title?: string; auto_resume?: boolean | null }): Promise<TaskView>;
+  updateTaskSettings(id: string, body: Partial<Record<'permission_mode' | 'model' | 'effort' | 'base_branch' | 'parent_id', string | null>> & { title?: string; auto_resume?: boolean | null }): Promise<TaskView>;
   listBaseBranches(repoId: string): Promise<{ default_branch: string; branches: string[] }>;
   options(): Promise<Options>;
   /** `steer`: write to the agent right away even if a turn is running (not withdrawable). */
@@ -245,7 +245,8 @@ export interface Api {
   /** Write one queued (held) message to the agent now (409 if it is not held any more). */
   steerQueuedMessage(id: string, seq: number): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   /** Finish (if not done) and hide; 409 on unsaved work unless `force`. */
-  archiveTask(id: string, force?: boolean): Promise<TaskView>;
+  /** `children`: archive the tasks grouped under it too. */
+  archiveTask(id: string, force?: boolean, children?: boolean): Promise<TaskView>;
   unarchiveTask(id: string): Promise<TaskView>;
   deleteTask(id: string, dryRun: boolean): Promise<TaskDeleteSummary>;
   markSeen(id: string): Promise<{ seen_turn: number }>;
@@ -541,7 +542,7 @@ export function createHttpApi(): Api {
     rewind: (id, seq, restore) => req('POST', `/api/tasks/${id}/rewind`, { seq, restore }),
     fork: (id, seq, title) => req('POST', `/api/tasks/${id}/fork`, { ...(seq !== undefined ? { seq } : {}), ...(title ? { title } : {}) }),
     steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),
-    archiveTask: (id, force = false) => req('POST', `/api/tasks/${id}/archive`, { force }),
+    archiveTask: (id, force = false, children = false) => req('POST', `/api/tasks/${id}/archive`, children ? { force, children } : { force }),
     unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),
     deleteTask: (id, dryRun) => req('DELETE', `/api/tasks/${id}${qs({ dry_run: dryRun || undefined })}`),
     markSeen: (id) => req('POST', `/api/tasks/${id}/seen`),

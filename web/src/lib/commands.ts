@@ -322,6 +322,7 @@ export const COMMANDS: Command[] = [
   // Rewind / fork pick a message of the open task in the palette (the transcript's ⋯ menus offer the same per message).
   { id: 'task.rewind', title: 'Rewind to before a message…', label: 'Rewind', category: 'Task', when: canRewind, run: () => openPalette('rewind') },
   { id: 'task.fork', title: 'Fork task from a message…', label: 'Fork', category: 'Task', when: hasTask, run: () => openPalette('fork') },
+  { id: 'task.parent', title: 'Group under task…', label: 'Group under…', category: 'Task', when: hasTask, run: () => openPalette('parent') },
   { id: 'task.archive', title: 'Archive task', label: 'Archive', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
   // Bound to `space A`: archives, or unarchives an archived task (the two plain commands are for the palette).
   { id: 'task.archiveToggle', title: 'Archive / unarchive task', label: 'Archive / unarchive', category: 'Task', hidden: true, when: () => !!targetTask(), run: () => { const t = targetTask(); if (t) void (t.archived_at ? unarchiveTask(t.id) : archiveTask(t.id)); } },

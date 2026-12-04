@@ -922,7 +922,18 @@ export function createMockApi(): Api {
     async options() { return structuredClone(MOCK_OPTIONS); },
     async updateTaskSettings(tid, body) {
       const t = get(tid);
-      const { title, auto_resume, base_branch, ...rest } = body;
+      const { title, auto_resume, base_branch, parent_id, ...rest } = body;
+      if (parent_id !== undefined) {
+        if (parent_id === tid) throw new ApiError(400, 'bad_request', 'a task cannot be its own parent');
+        for (let p = parent_id ? tasks[parent_id] : null; p; p = p.parent_id ? tasks[p.parent_id] : null) {
+          if (p.id === tid) throw new ApiError(400, 'bad_request', 'that task is grouped under this one');
+        }
+        t.parent_id = parent_id || null;
+        if (base_branch === undefined && title === undefined && auto_resume === undefined && !Object.keys(rest).length) {
+          setTask(tid, {});
+          return { ...t };
+        }
+      }
       if (base_branch !== undefined) {
         t.base_branch = base_branch || null;
         if (title === undefined && auto_resume === undefined && !Object.keys(rest).length) {
@@ -1099,13 +1110,20 @@ export function createMockApi(): Api {
       emit({ type: 'transcript_appended', entry: { ...e } });
       return { queued: false, entry: { ...e } };
     },
-    async archiveTask(tid) {
+    async archiveTask(tid, _force, children) {
       const t = get(tid);
       if (!t.done_at) {
         await new Promise((r) => setTimeout(r, 1200)); // a real daemon stops the agent and resets the worktree
-        setTask(tid, { done_at: now(), turn: 'nobody', agent_state: 'stopped', slot_id: null });
       }
-      setTask(tid, { archived_at: t.archived_at ?? now() });
+      const ids = [tid];
+      for (let i = 0; children && i < ids.length; i++) {
+        for (const c of Object.values(tasks)) if (c.parent_id === ids[i] && !c.archived_at && !ids.includes(c.id)) ids.push(c.id);
+      }
+      for (const id of ids) {
+        const x = get(id);
+        if (!x.done_at) setTask(id, { done_at: now(), turn: 'nobody', agent_state: 'stopped', slot_id: null });
+        setTask(id, { archived_at: x.archived_at ?? now() });
+      }
       return { ...tasks[tid] };
     },
     async unarchiveTask(tid) {

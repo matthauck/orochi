@@ -1,7 +1,7 @@
 //! `spawn_task` (MCP tool, `POST /internal/spawn-task`): an agent starts another orochi task in
-//! its own repo. The new task is independent once started (no parent link, no messaging back):
-//! it shows up in the task list like one the user made, with a transcript note naming the task
-//! that started it. It runs with the caller's permission mode, so an agent cannot start a task
+//! its own repo. The new task is independent once started (no messaging back): it shows up in
+//! the task list grouped under the task that started it (unless `child: false`), with a
+//! transcript note naming that task. `set_parent` regroups tasks ([`crate::task_tree`]). It runs with the caller's permission mode, so an agent cannot start a task
 //! more permissive than itself; the tool is not pre-allowed, so each call asks the user.
 //!
 //! `archive_task` (MCP tool, `POST /internal/archive-task`): an agent archives another task of
@@ -31,6 +31,13 @@ pub struct SpawnTaskReq {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// Group the new task under the caller's (the default); `false` = top level.
+    #[serde(default = "yes")]
+    pub child: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl AppState {
@@ -69,23 +76,29 @@ impl AppState {
             })
             .await?;
         let id = view.task.id.clone();
+        if req.child {
+            self.set_parent(&id, Some(caller.id.clone()), "agent")
+                .await?;
+        }
         let note = format!("started by task {} ({})", caller.title, caller.id.as_str());
         self.system_note(&id, None, SystemLevel::Info, note).await;
         self.audit(
             "task_spawned",
             Some(id.as_str()),
-            json!({"by_task": caller.id, "permission_mode": mode}),
+            json!({"by_task": caller.id, "permission_mode": mode, "child": req.child}),
         )
         .await;
         Ok(json!({
             "task_id": id,
             "title": view.task.title,
             "permission_mode": mode,
+            "parent_id": req.child.then_some(&caller.id),
             "message": format!(
-                "Started task {:?} ({}). It runs on its own and reports to the user, not to you; \
+                "Started task {:?} ({}){}. It runs on its own and reports to the user, not to you; \
                  you cannot message it or read its results.",
                 view.task.title,
-                id.as_str()
+                id.as_str(),
+                if req.child { ", grouped under your task" } else { "" }
             ),
         }))
     }
@@ -108,6 +121,9 @@ pub struct ArchiveTaskReq {
     /// user first.
     #[serde(default)]
     pub force: bool,
+    /// Archive every task grouped under it too.
+    #[serde(default)]
+    pub children: bool,
 }
 
 impl AppState {
@@ -141,9 +157,21 @@ impl AppState {
                 "message": format!("task {:?} was already archived", target.title),
             }));
         }
+        let kids = if req.children {
+            self.live_descendants(&id).await?
+        } else {
+            Vec::new()
+        };
+        if kids.iter().any(|t| t.id == caller.id) {
+            return Err(ApiError::BadRequest(
+                "your own task is grouped under that one; a task cannot archive itself".into(),
+            ));
+        }
         // Refuse a plain archive that would fail anyway before asking the user about it
         // (`finish_task` checks again after the approval).
-        if !req.force && target.done_at.is_none() {
+        if !req.force && req.children {
+            self.check_tree_saved(&target, &kids).await?;
+        } else if !req.force && target.done_at.is_none() {
             if let Some(slot) = self.store.slot_for_task(&id).await? {
                 let status = crate::tasks::fresh_slot_status(&slot.path).await?;
                 if !status.is_clean() {
@@ -166,7 +194,12 @@ impl AppState {
                 &session_id,
                 tool,
                 None,
-                json!({"task_id": id, "title": target.title, "force": req.force}),
+                json!({
+                    "task_id": id,
+                    "title": target.title,
+                    "force": req.force,
+                    "children": kids.iter().map(|t| &t.title).collect::<Vec<_>>(),
+                }),
             )
             .await?;
         if res.decision != Decision::Allow {
@@ -175,7 +208,7 @@ impl AppState {
                 res.message.map(|m| format!(": {m}")).unwrap_or_default()
             )));
         }
-        self.archive_task(&id, req.force).await?;
+        self.archive_tree(&id, req.force, req.children).await?;
         self.system_note(
             &id,
             None,
@@ -195,14 +228,79 @@ impl AppState {
         self.audit(
             "task_archived_by_agent",
             Some(id.as_str()),
-            json!({"by_task": caller.id, "force": req.force}),
+            json!({"by_task": caller.id, "force": req.force, "children": kids.len()}),
         )
         .await;
+        let and_kids = match kids.len() {
+            0 => String::new(),
+            1 => " and the 1 task under it".into(),
+            n => format!(" and the {n} tasks under it"),
+        };
         Ok(json!({
             "task_id": id,
             "title": target.title,
             "archived": true,
-            "message": format!("Archived task {:?}. The user can unarchive it.", target.title),
+            "children_archived": kids.iter().map(|t| &t.id).collect::<Vec<_>>(),
+            "message": format!("Archived task {:?}{and_kids}. The user can unarchive them.", target.title),
         }))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetParentReq {
+    pub session_id: String,
+    /// The task to move; absent = the caller's own.
+    #[serde(default)]
+    pub task_id: Option<String>,
+    /// The task to group it under: an id, `"me"` for the caller's task, or null / absent for
+    /// top level.
+    #[serde(default)]
+    pub parent: Option<String>,
+}
+
+impl AppState {
+    /// Regroup a task of the caller's repo (`set_parent` MCP tool). Only orochi's own list
+    /// changes, so it does not ask the user.
+    pub(crate) async fn agent_set_parent(&self, req: SetParentReq) -> ApiResult<Value> {
+        let session = self.store.get_session(&SessionId(req.session_id)).await?;
+        let caller = self.store.get_task(&session.task_id).await?;
+        let resolve = |raw: &str| match raw.trim() {
+            "me" | "self" => caller.id.clone(),
+            s => TaskId(s.to_string()),
+        };
+        let id = req
+            .task_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(resolve)
+            .unwrap_or_else(|| caller.id.clone());
+        let parent = req
+            .parent
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(resolve);
+        // Tasks of other repos are reported as missing, not as forbidden.
+        for t in std::iter::once(&id).chain(parent.iter()) {
+            match self.store.get_task(t).await {
+                Ok(task) if task.repo_id == caller.repo_id => {}
+                Ok(_) | Err(orochi_store::StoreError::NotFound(_)) => {
+                    return Err(ApiError::NotFound(format!(
+                        "no task {} in this repo",
+                        t.as_str()
+                    )))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let view = self.set_parent(&id, parent.clone(), "agent").await?;
+        let message = match &parent {
+            Some(p) => format!(
+                "{:?} is now grouped under task {}",
+                view.task.title,
+                p.as_str()
+            ),
+            None => format!("{:?} is now a top-level task", view.task.title),
+        };
+        Ok(json!({"task_id": id, "parent_id": parent, "message": message}))
     }
 }

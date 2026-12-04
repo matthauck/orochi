@@ -14,6 +14,7 @@
   import NewTask from './components/NewTask.svelte';
   import SettingsPicker from './components/SettingsPicker.svelte';
   import ConfirmDone from './components/ConfirmDone.svelte';
+  import ConfirmArchiveGroup from './components/ConfirmArchiveGroup.svelte';
   import ConfirmDelete from './components/ConfirmDelete.svelte';
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
@@ -306,6 +307,7 @@
 {#if ui.newTask.open}<NewTask />{/if}
 {#if ui.picker.open}<SettingsPicker />{/if}
 {#if ui.confirm}<ConfirmDone />{/if}
+{#if ui.archiveGroup}<ConfirmArchiveGroup />{/if}
 {#if ui.confirmDelete}<ConfirmDelete />{/if}
 {#if ui.confirmReviewRemoval}<ConfirmReviewRemoval />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}

@@ -417,7 +417,7 @@
         {@const isOpen = isOpenRow(it, route)}
         {@const subs = it.task && listedSubagents(it.task).length ? it.task : null}
         {@const subsOpen = !!subs && subTreeOpen(subs)}
-        <div class="rw">
+        <div class="rw" class:child={!!it.depth} style:--depth={it.depth || null}>
         <button class="row" data-listrow class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
           disabled={!openTarget(it)}
@@ -533,6 +533,10 @@
     content-visibility: auto; contain-intrinsic-size: auto 56px; /* off-screen rows skip style/layout/paint */
   }
   .rw { position: relative; }
+  /* A task grouped under the one above it: indented, with a guide line down the group. */
+  .rw.child .row { padding-left: calc(14px + var(--depth) * 14px); }
+  .rw.child::after { content: ''; position: absolute; top: 0; bottom: 0; left: calc(6px + var(--depth) * 14px); width: 1px; background: var(--border-strong); pointer-events: none; }
+  .rw.child .disc { left: calc(var(--depth) * 14px); }
   .disc { position: absolute; left: 0; top: 28px; width: 14px; height: 22px; padding: 0; border: 0; border-radius: 0 var(--r-sm) var(--r-sm) 0; background: transparent; color: var(--fg-faint); display: grid; place-items: center; cursor: pointer; }
   .disc:hover { color: var(--accent); background: var(--ctl); }
   .disc svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--ease); }

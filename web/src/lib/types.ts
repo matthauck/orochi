@@ -89,6 +89,8 @@ export interface TaskView {
   base_commit: string | null;
   /** The branch the diff is against when picked; absent = the PR's base / the default branch. */
   base_branch?: string | null;
+  /** The task this one is grouped under (the task that spawned it, or one it was moved under). */
+  parent_id?: string | null;
   pr_number: number | null;
   created_at: string;
   updated_at: string;

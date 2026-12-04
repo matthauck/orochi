@@ -2,7 +2,7 @@
   import { fitVisualViewport } from '../lib/viewport';
   import { isPageKey, pageRows } from '../lib/paging';
   import { onMount, tick } from 'svelte';
-  import { ensureArchivedTasks, ensureTeams, forkTask, isWatched, items, openPr, openTask, rewindTask, setPrWatch, watchPrLink, startNewTask, store, tagsOf, toggleTag, ui, unarchiveAndOpen } from '../lib/app.svelte';
+  import { ensureArchivedTasks, ensureTeams, forkTask, isWatched, items, liveDescendants, openPr, openTask, rewindTask, setPrWatch, setTaskParent, watchPrLink, startNewTask, store, tagsOf, toggleTag, ui, unarchiveAndOpen } from '../lib/app.svelte';
   import { isRewound, pointLabel, pointNumbers, points, pointWhen, rewindsOf } from '../lib/rewind';
   import { relTime } from '../lib/format';
   import { COMMANDS, fileCtl, inFileView, keysFor, runCommand } from '../lib/commands';
@@ -82,6 +82,24 @@
       run: () => void (fork ? forkTask(tid, e.seq) : rewindTask(tid, e.seq, 'both')),
     }));
     return fork ? [{ kind: 'action', label: 'From now', detail: 'the whole conversation and the current files', run: () => void forkTask(tid) }, ...msgs] : msgs;
+  });
+  /** `parent` scope: tasks the open task can be grouped under (not itself or one under it), or the top level. */
+  const parentEntries = $derived.by((): Entry[] => {
+    const tid = ui.taskId;
+    const cur = tid ? store.tasks[tid] : null;
+    if (scope !== 'parent' || !cur) return [];
+    const below = new Set([cur.id, ...liveDescendants(cur.id).map((t) => t.id)]);
+    const tasks = Object.values(store.tasks)
+      .filter((t) => !t.archived_at && !below.has(t.id))
+      .sort((a, b) => (a.repo_id === cur.repo_id) !== (b.repo_id === cur.repo_id) ? (a.repo_id === cur.repo_id ? -1 : 1) : a.updated_at < b.updated_at ? 1 : -1)
+      .map((t): Entry => ({
+        kind: 'task', label: t.id === cur.parent_id ? `${t.title} (current)` : t.title,
+        detail: [t.repo_name, t.branch, t.pr_number ? `#${t.pr_number}` : null].filter(Boolean).join(' · '),
+        fields: [t.title, [t.repo_name, t.branch].filter(Boolean).join(' · ')],
+        run: () => void setTaskParent(cur.id, t.id),
+      }));
+    const top: Entry[] = cur.parent_id ? [{ kind: 'action', label: 'Top level', detail: 'not grouped under any task', run: () => void setTaskParent(cur.id, null) }] : [];
+    return [...top, ...tasks];
   });
   const repoEntries = $derived(
     store.repos.map((r): Entry => ({ kind: 'repo', label: r.full_name ?? r.name, detail: 'new task in repo', run: () => startNewTask(r.id) })),
@@ -170,6 +188,7 @@
       case 'prs': return rank(prEntries, prQuery.text, 80);
       case 'archived': return rank(archivedEntries, q, 80);
       case 'rewind': case 'fork': return q ? rank(pointEntries, q, 80) : plain(pointEntries);
+      case 'parent': return q ? rank(parentEntries, q, 80) : plain(parentEntries);
       case 'people':
         return person ? plain(personActions) : rank(peopleEntries, q, 80);
       default: {
@@ -185,7 +204,7 @@
   });
 
   const scopeLabel: Record<PaletteScope, string> = {
-    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People', archived: 'Unarchive', rewind: 'Rewind', fork: 'Fork',
+    all: 'Search', commands: 'Commands', tasks: 'Tasks', repos: 'Repos', files: 'Files in diff', prs: 'PRs', people: 'People', archived: 'Unarchive', rewind: 'Rewind', fork: 'Fork', parent: 'Group under',
   };
 
   // ---- `#` scope: autocomplete filter terms (`is:`, `author:`, ...) like the list filter. Tab accepts
@@ -262,7 +281,7 @@
   <div class="modal" role="dialog" aria-label="Command palette">
     <div class="top">
       <span class="scope">{scopeLabel[scope]}{person ? ` · @${person}` : ''}</span>
-      <input bind:this={input} bind:value={query} {oninput} {onkeydown} onkeyup={syncCaret} onclick={syncCaret} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : scope === 'rewind' ? 'Message to rewind to before (conversation and files), newest first…' : scope === 'fork' ? 'Message to fork from before, newest first…' : scope === 'prs' ? 'Filter PRs  is:merged author:x  (or paste a PR link to watch it)…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
+      <input bind:this={input} bind:value={query} {oninput} {onkeydown} onkeyup={syncCaret} onclick={syncCaret} placeholder={scope === 'all' ? `Search commands, tasks, repos, PRs…   > commands  # PRs  @ people${inFileView() ? '  / files' : ''}` : person ? 'Choose an action (backspace to go back)' : scope === 'archived' ? 'Archived task to restore and open…' : scope === 'rewind' ? 'Message to rewind to before (conversation and files), newest first…' : scope === 'fork' ? 'Message to fork from before, newest first…' : scope === 'parent' ? 'Task to group this one under…' : scope === 'prs' ? 'Filter PRs  is:merged author:x  (or paste a PR link to watch it)…' : 'Type to filter…'} spellcheck="false" autocomplete="off" enterkeyhint="go" autocapitalize="off" />
       <button class="ghost close-x" onclick={close} aria-label="Close">✕</button>
     </div>
     {#if ac}

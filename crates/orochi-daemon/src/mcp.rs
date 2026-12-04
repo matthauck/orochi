@@ -44,9 +44,13 @@ pub trait Approver: Send + Sync {
     async fn spawn_task(&self, _args: Value) -> Result<Value, String> {
         Err("spawn_task is not available here".into())
     }
-    /// Archive another task of the session's repo: `args` = `{task_id, force?}`.
+    /// Archive another task of the session's repo: `args` = `{task_id, force?, children?}`.
     async fn archive_task(&self, _args: Value) -> Result<Value, String> {
         Err("archive_task is not available here".into())
+    }
+    /// Group a task of the session's repo under another: `args` = `{task_id?, parent?}`.
+    async fn set_parent(&self, _args: Value) -> Result<Value, String> {
+        Err("set_parent is not available here".into())
     }
 }
 
@@ -93,12 +97,13 @@ pub const SPAWN_TASK_TOOL: &str = "spawn_task";
 fn spawn_task_schema() -> Value {
     json!({
         "name": SPAWN_TASK_TOOL,
-        "description": "Start a new, separate orochi task (its own Claude session) in this repository, to work on something in parallel with you. Use it only when the user asks you to hand work off or split it up. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot message it or read its results afterwards, so make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode. The user is asked to approve each call. Returns the new task's id and title.",
+        "description": "Start a new, separate orochi task (its own Claude session) in this repository, to work on something in parallel with you. Use it only when the user asks you to hand work off or split it up. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot message it or read its results afterwards, so make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode, and the user's task list shows it grouped under your task unless `child` is false (for work that stands on its own). The user is asked to approve each call. Returns the new task's id and title.",
         "inputSchema": {"type": "object", "properties": {
             "prompt": {"type": "string", "description": "The new task's first message: complete instructions, since it does not see this conversation"},
             "title": {"type": "string", "description": "Short title for the task list (default: generated from the prompt)"},
             "model": {"type": "string", "description": "Model for the new session, e.g. `sonnet` (default: the configured default)"},
-            "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (default: the configured default)"}
+            "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (default: the configured default)"},
+            "child": {"type": "boolean", "description": "Group the new task under yours in the task list (default true)"}
         }, "required": ["prompt"]}
     })
 }
@@ -110,11 +115,26 @@ pub const ARCHIVE_TASK_TOOL: &str = "archive_task";
 fn archive_task_schema() -> Value {
     json!({
         "name": ARCHIVE_TASK_TOOL,
-        "description": "Archive another orochi task of this repository: stops that task's agent (even mid-turn), frees its worktree and hides it from the user's task list. Use it only on a task you started yourself with spawn_task, once its work is merged or the user has said it is no longer needed; never on a task the user started, unless they ask you to. The user is asked to approve every archive, and can unarchive the task later. It is refused when the task's worktree has unsaved work (uncommitted or unpushed changes). `force: true` discards that work for good (the user's approval says so): use it only when the user has told you the work can go. You cannot archive your own task.",
+        "description": "Archive another orochi task of this repository: stops that task's agent (even mid-turn), frees its worktree and hides it from the user's task list. Use it only on a task you started yourself with spawn_task, once its work is merged or the user has said it is no longer needed; never on a task the user started, unless they ask you to. The user is asked to approve every archive, and can unarchive the task later. It is refused when the task's worktree has unsaved work (uncommitted or unpushed changes). `force: true` discards that work for good (the user's approval says so): use it only when the user has told you the work can go. You cannot archive your own task. `children: true` archives every task grouped under it too (refused, with nothing archived, if any of them has unsaved work and `force` is not set).",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task's id (as spawn_task returned it)"},
-            "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (asks the user; default false)"}
+            "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (asks the user; default false)"},
+            "children": {"type": "boolean", "description": "Archive the tasks grouped under it too (default false)"}
         }, "required": ["task_id"]}
+    })
+}
+
+/// MCP tool name for regrouping tasks (pre-allowed: it changes only orochi's task list).
+pub const SET_PARENT_TOOL: &str = "set_parent";
+
+fn set_parent_schema() -> Value {
+    json!({
+        "name": SET_PARENT_TOOL,
+        "description": "Group an orochi task of this repository under another in the user's task list, or move it back to the top level. Grouping is only for the user's overview: it does not let tasks message each other. Tasks started with spawn_task are already grouped under their starter. Use it when the user asks, or to put a task you started without `child` under yours.",
+        "inputSchema": {"type": "object", "properties": {
+            "task_id": {"type": "string", "description": "The task to move (default: your own task)"},
+            "parent": {"type": ["string", "null"], "description": "The task to group it under: a task id, or `me` for your own task; omit or null for the top level"}
+        }}
     })
 }
 
@@ -266,6 +286,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(set_repo_rules_schema());
             tools.push(spawn_task_schema());
             tools.push(archive_task_schema());
+            tools.push(set_parent_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -394,6 +415,25 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     }
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("task not archived: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == SET_PARENT_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let result = match approver.set_parent(args).await {
+                    Ok(v) => {
+                        let text = v
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map_or_else(|| v.to_string(), str::to_string);
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("task not moved: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -623,6 +663,16 @@ impl Approver for HttpApprover {
             std::time::Duration::from_secs(7 * 24 * 3600),
         )
         .await
+    }
+
+    async fn set_parent(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/set-parent", Value::Object(body))
+            .await
     }
 }
 
@@ -1216,7 +1266,8 @@ mod tests {
                 "get_repo_rules",
                 "set_repo_rules",
                 "spawn_task",
-                "archive_task"
+                "archive_task",
+                "set_parent"
             ]
         );
         assert_eq!(tools[0]["name"], "approve");
