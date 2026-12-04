@@ -614,6 +614,136 @@ async fn branch_cleanup_assessment() {
 }
 
 #[tokio::test]
+async fn merge_state_and_stale_branches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    git(&remote, &["branch", "feature-a"]);
+    git(&remote, &["branch", "feature-b"]);
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let bare = &repo.bare_path;
+    // The bare clone's copies of every remote branch are gone; origin/* still has them.
+    let heads = git(
+        bare,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    );
+    assert_eq!(heads, "main");
+    assert!(branch_exists(bare, "main").await.unwrap());
+    git(
+        bare,
+        &["rev-parse", "--verify", "refs/remotes/origin/feature-a"],
+    );
+
+    let main = git(bare, &["rev-parse", "refs/remotes/origin/main"]);
+    let slot = &repo.slots[0].path;
+    // `feat` changes a file; origin/main then gets the same change squashed into one commit.
+    git(slot, &["switch", "-q", "-c", "feat", &main]);
+    write(
+        &slot.join("src/lib.rs"),
+        "fn a() {}\nfn b() {}\nfn c() {}\n",
+    );
+    git(slot, &["commit", "-q", "-am", "add c"]);
+    git(slot, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    git(slot, &["switch", "-q", "-c", "wip", &main]);
+    write(&slot.join("README.md"), "# proj\nchanged\nline three\n");
+    git(slot, &["commit", "-q", "-am", "local only"]);
+    assert!(matches!(
+        branch_merge_state(bare, "wip", "main", None).await.unwrap(),
+        MergeState::Protected { reason } if reason.contains("worktree")
+    ));
+    assert!(matches!(
+        branch_merge_state(bare, "wip", "main", Some(slot))
+            .await
+            .unwrap(),
+        MergeState::Unmerged { pushed: false, .. }
+    ));
+    git(slot, &["switch", "-q", "--detach", &main]);
+    let feat_tree = git(bare, &["rev-parse", "feat^{tree}"]);
+    let squash = git(
+        bare,
+        &["commit-tree", &feat_tree, "-p", &main, "-m", "squash"],
+    );
+    git(bare, &["update-ref", "refs/remotes/origin/main", &squash]);
+    git(bare, &["branch", "empty", &main]);
+    git(
+        bare,
+        &["branch", "feature-a", "refs/remotes/origin/feature-a"],
+    );
+
+    assert_eq!(
+        branch_merge_state(bare, "nope", "main", None)
+            .await
+            .unwrap(),
+        MergeState::Missing
+    );
+    assert!(matches!(
+        branch_merge_state(bare, "main", "main", None)
+            .await
+            .unwrap(),
+        MergeState::Protected { .. }
+    ));
+    assert!(matches!(
+        branch_merge_state(bare, "empty", "main", None).await.unwrap(),
+        MergeState::Merged { reason } if reason.contains("merged into origin/main")
+    ));
+    assert!(matches!(
+        branch_merge_state(bare, "feat", "main", None).await.unwrap(),
+        MergeState::Merged { reason } if reason.contains("changes are on")
+    ));
+    assert!(matches!(
+        branch_merge_state(bare, "wip", "main", None).await.unwrap(),
+        MergeState::Unmerged { pushed: false, reason } if reason.contains("1 unpushed commit,")
+    ));
+    let wip = git(bare, &["rev-parse", "wip"]);
+    git(bare, &["update-ref", "refs/remotes/origin/wip", &wip]);
+    assert!(matches!(
+        branch_merge_state(bare, "wip", "main", None).await.unwrap(),
+        MergeState::Unmerged { pushed: true, reason } if reason.contains("pushed to origin/wip")
+    ));
+    // `wip` equals origin/wip now, so it counts as a remote copy; move it past it.
+    let tree = git(bare, &["rev-parse", "wip^{tree}"]);
+    let c = git(bare, &["commit-tree", &tree, "-p", &wip, "-m", "more"]);
+    git(bare, &["update-ref", "refs/heads/wip", &c]);
+
+    let names = |s: &[StaleBranch]| {
+        let mut v: Vec<(String, StaleKind)> =
+            s.iter().map(|b| (b.name.clone(), b.kind.clone())).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    let none = std::collections::HashSet::new();
+    let merged = |n: &str| (n.to_string(), StaleKind::Merged);
+    // Without the deep check the squashed `feat` is not found; `wip` is never stale.
+    assert_eq!(
+        names(&stale_branches(bare, "main", &none).await.unwrap()),
+        vec![merged("empty"), merged("feature-a")]
+    );
+    let deep = std::collections::HashSet::from(["feat".to_string(), "wip".to_string()]);
+    assert_eq!(
+        names(&stale_branches(bare, "main", &deep).await.unwrap()),
+        vec![merged("empty"), merged("feat"), merged("feature-a")]
+    );
+    // Unmerged but on origin (as the bare clone leaves every remote branch): pushed.
+    let b = git(bare, &["commit-tree", &tree, "-p", &main, "-m", "b"]);
+    let b2 = git(bare, &["commit-tree", &tree, "-p", &b, "-m", "b2"]);
+    git(bare, &["update-ref", "refs/remotes/origin/feature-b", &b2]);
+    git(bare, &["branch", "feature-b", &b2]);
+    git(bare, &["branch", "behind-b", &b]);
+    let stale = stale_branches(bare, "main", &deep).await.unwrap();
+    for n in ["feature-b", "behind-b"] {
+        let s = stale.iter().find(|s| s.name == n).unwrap();
+        assert_eq!(s.kind, StaleKind::Pushed, "{n}");
+    }
+    let names: Vec<String> = stale.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(delete_branches(bare, &names).await.unwrap(), 5);
+    let heads = git(
+        bare,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    );
+    assert_eq!(heads, "main\nwip");
+}
+
+#[tokio::test]
 async fn upstream_branch_and_worktree_heads() {
     let tmp = tempfile::tempdir().unwrap();
     let remote = make_remote(tmp.path());

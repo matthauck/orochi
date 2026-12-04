@@ -11,10 +11,11 @@ orochi session new --client <name> [--scope full|mobile]   # mint a revocable cl
 orochi repo add <git-url>                 # register a repo; orochi repo list; orochi repo remove <name>
 orochi repo move <name> [<path>]          # move its clone under repos_root (default: where repos_layout puts it)
 orochi repo move --all [--dry-run]        # after changing repos_root / repos_layout: move every repo not in its place
+orochi repo prune-branches <name> [--dry-run]   # delete local branches that are merged or fully pushed (also runs hourly)
 orochi task new --repo <name> [--kind work|review|triage|scratch] [--harness claude-tmux] [--mode auto] [--model sonnet] [--effort high] [--worktree] "<prompt>"
 orochi task set <task> [--mode <m>] [--model <m>] [--effort <e>] [--clear mode|model|effort]   # applies from the next turn
 orochi task list [--all | --archived]
-orochi task archive <task> [--force]      # finish and hide: stop the session, free the worktree slot (reversible); alias: done
+orochi task archive <task> [--force] [--branch delete|keep]   # finish and hide: stop the session, free the worktree slot (reversible); alias: done. A merged branch is deleted; --branch decides for an unmerged one
                                           # --done [--repo X] archives any leftover finished tasks
 orochi task unarchive <task>
 orochi task rm <task> [--yes]             # delete a done/archived task for good: shows what goes, asks first

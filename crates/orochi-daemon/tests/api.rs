@@ -3296,7 +3296,12 @@ async fn unarchived_task_gets_its_branch_back_in_a_slot_and_runs_on_a_message() 
     let done = finished_task(&e, &rid, "carry on later", true, false).await;
     let id = done["id"].as_str().unwrap().to_string();
     let branch = done["branch"].as_str().unwrap().to_string();
-    let (st, a) = e.post(&format!("/api/tasks/{id}/archive"), json!({})).await;
+    let (st, a) = e
+        .post(
+            &format!("/api/tasks/{id}/archive"),
+            json!({"branch": "keep"}),
+        )
+        .await;
     assert_eq!(st, 200, "{a}");
     assert!(a["slot_id"].is_null() && a["done_at"].is_string());
     let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
@@ -3351,7 +3356,13 @@ async fn unarchive_restores_a_missing_branch_from_its_snapshot_or_starts_fresh()
     let done = finished_task(&e, &rid, "branch vanishes", true, false).await;
     let id = done["id"].as_str().unwrap().to_string();
     let branch = done["branch"].as_str().unwrap().to_string();
-    e.post(&format!("/api/tasks/{id}/archive"), json!({})).await;
+    let (st, a) = e
+        .post(
+            &format!("/api/tasks/{id}/archive"),
+            json!({"branch": "keep"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{a}");
     let snap_commit = git_out(
         &bare,
         &[
@@ -3385,8 +3396,14 @@ async fn unarchive_restores_a_missing_branch_from_its_snapshot_or_starts_fresh()
     let done = finished_task(&e, &rid, "nothing left", true, false).await;
     let id = done["id"].as_str().unwrap().to_string();
     let branch = done["branch"].as_str().unwrap().to_string();
-    e.post(&format!("/api/tasks/{id}/archive"), json!({})).await;
-    git(&bare, &["branch", "-D", &branch]);
+    let (st, a) = e
+        .post(
+            &format!("/api/tasks/{id}/archive"),
+            json!({"branch": "delete"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert!(git_out(&bare, &["branch", "--list", &branch]).is_empty());
     let refs = git_out(
         &bare,
         &[
@@ -3614,7 +3631,10 @@ async fn delete_keeps_branch_with_unpushed_commits_but_deletes_pushed_one() {
     let pid = pushed["id"].as_str().unwrap().to_string();
     // archived tasks can be deleted too
     let (st, _) = e
-        .post(&format!("/api/tasks/{pid}/archive"), json!({}))
+        .post(
+            &format!("/api/tasks/{pid}/archive?branch=keep"),
+            Value::Null,
+        )
         .await;
     assert_eq!(st, 200);
     let (st, sum) = e.req("DELETE", &format!("/api/tasks/{pid}"), None).await;
@@ -3624,6 +3644,149 @@ async fn delete_keeps_branch_with_unpushed_commits_but_deletes_pushed_one() {
     assert!(git_out(&bare, &["branch", "--list", &pb]).is_empty());
     // the remote itself is untouched
     assert!(!git_out(&e.remote, &["branch", "--list", &pb]).is_empty());
+}
+
+#[tokio::test]
+async fn archive_deletes_a_merged_branch_and_asks_about_an_unmerged_one() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    let has = |b: &str| !git_out(&bare, &["branch", "--list", b]).is_empty();
+
+    // Nothing committed: the branch sits on origin/main, so it is merged and goes.
+    let empty = finished_task(&e, &rid, "nothing to keep", false, false).await;
+    let (eid, eb) = (
+        empty["id"].as_str().unwrap(),
+        empty["branch"].as_str().unwrap(),
+    );
+    assert!(has(eb));
+    let (st, a) = e
+        .post(&format!("/api/tasks/{eid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert!(!has(eb), "merged branch deleted on archive");
+
+    // Local commits: 409 branch_unmerged and nothing changes until the user decides.
+    let local = finished_task(&e, &rid, "local work", true, false).await;
+    let (lid, lb) = (
+        local["id"].as_str().unwrap(),
+        local["branch"].as_str().unwrap(),
+    );
+    let url = format!("/api/tasks/{lid}/archive");
+    let (st, err) = e.post(&url, json!({})).await;
+    assert_eq!(st, 409, "{err}");
+    assert_eq!(err["error"]["code"], "branch_unmerged", "{err}");
+    let msg = err["error"]["message"].as_str().unwrap();
+    assert!(msg.contains(lb) && msg.contains("unpushed"), "{msg}");
+    assert!(e.task(lid).await["archived_at"].is_null());
+    let (st, _) = e.post(&url, json!({"branch": "bogus"})).await;
+    assert_eq!(st, 400);
+    let (st, a) = e.post(&url, json!({"branch": "delete"})).await;
+    assert_eq!(st, 200, "{a}");
+    assert!(a["archived_at"].is_string());
+    assert!(!has(lb), "deleted as asked");
+    assert!(
+        !orochi_git::list_snapshots(&bare, lid)
+            .await
+            .unwrap()
+            .is_empty(),
+        "snapshots stay, so unarchive can restore the branch"
+    );
+
+    // Pushed, then merged on origin (a fast-forward of main, seen by the last fetch): no prompt.
+    let merged = finished_task(&e, &rid, "merged work", true, true).await;
+    let (mid, mb) = (
+        merged["id"].as_str().unwrap(),
+        merged["branch"].as_str().unwrap(),
+    );
+    let (st, err) = e
+        .post(&format!("/api/tasks/{mid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 409, "pushed but not merged yet: {err}");
+    assert!(err["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("pushed to origin/"));
+    git(&e.remote, &["merge", "-q", "--ff-only", mb]);
+    git(&bare, &["fetch", "-q", "origin"]);
+    let (st, a) = e
+        .post(&format!("/api/tasks/{mid}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert!(!has(mb));
+
+    // `keep` keeps an unmerged branch.
+    let kept = finished_task(&e, &rid, "keep this", true, false).await;
+    let (kid, kb) = (
+        kept["id"].as_str().unwrap(),
+        kept["branch"].as_str().unwrap(),
+    );
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{kid}/archive?branch=keep"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert!(has(kb));
+}
+
+#[tokio::test]
+async fn prune_branches_drops_merged_and_pushed_copies_only() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    let has = |b: &str| !git_out(&bare, &["branch", "--list", b]).is_empty();
+    let main = git_out(&bare, &["rev-parse", "refs/remotes/origin/main"]);
+    let tree = git_out(&bare, &["rev-parse", "refs/remotes/origin/main^{tree}"]);
+    // `old-copy`: where origin/main is (merged). `their-pr`: a copy of an unmerged remote branch.
+    // `mine`: a commit no remote has.
+    git(&bare, &["branch", "old-copy", &main]);
+    let theirs = git_out(
+        &e.remote,
+        &["commit-tree", &tree, "-p", &main, "-m", "theirs"],
+    );
+    git(&e.remote, &["branch", "their-pr", &theirs]);
+    git(&bare, &["fetch", "-q", "origin"]);
+    git(&bare, &["branch", "their-pr", &theirs]);
+    let mine = git_out(&bare, &["commit-tree", &tree, "-p", &main, "-m", "mine"]);
+    git(&bare, &["branch", "mine", &mine]);
+    // An archived task whose pushed, unmerged branch was kept on purpose.
+    let kept = finished_task(&e, &rid, "kept pushed", true, true).await;
+    let (kid, kb) = (
+        kept["id"].as_str().unwrap(),
+        kept["branch"].as_str().unwrap(),
+    );
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{kid}/archive?branch=keep"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(st, 200);
+    // A live task: its branch is checked out in its slot.
+    let live = e.new_task(&rid, "still going").await;
+    let v = e.wait_turns(live["id"].as_str().unwrap(), 1).await;
+    let lb = v["branch"].as_str().unwrap().to_string();
+
+    let url = format!("/api/repos/{rid}/prune-branches");
+    let (st, dry) = e.post(&format!("{url}?dry_run=true"), Value::Null).await;
+    assert_eq!(st, 200, "{dry}");
+    let mut names: Vec<&str> = dry["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["old-copy", "their-pr"], "{dry}");
+    assert!(has("old-copy"), "dry run deletes nothing");
+    let (st, done) = e.post(&url, Value::Null).await;
+    assert_eq!(st, 200, "{done}");
+    assert!(!has("old-copy") && !has("their-pr"));
+    assert!(has("mine") && has(kb) && has(&lb) && has("main"));
 }
 
 // ---- per-task permission mode / model / effort ----

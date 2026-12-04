@@ -4,6 +4,7 @@
 //! already contained in the remote-tracking refs from the last fetch (pushed) or in
 //! `origin/<default>` (merged); nothing is fetched or pushed.
 
+use crate::branch_cleanup::BranchChoice;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use orochi_core::event::TaskView;
@@ -17,9 +18,19 @@ use std::sync::Arc;
 
 impl AppState {
     /// Archive a task: finish it first if it is not done yet (stop the agent, release the slot;
-    /// 409 on unsaved work unless `force`), then hide it.
-    pub async fn archive_task(self: &Arc<Self>, id: &TaskId, force: bool) -> ApiResult<TaskView> {
+    /// 409 on unsaved work unless `force`), then hide it and clean up its local branch: a
+    /// merged branch is deleted; an unmerged one is `409 branch_unmerged` (nothing changes)
+    /// unless `branch` says to delete or keep it.
+    pub async fn archive_task(
+        self: &Arc<Self>,
+        id: &TaskId,
+        force: bool,
+        branch: BranchChoice,
+    ) -> ApiResult<TaskView> {
         let task = self.store.get_task(id).await?;
+        if branch == BranchChoice::Ask {
+            self.check_branches_merged(&[&task]).await?;
+        }
         if task.done_at.is_none() {
             self.finish_task(id, force).await?;
         }
@@ -33,10 +44,20 @@ impl AppState {
                     },
                 )
                 .await?;
+            let outcome = self.clean_up_task_branch(&task, branch).await;
+            if outcome.action == BranchAction::Deleted {
+                self.system_note(
+                    id,
+                    None,
+                    orochi_core::transcript::SystemLevel::Info,
+                    format!("archived; {}", outcome.describe()),
+                )
+                .await;
+            }
             self.audit(
                 "task_archived",
                 Some(id.as_str()),
-                json!({"title": task.title}),
+                json!({"title": task.title, "branch": outcome}),
             )
             .await;
             self.publish(Event::InboxChanged);
@@ -115,7 +136,7 @@ impl AppState {
             if done_before.is_some_and(|c| done > c) {
                 continue;
             }
-            self.archive_task(&t.id, false).await?;
+            self.archive_task(&t.id, false, BranchChoice::Keep).await?;
             out.push(t.id);
         }
         Ok(out)

@@ -174,7 +174,7 @@ impl AppState {
     /// The id of the forge that mirrors `repo`'s PRs: the repo's own, else the one serving its
     /// remote's host. Without one the PR is never mirrored, so waiting would only run out the
     /// clock: say which forge is missing and how to check CI instead.
-    fn ci_forge(&self, repo: &Repo, owner: &str) -> ApiResult<String> {
+    pub(crate) fn ci_forge(&self, repo: &Repo, owner: &str) -> ApiResult<String> {
         if let Some(rt) = repo
             .forge_id
             .as_deref()

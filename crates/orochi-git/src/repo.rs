@@ -412,6 +412,7 @@ async fn add_repo_inner(
         &["symbolic-ref", "refs/remotes/origin/HEAD", &origin_default],
     )
     .await?;
+    drop_clone_copies(bare, &default_branch).await?;
     std::fs::write(repo_root.join(".git"), "gitdir: ./.bare\n")?;
     std::fs::create_dir_all(repo_root.join("wt"))?;
     let mut info = RepoInfo::load(repo_root, spec).await?;
@@ -431,6 +432,27 @@ async fn add_repo_inner(
     config.save(repo_root)?;
     info.config = config;
     Ok(info)
+}
+
+/// `git clone --bare` maps every remote branch to a local `refs/heads/*` (thousands on a busy
+/// remote). After the first fetch they all live under `refs/remotes/origin/*` too, so drop the
+/// local copies, keeping only the default branch.
+async fn drop_clone_copies(bare: &Path, default_branch: &str) -> Result<()> {
+    let heads = run(
+        bare,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .await?;
+    let copies: Vec<String> = heads
+        .lines()
+        .filter(|b| *b != default_branch && crate::push::check_branch(b).is_ok())
+        .map(str::to_string)
+        .collect();
+    // Leftovers are harmless (the branch prune clears them later): don't fail the clone.
+    if let Err(e) = crate::cleanup::delete_branches(bare, &copies).await {
+        tracing::warn!(error = %e, "could not drop the clone's local branch copies");
+    }
+    Ok(())
 }
 
 /// Find existing `.bare` layouts under `root` (depth-limited) and adopt their slots.

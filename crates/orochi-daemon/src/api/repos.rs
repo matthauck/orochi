@@ -123,6 +123,17 @@ struct MoveReq {
     dry_run: bool,
 }
 
+/// `POST /api/repos/:id/prune-branches[?dry_run=true]`: delete the repo's stale local branches.
+pub async fn prune_branches(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<crate::branch_cleanup::BranchPrune>> {
+    let repo = s.store.get_repo(&RepoId(id)).await?;
+    let dry_run = q.get("dry_run").is_some_and(|v| v == "true" || v == "1");
+    Ok(Json(s.prune_repo_branches(&repo, dry_run).await?))
+}
+
 /// `POST /api/repos/:id/move`.
 pub async fn move_repo(
     State(s): State<Arc<AppState>>,

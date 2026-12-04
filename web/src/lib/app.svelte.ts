@@ -7,7 +7,7 @@ import { activePrTask, anyActivePrTask, withTask } from './prtasks';
 import { createInflight } from './inflight';
 import { checkWebBuild } from './webbuild';
 import { cleanTitle } from './rename';
-import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api } from './api';
+import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api, type BranchChoice } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { wantsArchived, applyCollapsed, buildSections, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
@@ -84,7 +84,9 @@ export const ui = $state({
   /** Confirm before dropping a review request on the forge: `team: null` = decline for me; `choices` = teams to pick from. */
   confirmReviewRemoval: null as null | { ref: PrRef; team: string | null; choices: string[]; busy: boolean },
   /** In-app confirm dialog (replaces window.confirm). */
-  confirm: null as null | { taskId: string; title: string; message: string; children?: boolean },
+  confirm: null as null | { taskId: string; title: string; message: string; children?: boolean; branch?: BranchChoice },
+  /** Archiving a task whose branch is not merged: delete the branch or keep it? */
+  branchPrompt: null as null | { taskId: string; title: string; message: string; children: boolean; force: boolean },
   /** Archiving a task with tasks grouped under it: archive them too, or only it? */
   archiveGroup: null as null | { taskId: string; title: string; count: number },
   taskId: null as string | null,
@@ -1597,7 +1599,7 @@ export function liveDescendants(taskId: string): TaskView[] {
  * Archive a task. When tasks are grouped under it and `children` is not given, asks first
  * whether to archive them too.
  */
-export async function archiveTask(taskId: string, force = false, children?: boolean) {
+export async function archiveTask(taskId: string, force = false, children?: boolean, branch?: BranchChoice) {
   if ((store.tasks[taskId]?.archived_at && !force) || finishing[taskId]) return;
   const kids = liveDescendants(taskId);
   if (children === undefined && kids.length) {
@@ -1617,13 +1619,16 @@ export async function archiveTask(taskId: string, force = false, children?: bool
   const what = all.length > 1 ? `${all.length} tasks archived` : 'Task archived';
   toast(force ? `${what} (forced)` : `${what} (unarchive from the Archived list)`, 'info', { action: undoAction });
   try {
-    const r = await api.archiveTask(taskId, force, !!children);
+    const r = await api.archiveTask(taskId, force, !!children, branch);
     store.tasks[r.id] = r;
     settled();
   } catch (e) {
     undos.forEach((u) => u());
-    if (e instanceof ApiError && e.status === 409) {
-      ui.confirm = { taskId, title: store.tasks[taskId]?.title ?? taskId, message: e.message, children: !!children };
+    const title = store.tasks[taskId]?.title ?? taskId;
+    if (e instanceof ApiError && e.code === 'branch_unmerged') {
+      ui.branchPrompt = { taskId, title, message: e.message, children: !!children, force };
+    } else if (e instanceof ApiError && e.status === 409) {
+      ui.confirm = { taskId, title, message: e.message, children: !!children, branch };
     } else toast(`Archive failed: ${errMsg(e)}`, 'error');
   } finally {
     all.forEach((id) => delete finishing[id]);
@@ -1633,9 +1638,16 @@ export async function archiveTask(taskId: string, force = false, children?: bool
 export async function confirmForceArchive() {
   const c = ui.confirm;
   ui.confirm = null;
-  if (c) await archiveTask(c.taskId, true, c.children ?? false);
+  if (c) await archiveTask(c.taskId, true, c.children ?? false, c.branch);
 }
 export const cancelConfirm = () => (ui.confirm = null);
+
+/** Answer the "branch not merged: delete or keep it?" prompt (`null` = cancel). */
+export async function answerBranchPrompt(branch: BranchChoice | null) {
+  const p = ui.branchPrompt;
+  ui.branchPrompt = null;
+  if (p && branch) await archiveTask(p.taskId, p.force, p.children, branch);
+}
 
 /** Answer the "archive the tasks under it too?" prompt (`null` = cancel). */
 export async function answerArchiveGroup(children: boolean | null) {

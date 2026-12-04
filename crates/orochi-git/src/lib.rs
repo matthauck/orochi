@@ -18,7 +18,8 @@ mod watch;
 
 pub use branch::{branch_name, slugify};
 pub use cleanup::{
-    assess_branch, branch_exists, create_branch_at, delete_branch, BranchDisposition,
+    assess_branch, branch_exists, branch_merge_state, create_branch_at, delete_branch,
+    delete_branches, stale_branches, BranchDisposition, MergeState, StaleBranch, StaleKind,
 };
 pub use cmd::set_ssh_auth_sock;
 pub use diff::{

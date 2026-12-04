@@ -1,4 +1,5 @@
 use super::{parse_body, parse_body_or_empty};
+use crate::branch_cleanup::BranchChoice;
 use crate::client_sessions::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -465,6 +466,20 @@ struct DoneReq {
     /// Archive every task grouped under this one too.
     #[serde(default)]
     children: bool,
+    /// What to do with an unmerged branch: `delete` or `keep` (absent = `409 branch_unmerged`).
+    #[serde(default)]
+    branch: Option<String>,
+}
+
+impl DoneReq {
+    fn branch_choice(&self, q: &HashMap<String, String>) -> ApiResult<BranchChoice> {
+        BranchChoice::parse(
+            self.branch
+                .as_deref()
+                .or(q.get("branch").map(String::as_str))
+                .unwrap_or(""),
+        )
+    }
 }
 
 /// Deprecated alias of `archive` (a task is finished in one step now).
@@ -476,7 +491,8 @@ pub async fn done(
 ) -> ApiResult<Json<TaskView>> {
     let req: DoneReq = parse_body_or_empty(&body)?;
     let force = req.force || flag(&q, "force");
-    Ok(Json(s.archive_task(&TaskId(id), force).await?))
+    let branch = req.branch_choice(&q)?;
+    Ok(Json(s.archive_task(&TaskId(id), force, branch).await?))
 }
 
 pub async fn seen(
@@ -593,7 +609,10 @@ pub async fn archive(
     let req: DoneReq = parse_body_or_empty(&body)?;
     let force = req.force || flag(&q, "force");
     let children = req.children || flag(&q, "children");
-    Ok(Json(s.archive_tree(&TaskId(id), force, children).await?))
+    let branch = req.branch_choice(&q)?;
+    Ok(Json(
+        s.archive_tree(&TaskId(id), force, children, branch).await?,
+    ))
 }
 
 pub async fn unarchive(

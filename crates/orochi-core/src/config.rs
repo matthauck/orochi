@@ -69,6 +69,10 @@ pub struct Config {
     /// Auto-archive tasks this many days after they were marked done (0 = off, the default).
     /// Archiving is reversible; orochi never auto-deletes.
     pub archive_done_after_days: u32,
+    /// Hourly, delete local branches that lose nothing by going: merged into the default
+    /// branch, or with every commit on the remote. Never a branch a task still being worked on
+    /// uses, nor one checked out anywhere. On by default.
+    pub prune_stale_branches: bool,
     /// Days to keep `forge_events` rows (0 = keep forever). The audit log and transcripts are
     /// never pruned.
     pub forge_event_retention_days: u32,
@@ -526,6 +530,7 @@ impl Default for Config {
             snapshot_retention_days: 7,
             attachment_retention_days: 30,
             archive_done_after_days: 0,
+            prune_stale_branches: true,
             forge_event_retention_days: 30,
             pr_retention_days: 30,
             web_dir: None,

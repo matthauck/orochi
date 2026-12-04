@@ -338,6 +338,17 @@ enum RepoCommand {
         #[arg(long)]
         delete_files: bool,
     },
+    /// Delete local branches that lose nothing by going: merged into the default branch, or
+    /// with every commit on origin (such as the copies an initial clone made of every remote
+    /// branch). Branches of tasks still being worked on and checked-out branches stay. The
+    /// daemon also does this hourly (`prune_stale_branches`).
+    PruneBranches {
+        /// Repo name, owner/name or id.
+        repo: String,
+        /// Only list what would be deleted.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Move a repo's clone (bare repo + worktrees) to another directory under repos_root.
     /// Without a path: where the current `repos_layout` puts it (e.g. to switch to "flat").
     /// Refused while one of its sessions is at work; idle ones are stopped and resume there.
@@ -427,6 +438,10 @@ enum TaskCommand {
         /// Discard unsaved work in the worktree.
         #[arg(long)]
         force: bool,
+        /// What to do with the task's branch when it is not merged (a merged one is always
+        /// deleted). Without it, an unmerged branch makes the archive fail with the reason.
+        #[arg(long, value_parser = ["delete", "keep"], conflicts_with = "done")]
+        branch: Option<String>,
         /// Archive every already-finished task instead.
         #[arg(long)]
         done: bool,
@@ -1170,6 +1185,26 @@ async fn repo(ctx: Ctx, cmd: RepoCommand) -> anyhow::Result<()> {
                 println!("removed {repo} ({id}); its clone is still on disk");
             }
         }
+        RepoCommand::PruneBranches { repo, dry_run } => {
+            let id = resolve_repo(&client, &repo).await?;
+            let v = client
+                .call(
+                    "POST",
+                    &format!("/api/repos/{id}/prune-branches?dry_run={dry_run}"),
+                    None,
+                )
+                .await?;
+            let list = v["branches"].as_array().cloned().unwrap_or_default();
+            for b in &list {
+                println!(
+                    "{}  ({})",
+                    b["name"].as_str().unwrap_or(""),
+                    b["reason"].as_str().unwrap_or("")
+                );
+            }
+            let verb = if dry_run { "would delete" } else { "deleted" };
+            println!("{verb} {} branch(es) in {repo}", list.len());
+        }
         RepoCommand::Move {
             repo,
             path,
@@ -1528,6 +1563,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
         TaskCommand::Archive {
             task,
             force,
+            branch,
             done,
             repo,
         } => {
@@ -1552,11 +1588,20 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                     "unarchived",
                 )
                 .await?;
-                let path = format!(
-                    "/api/tasks/{id}/archive{}",
-                    if force { "?force=true" } else { "" }
-                );
-                let v = client.call("POST", &path, None).await?;
+                let mut body = json!({"force": force});
+                if let Some(b) = &branch {
+                    body["branch"] = json!(b);
+                }
+                let v = client
+                    .call("POST", &format!("/api/tasks/{id}/archive"), Some(body))
+                    .await
+                    .map_err(|e| {
+                        if branch.is_none() && e.to_string().contains("Delete it") {
+                            e.context("pass --branch delete or --branch keep")
+                        } else {
+                            e
+                        }
+                    })?;
                 println!("archived  {}  {}", id, v["title"].as_str().unwrap_or(""));
             }
         }

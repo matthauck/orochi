@@ -4,6 +4,7 @@
 //! tasks of its repo (`set_parent` MCP tool, `POST /internal/set-parent`). Archiving a parent
 //! may archive everything under it too (`POST /api/tasks/:id/archive` `children`).
 
+use crate::branch_cleanup::BranchChoice;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use orochi_core::event::TaskView;
@@ -83,20 +84,31 @@ impl AppState {
         id: &TaskId,
         force: bool,
         children: bool,
+        branch: BranchChoice,
     ) -> ApiResult<TaskView> {
         if !children {
-            return self.archive_task(id, force).await;
+            return self.archive_task(id, force, branch).await;
         }
         let kids = self.live_descendants(id).await?;
+        let root = self.store.get_task(id).await?;
+        if branch == BranchChoice::Ask {
+            let all: Vec<&Task> = std::iter::once(&root).chain(kids.iter()).collect();
+            self.check_branches_merged(&all).await?;
+        }
         if !force {
-            let root = self.store.get_task(id).await?;
             self.check_tree_saved(&root, &kids).await?;
         }
+        // Checked above for all of them at once; each archive only applies the answer. With
+        // `ask`, a branch that turned unmerged meanwhile is kept.
+        let each = match branch {
+            BranchChoice::Ask => BranchChoice::Keep,
+            b => b,
+        };
         // Deepest first, so a parent is never archived with a live child still under it.
         for t in kids.iter().rev() {
-            self.archive_task(&t.id, force).await?;
+            self.archive_task(&t.id, force, each).await?;
         }
-        self.archive_task(id, force).await
+        self.archive_task(id, force, each).await
     }
 
     /// `409` naming each of `root` and `kids` whose worktree has unsaved work.

@@ -69,9 +69,17 @@ pub enum Msg {
     },
     /// Dry-run summary of deleting a task: opens the confirm overlay.
     DeletePreview(Box<orochi_core::TaskDeleteSummary>),
+    /// Archiving needs `force` (unsaved work); `branch` is the branch answer given so far.
     ArchiveConflict {
         task: String,
         message: String,
+        branch: Option<String>,
+    },
+    /// Archiving would leave an unmerged branch (`409 branch_unmerged`): delete or keep it?
+    ArchiveBranchUnmerged {
+        task: String,
+        message: String,
+        force: bool,
     },
     TaskCreated(Box<TaskView>),
     /// A task's full comment list (replaces what we hold).
@@ -154,9 +162,11 @@ pub enum Effect {
         seqs: Vec<u64>,
     },
     /// Finish (stop the agent, free the worktree) and archive; `force` discards unsaved work.
+    /// `branch`: `delete` / `keep` for an unmerged branch (`None` = the daemon asks).
     Archive {
         task: String,
         force: bool,
+        branch: Option<String>,
     },
     Unarchive(String),
     /// Dry-run delete: fetch the summary for the confirm overlay.
@@ -352,7 +362,11 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                 action: ConfirmAction::DeleteTask(s.task_id.0.clone()),
             });
         }
-        Msg::ArchiveConflict { task, message } => {
+        Msg::ArchiveConflict {
+            task,
+            message,
+            branch,
+        } => {
             m.overlay = Some(Overlay::Confirm {
                 title: "Force archive?".into(),
                 lines: vec![
@@ -360,7 +374,24 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                     String::new(),
                     "Forcing discards uncommitted changes and unpushed commits.".into(),
                 ],
-                action: ConfirmAction::ForceArchive(task),
+                action: ConfirmAction::ForceArchive(task, branch),
+            });
+        }
+        Msg::ArchiveBranchUnmerged {
+            task,
+            message,
+            force,
+        } => {
+            m.overlay = Some(Overlay::Confirm {
+                title: "Branch not merged".into(),
+                lines: vec![
+                    message,
+                    String::new(),
+                    "Either way the task is archived. Unarchiving restores a deleted branch \
+                     from the task's latest snapshot."
+                        .into(),
+                ],
+                action: ConfirmAction::ArchiveBranch { task, force },
             });
         }
         Msg::Comments { task, list } => {
@@ -1599,6 +1630,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Archive {
                     task: t,
                     force: false,
+                    branch: None,
                 });
             }
         }
@@ -1615,6 +1647,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                     fx.push(Effect::Archive {
                         task: t,
                         force: false,
+                        branch: None,
                     });
                 }
             }
@@ -2634,6 +2667,18 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                     action,
                 })
             }
+            (Some('d' | 'k' | 'y'), _) | (_, KeyCode::Enter)
+                if matches!(action, ConfirmAction::ArchiveBranch { .. }) =>
+            {
+                let delete = is_char(&k) == Some('d');
+                if let ConfirmAction::ArchiveBranch { task, force } = action {
+                    fx.push(Effect::Archive {
+                        task,
+                        force,
+                        branch: Some(if delete { "delete" } else { "keep" }.into()),
+                    });
+                }
+            }
             // Deleting needs an explicit `y`: Enter must not confirm something irreversible.
             (_, KeyCode::Enter) if matches!(action, ConfirmAction::DeleteTask(_)) => {
                 m.overlay = Some(Overlay::Confirm {
@@ -2643,10 +2688,12 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 })
             }
             (Some('y'), _) | (_, KeyCode::Enter) => match action {
-                ConfirmAction::ForceArchive(t) => fx.push(Effect::Archive {
+                ConfirmAction::ForceArchive(t, branch) => fx.push(Effect::Archive {
                     task: t,
                     force: true,
+                    branch,
                 }),
+                ConfirmAction::ArchiveBranch { .. } => {}
                 ConfirmAction::DeleteTask(t) => fx.push(Effect::Delete(t)),
                 ConfirmAction::DeclineReview(key) => {
                     fx.push(Effect::RemoveReviewRequest { key, team: None })
@@ -3457,11 +3504,49 @@ pub(crate) mod tests {
             Msg::ArchiveConflict {
                 task: "T1".into(),
                 message: "unpushed commits (2)".into(),
+                branch: Some("keep".into()),
             },
         );
         assert!(matches!(m.overlay, Some(Overlay::Confirm { .. })));
         let fx = press(&mut m, "y");
-        assert!(matches!(&fx[..], [Effect::Archive { force: true, task }] if task == "T1"));
+        assert!(matches!(
+            &fx[..],
+            [Effect::Archive { force: true, task, branch: Some(b) }] if task == "T1" && b == "keep"
+        ));
+    }
+
+    #[test]
+    fn archive_with_an_unmerged_branch_asks_to_delete_or_keep_it() {
+        for (keys, want) in [
+            ("d", Some("delete")),
+            ("k", Some("keep")),
+            ("enter", Some("keep")),
+            ("esc", None),
+        ] {
+            let mut m = sample_model();
+            update(
+                &mut m,
+                Msg::ArchiveBranchUnmerged {
+                    task: "T1".into(),
+                    message: "branch x: 1 unpushed commit".into(),
+                    force: false,
+                },
+            );
+            assert!(matches!(m.overlay, Some(Overlay::Confirm { .. })));
+            let fx = press(&mut m, keys);
+            match want {
+                Some(w) => assert!(
+                    matches!(
+                        &fx[..],
+                        [Effect::Archive { task, force: false, branch: Some(b) }]
+                            if task == "T1" && b == w
+                    ),
+                    "{keys}: {fx:?}"
+                ),
+                None => assert!(fx.is_empty(), "{keys}: {fx:?}"),
+            }
+            assert!(m.overlay.is_none(), "{keys}");
+        }
     }
 
     #[test]
@@ -4096,7 +4181,9 @@ pub(crate) mod tests {
         finish(&mut m, "T1", false);
         press(&mut m, "enter");
         let fx = press(&mut m, "space A");
-        assert!(matches!(&fx[..], [Effect::Archive { task: t, force: false }] if t == "T1"));
+        assert!(
+            matches!(&fx[..], [Effect::Archive { task: t, force: false, branch: None }] if t == "T1")
+        );
         let fx = cmd(&mut m, "task.delete");
         assert!(matches!(&fx[..], [Effect::DeletePreview(t)] if t == "T1"));
         finish(&mut m, "T1", true);

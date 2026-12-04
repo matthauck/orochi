@@ -208,7 +208,15 @@ impl AppState {
                 res.message.map(|m| format!(": {m}")).unwrap_or_default()
             )));
         }
-        self.archive_tree(&id, req.force, req.children).await?;
+        // A merged branch goes; an unmerged one is kept (the user archives it themselves to
+        // decide otherwise).
+        self.archive_tree(
+            &id,
+            req.force,
+            req.children,
+            crate::branch_cleanup::BranchChoice::Keep,
+        )
+        .await?;
         self.system_note(
             &id,
             None,

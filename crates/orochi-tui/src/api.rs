@@ -394,13 +394,21 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 "too late: some queued messages were no longer queued"
             })
         }
-        Effect::Archive { task, force } => {
+        Effect::Archive {
+            task,
+            force,
+            branch,
+        } => {
+            let mut body = json!({"force": force});
+            if let Some(b) = &branch {
+                body["branch"] = json!(b);
+            }
             let (status, v) = env
                 .client
                 .request(
                     "POST",
                     &format!("/api/tasks/{task}/archive"),
-                    Some(json!({"force": force})),
+                    Some(body),
                     None,
                 )
                 .await?;
@@ -411,7 +419,20 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 .to_string();
             match status {
                 200..=299 => note("archived (unarchive from the archived list: g a, then U)"),
-                409 => Ok(vec![Msg::ArchiveConflict { task, message: msg }]),
+                409 if v.pointer("/error/code").and_then(Value::as_str)
+                    == Some("branch_unmerged") =>
+                {
+                    Ok(vec![Msg::ArchiveBranchUnmerged {
+                        task,
+                        message: msg,
+                        force,
+                    }])
+                }
+                409 => Ok(vec![Msg::ArchiveConflict {
+                    task,
+                    message: msg,
+                    branch,
+                }]),
                 s => Err(anyhow!(
                     "{} (HTTP {s})",
                     if msg.is_empty() { "failed".into() } else { msg }

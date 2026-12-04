@@ -17,6 +17,10 @@ pub enum ApiError {
     NotFound(String),
     #[error("{0}")]
     Conflict(String),
+    /// 409 `branch_unmerged`: archiving would leave (or delete) a branch that is not merged;
+    /// the client asks the user and retries with `branch: "delete" | "keep"`.
+    #[error("{0}")]
+    BranchUnmerged(String),
     #[error("{0}")]
     Internal(String),
     /// The forge or git remote rejected an approved action.
@@ -34,6 +38,7 @@ impl ApiError {
             ApiError::Forbidden(_) => "forbidden",
             ApiError::NotFound(_) => "not_found",
             ApiError::Conflict(_) => "conflict",
+            ApiError::BranchUnmerged(_) => "branch_unmerged",
             ApiError::Internal(_) => "internal",
             ApiError::Upstream(_) => "upstream",
         }
@@ -45,7 +50,7 @@ impl ApiError {
             ApiError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
             ApiError::NotFound(_) => StatusCode::NOT_FOUND,
-            ApiError::Conflict(_) => StatusCode::CONFLICT,
+            ApiError::Conflict(_) | ApiError::BranchUnmerged(_) => StatusCode::CONFLICT,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Upstream(_) => StatusCode::BAD_GATEWAY,
         }

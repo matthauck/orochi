@@ -633,9 +633,16 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                 .map(Line::raw)
                 .collect();
             ls.push(Line::raw(""));
+            let branch = matches!(action, crate::model::ConfirmAction::ArchiveBranch { .. });
             ls.push(if pick {
                 key_hint(&[
                     ("1-9", "remove that team", t.err),
+                    ("n/esc", "cancel", t.dim),
+                ])
+            } else if branch {
+                key_hint(&[
+                    ("k/enter", "keep branch", t.warn),
+                    ("d", "delete branch", t.err),
                     ("n/esc", "cancel", t.dim),
                 ])
             } else if danger {

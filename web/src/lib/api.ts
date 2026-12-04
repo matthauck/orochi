@@ -59,6 +59,9 @@ export interface AgentRules {
 const LEGACY_TOKEN_KEY = 'orochi.token';
 const MOCK_KEY = 'orochi.mock';
 
+/** What to do with an unmerged branch when its task is archived. */
+export type BranchChoice = 'delete' | 'keep';
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -245,8 +248,9 @@ export interface Api {
   /** Write one queued (held) message to the agent now (409 if it is not held any more). */
   steerQueuedMessage(id: string, seq: number): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   /** Finish (if not done) and hide; 409 on unsaved work unless `force`. */
-  /** `children`: archive the tasks grouped under it too. */
-  archiveTask(id: string, force?: boolean, children?: boolean): Promise<TaskView>;
+  /** `children`: archive the tasks grouped under it too. A merged branch is deleted; an */
+  /** unmerged one is 409 `branch_unmerged` unless `branch` says to delete or keep it. */
+  archiveTask(id: string, force?: boolean, children?: boolean, branch?: BranchChoice): Promise<TaskView>;
   unarchiveTask(id: string): Promise<TaskView>;
   deleteTask(id: string, dryRun: boolean): Promise<TaskDeleteSummary>;
   markSeen(id: string): Promise<{ seen_turn: number }>;
@@ -542,7 +546,8 @@ export function createHttpApi(): Api {
     rewind: (id, seq, restore) => req('POST', `/api/tasks/${id}/rewind`, { seq, restore }),
     fork: (id, seq, title) => req('POST', `/api/tasks/${id}/fork`, { ...(seq !== undefined ? { seq } : {}), ...(title ? { title } : {}) }),
     steerQueuedMessage: (id, seq) => req('POST', `/api/tasks/${id}/messages/${seq}/steer`),
-    archiveTask: (id, force = false, children = false) => req('POST', `/api/tasks/${id}/archive`, children ? { force, children } : { force }),
+    archiveTask: (id, force = false, children = false, branch) =>
+      req('POST', `/api/tasks/${id}/archive`, { force, ...(children ? { children } : {}), ...(branch ? { branch } : {}) }),
     unarchiveTask: (id) => req('POST', `/api/tasks/${id}/unarchive`),
     deleteTask: (id, dryRun) => req('DELETE', `/api/tasks/${id}${qs({ dry_run: dryRun || undefined })}`),
     markSeen: (id) => req('POST', `/api/tasks/${id}/seen`),

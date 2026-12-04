@@ -10,6 +10,7 @@ pub mod auth;
 mod auto_title;
 mod base_branch;
 mod bg_output;
+mod branch_cleanup;
 mod branches;
 pub mod bus;
 mod ci_status;
@@ -257,6 +258,10 @@ fn spawn_maintenance(state: Arc<AppState>) {
             t.tick().await;
             let (refs, events) = state.run_retention_sweep().await;
             let archived = state.auto_archive_done().await;
+            let branches = state.prune_stale_branches().await;
+            if branches > 0 {
+                tracing::info!(branches, "retention sweep deleted stale local branches");
+            }
             let att = state.prune_archived_attachments().await;
             if att > 0 {
                 tracing::info!(

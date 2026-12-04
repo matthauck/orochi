@@ -332,7 +332,10 @@ pub enum SnoozeChoice {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmAction {
-    ForceArchive(String),
+    /// Archive with `force`, passing on the branch answer (`delete` / `keep`) given so far.
+    ForceArchive(String, Option<String>),
+    /// The task's branch is not merged: `d` deletes it, `k` / Enter keeps it, then archive.
+    ArchiveBranch { task: String, force: bool },
     /// Permanently delete a done / archived task (the dry-run summary is in the overlay).
     DeleteTask(String),
     /// Remove me from a PR's requested reviewers.

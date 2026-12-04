@@ -15,6 +15,7 @@
   import SettingsPicker from './components/SettingsPicker.svelte';
   import ConfirmDone from './components/ConfirmDone.svelte';
   import ConfirmArchiveGroup from './components/ConfirmArchiveGroup.svelte';
+  import ConfirmBranch from './components/ConfirmBranch.svelte';
   import ConfirmDelete from './components/ConfirmDelete.svelte';
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
@@ -55,7 +56,7 @@
     which = null;
   }
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.confirmReviewRemoval || ui.snooze.open || ui.claudeLogin || !!ui.keyUnlock;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.branchPrompt || !!ui.confirmReviewRemoval || ui.snooze.open || ui.claudeLogin || !!ui.keyUnlock;
 
   // An encrypted ssh key waits for its passphrase: ask once per key per page load, when no
   // other dialog is up ("Not now" leaves it to the header chip and the palette).
@@ -308,6 +309,7 @@
 {#if ui.picker.open}<SettingsPicker />{/if}
 {#if ui.confirm}<ConfirmDone />{/if}
 {#if ui.archiveGroup}<ConfirmArchiveGroup />{/if}
+{#if ui.branchPrompt}<ConfirmBranch />{/if}
 {#if ui.confirmDelete}<ConfirmDelete />{/if}
 {#if ui.confirmReviewRemoval}<ConfirmReviewRemoval />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
