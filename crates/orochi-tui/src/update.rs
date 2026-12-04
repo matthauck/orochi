@@ -274,11 +274,7 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
                 .collect();
             m.interrupt_sent.retain(|t| still.contains(t));
         }
-        Msg::Restored { task, texts } => {
-            // Held texts win; the snapped-back prompt only when nothing was held.
-            let snap = m.snap_pending.remove(&task).filter(|_| texts.is_empty());
-            restore_texts(m, &task, &texts, snap.as_deref());
-        }
+        Msg::Restored { task, texts } => restore_texts(m, &task, &texts),
         Msg::Conn(c) => m.conn = c,
         Msg::Snapshot(s) => {
             apply_snapshot(m, *s);
@@ -1351,22 +1347,13 @@ fn turn_step(m: &mut Model, dir: i32, fx: &mut Vec<Effect>) {
 
 /// Put interrupt-restored texts after what is in the task's message input (open input first, else the
 /// saved draft), separated by a blank line.
-fn restore_texts(m: &mut Model, task: &str, texts: &[String], snap: Option<&str>) {
+fn restore_texts(m: &mut Model, task: &str, texts: &[String]) {
     let join = |cur: &str| -> String {
-        let mut out = std::iter::once(cur.trim_end())
+        std::iter::once(cur.trim_end())
             .chain(texts.iter().map(|t| t.trim_end()))
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>()
-            .join("\n\n");
-        if let Some(s) = snap.map(str::trim_end).filter(|s| !s.trim().is_empty()) {
-            if !out.contains(s.trim()) {
-                if !out.is_empty() {
-                    out.push_str("\n\n");
-                }
-                out.push_str(s);
-            }
-        }
-        out
+            .join("\n\n")
     };
     if let Some(Overlay::Input(st)) = &mut m.overlay {
         if matches!(&st.kind, InputKind::Message(t) if t == task) {
@@ -1376,25 +1363,6 @@ fn restore_texts(m: &mut Model, task: &str, texts: &[String], snap: Option<&str>
     }
     let cur = m.composers.get(task).cloned().unwrap_or_default();
     m.composers.insert(task.to_string(), join(&cur));
-}
-
-/// Text of the last prompt when the agent has said nothing since it (queued and withdrawn messages
-/// are not "the last prompt": they were never delivered). Mirrors `snapBackPrompt` in the web client.
-pub fn snap_back_prompt(entries: &[TranscriptEntry]) -> Option<String> {
-    let last = entries.iter().rposition(|e| {
-        matches!(&e.kind, TranscriptKind::UserMessage { queued, withdrawn, .. } if !queued && !withdrawn)
-    })?;
-    // Any answer or action (a tool call may already have edited files) means it is too late.
-    if entries[last + 1..].iter().any(|e| {
-        matches!(&e.kind, TranscriptKind::AssistantText { text, .. } if !text.trim().is_empty())
-            || matches!(&e.kind, TranscriptKind::ToolUse { .. })
-    }) {
-        return None;
-    }
-    match &entries[last].kind {
-        TranscriptKind::UserMessage { text, .. } if !text.trim().is_empty() => Some(text.clone()),
-        _ => None,
-    }
 }
 
 /// The command of a `!` message (leading whitespace allowed; empty for a bare `!`), else `None`.
@@ -1473,17 +1441,10 @@ pub fn queued_seqs(m: &Model, task: &str) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// Send the interrupt; remember the prompt to snap back in case nothing held comes back.
+/// Send the interrupt. Queued messages the agent never saw come back (`Msg::Restored`); a
+/// prompt it already received stays in the transcript.
 fn start_interrupt(m: &mut Model, task: String, fx: &mut Vec<Effect>) {
     m.interrupt_sent.insert(task.clone());
-    match m.transcripts.get(&task).and_then(|v| snap_back_prompt(v)) {
-        Some(s) => {
-            m.snap_pending.insert(task.clone(), s);
-        }
-        None => {
-            m.snap_pending.remove(&task);
-        }
-    }
     fx.push(Effect::Interrupt(task));
     m.set_toast("interrupt sent", false);
 }
@@ -2248,8 +2209,8 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                         && m.task(t).and_then(|x| x.agent_state)
                             == Some(orochi_core::AgentState::Running)) =>
             {
-                // While the agent runs the first Esc interrupts (held text and, if the agent had
-                // not answered yet, the last prompt come back into the draft); the next Esc leaves.
+                // While the agent runs the first Esc interrupts (held text the agent never saw
+                // comes back into the draft); the next Esc leaves.
                 if let InputKind::Message(t) = &st.kind {
                     start_interrupt(m, t.clone(), fx);
                 }
@@ -3583,39 +3544,6 @@ pub(crate) mod tests {
             json!({"type": "user_message", "text": text, "queued": queued}),
         )
     }
-    fn asst(seq: u64, text: &str) -> TranscriptEntry {
-        entry(
-            seq,
-            json!({"type": "assistant_text", "message_id": format!("m{seq}"), "text": text, "partial": false}),
-        )
-    }
-
-    #[test]
-    fn snap_back_prompt_needs_no_assistant_text_after_the_last_prompt() {
-        assert_eq!(
-            snap_back_prompt(&[asst(1, "hi"), user(2, "do it", false)]).as_deref(),
-            Some("do it")
-        );
-        assert_eq!(
-            snap_back_prompt(&[user(1, "do it", false), asst(2, "on it")]),
-            None
-        );
-        // a tool call after the prompt means the agent already acted
-        let mut tool = asst(2, "");
-        tool.kind = TranscriptKind::ToolUse {
-            tool_use_id: "t2".into(),
-            name: "Bash".into(),
-            input: serde_json::json!({}),
-            parent_tool_use_id: None,
-        };
-        assert_eq!(snap_back_prompt(&[user(1, "do it", false), tool]), None);
-        // queued messages are not the last prompt
-        assert_eq!(
-            snap_back_prompt(&[user(1, "real", false), user(2, "held", true)]).as_deref(),
-            Some("real")
-        );
-        assert_eq!(snap_back_prompt(&[]), None);
-    }
 
     #[test]
     fn esc_while_running_interrupts_then_second_esc_leaves_keeping_draft() {
@@ -3630,7 +3558,7 @@ pub(crate) mod tests {
             "{fx:?}"
         );
         assert!(matches!(&m.overlay, Some(Overlay::Input(_))), "stays open");
-        // nothing held: the unanswered prompt snaps back into the box
+        // nothing held: the prompt the agent already received does not come back
         update(
             &mut m,
             Msg::Restored {
@@ -3641,20 +3569,22 @@ pub(crate) mod tests {
         let Some(Overlay::Input(st)) = &m.overlay else {
             panic!()
         };
-        assert_eq!(st.buf, "do the thing");
+        assert_eq!(st.buf, "");
+        type_text(&mut m, "draft");
         // a second Esc (interrupt already sent) leaves and keeps the draft
         let fx = press(&mut m, "esc");
         assert!(fx.is_empty() && m.overlay.is_none(), "{fx:?}");
-        assert_eq!(m.composers.get("T1").unwrap(), "do the thing");
+        assert_eq!(m.composers.get("T1").unwrap(), "draft");
     }
 
     #[test]
-    fn held_text_wins_over_snap_back_and_snap_is_not_duplicated() {
+    fn interrupt_puts_only_held_text_back() {
         let mut m = sample_model();
         m.tasks.get_mut("T1").unwrap().agent_state = Some(orochi_core::AgentState::Running);
         m.transcripts
             .insert("T1".into(), vec![user(1, "do the thing", false)]);
         press(&mut m, "enter i");
+        type_text(&mut m, "draft");
         press(&mut m, "esc");
         update(
             &mut m,
@@ -3666,26 +3596,7 @@ pub(crate) mod tests {
         let Some(Overlay::Input(st)) = &m.overlay else {
             panic!()
         };
-        assert_eq!(st.buf, "held");
-        // already in the box: not appended again
-        let mut m = sample_model();
-        m.tasks.get_mut("T1").unwrap().agent_state = Some(orochi_core::AgentState::Running);
-        m.transcripts
-            .insert("T1".into(), vec![user(1, "do the thing", false)]);
-        press(&mut m, "enter i");
-        type_text(&mut m, "do the thing");
-        press(&mut m, "esc");
-        update(
-            &mut m,
-            Msg::Restored {
-                task: "T1".into(),
-                texts: vec![],
-            },
-        );
-        let Some(Overlay::Input(st)) = &m.overlay else {
-            panic!()
-        };
-        assert_eq!(st.buf, "do the thing");
+        assert_eq!(st.buf, "draft\n\nheld");
     }
 
     #[test]

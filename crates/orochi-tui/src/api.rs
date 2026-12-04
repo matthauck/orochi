@@ -316,7 +316,6 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                         .collect()
                 })
                 .unwrap_or_default();
-            // Always reported: with nothing held the reducer may snap the last prompt back.
             Ok(vec![Msg::Restored { task, texts }])
         }
         Effect::Rewind { task, seq, restore } => {

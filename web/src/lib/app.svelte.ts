@@ -23,7 +23,7 @@ import { snoozePresets } from './snooze';
 import { reviewRequestActions } from './reviewrequest';
 import { parentOf, runningBackgroundWork } from './subwork';
 import { subagentUse } from './subagents';
-import { queuedOf, refreshAfter, snapBackPrompt } from './interrupt';
+import { queuedOf, refreshAfter } from './interrupt';
 import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
@@ -138,7 +138,7 @@ export const ui = $state({
   /** Task whose composer should take focus once it is shown (it may not be mounted yet, e.g. a just-started session); cleared by that composer. */
   composerFocusFor: null as string | null,
   /** Texts handed back by an interrupt / withdraw; the open composer for `taskId` appends them (see Composer). */
-  restore: { taskId: '', texts: [] as string[], snap: null as string | null, tick: 0 },
+  restore: { taskId: '', texts: [] as string[], tick: 0 },
   /** A shell run to attach to the composer of `taskId` as a collapsed block ("Send to agent"; see Composer). */
   composerInsert: { taskId: '', text: '', tick: 0 },
   /** Task whose title is being edited inline in the pane header. */
@@ -1396,20 +1396,23 @@ async function cachedCompletions(key: string, fetch: () => Promise<Completions>)
 }
 
 /** Interrupt the agent. Queued messages it had not read come back into the message box. */
-export async function interrupt(taskId: string) {
-  // Snap back (like Claude Code): with nothing held and no assistant text since the last prompt,
-  // that prompt goes back into the box. The agent already received it; the daemon cannot unsend.
-  const r = await guard(api.interrupt(taskId));
+/**
+ * Interrupt the agent. Only text it never received comes back: by default (esc, ctrl-c) the
+ * messages still queued behind the turn return to the box; with `keepQueued` (the Interrupt
+ * buttons: "stop and read this") they stay and are delivered as the next turn. A prompt or
+ * steered message the agent already has never comes back.
+ */
+export async function interrupt(taskId: string, opts: { keepQueued?: boolean } = {}) {
+  const r = await guard(api.interrupt(taskId, !!opts.keepQueued));
   if (!r) return;
   const n = r.restored?.length ?? 0;
-  // Decided after the interrupt landed: an answer that arrived meanwhile means it is too late.
-  const snapped = n === 0 ? snapBackPrompt(store.transcripts[taskId]) : null;
-  if (n || snapped) restoreToComposer(taskId, r.restored.map((m) => m.text), snapped);
+  if (n) restoreToComposer(taskId, r.restored.map((m) => m.text));
+  const held = opts.keepQueued && queuedOf(store.transcripts[taskId]).length > 0;
   toast(
     n
       ? `Interrupted; ${n === 1 ? 'your queued message is' : `${n} queued messages are`} back in the message box`
-      : snapped
-        ? 'Interrupted · prompt restored to the box (the agent saw it)'
+      : held
+        ? 'Interrupted · sending your queued message next'
         : 'Interrupted',
   );
 }
@@ -1548,8 +1551,8 @@ export async function forkTask(taskId: string, seq?: number): Promise<boolean> {
 }
 
 /** Ask the composer of `taskId` to append these texts (blank-line separated, caret at the end). */
-export function restoreToComposer(taskId: string, texts: string[], snap: string | null = null) {
-  ui.restore = { taskId, texts, snap, tick: ui.restore.tick + 1 };
+export function restoreToComposer(taskId: string, texts: string[]) {
+  ui.restore = { taskId, texts, tick: ui.restore.tick + 1 };
 }
 
 /** Tasks whose archive request is in flight (stopping the agent and resetting the worktree takes a moment). */

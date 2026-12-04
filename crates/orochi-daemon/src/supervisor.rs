@@ -898,16 +898,24 @@ impl AppState {
     }
 
     /// Interrupt the running turn (no-op when idle or no process). Messages queued behind the
-    /// turn that the agent has not seen are withdrawn and returned, so they are not delivered.
-    pub async fn interrupt(&self, task_id: &TaskId) -> ApiResult<Vec<RestoredMessage>> {
+    /// turn that the agent has not seen are withdrawn and returned, so they are not delivered;
+    /// with `keep_queued` they stay held and the turn end the interrupt causes delivers them.
+    pub async fn interrupt(
+        &self,
+        task_id: &TaskId,
+        keep_queued: bool,
+    ) -> ApiResult<Vec<RestoredMessage>> {
         self.store.get_task(task_id).await?;
         let Some(h) = self.session_handle(task_id) else {
             return Ok(vec![]);
         };
         // Take the held messages first so the turn end that the interrupt causes finds none.
-        let restored = self
-            .withdraw_entries(task_id, h.take_held(), WithdrawReason::Interrupt)
-            .await;
+        let restored = if keep_queued {
+            vec![]
+        } else {
+            self.withdraw_entries(task_id, h.take_held(), WithdrawReason::Interrupt)
+                .await
+        };
         // Also when idle: background jobs outlive the turn and an interrupt stops them.
         let bg = self
             .store

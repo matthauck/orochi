@@ -4713,6 +4713,38 @@ async fn interrupt_restores_queued_messages_and_never_delivers_them() {
 }
 
 #[tokio::test]
+async fn interrupt_keeping_queued_messages_delivers_them_next() {
+    // The second turn (the held messages) stays open so the test can look at it.
+    let fake = FakeHarness::scripted(vec![working_turn(), vec![]]);
+    let (e, tid) = running_task(fake.clone()).await;
+    for text in ["two", "three"] {
+        let (st, m) = e
+            .post(&format!("/api/tasks/{tid}/messages"), json!({"text": text}))
+            .await;
+        assert_eq!(st, 202, "{m}");
+    }
+    let (st, i) = e
+        .post(
+            &format!("/api/tasks/{tid}/interrupt"),
+            json!({"keep_queued": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{i}");
+    assert_eq!(i["restored"], json!([]));
+    wait_for("held messages delivered", || async {
+        fake.sent().len() == 2
+    })
+    .await;
+    assert_eq!(fake.interrupts(), 1);
+    assert_eq!(fake.sent()[1], "two\n\nthree");
+    let users = transcript_users(&e, &tid).await;
+    for u in &users[1..] {
+        assert!(u.get("withdrawn").is_none(), "{u}");
+        assert_eq!(u["queued"], false);
+    }
+}
+
+#[tokio::test]
 async fn withdraw_one_queued_message_then_rest_is_delivered_at_turn_end() {
     // Both turns stay open until the test ends them.
     let fake = FakeHarness::scripted(vec![working_turn(), working_turn()]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendRestored, DoubleKey, queuedOf, refreshAfter, restoreWithSnap, snapBackPrompt } from './interrupt';
+import { appendRestored, DoubleKey, queuedOf, refreshAfter } from './interrupt';
 import type { TranscriptEntry } from './types';
 
 const um = (seq: number, text: string, queued: boolean, withdrawn?: boolean) =>
@@ -37,32 +37,6 @@ const at = (seq: number, text: string, partial = false) =>
   ({ seq, task_id: 'T', session_id: null, ts: '', type: 'assistant_text', message_id: 'm' + seq, text, partial }) as TranscriptEntry;
 const tool = (seq: number) =>
   ({ seq, task_id: 'T', session_id: null, ts: '', type: 'tool_use', tool_use_id: 't' + seq, name: 'Bash', input: {} }) as TranscriptEntry;
-
-describe('snapBackPrompt', () => {
-  it('returns the last prompt when the agent said nothing after it', () => {
-    expect(snapBackPrompt([at(1, 'hi'), um(2, 'do it', false)])).toBe('do it');
-    expect(snapBackPrompt([um(1, 'do it', false), at(2, '  ')])).toBe('do it');
-  });
-  it('is null once the agent produced text or ran a tool, or without a prompt', () => {
-    expect(snapBackPrompt([um(1, 'do it', false), tool(2)])).toBeNull();
-    expect(snapBackPrompt([um(1, 'do it', false), at(2, 'on it', true)])).toBeNull();
-    expect(snapBackPrompt([at(1, 'hi')])).toBeNull();
-    expect(snapBackPrompt(undefined)).toBeNull();
-    expect(snapBackPrompt([um(1, '', false)])).toBeNull();
-  });
-  it('skips queued and withdrawn messages when finding the last prompt', () => {
-    expect(snapBackPrompt([um(1, 'real', false), um(2, 'held', true), um(3, 'taken', true, true)])).toBe('real');
-  });
-});
-
-describe('restoreWithSnap', () => {
-  it('appends held texts then the prompt, only if absent', () => {
-    expect(restoreWithSnap('', ['held'], 'prompt')).toBe('held\n\nprompt');
-    expect(restoreWithSnap('draft', [], 'prompt')).toBe('draft\n\nprompt');
-    expect(restoreWithSnap('my prompt here', [], 'prompt')).toBe('my prompt here');
-    expect(restoreWithSnap('x', ['y'], null)).toBe('x\n\ny');
-  });
-});
 
 describe('refreshAfter', () => {
   const um = (seq: number, queued = false, withdrawn = false) => ({ seq, type: 'user_message', text: 'x', queued, withdrawn }) as never;

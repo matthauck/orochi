@@ -461,9 +461,6 @@ pub struct Model {
     pub composers: HashMap<String, String>,
     /// Tasks where Esc in the message input already sent an interrupt (the next Esc leaves the input).
     pub interrupt_sent: std::collections::HashSet<String>,
-    /// Per task: the last prompt to put back into the input when the interrupt in flight returns
-    /// nothing held (the agent had said nothing since it; it did receive the prompt).
-    pub snap_pending: HashMap<String, String>,
     pub conn: Conn,
     pub server_version: Option<String>,
     pub loaded: bool,
@@ -504,7 +501,6 @@ impl Model {
             transcripts: HashMap::new(),
             composers: HashMap::new(),
             interrupt_sent: Default::default(),
-            snap_pending: HashMap::new(),
             conn: Conn::Connecting,
             server_version: None,
             loaded: false,

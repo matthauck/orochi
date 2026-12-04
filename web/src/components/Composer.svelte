@@ -5,7 +5,7 @@
   import { orochiSlash, withOrochiSlash } from '../lib/slash';
   import { attachToDraft, shellCommand } from '../lib/shell';
   import { attachmentCountLabel, canSendMessage, fileBadge, fileItems, formatBytes, isInlineImage, planAdd } from '../lib/attachments';
-  import { appendRestored, queuedOf, restoreWithSnap } from '../lib/interrupt';
+  import { appendRestored, queuedOf } from '../lib/interrupt';
   import { expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, type Pastes } from '../lib/pastes';
   import { splitCommentRefs } from '../lib/comments';
   import { inOpenFence } from '../lib/lineedit';
@@ -83,10 +83,10 @@
     seenRestore = r.tick;
     untrack(() => {
       if (r.taskId !== task.id) {
-        saveDraft(r.taskId, restoreWithSnap(loadDraft(r.taskId), r.texts, r.snap));
+        saveDraft(r.taskId, appendRestored(loadDraft(r.taskId), r.texts));
         return;
       }
-      text = restoreWithSnap(text, r.texts, r.snap);
+      text = appendRestored(text, r.texts);
       queueMicrotask(() => {
         autosize();
         el?.setSelectionRange(text.length, text.length);
@@ -307,8 +307,8 @@
   });
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      // Running: the first Esc interrupts (held messages and, if the agent said nothing yet, the
-      // last prompt come back into the box); the next one, or Esc while idle, leaves the box.
+      // Running: the first Esc interrupts (held messages the agent never saw come back into the
+      // box); the next one, or Esc while idle, leaves the box.
       e.stopPropagation();
       // A held-down Esc (e.g. one that closed a dialog and kept repeating into the box) never interrupts.
       if (e.isComposing || e.repeat) return;
@@ -423,7 +423,7 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 7.5 8.3 12.7a3.2 3.2 0 0 1-4.5-4.5l5.6-5.6a2.1 2.1 0 0 1 3 3L6.8 11.2a1.1 1.1 0 0 1-1.5-1.5L10.4 4.6" /></svg>
         </button>
         {#if running}
-          <button class="stop" onclick={() => interrupt(task.id)} title="Interrupt: esc or ctrl-c in the message box, esc esc outside it. Queued messages (or, if the agent has not answered yet, your last prompt) come back into the box.">
+          <button class="stop" onclick={() => interrupt(task.id, { keepQueued: true })} title="Interrupt and send your queued messages now. (esc or ctrl-c in the message box, esc esc outside it, interrupts and puts queued messages back into the box instead.)">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg>
             Interrupt
           </button>

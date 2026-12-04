@@ -311,11 +311,21 @@ pub async fn completions(
     Ok(Json(s.completions(&TaskId(id)).await?))
 }
 
+#[derive(Deserialize, Default)]
+struct InterruptReq {
+    /// Leave queued messages held, so the agent gets them as the next turn ("stop and read
+    /// this"), instead of withdrawing them back to the user.
+    #[serde(default)]
+    keep_queued: bool,
+}
+
 pub async fn interrupt(
     State(s): State<Arc<AppState>>,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> ApiResult<Json<Value>> {
-    let restored = s.interrupt(&TaskId(id)).await?;
+    let req: InterruptReq = super::parse_body_or_empty(&body)?;
+    let restored = s.interrupt(&TaskId(id), req.keep_queued).await?;
     Ok(Json(json!({"ok": true, "restored": restored})))
 }
 

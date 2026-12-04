@@ -197,7 +197,7 @@
             <div class="actions">
               {#if !task.done_at}
                 {#if task.agent_state === 'running'}
-                  <button class="danger sm" onclick={() => interrupt(task.id)} title="Interrupt (ctrl-c)">Interrupt</button>
+                  <button class="danger sm" onclick={() => interrupt(task.id, { keepQueued: true })} title="Interrupt and send your queued messages now (ctrl-c instead puts them back in the message box)">Interrupt</button>
                 {/if}
                 <button class="done sm" class:busy={finishing[task.id]} disabled={finishing[task.id]} aria-busy={finishing[task.id]} onclick={() => archiveTask(task.id)} title="Stop the agent, free the worktree and archive this task ({keyHint('task.archive')})">{#if finishing[task.id]}<span class="spin" aria-hidden="true"></span>Archiving…{:else}Archive{/if}</button>
               {:else}
