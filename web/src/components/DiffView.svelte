@@ -17,6 +17,7 @@
   import { createFindHost } from '../lib/findhost.svelte';
   import { keyHint } from '../lib/commands';
   import { relTime } from '../lib/format';
+  import { reviewProgress } from '../lib/reviewprogress';
   import { statsText, turnTitle } from '../lib/turnlabel';
   import type { Comment, CommitsResponse, DiffFile, DiffResponse, TaskView } from '../lib/types';
   import RevMenu, { type RevRow } from './RevMenu.svelte';
@@ -698,6 +699,12 @@
   const turns = $derived(store.turns[task.id] ?? []);
   const turnInfo = $derived(turns.find((t) => t.n === ui.diff.turn));
   const viewedCount = $derived(data ? data.files.filter((f) => isViewed(f)).length : 0);
+  // Files left to review: the "unviewed" view leaves out the files already viewed when it loaded, so count them back in.
+  const progress = $derived.by(() => {
+    if (!data) return '';
+    const u = ui.diff.mode === 'unviewed' ? uv : null;
+    return reviewProgress(u ? u.whole.files.length : data.files.length, viewedCount + (u ? u.hidden.size : 0));
+  });
   const ago = (ts: string) => {
     const r = relTime(ts, ui.now);
     return r === 'now' || !r ? r : `${r} ago`;
@@ -835,7 +842,7 @@
       <button class="ghost" class:on={frozen || editing} aria-pressed={frozen || editing} disabled={editing} onclick={toggleFreeze} title={editing ? 'Frozen while a comment is open' : 'Freeze / unfreeze live updates (f)'}>{frozen || editing ? 'Frozen' : 'Freeze'} <kbd>f</kbd></button>
     {/if}
     {#if live && !task.done_at}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
-    {#if data}<span class="stats dim">{data.stats.files} files <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span> · {viewedCount} viewed</span>{/if}
+    {#if data}<span class="stats dim">{progress} <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span></span>{/if}
     <button class="ghost" class:on={treeOn} onclick={toggleTree} title="Toggle file tree">Files <kbd class="hide-sm">{keyHint('diff.tree')}</kbd></button>
     <button class="ghost hide-sm" onclick={toggleLayout} title="Side-by-side / unified">{ui.layout === 'split' ? 'Split' : 'Unified'}</button>
   </div>

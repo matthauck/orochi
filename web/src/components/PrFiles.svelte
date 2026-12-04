@@ -6,6 +6,7 @@
   import { createFindHost } from '../lib/findhost.svelte';
   import { keyHint } from '../lib/commands';
   import { relTime, renderMarkdown } from '../lib/format';
+  import { reviewProgress } from '../lib/reviewprogress';
   import { prKey } from '../lib/reduce';
   import type { DiffFile, PrDiffResponse, PrRef, PrThread } from '../lib/types';
   import DiffFileView from './DiffFileView.svelte';
@@ -251,9 +252,8 @@
     <div class="state err">Could not load the diff: {error}</div>
   {:else if data}
     <div class="bar">
-      <strong>{data.stats.files} file{data.stats.files === 1 ? '' : 's'}</strong>
+      <strong>{reviewProgress(data.stats.files, viewedCount)}</strong>
       <span class="a mono">+{data.stats.additions}</span> <span class="d mono">−{data.stats.deletions}</span>
-      <span class="dim">{viewedCount}/{data.files.length} viewed</span>
       {#if loading}<span class="dim late">Loading new head… <button class="sm ghost" onclick={cancelLoad} title="Stop waiting for the forge">Cancel</button></span>{/if}
       <input class="q" type="text" placeholder="Filter files" bind:value={q} />
       <button class="ghost hide-sm" onclick={() => markAll(true)} title="Mark the listed files viewed">Mark viewed</button>
