@@ -3,7 +3,7 @@
   import { untrack, type Snippet } from 'svelte';
   import { anchorKey, anchorOf, expandGap, fileSig, gapAt, gapLines, hiddenBefore, splitRows, type GapState, type LineAnchor } from '../lib/diffmodel';
   import { escapeHtml } from '../lib/format';
-  import { highlightLine, highlighterReady, loadHighlighter } from '../lib/highlight';
+  import { highlightBlock, highlightLine, highlighterReady, loadHighlighter } from '../lib/highlight';
   import type { DiffFile, DiffHunk, DiffLine } from '../lib/types';
 
   let {
@@ -94,7 +94,24 @@
     return g ? { g, ...gapLines(g, stOf(i), (n) => texts[n]) } : null;
   };
 
-  const hl = (t: string) => (hlReady ? highlightLine(file.language, t) : escapeHtml(t));
+  // Each hunk side is highlighted as one block so multi-line constructs (raw strings, block
+  // comments) keep their colour; deleted lines take the old side's, the rest the new side's.
+  const lineKey = (l: DiffLine) => `${l.kind}:${l.old ?? ''}:${l.new ?? ''}`;
+  const hunkHtml = $derived.by(() => {
+    const m = new Map<string, string>();
+    if (!hlReady) return m;
+    for (const h of file.hunks) {
+      const olds = h.lines.filter((l) => l.kind !== 'add');
+      const news = h.lines.filter((l) => l.kind !== 'del');
+      const oh = highlightBlock(file.language, olds.map((l) => l.text));
+      olds.forEach((l, i) => l.kind === 'del' && m.set(lineKey(l), oh[i]));
+      const nh = highlightBlock(file.language, news.map((l) => l.text));
+      news.forEach((l, i) => m.set(lineKey(l), nh[i]));
+    }
+    return m;
+  });
+  const hl = (l: DiffLine) =>
+    hlReady ? (hunkHtml.get(lineKey(l)) ?? highlightLine(file.language, l.text)) : escapeHtml(l.text);
   const sign = (l: DiffLine) => (l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ');
   const status: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' };
 
@@ -152,7 +169,7 @@
         <tr class="{l.kind} {a ? lc(anchorKey(a)) : ''}" data-anchor={a ? anchorKey(a) : undefined}>
           <td class="no">{l.old ?? ''}</td>
           <td class="no">{l.new ?? ''}</td>
-          <td class="code"><span class="sg">{sign(l)}</span>{@html hl(l.text)}</td>
+          <td class="code"><span class="sg">{sign(l)}</span>{@html hl(l)}</td>
         </tr>
         {#if lineExtras && a && has(a)}<tr class="extras"><td colspan="3">{@render lineExtras(a)}</td></tr>{/if}
       {/each}
@@ -162,9 +179,9 @@
         {@const ra = r.right ? anchorOf(file.path, r.right) : null}
         <tr>
           <td class="no {r.left?.kind ?? 'empty'}">{r.left?.old ?? ''}</td>
-          <td class="code {r.left?.kind ?? 'empty'} {la ? lc(anchorKey(la)) : ''}" data-anchor={la ? anchorKey(la) : undefined}>{#if r.left}{@html hl(r.left.text)}{/if}</td>
+          <td class="code {r.left?.kind ?? 'empty'} {la ? lc(anchorKey(la)) : ''}" data-anchor={la ? anchorKey(la) : undefined}>{#if r.left}{@html hl(r.left)}{/if}</td>
           <td class="no {r.right?.kind ?? 'empty'}">{r.right?.new ?? ''}</td>
-          <td class="code {r.right?.kind ?? 'empty'} {ra ? lc(anchorKey(ra)) : ''}" data-anchor={ra ? anchorKey(ra) : undefined}>{#if r.right}{@html hl(r.right.text)}{/if}</td>
+          <td class="code {r.right?.kind ?? 'empty'} {ra ? lc(anchorKey(ra)) : ''}" data-anchor={ra ? anchorKey(ra) : undefined}>{#if r.right}{@html hl(r.right)}{/if}</td>
         </tr>
         {#if lineExtras && (has(la) || has(ra))}
           {#if la && ra && anchorKey(la) !== anchorKey(ra)}

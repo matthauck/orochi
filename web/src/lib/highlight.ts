@@ -19,6 +19,17 @@ const LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
   html: () => import('highlight.js/lib/languages/xml'),
   svelte: () => import('highlight.js/lib/languages/xml'),
   sql: () => import('highlight.js/lib/languages/sql'),
+  // hljs has no tsx/jsx grammar: TypeScript and JavaScript highlight JSX elements themselves.
+  tsx: () => import('highlight.js/lib/languages/typescript'),
+  jsx: () => import('highlight.js/lib/languages/javascript'),
+  scss: () => import('highlight.js/lib/languages/scss'),
+  c: () => import('highlight.js/lib/languages/c'),
+  cpp: () => import('highlight.js/lib/languages/cpp'),
+  java: () => import('highlight.js/lib/languages/java'),
+  kotlin: () => import('highlight.js/lib/languages/kotlin'),
+  swift: () => import('highlight.js/lib/languages/swift'),
+  dockerfile: () => import('highlight.js/lib/languages/dockerfile'),
+  makefile: () => import('highlight.js/lib/languages/makefile'),
 };
 
 let corePromise: Promise<Hljs> | null = null;
@@ -60,6 +71,58 @@ export function highlightLine(lang: string | null, text: string): string {
   cache.set(key, html);
   return html;
 }
+
+/**
+ * Split highlighted HTML at newlines into one self-contained fragment per line: spans open at a
+ * line break are closed at its end and reopened on the next line.
+ */
+export function splitHighlighted(html: string): string[] {
+  const out: string[] = [];
+  const open: string[] = [];
+  let cur = '';
+  let last = 0;
+  for (const m of html.matchAll(/<span[^>]*>|<\/span>|\n/g)) {
+    cur += html.slice(last, m.index);
+    last = m.index + m[0].length;
+    if (m[0] === '\n') {
+      out.push(cur + '</span>'.repeat(open.length));
+      cur = open.join('');
+    } else if (m[0] === '</span>') {
+      open.pop();
+      cur += m[0];
+    } else {
+      open.push(m[0]);
+      cur += m[0];
+    }
+  }
+  out.push(cur + html.slice(last));
+  return out;
+}
+
+/**
+ * Highlight consecutive lines of one file together, so constructs spanning lines (block
+ * comments, raw and template strings) keep their colour. One HTML fragment per input line;
+ * plain escaped text when the language is not loaded yet.
+ */
+export function highlightBlock(lang: string | null, lines: string[]): string[] {
+  const hljs = hljsSync;
+  if (!lang || !hljs || !registered.has(lang) || lines.length === 0) return lines.map(escapeHtml);
+  const code = lines.join('\n');
+  const key = lang + '\0' + code;
+  const hit = blockCache.get(key);
+  if (hit) return hit;
+  let res: string[];
+  try {
+    res = splitHighlighted(hljs.highlight(code, { language: lang, ignoreIllegals: true }).value);
+  } catch {
+    return lines.map(escapeHtml);
+  }
+  if (res.length !== lines.length) return lines.map((l) => highlightLine(lang, l));
+  if (blockCache.size > 500) blockCache.clear();
+  blockCache.set(key, res);
+  return res;
+}
+const blockCache = new Map<string, string[]>();
 
 let hljsSync: Hljs | null = null;
 const readyLangs = new Set<string>();
