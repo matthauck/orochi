@@ -145,7 +145,7 @@ impl AppState {
         // (`finish_task` checks again after the approval).
         if !req.force && target.done_at.is_none() {
             if let Some(slot) = self.store.slot_for_task(&id).await? {
-                let status = orochi_git::slot_status(&slot.path).await?;
+                let status = crate::tasks::fresh_slot_status(&slot.path).await?;
                 if !status.is_clean() {
                     return Err(ApiError::Conflict(crate::tasks::describe_unsafe(&status)));
                 }

@@ -48,6 +48,30 @@ fn derive_title(prompt: &str) -> String {
     t
 }
 
+/// [`orochi_git::slot_status`] for deciding whether releasing a slot loses work. Commits that
+/// look unpushed may have landed since the last fetch (merged on the forge, branch deleted), so
+/// fetch and look again first; a failed or slow fetch keeps the first answer.
+pub(crate) async fn fresh_slot_status(
+    path: &std::path::Path,
+) -> orochi_git::Result<orochi_git::SlotStatus> {
+    let status = orochi_git::slot_status(path).await?;
+    if status.unpushed.is_empty() {
+        return Ok(status);
+    }
+    let fetch = orochi_git::fetch(path);
+    match tokio::time::timeout(std::time::Duration::from_secs(20), fetch).await {
+        Ok(Ok(())) => orochi_git::slot_status(path).await,
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "fetch before releasing a slot failed");
+            Ok(status)
+        }
+        Err(_) => {
+            tracing::debug!("fetch before releasing a slot timed out");
+            Ok(status)
+        }
+    }
+}
+
 pub(crate) fn describe_unsafe(status: &orochi_git::SlotStatus) -> String {
     let mut parts = Vec::new();
     if !status.unpushed.is_empty() {
@@ -523,7 +547,7 @@ impl AppState {
         }
         let cfg = orochi_git::RepoConfig::load(&repo.root_path).unwrap_or_default();
         if let (Some(slot), false) = (&slot, force) {
-            let status = orochi_git::slot_status(&slot.path).await?;
+            let status = fresh_slot_status(&slot.path).await?;
             if !status.is_clean() {
                 return Err(ApiError::Conflict(describe_unsafe(&status)));
             }

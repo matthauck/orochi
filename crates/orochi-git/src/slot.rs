@@ -324,7 +324,8 @@ pub struct SlotStatus {
     pub head: Option<String>,
     /// `git status --porcelain` lines (modified, staged and untracked-not-ignored files).
     pub uncommitted: Vec<String>,
-    /// `git log --oneline` of commits not on any remote-tracking ref or fetched PR head.
+    /// `git log --oneline` of commits not on any remote-tracking ref or fetched PR head, less
+    /// those whose changes already landed on `origin/HEAD` (rebased, cherry-picked, squashed).
     pub unpushed: Vec<String>,
 }
 
@@ -363,12 +364,62 @@ pub async fn slot_status(slot_path: &Path) -> Result<SlotStatus> {
     } else {
         vec![]
     };
+    let unpushed = drop_landed(slot_path, unpushed).await;
     Ok(SlotStatus {
         branch,
         head,
         uncommitted,
         unpushed,
     })
+}
+
+/// The upstream default branch a task's work lands on.
+const LANDED_ON: &str = "refs/remotes/origin/HEAD";
+
+/// Commits no remote ref contains may still have landed: rebased or cherry-picked onto the
+/// default branch, or squash-merged on the forge (its branch deleted since). Those are not at
+/// risk. When merging HEAD into `origin/HEAD` would change nothing, all of it has landed;
+/// otherwise drop only the commits whose patch is upstream (`git cherry`). On a git error the
+/// list stays as is: a needless warning beats lost work.
+async fn drop_landed(dir: &Path, unpushed: Vec<String>) -> Vec<String> {
+    if unpushed.is_empty() {
+        return unpushed;
+    }
+    if content_landed(dir).await.unwrap_or(false) {
+        return vec![];
+    }
+    let Ok(cherry) = run(dir, &["cherry", LANDED_ON, "HEAD"]).await else {
+        return unpushed;
+    };
+    let upstream: Vec<&str> = cherry
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .collect();
+    unpushed
+        .into_iter()
+        .filter(|line| {
+            let short = line.split_whitespace().next().unwrap_or("");
+            short.is_empty() || !upstream.iter().any(|full| full.starts_with(short))
+        })
+        .collect()
+}
+
+/// Whether HEAD adds nothing to `origin/HEAD`: a 3-way merge of the two yields upstream's tree.
+/// (A conflicting merge exits non-zero, so it counts as not landed.)
+async fn content_landed(dir: &Path) -> Result<bool> {
+    let upstream_tree = run(dir, &["rev-parse", &format!("{LANDED_ON}^{{tree}}")]).await?;
+    let merged = run(
+        dir,
+        &[
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            LANDED_ON,
+            "HEAD",
+        ],
+    )
+    .await?;
+    Ok(merged.lines().next() == Some(upstream_tree.as_str()))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -341,6 +341,55 @@ async fn watcher_follows_new_dirs_not_symlinks() {
     );
 }
 
+/// Work that landed on the default branch under other commits (squash-merged, rebased,
+/// cherry-picked) and whose branch is gone is not unpushed; work that did not land still is.
+#[tokio::test]
+async fn landed_commits_are_not_unpushed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let slot = &repo.slots[0].path;
+    prepare_slot(slot, "t/work", "main", &repo.config)
+        .await
+        .unwrap();
+    write(&slot.join("a.txt"), "a\n");
+    git(slot, &["add", "-A"]);
+    git(slot, &["commit", "-q", "-m", "add a"]);
+    write(&slot.join("b.txt"), "b\n");
+    git(slot, &["add", "-A"]);
+    git(slot, &["commit", "-q", "-m", "add b"]);
+    assert_eq!(slot_status(slot).await.unwrap().unpushed.len(), 2);
+
+    // Upstream moves on, then cherry-picks only "add a" (a new commit with the same patch).
+    write(&remote.join("other.txt"), "upstream\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "unrelated"]);
+    write(&remote.join("a.txt"), "a\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "add a (picked)"]);
+    fetch(slot).await.unwrap();
+    let st = slot_status(slot).await.unwrap();
+    assert_eq!(st.unpushed.len(), 1, "{:?}", st.unpushed);
+    assert!(st.unpushed[0].ends_with("add b"));
+
+    // Then the rest lands as one squashed commit: nothing is at risk any more.
+    write(&remote.join("b.txt"), "b\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "squash of b"]);
+    fetch(slot).await.unwrap();
+    let st = slot_status(slot).await.unwrap();
+    assert!(st.unpushed.is_empty(), "{:?}", st.unpushed);
+
+    // A later local commit is unpushed (and only it: the landed ones match upstream patches).
+    write(&slot.join("c.txt"), "c\n");
+    git(slot, &["add", "-A"]);
+    git(slot, &["commit", "-q", "-m", "add c"]);
+    let st = slot_status(slot).await.unwrap();
+    assert_eq!(st.unpushed.len(), 1, "{:?}", st.unpushed);
+    assert!(st.unpushed[0].ends_with("add c"));
+}
+
 #[tokio::test]
 async fn prepare_slot_for_pr_checks_out_pull_head() {
     let tmp = tempfile::tempdir().unwrap();
