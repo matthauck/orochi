@@ -109,6 +109,7 @@ export function markRanges(html: string, ranges: Ranges): string {
   for (let i = 0; i < html.length; ) {
     if (html[i] === '<') {
       const end = html.indexOf('>', i);
+      if (end < 0) return html; // not the escaped HTML expected: leave it unmarked
       if (open) {
         out += '</mark>';
         open = false;

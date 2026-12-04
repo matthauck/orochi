@@ -287,7 +287,7 @@
           {#if r.pr}
             <span class="detail">{@render hl(r.pr.ref, 1, row)} · {@render hl(r.pr.login, 2, row)}{r.pr.extra ? ` · ${r.pr.extra}` : ''}</span>
           {:else}
-            <span class="detail">{@render hl(r.detail, 1, row)}</span>
+            <span class="detail" class:empty={!r.detail}>{@render hl(r.detail, 1, row)}</span>
           {/if}
           {#if r.keys}<kbd class="keys">{r.keys}</kbd>{/if}
         </div>
@@ -318,7 +318,7 @@
     .kind { width: 52px; }
     .label { flex: 1 1 0; }
     .detail { max-width: 100%; flex: 1 0 100%; padding-left: 64px; margin-top: -2px; }
-    .item:not(:has(.detail:not(:empty))) .detail { display: none; }
+    .detail.empty { display: none; }
   }
   .item { display: flex; align-items: center; gap: var(--sp-3); padding: 6px var(--sp-3); border-radius: var(--r); cursor: pointer; }
   .item { transition: background-color var(--ease); }
