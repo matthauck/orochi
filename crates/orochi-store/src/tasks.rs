@@ -67,6 +67,34 @@ pub struct TaskPatch {
 }
 
 impl Store {
+    /// Persist (or clear, with `None`) the task's pending usage-limit auto-resume check, so a
+    /// daemon restart can schedule it again. The in-memory copy ([`Store::set_limit_resume`])
+    /// is what views serve.
+    pub async fn save_limit_resume(&self, id: &TaskId, at: Option<Timestamp>) -> Result<()> {
+        sqlx::query("UPDATE tasks SET limit_resume_at = ?1 WHERE id = ?2")
+            .bind(ts_opt(&at))
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The persisted pending auto-resumes of tasks that are neither done nor archived.
+    pub async fn saved_limit_resumes(&self) -> Result<Vec<(TaskId, Timestamp)>> {
+        let rows = sqlx::query(
+            "SELECT id, limit_resume_at FROM tasks
+             WHERE limit_resume_at IS NOT NULL AND done_at IS NULL AND archived_at IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                let at: String = r.try_get("limit_resume_at")?;
+                Ok((TaskId(r.try_get("id")?), parse_ts(&at)?))
+            })
+            .collect()
+    }
+
     /// Set (or clear, with `None`) the agent's end-of-turn status (and with it the recorded
     /// [`Shipped`]). Returns whether it changed.
     pub async fn set_agent_status(

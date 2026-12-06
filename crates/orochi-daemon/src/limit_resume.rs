@@ -6,7 +6,9 @@
 //! window is still exhausted it waits again (until just after its reset, at most
 //! [`orochi_core::limits::LIMIT_RECHECK`]); otherwise it tells the agent to continue. If that turn hits the limit
 //! again, the cycle repeats. A message sent to the task, marking it done or archiving it
-//! cancels the wait. In memory only: a daemon restart forgets pending resumes.
+//! cancels the wait. The next check is also saved on the task, so a daemon restart schedules
+//! it again ([`AppState::restore_limit_resumes`]); one whose time passed while the daemon was
+//! down is checked right away.
 
 use crate::state::AppState;
 use orochi_core::limits::limit_check_at;
@@ -30,9 +32,36 @@ impl AppState {
         let task_id = task_id.clone();
         tokio::spawn(async move {
             if state.auto_resume_enabled(&task_id).await {
-                state.limit_resume_loop(task_id, hint).await;
+                state.limit_resume_loop(task_id, hint, None).await;
             }
         });
+    }
+
+    /// At startup: schedule again the pending resumes saved before the daemon stopped (they
+    /// only lived in memory with it). A saved check time that has passed is checked now.
+    pub(crate) async fn restore_limit_resumes(self: &Arc<Self>) {
+        let saved = match self.store.saved_limit_resumes().await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading saved usage-limit resumes failed");
+                return;
+            }
+        };
+        for (task_id, at) in saved {
+            if !self.auto_resume_enabled(&task_id).await {
+                self.save_limit_resume(&task_id, None).await;
+                continue;
+            }
+            tracing::info!(%task_id, %at, "restoring the usage-limit auto-resume");
+            let state = self.clone();
+            tokio::spawn(async move { state.limit_resume_loop(task_id, None, Some(at)).await });
+        }
+    }
+
+    async fn save_limit_resume(&self, task_id: &TaskId, at: Option<Timestamp>) {
+        if let Err(e) = self.store.save_limit_resume(task_id, at).await {
+            tracing::warn!(%task_id, error = %e, "saving the usage-limit resume failed");
+        }
     }
 
     /// The task's own `auto_resume`, else the config's `auto_resume_on_limit`.
@@ -48,7 +77,9 @@ impl AppState {
     /// Cancel the task's pending auto-resume (a message was sent, the task ended, it was
     /// turned off).
     pub(crate) async fn cancel_limit_resume(&self, task_id: &TaskId) {
-        if self.store.clear_limit_resume(task_id) {
+        let had = self.store.clear_limit_resume(task_id);
+        self.save_limit_resume(task_id, None).await;
+        if had {
             self.emit_task_updated_quiet(task_id).await;
         }
     }
@@ -68,6 +99,7 @@ impl AppState {
         self.store.update_task(task_id, &patch).await?;
         if !self.auto_resume_enabled(task_id).await {
             self.store.clear_limit_resume(task_id);
+            self.save_limit_resume(task_id, None).await;
         }
         self.emit_task_updated_quiet(task_id).await;
         Ok(())
@@ -85,11 +117,29 @@ impl AppState {
         stored.or(hint.filter(|h| *h > now))
     }
 
-    async fn limit_resume_loop(self: Arc<Self>, task_id: TaskId, hint: Option<Timestamp>) {
+    /// `first`: the first check time, when restoring a saved resume (else it is worked out
+    /// from the limits and `hint`).
+    async fn limit_resume_loop(
+        self: Arc<Self>,
+        task_id: TaskId,
+        hint: Option<Timestamp>,
+        mut first: Option<Timestamp>,
+    ) {
         loop {
             let now = orochi_core::now();
-            let at = limit_check_at(self.limit_reset(hint, now).await, now);
+            let at = match first.take() {
+                Some(at) => at.max(now),
+                None => limit_check_at(self.limit_reset(hint, now).await, now),
+            };
             let gen = self.store.set_limit_resume(&task_id, at);
+            self.save_limit_resume(&task_id, Some(at)).await;
+            if self.store.limit_resume(&task_id).map(|(g, _)| g) != Some(gen) {
+                // Cancelled (or superseded) while saving: don't leave this one on record.
+                if self.store.limit_resume(&task_id).is_none() {
+                    self.save_limit_resume(&task_id, None).await;
+                }
+                return;
+            }
             self.emit_task_updated_quiet(&task_id).await;
             tokio::time::sleep((at - now).to_std().unwrap_or_default()).await;
             if self.store.limit_resume(&task_id).map(|(g, _)| g) != Some(gen) {
@@ -105,6 +155,7 @@ impl AppState {
             }
         }
         self.store.clear_limit_resume(&task_id);
+        self.save_limit_resume(&task_id, None).await;
         if !self.auto_resume_enabled(&task_id).await {
             self.emit_task_updated_quiet(&task_id).await;
             return;
