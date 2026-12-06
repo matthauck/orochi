@@ -1375,6 +1375,8 @@ impl AppState {
                 }
             }
         }
+        // Usage-limit waits that were pending when the daemon stopped.
+        self.restore_limit_resumes().await;
         Ok(())
     }
 

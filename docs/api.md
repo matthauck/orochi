@@ -55,7 +55,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "limit_resume_at": "...",             // omitted unless a Pro/Max usage limit stopped the turn (or `pause_on_overage` did, as it moved onto extra-usage credits): when orochi next checks for the reset and, if
                                         // the window has reset, sends the agent a "continue" message (automated, like a rule's). Checked just after the
                                         // reset claude reported, at most every 30 min; a turn that hits the limit again schedules the next check. Sending
-                                        // a message cancels it; in memory only. Off with `auto_resume_on_limit = false` (docs/configuration.md) or per task (`auto_resume`).
+                                        // a message cancels it. Kept across a daemon restart (one due while the daemon was down is checked at start). Off with `auto_resume_on_limit = false` (docs/configuration.md) or per task (`auto_resume`).
   "auto_resume": false,                 // optional: the task's own auto_resume_on_limit override (PATCH, see "Task settings")
   "auto_resume_on_limit": true,         // effective: auto_resume, else the config default
   "starting": "clone|worktree|agent",    // omitted unless the first session is being prepared (see below)

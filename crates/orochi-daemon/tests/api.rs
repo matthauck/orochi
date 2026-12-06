@@ -7706,3 +7706,81 @@ async fn tagged_usage_limit_schedules_auto_resume_at_its_reset() {
     let at: chrono::DateTime<chrono::Utc> = v["limit_resume_at"].as_str().unwrap().parse().unwrap();
     assert_eq!(at, reset + orochi_core::limits::LIMIT_GRACE, "{v}");
 }
+
+/// A pending usage-limit resume survives a daemon restart: it is saved on the task and the
+/// next start schedules it again, or resumes right away when its time passed meanwhile.
+#[tokio::test]
+async fn usage_limit_resume_survives_a_restart() {
+    use orochi_core::Usage;
+    let reset = orochi_core::now() + chrono::Duration::minutes(10);
+    // The resumed turn is held open (no events).
+    let fake = FakeHarness::scripted(vec![
+        vec![
+            HarnessEvent::UsageLimit {
+                resets_at: Some(reset),
+            },
+            HarnessEvent::Error {
+                message: "5-hour limit reached".into(),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ],
+        vec![],
+    ]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    let task_id = TaskId(tid.clone());
+    wait_for("the limit resume to be scheduled", || async {
+        !e.store.saved_limit_resumes().await.unwrap().is_empty()
+    })
+    .await;
+    let at = reset + orochi_core::limits::LIMIT_GRACE;
+    assert_eq!(
+        e.store.saved_limit_resumes().await.unwrap(),
+        vec![(task_id.clone(), at)]
+    );
+
+    // Restart: the in-memory wait is gone (the tests share one store, so drop it by hand).
+    let tmp = e._tmp.path().to_path_buf();
+    e.store.clear_limit_resume(&task_id);
+    assert!(e.task(&tid).await.get("limit_resume_at").is_none());
+    let state2 = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+    state2.recover().await.unwrap();
+    wait_for("the restored limit resume", || async {
+        e.task(&tid).await["limit_resume_at"].is_string()
+    })
+    .await;
+    let v = e.task(&tid).await;
+    let got: chrono::DateTime<chrono::Utc> =
+        v["limit_resume_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(got, at, "{v}");
+
+    // The daemon was down past the reset: the next start resumes the task at once.
+    e.store.clear_limit_resume(&task_id);
+    e.store
+        .save_limit_resume(
+            &task_id,
+            Some(orochi_core::now() - chrono::Duration::minutes(1)),
+        )
+        .await
+        .unwrap();
+    let state3 = start_state(&e.config, &e.store, &e.fake, &tmp, &e.base).await;
+    state3.recover().await.unwrap();
+    wait_for("the resume message", || async {
+        e.fake
+            .sent()
+            .iter()
+            .any(|m| m.contains("usage limit has reset"))
+    })
+    .await;
+    wait_for("the saved resume to be cleared", || async {
+        e.store.saved_limit_resumes().await.unwrap().is_empty()
+    })
+    .await;
+}
