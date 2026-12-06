@@ -1567,7 +1567,6 @@ export function restoreToComposer(taskId: string, texts: string[]) {
 /** Tasks whose archive request is in flight (stopping the agent and resetting the worktree takes a moment). */
 export const finishing = $state<Record<string, boolean>>({});
 
-/** Archive = finish (stop the agent, free the worktree) + hide, in one step. */
 /** Hide a task right away (archive is optimistic); `undo` puts the previous view back. */
 function hideTask(taskId: string): () => void {
   const prev = store.tasks[taskId];
@@ -1609,19 +1608,17 @@ export async function archiveTask(taskId: string, force = false, children?: bool
   const all = children ? [taskId, ...kids.map((t) => t.id)] : [taskId];
   all.forEach((id) => (finishing[id] = true));
   const undos = all.map(hideTask);
-  let settled: () => void = () => {};
-  const done = new Promise<void>((res) => (settled = res));
-  // Undo waits for the archive to land, then unarchives (a swipe is easy to make by accident).
-  const undoAction = {
-    label: 'Undo',
-    run: () => void done.then(() => all.forEach((id) => { if (store.tasks[id]?.archived_at) void unarchiveTask(id); })),
-  };
-  const what = all.length > 1 ? `${all.length} tasks archived` : 'Task archived';
-  toast(force ? `${what} (forced)` : `${what} (unarchive from the Archived list)`, 'info', { action: undoAction });
   try {
     const r = await api.archiveTask(taskId, force, !!children, branch);
     store.tasks[r.id] = r;
-    settled();
+    // The notice waits for the archive to land: a confirm or branch prompt the server asks
+    // for instead must not sit under it. Undo unarchives (a swipe is easy to make by accident).
+    const undoAction = {
+      label: 'Undo',
+      run: () => all.forEach((id) => { if (store.tasks[id]?.archived_at) void unarchiveTask(id); }),
+    };
+    const what = all.length > 1 ? `${all.length} tasks archived` : 'Task archived';
+    toast(force ? `${what} (forced)` : `${what} (unarchive from the Archived list)`, 'info', { action: undoAction });
   } catch (e) {
     undos.forEach((u) => u());
     const title = store.tasks[taskId]?.title ?? taskId;
