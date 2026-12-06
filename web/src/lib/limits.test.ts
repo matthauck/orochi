@@ -63,7 +63,11 @@ describe('limitsDetail', () => {
     };
     const d = limitsDetail(u, NOW);
     expect(d.rows.map((r) => [r.label, r.view.pct, r.when])).toEqual([['5-hour session', 16, 'resets in 2h 05m']]);
-    expect(d.notes[0]).toBe('Using overage credits');
+    expect(d.credits).toBe(true);
+    expect(d.notes).toHaveLength(1);
+    expect(limitsTitle(u, NOW)).toContain('using extra-usage credits');
+    // A window that rolled over since the report brings the plan's allowance back.
+    expect(limitsDetail(u, Date.parse('2026-11-14T15:00:00Z')).credits).toBe(false);
   });
 });
 
@@ -86,6 +90,7 @@ describe('limit auto-resume', () => {
     const at = Date.parse('2026-11-14T14:05:00Z');
     expect(limitResumeBarText(at, NOW, () => '2:05 PM')).toBe('Usage limit: continues on its own at 2:05 PM (in 2h 05m)');
     expect(limitResumeBarText(NOW - 1, NOW, () => 'x')).toBe('Usage limit: continuing now…');
+    expect(limitResumeBarText(at, NOW, () => '2:05 PM', true)).toBe('Paused before using credits: continues on its own at 2:05 PM (in 2h 05m)');
     expect(limitResumeMs('2026-11-14T12:30:00Z', null, NOW)).toBe(Date.parse('2026-11-14T12:30:00Z'));
   });
 });

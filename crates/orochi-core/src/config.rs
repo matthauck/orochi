@@ -61,6 +61,11 @@ pub struct Config {
     /// When a Pro/Max usage limit stops a turn, tell the agent to continue once the window
     /// resets (checked at the reset time, at least every 30 minutes). On by default.
     pub auto_resume_on_limit: bool,
+    /// When a turn's plan window runs out and claude carries on with paid extra-usage
+    /// (overage) credits, stop the turn and wait for the reset like a usage limit instead. A
+    /// message typed while the plan already reports credits in use goes ahead (that is the
+    /// confirmation). On by default.
+    pub pause_on_overage: bool,
     /// Days to keep snapshot refs after a task is done (0 = prune immediately).
     pub snapshot_retention_days: u32,
     /// Days to keep a task's attached files after it is archived (0 = until the task is
@@ -527,6 +532,7 @@ impl Default for Config {
             efforts: BTreeMap::new(),
             allow_bypass_permissions: false,
             auto_resume_on_limit: true,
+            pause_on_overage: true,
             snapshot_retention_days: 7,
             attachment_retention_days: 30,
             archive_done_after_days: 0,
@@ -584,6 +590,9 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 
 ## Continue a turn a Pro/Max usage limit stopped once the window resets.
 # auto_resume_on_limit = true
+## Stop a turn instead of letting it run on paid extra-usage credits once the plan's window
+## is used up (it waits for the reset like a usage limit; a message you type then goes ahead).
+# pause_on_overage = true
 
 ## Use interactive claude in tmux instead of headless (needs tmux; `orochi attach <task>`).
 # default_harness = "claude-tmux"

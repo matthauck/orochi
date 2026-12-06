@@ -35,6 +35,17 @@ export function formatUntil(targetMs: number, nowMs: number): string {
   return `${m}m`;
 }
 
+/**
+ * Work is running on paid extra-usage (overage) credits: claude last said so and no reported window has rolled over
+ * since (a reset brings the plan's own allowance back).
+ */
+export function usingCredits(l: PlanLimits | null | undefined, nowMs: number): boolean {
+  if (!l?.using_overage) return false;
+  return ![l.five_hour, l.seven_day].some((w) => windowView(w, nowMs)?.reset);
+}
+
+export const CREDITS_NOTE = 'Plan limit reached: using extra-usage credits';
+
 function line(label: string, w: LimitWindow | null | undefined, nowMs: number): string | null {
   const v = windowView(w, nowMs);
   if (!v) return null;
@@ -59,7 +70,7 @@ export function limitsTitle(u: UsageResponse | null, nowMs: number, taskCost?: n
   const lines = [line('5-hour window', l?.five_hour, nowMs), line('Weekly window', l?.seven_day, nowMs)].filter(
     (s): s is string => s != null,
   );
-  if (l?.using_overage) lines.push('Using overage credits');
+  if (usingCredits(l, nowMs)) lines.push(CREDITS_NOTE);
   if (u) lines.push(costNote(u, nowMs, taskCost));
   return lines.join('\n');
 }
@@ -74,7 +85,11 @@ export interface LimitRow {
 }
 
 /** What the gauge's click-open panel lists: one row per reported window, then the notes. */
-export function limitsDetail(u: UsageResponse | null, nowMs: number, taskCost?: number): { rows: LimitRow[]; notes: string[] } {
+export function limitsDetail(
+  u: UsageResponse | null,
+  nowMs: number,
+  taskCost?: number,
+): { rows: LimitRow[]; notes: string[]; credits: boolean } {
   const l = u?.limits;
   const rows: LimitRow[] = [];
   for (const [label, w] of [['5-hour session', l?.five_hour], ['Week', l?.seven_day]] as const) {
@@ -86,9 +101,8 @@ export function limitsDetail(u: UsageResponse | null, nowMs: number, taskCost?: 
     rows.push({ label, view, when: view.reset ? 'reset' : `resets in ${formatUntil(view.resetsAt, nowMs)}`, at });
   }
   const notes: string[] = [];
-  if (l?.using_overage) notes.push('Using overage credits');
   if (u) notes.push(costNote(u, nowMs, taskCost));
-  return { rows, notes };
+  return { rows, notes, credits: usingCredits(l, nowMs) };
 }
 
 /** The latest future reset among windows claude reports exhausted (`rejected` or full), else null. Mirrors `PlanLimits::blocked_until`. */
@@ -121,9 +135,13 @@ export function limitResumeMs(resumeAt: string | null | undefined, limits: PlanL
   return reset !== null && reset > check ? reset : check;
 }
 
-/** Text of the bar above the composer while a usage-limit resume is pending. */
-export function limitResumeBarText(at: number, nowMs: number, clock: (ms: number) => string): string {
+/**
+ * Text of the bar above the composer while a usage-limit resume is pending. With `credits` the plan's limit is reached
+ * and going on now would bill extra-usage credits (orochi paused the turn, `pause_on_overage`).
+ */
+export function limitResumeBarText(at: number, nowMs: number, clock: (ms: number) => string, credits = false): string {
+  const what = credits ? 'Paused before using credits' : 'Usage limit';
   return at > nowMs
-    ? `Usage limit: continues on its own at ${clock(at)} (in ${formatUntil(at, nowMs)})`
-    : 'Usage limit: continuing now…';
+    ? `${what}: continues on its own at ${clock(at)} (in ${formatUntil(at, nowMs)})`
+    : `${what}: continuing now…`;
 }

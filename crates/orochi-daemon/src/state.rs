@@ -179,6 +179,9 @@ pub struct AppState {
     /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
     /// ([`crate::ci_status`]).
     pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
+    /// Tasks whose user typed a message while the plan reported extra-usage credits in use:
+    /// their next turn may spend them (`pause_on_overage`). Taken when that turn starts.
+    pub(crate) overage_consent: Mutex<std::collections::HashSet<orochi_core::TaskId>>,
     /// `claude update` bookkeeping ([`crate::claude_update`]).
     pub(crate) claude_update: crate::claude_update::UpdateState,
     /// Side jobs may run the real `claude` CLI (updates, auto titles): only the real daemon
@@ -235,6 +238,7 @@ impl AppState {
             rule_pending: Mutex::new(Default::default()),
             webhook_pending: Mutex::new(Default::default()),
             ci_waits: Mutex::new(Default::default()),
+            overage_consent: Mutex::new(Default::default()),
             claude_update: Default::default(),
             claude_side_jobs: AtomicBool::new(false),
             task_commands: Mutex::new(HashMap::new()),

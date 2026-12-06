@@ -335,6 +335,7 @@ impl AppState {
             think_started: None,
             turn_errored: false,
             limit_seen: false,
+            overage_ok: false,
             last_text: String::new(),
             raw_text: String::new(),
             last_final: None,
@@ -487,12 +488,26 @@ impl AppState {
         let pasted = orochi_core::normalize_spans(&text, pasted);
         // The user took over: a pending usage-limit auto-resume is not wanted any more.
         self.cancel_limit_resume(task_id).await;
+        self.note_overage_consent(task_id).await;
         let shown = Shown {
             pasted,
             notice: None,
         };
         self.send_message_inner(task_id, text, steer, attachment_ids, shown, false)
             .await
+    }
+
+    /// A message typed while the plan reports extra-usage credits in use is the go-ahead to
+    /// spend them (`pause_on_overage`): the task's next turn is not paused.
+    async fn note_overage_consent(&self, task_id: &TaskId) {
+        if matches!(self.store.plan_limits().await, Ok(Some(l)) if l.using_overage) {
+            lock(&self.overage_consent).insert(task_id.clone());
+        }
+    }
+
+    /// Take the task's consent to spend extra-usage credits (see `note_overage_consent`).
+    fn take_overage_consent(&self, task_id: &TaskId) -> bool {
+        lock(&self.overage_consent).remove(task_id)
     }
 
     /// A message orochi sends on its own (a rule firing), not one a user typed. Like a review
@@ -1529,6 +1544,9 @@ struct Runner {
     /// The current turn reported a usage limit ([`HarnessEvent::UsageLimit`]) and scheduled
     /// the resume, so its error text is not matched.
     limit_seen: bool,
+    /// The current turn may run on extra-usage credits: the user typed it while they were
+    /// already in use, or `pause_on_overage` already stopped it once.
+    overage_ok: bool,
     /// Text of the current turn's assistant output (for the turn summary).
     last_text: String,
     /// Raw text of the assistant message streaming now, status line included. Only what
@@ -1588,6 +1606,7 @@ impl Runner {
                             if !steer {
                                 self.turn_errored = false;
                                 self.limit_seen = false;
+                                self.overage_ok = self.state.take_overage_consent(self.tid());
                             }
                             if let Some(seq) = seq.filter(|_| !steer) {
                                 self.record_checkpoint(seq).await;
@@ -2044,10 +2063,13 @@ impl Runner {
                 };
                 limits.merge(&report);
                 match self.state.store.set_plan_limits(&limits).await {
-                    Ok(()) => self
-                        .state
-                        .publish(orochi_core::Event::PlanLimits { limits }),
+                    Ok(()) => self.state.publish(orochi_core::Event::PlanLimits {
+                        limits: limits.clone(),
+                    }),
                     Err(e) => tracing::warn!(error = %e, "store plan limits failed"),
+                }
+                if report.using_overage {
+                    self.pause_for_overage(&limits).await;
                 }
             }
             HarnessEvent::TurnEnd { stop_reason, usage } => self.turn_end(stop_reason, usage).await,
@@ -2097,6 +2119,7 @@ impl Runner {
         self.handle.begin_turn();
         self.turn_errored = false;
         self.limit_seen = false;
+        self.overage_ok = false;
         let sid = self.sid().clone();
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
@@ -2152,6 +2175,33 @@ impl Runner {
             })
             .await;
         }
+    }
+
+    /// `pause_on_overage`: the turn moved onto paid extra-usage credits. Unless the user
+    /// allowed that, stop it and treat it like a usage limit (the auto-resume wait applies).
+    async fn pause_for_overage(&mut self, limits: &orochi_core::PlanLimits) {
+        if self.overage_ok || !self.handle.running() || !self.state.config().pause_on_overage {
+            return;
+        }
+        // Once per turn; the interrupt's own turn end must not schedule a second check.
+        self.overage_ok = true;
+        self.limit_seen = true;
+        let tid = self.tid().clone();
+        tracing::info!(task_id = %tid, "plan limit reached, extra usage would be billed: pausing the turn");
+        let _ = self.handle.tx.send(Cmd::Interrupt);
+        let sid = self.sid().clone();
+        self.state
+            .system_note(
+                &tid,
+                Some(&sid),
+                SystemLevel::Warning,
+                "Paused: the plan's usage limit is reached and this turn would run on extra-usage \
+                 credits. Send a message to continue on credits."
+                    .to_string(),
+            )
+            .await;
+        let reset = limits.blocked_until(orochi_core::now());
+        self.state.schedule_limit_resume(&tid, reset);
     }
 
     async fn turn_end(&mut self, stop_reason: String, usage: Usage) {
@@ -2443,6 +2493,8 @@ impl Runner {
         self.handle.begin_turn();
         self.turn_errored = false;
         self.limit_seen = false;
+        // Held messages are typed ones: a consent given with one of them carries over.
+        self.overage_ok = self.state.take_overage_consent(self.tid());
         self.state
             .set_agent_state(&sid, &tid, AgentState::Running)
             .await;

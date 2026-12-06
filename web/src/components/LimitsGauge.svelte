@@ -58,7 +58,7 @@
 
 {#if five || week}
   <span class="wrap" bind:this={root}>
-    <button type="button" class="lg" aria-label={title} title={open ? undefined : title} aria-expanded={open} onclick={toggle} onkeydown={onKey}>
+    <button type="button" class="lg" class:credits={detail.credits} aria-label={title} title={open ? undefined : title} aria-expanded={open} onclick={toggle} onkeydown={onKey}>
       <svg viewBox="0 0 24 24" aria-hidden="true">
         {#each rings as g (g.r)}
           <circle class="track" cx="12" cy="12" r={g.r} />
@@ -68,6 +68,8 @@
         {/each}
       </svg>
       {#if five}<b class={five.level}>{five.pct}%</b>{/if}
+      <!-- The plan's windows are used up and claude is billing extra-usage credits. -->
+      {#if detail.credits}<span class="cr">$</span>{/if}
     </button>
     {#if open}
       <div class="pop" role="dialog" aria-label="Plan usage limits" style="top: {pos.top}px; left: {pos.left}px; width: {POP_W}px">
@@ -79,6 +81,12 @@
             <div class="rw">{r.view.reset ? r.when : `${r.when} · ${r.at}`}</div>
           </div>
         {/each}
+        {#if detail.credits}
+          <div class="crow">
+            <b>Using extra-usage credits</b>
+            <span>The plan limit is reached, so work now is billed. Turns that run into it are paused until the reset unless you send a message.</span>
+          </div>
+        {/if}
         {#each detail.notes as n (n)}<div class="note">{n}</div>{/each}
       </div>
     {/if}
@@ -109,5 +117,12 @@
   .bar i.warn { background: var(--warn); }
   .bar i.err { background: var(--err); }
   .rw { font-size: var(--fs-xs); color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+  /* On credits: a filled pill after the %, the rings in the error colour, and a callout in the panel. */
+  .cr { display: inline-grid; place-items: center; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--err); color: var(--bg); font-weight: 700; font-size: 10px; line-height: 1; }
+  .credits .arc { stroke: var(--err); }
+  .credits .track { stroke: var(--err); opacity: 0.25; }
+  .crow { margin: 0 0 var(--sp-3); padding: 6px 8px; border-radius: var(--r); background: var(--err-soft); color: var(--err); font-size: var(--fs-xs); display: grid; gap: 2px; }
+  .crow b { color: inherit; }
+  .crow span { color: var(--fg-dim); }
   .note { font-size: var(--fs-xs); color: var(--fg-dim); margin-top: 2px; }
 </style>

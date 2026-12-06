@@ -1,6 +1,6 @@
 <script lang="ts">
   import { sendMessage, setAutoResume, store } from '../lib/app.svelte';
-  import { limitResumeBarText, limitResumeMs } from '../lib/limits';
+  import { limitResumeBarText, limitResumeMs, usingCredits } from '../lib/limits';
   import type { TaskView } from '../lib/types';
 
   // A usage limit stopped the turn and orochi will tell the agent to continue: say when, with a
@@ -14,6 +14,8 @@
     return () => clearInterval(t);
   });
   const at = $derived(task.done_at ? null : limitResumeMs(task.limit_resume_at, store.usage?.limits, nowMs));
+  // The plan's limit is reached and extra-usage credits are on: going on now bills them (`pause_on_overage`).
+  const credits = $derived(usingCredits(store.usage?.limits, nowMs));
   const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   let busy = $state(false);
   async function act(f: () => Promise<unknown>) {
@@ -24,9 +26,12 @@
 
 {#if at !== null}
   <div class="limitbar" role="status">
-    <span class="txt" title="orochi tells the agent to continue once the usage window resets (checked at least every 30 minutes). Sending a message replaces this.">{limitResumeBarText(at, nowMs, clock)}</span>
+    <span class="txt" title={credits
+      ? 'The plan’s usage limit is reached and going on would bill extra-usage credits, so orochi stopped the turn. It continues once the window resets (checked at least every 30 minutes); a message you send now goes ahead on credits.'
+      : 'orochi tells the agent to continue once the usage window resets (checked at least every 30 minutes). Sending a message replaces this.'}>{limitResumeBarText(at, nowMs, clock, credits)}</span>
     <button type="button" class="ghost act" disabled={busy} onclick={() => act(() => sendMessage(task.id, 'Continue where you left off.'))}
-      title="Send “continue” now (if the limit is still in effect, the turn stops again and is rescheduled)">Resume now</button>
+      title={credits ? 'Send “continue” now and let this turn spend extra-usage credits' : 'Send “continue” now (if the limit is still in effect, the turn stops again and is rescheduled)'}
+      >{credits ? 'Continue on credits' : 'Resume now'}</button>
     <button type="button" class="ghost x" disabled={busy} onclick={() => act(() => setAutoResume(task.id, false))}
       title="Turn auto-resume off for this task (turn it back on with the auto-resume chip in the header)" aria-label="Turn auto-resume off for this task">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>

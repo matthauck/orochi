@@ -52,7 +52,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "repo_name": "orochi", "slot_name": "00", "waiting_since": "...|null",
   "activity": { "subagents": [SubWork], "background": [SubWork] },
   "waiting_on": "ci",                   // omitted unless the running agent is held in the `ci_status` tool (docs/api-m4.md)
-  "limit_resume_at": "...",             // omitted unless a Pro/Max usage limit stopped the turn: when orochi next checks for the reset and, if
+  "limit_resume_at": "...",             // omitted unless a Pro/Max usage limit stopped the turn (or `pause_on_overage` did, as it moved onto extra-usage credits): when orochi next checks for the reset and, if
                                         // the window has reset, sends the agent a "continue" message (automated, like a rule's). Checked just after the
                                         // reset claude reported, at most every 30 min; a turn that hits the limit again schedules the next check. Sending
                                         // a message cancels it; in memory only. Off with `auto_resume_on_limit = false` (docs/configuration.md) or per task (`auto_resume`).
@@ -668,7 +668,7 @@ only; the tmux backend does not report them). Account-wide, persisted across res
 ```json
 { "five_hour": { "utilization": 0.16, "resets_at": "2026-11-14T20:00:00Z", "status": "allowed" } | null,
   "seven_day": { "utilization": 0.15, "resets_at": "2026-11-15T18:00:00Z", "status": "allowed" } | null,
-  "using_overage": false,
+  "using_overage": false, // the plan's allowance is used up and claude bills paid extra-usage credits (`pause_on_overage`)
   "updated_at": "..." }   // when claude last reported
 ```
 `utilization` is 0..1 of the window. A window whose `resets_at` has passed has reset: clients treat it as empty until the

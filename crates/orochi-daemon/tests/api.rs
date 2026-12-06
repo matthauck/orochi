@@ -7608,6 +7608,72 @@ async fn usage_limit_schedules_auto_resume_and_a_message_cancels_it() {
     assert_eq!(v["auto_resume_on_limit"], true);
 }
 
+/// `pause_on_overage` (on by default): a turn that moves onto extra-usage credits is
+/// interrupted and waits for the reset like a usage limit; a message typed while credits are
+/// in use is the go-ahead, so its turn runs on.
+#[tokio::test]
+async fn overage_pauses_the_turn_until_a_typed_message_allows_it() {
+    use orochi_core::{LimitWindow, PlanLimits, Usage};
+    let now = orochi_core::now();
+    let reset = now + chrono::Duration::minutes(10);
+    let overage = || {
+        HarnessEvent::RateLimits(PlanLimits {
+            five_hour: Some(LimitWindow {
+                utilization: 1.0,
+                resets_at: reset,
+                status: "rejected".into(),
+            }),
+            seven_day: None,
+            using_overage: true,
+            updated_at: now,
+        })
+    };
+    // Both turns are held open; the test emits their events by hand.
+    let fake = FakeHarness::scripted(vec![vec![], vec![]]);
+    let e = setup_with(fake, 1).await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("the first turn to run", || async {
+        e.task(&tid).await["agent_state"] == "running" && !e.fake.sent().is_empty()
+    })
+    .await;
+    e.fake.emit(overage());
+    wait_for("the overage pause", || async {
+        e.task(&tid).await["limit_resume_at"].is_string()
+    })
+    .await;
+    assert_eq!(e.fake.interrupts(), 1);
+    let v = e.task(&tid).await;
+    let at: chrono::DateTime<chrono::Utc> = v["limit_resume_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(at, reset + orochi_core::limits::LIMIT_GRACE, "{v}");
+    wait_for("the interrupted turn to end", || async {
+        e.task(&tid).await["agent_state"] != "running"
+    })
+    .await;
+
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "go on, on credits"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.fake.emit(overage());
+    e.fake.emit(HarnessEvent::TurnEnd {
+        stop_reason: "end_turn".into(),
+        usage: Usage::default(),
+    });
+    wait_for("the allowed turn to end", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(e.fake.interrupts(), 1);
+    assert!(e.task(&tid).await.get("limit_resume_at").is_none());
+}
+
 /// A tagged usage limit (`HarnessEvent::UsageLimit`) schedules the resume from its reset time,
 /// whatever the error's wording.
 #[tokio::test]
