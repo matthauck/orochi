@@ -1,5 +1,5 @@
 //! `spawn_task` (MCP tool, `POST /internal/spawn-task`): an agent starts another orochi task in
-//! its own repo. The new task is independent once started (no messaging back): it shows up in
+//! its own repo, or in another repo orochi manages (`repo`: an id, `owner/name` or name). The new task is independent once started (no messaging back): it shows up in
 //! the task list grouped under the task that started it (unless `child: false`), with a
 //! transcript note naming that task. `set_parent` regroups tasks ([`crate::task_tree`]). It runs with the caller's permission mode, so an agent cannot start a task
 //! more permissive than itself; the tool is not pre-allowed, so each call asks the user.
@@ -16,7 +16,7 @@ use crate::state::AppState;
 use crate::tasks::CreateTask;
 use crate::TaskSettingsInput;
 use orochi_core::transcript::SystemLevel;
-use orochi_core::{Decision, SessionId, TaskId, TaskKind};
+use orochi_core::{Decision, Repo, SessionId, TaskId, TaskKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -25,6 +25,9 @@ use std::sync::Arc;
 pub struct SpawnTaskReq {
     pub session_id: String,
     pub prompt: String,
+    /// The repo to start it in: a repo id, `owner/name` or a name (default: the caller's).
+    #[serde(default)]
+    pub repo: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -41,7 +44,8 @@ fn yes() -> bool {
 }
 
 impl AppState {
-    /// Start a task in the caller's repo with the caller's permission mode.
+    /// Start a task in the caller's repo (or the one `req.repo` names) with the caller's
+    /// permission mode.
     pub(crate) async fn spawn_task(self: &Arc<Self>, req: SpawnTaskReq) -> ApiResult<Value> {
         if req.prompt.trim().is_empty() {
             return Err(ApiError::BadRequest("prompt must not be empty".into()));
@@ -56,6 +60,10 @@ impl AppState {
         // The caller's effective mode (its own, its kind's or the global default), pinned on
         // the new task so a later config change cannot loosen it either.
         let (mode, _, _) = self.session_settings(&caller)?;
+        let repo = match req.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => self.resolve_repo(r).await?,
+            None => self.store.get_repo(&caller.repo_id).await?,
+        };
         let settings = TaskSettingsInput {
             permission_mode: Some(mode.clone()),
             model: req.model,
@@ -63,7 +71,7 @@ impl AppState {
         };
         let view = self
             .create_task(CreateTask {
-                repo_id: caller.repo_id.clone(),
+                repo_id: repo.id.clone(),
                 title: req.title,
                 prompt: req.prompt,
                 kind: Some(TaskKind::Work),
@@ -85,23 +93,80 @@ impl AppState {
         self.audit(
             "task_spawned",
             Some(id.as_str()),
-            json!({"by_task": caller.id, "permission_mode": mode, "child": req.child}),
+            json!({"by_task": caller.id, "permission_mode": mode, "child": req.child,
+                   "repo_id": repo.id}),
         )
         .await;
+        let repo_name = repo_label(&repo);
+        let elsewhere = if repo.id == caller.repo_id {
+            String::new()
+        } else {
+            format!(" in repo {repo_name}")
+        };
         Ok(json!({
             "task_id": id,
             "title": view.task.title,
+            "repo_id": repo.id,
+            "repo": repo_name,
             "permission_mode": mode,
             "parent_id": req.child.then_some(&caller.id),
             "message": format!(
-                "Started task {:?} ({}){}. It runs on its own and reports to the user, not to you; \
-                 you cannot message it or read its results.",
+                "Started task {:?} ({}){}{}. It runs on its own and reports to the user, not to \
+                 you; you cannot message it or read its results.",
                 view.task.title,
                 id.as_str(),
+                elsewhere,
                 if req.child { ", grouped under your task" } else { "" }
             ),
         }))
     }
+
+    /// The repo an agent names: its id, `owner/name` or short name (case-insensitive, in that
+    /// order). An unknown one is `404` listing the repos there are; a short name several repos
+    /// share is `400`.
+    async fn resolve_repo(&self, name: &str) -> ApiResult<Repo> {
+        let repos = self.store.list_repos().await?;
+        if let Some(r) = repos.iter().find(|r| r.id.as_str() == name) {
+            return Ok(r.clone());
+        }
+        let by_full: Vec<&Repo> = repos
+            .iter()
+            .filter(|r| {
+                r.full_name
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(name))
+            })
+            .collect();
+        let hits = if by_full.is_empty() {
+            repos
+                .iter()
+                .filter(|r| r.name.eq_ignore_ascii_case(name))
+                .collect()
+        } else {
+            by_full
+        };
+        let list = |rs: &mut dyn Iterator<Item = &Repo>| {
+            rs.map(|r| format!("{} ({})", repo_label(r), r.id.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match hits.as_slice() {
+            [r] => Ok((*r).clone()),
+            [] => Err(ApiError::NotFound(format!(
+                "no repo {name:?}; orochi has: {}",
+                list(&mut repos.iter())
+            ))),
+            many => Err(ApiError::BadRequest(format!(
+                "several repos are named {name:?}; pass its owner/name or id: {}",
+                list(&mut many.iter().copied())
+            ))),
+        }
+    }
+}
+
+/// `owner/name` when known, else the short name.
+fn repo_label(r: &Repo) -> String {
+    r.full_name.clone().unwrap_or_else(|| r.name.clone())
 }
 
 /// The tool name the daemon asks permission under for an `archive_task` call. It differs from

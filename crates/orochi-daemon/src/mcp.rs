@@ -5,7 +5,8 @@
 //! (`POST /internal/comment-reply`); it writes only to orochi's own state.
 //! `set_status` reports the end-of-turn verdict (`POST /internal/status`).
 //! `ci_status` reports (and can wait for) the CI result of the task's PR (`POST /internal/ci-status`).
-//! `spawn_task` starts another task in the session's repo (`POST /internal/spawn-task`); it
+//! `spawn_task` starts another task in the session's repo, or another repo orochi manages
+//! (`POST /internal/spawn-task`); it
 //! is not pre-allowed, so each call asks the user.
 //! `todo_write` keeps the agent's task list (headless Claude sessions have no TodoWrite). It
 //! only checks and acknowledges the list: clients read it from the call in the transcript.
@@ -97,9 +98,10 @@ pub const SPAWN_TASK_TOOL: &str = "spawn_task";
 fn spawn_task_schema() -> Value {
     json!({
         "name": SPAWN_TASK_TOOL,
-        "description": "Start a new, separate orochi task (its own Claude session) in this repository, for independent work that runs in parallel with you. This is not a subagent: unlike your Agent tool, nothing comes back to you. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot message it, wait for it or read its results afterwards. So use it only for work that stands on its own and that you do not need to continue yours (for research or a part of your own work whose result you need, use a subagent instead), and only when the user asks you to hand work off or split it up. Make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode, and the user's task list shows it grouped under your task unless `child` is false (for work unrelated to yours). The user is asked to approve each call. Returns the new task's id and title.",
+        "description": "Start a new, separate orochi task (its own Claude session) in this repository, or in another repository orochi manages (`repo`), for independent work that runs in parallel with you. This is not a subagent: unlike your Agent tool, nothing comes back to you. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot message it, wait for it or read its results afterwards. So use it only for work that stands on its own and that you do not need to continue yours (for research or a part of your own work whose result you need, use a subagent instead), and only when the user asks you to hand work off or split it up. Make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode, and the user's task list shows it grouped under your task unless `child` is false (for work unrelated to yours). Pass `repo` only when the work belongs in another repository; an unknown name is refused with the list of repositories orochi has. The user is asked to approve each call. Returns the new task's id and title.",
         "inputSchema": {"type": "object", "properties": {
             "prompt": {"type": "string", "description": "The new task's first message: complete instructions, since it does not see this conversation"},
+            "repo": {"type": "string", "description": "The repository to start it in: `owner/name`, its short name or its orochi repo id (default: this task's repository)"},
             "title": {"type": "string", "description": "Short title for the task list (default: generated from the prompt)"},
             "model": {"type": "string", "description": "Model for the new session, e.g. `sonnet` (default: the configured default)"},
             "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (default: the configured default)"},

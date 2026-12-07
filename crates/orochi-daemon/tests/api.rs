@@ -2701,6 +2701,81 @@ async fn an_agent_spawns_a_task_in_its_repo_with_its_own_permission_mode() {
 }
 
 #[tokio::test]
+async fn an_agent_spawns_a_task_in_another_repo() {
+    let e = setup().await;
+    let rid = e.add_repo().await["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A second repo, `lib`.
+    let lib_remote = e._tmp.path().join("origin").join("lib");
+    std::fs::create_dir_all(&lib_remote).unwrap();
+    git(&lib_remote, &["init", "-q", "-b", "main"]);
+    std::fs::write(lib_remote.join("README.md"), "# lib\n").unwrap();
+    git(&lib_remote, &["add", "-A"]);
+    git(&lib_remote, &["commit", "-q", "-m", "init"]);
+    let (st, v) = e
+        .post(
+            "/api/repos",
+            json!({"remote_url": lib_remote.display().to_string()}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    let lib = v["repo"]["id"].as_str().unwrap().to_string();
+    e.wait_repo_ready(&lib).await;
+
+    let parent = e.new_task(&rid, "parent").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    e.wait_turns(&parent, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(parent.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let spawn = |repo: &str| {
+        e.post(
+            "/internal/spawn-task",
+            json!({"session_id": session.id, "prompt": "fix the lib", "repo": repo}),
+        )
+    };
+
+    // An unknown repo is refused, naming the repos there are.
+    let (st, v) = spawn("nope").await;
+    assert_eq!(st, 404, "{v}");
+    assert!(v.to_string().contains("lib"), "{v}");
+
+    // By name and owner/name (case-insensitive), and by id.
+    for name in ["LIB", "Origin/Lib", lib.as_str()] {
+        let (st, v) = spawn(name).await;
+        assert_eq!(st, 201, "{v}");
+        assert_eq!(v["repo_id"], lib.as_str(), "{v}");
+        assert_eq!(v["repo"], "origin/lib", "{v}");
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap()
+                .contains("in repo origin/lib"),
+            "{v}"
+        );
+        let child = v["task_id"].as_str().unwrap().to_string();
+        let c = e.task(&child).await;
+        assert_eq!(c["repo_id"], lib.as_str(), "{c}");
+        assert_eq!(c["parent_id"], parent.as_str(), "{c}");
+        e.wait_turns(&child, 1).await;
+    }
+
+    // No `repo` (or a blank one) stays in the caller's repo.
+    let (st, v) = spawn(" ").await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["repo_id"], rid.as_str(), "{v}");
+    assert!(!v["message"].as_str().unwrap().contains("in repo"), "{v}");
+    e.wait_turns(v["task_id"].as_str().unwrap(), 1).await;
+}
+
+#[tokio::test]
 async fn tasks_group_under_a_parent_and_archive_together() {
     let e = setup().await;
     let repo = e.add_repo().await;
