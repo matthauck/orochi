@@ -5,7 +5,7 @@
 </script>
 
 <script lang="ts">
-  import { api } from '../lib/app.svelte';
+  import { api, ui } from '../lib/app.svelte';
   import { formatBytes } from '../lib/attachments';
   import type { AttachmentRef } from '../lib/types';
 
@@ -32,15 +32,15 @@
 </script>
 
 {#if src}
-  <a class="att" href={src} target="_blank" rel="noopener" title={`Open full size (${att.media_type}, ${formatBytes(att.size)})`}>
-    <img {src} alt="Attached screenshot" loading="lazy" />
-  </a>
+  <button type="button" class="att" onclick={() => (ui.imageView = { src, alt: att.name || 'Attached image', name: att.name })} title={`View full size (${att.media_type}, ${formatBytes(att.size)})`}>
+    <img {src} alt={att.name || 'Attached image'} loading="lazy" />
+  </button>
 {:else}
   <span class="att ph" class:failed aria-label={failed ? 'Image failed to load' : 'Loading image'}>{failed ? 'image no longer available' : ''}</span>
 {/if}
 
 <style>
-  .att { display: inline-block; width: 120px; height: 90px; border-radius: var(--r); border: 1px solid var(--border); background: var(--bg-sunk); overflow: hidden; vertical-align: top; }
+  .att { display: inline-block; padding: 0; cursor: zoom-in; width: 120px; height: 90px; border-radius: var(--r); border: 1px solid var(--border); background: var(--bg-sunk); overflow: hidden; vertical-align: top; }
   .att img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .att:hover { border-color: var(--accent); }
   .ph { display: inline-grid; place-items: center; font-size: var(--fs-xs); color: var(--fg-faint); }

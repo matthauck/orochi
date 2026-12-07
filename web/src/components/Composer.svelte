@@ -378,7 +378,7 @@
         {#each pending as p (p.key)}
           {#if p.url}
             <li class="thumb" class:uploaded={!!p.ref}>
-              <img src={p.url} alt={p.file.name || 'Pasted image'} />
+              <button type="button" class="view" onclick={() => p.url && (ui.imageView = { src: p.url, alt: p.file.name || 'Pasted image', name: p.file.name || undefined })} title="View full size"><img src={p.url} alt={p.file.name || 'Pasted image'} /></button>
               <button type="button" class="rm" onclick={() => removePending(p.key)} disabled={sending} aria-label={`Remove ${p.file.name || 'image'}`} title="Remove">x</button>
             </li>
           {:else}
@@ -469,6 +469,7 @@
   .dropHint { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; pointer-events: none; border-radius: 14px; font-size: var(--fs-sm); color: var(--accent); background: color-mix(in srgb, var(--bg-elev) 70%, transparent); border: 2px dashed var(--accent); }
   .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 10px 12px 0; list-style: none; }
   .thumb { position: relative; width: 64px; height: 64px; border-radius: var(--r); border: 1px solid var(--border); background: var(--bg-sunk); }
+  .thumb .view { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: none; cursor: zoom-in; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
   .thumb .rm { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0; line-height: 1; font-size: 11px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
   .thumb .rm:hover:not(:disabled) { color: var(--err); border-color: var(--err); }

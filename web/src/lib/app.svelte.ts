@@ -107,6 +107,8 @@ export const ui = $state({
   claudeLogin: false,
   /** `key_file` the ssh key dialog is about (`KeyUnlock.svelte`). */
   keyUnlock: null as string | null,
+  /** An attached image shown full size over the page (clicked in the transcript or the composer). */
+  imageView: null as null | { src: string; alt: string; name?: string },
   snooze: { open: false, target: null as null | { kind: 'task'; id: string } | { kind: 'pr'; ref: PrRef } },
   ignoring: [] as IgnoringEntry[],
   /** PR rows order in the inbox and PRs views. */

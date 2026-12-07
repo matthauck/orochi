@@ -17,6 +17,7 @@
   import ConfirmArchiveGroup from './components/ConfirmArchiveGroup.svelte';
   import ConfirmBranch from './components/ConfirmBranch.svelte';
   import ConfirmDelete from './components/ConfirmDelete.svelte';
+  import ImageViewer from './components/ImageViewer.svelte';
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
   import DrainChip from './components/DrainChip.svelte';
@@ -56,7 +57,7 @@
     which = null;
   }
 
-  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.branchPrompt || !!ui.confirmReviewRemoval || ui.snooze.open || ui.claudeLogin || !!ui.keyUnlock;
+  const modalOpen = () => ui.palette.open || ui.help || ui.newTask.open || !!ui.confirm || !!ui.branchPrompt || !!ui.confirmReviewRemoval || ui.snooze.open || ui.claudeLogin || !!ui.keyUnlock || !!ui.imageView;
 
   // An encrypted ssh key waits for its passphrase: ask once per key per page load, when no
   // other dialog is up ("Not now" leaves it to the header chip and the palette).
@@ -315,6 +316,7 @@
 {#if ui.snooze.open}<SnoozePicker />{/if}
 {#if ui.claudeLogin}<ClaudeLogin />{/if}
 {#if ui.keyUnlock}<KeyUnlock />{/if}
+{#if ui.imageView}<ImageViewer />{/if}
 
 {#if ui.unauthorized && !mock}
   <div class="overlay"><div class="modal narrow">
