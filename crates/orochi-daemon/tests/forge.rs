@@ -1263,7 +1263,7 @@ async fn blank_pr_task_starts_without_a_first_message() {
 }
 
 fn sign(secret: &str, body: &[u8]) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut m = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     m.update(body);
     let hex: String = m

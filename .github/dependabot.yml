@@ -12,6 +12,14 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 20
+    # ssh-key's next major can't build until ssh-agent-lib (latest 0.6.0) and the pinned
+    # octobot_events rev move to it, and signature's major comes with it: skip their
+    # majors until then, so the crypto group PR isn't stuck failing on them.
+    ignore:
+      - dependency-name: ssh-key
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: signature
+        update-types: ["version-update:semver-major"]
     groups:
       # RustCrypto crates share trait crates (digest, signature, rand_core), so a major
       # of one rarely builds without the others: bump them together, at any update type.

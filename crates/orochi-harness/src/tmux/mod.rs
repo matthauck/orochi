@@ -477,9 +477,8 @@ pub async fn check_tmux(bin: &Path) -> Result<String> {
 
 /// Random v4 UUID (claude's `--session-id` requires one).
 pub fn new_uuid() -> String {
-    use rand::RngCore;
     let mut b = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::fill(&mut b);
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();

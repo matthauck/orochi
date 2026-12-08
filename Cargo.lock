@@ -2319,7 +2319,7 @@ dependencies = [
  "directories",
  "dirs",
  "futures",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "libc",
  "notify",
  "orochi-core",
@@ -2328,11 +2328,11 @@ dependencies = [
  "orochi-harness",
  "orochi-octobot",
  "orochi-store",
- "rand 0.8.8",
+ "rand 0.10.3",
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "signature",
  "ssh-agent-lib",
  "ssh-key",
@@ -2389,7 +2389,7 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "orochi-core",
- "rand 0.8.8",
+ "rand 0.10.3",
  "serde",
  "serde_json",
  "tempfile",
@@ -3023,7 +3023,6 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
- "libc",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
