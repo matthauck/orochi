@@ -743,6 +743,69 @@ async fn merge_state_and_stale_branches() {
     assert_eq!(heads, "main\nwip");
 }
 
+/// A multi-commit branch squash-merged into main, after which main changed the same lines
+/// again (the 3-way merge now conflicts and no single commit matches): still merged. Likewise
+/// when the local branch is behind the pushed branch that was merged.
+#[tokio::test]
+async fn squash_merge_then_main_moves_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let bare = &repo.bare_path;
+    let main = git(bare, &["rev-parse", "refs/remotes/origin/main"]);
+    let slot = &repo.slots[0].path;
+
+    git(slot, &["switch", "-q", "-c", "feat", &main]);
+    write(&slot.join("src/lib.rs"), "fn a() {}\nfn b() { 1 }\n");
+    git(slot, &["commit", "-q", "-am", "one"]);
+    write(&slot.join("src/lib.rs"), "fn a() {}\nfn b() { 2 }\n");
+    git(slot, &["commit", "-q", "-am", "two"]);
+    // Pushed with a third commit the local branch never got.
+    write(&slot.join("README.md"), "# proj\nline two\nreviewed\n");
+    git(slot, &["commit", "-q", "-am", "suggestion"]);
+    let pushed = git(slot, &["rev-parse", "HEAD"]);
+    git(bare, &["update-ref", "refs/remotes/origin/feat", &pushed]);
+    git(slot, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    // origin/main: the squash of all three, then a later edit of the same line.
+    let feat_tree = git(bare, &["rev-parse", &format!("{pushed}^{{tree}}")]);
+    let squash = git(
+        bare,
+        &["commit-tree", &feat_tree, "-p", &main, "-m", "squash"],
+    );
+    git(slot, &["switch", "-q", "--detach", &squash]);
+    write(&slot.join("src/lib.rs"), "fn a() {}\nfn b() { 3 }\n");
+    git(slot, &["commit", "-q", "-am", "later"]);
+    let later = git(slot, &["rev-parse", "HEAD"]);
+    git(bare, &["update-ref", "refs/remotes/origin/main", &later]);
+
+    assert!(matches!(
+        branch_merge_state(bare, "feat", "main", None).await.unwrap(),
+        MergeState::Merged { reason } if reason.contains("pushed changes are on")
+    ));
+    // The local branch caught up with what was pushed: merged on its own.
+    git(bare, &["update-ref", "refs/heads/feat", &pushed]);
+    assert!(matches!(
+        branch_merge_state(bare, "feat", "main", None).await.unwrap(),
+        MergeState::Merged { reason } if reason.contains("its changes are on")
+    ));
+    // Work not on main is still caught.
+    git(slot, &["switch", "-q", "--detach", &pushed]);
+    write(&slot.join("new.txt"), "not merged\n");
+    git(slot, &["add", "new.txt"]);
+    git(slot, &["commit", "-q", "-m", "extra"]);
+    let extra = git(slot, &["rev-parse", "HEAD"]);
+    git(slot, &["switch", "-q", "--detach", &main]);
+    git(bare, &["update-ref", "refs/heads/feat", &extra]);
+    assert!(matches!(
+        branch_merge_state(bare, "feat", "main", None)
+            .await
+            .unwrap(),
+        MergeState::Unmerged { .. }
+    ));
+}
+
 #[tokio::test]
 async fn upstream_branch_and_worktree_heads() {
     let tmp = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@
 //! the remote. "Pushed" and "merged" are judged by the remote-tracking refs the last fetch left
 //! in the bare repo (`refs/remotes/origin/*`).
 
-use crate::cmd::{run, succeeds};
+use crate::cmd::{run, run_env, succeeds};
 use crate::error::Result;
 use std::path::Path;
 
@@ -176,6 +176,17 @@ pub async fn branch_merge_state(
                 reason: format!("its changes are on origin/{default_branch}"),
             });
         }
+        // The PR may have merged with commits the local branch lacks (pushed from elsewhere,
+        // a review suggestion): judge the pushed tip when the local one is behind it.
+        let upstream = format!("refs/remotes/origin/{branch}");
+        if ref_exists(repo, &upstream).await?
+            && is_ancestor(repo, &local, &upstream).await?
+            && landed(repo, &upstream, &origin_default).await
+        {
+            return Ok(MergeState::Merged {
+                reason: format!("its pushed changes are on origin/{default_branch}"),
+            });
+        }
     }
     let ahead = run(
         repo,
@@ -211,8 +222,17 @@ pub async fn branch_merge_state(
 }
 
 /// Whether `tip` adds nothing to `onto`: a 3-way merge of the two yields `onto`'s tree (squash
-/// merges, cherry-picks), or every commit of `tip` has a patch-equivalent on `onto` (rebases).
+/// merges, cherry-picks), every commit of `tip` has a patch-equivalent on `onto` (rebases), or
+/// the whole branch squashed into one commit has one (a squash merge that later commits on
+/// `onto` touched again, so the 3-way merge conflicts).
 async fn landed(repo: &Path, tip: &str, onto: &str) -> bool {
+    if merges_cleanly_or_cherry(repo, tip, onto).await {
+        return true;
+    }
+    squash_landed(repo, tip, onto).await
+}
+
+async fn merges_cleanly_or_cherry(repo: &Path, tip: &str, onto: &str) -> bool {
     let tree = run(repo, &["rev-parse", &format!("{onto}^{{tree}}")]).await;
     let merged = run(
         repo,
@@ -224,10 +244,47 @@ async fn landed(repo: &Path, tip: &str, onto: &str) -> bool {
             return true;
         }
     }
+    all_cherry_picked(repo, onto, tip).await
+}
+
+/// `git cherry onto tip` lists commits and every one has an equivalent on `onto`.
+async fn all_cherry_picked(repo: &Path, onto: &str, tip: &str) -> bool {
     match run(repo, &["cherry", onto, tip]).await {
         Ok(out) => !out.trim().is_empty() && out.lines().all(|l| l.starts_with("- ")),
         Err(_) => false,
     }
+}
+
+/// Squash `merge-base..tip` into one (dangling, unreferenced) commit and ask whether `onto`
+/// has a patch-equivalent of it since the merge base: how a squash merge looks however far
+/// `onto` has moved on since.
+async fn squash_landed(repo: &Path, tip: &str, onto: &str) -> bool {
+    let Ok(base) = run(repo, &["merge-base", onto, tip]).await else {
+        return false;
+    };
+    let id = [
+        ("GIT_AUTHOR_NAME", "orochi"),
+        ("GIT_AUTHOR_EMAIL", "orochi@localhost"),
+        ("GIT_COMMITTER_NAME", "orochi"),
+        ("GIT_COMMITTER_EMAIL", "orochi@localhost"),
+    ];
+    let Ok(squashed) = run_env(
+        repo,
+        &[
+            "commit-tree",
+            &format!("{tip}^{{tree}}"),
+            "-p",
+            &base,
+            "-m",
+            "orochi squash check",
+        ],
+        &id,
+    )
+    .await
+    else {
+        return false;
+    };
+    all_cherry_picked(repo, onto, &squashed).await
 }
 
 /// Why a local branch can go without losing a commit.
@@ -252,7 +309,7 @@ pub struct StaleBranch {
 /// Every local branch that could go without losing a commit: merged into `origin/<default>`,
 /// or fully pushed (see [`StaleKind`]). Never the default branch or a branch checked out in a
 /// worktree. Ancestors of `origin/<default>` and pushed branches are found with three git runs
-/// in all, whatever the branch count; the squash/cherry-pick check ([`landed`], up to three
+/// in all, whatever the branch count; the squash/cherry-pick check ([`landed`], up to six
 /// runs per branch) only runs for the branches in `deep`.
 pub async fn stale_branches(
     repo: &Path,
