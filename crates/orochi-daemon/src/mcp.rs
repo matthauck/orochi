@@ -73,7 +73,7 @@ pub const SET_REPO_RULES_TOOL: &str = "set_repo_rules";
 fn get_repo_rules_schema() -> Value {
     json!({
         "name": GET_REPO_RULES_TOOL,
-        "description": "Read the user's rules for this repository: their own instructions for every agent working in it, kept by orochi outside the repo and added to each session's system prompt (yours shows the version from when this session started). Returns `{text, revision}`; pass `revision` to set_repo_rules to change them.",
+        "description": "Read the user's rules for this repository (their instructions for every agent here, kept by orochi outside the repo; your system prompt has the version from session start). Returns `{text, revision}`.",
         "inputSchema": {"type": "object", "properties": {}}
     })
 }
@@ -81,7 +81,7 @@ fn get_repo_rules_schema() -> Value {
 fn set_repo_rules_schema() -> Value {
     json!({
         "name": SET_REPO_RULES_TOOL,
-        "description": "Replace the user's rules for this repository (see get_repo_rules) with `text`, the whole new rules text in Markdown (an empty text removes them). Only when the user asks you to change their rules. Call get_repo_rules first and pass the `revision` it returned: if the rules changed since, the write is refused and you must read them again. The change reaches sessions that start from now on.",
+        "description": "Replace the user's rules for this repository with `text` (whole Markdown text; empty removes them). Only when the user asks. Pass the `revision` from get_repo_rules; if the rules changed since, the write is refused and you must re-read. Applies to sessions started from now on.",
         "inputSchema": {"type": "object", "properties": {
             "text": {"type": "string", "description": "The complete new rules (not a diff)"},
             "revision": {"type": "string", "description": "The revision get_repo_rules returned"}
@@ -95,7 +95,7 @@ pub const SET_BASE_BRANCH_TOOL: &str = "set_base_branch";
 fn set_base_branch_schema() -> Value {
     json!({
         "name": SET_BASE_BRANCH_TOOL,
-        "description": "Pick the branch this task's diff (in the user's diff view) is measured against. Call it when you start work stacked on another branch (before a PR exists, the diff is otherwise against the repo's default branch), or with no `branch` after rebasing back onto the default branch, so the user reviews only your changes. A PR's base branch is used when you never call it.",
+        "description": "Set the branch this task's diff is measured against in the user's diff view. Call it when your work is stacked on another branch, or with no `branch` after rebasing back onto the default branch. Default: the PR's base, else the default branch.",
         "inputSchema": {"type": "object", "properties": {
             "branch": {"type": "string", "description": "A branch of origin (or a local one), e.g. `feature/parser`; omit to go back to the PR's base / the default branch"}
         }}
@@ -108,7 +108,7 @@ pub const SPAWN_TASK_TOOL: &str = "spawn_task";
 fn spawn_task_schema() -> Value {
     json!({
         "name": SPAWN_TASK_TOOL,
-        "description": "Start a new, separate orochi task (its own Claude session) in this repository, or in another repository orochi manages (`repo`), for independent work that runs in parallel with you. This is not a subagent: unlike your Agent tool, nothing comes back to you on its own. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot wait for it; you can send it messages with message_task, and it can message you. So use it only for work that stands on its own and that you do not need to continue yours (for research or a part of your own work whose result you need, use a subagent instead), and only when the user asks you to hand work off or split it up. Make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode, and the user's task list shows it grouped under your task unless `child` is false (for work unrelated to yours). Pass `repo` only when the work belongs in another repository; an unknown name is refused with the list of repositories orochi has. The user is asked to approve each call. Returns the new task's id, title and session name.",
+        "description": "Start a separate orochi task (its own Claude session) in this repository or another one orochi manages, with `prompt` as its first message. Not a subagent: it reports to the user, not you, and you cannot wait for it (message_task works both ways). Use only when the user asks to hand off or split work, for work yours does not depend on; for research or results you need, use a subagent. Make the prompt self-contained (goal, files, constraints, definition of done). It inherits your permission mode, is grouped under your task unless `child` is false, and needs the user's approval. Returns the new task's id, title and session name.",
         "inputSchema": {"type": "object", "properties": {
             "prompt": {"type": "string", "description": "The new task's first message: complete instructions, since it does not see this conversation"},
             "repo": {"type": "string", "description": "The repository to start it in: `owner/name`, its short name or its orochi repo id (default: this task's repository)"},
@@ -127,7 +127,7 @@ pub const ARCHIVE_TASK_TOOL: &str = "archive_task";
 fn archive_task_schema() -> Value {
     json!({
         "name": ARCHIVE_TASK_TOOL,
-        "description": "Archive another orochi task of this repository: stops that task's agent (even mid-turn), frees its worktree and hides it from the user's task list. Use it only on a task you started yourself with spawn_task, once its work is merged or the user has said it is no longer needed; never on a task the user started, unless they ask you to. The user is asked to approve every archive, and can unarchive the task later. It is refused when the task's worktree has unsaved work (uncommitted or unpushed changes). `force: true` discards that work for good (the user's approval says so): use it only when the user has told you the work can go. You cannot archive your own task. `children: true` archives every task grouped under it too (refused, with nothing archived, if any of them has unsaved work and `force` is not set).",
+        "description": "Archive another orochi task of this repository: stops its agent, frees its worktree and hides it (the user can unarchive). Only for a task you started with spawn_task whose work is merged or no longer needed, or when the user asks; never your own. The user approves every archive. Refused when its worktree has uncommitted or unpushed work; `force: true` discards that work for good, so use it only when the user said the work can go. `children: true` archives the tasks grouped under it too (all or nothing).",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task's id (as spawn_task returned it)"},
             "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (asks the user; default false)"},
@@ -142,7 +142,7 @@ pub const SET_PARENT_TOOL: &str = "set_parent";
 fn set_parent_schema() -> Value {
     json!({
         "name": SET_PARENT_TOOL,
-        "description": "Group an orochi task of this repository under another in the user's task list, or move it back to the top level. Grouping sets what list_tasks calls your parent, children and siblings. Tasks started with spawn_task are already grouped under their starter. Use it when the user asks, or to put a task you started without `child` under yours.",
+        "description": "Group an orochi task of this repository under another in the user's task list, or move it to the top level (this defines list_tasks' parent/children/siblings). spawn_task already groups under the starter. Use when the user asks, or to group a task you started with `child: false`.",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task to move (default: your own task)"},
             "parent": {"type": ["string", "null"], "description": "The task to group it under: a task id, or `me` for your own task; omit or null for the top level"}
@@ -156,7 +156,7 @@ pub const LIST_TASKS_TOOL: &str = "list_tasks";
 fn list_tasks_schema() -> Value {
     json!({
         "name": LIST_TASKS_TOOL,
-        "description": "List other orochi tasks (each its own Claude session) so you can talk to them with message_task. By default your group: your parent, siblings, children and the rest of the tree yours is in. Each entry has `task_id`, `title`, `relation` to you (`you`, `parent`, `child`, `sibling`, `ancestor`, `descendant`, `relative`, `unrelated`), `repo`, `slot`, `branch`, `pr_number`, `status`, `running` (its Claude process is up), `peer_name` (the name Claude's own ListAgents / SendMessage use for it while it runs) and `claude_session_id`. Use it whenever the user refers to another task in words (\"the CI task\", \"my parent\", \"the web one\") to find which they mean. With `query` it searches every task (done and archived ones too, not yours) for those words: in its title, branch, repo, PR number or id (`match: \"task\"`), else in one message of its conversation (`match: \"transcript\"`, with an `excerpt` of the newest such message). Search with a few distinctive words (a file, a function, a branch), not a sentence: every word must appear.",
+        "description": "List other orochi tasks (each its own Claude session), e.g. to find the one the user means by \"the CI task\" or \"my parent\". Default: your group (parent, siblings, children and the rest of your tree). Each entry has `task_id`, `title`, `relation` to you, `repo`, `slot`, `branch`, `pr_number`, `status`, `running`, `peer_name` and `claude_session_id`. `query` searches every task (done and archived too) by title, branch, repo, PR number or id (`match: \"task\"`), else its conversation (`match: \"transcript\"` with an `excerpt`); use a few distinctive words (a file, function, branch), all of which must match.",
         "inputSchema": {"type": "object", "properties": {
             "query": {"type": "string", "description": "Words to search for (all must match, case-insensitive), e.g. `retry backoff` or `loader.rs`"},
             "scope": {"type": "string", "enum": ["family", "parent", "children", "all"], "description": "`family` (default without `query`): your whole group; `parent`: only your parent; `children`: tasks under yours; `all` (default with `query`): every task that is not archived, in every repo"},
@@ -173,7 +173,7 @@ pub const MESSAGE_TASK_TOOL: &str = "message_task";
 fn message_task_schema() -> Value {
     json!({
         "name": MESSAGE_TASK_TOOL,
-        "description": "Send a message to another orochi task's agent (find it with list_tasks). orochi delivers it even when that session is idle or stopped: a working agent gets it at its next tool call, an idle one starts a turn. The recipient sees it labelled as from your task, with your task id to reply to, and the user sees it in that task. Nothing comes back from this call: an answer arrives later as a message from that task. Make the message self-contained (the other agent does not see your conversation). Use it to hand over information, ask a question or coordinate work; do not send acknowledgements or thanks, which only start another turn over there.",
+        "description": "Message another orochi task's agent (find it with list_tasks), also to answer a `[from task …]` message that asks you something. Delivered even when that session is idle or stopped; the recipient sees your task id to reply to, and the user sees it in that task. Nothing comes back from this call; an answer arrives later as a message. Make it self-contained (they cannot see your conversation). Do not send acknowledgements or thanks: each message starts a turn over there.",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task's id (from list_tasks or spawn_task), its peer_name, or `parent`"},
             "message": {"type": "string", "description": "The message, in plain words"}
@@ -220,7 +220,7 @@ fn tool_schema() -> Value {
 fn comment_reply_schema() -> Value {
     json!({
         "name": COMMENT_REPLY_TOOL,
-        "description": "Reply to a diff line comment the user sent you (the `[c:<id>]` tokens in a \"Review comments on your changes (N):\" message; line numbers are as of the commit shown, so read the file there with `git show <commit>:<path>` if it has moved). The reply shows up under that comment in the user's diff view. Set `resolve` to true only when the comment asked for a change and you have made it; leave questions and discussion unresolved so the user sees your answer. The user reads the reply in its thread, so do not repeat it in your reply in the conversation.",
+        "description": "Reply to a diff line comment from a user message starting `Review comments on your changes (N):` (each `[c:<id>]` block is one comment; its line numbers are as of the commit shown, so use `git show <commit>:<path>` if the file moved). The reply shows under that comment in the diff view. `resolve: true` only when the comment asked for a change and you made it; questions and discussion stay open. Do not repeat the reply in the conversation; there mention only what threads do not carry (a summary, a question), if anything.",
         "inputSchema": {"type": "object", "properties": {
             "comment_id": {"type": "string", "description": "The id inside `[c:<id>]`"},
             "body": {"type": "string", "description": "Your reply (markdown)"},
@@ -232,7 +232,7 @@ fn comment_reply_schema() -> Value {
 fn ci_status_schema() -> Value {
     json!({
         "name": CI_STATUS_TOOL,
-        "description": "The CI result of this task's pull request. Always call it right after you push to a PR (a new PR or more commits), with `wait_secs` set (1800, 30 minutes, is fine; builds can be slow) and `sha`, before you reply or move on: pushing is not finished until CI has passed. With `wait_secs` it holds until the checks settle (pass or fail) or the wait ends, then tells you which checks failed, so you can fix them in the same turn instead of ending your turn to wait. If it returns still pending, call it again. If it comes back `interrupted`, the user sent you a message: read and answer it, then call this again. Without `wait_secs` it returns the current state at once. Pass `sha` (your pushed `git rev-parse HEAD`) so a result for an older commit is not mistaken for yours. Pass `expect_checks` with the names of the checks the PR runs so that a fast check passing before slower workflows have started is not taken as the result: the wait then holds until each named check exists and finishes. Find them without calling the forge: in the repo's CI config (for GitHub Actions, each job in `.github/workflows/*.yml` is a check named by its `name:`, else its job id; a matrix job adds ` (<values>)`, so pass it as `name*`; skip jobs whose `on:` or `if:` will not run for this PR), or reuse the `checks` list an earlier call returned. Needs the task's PR to exist.",
+        "description": "CI result of this task's PR. Call it right after every push to a PR (new PR or more commits), before you reply, with `sha` (your pushed HEAD) and `wait_secs` (up to 1800): it holds until checks settle and names the failures so you fix them in the same turn. If it returns still pending, call again or end your turn as `waiting` (orochi messages you when CI finishes). If `interrupted`, the user sent a message: answer it, then call again. Without `wait_secs` it returns at once. Pass `expect_checks` so a fast check passing before slower ones start is not taken as the result; take names from the CI config without calling the forge (GitHub Actions: each job's `name:`, else its id; matrix jobs as `name*`; skip jobs that will not run for this PR) or from an earlier call's `checks`. Needs the PR to exist.",
         "inputSchema": {"type": "object", "properties": {
             "wait_secs": {"type": "integer", "minimum": 0, "maximum": 1800, "description": "How long to wait for CI to finish (default 0 = do not wait; at most 1800)"},
             "sha": {"type": "string", "description": "The commit you pushed (full or abbreviated); results for any other head do not count as settled"},
@@ -244,7 +244,7 @@ fn ci_status_schema() -> Value {
 fn todo_write_schema() -> Value {
     json!({
         "name": TODO_WRITE_TOOL,
-        "description": "Keep a task list for the current work; the user sees it beside the conversation. Use it for work with three or more steps, or when the user gives you several things to do; skip it for a single quick change. Every call replaces the whole list, so send all items each time. Keep exactly one item `in_progress` while you work, mark each item `completed` as soon as it is done (not in batches), and add or drop items when the plan changes. When every item is completed the list clears itself; send an empty list to clear it at any time.",
+        "description": "Keep the task list for the current work (the user sees it beside the conversation); use it for three or more steps or several requests, not for one quick change, and never keep the list in a file instead. Each call replaces the whole list. Keep exactly one item `in_progress`; mark items `completed` as soon as each is done. An all-completed or empty list clears it.",
         "inputSchema": {"type": "object", "properties": {
             "todos": {"type": "array", "description": "The whole list, in order", "items": {
                 "type": "object",
@@ -316,7 +316,6 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                 "protocolVersion": proto,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "orochi", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": crate::worktrees::COMMENT_HELP,
             })
         }
         "ping" => json!({}),

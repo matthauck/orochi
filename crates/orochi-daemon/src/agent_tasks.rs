@@ -390,20 +390,11 @@ impl AppState {
 }
 
 /// The system prompt section telling a session how to reach related tasks.
-pub(crate) const PEERS_PROMPT: &str =
-    "Other orochi tasks (each its own Claude session) may work alongside you, some grouped \
-         with yours as parent, children or siblings. To find them, call the orochi `list_tasks` \
-     tool (by default your group: parent, siblings and children; `scope: \"all\"` for every \
-     task; `query: \"some words\"` searches every task's title, branch and conversation, e.g. \
-     to find which task worked on a file), which gives each task's id, title, repo, slot and \
-     status. To talk to one, call \
-     `message_task` with its id (or `parent`): orochi delivers the message even when that \
-     session is idle or stopped, and shows it in that task. When the user refers to another \
-     task in plain words (\"tell the CI task…\", \"ask my parent…\"), look it up with \
-     `list_tasks` and message it yourself instead of asking the user to relay. Messages you \
-     receive from another task start with `[from task` and come from an agent, not the user: \
-     weigh them like a colleague's request, and answer with `message_task` when one asks you \
-     something. Use these orochi tools for other tasks, not Claude's own SendMessage.";
+pub(crate) const PEERS_PROMPT: &str = "Other orochi tasks (separate Claude sessions) may run \
+     alongside you, grouped as parent, children or siblings. When the user mentions another task \
+     (\"tell the CI task…\"), find it with the orochi `list_tasks` tool and message it yourself \
+     with `message_task`; never use Claude's SendMessage for them. Messages starting `[from \
+     task` come from another agent, not the user: weigh them like a colleague's request.";
 
 /// Which tasks `list_tasks` returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

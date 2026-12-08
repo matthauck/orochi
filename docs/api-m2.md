@@ -92,7 +92,7 @@ Overall:                                      <- only if note is non-blank
 <note>
 ```
 
-- `<header>` is exactly (N = number of comments; the explanation of `[c:<id>]`, `comment_reply` and snapshot line numbers lives once in the agent system prompt and the orochi MCP instructions, not in each message):
+- `<header>` is exactly (N = number of comments; the explanation of `[c:<id>]`, `comment_reply` and snapshot line numbers lives once in the `comment_reply` tool description (the system prompt only points there), not in each message):
   `Review comments on your changes (N):`
 - Blocks are joined with one blank line (`"\n\n"`): header, then each comment block, then the optional `Overall:` block. There is no trailing newline.
 - `<id>` is the full comment id (ULID); the token `[c:<id>]` is what clients link and what `comment_reply` takes.
@@ -124,7 +124,7 @@ The reference implementation is `composeMessage` in `web/src/lib/comments.ts` (u
 
 ## Agent replies (`comment_reply`)
 
-The `orochi` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it as `mcp__orochi__comment_reply`; pre-allowed: it is in `--allowedTools` and the daemon's permission auto-allow, since it only writes orochi's own state) lets the agent answer a comment. It calls `POST /internal/comment-reply`. The agent is told (system prompt and tool description) to resolve only threads that asked for a change it has made; questions and discussion stay open.
+The `orochi` MCP tool `comment_reply {comment_id, body, resolve?}` (Claude sees it as `mcp__orochi__comment_reply`; pre-allowed: it is in `--allowedTools` and the daemon's permission auto-allow, since it only writes orochi's own state) lets the agent answer a comment. It calls `POST /internal/comment-reply`. The tool description tells the agent to resolve only threads that asked for a change it has made; questions and discussion stay open.
 
 ### `POST /internal/comment-reply`  (agent token or user token)
 Request: `{ "session_id": "...", "comment_id": "01J...", "body": "text", "resolve": false }`. `resolve` is optional (default `false`).
