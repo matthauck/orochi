@@ -2,6 +2,7 @@ version: 2
 
 # Per ecosystem: one PR for major bumps and one for everything else, so a breaking
 # major never blocks the routine updates. Security updates get their own group.
+# CI (dependabot-merge job) squash-merges minor/patch PRs once they pass; majors wait for review.
 updates:
   - package-ecosystem: cargo
     directory: /

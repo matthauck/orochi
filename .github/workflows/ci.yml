@@ -62,3 +62,27 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+
+  # Land Dependabot's minor/patch PRs once both jobs above pass. GitHub's own auto-merge
+  # needs branch protection, which this private repo's plan lacks, so this merges directly.
+  # Majors (and security bumps that cross a major) are left for a human.
+  dependabot-merge:
+    name: Dependabot auto-merge
+    needs: [service, web]
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v2
+      - name: Squash-merge (keeps main linear)
+        if: steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch'
+        # --match-head-commit: don't merge if the PR moved past the commit CI just tested.
+        run: gh pr merge "$PR" --squash --match-head-commit "$SHA"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
