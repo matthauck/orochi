@@ -2936,6 +2936,22 @@ async fn agents_list_and_message_related_tasks() {
     let (st, v) = call("/internal/list-tasks", json!({"query": other})).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(found(&v), vec![(other.clone(), "task".to_string())], "{v}");
+    // Archived tasks are found by a search (finished work), not listed otherwise.
+    let (st, v) = e
+        .post(&format!("/api/tasks/{other}/archive"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let (_, v) = call("/internal/list-tasks", json!({"query": other})).await;
+    assert_eq!(found(&v), vec![(other.clone(), "task".to_string())], "{v}");
+    assert_eq!(v["tasks"][0]["status"], "archived", "{v}");
+    let (_, v) = call(
+        "/internal/list-tasks",
+        json!({"query": other, "include_archived": false}),
+    )
+    .await;
+    assert!(found(&v).is_empty(), "{v}");
+    let (_, v) = call("/internal/list-tasks", json!({"scope": "all"})).await;
+    assert!(!rel(&v).iter().any(|(id, _)| *id == other), "{v}");
     let (_, v) = call("/internal/list-tasks", json!({"query": "API READY"})).await;
     assert_eq!(
         found(&v),

@@ -429,6 +429,10 @@ pub struct ListTasksReq {
     /// Include tasks the user marked done. Default: only with a `query`.
     #[serde(default)]
     pub include_done: Option<bool>,
+    /// Include archived tasks (finished work, often what a search is after). Default: only
+    /// with a `query`.
+    #[serde(default)]
+    pub include_archived: Option<bool>,
     /// Only tasks matching every word (case-insensitive): in their title, branch, repo, PR
     /// number or id, or in one message of their transcript (user or assistant prose).
     #[serde(default)]
@@ -482,10 +486,18 @@ impl AppState {
     pub(crate) async fn agent_list_tasks(&self, req: ListTasksReq) -> ApiResult<Value> {
         let session = self.store.get_session(&SessionId(req.session_id)).await?;
         let me = self.store.get_task(&session.task_id).await?;
+        let include_archived = req
+            .include_archived
+            .unwrap_or_else(|| req.query.as_deref().is_some_and(|q| !q.trim().is_empty()));
         let views = self
             .store
             .list_task_views(&orochi_store::TaskFilter {
                 include_done: true,
+                archived: if include_archived {
+                    orochi_store::ArchivedFilter::All
+                } else {
+                    orochi_store::ArchivedFilter::Exclude
+                },
                 ..Default::default()
             })
             .await?;
