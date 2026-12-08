@@ -48,6 +48,8 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   // esc esc (outside text fields) interrupts. Not a keymap sequence: that would delay a single Esc.
   const doubleEsc = new DoubleKey(500);
+  // ctrl-b ctrl-b (as in claude, text fields too) moves the open task's foreground work to the background.
+  const doubleCtrlB = new DoubleKey(500);
   let tokenInput = $state('');
   // Which-key popup: the typed prefix and what each next key does. null = no sequence pending.
   let which = $state<{ keys: string; items: NextKey[] } | null>(null);
@@ -96,6 +98,11 @@
   function onKeydown(e: KeyboardEvent) {
     const key = normalizeKey(e);
     if (!key) return;
+    // The second ctrl-b of a pair still does what one does (outside text fields the list toggles back, so the
+    // pair leaves it as it was); it also moves foreground commands / subagents to the background.
+    if (key === 'ctrl-b') {
+      if (!e.repeat && !modalOpen() && doubleCtrlB.hit(performance.now())) fire('task.background', e);
+    } else doubleCtrlB.reset();
     // Real Control (not Cmd) over a text field is line editing (ctrl-w/u/k/y/a/e/...): see lib/lineedit.ts.
     // Cmd-K / Cmd-N below still work from text fields.
     const lineEditKey = isTyping(e.target) && isTextFieldCtrlKey(e);

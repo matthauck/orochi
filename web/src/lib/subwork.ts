@@ -21,6 +21,40 @@ export function subKindOf(name: string, input: unknown): SubKind | null {
   return null;
 }
 
+/**
+ * The result of a foreground Bash call that was moved to the background (Ctrl+B / `POST .../background`, or
+ * claude's own Bash timeout): an ack, not the command's output. The daemon's `activity` tracks it from then on.
+ */
+export function isMovedToBackground(r: Pick<ToolResult, 'summary'> | null | undefined): boolean {
+  return !!r && (/^Command was manually backgrounded\b/.test(r.summary) || /^Command did not complete within its .* and was moved to the background/.test(r.summary));
+}
+
+/** Like `subKindOf`, also counting a foreground Bash the daemon reports as a background job now (it was moved there). */
+export function blockSubKind(use: Pick<ToolUse, 'name' | 'input' | 'tool_use_id'>, result: ToolResult | null, a: SubWorkActivity | null | undefined): SubKind | null {
+  const k = subKindOf(use.name, use.input);
+  if (k || use.name !== 'Bash') return k;
+  return a?.background.some((w) => w.id === use.tool_use_id) || isMovedToBackground(result) ? 'background' : null;
+}
+
+/**
+ * Top-level calls of a running turn that can still be moved to the background (`POST /api/tasks/:id/background`):
+ * a Bash command or a subagent that runs in the foreground and has no result yet, newest last. The daemon has the
+ * final say (one still waiting for permission is not running yet: 404).
+ */
+export function foregroundCalls(entries: readonly TranscriptEntry[], a: SubWorkActivity | null | undefined): string[] {
+  const done = new Set<string>();
+  for (const e of entries) if (e.type === 'tool_result' && !e.parent_tool_use_id) done.add(e.tool_use_id);
+  const bg = new Set(allSubWork(a).filter((w) => w.backgrounded).map((w) => w.id));
+  const out: string[] = [];
+  for (const e of entries) {
+    if (e.type !== 'tool_use' || e.parent_tool_use_id || done.has(e.tool_use_id) || bg.has(e.tool_use_id)) continue;
+    const input = e.input as { run_in_background?: unknown } | null;
+    if (input && typeof input === 'object' && input.run_in_background === true) continue;
+    if (e.name === 'Bash' || isSubagentTool(e.name)) out.push(e.tool_use_id);
+  }
+  return out;
+}
+
 /** Nested (subagent-made) entries carry the parent Task/Agent call's id. */
 export function parentOf(e: TranscriptEntry): string | null {
   if (e.type === 'subagent_text') return e.parent_tool_use_id;

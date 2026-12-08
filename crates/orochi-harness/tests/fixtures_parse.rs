@@ -728,3 +728,36 @@ fn whole_text_blocks_add_only_what_was_not_streamed() {
     let evs: Vec<HarnessEvent> = lines.iter().flat_map(|l| p.parse_line(l)).collect();
     assert_eq!(text(&evs), "Hello worldSecond block");
 }
+
+/// A foreground Bash moved to the background (`background_tasks`, Ctrl+B): it is a
+/// `ForegroundTask` while it runs in the foreground, then background sub-work with its task
+/// ref and output file, and it ends with the notification.
+#[test]
+fn foreground_bash_moved_to_the_background() {
+    use orochi_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus};
+    const ID: &str = "toolu_01LZ5XedBHfHQML4LFwDCZvP";
+    let evs = parse("background_moved.jsonl", false);
+    let at = |f: &dyn Fn(&HarnessEvent) -> bool| evs.iter().position(f).unwrap();
+    let fg = at(&|e| matches!(e, HarnessEvent::ForegroundTask { id } if id == ID));
+    let started = at(&|e| {
+        matches!(e, HarnessEvent::SubWork(W::Started { id, kind: SubWorkKind::Background, backgrounded: true, detail: Some(d), .. })
+            if id == ID && d.contains("time.sleep(40)"))
+    });
+    let task_ref = at(
+        &|e| matches!(e, HarnessEvent::SubWork(W::TaskRef { id, task_ref }) if id == ID && task_ref == "bboh2ark0"),
+    );
+    let file = at(&|e| {
+        matches!(e, HarnessEvent::SubWork(W::OutputFile { id, path })
+            if id == ID && path == std::path::Path::new("/tmp/out/tasks/bboh2ark0.output"))
+    });
+    let ended = at(
+        &|e| matches!(e, HarnessEvent::SubWork(W::Ended { id, status: SubWorkStatus::Done }) if id == ID),
+    );
+    assert!(fg < started && started < task_ref && task_ref < file && file < ended);
+    assert_eq!(
+        evs.iter()
+            .filter(|e| matches!(e, HarnessEvent::SubWork(W::Started { .. })))
+            .count(),
+        1
+    );
+}

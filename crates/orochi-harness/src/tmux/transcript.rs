@@ -302,12 +302,19 @@ impl TranscriptParser {
                     if let Some(ev) = self.start_subwork(&id, &name, &input) {
                         out.push(HarnessEvent::SubWork(ev));
                     }
+                    // The transcript has no task lines: a foreground command / subagent counts
+                    // from its call (it may still wait for a permission prompt).
+                    let foreground = matches!(name.as_str(), "Bash" | "Agent" | "Task")
+                        && input["run_in_background"] != true;
                     out.push(HarnessEvent::ToolUse {
-                        id,
+                        id: id.clone(),
                         name,
                         input,
                         parent: None,
                     });
+                    if foreground {
+                        out.push(HarnessEvent::ForegroundTask { id });
+                    }
                 }
                 _ => {}
             }

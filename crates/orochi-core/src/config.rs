@@ -66,6 +66,10 @@ pub struct Config {
     /// message typed while the plan already reports credits in use goes ahead (that is the
     /// confirmation). On by default.
     pub pause_on_overage: bool,
+    /// Move a command or subagent that has run in the foreground this long (seconds) to the
+    /// background, as Ctrl+B does, so the turn goes on and the agent hears when it ends.
+    /// 0 = never. Default 300.
+    pub auto_background_secs: u64,
     /// Days to keep snapshot refs after a task is done (0 = prune immediately).
     pub snapshot_retention_days: u32,
     /// Days to keep a task's attached files after it is archived (0 = until the task is
@@ -533,6 +537,7 @@ impl Default for Config {
             allow_bypass_permissions: false,
             auto_resume_on_limit: true,
             pause_on_overage: true,
+            auto_background_secs: 300,
             snapshot_retention_days: 7,
             attachment_retention_days: 30,
             archive_done_after_days: 0,
@@ -593,6 +598,10 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## Stop a turn instead of letting it run on paid extra-usage credits once the plan's window
 ## is used up (it waits for the reset like a usage limit; a message you type then goes ahead).
 # pause_on_overage = true
+
+## Move a command or subagent that has run in the foreground this long (seconds) to the
+## background (like Ctrl+B), so the agent can carry on meanwhile. 0 = never.
+# auto_background_secs = 300
 
 ## Use interactive claude in tmux instead of headless (needs tmux; `orochi attach <task>`).
 # default_harness = "claude-tmux"

@@ -242,6 +242,12 @@ pub enum HarnessEvent {
     },
     /// A subagent or background task started, progressed or ended (see PROTOCOL.md).
     SubWork(SubWorkEvent),
+    /// The main conversation's tool call `id` (a `Bash` command, a foreground subagent) now
+    /// runs in the foreground as something [`HarnessSession::background`] can move to the
+    /// background. It stops being one at its `ToolResult` (or the end of the turn).
+    ForegroundTask {
+        id: String,
+    },
     /// NOT emitted by the Claude adapter: its permission prompts arrive at the daemon via the
     /// `mcp__orochi__approve` MCP tool (see PROTOCOL.md). Kept for harnesses that stream them
     /// (and for `FakeHarness`).
@@ -309,6 +315,15 @@ pub trait HarnessSession: Send {
     async fn stop_task(&mut self, _task_id: &str) -> Result<()> {
         Err(HarnessError::Unsupported(
             "this harness cannot stop background tasks".into(),
+        ))
+    }
+    /// Move foreground work to the background, as Ctrl+B does in claude's terminal UI: the
+    /// call `tool_use_id` (see [`HarnessEvent::ForegroundTask`]), or every foreground task
+    /// when `None`. The turn goes on; a backgrounded command is then reported as background
+    /// sub-work. `Unsupported` when the harness cannot.
+    async fn background(&mut self, _tool_use_id: Option<&str>) -> Result<()> {
+        Err(HarnessError::Unsupported(
+            "this harness cannot move work to the background".into(),
         ))
     }
     /// Take the event stream. Can be taken once; later calls return an empty stream.

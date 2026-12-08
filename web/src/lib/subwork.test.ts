@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isInterruptedResult, nestedByParent, parentOf, runningBackgroundWork, subKindOf, subState, subStatusText, subTitle, subworkSummary, SUB_TITLE_MAX } from './subwork';
+import { blockSubKind, foregroundCalls, isInterruptedResult, isMovedToBackground, nestedByParent, parentOf, runningBackgroundWork, subKindOf, subState, subStatusText, subTitle, subworkSummary, SUB_TITLE_MAX } from './subwork';
 import type { SubWorkActivity, TranscriptEntry } from './types';
 
 type Use = Extract<TranscriptEntry, { type: 'tool_use' }>;
@@ -96,5 +96,34 @@ describe('interrupted turns and stopping', () => {
     };
     expect(runningBackgroundWork(a).map((x) => x.id)).toEqual(['bgagent', 'sleep']);
     expect(runningBackgroundWork(null)).toEqual([]);
+  });
+});
+
+describe('moving foreground work to the background', () => {
+  const ack = (id: string, summary: string): Res => ({ ...res(id), summary });
+  it('lists running foreground Bash commands and subagents of the main conversation', () => {
+    const entries = [
+      use('done', 'Bash'), res('done'),
+      use('fg', 'Bash', { command: 'make' }),
+      use('bg', 'Bash', { command: 'sleep 9', run_in_background: true }),
+      use('read', 'Read'),
+      use('agent', 'Agent', { description: 'dig' }),
+      use('bgagent', 'Agent', { description: 'x', run_in_background: true }),
+      use('nested', 'Bash', {}, undefined, 'agent'),
+      use('moved', 'Agent', { description: 'moved' }),
+    ];
+    const a: SubWorkActivity = { subagents: [{ ...w('moved', 'running') }], background: [] };
+    expect(foregroundCalls(entries, a)).toEqual(['fg', 'agent']);
+    expect(foregroundCalls(entries, null)).toEqual(['fg', 'agent', 'moved']);
+  });
+  it('a Bash moved to the background is drawn as a background job', () => {
+    const fg = use('m', 'Bash', { command: 'make' });
+    expect(isMovedToBackground(ack('m', 'Command was manually backgrounded by user with ID: b1. Output is being written to: /t/b1.output.'))).toBe(true);
+    expect(isMovedToBackground(ack('m', 'Command did not complete within its 120s timeout and was moved to the background (ID: b1).'))).toBe(true);
+    expect(isMovedToBackground(ack('m', 'ok'))).toBe(false);
+    expect(blockSubKind(fg, null, null)).toBe(null);
+    expect(blockSubKind(fg, ack('m', 'Command was manually backgrounded by user with ID: b1.'), null)).toBe('background');
+    expect(blockSubKind(fg, null, { subagents: [], background: [{ ...w('m', 'running') }] })).toBe('background');
+    expect(blockSubKind(use('r', 'Read'), ack('r', 'Command was manually backgrounded'), null)).toBe(null);
   });
 });

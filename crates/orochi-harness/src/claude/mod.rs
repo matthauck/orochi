@@ -622,6 +622,20 @@ impl HarnessSession for ClaudeSession {
         .await
     }
 
+    async fn background(&mut self, tool_use_id: Option<&str>) -> Result<()> {
+        let id = self.next_request.fetch_add(1, Ordering::SeqCst);
+        let mut request = json!({"subtype": "background_tasks"});
+        if let Some(t) = tool_use_id {
+            request["tool_use_id"] = json!(t);
+        }
+        self.write_line(&json!({
+            "type": "control_request",
+            "request_id": format!("orochi_bg_{id}"),
+            "request": request,
+        }))
+        .await
+    }
+
     fn events(&mut self) -> BoxStream<'static, HarnessEvent> {
         match self.rx.take() {
             Some(rx) => {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { activityLabel, activityOf, thoughtLabel } from '../lib/activity';
-  import { isInterruptedResult, nestedByParent, runningSubWork, subState, subStatusText, subTitle } from '../lib/subwork';
+  import { foregroundCalls, isInterruptedResult, nestedByParent, runningSubWork, subState, subStatusText, subTitle } from '../lib/subwork';
   import AttachmentImg from './AttachmentImg.svelte';
   import AttachmentFile from './AttachmentFile.svelte';
   import { isInlineImage } from '../lib/attachments';
@@ -9,7 +9,7 @@
   import { emojiParts } from '../lib/emoji';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
-  import { decide, forkTask, killShell, navigate, openClaudeLogin, rewindTask, sendShellToComposer, openAgent, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { backgroundTask, decide, forkTask, killShell, navigate, openClaudeLogin, rewindTask, sendShellToComposer, openAgent, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { isPoint, isRewound, rewindSummary, rewindsOf, shownWithRewinds } from '../lib/rewind';
   import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { offerSignIn } from '../lib/claudeauth';
@@ -49,7 +49,9 @@
   const results = $derived(resultsById(entries));
   const nested = $derived(nestedByParent(entries));
 
-  const blocks = $derived(buildBlocks(entries, results));
+  const blocks = $derived(buildBlocks(entries, results, task.activity));
+  // Calls the user can move to the background (a Background button on each); only while the agent runs.
+  const foreground = $derived(!agent && task.agent_state === 'running' ? new Set(foregroundCalls(all, task.activity)) : new Set<string>());
 
   // Rewound ranges are collapsed behind their `rewind` entry until opened (by that entry's seq).
   const rewinds = $derived(rewindsOf(entries));
@@ -213,6 +215,9 @@
       {#if b.sub === 'subagent'}
         <button class="openbtn" class:shift={st.status === 'running'} onclick={() => openAgent(task.id, u.tool_use_id)} title="Open this subagent's conversation" aria-label="Open this subagent's conversation"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5h-2.5v9h9v-2.5M9 3.5h3.5v3.5M12.5 3.5 7.5 8.5" /></svg></button>
       {/if}
+      {#if foreground.has(u.tool_use_id)}
+        <button class="bgbtn" class:shift={b.sub === 'subagent'} onclick={() => backgroundTask(task.id, u.tool_use_id)} title="Move to the background (⌃B ⌃B): the agent goes on and is told when it ends">bg</button>
+      {/if}
       {#if st.status === 'running'}
         <button class="stopbtn" onclick={() => stopActivity(task.id, u.tool_use_id)} title="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}" aria-label="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}">×</button>
       {/if}
@@ -292,13 +297,16 @@
     {@render statusLine(statusCall(b.use.input), b.result && !b.result.ok ? b.result.summary : null)}
   {:else if b.kind === 'tool'}
     {@const u = b.use}
-    <div class="tool" class:err={b.result && !b.result.ok && !isInterruptedResult(b.result)} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'}>
+    <div class="tool" class:err={b.result && !b.result.ok && !isInterruptedResult(b.result)} class:run={!b.result} class:chain={blocks[bi - 1]?.kind === 'tool'} class:fg={foreground.has(u.tool_use_id)}>
       <button class="thead" onclick={() => (open[u.seq] = !open[u.seq])} aria-expanded={!!open[u.seq]}>
         <span class="caret">{open[u.seq] ? '▾' : '▸'}</span>
         <span class="tname">{toolLabel(u.name)}</span>
         <span class="tsum mono">{summarizeInput(u.name, u.input)}</span>
         <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else if isInterruptedResult(b.result)}■ interrupted{:else}✗ failed{/if}</span>
       </button>
+      {#if foreground.has(u.tool_use_id)}
+        <button class="bgbtn" onclick={() => backgroundTask(task.id, u.tool_use_id)} title="Move to the background (⌃B ⌃B): the agent goes on and is told when it ends">bg</button>
+      {/if}
       {#if open[u.seq]}
         {@const ep = editPreview(u.name, u.input)}
         <div class="tbody">
@@ -624,6 +632,12 @@
   .stopbtn:hover { background: var(--ctl); color: var(--err); }
   .openbtn { position: absolute; top: 2px; right: 4px; width: 22px; height: 22px; padding: 3px; border: 0; border-radius: var(--r); background: none; color: var(--fg-faint); }
   .openbtn.shift { right: 28px; }
+  .bgbtn { position: absolute; top: 3px; right: 4px; height: 20px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--r); background: var(--bg-elev); color: var(--fg-dim); font-size: 11px; line-height: 1; }
+  .bgbtn.shift { right: 52px; }
+  .bgbtn:hover { color: var(--accent); border-color: var(--accent); }
+  .tool.fg { position: relative; }
+  .tool.fg .thead { padding-right: 36px; }
+  .tool.subw.run[data-kind='subagent']:has(.bgbtn) .thead { padding-right: 90px; }
   .openbtn:hover { background: var(--ctl); color: var(--accent); }
   .openbtn svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.4; }
   .tool.subw[data-kind='subagent'] .thead { padding-right: 30px; }

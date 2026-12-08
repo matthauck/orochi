@@ -8066,3 +8066,81 @@ async fn usage_limit_resume_survives_a_restart() {
     })
     .await;
 }
+
+/// A turn running one foreground Bash command (no turn end: it stays open).
+fn foreground_turn() -> Vec<HarnessEvent> {
+    vec![
+        HarnessEvent::ToolUse {
+            id: "toolu_fg".into(),
+            name: "Bash".into(),
+            input: json!({"command": "./slow.sh"}),
+            parent: None,
+        },
+        HarnessEvent::ForegroundTask {
+            id: "toolu_fg".into(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn background_endpoint_moves_foreground_calls() {
+    let fake = FakeHarness::scripted(vec![foreground_turn()]);
+    let (e, tid) = running_task(fake.clone()).await;
+    let url = format!("/api/tasks/{tid}/background");
+    let (st, _) = e.post(&url, json!({"tool_use_id": "nope"})).await;
+    assert_eq!(st, 404);
+    wait_for("foreground call", || async {
+        e.post(&url, json!({"tool_use_id": "toolu_fg"})).await.0 == 200
+    })
+    .await;
+    let (st, b) = e.post(&url, json!({})).await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(
+        fake.backgrounded(),
+        vec![Some("toolu_fg".to_string()), None]
+    );
+    let (st, _) = e.post("/api/tasks/nope/background", json!({})).await;
+    assert_eq!(st, 404);
+
+    // Its result (the "moved to the background" ack) ends the foreground call.
+    fake.emit(HarnessEvent::ToolResult {
+        id: "toolu_fg".into(),
+        ok: true,
+        summary: "Command was manually backgrounded".into(),
+        parent: None,
+    });
+    wait_for("nothing in the foreground", || async {
+        e.post(&url, json!({})).await.0 == 409
+    })
+    .await;
+    assert_eq!(fake.backgrounded().len(), 2);
+}
+
+#[tokio::test]
+async fn long_foreground_calls_move_to_the_background_by_themselves() {
+    let fake = FakeHarness::scripted(vec![foreground_turn()]);
+    let e = setup_with(fake.clone(), 2).await;
+    e.state.set_config(Config {
+        auto_background_secs: 1,
+        ..e.config.clone()
+    });
+    let r = e.add_repo().await;
+    let rid = r["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "long job").await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("auto background", || async {
+        fake.backgrounded() == vec![Some("toolu_fg".to_string())]
+    })
+    .await;
+    wait_for("a note says so", || async {
+        let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+        tr["entries"].as_array().unwrap().iter().any(|x| {
+            x.to_string()
+                .contains("background after running 1 second in the foreground")
+        })
+    })
+    .await;
+    // Asked once, even while the call is still in the foreground.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(fake.backgrounded().len(), 1);
+}

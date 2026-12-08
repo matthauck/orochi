@@ -47,6 +47,12 @@ pub(crate) enum Cmd {
         subwork_id: String,
         reply: oneshot::Sender<ApiResult<()>>,
     },
+    /// Move a foreground command / subagent (`tool_use` id; `None` = all of them) to the
+    /// background via the harness (Ctrl+B).
+    Background {
+        tool_use_id: Option<String>,
+        reply: oneshot::Sender<ApiResult<()>>,
+    },
     /// Deliver held messages now if no turn is running (closes the race where a message was
     /// held just as the turn ended).
     DeliverHeld,
@@ -350,6 +356,7 @@ impl AppState {
             deliver_held: false,
             ordered_stream: session.harness != orochi_harness::tmux::HARNESS_NAME,
             open_tools: Vec::new(),
+            foreground: Vec::new(),
             interrupted: false,
             hid: None,
             chain,
@@ -993,6 +1000,22 @@ impl AppState {
             .map_err(|_| ApiError::Conflict("the session ended".into()))?
     }
 
+    /// Move a foreground command / subagent of the running turn to the background (Ctrl+B):
+    /// `tool_use_id`, or every foreground call when `None`. `404` when the task is unknown or
+    /// the call is not running in the foreground; `409` when nothing is, there is no live
+    /// session, or the harness cannot.
+    pub async fn background(&self, task_id: &TaskId, tool_use_id: Option<String>) -> ApiResult<()> {
+        self.store.get_task(task_id).await?;
+        let h = self
+            .session_handle(task_id)
+            .ok_or_else(|| ApiError::Conflict("the task has no live session".into()))?;
+        let (reply, rx) = oneshot::channel();
+        h.tx.send(Cmd::Background { tool_use_id, reply })
+            .map_err(|_| ApiError::Conflict("the task has no live session".into()))?;
+        rx.await
+            .map_err(|_| ApiError::Conflict("the session ended".into()))?
+    }
+
     /// Take back one queued message that has not been delivered yet.
     pub async fn withdraw_message(&self, task_id: &TaskId, seq: u64) -> ApiResult<RestoredMessage> {
         self.store.get_task(task_id).await?;
@@ -1475,6 +1498,16 @@ fn subwork_item(w: &orochi_core::SubWork) -> String {
 }
 
 /// `2 subagents and 1 background job: a, b, c`
+/// `5 minutes`, `90 seconds`, `1 minute`.
+fn human_secs(secs: u64) -> String {
+    let (n, unit) = if secs >= 60 && secs % 60 == 0 {
+        (secs / 60, "minute")
+    } else {
+        (secs, "second")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
 fn subwork_summary(list: &[(orochi_core::SubWorkKind, orochi_core::SubWork)]) -> String {
     let n = |k| list.iter().filter(|(kind, _)| *kind == k).count();
     let (a, b) = (
@@ -1562,6 +1595,14 @@ impl Drop for AgentPidGuard {
     }
 }
 
+/// A call running in the foreground (see `Runner::foreground`).
+struct Foreground {
+    id: String,
+    since: Instant,
+    /// `auto_background_secs` already asked for it to be backgrounded.
+    auto_sent: bool,
+}
+
 struct Runner {
     state: Arc<AppState>,
     handle: Arc<SessionHandle>,
@@ -1597,6 +1638,9 @@ struct Runner {
     ordered_stream: bool,
     /// Top-level `tool_use` ids of the current turn that have no `tool_result` yet.
     open_tools: Vec<String>,
+    /// Top-level calls running in the foreground that can be moved to the background
+    /// ([`HarnessEvent::ForegroundTask`]), until their result.
+    foreground: Vec<Foreground>,
     /// An interrupt was sent for the running turn.
     interrupted: bool,
     /// The harness session id of this process (from `Init`).
@@ -1664,6 +1708,10 @@ impl Runner {
                             let r = self.stop_one(session.as_mut(), &subwork_id).await;
                             let _ = reply.send(r);
                         }
+                        Cmd::Background { tool_use_id, reply } => {
+                            let r = self.background(session.as_mut(), tool_use_id.as_deref()).await;
+                            let _ = reply.send(r);
+                        }
                         Cmd::Shutdown { mode, reply } => {
                             *lock(&self.handle.exit_mode) = Some(mode);
                             shutdown_reply = Some(reply);
@@ -1703,6 +1751,7 @@ impl Runner {
                     if self.dirty {
                         self.flush(false).await;
                     }
+                    self.auto_background(session.as_mut()).await;
                 }
             }
         }
@@ -2008,6 +2057,7 @@ impl Runner {
                 if parent.is_none() {
                     self.flush(true).await;
                     self.open_tools.retain(|t| *t != id);
+                    self.foreground.retain(|f| f.id != id);
                 }
                 self.append(TranscriptKind::ToolResult {
                     tool_use_id: id,
@@ -2016,6 +2066,15 @@ impl Runner {
                     parent_tool_use_id: parent,
                 })
                 .await;
+            }
+            HarnessEvent::ForegroundTask { id } => {
+                if !self.foreground.iter().any(|f| f.id == id) {
+                    self.foreground.push(Foreground {
+                        id,
+                        since: Instant::now(),
+                        auto_sent: false,
+                    });
+                }
             }
             HarnessEvent::SubWork(ev) => {
                 let tid = self.tid().clone();
@@ -2191,6 +2250,73 @@ impl Runner {
         })
     }
 
+    /// Move one foreground call (or all of them) to the background. `404` for a call that is
+    /// not running in the foreground, `409` when nothing is or the harness cannot.
+    async fn background(
+        &self,
+        session: &mut dyn HarnessSession,
+        tool_use_id: Option<&str>,
+    ) -> ApiResult<()> {
+        match tool_use_id {
+            Some(id) if !self.foreground.iter().any(|f| f.id == id) => {
+                return Err(ApiError::NotFound(format!(
+                    "{id} is not running in the foreground"
+                )))
+            }
+            None if self.foreground.is_empty() => {
+                return Err(ApiError::Conflict(
+                    "nothing is running in the foreground".into(),
+                ))
+            }
+            _ => {}
+        }
+        session.background(tool_use_id).await.map_err(|e| match e {
+            orochi_harness::HarnessError::Unsupported(m) => ApiError::Conflict(m),
+            e => ApiError::Internal(e.to_string()),
+        })
+    }
+
+    /// `auto_background_secs`: background every foreground call that has run that long (once
+    /// each; it stays in `foreground` until its result, which the move produces at once).
+    async fn auto_background(&mut self, session: &mut dyn HarnessSession) {
+        let secs = self.state.config().auto_background_secs;
+        if secs == 0 {
+            return;
+        }
+        let after = Duration::from_secs(secs);
+        let due: Vec<String> = self
+            .foreground
+            .iter_mut()
+            .filter(|f| !f.auto_sent && f.since.elapsed() >= after)
+            .map(|f| {
+                f.auto_sent = true;
+                f.id.clone()
+            })
+            .collect();
+        for id in due {
+            match session.background(Some(&id)).await {
+                Ok(()) => {
+                    tracing::info!(task_id = %self.tid(), tool_use_id = %id, "moved a long foreground call to the background");
+                    self.state
+                        .system_note(
+                            self.tid(),
+                            Some(self.sid()),
+                            SystemLevel::Info,
+                            format!(
+                                "Moved to the background after running {} in the foreground; the agent goes on and is told when it ends.",
+                                human_secs(secs)
+                            ),
+                        )
+                        .await;
+                }
+                Err(orochi_harness::HarnessError::Unsupported(m)) => {
+                    tracing::debug!(tool_use_id = %id, "auto background unsupported: {m}");
+                }
+                Err(e) => tracing::warn!(tool_use_id = %id, error = %e, "auto background failed"),
+            }
+        }
+    }
+
     /// The turn ended by interrupt: give every top-level tool call that never got a result a
     /// synthetic failed `tool_result` ("interrupted") so clients stop showing it as running.
     /// Backgrounded sub-work (its call already returned a launch ack) is left alone.
@@ -2244,6 +2370,7 @@ impl Runner {
         } else {
             self.open_tools.clear();
         }
+        self.foreground.clear();
         let remaining = self.handle.end_turn();
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
         // A `ci_status` wait cannot outlive its turn (an interrupt cancels the tool call but the

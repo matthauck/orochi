@@ -326,6 +326,11 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             }
             Ok(vec![Msg::Restored { task, texts }])
         }
+        Effect::Background(task) => {
+            env.send("POST", &format!("/api/tasks/{task}/background"), None)
+                .await?;
+            note("moved to the background")
+        }
         Effect::Rewind { task, seq, restore } => {
             let v = env
                 .send(

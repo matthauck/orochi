@@ -1469,6 +1469,24 @@ export async function stopActivity(taskId: string, subworkId: string): Promise<b
   }
 }
 
+/**
+ * Move a foreground command / subagent of the running turn to the background (Ctrl+B in claude): one call by its
+ * tool_use id, or all of them. The agent goes on and is told when it ends. Errors become a toast.
+ */
+export async function backgroundTask(taskId: string, toolUseId?: string): Promise<boolean> {
+  try {
+    await api.background(taskId, toolUseId);
+    if (!toolUseId) toast('Moved to the background');
+    return true;
+  } catch (e) {
+    const status = e instanceof ApiError ? e.status : 0;
+    if (status === 404 && toolUseId) toast('It is not running in the foreground (finished, or still waiting to start)', 'info');
+    else if (status === 409) toast(`Nothing moved to the background: ${errMsg(e)}`, 'info');
+    else toast(errMsg(e), 'error');
+    return false;
+  }
+}
+
 /** Stop every running background job of the task. */
 export async function stopBackground(taskId: string) {
   const jobs = runningBackgroundWork(store.tasks[taskId]?.activity);

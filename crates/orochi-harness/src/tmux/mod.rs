@@ -752,6 +752,12 @@ impl HarnessSession for TmuxSession {
         self.tmux.send_keys(&self.name, &["Escape"]).await
     }
 
+    /// Ctrl+B in the pane (`send-keys` bypasses tmux's own prefix). The terminal UI has no
+    /// way to pick one call: it backgrounds every foreground task.
+    async fn background(&mut self, _tool_use_id: Option<&str>) -> Result<()> {
+        self.tmux.send_keys(&self.name, &["C-b"]).await
+    }
+
     fn events(&mut self) -> BoxStream<'static, HarnessEvent> {
         match self.rx.take() {
             Some(rx) => {

@@ -235,6 +235,8 @@ export interface Api {
   interrupt(id: string, opts?: { keep_queued?: boolean; snap_back?: boolean }): Promise<{ ok: boolean; restored: Array<{ seq: number; text: string; attachments?: AttachmentRef[] }>; snapped?: { seq: number; text: string; attachments?: AttachmentRef[] } }>;
   /** Stop one running subagent / background job by its tool_use id (404 not running, 409 the harness cannot). */
   stopActivity(id: string, subworkId: string): Promise<{ ok: boolean }>;
+  /** Move a foreground command / subagent (by tool_use id; all of them when absent) to the background, like Ctrl+B (404 not in the foreground, 409 nothing is / the harness cannot). */
+  background(id: string, toolUseId?: string): Promise<{ ok: boolean }>;
   /** Run a `!` shell command in the task's worktree (409 when it has none yet). */
   runShell(id: string, command: string): Promise<{ entry: TranscriptEntry }>;
   /** Stop a running shell command; resolves with its entry once it ended. */
@@ -539,6 +541,7 @@ export function createHttpApi(): Api {
     repoCompletions: (repoId) => req('GET', repoId ? `/api/repos/${encodeURIComponent(repoId)}/completions` : '/api/completions'),
     interrupt: (id, opts) => req('POST', `/api/tasks/${id}/interrupt`, opts ?? {}),
     stopActivity: (id, subworkId) => req('POST', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/stop`),
+    background: (id, toolUseId) => req('POST', `/api/tasks/${id}/background`, toolUseId ? { tool_use_id: toolUseId } : {}),
     backgroundOutput: (id, subworkId) => req('GET', `/api/tasks/${id}/activity/${encodeURIComponent(subworkId)}/output`),
     runShell: (id, command) => req('POST', `/api/tasks/${id}/shell`, { command }),
     killShell: (id, runId) => req('POST', `/api/tasks/${id}/shell/${encodeURIComponent(runId)}/kill`),

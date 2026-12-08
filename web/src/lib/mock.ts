@@ -9,6 +9,7 @@ import * as D from './mockdata';
 import { createMockRules } from './mockrules';
 import { createMockPrs } from './mockprs';
 import { isSnoozed } from './snooze';
+import { foregroundCalls } from './subwork';
 import { isRewound, rewindsOf } from './rewind';
 import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
@@ -1052,6 +1053,27 @@ export function createMockApi(): Api {
       w.status = 'stopped';
       w.ended_at = new Date().toISOString();
       setTask(tid, { activity: t.activity });
+      return { ok: true };
+    },
+    async background(tid, toolUseId) {
+      const t = get(tid);
+      const fg = t.agent_state === 'running' ? foregroundCalls(transcripts[tid], t.activity) : [];
+      if (toolUseId && !fg.includes(toolUseId)) throw new ApiError(404, 'not_found', `${toolUseId} is not running in the foreground`);
+      if (!fg.length) throw new ApiError(409, 'conflict', 'nothing is running in the foreground');
+      const activity = t.activity ?? { subagents: [], background: [] };
+      for (const id of toolUseId ? [toolUseId] : fg) {
+        const use = transcripts[tid].find((e) => e.type === 'tool_use' && e.tool_use_id === id);
+        if (use?.type !== 'tool_use') continue;
+        const input = (use.input ?? {}) as { command?: string; description?: string };
+        if (use.name === 'Bash') {
+          activity.background.push({ id, label: input.description ?? 'command', detail: input.command, backgrounded: true, status: 'running', started_at: use.ts, tool_uses: 0 });
+          push(tid, { type: 'tool_result', tool_use_id: id, ok: true, summary: `Command was manually backgrounded by user with ID: ${id}.` });
+        } else {
+          const w = activity.subagents.find((x) => x.id === id);
+          if (w) w.backgrounded = true;
+        }
+      }
+      setTask(tid, { activity });
       return { ok: true };
     },
     async runShell(tid, command) {

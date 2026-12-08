@@ -135,6 +135,8 @@ pub enum Effect {
         steer: bool,
     },
     Interrupt(String),
+    /// Move the turn's foreground commands / subagents to the background (Ctrl+B in claude).
+    Background(String),
     /// Go back to before user message `seq` (`POST /api/tasks/:id/rewind`).
     Rewind {
         task: String,
@@ -1745,6 +1747,11 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "task.interrupt" => {
             if let Some(t) = task_id {
                 start_interrupt(m, t, fx);
+            }
+        }
+        "task.background" => {
+            if let Some(t) = task_id {
+                fx.push(Effect::Background(t));
             }
         }
         "message.steer_queued" => {

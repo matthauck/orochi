@@ -116,6 +116,11 @@ pub static COMMANDS: &[Command] = &[
     c("permission.deny", "Deny permission", "Task"),
     c("task.interrupt", "Interrupt the agent", "Task"),
     c(
+        "task.background",
+        "Move running commands to the background",
+        "Task",
+    ),
+    c(
         "message.steer_queued",
         "Steer all queued messages now",
         "Task",
@@ -359,6 +364,9 @@ pub fn enabled(m: &Model, id: &str) -> bool {
             m.focused_permission().is_some()
         }
         "task.interrupt" => target_task(m).is_some_and(|t| t.task.done_at.is_none()),
+        "task.background" => target_task(m).is_some_and(|t| {
+            t.task.done_at.is_none() && t.agent_state == Some(orochi_core::AgentState::Running)
+        }),
         "message.steer_queued" => target_task(m).is_some_and(|t| {
             t.task.done_at.is_none()
                 && t.agent_state == Some(orochi_core::AgentState::Running)

@@ -33,6 +33,8 @@ struct Shared {
     stops: Mutex<Vec<String>>,
     /// `stop_task` fails with `Unsupported` (an old CLI / tmux).
     stop_unsupported: std::sync::atomic::AtomicBool,
+    /// Arguments of `background` calls (`None` = everything).
+    backgrounds: Mutex<Vec<Option<String>>>,
     started: AtomicUsize,
     resumed: Mutex<Vec<String>>,
     specs: Mutex<Vec<SessionSpec>>,
@@ -97,6 +99,15 @@ impl FakeHarness {
     pub fn stopped_tasks(&self) -> Vec<String> {
         self.shared
             .stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Arguments of `background` calls, in order (`None` = every foreground task).
+    pub fn backgrounded(&self) -> Vec<Option<String>> {
+        self.shared
+            .backgrounds
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -337,6 +348,15 @@ impl HarnessSession for FakeSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(task_id.to_string());
+        Ok(())
+    }
+
+    async fn background(&mut self, tool_use_id: Option<&str>) -> Result<()> {
+        self.shared
+            .backgrounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(tool_use_id.map(str::to_string));
         Ok(())
     }
 

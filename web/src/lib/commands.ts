@@ -4,7 +4,7 @@ import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
   api, cancelEditor, currentTask, openClaudeLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
-  findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
+  findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, backgroundTask, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, isWatched, setPrWatch, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
@@ -15,7 +15,7 @@ import { pageRows } from './paging';
 import { workSessionOf } from './headmeta';
 import { canAddressPr, tasksForPr } from './prtasks';
 import { queuedOf } from './interrupt';
-import { runningBackgroundWork, subKindOf } from './subwork';
+import { foregroundCalls, runningBackgroundWork, subKindOf } from './subwork';
 import { lastFinishedRun, runningRuns } from './shell';
 import { reviewRequestActions } from './reviewrequest';
 import { isLive } from './diffmodel';
@@ -293,6 +293,13 @@ export const COMMANDS: Command[] = [
     id: 'task.subagent_tree', title: "Show / hide this task's subagents in the list", label: 'Subagent tree', category: 'Task',
     when: () => { const t = currentTask(); return !!t && listedSubagents(t).length > 0; },
     run: () => { const t = currentTask(); if (t) { toggleSubTree(t); toast(subTreeOpen(t) ? 'Subagents shown in the list' : 'Subagents hidden in the list'); } },
+  },
+  {
+    // Ctrl+B in claude. Not bound in the keymap (ctrl-b toggles the list): App.svelte fires it when ctrl-b is
+    // pressed twice within 500ms, so the pair leaves the list as it was.
+    id: 'task.background', title: 'Move running commands to the background', label: 'Background', category: 'Task',
+    when: () => { const t = currentTask(); return !!t && !t.done_at && t.agent_state === 'running' && foregroundCalls(store.transcripts[t.id] ?? [], t.activity).length > 0; },
+    run: () => void backgroundTask(ui.taskId!),
   },
   {
     id: 'task.stop_background', title: 'Stop background jobs', category: 'Task',

@@ -421,6 +421,24 @@ pub async fn shell_kill(
     Ok(Json(json!({"entry": entry})))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BackgroundReq {
+    tool_use_id: Option<String>,
+}
+
+/// `POST /api/tasks/:id/background`: move a foreground command / subagent (or all of them) to
+/// the background, like Ctrl+B.
+pub async fn background(
+    State(s): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let req: BackgroundReq = super::parse_body_or_empty(&body)?;
+    s.background(&TaskId(id), req.tool_use_id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 /// `POST /api/tasks/:id/activity/:subwork_id/stop`: stop one running subagent / background job.
 pub async fn stop_activity(
     State(s): State<Arc<AppState>>,

@@ -21,9 +21,16 @@ pub struct StreamParser {
     model: Option<String>,
     /// Last `(message id, tokens)` reported as context (one message arrives once per block).
     last_ctx: Option<(String, u64)>,
-    /// Commands of `run_in_background` Bash calls by tool_use id (the `task_started` line only
-    /// carries the description).
-    bg_commands: HashMap<String, String>,
+    /// Commands of the main conversation's Bash calls by tool_use id, until their result (the
+    /// `task_started` line only carries the description).
+    bash_commands: HashMap<String, String>,
+    /// Main-conversation tasks running in the foreground, by claude's task id: what
+    /// `task_updated{patch:{is_backgrounded:true}}` (Ctrl+B, `background_tasks`, claude's own
+    /// Bash timeout) turns into background sub-work.
+    fg_tasks: HashMap<String, FgTask>,
+    /// Task ids of calls moved to the background, by tool_use id, until their result (the
+    /// "manually backgrounded" ack names the output file).
+    moved: HashMap<String, String>,
     /// Set when claude rejects `stop_task` as an unknown control subtype (old CLI).
     stop_unsupported: Option<Arc<AtomicBool>>,
     stop_warned: bool,
@@ -32,6 +39,15 @@ pub struct StreamParser {
     /// Partial mode: text streamed as deltas for the current top-level message, so its whole
     /// `assistant` text blocks can be matched against it (see [`Streamed`]).
     streamed: Streamed,
+}
+
+/// A main-conversation task running in the foreground (see `StreamParser::fg_tasks`).
+#[derive(Debug)]
+struct FgTask {
+    tool_use_id: String,
+    kind: SubWorkKind,
+    label: String,
+    detail: Option<String>,
 }
 
 /// Text deltas streamed for one API message (`id`), and how much of it whole `assistant` text
@@ -83,7 +99,9 @@ impl StreamParser {
             error_seen: false,
             model: None,
             last_ctx: None,
-            bg_commands: HashMap::new(),
+            bash_commands: HashMap::new(),
+            fg_tasks: HashMap::new(),
+            moved: HashMap::new(),
             stop_unsupported: None,
             stop_warned: false,
             limit_seen: false,
@@ -166,6 +184,14 @@ impl StreamParser {
     /// (`orochi_stop_*`) is logged once, and an unsupported-subtype one flags the old CLI.
     fn control_response(&mut self, v: &Value) {
         let r = &v["response"];
+        if r["subtype"] == "error"
+            && r["request_id"]
+                .as_str()
+                .is_some_and(|i| i.starts_with("orochi_bg_"))
+        {
+            tracing::warn!(error = %r["error"].as_str().unwrap_or_default(), "claude rejected background_tasks");
+            return;
+        }
         if r["subtype"] != "error"
             || !r["request_id"]
                 .as_str()
@@ -239,6 +265,7 @@ impl StreamParser {
                 None => Vec::new(),
             },
             Some("task_started") => self.task_started(v),
+            Some("task_updated") => self.task_updated(v),
             Some("task_progress") => {
                 let Some(id) = v["tool_use_id"].as_str() else {
                     return Vec::new();
@@ -253,7 +280,8 @@ impl StreamParser {
                 let Some(id) = v["tool_use_id"].as_str() else {
                     return Vec::new();
                 };
-                self.bg_commands.remove(id);
+                self.bash_commands.remove(id);
+                self.fg_tasks.retain(|_, t| t.tool_use_id != id);
                 vec![HarnessEvent::SubWork(SubWorkEvent::Ended {
                     id: id.to_string(),
                     status: match v["status"].as_str() {
@@ -271,7 +299,9 @@ impl StreamParser {
     }
 
     /// `system/task_started`: a subagent (`task_type: local_agent`) or a backgrounded task
-    /// (`local_bash`, ...). Foreground tasks owned by a subagent are ignored.
+    /// (`local_bash`, ...). A foreground task of the main conversation is remembered (and
+    /// reported as [`HarnessEvent::ForegroundTask`]) so it can be moved to the background;
+    /// foreground tasks owned by a subagent are ignored.
     fn task_started(&mut self, v: &Value) -> Vec<HarnessEvent> {
         let Some(id) = v["tool_use_id"].as_str() else {
             return Vec::new();
@@ -281,29 +311,77 @@ impl StreamParser {
             task_ref: t.to_string(),
         });
         let backgrounded = v["is_backgrounded"].as_bool().unwrap_or(false);
+        let owned = v["owned_by_subagent"].as_bool().unwrap_or(false);
         let label = v["description"].as_str().unwrap_or_default().to_string();
-        let ev = if v["task_type"] == "local_agent" {
-            SubWorkEvent::Started {
-                id: id.to_string(),
-                kind: SubWorkKind::Subagent,
-                label,
-                detail: v["subagent_type"].as_str().map(str::to_string),
-                backgrounded,
-            }
-        } else if backgrounded && !v["owned_by_subagent"].as_bool().unwrap_or(false) {
-            SubWorkEvent::Started {
-                id: id.to_string(),
-                kind: SubWorkKind::Background,
-                label,
-                detail: self.bg_commands.get(id).cloned(),
-                backgrounded: true,
-            }
+        let (kind, detail) = if v["task_type"] == "local_agent" {
+            (
+                SubWorkKind::Subagent,
+                v["subagent_type"].as_str().map(str::to_string),
+            )
         } else {
+            (SubWorkKind::Background, self.bash_commands.get(id).cloned())
+        };
+        let mut out = Vec::new();
+        if kind == SubWorkKind::Subagent || (backgrounded && !owned) {
+            out.push(HarnessEvent::SubWork(SubWorkEvent::Started {
+                id: id.to_string(),
+                kind,
+                label: label.clone(),
+                detail: detail.clone(),
+                backgrounded,
+            }));
+            out.extend(task_ref.map(HarnessEvent::SubWork));
+        }
+        if !backgrounded && !owned {
+            if let Some(t) = v["task_id"].as_str() {
+                if self.fg_tasks.len() > 64 {
+                    self.fg_tasks.clear();
+                }
+                self.fg_tasks.insert(
+                    t.to_string(),
+                    FgTask {
+                        tool_use_id: id.to_string(),
+                        kind,
+                        label,
+                        detail,
+                    },
+                );
+                out.push(HarnessEvent::ForegroundTask { id: id.to_string() });
+            }
+        }
+        out
+    }
+
+    /// `system/task_updated` with `patch.is_backgrounded: true`: a foreground task was moved to
+    /// the background. A command becomes background sub-work from here on; a subagent's entry
+    /// is marked backgrounded.
+    fn task_updated(&mut self, v: &Value) -> Vec<HarnessEvent> {
+        if v["patch"]["is_backgrounded"] != true {
+            return Vec::new();
+        }
+        let Some(task) = v["task_id"].as_str() else {
             return Vec::new();
         };
-        let mut out = vec![HarnessEvent::SubWork(ev)];
-        out.extend(task_ref.map(HarnessEvent::SubWork));
-        out
+        let Some(t) = self.fg_tasks.remove(task) else {
+            return Vec::new();
+        };
+        if self.moved.len() > 64 {
+            self.moved.clear();
+        }
+        self.moved.insert(t.tool_use_id.clone(), task.to_string());
+        vec![
+            HarnessEvent::SubWork(SubWorkEvent::Started {
+                id: t.tool_use_id.clone(),
+                kind: t.kind,
+                label: t.label,
+                detail: t.detail,
+                backgrounded: true,
+            }),
+            HarnessEvent::SubWork(SubWorkEvent::TaskRef {
+                id: t.tool_use_id,
+                task_ref: task.to_string(),
+            }),
+        ]
     }
 
     fn stream_event(&mut self, v: &Value) -> Vec<HarnessEvent> {
@@ -415,12 +493,12 @@ impl StreamParser {
                 }
                 Some("tool_use") => {
                     let id = b["id"].as_str().unwrap_or_default().to_string();
-                    if parent.is_none() && b["input"]["run_in_background"] == true {
+                    if parent.is_none() && b["name"] == "Bash" {
                         if let Some(cmd) = b["input"]["command"].as_str() {
-                            if self.bg_commands.len() > 64 {
-                                self.bg_commands.clear();
+                            if self.bash_commands.len() > 64 {
+                                self.bash_commands.clear();
                             }
-                            self.bg_commands.insert(id.clone(), truncate(cmd, 200));
+                            self.bash_commands.insert(id.clone(), truncate(cmd, 200));
                         }
                     }
                     out.push(HarnessEvent::ToolUse {
@@ -572,8 +650,16 @@ impl StreamParser {
         for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
             let id = b["tool_use_id"].as_str().unwrap_or_default().to_string();
             let text = content_text(&b["content"]);
-            // A background Bash's launch ack names the file its output goes to.
-            let output = match bg_task {
+            let moved = if parent.is_none() {
+                self.bash_commands.remove(&id);
+                self.fg_tasks.retain(|_, t| t.tool_use_id != id);
+                self.moved.remove(&id)
+            } else {
+                None
+            };
+            // A background Bash's launch ack (or the ack of a command moved to the background)
+            // names the file its output goes to.
+            let output = match bg_task.or(moved.as_deref()) {
                 Some(task) if parent.is_none() => background_output_file(&text, task),
                 _ => None,
             };

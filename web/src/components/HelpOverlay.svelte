@@ -80,6 +80,10 @@
         <div class="r"><span>Queued messages come back into the message box</span><span class="ks"></span></div>
       </section>
       <section>
+        <h4>Move to the background</h4>
+        <div class="r"><span>Running commands / subagents go on in the background and the agent carries on (also the <em>bg</em> button on a running call). A call still in the foreground after 5 minutes (config <code>auto_background_secs</code>) moves by itself.</span><span class="ks"><kbd>⌃b ⌃b</kbd></span></div>
+      </section>
+      <section>
         <h4>Text fields</h4>
         <div class="r"><span>Send message (while the agent runs: queued for its next turn)</span><span class="ks"><kbd>enter</kbd></span></div>
         <div class="r"><span>Steer now: send immediately while the agent runs</span><span class="ks"><kbd>⌘enter</kbd><kbd>⌃enter</kbd></span></div>
