@@ -113,6 +113,8 @@ struct CiStatusReq {
     #[serde(default)]
     wait_secs: u64,
     sha: Option<String>,
+    #[serde(default)]
+    expect_checks: Vec<String>,
 }
 
 /// `POST /internal/ci-status` (`ci_status` MCP tool): the CI state of the session's own PR,
@@ -125,6 +127,7 @@ pub async fn ci_status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult
             &SessionId(req.session_id),
             std::time::Duration::from_secs(req.wait_secs),
             req.sha.as_deref(),
+            &req.expect_checks,
         )
         .await?;
     Ok(Json(out))

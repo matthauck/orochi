@@ -37,12 +37,15 @@ impl AppState {
     /// The CI state of the PR of `session`'s task. With `wait` > 0, blocks until the checks
     /// settle (success or failure) or the wait ends. `sha`, when given, is the commit just
     /// pushed: results for any other head (the mirror may not have seen the push yet) do not
-    /// count as settled.
+    /// count as settled. `expect` names checks that must exist (and finish) before a passing
+    /// result counts: right after a push, a fast check can pass before slower workflows have
+    /// registered their runs.
     pub async fn ci_status(
         self: &Arc<Self>,
         session_id: &SessionId,
         wait: Duration,
         sha: Option<&str>,
+        expect: &[String],
     ) -> ApiResult<Value> {
         let session = self.store.get_session(session_id).await?;
         let task = self.store.get_task(&session.task_id).await?;
@@ -80,7 +83,7 @@ impl AppState {
             let waited = start.elapsed();
             let out_of_time = waited >= wait;
             if let Some(d) = &detail {
-                let (settled, on_sha) = settled(d, sha, waited, out_of_time);
+                let (settled, on_sha) = settled(d, sha, expect, waited, out_of_time);
                 // The mirror may predate a re-run of the failed check (no hint came for it):
                 // read the PR from the forge once before reporting a failure.
                 if settled && d.checks.failed > 0 && !refetched {
@@ -92,7 +95,7 @@ impl AppState {
                     continue;
                 }
                 if settled || out_of_time {
-                    return Ok(render(d, settled, on_sha, waited));
+                    return Ok(render(d, settled, on_sha, expect, waited));
                 }
             } else if waited >= wait.max(MIRROR_GRACE) {
                 let host = self
@@ -158,7 +161,7 @@ impl AppState {
                 // A user message is on its way to the agent: hand control back so it can read
                 // it. CI keeps running; the agent can call this again.
                 let mut v = match self.mirrored_pr(&key).await? {
-                    Some(d) => render(&d, false, true, start.elapsed()),
+                    Some(d) => render(&d, false, true, expect, start.elapsed()),
                     None => json!({"settled": false}),
                 };
                 v["interrupted"] = json!(true);
@@ -275,21 +278,53 @@ impl Drop for WaitingOnCi {
     }
 }
 
+/// The entries of `expect` that match no check of `d` yet. An entry matches a check's name
+/// ignoring case; one ending in `*` matches names starting with the rest.
+fn missing_checks<'a>(d: &PrDetail, expect: &'a [String]) -> Vec<&'a str> {
+    expect
+        .iter()
+        .map(|e| e.trim())
+        .filter(|e| !e.is_empty())
+        .filter(|e| {
+            let e = e.to_lowercase();
+            !d.checks.items.iter().any(|i| {
+                let name = i.name.to_lowercase();
+                match e.strip_suffix('*') {
+                    Some(prefix) => name.starts_with(prefix),
+                    None => name == e,
+                }
+            })
+        })
+        .collect()
+}
+
 /// Whether the checks of `d` have settled, and whether `d` is the commit the caller pushed.
-fn settled(d: &PrDetail, sha: Option<&str>, waited: Duration, out_of_time: bool) -> (bool, bool) {
+fn settled(
+    d: &PrDetail,
+    sha: Option<&str>,
+    expect: &[String],
+    waited: Duration,
+    out_of_time: bool,
+) -> (bool, bool) {
     let on_sha = sha.is_none_or(|s| !s.trim().is_empty() && d.head_sha.starts_with(s.trim()));
     let c = d.checks.conclusion;
+    // Checks the caller expects that have not registered yet: a pass is not final, and "no
+    // checks" is not believed however long it lasts.
+    let complete = missing_checks(d, expect).is_empty();
     // A failed check settles it even while others still run: the fix need not wait for them.
     let settled = d.state != PrState::Open
         || (on_sha
-            && (c.is_terminal()
-                || d.checks.failed > 0
-                || (c == ChecksConclusion::None && (waited >= NO_CHECKS_GRACE || out_of_time))));
+            && (d.checks.failed > 0
+                || (complete
+                    && (c.is_terminal()
+                        || (c == ChecksConclusion::None
+                            && (waited >= NO_CHECKS_GRACE || out_of_time))))));
     (settled, on_sha)
 }
 
-fn render(d: &PrDetail, settled: bool, on_sha: bool, waited: Duration) -> Value {
+fn render(d: &PrDetail, settled: bool, on_sha: bool, expect: &[String], waited: Duration) -> Value {
     let c = &d.checks;
+    let missing = missing_checks(d, expect);
     let failing = c.conclusion == ChecksConclusion::Pending && c.failed > 0;
     let state = match c.conclusion {
         ChecksConclusion::None => "none",
@@ -321,6 +356,14 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, waited: Duration) -> Value 
             c.pending,
             c.total
         )
+    } else if !settled && !missing.is_empty() {
+        format!(
+            "Waiting for expected checks that have not started yet: {} ({} of {} started checks \
+             pending). Call again to keep waiting.",
+            missing.join(", "),
+            c.pending,
+            c.total
+        )
     } else if !settled {
         format!(
             "CI is still running ({} of {} checks pending). Call again to keep waiting.",
@@ -348,6 +391,9 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, waited: Duration) -> Value 
         "failed": c.failed,
         "pending": c.pending,
         "failed_checks": failed,
+        "missing_checks": missing,
+        // Every check by name, so a later call can pass them as `expect_checks`.
+        "checks": c.items.iter().map(|i| json!({"name": i.name, "status": i.status})).collect::<Vec<_>>(),
         "waited_secs": waited.as_secs(),
         "message": message,
     })
@@ -400,15 +446,15 @@ mod tests {
     #[test]
     fn settles_on_a_terminal_result_for_the_pushed_commit_only() {
         let ok = detail(ChecksConclusion::Success, "abc1234");
-        assert_eq!(settled(&ok, None, S, false), (true, true));
-        assert_eq!(settled(&ok, Some("abc12"), S, false), (true, true));
+        assert_eq!(settled(&ok, None, &[], S, false), (true, true));
+        assert_eq!(settled(&ok, Some("abc12"), &[], S, false), (true, true));
         // The mirror still has the previous head: its green result is not ours.
-        assert_eq!(settled(&ok, Some("ffff"), S, false), (false, false));
-        assert_eq!(settled(&ok, Some(" "), S, false), (false, false));
+        assert_eq!(settled(&ok, Some("ffff"), &[], S, false), (false, false));
+        assert_eq!(settled(&ok, Some(" "), &[], S, false), (false, false));
         let pending = detail(ChecksConclusion::Pending, "abc1234");
-        assert_eq!(settled(&pending, None, S, false), (false, true));
-        assert_eq!(settled(&pending, None, S, true), (false, true));
-        assert!(settled(&detail(ChecksConclusion::Failure, "a"), None, S, false).0);
+        assert_eq!(settled(&pending, None, &[], S, false), (false, true));
+        assert_eq!(settled(&pending, None, &[], S, true), (false, true));
+        assert!(settled(&detail(ChecksConclusion::Failure, "a"), None, &[], S, false).0);
     }
 
     #[test]
@@ -418,10 +464,10 @@ mod tests {
         d.checks.pending = 2;
         d.checks.failed = 1;
         d.checks.failed_names = vec!["lint".into()];
-        assert_eq!(settled(&d, Some("abc"), S, false), (true, true));
+        assert_eq!(settled(&d, Some("abc"), &[], S, false), (true, true));
         // Not for an older head's failure.
-        assert_eq!(settled(&d, Some("ffff"), S, false), (false, false));
-        let v = render(&d, true, true, S);
+        assert_eq!(settled(&d, Some("ffff"), &[], S, false), (false, false));
+        let v = render(&d, true, true, &[], S);
         assert_eq!(v["ci"], "failure");
         assert!(v["message"]
             .as_str()
@@ -432,17 +478,20 @@ mod tests {
     #[test]
     fn no_checks_settles_only_after_the_grace_period_or_the_wait() {
         let none = detail(ChecksConclusion::None, "abc");
-        assert!(!settled(&none, None, S, false).0);
-        assert!(settled(&none, None, NO_CHECKS_GRACE, false).0);
-        assert!(settled(&none, None, S, true).0);
+        assert!(!settled(&none, None, &[], S, false).0);
+        assert!(settled(&none, None, &[], NO_CHECKS_GRACE, false).0);
+        assert!(settled(&none, None, &[], S, true).0);
     }
 
     #[test]
     fn a_closed_pr_is_settled() {
         let mut d = detail(ChecksConclusion::Pending, "abc");
         d.state = PrState::Merged;
-        assert!(settled(&d, None, S, false).0);
-        assert_eq!(render(&d, true, true, S)["message"], "The PR is merged.");
+        assert!(settled(&d, None, &[], S, false).0);
+        assert_eq!(
+            render(&d, true, true, &[], S)["message"],
+            "The PR is merged."
+        );
     }
 
     #[test]
@@ -465,16 +514,64 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let v = render(&d, true, true, S);
+        let v = render(&d, true, true, &[], S);
         assert_eq!(v["ci"], "failure");
         assert_eq!(v["settled"], true);
         assert_eq!(v["failed_checks"].as_array().unwrap().len(), 1);
         assert_eq!(v["failed_checks"][0]["url"], "https://ci/1");
         assert!(v["message"].as_str().unwrap().contains("lint"));
-        let wrong = render(&d, false, false, S);
+        let wrong = render(&d, false, false, &[], S);
         assert!(wrong["message"]
             .as_str()
             .unwrap()
             .contains("not seen that commit"));
+    }
+
+    #[test]
+    fn expected_checks_hold_a_pass_until_they_exist() {
+        let mut d = detail(ChecksConclusion::Success, "abc1234");
+        d.checks.total = 1;
+        d.checks.passed = 1;
+        d.checks.items = vec![CheckItem {
+            name: "lint".into(),
+            status: CheckStatus::Passed,
+            ..Default::default()
+        }];
+        let expect = vec!["LINT".to_string(), "build*".to_string()];
+        // `build (ubuntu)` has not registered: lint's pass is not the answer yet.
+        assert_eq!(settled(&d, Some("abc"), &expect, S, false), (false, true));
+        let v = render(&d, false, true, &expect, S);
+        assert_eq!(v["missing_checks"], json!(["build*"]));
+        assert!(v["message"]
+            .as_str()
+            .unwrap()
+            .contains("not started yet: build*"));
+        // Nor does running out of time turn the missing check into a pass.
+        assert!(!settled(&d, Some("abc"), &expect, S, true).0);
+        d.checks.items.push(CheckItem {
+            name: "build (ubuntu)".into(),
+            status: CheckStatus::Pending,
+            ..Default::default()
+        });
+        d.checks.conclusion = ChecksConclusion::Pending;
+        assert!(!settled(&d, Some("abc"), &expect, S, false).0);
+        d.checks.conclusion = ChecksConclusion::Success;
+        assert_eq!(settled(&d, Some("abc"), &expect, S, false), (true, true));
+        assert_eq!(
+            render(&d, true, true, &expect, S)["missing_checks"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn expected_checks_do_not_delay_a_failure_or_believe_no_checks() {
+        let mut d = detail(ChecksConclusion::Pending, "abc");
+        d.checks.failed = 1;
+        let expect = vec!["build".to_string()];
+        assert!(settled(&d, None, &expect, S, false).0);
+        let none = detail(ChecksConclusion::None, "abc");
+        assert!(!settled(&none, None, &expect, NO_CHECKS_GRACE, true).0);
+        // Blank entries expect nothing.
+        assert!(settled(&none, None, &[" ".to_string()], NO_CHECKS_GRACE, false).0);
     }
 }
