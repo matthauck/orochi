@@ -7,7 +7,7 @@ use orochi_core::{
     Timestamp, WatchReason,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use std::collections::HashMap;
 
 /// A mirrored PR plus the last forge detail JSON (orochi-forge `PrDetail`).
@@ -154,9 +154,9 @@ impl Store {
     pub async fn delete_pr(&self, key: &PrKey) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         for table in ["prs", "forge_events"] {
-            sqlx::query(&format!(
+            sqlx::query(AssertSqlSafe(format!(
                 "DELETE FROM {table} WHERE forge = ? AND owner = ? AND repo = ? AND number = ?"
-            ))
+            )))
             .bind(&key.forge)
             .bind(&key.owner)
             .bind(&key.repo)
@@ -172,7 +172,7 @@ impl Store {
         let sql = format!(
             "SELECT {LIST_COLS} FROM prs WHERE forge = ? AND owner = ? AND repo = ? AND number = ?"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(AssertSqlSafe(sql))
             .bind(&key.forge)
             .bind(&key.owner)
             .bind(&key.repo)
@@ -213,7 +213,7 @@ impl Store {
              WHERE (?1 IS NULL OR forge = ?1) AND (?2 IS NULL OR state = ?2)
              ORDER BY last_activity DESC, forge, owner, repo, number DESC"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(&filter.forge)
             .bind(filter.state.as_ref().map(enum_str))
             .fetch_all(&self.pool)
@@ -403,7 +403,7 @@ impl Store {
              WHERE forge = ? AND owner = ? COLLATE NOCASE AND repo = ? COLLATE NOCASE
                AND number = ?"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(AssertSqlSafe(sql))
             .bind(&key.forge)
             .bind(&key.owner)
             .bind(&key.repo)
@@ -441,7 +441,7 @@ impl Store {
             "SELECT {LIST_COLS} FROM prs WHERE state != 'open' AND last_activity < ?
              ORDER BY last_activity"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(ts(cutoff))
             .fetch_all(&self.pool)
             .await?;
@@ -773,11 +773,13 @@ impl Store {
             "forge_etags",
             "forge_teams",
         ] {
-            n += sqlx::query(&format!("DELETE FROM {table} WHERE forge = ?"))
-                .bind(forge)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
+            n += sqlx::query(AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE forge = ?"
+            )))
+            .bind(forge)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         }
         tx.commit().await?;
         Ok(n)

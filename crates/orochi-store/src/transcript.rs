@@ -4,7 +4,7 @@ use orochi_core::{
     now, PermissionId, SessionId, TaskId, Timestamp, TranscriptEntry, TranscriptKind,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 pub(crate) fn entry_from_row(r: &SqliteRow) -> Result<TranscriptEntry> {
     Ok(TranscriptEntry {
@@ -104,7 +104,7 @@ impl Store {
             sql.push_str(" AND lower(json_extract(kind, '$.text')) LIKE ? ESCAPE '\\'");
         }
         sql.push_str(" ORDER BY ts DESC, seq DESC LIMIT ?");
-        let mut q = sqlx::query(&sql);
+        let mut q = sqlx::query(AssertSqlSafe(sql));
         for w in words {
             let esc = w
                 .to_lowercase()

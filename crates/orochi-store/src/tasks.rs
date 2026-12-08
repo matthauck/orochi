@@ -6,7 +6,7 @@ use orochi_core::{
     StatusInputs, Task, TaskId, TaskKind, TaskStatus, Timestamp, Turn, Usage,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 /// Fields for a new task.
 #[derive(Debug, Clone)]
@@ -547,7 +547,7 @@ impl Store {
 
     pub async fn get_task_view(&self, id: &TaskId) -> Result<TaskView> {
         let sql = format!("{VIEW_SQL} WHERE t.id = ?");
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(AssertSqlSafe(sql))
             .bind(id.as_str())
             .fetch_optional(&self.pool)
             .await?;
@@ -577,7 +577,7 @@ impl Store {
             ArchivedFilter::Only => (true, "only"),
             ArchivedFilter::All => (true, "all"),
         };
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(include_done)
             .bind(filter.repo_id.as_ref().map(|r| r.as_str().to_string()))
             .bind(archived)
