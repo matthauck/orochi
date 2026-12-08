@@ -1,6 +1,6 @@
 <script lang="ts">
   // An attached image at full size over the page. Esc, a click anywhere outside the image or the close button
-  // dismisses it; "Open in new tab" keeps the old behaviour (zoom, save) one click away.
+  // dismisses it.
   import { onMount } from 'svelte';
   import { ui } from '../lib/app.svelte';
 
@@ -28,7 +28,6 @@
   <div class="overlay viewer" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
     <div class="bar" role="presentation">
       {#if ui.imageView.name}<span class="name" title={ui.imageView.name}>{ui.imageView.name}</span>{/if}
-      <a class="ghost" href={ui.imageView.src} target="_blank" rel="noopener">Open in new tab</a>
       <button type="button" class="ghost" bind:this={closeBtn} onclick={close} aria-label="Close image">Close <kbd>esc</kbd></button>
     </div>
     <div class="stage" role="dialog" aria-modal="true" aria-label={ui.imageView.alt}>
@@ -42,7 +41,6 @@
   .viewer { flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); padding: 12px; cursor: zoom-out; }
   .bar { display: flex; align-items: center; gap: var(--sp-2); max-width: 100%; cursor: default; }
   .name { color: var(--fg-title); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .bar a { font-size: var(--fs-sm); color: var(--fg-title); }
   .stage { display: contents; }
   img {
     max-width: 100%; max-height: calc(100dvh - 72px); object-fit: contain; display: block;
