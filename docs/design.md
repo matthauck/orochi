@@ -47,7 +47,7 @@ enum AgentState { Running, WaitingPermission, WaitingInput, Idle, Errored, Stopp
 enum Turn { Me, Agent, Others, Nobody }
 ```
 
-- **Agent state** comes from the harness event stream. `WaitingInput` is set at the end of a turn when the agent's final `orochi-status:` line (or, lacking one, a trailing `?`) says it is waiting on the user; the line is also exposed as the task's `agent_status` (`needs_input`, `done`, `blocked`, `waiting`) and reason (see `docs/api.md`).
+- **Agent state** comes from the harness event stream. `WaitingInput` is set at the end of a turn when the agent's final `orochi-status:` line (or, lacking one, a trailing `?`) says it is waiting on the user; the line is also exposed as the task's `agent_status` (`needs_input`, `done`, `idle`, `blocked`, `waiting`) and reason (see `docs/api.md`).
 - **Turn** is derived: a pending permission or finished agent turn means `Me` (whether or not the task holds a worktree slot); CI running or a reviewer not yet responded means `Others`; merged, closed or archived means `Nobody`.
 - **Needs me** = `turn == Me`, sorted by how long it has waited. `Me` also covers idle, stopped and not-yet-started tasks (the task list shows them), but the **inbox** is narrower: only things I must act on (a pending permission, an agent waiting for input, an errored session, a review request).
 - **Done** is explicit: merged, closed or archived by me. An agent going quiet is `Idle`, not done.

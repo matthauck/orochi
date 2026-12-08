@@ -662,7 +662,7 @@ impl Approver for HttpApprover {
             .and_then(Value::as_str)
             .is_some_and(|s| orochi_core::AgentStatus::parse(s.trim()).is_some());
         if !ok {
-            return Err("status must be one of needs_input, done, blocked, waiting".into());
+            return Err("status must be one of needs_input, done, idle, blocked, waiting".into());
         }
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/status", Value::Object(body))

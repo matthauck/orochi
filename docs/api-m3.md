@@ -318,7 +318,7 @@ topic = "orochi-my-secret-topic"
 # token = "tk_..."             # sent as `Authorization: Bearer`
 quiet_hours = "22:00-07:00"    # local time, may wrap midnight; pushes in this window are held and delivered as one digest push when it ends (the inbox has them too). Empty/absent = never quiet
 web_base_url = "http://my-box.tailnet.ts.net:7878"   # used for deep links
-long_run_secs = 60             # deprecated, ignored (a plain finished turn no longer pushes; needs-input and errors always do)
+long_run_secs = 60             # a short needs-input turn in a back-and-forth does not push (see api.md "Agent status"); 0 = always push
 coalesce_secs = 10             # bursts within this window become one push
 
 [notifications.kinds]          # per-kind toggles, all default true

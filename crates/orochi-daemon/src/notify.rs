@@ -747,7 +747,11 @@ pub fn hub_from_config(
 const LEAD_GATHER: Duration = Duration::from_millis(400);
 
 /// Watch the bus for task transitions into `turn == me` and submit candidates.
-pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Duration) {
+/// Pushes for agent turns that need me, and for permission requests. A `needs_input` turn that
+/// ran shorter than `long_run` while I am in a back-and-forth with the task ([`in_conversation`])
+/// does not push: I see the reply arrive (it is still in the inbox). `long_run` of zero pushes
+/// every such turn.
+pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, long_run: Duration) {
     let mut rx = state.bus.subscribe();
     let mut stop = state.shutdown.subscribe();
     tokio::spawn(async move {
@@ -784,6 +788,12 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
                         // finished/idle turn is not an inbox item, so it does not push either.
                         let asks = st == AgentState::WaitingInput && started.is_some();
                         if !(errored || asks) {
+                            continue;
+                        }
+                        if asks
+                            && started.is_some_and(|t| t.elapsed() < long_run)
+                            && in_conversation(&state, &task_id, long_run).await
+                        {
                             continue;
                         }
                         let title = task_title(&state, &task_id).await;
@@ -843,6 +853,31 @@ pub fn spawn_task_watcher(state: Arc<AppState>, hub: NotifyHub, _long_run: Durat
             }
         }
     });
+}
+
+/// Whether I am in a back-and-forth with the task: I (not orochi, a rule or another task) sent
+/// it a message in the last `window`, and its first message is older than that (a task I just
+/// started and walked away from still pushes).
+async fn in_conversation(state: &AppState, task_id: &TaskId, window: Duration) -> bool {
+    let Ok(window) = chrono::Duration::from_std(window) else {
+        return false;
+    };
+    let since = orochi_core::now() - window;
+    let Ok(msgs) = state.store.user_messages_after(task_id, None).await else {
+        return false;
+    };
+    let mine = |e: &orochi_core::TranscriptEntry| {
+        matches!(
+            &e.kind,
+            orochi_core::TranscriptKind::UserMessage {
+                notice: None,
+                from_task: None,
+                withdrawn: false,
+                ..
+            }
+        )
+    };
+    msgs.first().is_some_and(|e| e.ts < since) && msgs.iter().any(|e| e.ts >= since && mine(e))
 }
 
 /// Notification body for a turn that ended with an agent verdict: the task status's label.

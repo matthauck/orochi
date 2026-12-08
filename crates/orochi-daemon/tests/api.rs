@@ -4866,6 +4866,63 @@ async fn status_line_sets_waiting_input_and_new_message_clears_it() {
 }
 
 #[tokio::test]
+async fn short_needs_input_reply_in_a_conversation_does_not_push() {
+    use orochi_core::Usage;
+    let asks = |q: &str| {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: format!("{q}\norochi-status: needs_input \u{2014} {q}\n"),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Usage::default(),
+            },
+        ]
+    };
+    let fake = FakeHarness::scripted(vec![asks("which one?"), asks("and then?")]);
+    let e = setup_with(fake, 1).await;
+    use orochi_daemon::notify::{HubConfig, NotifyHub, RecordingNotifier};
+    let rec = RecordingNotifier::new();
+    let hub = NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: None,
+            window: Duration::from_millis(50),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    );
+    let long_run = Duration::from_secs(2);
+    orochi_daemon::notify::spawn_task_watcher(e.state.clone(), hub, long_run);
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap();
+    // The task's first turn pushes even though it was short: I may have walked away.
+    wait_for("first push", || async { rec.sent().len() == 1 }).await;
+    // Let the task's first message age out of the window, then reply: a back-and-forth.
+    tokio::time::sleep(long_run + Duration::from_millis(200)).await;
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/messages"), json!({"text": "A"}))
+        .await;
+    assert_eq!(st, 202);
+    wait_for("second turn asks", || async {
+        let v = e.task(tid).await;
+        v["agent_state"] == "waiting_input" && v["turn_count"] == 2
+    })
+    .await;
+    // Give the hub time to deliver anything it would (its window is 50 ms).
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rec.sent().len(), 1, "{:?}", rec.sent());
+    // Still needs me in the task list.
+    assert_eq!(e.task(tid).await["status"], "needs_input");
+}
+
+#[tokio::test]
 async fn status_line_never_reaches_clients_and_ends_the_turn_as_an_entry() {
     // The turn stays open until the test drives it.
     let fake = FakeHarness::scripted(vec![vec![]]);

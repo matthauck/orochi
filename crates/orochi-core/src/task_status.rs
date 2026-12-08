@@ -204,6 +204,10 @@ impl TaskStatus {
         }
         match i.verdict {
             Some(AgentStatus::Waiting) => S::Waiting,
+            Some(AgentStatus::Idle) => match i.agent_state {
+                Some(AgentState::Stopped) => S::Stopped,
+                _ => S::Idle,
+            },
             Some(AgentStatus::Done) if i.kind == TaskKind::Review => {
                 // Not in the mirror (yet): assume it is still open.
                 let open = i.pr.is_none_or(|p| p.state == PrState::Open);
@@ -383,6 +387,7 @@ mod tests {
             (AgentStatus::Blocked, S::Blocked),
             (AgentStatus::Waiting, S::Waiting),
             (AgentStatus::Done, S::Ready),
+            (AgentStatus::Idle, S::Idle),
         ] {
             let i = StatusInputs {
                 verdict: Some(v),

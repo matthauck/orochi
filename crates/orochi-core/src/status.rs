@@ -16,6 +16,9 @@ pub enum AgentStatus {
     /// It did its part; the next move belongs to something external that resolves by itself
     /// (CI running, a reviewer, a deploy). Not the user's turn and not broken.
     Waiting,
+    /// Nothing pending: it answered a question, reported something or handed work off, and
+    /// expects no action. The task is idle; no notification.
+    Idle,
 }
 
 /// The number of the last `https://<host>/<owner>/<repo>/pull/<n>` URL in `text` whose
@@ -55,6 +58,7 @@ impl AgentStatus {
             "done" => Some(Self::Done),
             "blocked" => Some(Self::Blocked),
             "waiting" => Some(Self::Waiting),
+            "idle" => Some(Self::Idle),
             _ => None,
         }
     }
@@ -65,6 +69,7 @@ impl AgentStatus {
             Self::Done => "done",
             Self::Blocked => "blocked",
             Self::Waiting => "waiting",
+            Self::Idle => "idle",
         }
     }
 }
@@ -205,6 +210,12 @@ mod tests {
         assert_eq!(t, "Pushed.");
         assert_eq!(AgentStatus::Waiting.as_str(), "waiting");
         assert_eq!(AgentStatus::parse("WAITING"), Some(AgentStatus::Waiting));
+        let (s, r, _) = p("Because of X.\norochi-status: idle — answered the question").unwrap();
+        assert_eq!(
+            (s, r.as_deref()),
+            (AgentStatus::Idle, Some("answered the question"))
+        );
+        assert_eq!(AgentStatus::Idle.as_str(), "idle");
     }
 
     #[test]

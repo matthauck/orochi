@@ -10,6 +10,7 @@ describe('agent status', () => {
   it('labels a status and passes unknown ones through', () => {
     expect(statusChip('needs_input', 'go-ahead?')).toEqual({ status: 'needs_input', label: 'Waiting for you', reason: 'go-ahead?' });
     expect(statusChip('done', undefined)).toEqual({ status: 'done', label: 'Ready for review', reason: '' });
+    expect(statusChip('idle', 'answered')).toEqual({ status: 'idle', label: 'Idle', reason: 'answered' });
     expect(statusChip('maybe', 'x').label).toBe('maybe');
   });
 

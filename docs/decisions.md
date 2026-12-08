@@ -74,7 +74,7 @@ One line each; add new ones at the bottom with a date.
 ## Inbox is act-on items only (2026-11-06)
 
 - The inbox lists only things I must act on: pending permissions, tasks whose agent is `waiting_input` or `errored`, and review-requested PRs. Idle, stopped and not-yet-started tasks stay on the task list/board (`turn == me` is unchanged and still drives "Your turn" and the `turn` filter). `my_prs` and `watching` are no longer inbox groups: each of my PRs has a task (agent needs me shows through it, otherwise it is waiting on review), and watched PRs are browsed in the PRs view. `PrView.group` and `GET /api/prs?group=` are unchanged; only inbox membership is filtered (`Store::inbox`). The enum variants and the `pr_activity` / `watching` kinds stay for the PRs view and wire compatibility.
-- Push notifications are driven by bus transitions. A plain finished (idle) turn no longer pushes, so pushes match the inbox: needs-input, error, permission, review requested. `notifications.long_run_secs` is deprecated and ignored.
+- Push notifications are driven by bus transitions. A plain finished (idle) turn no longer pushes, so pushes match the inbox: needs-input, error, permission, review requested. `notifications.long_run_secs` (default 60) now only quiets a short needs-input turn in a back-and-forth (I messaged the task within that window and its first message is older): I am watching the reply arrive. Agents report `idle` for turns that answer or hand off with nothing pending, so those never push.
 
 ## Inbox dedupe (2026-11-06)
 

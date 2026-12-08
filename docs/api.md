@@ -46,7 +46,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
   "branch": "mhauck/fix-flaky-test|null", "kind": "work", "base_commit": "abc123|null",
   "pr_number": null, "created_at": "...", "updated_at": "...", "done_at": null, "archived_at": null, "seen_turn": 2,
   "turn": "me", "agent_state": "idle|null", "pending_permissions": 0, "turn_count": 3,
-  "agent_status": "needs_input|done|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
+  "agent_status": "needs_input|done|idle|blocked|waiting",   // optional, omitted when unset (see "Agent status" below)
   "agent_status_reason": "wants a go-ahead",     // optional, omitted when unset
   "status": "ready",                     // TaskStatus, always present: where the task stands (see "Task status" below)
   "repo_name": "orochi", "slot_name": "00", "waiting_since": "...|null",
@@ -73,8 +73,10 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // a "could not start task" note. Messages sent meanwhile wait for the start and are delivered after it.
 //
 // Agent status (additive). orochi's system prompt asks the agent to end the final reply of every turn with one last
-// line, `orochi-status: <status> — <short reason>`, with status `needs_input` (asked a question / wants a go-ahead),
-// `done` (work finished, ready for review), `blocked` (cannot continue without something outside its control) or
+// line, `orochi-status: <status> — <short reason>`, with status `needs_input` (cannot continue until the user answers
+// a question or gives a go-ahead; not for optional offers), `done` (work finished, ready for review), `idle` (nothing
+// pending, no action expected: it answered or explained something, made an optional offer or handed work off),
+// `blocked` (cannot continue without something outside its control) or
 // `waiting` (it did its part and is waiting on something external that will finish by itself: CI running, a
 // reviewer, a deploy; not the user's turn, not broken). Format (orochi_core::status::parse_status_line): the last
 // non-empty line of an assistant message; key case-insensitive (`orochi_status` also accepted), surrounding
@@ -101,8 +103,11 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // stored on the task and cleared when the agent starts running again (a message is sent) or the task is marked
 // done. A `needs_input` turn settles the session in `waiting_input` instead of `idle`, and the notification
 // reads "needs your input: <reason>" / "ready for review: <reason>" / "blocked: <reason>". A `waiting` turn stays
-// `idle` and sends no notification. Labels: needs_input "Waiting for you", done "Ready for review", blocked
-// "Blocked", waiting "Waiting" (neutral). Tasks of kind `review` post their review to GitHub themselves, so there
+// `idle` and sends no notification; so does an `idle` turn (task status `idle`, no ship check). A `needs_input`
+// turn that ran shorter than `notifications.long_run_secs` (default 60; 0 = always push) does not push either when
+// it is a back-and-forth: the user (not orochi, a rule or another task) sent the task a message within that window
+// and the task's first message is older than it. The task still reads needs_input and stays in the inbox. Labels: needs_input "Waiting for you", done "Ready for review", blocked
+// "Blocked", waiting "Waiting" (neutral), idle "Idle". Tasks of kind `review` post their review to GitHub themselves, so there
 // `done` reads "Review submitted"; other kinds are unchanged. How the verdict combines with everything else is "Task
 // status" below.
 //
@@ -115,7 +120,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // does not count) of the PR's current head commit), and one lazily recorded fact, "shipped" (below). Earlier rules win:
 //   archived > done > starting (no session yet) > needs_approval (a pending permission, or waiting_permission) >
 //   running / waiting_on_ci (running and held in `ci_status`) > needs_input (verdict, or waiting_input) > blocked >
-//   errored > merged (the linked PR is merged) > waiting > the `done` verdict refined below > stopped > idle > new.
+//   errored > merged (the linked PR is merged) > waiting > idle (verdict; stopped if the session is) > the `done` verdict refined below > stopped > idle > new.
 // A `done` review task whose PR is open (or not in the mirror yet) and not mine is `your_verdict` until I review the
 // PR's head commit, then `waiting_on_author` (new commits make it `your_verdict` again); else `review_submitted`. A `done` work task is `unpushed` / `no_pr` per "shipped";
 // pushed with a PR (or `no_pr` with a PR linked since) it is `conflicts` > `ci_failed` > `changes_requested` >
@@ -215,7 +220,7 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // existed have only the subagent's calls.
 { "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
 { "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
-{ "seq": 7, ..., "type": "agent_status", "status": "needs_input|done|blocked|waiting", "reason": "..." }   // turn's status, see "Agent status"
+{ "seq": 7, ..., "type": "agent_status", "status": "needs_input|done|idle|blocked|waiting", "reason": "..." }   // turn's status, see "Agent status"
 // shell_run: a `!` command the user ran in the worktree (`POST /api/tasks/:id/shell`). The agent never sees it
 // (until the user sends it in a message). `session_id` is null. Re-sent with the same seq via `transcript_appended`
 // when it finishes; live output arrives as `shell_output` events in between.

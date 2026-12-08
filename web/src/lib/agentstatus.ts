@@ -6,7 +6,7 @@ import type { AgentStatus } from './types';
 
 export const isSetStatusTool = (name: string) => name === 'mcp__orochi__set_status' || name === 'set_status';
 
-const LABEL: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked', waiting: 'Waiting' };
+const LABEL: Record<AgentStatus, string> = { needs_input: 'Waiting for you', done: 'Ready for review', blocked: 'Blocked', waiting: 'Waiting', idle: 'Idle' };
 
 export type StatusChip = { status: string; label: string; reason: string };
 

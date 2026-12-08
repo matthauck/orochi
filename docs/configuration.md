@@ -90,7 +90,7 @@ topic = "orochi-some-long-random-topic"
 # token = "tk_..."           # for protected topics
 quiet_hours = "22:00-07:00"  # local time; pushes in this window are held and sent as one digest when it ends
 web_base_url = "http://my-box.tailnet.ts.net:7878"  # deep links: /#/task/<id>, /#/pr/<forge>/<owner>/<repo>/<n>
-long_run_secs = 60           # deprecated, ignored: finished turns no longer push; "needs input" and errors always do
+long_run_secs = 60           # a needs-input turn shorter than this, replying to a message you sent within it, does not push (0 = always push; not for a task's first turn). Errors always push
 coalesce_secs = 10           # bursts become one push
 
 [notifications.kinds]        # all default to true except team_review_requested

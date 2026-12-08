@@ -91,7 +91,7 @@ pub async fn status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Js
     let req: StatusReq = parse_body(&body)?;
     let status = AgentStatus::parse(req.status.trim()).ok_or_else(|| {
         ApiError::BadRequest(format!(
-            "unknown status {:?} (needs_input, done, blocked or waiting)",
+            "unknown status {:?} (needs_input, done, idle, blocked or waiting)",
             req.status
         ))
     })?;

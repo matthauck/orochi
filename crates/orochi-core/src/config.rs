@@ -441,7 +441,8 @@ pub struct NotificationsConfig {
     pub quiet_hours: Option<String>,
     /// Base URL of the web client, for deep links.
     pub web_base_url: Option<String>,
-    /// "Turn finished" only notifies after a run at least this long.
+    /// A `needs_input` turn shorter than this, in a back-and-forth (I messaged the task within it
+    /// and its first message is older), does not push. 0 = always push.
     pub long_run_secs: u64,
     /// Pushes within this window of the previous one are combined into one (the first after a
     /// quiet spell goes out at once).

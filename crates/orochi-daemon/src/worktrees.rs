@@ -1382,9 +1382,12 @@ pub(crate) fn status_prompt() -> String {
     "End the final reply of every turn (the reply after which you stop and wait) with one last \
      line, exactly: `orochi-status: <status> — <reason>`, where the reason is short (under 80 \
      characters). orochi removes the line from what the user sees and shows the status \
-     instead. `status` is one of: `needs_input` (you asked the user a question, offered options, \
-     or want a go-ahead before continuing), `done` (the requested work is finished and ready \
-     for the user to review), `blocked` (you cannot continue without something outside your \
+     instead. `status` is one of: `needs_input` (you cannot continue until the user answers: a \
+     question, a choice between options, or a go-ahead; not for an optional offer such as \
+     \"want me to also...?\"), `done` (the requested work is finished and ready for the user \
+     to review), `idle` (nothing is pending and no action is expected: you answered a \
+     question, explained something, made an optional offer or handed the work off to other \
+     tasks), `blocked` (you cannot continue without something outside your \
      control: missing access, a broken environment, a failing external service), `waiting` \
      (you did your part and are waiting on something external that will finish on its own: CI \
      running, a reviewer, a deploy; say what in the reason). Every time you push to a \

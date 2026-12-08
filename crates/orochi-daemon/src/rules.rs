@@ -106,7 +106,7 @@ pub struct Matchers {
     pub author: Option<Any>,
     /// Login that caused the event (review/comment author).
     pub actor: Option<Any>,
-    /// The `orochi-status` (`needs_input` | `done` | `blocked` | `waiting`) the task this rule's
+    /// The `orochi-status` (`needs_input` | `done` | `idle` | `blocked` | `waiting`) the task this rule's
     /// action would act on ended its last turn with. No such task, or one without a status,
     /// never matches.
     pub agent_status: Option<Any>,
@@ -294,7 +294,7 @@ impl Matchers {
         one_of(
             "agent_status",
             &self.agent_status,
-            &["needs_input", "done", "blocked", "waiting"],
+            &["needs_input", "done", "idle", "blocked", "waiting"],
         )?;
         for (f, v) in [
             ("repo", &self.repo),

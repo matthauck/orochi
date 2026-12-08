@@ -92,7 +92,7 @@ do = { start_task = { kind = "review", prompt = "prompts/pre-review.md" } }
 | `author` | login of the PR author |
 | `actor` | login that caused the event (review/comment author) |
 | `feedback` | `ReviewSubmitted`: `true` when the review gives me something to respond to (it requests changes, or has a body or inline comments, so an approval with nits counts), `false` when it has none of these; other events never match while it is set |
-| `agent_status` | the `orochi-status` (`needs_input` `done` `blocked` `waiting`, docs/api.md "Agent status") the task the action would act on ended its last turn with. For `wake_task` that is the task it would wake (its `kind` filter applies, same branch fallback); for other actions the PR's newest open task of any kind. No such task, or a task without a status, never matches. Resolved when the event is evaluated |
+| `agent_status` | the `orochi-status` (`needs_input` `done` `idle` `blocked` `waiting`, docs/api.md "Agent status") the task the action would act on ended its last turn with. For `wake_task` that is the task it would wake (its `kind` filter applies, same branch fallback); for other actions the PR's newest open task of any kind. No such task, or a task without a status, never matches. Resolved when the event is evaluated |
 
 `do` (exactly one):
 - `start_task = { kind = "review"|"triage"|"work" (default review), prompt }`: open a task for the PR like `POST /api/prs/.../task` (requires a registered repo and no open task of that kind for the PR) and send the rendered prompt. (A legacy `draft_only` key is accepted and ignored.)

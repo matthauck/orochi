@@ -29,8 +29,9 @@ pub const SET_STATUS_TOOL: &str = "mcp__orochi__set_status";
 
 const NUDGE: &str = "Your reply did not end with the status line. If you have not written your \
 answer to the user as reply text yet, write it now. Then end with one last line, exactly: \
-`orochi-status: <status> — <short reason>` (needs_input = you asked a question or want a \
-go-ahead, done = work finished and ready for review, blocked = cannot continue without \
+`orochi-status: <status> — <short reason>` (needs_input = you cannot continue until the \
+user answers a question or gives a go-ahead, done = work finished and ready for review, idle = \
+nothing pending: you answered or explained something, or handed work off, blocked = cannot continue without \
 something outside your control, waiting = you did your part and are waiting on something \
 external that finishes on its own, such as CI, a reviewer or a deploy).";
 

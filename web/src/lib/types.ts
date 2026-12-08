@@ -8,7 +8,7 @@ export type AgentState =
   | 'idle'
   | 'errored'
   | 'stopped';
-export type AgentStatus = 'needs_input' | 'done' | 'blocked' | 'waiting';
+export type AgentStatus = 'needs_input' | 'done' | 'blocked' | 'waiting' | 'idle';
 /** Where a task stands: the one status the daemon derives (`TaskStatus::derive`, docs/api.md "Task status"). */
 export type TaskStatus =
   | 'archived' | 'done' | 'starting' | 'needs_approval' | 'running' | 'waiting_on_ci'
