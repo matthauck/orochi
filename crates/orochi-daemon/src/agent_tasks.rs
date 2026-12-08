@@ -394,7 +394,9 @@ pub(crate) const PEERS_PROMPT: &str =
     "Other orochi tasks (each its own Claude session) may work alongside you, some grouped \
          with yours as parent, children or siblings. To find them, call the orochi `list_tasks` \
      tool (by default your group: parent, siblings and children; `scope: \"all\"` for every \
-     task), which gives each task's id, title, repo, slot and status. To talk to one, call \
+     task; `query: \"some words\"` searches every task's title, branch and conversation, e.g. \
+     to find which task worked on a file), which gives each task's id, title, repo, slot and \
+     status. To talk to one, call \
      `message_task` with its id (or `parent`): orochi delivers the message even when that \
      session is idle or stopped, and shows it in that task. When the user refers to another \
      task in plain words (\"tell the CI task…\", \"ask my parent…\"), look it up with \
@@ -421,11 +423,46 @@ pub enum ListScope {
 #[derive(Debug, Deserialize)]
 pub struct ListTasksReq {
     pub session_id: String,
+    /// Default: `family`, or `all` with a `query`.
     #[serde(default)]
-    pub scope: ListScope,
-    /// Include tasks the user marked done.
+    pub scope: Option<ListScope>,
+    /// Include tasks the user marked done. Default: only with a `query`.
     #[serde(default)]
-    pub include_done: bool,
+    pub include_done: Option<bool>,
+    /// Only tasks matching every word (case-insensitive): in their title, branch, repo, PR
+    /// number or id, or in one message of their transcript (user or assistant prose).
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+/// Most tasks a `query` returns.
+const MAX_FOUND: usize = 20;
+/// Transcript rows a `query` looks at (newest first) before grouping them by task.
+const MAX_TRANSCRIPT_HITS: u32 = 500;
+
+/// About `width` characters of `text` around the first of `words` it contains, on one line.
+fn excerpt(text: &str, words: &[String], width: usize) -> String {
+    let lower = text.to_lowercase();
+    // Lowercasing can change byte lengths outside ASCII: fall back to the start then.
+    let at = if lower.len() == text.len() {
+        words.iter().filter_map(|w| lower.find(w.as_str())).min()
+    } else {
+        None
+    }
+    .unwrap_or(0);
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let pos = chars.iter().position(|(i, _)| *i >= at).unwrap_or(0);
+    let start = pos.saturating_sub(width / 3);
+    let end = (start + width).min(chars.len());
+    let mut s: String = chars[start..end].iter().map(|(_, c)| *c).collect();
+    s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        s.insert(0, '…');
+    }
+    if end < chars.len() {
+        s.push('…');
+    }
+    s
 }
 
 #[derive(Debug, Deserialize)]
@@ -497,25 +534,80 @@ impl AppState {
                 "unrelated"
             }
         };
+        let words: Vec<String> = req
+            .query
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        let searching = !words.is_empty();
+        let scope = req.scope.unwrap_or(if searching {
+            ListScope::All
+        } else {
+            ListScope::Family
+        });
+        let include_done = req.include_done.unwrap_or(searching);
+        // The newest matching message of each task.
+        let mut hits: std::collections::HashMap<TaskId, (u64, String)> =
+            std::collections::HashMap::new();
+        let mut hit_order: Vec<TaskId> = Vec::new();
+        if searching {
+            for (task, seq, text) in self
+                .store
+                .search_transcripts(&words, MAX_TRANSCRIPT_HITS)
+                .await?
+            {
+                if let std::collections::hash_map::Entry::Vacant(slot) = hits.entry(task) {
+                    hit_order.push(slot.key().clone());
+                    slot.insert((seq, excerpt(&text, &words, 200)));
+                }
+            }
+        }
         let mut out = Vec::new();
         for v in &views {
             let rel = relation(v);
-            let keep = match req.scope {
+            let keep = match scope {
                 ListScope::Family => rel != "unrelated",
                 ListScope::Parent => rel == "parent",
                 ListScope::Children => matches!(rel, "child" | "descendant"),
                 ListScope::All => true,
             };
-            if !keep || (v.task.done_at.is_some() && !req.include_done && rel != "you") {
+            let done_hidden = v.task.done_at.is_some() && !include_done && rel != "you";
+            // A search leaves out the caller: its own conversation holds the words it asks about.
+            if !keep || done_hidden || (searching && rel == "you") {
                 continue;
             }
             let repo = v.repo_name.clone().unwrap_or_default();
+            let (matched, excerpt_text, seq) = if searching {
+                let meta = format!(
+                    "{} {} {} {} {}",
+                    v.task.title,
+                    v.task.branch.as_deref().unwrap_or(""),
+                    repo,
+                    v.task
+                        .pr_number
+                        .map(|n| format!("#{n} {n}"))
+                        .unwrap_or_default(),
+                    v.task.id.as_str()
+                )
+                .to_lowercase();
+                if words.iter().all(|w| meta.contains(w.as_str())) {
+                    (Some("task"), None, None)
+                } else if let Some((seq, ex)) = hits.get(&v.task.id) {
+                    (Some("transcript"), Some(ex.clone()), Some(*seq))
+                } else {
+                    continue;
+                }
+            } else {
+                (None, None, None)
+            };
             let claude_session_id = self
                 .store
                 .latest_session_for_task(&v.task.id)
                 .await?
                 .and_then(|s| s.harness_session_id);
-            out.push(json!({
+            let mut entry = json!({
                 "task_id": v.task.id,
                 "title": v.task.title,
                 "relation": rel,
@@ -529,7 +621,47 @@ impl AppState {
                 "running": self.session_handle(&v.task.id).is_some(),
                 "peer_name": orochi_core::peer_name(&repo, &v.task.id),
                 "claude_session_id": claude_session_id,
-            }));
+            });
+            if let Some(m) = matched {
+                entry["match"] = json!(m);
+            }
+            if let Some(ex) = excerpt_text {
+                entry["excerpt"] = json!(ex);
+                entry["seq"] = json!(seq);
+            }
+            out.push(entry);
+        }
+        if searching {
+            // Matches on the task itself first, then by how recently its transcript matched.
+            let order = |t: &Value| -> (u8, usize) {
+                if t["match"] == "task" {
+                    return (0, 0);
+                }
+                let at = hit_order
+                    .iter()
+                    .position(|id| t["task_id"] == id.as_str())
+                    .unwrap_or(usize::MAX);
+                (1, at)
+            };
+            out.sort_by_key(order);
+            let total = out.len();
+            out.truncate(MAX_FOUND);
+            let message = match total {
+                0 => format!(
+                    "No task matches {:?}{}.",
+                    req.query.as_deref().unwrap_or("").trim(),
+                    if include_done {
+                        ""
+                    } else {
+                        " (done tasks were left out)"
+                    }
+                ),
+                n if n > MAX_FOUND => format!(
+                    "{n} tasks match; showing the first {MAX_FOUND}. Add words to narrow it."
+                ),
+                _ => "Message a task with message_task and its task_id.".into(),
+            };
+            return Ok(json!({"tasks": out, "message": message}));
         }
         let rank = |rel: &str| match rel {
             "you" => 0,
@@ -543,7 +675,7 @@ impl AppState {
         };
         out.sort_by_key(|t| rank(t["relation"].as_str().unwrap_or("")));
         let message = if out.iter().all(|t| t["relation"] == "you") {
-            match req.scope {
+            match scope {
                 ListScope::Family => {
                     "No other task is grouped with yours; `scope: \"all\"` lists every task."
                 }
@@ -666,5 +798,23 @@ impl AppState {
                     .is_some_and(|r| orochi_core::peer_name(&r.name, &t.id) == want)
             })
             .ok_or_else(missing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::excerpt;
+
+    #[test]
+    fn excerpts_center_on_the_first_word_found() {
+        let w = |s: &str| vec![s.to_string()];
+        assert_eq!(excerpt("short text", &w("text"), 40), "short text");
+        let long = format!("{} needle\nhere {}", "a ".repeat(50), "b ".repeat(50));
+        let ex = excerpt(&long, &w("needle"), 30);
+        assert!(ex.starts_with('…') && ex.ends_with('…'), "{ex}");
+        assert!(ex.contains("needle here"), "{ex}");
+        // Non-ASCII text whose lowercase changes length falls back to the start.
+        let ex = excerpt("İİİ needle", &w("needle"), 5);
+        assert_eq!(ex, "İİİ n…");
     }
 }

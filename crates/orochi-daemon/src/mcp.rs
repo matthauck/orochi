@@ -156,10 +156,11 @@ pub const LIST_TASKS_TOOL: &str = "list_tasks";
 fn list_tasks_schema() -> Value {
     json!({
         "name": LIST_TASKS_TOOL,
-        "description": "List other orochi tasks (each its own Claude session) so you can talk to them with message_task. By default your group: your parent, siblings, children and the rest of the tree yours is in. Each entry has `task_id`, `title`, `relation` to you (`you`, `parent`, `child`, `sibling`, `ancestor`, `descendant`, `relative`, `unrelated`), `repo`, `slot`, `branch`, `pr_number`, `status`, `running` (its Claude process is up), `peer_name` (the name Claude's own ListAgents / SendMessage use for it while it runs) and `claude_session_id`. Use it whenever the user refers to another task in words (\"the CI task\", \"my parent\", \"the web one\") to find which they mean.",
+        "description": "List other orochi tasks (each its own Claude session) so you can talk to them with message_task. By default your group: your parent, siblings, children and the rest of the tree yours is in. Each entry has `task_id`, `title`, `relation` to you (`you`, `parent`, `child`, `sibling`, `ancestor`, `descendant`, `relative`, `unrelated`), `repo`, `slot`, `branch`, `pr_number`, `status`, `running` (its Claude process is up), `peer_name` (the name Claude's own ListAgents / SendMessage use for it while it runs) and `claude_session_id`. Use it whenever the user refers to another task in words (\"the CI task\", \"my parent\", \"the web one\") to find which they mean. With `query` it searches every task (done ones too, not yours) for those words: in its title, branch, repo, PR number or id (`match: \"task\"`), else in one message of its conversation (`match: \"transcript\"`, with an `excerpt` of the newest such message). Search with a few distinctive words (a file, a function, a branch), not a sentence: every word must appear.",
         "inputSchema": {"type": "object", "properties": {
-            "scope": {"type": "string", "enum": ["family", "parent", "children", "all"], "description": "`family` (default): your whole group; `parent`: only your parent; `children`: tasks under yours; `all`: every task that is not archived, in every repo"},
-            "include_done": {"type": "boolean", "description": "Include tasks the user marked done (default false)"}
+            "query": {"type": "string", "description": "Words to search for (all must match, case-insensitive), e.g. `retry backoff` or `loader.rs`"},
+            "scope": {"type": "string", "enum": ["family", "parent", "children", "all"], "description": "`family` (default without `query`): your whole group; `parent`: only your parent; `children`: tasks under yours; `all` (default with `query`): every task that is not archived, in every repo"},
+            "include_done": {"type": "boolean", "description": "Include tasks the user marked done (default: false, true with `query`)"}
         }}
     })
 }

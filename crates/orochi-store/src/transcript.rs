@@ -85,6 +85,46 @@ impl Store {
         Ok(entries)
     }
 
+    /// Messages (user and assistant prose) whose text contains every one of `words`
+    /// (case-insensitive, ASCII), newest first, at most `limit` rows. Each row is
+    /// `(task, seq, text)`. A plain scan: fine for one user's transcripts.
+    pub async fn search_transcripts(
+        &self,
+        words: &[String],
+        limit: u32,
+    ) -> Result<Vec<(TaskId, u64, String)>> {
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT task_id, seq, json_extract(kind, '$.text') AS text FROM transcript \
+             WHERE json_extract(kind, '$.type') IN ('user_message', 'assistant_text')",
+        );
+        for _ in words {
+            sql.push_str(" AND lower(json_extract(kind, '$.text')) LIKE ? ESCAPE '\\'");
+        }
+        sql.push_str(" ORDER BY ts DESC, seq DESC LIMIT ?");
+        let mut q = sqlx::query(&sql);
+        for w in words {
+            let esc = w
+                .to_lowercase()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            q = q.bind(format!("%{esc}%"));
+        }
+        let rows = q.bind(i64::from(limit)).fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    TaskId(r.try_get::<String, _>("task_id")?),
+                    r.try_get::<i64, _>("seq")? as u64,
+                    r.try_get::<Option<String>, _>("text")?.unwrap_or_default(),
+                ))
+            })
+            .collect()
+    }
+
     /// User messages with `ts > after` (RFC3339 text compare), ascending by seq.
     pub async fn user_messages_after(
         &self,

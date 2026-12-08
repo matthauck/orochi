@@ -2918,6 +2918,52 @@ async fn agents_list_and_message_related_tasks() {
     )
     .await;
     assert_eq!(st, 400);
+
+    // `query` searches every task: its own fields first, else its conversation.
+    let found = |v: &Value| -> Vec<(String, String)> {
+        v["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["task_id"].as_str().unwrap().to_string(),
+                    t["match"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let (st, v) = call("/internal/list-tasks", json!({"query": other})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(found(&v), vec![(other.clone(), "task".to_string())], "{v}");
+    let (_, v) = call("/internal/list-tasks", json!({"query": "API READY"})).await;
+    assert_eq!(
+        found(&v),
+        vec![(top.clone(), "transcript".to_string())],
+        "{v}"
+    );
+    let ex = v["tasks"][0]["excerpt"].as_str().unwrap();
+    assert!(ex.contains("the API is ready"), "{ex}");
+    assert!(v["tasks"][0]["seq"].is_u64(), "{v}");
+    // Every word must match; LIKE wildcards are literal.
+    let (_, v) = call("/internal/list-tasks", json!({"query": "API nowhere"})).await;
+    assert!(found(&v).is_empty(), "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("No task matches"),
+        "{v}"
+    );
+    let (_, v) = call("/internal/list-tasks", json!({"query": "%"})).await;
+    assert!(found(&v).is_empty(), "{v}");
+    // A scope narrows it.
+    let (_, v) = call(
+        "/internal/list-tasks",
+        json!({"query": "API ready", "scope": "children"}),
+    )
+    .await;
+    assert!(found(&v).is_empty(), "{v}");
 }
 
 #[tokio::test]
