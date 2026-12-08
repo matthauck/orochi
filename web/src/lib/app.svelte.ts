@@ -1587,14 +1587,11 @@ export function restoreToComposer(taskId: string, texts: string[]) {
 /** Tasks whose archive request is in flight (stopping the agent and resetting the worktree takes a moment). */
 export const finishing = $state<Record<string, boolean>>({});
 
-/** Hide a task right away (archive is optimistic); `undo` puts the previous view back. */
-function hideTask(taskId: string): () => void {
+/** Hide an archived task from the lists (and close its pane) once the archive has landed. */
+function hideTask(taskId: string) {
   const prev = store.tasks[taskId];
-  if (prev) store.tasks[taskId] = { ...prev, archived_at: new Date().toISOString() };
+  if (prev && !prev.archived_at) store.tasks[taskId] = { ...prev, archived_at: new Date().toISOString() };
   if (ui.taskId === taskId) closePane();
-  return () => {
-    if (prev && store.tasks[taskId]?.archived_at && !store.tasks[taskId]?.done_at) store.tasks[taskId] = prev;
-  };
 }
 
 /** Tasks grouped under `taskId` (at any depth) that are not archived, as far as the store knows. */
@@ -1626,11 +1623,13 @@ export async function archiveTask(taskId: string, force = false, children?: bool
     return;
   }
   const all = children ? [taskId, ...kids.map((t) => t.id)] : [taskId];
+  // The rows stay listed (marked as archiving) until the server answers: it may ask first
+  // (unmerged branch, unsaved work), and the prompt is about tasks the user can still see.
   all.forEach((id) => (finishing[id] = true));
-  const undos = all.map(hideTask);
   try {
     const r = await api.archiveTask(taskId, force, !!children, branch);
     store.tasks[r.id] = r;
+    all.forEach(hideTask);
     // The notice waits for the archive to land: a confirm or branch prompt the server asks
     // for instead must not sit under it. Undo unarchives (a swipe is easy to make by accident).
     const undoAction = {
@@ -1640,7 +1639,6 @@ export async function archiveTask(taskId: string, force = false, children?: bool
     const what = all.length > 1 ? `${all.length} tasks archived` : 'Task archived';
     toast(force ? `${what} (forced)` : `${what} (unarchive from the Archived list)`, 'info', { action: undoAction });
   } catch (e) {
-    undos.forEach((u) => u());
     const title = store.tasks[taskId]?.title ?? taskId;
     if (e instanceof ApiError && e.code === 'branch_unmerged') {
       ui.branchPrompt = { taskId, title, message: e.message, children: !!children, force };

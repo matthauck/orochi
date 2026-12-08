@@ -2,10 +2,10 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
+    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, finishing, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
     setTaskParent,
   } from '../lib/app.svelte';
-  import { canDropTask, TASK_DRAG_TYPE } from '../lib/taskdrag';
+  import { canDropTask } from '../lib/taskdrag';
   import SubagentTree from './SubagentTree.svelte';
   import { swipeRow } from '../lib/swipe';
   import { relTime } from '../lib/format';
@@ -65,35 +65,78 @@
   });
 
   // ---- drag a task onto another to group it there, or onto the top strip to ungroup it ----
+  // Pointer events, not HTML5 drag and drop: a row is a <button>, and Firefox and WebKit (the
+  // macOS app) never start a native drag from one. Mouse and pen only; touch keeps swipe.
   let dragId = $state<string | null>(null);
   /** The task id under the pointer that would take the drop; `''` = the top-level strip. */
   let dropOn = $state<string | null>(null);
-  function dragStart(e: DragEvent, id: string) {
-    if (!e.dataTransfer) return;
-    e.dataTransfer.setData(TASK_DRAG_TYPE, id);
-    e.dataTransfer.effectAllowed = 'move';
-    dragId = id;
+  /** A press on a task row that becomes a drag once it moves past `DRAG_SLOP`. */
+  let press: { id: string; pointer: number; x: number; y: number } | null = null;
+  const DRAG_SLOP = 6;
+
+  function pressRow(e: PointerEvent, id: string) {
+    if (e.pointerType === 'touch' || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    press = { id, pointer: e.pointerId, x: e.clientX, y: e.clientY };
+    window.addEventListener('pointermove', dragMove, true);
+    window.addEventListener('pointerup', dragUp, true);
+    window.addEventListener('pointercancel', dragCancel, true);
+    window.addEventListener('keydown', dragKey, true);
+  }
+  /** The drop target under (x, y): a task id, `''` for the top strip, `null` for none. */
+  function targetAt(x: number, y: number): string | null {
+    const el = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-drop-task], [data-drop-top]');
+    if (!el) return null;
+    const target = el.dataset.dropTask ?? null;
+    return dragId && canDropTask(store.tasks, dragId, target) ? (target ?? '') : null;
+  }
+  function dragMove(e: PointerEvent) {
+    if (!press || e.pointerId !== press.pointer) return;
+    if (!dragId) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_SLOP) return;
+      dragId = press.id;
+      document.body.classList.add('task-dragging');
+      window.getSelection()?.removeAllRanges();
+    }
+    e.preventDefault();
+    dropOn = targetAt(e.clientX, e.clientY);
+  }
+  function dragUp(e: PointerEvent) {
+    if (!press || e.pointerId !== press.pointer) return;
+    const id = dragId;
+    const target = id ? targetAt(e.clientX, e.clientY) : null;
+    dragEnd();
+    if (!id) return;
+    // The release ends a drag, not a click: swallow the click it makes (it follows at once).
+    window.addEventListener('click', swallowClick, true);
+    setTimeout(() => window.removeEventListener('click', swallowClick, true), 0);
+    if (target !== null) void setTaskParent(id, target === '' ? null : target);
+  }
+  function swallowClick(e: MouseEvent) {
+    e.stopPropagation();
+    e.preventDefault();
+    window.removeEventListener('click', swallowClick, true);
+  }
+  function dragCancel(e: PointerEvent) {
+    if (press && e.pointerId === press.pointer) dragEnd();
+  }
+  function dragKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && dragId) {
+      e.preventDefault();
+      e.stopPropagation();
+      dragEnd();
+    }
   }
   function dragEnd() {
+    press = null;
     dragId = null;
     dropOn = null;
+    document.body.classList.remove('task-dragging');
+    window.removeEventListener('pointermove', dragMove, true);
+    window.removeEventListener('pointerup', dragUp, true);
+    window.removeEventListener('pointercancel', dragCancel, true);
+    window.removeEventListener('keydown', dragKey, true);
   }
-  function dragOver(e: DragEvent, target: string | null) {
-    if (!dragId || !canDropTask(store.tasks, dragId, target)) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    dropOn = target ?? '';
-  }
-  function dragLeave(target: string | null) {
-    if (dropOn === (target ?? '')) dropOn = null;
-  }
-  function drop(e: DragEvent, target: string | null) {
-    const id = dragId;
-    dragEnd();
-    if (!id || !canDropTask(store.tasks, id, target)) return;
-    e.preventDefault();
-    void setTaskParent(id, target);
-  }
+  $effect(() => dragEnd);
 
   // ---- scroll anchoring: rows inserted/removed above the viewport must not move what you are aiming at ----
   let scroller: HTMLElement | undefined = $state();
@@ -399,8 +442,7 @@
       <button class="newabove" onclick={toTop}>↑ New items above</button>
     {/if}
     {#if dragId && store.tasks[dragId]?.parent_id}
-      <div class="droptop" class:over={dropOn === ''} role="region" aria-label="Drop here to move the task to the top level"
-        ondragover={(e) => dragOver(e, null)} ondragleave={() => dragLeave(null)} ondrop={(e) => drop(e, null)}>Drop here for top level</div>
+      <div class="droptop" class:over={dropOn === ''} role="region" aria-label="Drop here to move the task to the top level" data-drop-top>Drop here for top level</div>
     {/if}
     {#if flat.length === 0}
       <div class="empty">
@@ -458,11 +500,10 @@
         <div class="rw" class:child={!!it.depth} style:--depth={it.depth || null} role="listitem"
           class:dragging={!!tid && dragId === tid} class:dropover={!!tid && dropOn === tid}
           title={tid && dropOn === tid && dragId ? `Group “${store.tasks[dragId]?.title ?? ''}” under “${it.task?.title ?? ''}”` : undefined}
-          ondragover={tid ? (e) => dragOver(e, tid) : undefined}
-          ondragleave={tid ? () => dragLeave(tid) : undefined}
-          ondrop={tid ? (e) => drop(e, tid) : undefined}
-          draggable={tid ? 'true' : undefined} ondragstart={tid ? (e) => dragStart(e, tid) : undefined} ondragend={dragEnd}>
+          data-drop-task={tid ?? undefined}
+          onpointerdown={tid ? (e) => pressRow(e, tid) : undefined}>
         <button class="row" data-listrow class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
+          class:archiving={!!tid && finishing[tid]} aria-busy={!!tid && finishing[tid]}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
           disabled={!openTarget(it)}
           data-swipe-label={it.task?.archived_at ? 'Unarchive' : 'Archive'}
@@ -474,7 +515,7 @@
             {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
             <span class="title" class:unseen={p?.unseen} title={it.task?.title ?? it.inbox?.title ?? ''}>{rowTitle(it)}</span>
             {#if p?.draft || it.inbox?.draft}<span class="draftb" title="Draft pull request">Draft</span>{/if}
-            <span class="age" title={it.since ?? ''}>{ageOf(it.since)}</span>
+            {#if tid && finishing[tid]}<span class="age">archiving…</span>{:else}<span class="age" title={it.since ?? ''}>{ageOf(it.since)}</span>{/if}
           </span>
           <span class="l2">
             <span class="meta">{metaOf(it)}</span>
@@ -583,6 +624,7 @@
     margin: var(--sp-2); padding: var(--sp-2); text-align: center; color: var(--fg-dim); font-size: var(--fs-xs);
     border: 1px dashed var(--border-strong); border-radius: var(--r);
   }
+  :global(body.task-dragging), :global(body.task-dragging *) { cursor: grabbing !important; user-select: none; }
   .droptop.over { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
   /* A task grouped under the one above it: indented, with a guide line down the group. */
   .rw.child .row { padding-left: calc(14px + var(--depth) * 14px); }
@@ -599,6 +641,7 @@
   .row.cursor { background: var(--ctl); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent); }
   .row.cursor.open { background: var(--bg-sel); }
   .row:disabled { opacity: 0.6; cursor: default; }
+  .row.archiving { opacity: 0.5; }
   /* swipe left (touch): a partial swipe leaves the Archive button showing, a long one archives at once */
   .row { touch-action: pan-y pinch-zoom; }
   .row:global(.swiping) { overflow: hidden; transition: none; }

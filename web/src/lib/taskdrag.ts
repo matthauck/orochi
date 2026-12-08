@@ -1,9 +1,6 @@
 // Drag a task row onto another to group it there (`PATCH /api/tasks/:id` `parent_id`).
 import type { TaskView } from './types';
 
-/** The drag payload type: only rows of this list accept it. */
-export const TASK_DRAG_TYPE = 'application/x-orochi-task';
-
 /**
  * Where the task `dragId` may be dropped: onto `targetId` (a task id), or `null` for the top
  * level. Refused: itself, a task grouped under it (a cycle), and where it already is.
