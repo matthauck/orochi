@@ -70,7 +70,7 @@ libc = "0.2"
 
 # tui
 ratatui = "0.30"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 
 # octobot event stream client (git dependency, pinned to a commit on octobot main)
 octobot_events = { git = "https://github.com/tanium/octobot", rev = "25d399c1fb24d5497483e300e06b898785126d63" }
