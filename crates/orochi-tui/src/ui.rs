@@ -1363,6 +1363,7 @@ mod tests {
                             attachments: vec![],
                             pasted: vec![],
                             notice: None,
+                            from_task: None,
                         },
                     ),
                     mk(

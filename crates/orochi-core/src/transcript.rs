@@ -97,6 +97,23 @@ impl Notice {
     }
 }
 
+/// The task whose agent sent a user message (`message_task`), as it was when sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromTask {
+    pub task_id: TaskId,
+    pub title: String,
+}
+
+impl FromTask {
+    /// The part of an agent message's `text` its sender wrote: everything after the header.
+    pub fn body(text: &str) -> &str {
+        match text.find("]\n\n") {
+            Some(i) if text.starts_with('[') => &text[i + 3..],
+            _ => text,
+        }
+    }
+}
+
 /// Why queued messages were withdrawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,6 +149,11 @@ pub enum TranscriptKind {
         /// Set when orochi sent the message itself (not a user): what it is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice: Option<Notice>,
+        /// Set when another task's agent sent the message (`message_task`). `text` then starts
+        /// with a one-line header for the agent, up to and including the first `]\n\n`;
+        /// clients show [`FromTask::body`] under their own label instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_task: Option<FromTask>,
     },
     /// Assistant prose. Streaming deltas are coalesced by the daemon into one
     /// entry per assistant message; `partial` is true while it is still growing

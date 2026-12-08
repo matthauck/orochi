@@ -423,6 +423,7 @@ async fn transcript_append_upsert_list() {
                 attachments: vec![],
                 pasted: vec![],
                 notice: None,
+                from_task: None,
             },
         )
         .await
@@ -1130,6 +1131,7 @@ async fn delete_task_rows_removes_owned_data_and_keeps_history() {
                 attachments: vec![],
                 pasted: vec![],
                 notice: None,
+                from_task: None,
             },
         )
         .await

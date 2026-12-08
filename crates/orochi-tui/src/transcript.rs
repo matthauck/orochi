@@ -347,10 +347,26 @@ pub fn transcript_lines_with(
                 withdrawn,
                 steered,
                 attachments,
+                from_task,
                 ..
             } => {
                 in_run = false;
                 gap(&mut out, &mut last_blank);
+                // Another task's agent wrote it: say who, and show what it wrote (not the
+                // header orochi put in front for the agent).
+                let text = match from_task {
+                    Some(f) => {
+                        out.push(Line::from(vec![
+                            Span::styled("▎ ", th.accent),
+                            Span::styled(
+                                format!("↘ message from task “{}”", f.title),
+                                th.accent.add_modifier(Modifier::BOLD),
+                            ),
+                        ]));
+                        orochi_core::FromTask::body(text)
+                    }
+                    None => text.as_str(),
+                };
                 let note = if *withdrawn {
                     Some("withdrawn, back in your message box")
                 } else if *steered {
@@ -930,6 +946,7 @@ mod tests {
                 attachments: vec![],
                 pasted: vec![],
                 notice: Some(orochi_core::Notice::RestartPending),
+                from_task: None,
             },
         );
         let lines = transcript_lines(
@@ -951,6 +968,37 @@ mod tests {
             orochi_core::now(),
         ));
         assert!(out.contains("about to restart"), "{out}");
+    }
+
+    #[test]
+    fn messages_from_other_tasks_name_the_sender_without_the_header() {
+        let msg = e(
+            1,
+            TranscriptKind::UserMessage {
+                text: "[from task \"mid\" (01X), another orochi agent, not the user.]\n\nAPI ready"
+                    .into(),
+                queued: false,
+                withdrawn: false,
+                steered: false,
+                attachments: vec![],
+                pasted: vec![],
+                notice: None,
+                from_task: Some(orochi_core::FromTask {
+                    task_id: "01X".into(),
+                    title: "mid".into(),
+                }),
+            },
+        );
+        let out = text(&transcript_lines(
+            &[msg],
+            100,
+            false,
+            &none(),
+            orochi_core::now(),
+        ));
+        assert!(out.contains("↘ message from task “mid”"), "{out}");
+        assert!(out.contains("API ready"), "{out}");
+        assert!(!out.contains("[from task"), "{out}");
     }
 
     #[test]
@@ -978,6 +1026,7 @@ mod tests {
                     attachments: vec![],
                     pasted: vec![],
                     notice: None,
+                    from_task: None,
                 },
             ),
             e(
@@ -1109,6 +1158,7 @@ mod tests {
                     attachments: vec![],
                     pasted: vec![],
                     notice: None,
+                    from_task: None,
                 },
             ),
             e(
@@ -1191,6 +1241,7 @@ mod tests {
                     attachments: vec![],
                     pasted: vec![],
                     notice: None,
+                    from_task: None,
                 },
             ),
             e(

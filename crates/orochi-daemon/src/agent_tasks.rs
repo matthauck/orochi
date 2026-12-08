@@ -389,23 +389,19 @@ impl AppState {
     }
 }
 
-/// The system prompt section telling a session its own name and how to reach related tasks.
-pub(crate) fn peers_prompt(name: &str) -> String {
-    format!(
-        "Other orochi tasks (each its own Claude session) may work alongside you, some grouped \
+/// The system prompt section telling a session how to reach related tasks.
+pub(crate) const PEERS_PROMPT: &str =
+    "Other orochi tasks (each its own Claude session) may work alongside you, some grouped \
          with yours as parent, children or siblings. To find them, call the orochi `list_tasks` \
-         tool (by default your group: parent, siblings and children; `scope: \"all\"` for every \
-         task), which gives each task's id, title, repo, slot, status and Claude session id. To \
-         talk to one, call `message_task` with its id (or `parent`): orochi delivers the message \
-         even when that session is idle or stopped, and shows it in that task. When the user \
-         refers to another task in plain words (\"tell the CI task…\", \"ask my parent…\"), look \
-         it up with `list_tasks` and message it yourself instead of asking the user to relay. \
-         Messages you receive from another task start with `[from task` and come from an \
-         agent, not the user: weigh them like a colleague's request, and answer with \
-         `message_task` when one asks you something. Your own session is named `{name}` (what \
-         Claude's own ListAgents shows other sessions)."
-    )
-}
+     tool (by default your group: parent, siblings and children; `scope: \"all\"` for every \
+     task), which gives each task's id, title, repo, slot and status. To talk to one, call \
+     `message_task` with its id (or `parent`): orochi delivers the message even when that \
+     session is idle or stopped, and shows it in that task. When the user refers to another \
+     task in plain words (\"tell the CI task…\", \"ask my parent…\"), look it up with \
+     `list_tasks` and message it yourself instead of asking the user to relay. Messages you \
+     receive from another task start with `[from task` and come from an agent, not the user: \
+     weigh them like a colleague's request, and answer with `message_task` when one asks you \
+     something. Use these orochi tools for other tasks, not Claude's own SendMessage.";
 
 /// Which tasks `list_tasks` returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -597,16 +593,19 @@ impl AppState {
                 }
             )));
         }
-        let my_repo = self.store.get_repo(&me.repo_id).await?;
-        let from_name = orochi_core::peer_name(&my_repo.name, &me.id);
+        // Titles have no newlines, so the header ends at the first `]\n\n` (`FromTask::body`).
         let body = format!(
-            "[from task {:?} ({}, session `{from_name}`), another orochi agent, not the user. \
-             Reply with message_task and task_id `{}` if it asks you something.]\n\n{text}",
+            "[from task {:?} ({}), another orochi agent, not the user. Reply with message_task \
+             and task_id `{}` if it asks you something.]\n\n{text}",
             me.title,
             me.id.as_str(),
             me.id.as_str(),
         );
-        self.send_message_automated(&target.id, body).await?;
+        let from = orochi_core::FromTask {
+            task_id: me.id.clone(),
+            title: me.title.clone(),
+        };
+        self.send_task_message(&target.id, body, from).await?;
         self.audit(
             "task_messaged",
             Some(target.id.as_str()),
@@ -618,8 +617,11 @@ impl AppState {
             "title": target.title,
             "delivered": true,
             "message": format!(
-                "Delivered to task {:?}. Its answer, if any, arrives as a message from it.",
-                target.title
+                // Clients read the id back out of the tool result (`(task <id>)`).
+                "Delivered to task {:?} (task {}). Its answer, if any, arrives as a message from \
+                 it.",
+                target.title,
+                target.id.as_str()
             ),
         }))
     }

@@ -9,7 +9,7 @@
   import { emojiParts } from '../lib/emoji';
   import { displayParts, splitPasted } from '../lib/pastes';
   import { noticeLabel } from '../lib/drain';
-  import { decide, forkTask, killShell, openClaudeLogin, rewindTask, sendShellToComposer, openAgent, setTab, stopActivity, store, ui } from '../lib/app.svelte';
+  import { decide, forkTask, killShell, navigate, openClaudeLogin, rewindTask, sendShellToComposer, openAgent, setTab, stopActivity, store, ui } from '../lib/app.svelte';
   import { isPoint, isRewound, rewindSummary, rewindsOf, shownWithRewinds } from '../lib/rewind';
   import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { offerSignIn } from '../lib/claudeauth';
@@ -25,6 +25,7 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
+  import { agentMessageBody, isLongAgentMessage, isMessageTaskTool, messageTaskInput, messageTaskTarget } from '../lib/agentmsg';
   import { isSetStatusTool, statusCall, statusChip, type StatusChip } from '../lib/agentstatus';
   import { buildBlocks, resultsById, type Block } from '../lib/transcriptblocks';
   import { subagentEntries } from '../lib/subagents';
@@ -166,6 +167,26 @@
   </div>
 {/snippet}
 
+{#snippet taskLink(id: string | null, fallback: string)}
+  {@const t = id ? store.tasks[id] : undefined}
+  {#if id}<button type="button" class="tasklink" onclick={() => navigate({ kind: 'task', id, tab: 'transcript' })} title="Open this task">{t?.title ?? fallback}</button>{:else}<span class="mono">{fallback}</span>{/if}
+{/snippet}
+
+{#snippet agentMsg(key: number, dir: 'in' | 'out', id: string | null, fallback: string, body: string, ts: string, failed: string | null, pending: boolean)}
+  {@const long = isLongAgentMessage(body)}
+  {@const clamp = long && !expanded[key]}
+  <div class="amsg {dir}" class:err={failed !== null} class:run={pending} class:clamped={clamp}>
+    <div class="amhead">
+      <span class="amdir" aria-hidden="true">{dir === 'in' ? '↘' : '↗'}</span>
+      <span>{dir === 'in' ? 'Message from' : 'Message to'}</span> {@render taskLink(id, fallback)}
+      {#if failed !== null}<span class="rtag bad" title={failed}>not sent</span>{:else if pending}<span class="dim">sending…</span>{/if}
+      <time>{clockTime(ts)}</time>
+    </div>
+    <div class="md ambody">{@html renderMarkdown(body)}</div>
+    {#if long}<button type="button" class="more" aria-expanded={!clamp} onclick={() => (expanded[key] = !expanded[key])}>{clamp ? 'Show the whole message' : 'Show less'}</button>{/if}
+  </div>
+{/snippet}
+
 {#snippet statusLine(s: StatusChip, failed: string | null)}
   <div class="setstatus st-{s.status}" class:err={failed !== null} title={failed ?? (s.reason ? `${s.label}: ${s.reason}` : s.label)}>
     <i></i><span class="slabel">{s.label || 'status'}</span>{#if s.reason}<span class="sreason">{s.reason}</span>{/if}{#if failed !== null}<span class="sbad">failed</span>{/if}
@@ -262,6 +283,11 @@
       </div>
       <div class="cbody">{r.body}</div>
     </div>
+  {:else if b.kind === 'tool' && isMessageTaskTool(b.use.name)}
+    {@const m = messageTaskInput(b.use.input)}
+    {@const failed = b.result && !b.result.ok ? b.result.summary : null}
+    {@const to = b.result?.ok ? messageTaskTarget(b.result.summary) : null}
+    {@render agentMsg(b.use.seq, 'out',to ?? (store.tasks[m.to] ? m.to : null), m.to || 'another task', m.message, b.use.ts, failed, !b.result)}
   {:else if b.kind === 'tool' && isSetStatusTool(b.use.name)}
     {@render statusLine(statusCall(b.use.input), b.result && !b.result.ok ? b.result.summary : null)}
   {:else if b.kind === 'tool'}
@@ -294,6 +320,8 @@
         <button type="button" class="nhead" aria-expanded={!!noticeOpen[e.seq]} onclick={() => (noticeOpen[e.seq] = !noticeOpen[e.seq])} title={noticeOpen[e.seq] ? 'Hide the message' : 'Show the message orochi sent the agent'}><span class="caret" aria-hidden="true">{noticeOpen[e.seq] ? '▾' : '▸'}</span> ↻ {noticeLabel(e.notice)} · <time>{clockTime(e.ts)}</time></button>
         {#if noticeOpen[e.seq]}<div class="ntext">{e.text}</div>{/if}
       </div>
+    {:else if e.type === 'user_message' && e.from_task && !e.withdrawn}
+      {@render agentMsg(e.seq, 'in',e.from_task.task_id, e.from_task.title, agentMessageBody(e.text), e.ts, null, false)}
     {:else if e.type === 'user_message'}
       {@const parts = displayParts(e.text, e.pasted)}
       {@const long = typedLines(parts) > LONG_USER_LINES}
@@ -480,6 +508,23 @@
   .setstatus.st-blocked { color: var(--err); } .setstatus.st-blocked i { background: var(--err); }
   .creply { margin: 2px 0; padding: 4px 10px; border-left: 3px solid var(--accent); background: var(--bg-elev); border-radius: 0 var(--r) var(--r) 0; font-size: var(--fs-sm); }
   .creply.chain { margin-top: 0; }
+  /* A message between two tasks' agents: neither the user's bubble nor the agent's prose. */
+  .amsg { margin: 2px 0; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border); border-left: 3px solid var(--accent-2, var(--accent)); border-radius: 0 var(--r) var(--r) 0; background: var(--bg-elev); }
+  .amsg.in { border-left-style: double; border-left-width: 4px; }
+  .amsg.run { opacity: 0.75; }
+  .amsg.err { border-left-color: var(--err); }
+  .amhead { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; color: var(--fg-dim); font-size: var(--fs-xs); }
+  .amhead time { margin-left: auto; color: var(--fg-faint); }
+  .amdir { color: var(--accent); font-weight: 700; }
+  .tasklink { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .tasklink:hover { color: var(--fg-title); }
+  .ambody { margin-top: 2px; }
+  .amsg { position: relative; }
+  /* Long messages show their first few lines until expanded. */
+  .amsg.clamped .ambody { max-height: 7.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
+  .amsg .more { display: block; margin-top: var(--sp-1, 4px); padding: 2px 8px; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
+  .amsg .rtag { padding: 0 6px; border-radius: 9px; }
+  .amsg .rtag.bad { background: var(--err-soft); color: var(--err); }
   .creply.err { border-left-color: var(--err); }
   .creply .chead { color: var(--fg-dim); font-size: var(--fs-xs); }
   .creply .cbody { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }

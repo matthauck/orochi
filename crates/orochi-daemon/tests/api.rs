@@ -2869,7 +2869,19 @@ async fn agents_list_and_message_related_tasks() {
     assert_eq!(v["task_id"], top.as_str(), "{v}");
     e.wait_turns(&top, 2).await;
     let users = transcript_users(&e, &top).await;
-    let last = users.last().unwrap()["text"].as_str().unwrap().to_string();
+    let entry = users.last().unwrap();
+    assert_eq!(
+        entry["from_task"],
+        json!({"task_id": mid, "title": "mid"}),
+        "{entry}"
+    );
+    assert!(entry.get("notice").is_none(), "{entry}");
+    let last = entry["text"].as_str().unwrap().to_string();
+    assert_eq!(
+        orochi_core::FromTask::body(&last),
+        "the API is ready",
+        "{last}"
+    );
     assert!(last.starts_with("[from task \"mid\""), "{last}");
     assert!(
         last.contains(&mid) && last.ends_with("the API is ready"),

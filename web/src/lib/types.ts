@@ -178,6 +178,8 @@ export type TranscriptEntry = EntryBase &
         pasted?: Array<{ start: number; len: number }>;
         /** Set when orochi wrote the message to the agent itself: shown as one quiet line. */
         notice?: Notice;
+        /** Set when another task's agent sent it (`message_task`); `text` starts with a header for the agent. */
+        from_task?: { task_id: string; title: string };
       }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }

@@ -235,13 +235,13 @@ impl AppState {
         }
         // My rules for this repo (`.orochi/AGENTS.md`), read fresh at each start or resume.
         if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
-            // A predictable name, so other sessions (and `list_tasks`) know what to call it.
-            let name = orochi_core::peer_name(&repo.name, &task.id);
+            // A predictable name in Claude's own session lists (`list_tasks` reports it too);
+            // agents talk through `message_task`, so the prompt does not mention it.
+            spec.name = Some(orochi_core::peer_name(&repo.name, &task.id));
             if let Some(p) = spec.append_system_prompt.as_mut() {
                 p.push_str("\n\n");
-                p.push_str(&crate::agent_tasks::peers_prompt(&name));
+                p.push_str(crate::agent_tasks::PEERS_PROMPT);
             }
-            spec.name = Some(name);
             let rules = crate::agent_rules::read_rules(&repo).await;
             if let (Some(sec), Some(p)) = (
                 crate::agent_rules::prompt_section(&rules),
@@ -498,7 +498,7 @@ impl AppState {
         self.note_overage_consent(task_id).await;
         let shown = Shown {
             pasted,
-            notice: None,
+            ..Shown::default()
         };
         self.send_message_inner(task_id, text, steer, attachment_ids, shown, false)
             .await
@@ -528,6 +528,23 @@ impl AppState {
         text: String,
     ) -> ApiResult<(bool, TranscriptEntry)> {
         self.send_message_inner(task_id, text, true, &[], Shown::default(), true)
+            .await
+    }
+
+    /// A message from another task's agent (`message_task`): delivered like
+    /// [`send_message_automated`](Self::send_message_automated), its transcript entry naming
+    /// the sender so clients show it as such.
+    pub async fn send_task_message(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        text: String,
+        from: orochi_core::FromTask,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        let shown = Shown {
+            from_task: Some(from),
+            ..Shown::default()
+        };
+        self.send_message_inner(task_id, text, true, &[], shown, true)
             .await
     }
 
@@ -648,6 +665,7 @@ impl AppState {
                     attachments: att_refs,
                     pasted: shown.pasted,
                     notice: shown.notice,
+                    from_task: shown.from_task.clone(),
                 },
             )
             .await?;
@@ -741,6 +759,7 @@ impl AppState {
                     attachments,
                     pasted: shown.pasted,
                     notice: shown.notice,
+                    from_task: shown.from_task.clone(),
                 },
             )
             .await?;
@@ -1506,6 +1525,8 @@ struct Shown {
     pasted: Vec<orochi_core::TextSpan>,
     /// Set when orochi wrote the message itself.
     notice: Option<orochi_core::Notice>,
+    /// Set when another task's agent sent it (`message_task`).
+    from_task: Option<orochi_core::FromTask>,
 }
 
 /// Sent to an agent whose turn a daemon restart cut off (after a clean shutdown).

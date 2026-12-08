@@ -443,6 +443,8 @@ export function createMockApi(): Api {
   put('T2', { type: 'user_message', text: "orochi is about to restart, which will kill this session's subagents and background jobs. Do not start new subagents or background jobs. Let the ones already running finish, then wrap up at a good stopping point and end your turn; you will be told to continue after the restart.", queued: false, steered: true, notice: 'restart_pending' }, ago(700));
   put('T2', { type: 'system', level: 'info', text: 'daemon restarted while a turn was in progress; resuming the turn' }, ago(650));
   put('T2', { type: 'user_message', text: 'The orochi daemon restarted while you were working, which interrupted your turn. Continue where you left off; check the state of anything you were in the middle of (a command, a push) before redoing it.', queued: false, notice: 'restarted' }, ago(650));
+  // Another task's agent wrote to this one (`message_task`); T3 shows the sending side.
+  put('T2', { type: 'user_message', text: '[from task "Refactor config loader" (T3), another orochi agent, not the user. Reply with message_task and task_id `T3` if it asks you something.]\n\n`load()` now returns `Result<Config, ConfigError>`. Your client reads `retry.max_attempts` from it: handle the error instead of unwrapping.\n\nWhat changed:\n- a missing file is `ConfigError::NotFound`\n- bad TOML is `ConfigError::Parse` with the line\n- `retry.max_attempts` defaults to 3 when absent\n\nI have not touched `src/http/`; that part is yours.', queued: false, steered: true, from_task: { task_id: 'T3', title: 'Refactor config loader' } }, ago(320));
   put('T2', { type: 'assistant_text', message_id: 'm2', text: 'I added `retryWithBackoff` and wired it into `request()`. Now I want to run the unit tests to confirm the timing behavior.\n\n- jitter is full-jitter, capped at 8s\n- `Retry-After` is respected when present', partial: false }, ago(300));
   const p: PendingPermission = { id: 'P1', task_id: 'T2', session_id: 'SES-T2', tool: 'Bash', input: { command: 'npm test -- --run src/http/client.test.ts', description: 'Run HTTP client tests' }, requested_at: ago(240) };
   perms.P1 = p;
@@ -458,6 +460,8 @@ export function createMockApi(): Api {
     put('T3', { type: 'tool_use', tool_use_id: 'tplan', name: 'ExitPlanMode', input: { plan } }, ago(2985));
     put('T3', { type: 'permission_prompt', permission_id: 'PPLAN', tool: 'ExitPlanMode', input: { plan }, decision: 'allow' }, ago(2984));
     put('T3', { type: 'tool_result', tool_use_id: 'tplan', ok: true, summary: 'User has approved your plan.' }, ago(2950));
+    put('T3', { type: 'tool_use', tool_use_id: 'tmsg', name: 'mcp__orochi__message_task', input: { task_id: 'T2', message: '`load()` now returns `Result<Config, ConfigError>`. Your client reads `retry.max_attempts` from it: handle the error instead of unwrapping.' } }, ago(2940));
+    put('T3', { type: 'tool_result', tool_use_id: 'tmsg', ok: true, summary: 'Delivered to task "Add retry with backoff to HTTP client" (task T2). Its answer, if any, arrives as a message from it.' }, ago(2939));
   }
   put('T3', { type: 'tool_use', tool_use_id: 'tc1', name: 'Edit', input: { file_path: 'src/config/loader.rs', old_string: '', new_string: 'pub fn load(...)' } }, ago(2900));
   put('T3', { type: 'tool_result', tool_use_id: 'tc1', ok: true, summary: 'Created src/config/loader.rs' }, ago(2899));
