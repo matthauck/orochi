@@ -222,19 +222,40 @@ export function findLabel(query: string, index: number, count: number, o: { capp
 type HighlightRegistry = { set(name: string, h: unknown): void; delete(name: string): void };
 const registry = (): HighlightRegistry | null => (globalThis as unknown as { CSS?: { highlights?: HighlightRegistry } }).CSS?.highlights ?? null;
 
+type HighlightLike = { clear(): void; add(r: Range): void };
+
+// One Highlight object per name, refilled in place. WebKit (the macOS / iOS apps' WKWebView) does not repaint the old
+// ranges when a highlight is replaced in or deleted from the registry, so matches stayed painted after the find bar
+// closed. `clear()` on the Highlight itself repaints them.
+const painted = new Map<string, HighlightLike>();
+
+function fill(reg: HighlightRegistry, name: string, ranges: Range[]) {
+  let h = painted.get(name);
+  if (!h) {
+    const HL = (globalThis as unknown as { Highlight?: new (...r: Range[]) => HighlightLike }).Highlight;
+    if (!HL) return;
+    h = new HL();
+    painted.set(name, h);
+  }
+  h.clear();
+  for (const r of ranges) h.add(r);
+  reg.set(name, h);
+}
+
 /** Replace the painted highlights: every match, and the current one distinctly. */
 export function setFindPaint(all: Range[], cur: Range[]) {
   const reg = registry();
-  const HL = (globalThis as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
-  if (!reg || !HL) return;
-  reg.set('find', new HL(...all));
-  reg.set('find-cur', new HL(...cur));
+  if (!reg) return;
+  fill(reg, 'find', all);
+  fill(reg, 'find-cur', cur);
 }
 
 export function clearFindPaint() {
-  const r = registry();
-  r?.delete('find');
-  r?.delete('find-cur');
+  const reg = registry();
+  for (const [name, h] of painted) {
+    h.clear();
+    reg?.delete(name);
+  }
 }
 
 /** Range over characters [start, end) of a code cell's text, skipping the +/- sign column. */
