@@ -3,10 +3,9 @@ version: 2
 # Per ecosystem: minor and patch bumps share one PR, and every major bump gets its own
 # PR (majors match no group), so one breaking upgrade never holds up the routine ones or
 # the other majors. Security updates get their own group.
-# CI (dependabot-merge job) squash-merges the *-minor-patch group PRs once they pass, keyed on
-# those group names; majors and security PRs wait for review.
-# The PR limit is raised from the default 5 so majors left open for review don't stop
-# new PRs from being opened.
+# CI (dependabot-merge job) squash-merges every Dependabot PR once it passes; a failing
+# one stays open for a human. The PR limit is raised from the default 5 so failing PRs
+# left open don't stop new ones from being opened.
 updates:
   - package-ecosystem: cargo
     directory: /

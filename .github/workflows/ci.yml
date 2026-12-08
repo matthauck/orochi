@@ -63,19 +63,13 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # Land Dependabot's minor/patch group PRs (the *-minor-patch groups in dependabot.yml) once
-  # both jobs above pass. GitHub's own auto-merge needs branch protection, which this private
-  # repo's plan lacks, so this merges directly. Keyed on the group branch rather than
-  # fetch-metadata's update-type: that is plain semver and calls 0.6 -> 0.7 "minor", while
-  # Dependabot's grouping follows Cargo, where it is breaking and gets its own PR.
-  # Majors and security PRs are left for a human.
+  # Land any Dependabot PR once both jobs above pass: green CI is the bar, majors included.
+  # GitHub's own auto-merge needs branch protection, which this private repo's plan lacks,
+  # so this merges directly.
   dependabot-merge:
     name: Dependabot auto-merge
     needs: [service, web]
-    if: >-
-      github.event_name == 'pull_request'
-      && github.event.pull_request.user.login == 'dependabot[bot]'
-      && contains(github.head_ref, '-minor-patch-')
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: write
