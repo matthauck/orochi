@@ -8,6 +8,8 @@
 //! `spawn_task` starts another task in the session's repo, or another repo orochi manages
 //! (`POST /internal/spawn-task`); it
 //! is not pre-allowed, so each call asks the user.
+//! `list_tasks` lists the tasks related to the session's (`POST /internal/list-tasks`) and
+//! `message_task` sends one of them a message (`POST /internal/message-task`).
 //! `todo_write` keeps the agent's task list (headless Claude sessions have no TodoWrite). It
 //! only checks and acknowledges the list: clients read it from the call in the transcript.
 
@@ -52,6 +54,14 @@ pub trait Approver: Send + Sync {
     /// Group a task of the session's repo under another: `args` = `{task_id?, parent?}`.
     async fn set_parent(&self, _args: Value) -> Result<Value, String> {
         Err("set_parent is not available here".into())
+    }
+    /// The tasks related to the session's: `args` = `{scope?, include_done?}`.
+    async fn list_tasks(&self, _args: Value) -> Result<Value, String> {
+        Err("list_tasks is not available here".into())
+    }
+    /// Message another task's agent: `args` = `{task_id, message}`.
+    async fn message_task(&self, _args: Value) -> Result<Value, String> {
+        Err("message_task is not available here".into())
     }
 }
 
@@ -98,7 +108,7 @@ pub const SPAWN_TASK_TOOL: &str = "spawn_task";
 fn spawn_task_schema() -> Value {
     json!({
         "name": SPAWN_TASK_TOOL,
-        "description": "Start a new, separate orochi task (its own Claude session) in this repository, or in another repository orochi manages (`repo`), for independent work that runs in parallel with you. This is not a subagent: unlike your Agent tool, nothing comes back to you. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot message it, wait for it or read its results afterwards. So use it only for work that stands on its own and that you do not need to continue yours (for research or a part of your own work whose result you need, use a subagent instead), and only when the user asks you to hand work off or split it up. Make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode, and the user's task list shows it grouped under your task unless `child` is false (for work unrelated to yours). Pass `repo` only when the work belongs in another repository; an unknown name is refused with the list of repositories orochi has. The user is asked to approve each call. Returns the new task's id and title.",
+        "description": "Start a new, separate orochi task (its own Claude session) in this repository, or in another repository orochi manages (`repo`), for independent work that runs in parallel with you. This is not a subagent: unlike your Agent tool, nothing comes back to you on its own. The new task gets `prompt` as its first message and runs on its own: it reports to the user, not to you, and you cannot wait for it; you can send it messages with message_task, and it can message you. So use it only for work that stands on its own and that you do not need to continue yours (for research or a part of your own work whose result you need, use a subagent instead), and only when the user asks you to hand work off or split it up. Make the prompt self-contained (goal, relevant files, constraints, what done looks like). It runs with your permission mode, and the user's task list shows it grouped under your task unless `child` is false (for work unrelated to yours). Pass `repo` only when the work belongs in another repository; an unknown name is refused with the list of repositories orochi has. The user is asked to approve each call. Returns the new task's id, title and session name.",
         "inputSchema": {"type": "object", "properties": {
             "prompt": {"type": "string", "description": "The new task's first message: complete instructions, since it does not see this conversation"},
             "repo": {"type": "string", "description": "The repository to start it in: `owner/name`, its short name or its orochi repo id (default: this task's repository)"},
@@ -132,11 +142,40 @@ pub const SET_PARENT_TOOL: &str = "set_parent";
 fn set_parent_schema() -> Value {
     json!({
         "name": SET_PARENT_TOOL,
-        "description": "Group an orochi task of this repository under another in the user's task list, or move it back to the top level. Grouping is only for the user's overview: it does not let tasks message each other. Tasks started with spawn_task are already grouped under their starter. Use it when the user asks, or to put a task you started without `child` under yours.",
+        "description": "Group an orochi task of this repository under another in the user's task list, or move it back to the top level. Grouping sets what list_tasks calls your parent, children and siblings. Tasks started with spawn_task are already grouped under their starter. Use it when the user asks, or to put a task you started without `child` under yours.",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task to move (default: your own task)"},
             "parent": {"type": ["string", "null"], "description": "The task to group it under: a task id, or `me` for your own task; omit or null for the top level"}
         }}
+    })
+}
+
+/// MCP tool name for listing related tasks (pre-allowed: it only reads orochi's task list).
+pub const LIST_TASKS_TOOL: &str = "list_tasks";
+
+fn list_tasks_schema() -> Value {
+    json!({
+        "name": LIST_TASKS_TOOL,
+        "description": "List other orochi tasks (each its own Claude session) so you can talk to them with message_task. By default your group: your parent, siblings, children and the rest of the tree yours is in. Each entry has `task_id`, `title`, `relation` to you (`you`, `parent`, `child`, `sibling`, `ancestor`, `descendant`, `relative`, `unrelated`), `repo`, `slot`, `branch`, `pr_number`, `status`, `running` (its Claude process is up), `peer_name` (the name Claude's own ListAgents / SendMessage use for it while it runs) and `claude_session_id`. Use it whenever the user refers to another task in words (\"the CI task\", \"my parent\", \"the web one\") to find which they mean.",
+        "inputSchema": {"type": "object", "properties": {
+            "scope": {"type": "string", "enum": ["family", "parent", "children", "all"], "description": "`family` (default): your whole group; `parent`: only your parent; `children`: tasks under yours; `all`: every task that is not archived, in every repo"},
+            "include_done": {"type": "boolean", "description": "Include tasks the user marked done (default false)"}
+        }}
+    })
+}
+
+/// MCP tool name for messaging another task (pre-allowed: the recipient keeps its own
+/// permissions, and the user sees the message in that task).
+pub const MESSAGE_TASK_TOOL: &str = "message_task";
+
+fn message_task_schema() -> Value {
+    json!({
+        "name": MESSAGE_TASK_TOOL,
+        "description": "Send a message to another orochi task's agent (find it with list_tasks). orochi delivers it even when that session is idle or stopped: a working agent gets it at its next tool call, an idle one starts a turn. The recipient sees it labelled as from your task, with your task id to reply to, and the user sees it in that task. Nothing comes back from this call: an answer arrives later as a message from that task. Make the message self-contained (the other agent does not see your conversation). Use it to hand over information, ask a question or coordinate work; do not send acknowledgements or thanks, which only start another turn over there.",
+        "inputSchema": {"type": "object", "properties": {
+            "task_id": {"type": "string", "description": "The task's id (from list_tasks or spawn_task), its peer_name, or `parent`"},
+            "message": {"type": "string", "description": "The message, in plain words"}
+        }, "required": ["task_id", "message"]}
     })
 }
 
@@ -289,6 +328,8 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(spawn_task_schema());
             tools.push(archive_task_schema());
             tools.push(set_parent_schema());
+            tools.push(list_tasks_schema());
+            tools.push(message_task_schema());
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -436,6 +477,34 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     }
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("task not moved: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == LIST_TASKS_TOOL || name == MESSAGE_TASK_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let result = if name == LIST_TASKS_TOOL {
+                    match approver.list_tasks(args).await {
+                        // The whole listing: the agent picks fields out of it.
+                        Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
+                        Err(e) => json!({"isError": true,
+                            "content": [{"type": "text", "text": format!("tasks not listed: {e}")}]}),
+                    }
+                } else {
+                    match approver.message_task(args).await {
+                        Ok(v) => {
+                            let text = v
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .map_or_else(|| v.to_string(), str::to_string);
+                            json!({"content": [{"type": "text", "text": text}]})
+                        }
+                        Err(e) => json!({"isError": true,
+                            "content": [{"type": "text", "text": format!("message not sent: {e}")}]}),
+                    }
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -674,6 +743,26 @@ impl Approver for HttpApprover {
         };
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/set-parent", Value::Object(body))
+            .await
+    }
+
+    async fn list_tasks(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/list-tasks", Value::Object(body))
+            .await
+    }
+
+    async fn message_task(&self, args: Value) -> Result<Value, String> {
+        let mut body = match args {
+            Value::Object(o) => o,
+            _ => return Err("arguments must be an object".into()),
+        };
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/message-task", Value::Object(body))
             .await
     }
 }
@@ -1269,7 +1358,9 @@ mod tests {
                 "set_repo_rules",
                 "spawn_task",
                 "archive_task",
-                "set_parent"
+                "set_parent",
+                "list_tasks",
+                "message_task"
             ]
         );
         assert_eq!(tools[0]["name"], "approve");

@@ -1,5 +1,5 @@
 //! `spawn_task` (MCP tool, `POST /internal/spawn-task`): an agent starts another orochi task in
-//! its own repo, or in another repo orochi manages (`repo`: an id, `owner/name` or name). The new task is independent once started (no messaging back): it shows up in
+//! its own repo, or in another repo orochi manages (`repo`: an id, `owner/name` or name). The new task is independent once started: it shows up in
 //! the task list grouped under the task that started it (unless `child: false`), with a
 //! transcript note naming that task. `set_parent` regroups tasks ([`crate::task_tree`]). It runs with the caller's permission mode, so an agent cannot start a task
 //! more permissive than itself; the tool is not pre-allowed, so each call asks the user.
@@ -10,13 +10,22 @@
 //! can skip it; the MCP tool is pre-allowed in Claude so that this is the only prompt. A plain
 //! archive refuses a task with unsaved work up front; `force` discards that work and asks under
 //! a name of its own ([`FORCE_ARCHIVE_PERMISSION`]).
+//!
+//! `list_tasks` (MCP tool, `POST /internal/list-tasks`) and `message_task` (`POST
+//! /internal/message-task`) let agents find and talk to each other without the user relaying:
+//! the list names each task's relation to the caller, its repo, slot, status, Claude session id
+//! and the name its Claude session goes by ([`orochi_core::peer_name`], for Claude's own
+//! `SendMessage`); `message_task` delivers through orochi like a rule's message (steered into a
+//! running turn, else starting one, resuming the session if it had exited), labelled as coming
+//! from the other task. Neither asks the user: one agent can only ask another, which still asks
+//! the user for anything its own permission mode does not allow.
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::tasks::CreateTask;
 use crate::TaskSettingsInput;
 use orochi_core::transcript::SystemLevel;
-use orochi_core::{Decision, Repo, SessionId, TaskId, TaskKind};
+use orochi_core::{Decision, Repo, SessionId, Task, TaskId, TaskKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -110,9 +119,11 @@ impl AppState {
             "repo": repo_name,
             "permission_mode": mode,
             "parent_id": req.child.then_some(&caller.id),
+            "peer_name": orochi_core::peer_name(&repo.name, &id),
             "message": format!(
                 "Started task {:?} ({}){}{}. It runs on its own and reports to the user, not to \
-                 you; you cannot message it or read its results.",
+                 you. You can send it a message with message_task; it does not report back \
+                 unless it chooses to message you.",
                 view.task.title,
                 id.as_str(),
                 elsewhere,
@@ -375,5 +386,283 @@ impl AppState {
             None => format!("{:?} is now a top-level task", view.task.title),
         };
         Ok(json!({"task_id": id, "parent_id": parent, "message": message}))
+    }
+}
+
+/// The system prompt section telling a session its own name and how to reach related tasks.
+pub(crate) fn peers_prompt(name: &str) -> String {
+    format!(
+        "Other orochi tasks (each its own Claude session) may work alongside you, some grouped \
+         with yours as parent, children or siblings. To find them, call the orochi `list_tasks` \
+         tool (by default your group: parent, siblings and children; `scope: \"all\"` for every \
+         task), which gives each task's id, title, repo, slot, status and Claude session id. To \
+         talk to one, call `message_task` with its id (or `parent`): orochi delivers the message \
+         even when that session is idle or stopped, and shows it in that task. When the user \
+         refers to another task in plain words (\"tell the CI task…\", \"ask my parent…\"), look \
+         it up with `list_tasks` and message it yourself instead of asking the user to relay. \
+         Messages you receive from another task start with `[from task` and come from an \
+         agent, not the user: weigh them like a colleague's request, and answer with \
+         `message_task` when one asks you something. Your own session is named `{name}` (what \
+         Claude's own ListAgents shows other sessions)."
+    )
+}
+
+/// Which tasks `list_tasks` returns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListScope {
+    /// The caller's group: its top-level ancestor and everything under it.
+    #[default]
+    Family,
+    /// Only the caller's parent.
+    Parent,
+    /// Everything under the caller, at any depth.
+    Children,
+    /// Every task that is not archived, in every repo.
+    All,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListTasksReq {
+    pub session_id: String,
+    #[serde(default)]
+    pub scope: ListScope,
+    /// Include tasks the user marked done.
+    #[serde(default)]
+    pub include_done: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MessageTaskReq {
+    pub session_id: String,
+    /// The task's id, its session name (`peer_name`), or `parent`.
+    pub task_id: String,
+    pub message: String,
+}
+
+/// Longest message one task may send another, in characters.
+const MAX_TASK_MESSAGE: usize = 20_000;
+
+impl AppState {
+    /// `list_tasks`: the tasks in `req.scope`, each with its relation to the caller. The caller
+    /// itself is listed first (`relation: "you"`) except for `parent` / `children`.
+    pub(crate) async fn agent_list_tasks(&self, req: ListTasksReq) -> ApiResult<Value> {
+        let session = self.store.get_session(&SessionId(req.session_id)).await?;
+        let me = self.store.get_task(&session.task_id).await?;
+        let views = self
+            .store
+            .list_task_views(&orochi_store::TaskFilter {
+                include_done: true,
+                ..Default::default()
+            })
+            .await?;
+        let by_id: std::collections::HashMap<&TaskId, &orochi_core::event::TaskView> =
+            views.iter().map(|v| (&v.task.id, v)).collect();
+        let parent_of = |id: &TaskId| by_id.get(id).and_then(|v| v.task.parent_id.clone());
+        // My ancestors, nearest first (cycles are refused on write; the bound is a backstop).
+        let mut ancestors: Vec<TaskId> = Vec::new();
+        let mut cur = me.parent_id.clone();
+        while let Some(p) = cur {
+            if ancestors.contains(&p) || ancestors.len() > 64 {
+                break;
+            }
+            cur = parent_of(&p);
+            ancestors.push(p);
+        }
+        let under = |id: &TaskId, root: &TaskId| -> bool {
+            let mut cur = parent_of(id);
+            for _ in 0..64 {
+                match cur {
+                    Some(p) if &p == root => return true,
+                    Some(p) => cur = parent_of(&p),
+                    None => return false,
+                }
+            }
+            false
+        };
+        let root = ancestors.last().cloned().unwrap_or_else(|| me.id.clone());
+        let relation = |v: &orochi_core::event::TaskView| -> &'static str {
+            let t = &v.task;
+            if t.id == me.id {
+                "you"
+            } else if me.parent_id.as_ref() == Some(&t.id) {
+                "parent"
+            } else if t.parent_id.as_ref() == Some(&me.id) {
+                "child"
+            } else if t.parent_id.is_some() && t.parent_id == me.parent_id {
+                "sibling"
+            } else if ancestors.contains(&t.id) {
+                "ancestor"
+            } else if under(&t.id, &me.id) {
+                "descendant"
+            } else if under(&t.id, &root) {
+                "relative"
+            } else {
+                "unrelated"
+            }
+        };
+        let mut out = Vec::new();
+        for v in &views {
+            let rel = relation(v);
+            let keep = match req.scope {
+                ListScope::Family => rel != "unrelated",
+                ListScope::Parent => rel == "parent",
+                ListScope::Children => matches!(rel, "child" | "descendant"),
+                ListScope::All => true,
+            };
+            if !keep || (v.task.done_at.is_some() && !req.include_done && rel != "you") {
+                continue;
+            }
+            let repo = v.repo_name.clone().unwrap_or_default();
+            let claude_session_id = self
+                .store
+                .latest_session_for_task(&v.task.id)
+                .await?
+                .and_then(|s| s.harness_session_id);
+            out.push(json!({
+                "task_id": v.task.id,
+                "title": v.task.title,
+                "relation": rel,
+                "parent_id": v.task.parent_id,
+                "repo": repo,
+                "slot": v.slot_name,
+                "branch": v.task.branch,
+                "pr_number": v.task.pr_number,
+                "status": v.status.label(),
+                "status_reason": v.agent_status_reason,
+                "running": self.session_handle(&v.task.id).is_some(),
+                "peer_name": orochi_core::peer_name(&repo, &v.task.id),
+                "claude_session_id": claude_session_id,
+            }));
+        }
+        let rank = |rel: &str| match rel {
+            "you" => 0,
+            "parent" => 1,
+            "ancestor" => 2,
+            "child" => 3,
+            "descendant" => 4,
+            "sibling" => 5,
+            "relative" => 6,
+            _ => 7,
+        };
+        out.sort_by_key(|t| rank(t["relation"].as_str().unwrap_or("")));
+        let message = if out.iter().all(|t| t["relation"] == "you") {
+            match req.scope {
+                ListScope::Family => {
+                    "No other task is grouped with yours; `scope: \"all\"` lists every task."
+                }
+                ListScope::Parent => "Your task is not grouped under another.",
+                ListScope::Children => "No task is grouped under yours.",
+                ListScope::All => "There are no other tasks.",
+            }
+        } else {
+            "Message a task with message_task and its task_id."
+        };
+        Ok(json!({"tasks": out, "message": message}))
+    }
+
+    /// `message_task`: deliver `req.message` to another task's agent, labelled as coming from
+    /// the caller. Steered into a running turn; otherwise it starts a turn (resuming the
+    /// session when it had exited).
+    pub(crate) async fn agent_message_task(
+        self: &Arc<Self>,
+        req: MessageTaskReq,
+    ) -> ApiResult<Value> {
+        let text = req.message.trim();
+        if text.is_empty() {
+            return Err(ApiError::BadRequest("message must not be empty".into()));
+        }
+        if text.chars().count() > MAX_TASK_MESSAGE {
+            return Err(ApiError::BadRequest(format!(
+                "message is longer than {MAX_TASK_MESSAGE} characters; put long content in a \
+                 file and send its path"
+            )));
+        }
+        let session = self.store.get_session(&SessionId(req.session_id)).await?;
+        let me = self.store.get_task(&session.task_id).await?;
+        let target = self.resolve_task_ref(&me, req.task_id.trim()).await?;
+        if target.id == me.id {
+            return Err(ApiError::BadRequest(
+                "that is your own task; message another one".into(),
+            ));
+        }
+        if target.archived_at.is_some() || target.done_at.is_some() {
+            return Err(ApiError::Conflict(format!(
+                "task {:?} is {}; it takes no messages",
+                target.title,
+                if target.archived_at.is_some() {
+                    "archived"
+                } else {
+                    "done"
+                }
+            )));
+        }
+        let my_repo = self.store.get_repo(&me.repo_id).await?;
+        let from_name = orochi_core::peer_name(&my_repo.name, &me.id);
+        let body = format!(
+            "[from task {:?} ({}, session `{from_name}`), another orochi agent, not the user. \
+             Reply with message_task and task_id `{}` if it asks you something.]\n\n{text}",
+            me.title,
+            me.id.as_str(),
+            me.id.as_str(),
+        );
+        self.send_message_automated(&target.id, body).await?;
+        self.audit(
+            "task_messaged",
+            Some(target.id.as_str()),
+            json!({"by_task": me.id, "chars": text.chars().count()}),
+        )
+        .await;
+        Ok(json!({
+            "task_id": target.id,
+            "title": target.title,
+            "delivered": true,
+            "message": format!(
+                "Delivered to task {:?}. Its answer, if any, arrives as a message from it.",
+                target.title
+            ),
+        }))
+    }
+
+    /// A task an agent names: its id, `parent` / `me`, or the name its Claude session goes by
+    /// (`peer_name`). `404` when there is none.
+    async fn resolve_task_ref(&self, me: &Task, raw: &str) -> ApiResult<Task> {
+        let missing = || ApiError::NotFound(format!("no task {raw:?}; list_tasks shows them"));
+        match raw {
+            "" => return Err(ApiError::BadRequest("task_id is required".into())),
+            "me" | "self" => return Ok(me.clone()),
+            "parent" => {
+                let Some(p) = &me.parent_id else {
+                    return Err(ApiError::NotFound(
+                        "your task is not grouped under another".into(),
+                    ));
+                };
+                return Ok(self.store.get_task(p).await?);
+            }
+            _ => {}
+        }
+        match self.store.get_task(&TaskId(raw.to_string())).await {
+            Ok(t) => return Ok(t),
+            Err(orochi_store::StoreError::NotFound(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let want = raw.to_ascii_lowercase();
+        let repos = self.store.list_repos().await?;
+        let tasks = self
+            .store
+            .list_tasks(&orochi_store::TaskFilter {
+                include_done: true,
+                ..Default::default()
+            })
+            .await?;
+        tasks
+            .into_iter()
+            .find(|t| {
+                repos
+                    .iter()
+                    .find(|r| r.id == t.repo_id)
+                    .is_some_and(|r| orochi_core::peer_name(&r.name, &t.id) == want)
+            })
+            .ok_or_else(missing)
     }
 }

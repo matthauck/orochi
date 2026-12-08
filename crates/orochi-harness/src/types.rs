@@ -66,6 +66,9 @@ pub struct SessionSpec {
     /// message `uuid`, see [`HarnessEvent::Checkpoint`]; `--resume-session-at`). Only valid
     /// together with `fork_session`, so the original session stays intact.
     pub resume_at: Option<String>,
+    /// `--name`: the session's display name, which is also the name other Claude sessions on
+    /// this machine address it by (`ListAgents` / `SendMessage`). `None` = claude's own pick.
+    pub name: Option<String>,
 }
 
 impl SessionSpec {
@@ -84,6 +87,7 @@ impl SessionSpec {
             add_dirs: Vec::new(),
             fork_session: false,
             resume_at: None,
+            name: None,
         }
     }
 }

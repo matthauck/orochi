@@ -20,6 +20,7 @@ fn claude_args_for_interactive_mode() {
     spec.append_system_prompt = Some("be brief".into());
     spec.permission_mode = "plan".into();
     spec.effort = Some("max".into());
+    spec.name = Some("orochi-k3v9qz".into());
     let a = adapter();
     let has = |args: &[String], w: &[&str]| args.windows(w.len()).any(|x| x == w);
 
@@ -38,6 +39,7 @@ fn claude_args_for_interactive_mode() {
     assert!(has(&fresh, &["--mcp-config", "/run/s.mcp.json"]));
     assert!(has(&fresh, &["--model", "haiku"]));
     assert!(has(&fresh, &["--effort", "max"]));
+    assert!(has(&fresh, &["--name", "orochi-k3v9qz"]));
     let prompt_file = std::env::temp_dir()
         .join("orochi-harness")
         .join("sess1.system-prompt.md");

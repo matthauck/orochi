@@ -2776,6 +2776,139 @@ async fn an_agent_spawns_a_task_in_another_repo() {
 }
 
 #[tokio::test]
+async fn agents_list_and_message_related_tasks() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let id_of = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let top = id_of(&e.new_task(&rid, "top").await);
+    let mid = id_of(&e.new_task(&rid, "mid").await);
+    let leaf = id_of(&e.new_task(&rid, "leaf").await);
+    let sib = id_of(&e.new_task(&rid, "sib").await);
+    let other = id_of(&e.new_task(&rid, "other").await);
+    for t in [&top, &mid, &leaf, &sib, &other] {
+        e.wait_turns(t, 1).await;
+    }
+    patch_task(&e, &mid, json!({"parent_id": top})).await;
+    patch_task(&e, &sib, json!({"parent_id": top})).await;
+    patch_task(&e, &leaf, json!({"parent_id": mid})).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(mid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let call = |path: &'static str, body: Value| {
+        let mut body = body;
+        body["session_id"] = json!(session.id);
+        let req = e
+            .http
+            .post(format!("{}{path}", e.base))
+            .bearer_auth(e.state.agent_token())
+            .json(&body);
+        async move {
+            let r = req.send().await.unwrap();
+            let st = r.status().as_u16();
+            (st, r.json::<Value>().await.unwrap())
+        }
+    };
+    let rel = |v: &Value| -> Vec<(String, String)> {
+        v["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["task_id"].as_str().unwrap().to_string(),
+                    t["relation"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+
+    // The default scope is the caller's group, the caller first.
+    let (st, v) = call("/internal/list-tasks", json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    let got = rel(&v);
+    assert_eq!(got[0], (mid.clone(), "you".into()), "{v}");
+    for want in [
+        (top.clone(), "parent"),
+        (leaf.clone(), "child"),
+        (sib.clone(), "sibling"),
+    ] {
+        assert!(got.contains(&(want.0, want.1.into())), "{v}");
+    }
+    assert!(!got.iter().any(|(id, _)| *id == other), "{v}");
+    let me = &v["tasks"][0];
+    assert_eq!(me["repo"], repo["repo"]["name"], "{me}");
+    assert!(me["slot"].is_string(), "{me}");
+    assert!(me["claude_session_id"].is_string(), "{me}");
+    let peer = me["peer_name"].as_str().unwrap();
+    assert_eq!(
+        peer,
+        orochi_core::peer_name(repo["repo"]["name"].as_str().unwrap(), &TaskId(mid.clone()))
+    );
+
+    let (_, v) = call("/internal/list-tasks", json!({"scope": "parent"})).await;
+    assert_eq!(rel(&v), vec![(top.clone(), "parent".to_string())], "{v}");
+    let (_, v) = call("/internal/list-tasks", json!({"scope": "children"})).await;
+    assert_eq!(rel(&v), vec![(leaf.clone(), "child".to_string())], "{v}");
+    let (_, v) = call("/internal/list-tasks", json!({"scope": "all"})).await;
+    assert!(
+        rel(&v).contains(&(other.clone(), "unrelated".into())),
+        "{v}"
+    );
+
+    // A message reaches the parent, labelled as from the caller, and starts a turn there.
+    let (st, v) = call(
+        "/internal/message-task",
+        json!({"task_id": "parent", "message": "the API is ready"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["task_id"], top.as_str(), "{v}");
+    e.wait_turns(&top, 2).await;
+    let users = transcript_users(&e, &top).await;
+    let last = users.last().unwrap()["text"].as_str().unwrap().to_string();
+    assert!(last.starts_with("[from task \"mid\""), "{last}");
+    assert!(
+        last.contains(&mid) && last.ends_with("the API is ready"),
+        "{last}"
+    );
+
+    // By session name too; never to itself, an unknown task or with nothing to say.
+    let leaf_peer = orochi_core::peer_name(
+        repo["repo"]["name"].as_str().unwrap(),
+        &TaskId(leaf.clone()),
+    );
+    let (st, v) = call(
+        "/internal/message-task",
+        json!({"task_id": leaf_peer, "message": "hi"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["task_id"], leaf.as_str(), "{v}");
+    let (st, _) = call(
+        "/internal/message-task",
+        json!({"task_id": mid, "message": "x"}),
+    )
+    .await;
+    assert_eq!(st, 400);
+    let (st, _) = call(
+        "/internal/message-task",
+        json!({"task_id": "nope", "message": "x"}),
+    )
+    .await;
+    assert_eq!(st, 404);
+    let (st, _) = call(
+        "/internal/message-task",
+        json!({"task_id": top, "message": " "}),
+    )
+    .await;
+    assert_eq!(st, 400);
+}
+
+#[tokio::test]
 async fn tasks_group_under_a_parent_and_archive_together() {
     let e = setup().await;
     let repo = e.add_repo().await;

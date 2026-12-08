@@ -235,6 +235,13 @@ impl AppState {
         }
         // My rules for this repo (`.orochi/AGENTS.md`), read fresh at each start or resume.
         if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
+            // A predictable name, so other sessions (and `list_tasks`) know what to call it.
+            let name = orochi_core::peer_name(&repo.name, &task.id);
+            if let Some(p) = spec.append_system_prompt.as_mut() {
+                p.push_str("\n\n");
+                p.push_str(&crate::agent_tasks::peers_prompt(&name));
+            }
+            spec.name = Some(name);
             let rules = crate::agent_rules::read_rules(&repo).await;
             if let (Some(sec), Some(p)) = (
                 crate::agent_rules::prompt_section(&rules),

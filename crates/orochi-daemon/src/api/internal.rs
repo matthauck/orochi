@@ -213,6 +213,20 @@ pub async fn set_parent(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResul
     Ok(Json(s.agent_set_parent(req).await?))
 }
 
+/// `POST /internal/list-tasks` (`list_tasks` MCP tool): the tasks related to the session's
+/// (or all of them), with how to reach each.
+pub async fn list_tasks(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: crate::agent_tasks::ListTasksReq = parse_body(&body)?;
+    Ok(Json(s.agent_list_tasks(req).await?))
+}
+
+/// `POST /internal/message-task` (`message_task` MCP tool): deliver a message to another
+/// task's agent.
+pub async fn message_task(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+    let req: crate::agent_tasks::MessageTaskReq = parse_body(&body)?;
+    Ok(Json(s.agent_message_task(req).await?))
+}
+
 #[derive(Deserialize)]
 struct SnapReq {
     task_id: String,

@@ -40,8 +40,11 @@ pub const APPROVE_TOOL: &str = "mcp__orochi__approve";
 /// `archive_task` is here for the opposite reason: the daemon asks the user before every
 /// archive itself, so Claude's own prompt (or `auto`'s classifier) would only add a second one.
 /// `set_repo_rules` is not here: rules reach every later session, so a write asks. Nor is
-/// `spawn_task`: it starts a new agent.
-pub const PREALLOWED_TOOLS: [&str; 7] = [
+/// `spawn_task`: it starts a new agent. `list_tasks` only reads orochi's task list;
+/// `message_task` talks to another task's agent, which keeps its own permissions and whose
+/// transcript shows the message to the user (like Claude's own `SendMessage`, which needs no
+/// approval either).
+pub const PREALLOWED_TOOLS: [&str; 9] = [
     "mcp__orochi__comment_reply",
     "mcp__orochi__ci_status",
     "mcp__orochi__todo_write",
@@ -49,6 +52,8 @@ pub const PREALLOWED_TOOLS: [&str; 7] = [
     "mcp__orochi__set_parent",
     "mcp__orochi__get_repo_rules",
     "mcp__orochi__archive_task",
+    "mcp__orochi__list_tasks",
+    "mcp__orochi__message_task",
 ];
 
 #[derive(Debug, Clone)]
@@ -211,6 +216,9 @@ impl ClaudeAdapter {
                     a.extend(["--resume-session-at".into(), at.clone()]);
                 }
             }
+        }
+        if let Some(n) = &spec.name {
+            a.extend(["--name".into(), n.clone()]);
         }
         if let Some(m) = &spec.model {
             a.extend(["--model".into(), m.clone()]);

@@ -202,6 +202,9 @@ impl TmuxClaudeAdapter {
         for d in &spec.add_dirs {
             a.extend(["--add-dir".into(), d.display().to_string()]);
         }
+        if let Some(n) = &spec.name {
+            a.extend(["--name".into(), n.clone()]);
+        }
         if let Some(m) = &spec.model {
             a.extend(["--model".into(), m.clone()]);
         }
