@@ -3,7 +3,9 @@
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
     toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
+    setTaskParent,
   } from '../lib/app.svelte';
+  import { canDropTask, TASK_DRAG_TYPE } from '../lib/taskdrag';
   import SubagentTree from './SubagentTree.svelte';
   import { swipeRow } from '../lib/swipe';
   import { relTime } from '../lib/format';
@@ -61,6 +63,37 @@
   $effect(() => {
     if (cur >= 0 && flat[cur] && (ui.cursorKey !== flat[cur].key || ui.cursorAt !== cur)) setCursorKey(flat[cur].key, cur);
   });
+
+  // ---- drag a task onto another to group it there, or onto the top strip to ungroup it ----
+  let dragId = $state<string | null>(null);
+  /** The task id under the pointer that would take the drop; `''` = the top-level strip. */
+  let dropOn = $state<string | null>(null);
+  function dragStart(e: DragEvent, id: string) {
+    if (!e.dataTransfer) return;
+    e.dataTransfer.setData(TASK_DRAG_TYPE, id);
+    e.dataTransfer.effectAllowed = 'move';
+    dragId = id;
+  }
+  function dragEnd() {
+    dragId = null;
+    dropOn = null;
+  }
+  function dragOver(e: DragEvent, target: string | null) {
+    if (!dragId || !canDropTask(store.tasks, dragId, target)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    dropOn = target ?? '';
+  }
+  function dragLeave(target: string | null) {
+    if (dropOn === (target ?? '')) dropOn = null;
+  }
+  function drop(e: DragEvent, target: string | null) {
+    const id = dragId;
+    dragEnd();
+    if (!id || !canDropTask(store.tasks, id, target)) return;
+    e.preventDefault();
+    void setTaskParent(id, target);
+  }
 
   // ---- scroll anchoring: rows inserted/removed above the viewport must not move what you are aiming at ----
   let scroller: HTMLElement | undefined = $state();
@@ -365,6 +398,10 @@
     {#if newAbove}
       <button class="newabove" onclick={toTop}>↑ New items above</button>
     {/if}
+    {#if dragId && store.tasks[dragId]?.parent_id}
+      <div class="droptop" class:over={dropOn === ''} role="region" aria-label="Drop here to move the task to the top level"
+        ondragover={(e) => dragOver(e, null)} ondragleave={() => dragLeave(null)} ondrop={(e) => drop(e, null)}>Drop here for top level</div>
+    {/if}
     {#if flat.length === 0}
       <div class="empty">
         {#if filtering}
@@ -417,7 +454,14 @@
         {@const isOpen = isOpenRow(it, route)}
         {@const subs = it.task && listedSubagents(it.task).length ? it.task : null}
         {@const subsOpen = !!subs && subTreeOpen(subs)}
-        <div class="rw" class:child={!!it.depth} style:--depth={it.depth || null}>
+        {@const tid = it.task?.id ?? null}
+        <div class="rw" class:child={!!it.depth} style:--depth={it.depth || null} role="listitem"
+          class:dragging={!!tid && dragId === tid} class:dropover={!!tid && dropOn === tid}
+          title={tid && dropOn === tid && dragId ? `Group “${store.tasks[dragId]?.title ?? ''}” under “${it.task?.title ?? ''}”` : undefined}
+          ondragover={tid ? (e) => dragOver(e, tid) : undefined}
+          ondragleave={tid ? () => dragLeave(tid) : undefined}
+          ondrop={tid ? (e) => drop(e, tid) : undefined}
+          draggable={tid ? 'true' : undefined} ondragstart={tid ? (e) => dragStart(e, tid) : undefined} ondragend={dragEnd}>
         <button class="row" data-listrow class:cursor={cursorRowKey === it.key && ui.focus === 'list'} class:open={isOpen}
           data-key={it.key} data-cursor={cursorRowKey === it.key} aria-current={isOpen ? 'true' : undefined}
           disabled={!openTarget(it)}
@@ -533,6 +577,13 @@
     content-visibility: auto; contain-intrinsic-size: auto 56px; /* off-screen rows skip style/layout/paint */
   }
   .rw { position: relative; }
+  .rw.dragging { opacity: 0.5; }
+  .rw.dropover { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
+  .droptop {
+    margin: var(--sp-2); padding: var(--sp-2); text-align: center; color: var(--fg-dim); font-size: var(--fs-xs);
+    border: 1px dashed var(--border-strong); border-radius: var(--r);
+  }
+  .droptop.over { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
   /* A task grouped under the one above it: indented, with a guide line down the group. */
   .rw.child .row { padding-left: calc(14px + var(--depth) * 14px); }
   .rw.child::after { content: ''; position: absolute; top: 0; bottom: 0; left: calc(6px + var(--depth) * 14px); width: 1px; background: var(--border-strong); pointer-events: none; }
