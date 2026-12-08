@@ -27,7 +27,7 @@ fn args_pin_required_flags() {
     assert!(has(&["--resume", "abc"]));
     assert!(has(&[
         "--allowedTools",
-        "mcp__orochi__comment_reply,mcp__orochi__ci_status,mcp__orochi__todo_write,mcp__orochi__set_base_branch,mcp__orochi__set_parent,mcp__orochi__get_repo_rules,mcp__orochi__archive_task,mcp__orochi__list_tasks,mcp__orochi__message_task,EnterWorktree,ExitWorktree"
+        "mcp__orochi__comment_reply,mcp__orochi__ci_status,mcp__orochi__todo_write,mcp__orochi__set_base_branch,mcp__orochi__set_parent,mcp__orochi__get_repo_rules,mcp__orochi__archive_task,mcp__orochi__list_tasks,EnterWorktree,ExitWorktree"
     ]));
     assert!(
         !args.iter().any(|a| a == "--name"),

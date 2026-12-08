@@ -17,8 +17,8 @@
 //! and the name its Claude session goes by ([`orochi_core::peer_name`], for Claude's own
 //! `SendMessage`); `message_task` delivers through orochi like a rule's message (steered into a
 //! running turn, else starting one, resuming the session if it had exited), labelled as coming
-//! from the other task. Neither asks the user: one agent can only ask another, which still asks
-//! the user for anything its own permission mode does not allow.
+//! from the other task. `list_tasks` is pre-allowed; `message_task` is not, since it makes
+//! another agent act: the caller's permission mode decides (`auto`'s classifier, else a prompt).
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;

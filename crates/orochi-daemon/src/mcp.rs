@@ -164,8 +164,8 @@ fn list_tasks_schema() -> Value {
     })
 }
 
-/// MCP tool name for messaging another task (pre-allowed: the recipient keeps its own
-/// permissions, and the user sees the message in that task).
+/// MCP tool name for messaging another task (not pre-allowed: it makes another agent act, so
+/// the session's permission mode judges each call).
 pub const MESSAGE_TASK_TOOL: &str = "message_task";
 
 fn message_task_schema() -> Value {
