@@ -13,6 +13,11 @@ updates:
       interval: weekly
     open-pull-requests-limit: 20
     groups:
+      # RustCrypto crates share trait crates (digest, signature, rand_core), so a major
+      # of one rarely builds without the others: bump them together, at any update type.
+      # Listed first because a dependency goes to the first group it matches.
+      cargo-crypto:
+        patterns: [hmac, sha2, signature, ssh-key, digest, rand, rand_core]
       cargo-minor-patch:
         update-types: [minor, patch]
       cargo-security:
