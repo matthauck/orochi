@@ -14,7 +14,7 @@ macro_rules! id_type {
         impl $name {
             /// Generate a fresh ULID-based id.
             pub fn new() -> Self {
-                Self(ulid::Ulid::new().to_string())
+                Self(ulid::Ulid::generate().to_string())
             }
             pub fn as_str(&self) -> &str {
                 &self.0

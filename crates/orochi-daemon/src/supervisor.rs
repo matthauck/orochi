@@ -1823,7 +1823,7 @@ impl Runner {
             return;
         }
         let kind = TranscriptKind::AssistantText {
-            message_id: format!("msg_{}", ulid::Ulid::new()),
+            message_id: format!("msg_{}", ulid::Ulid::generate()),
             text: shown,
             partial: false,
         };
@@ -1991,7 +1991,7 @@ impl Runner {
                     }
                 } else if !shown.trim().is_empty() {
                     let kind = TranscriptKind::AssistantText {
-                        message_id: format!("msg_{}", ulid::Ulid::new()),
+                        message_id: format!("msg_{}", ulid::Ulid::generate()),
                         text: shown,
                         partial: true,
                     };

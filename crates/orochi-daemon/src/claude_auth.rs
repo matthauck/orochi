@@ -312,7 +312,7 @@ impl AppState {
             err,
         })?;
         let info = ClaudeLoginFlow {
-            id: ulid::Ulid::new().to_string(),
+            id: ulid::Ulid::generate().to_string(),
             state: ClaudeLoginState::Starting,
             url: None,
             message: None,

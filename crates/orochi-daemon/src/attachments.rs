@@ -245,7 +245,7 @@ impl AppState {
                 }
             )));
         }
-        let id = ulid::Ulid::new().to_string();
+        let id = ulid::Ulid::generate().to_string();
         let dir = self.attachment_dir(task_id);
         let file = name
             .clone()

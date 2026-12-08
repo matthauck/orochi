@@ -142,7 +142,7 @@ impl ClientSessions {
     pub fn mint(&self, token: &str, client: &str, scope: Scope) -> SessionInfo {
         let now = chrono::Utc::now();
         let info = SessionInfo {
-            id: ulid::Ulid::new().to_string(),
+            id: ulid::Ulid::generate().to_string(),
             client: client.to_string(),
             scope,
             created_at: now,
