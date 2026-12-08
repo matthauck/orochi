@@ -2324,7 +2324,7 @@ name = "orochi-harness"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures",
  "orochi-core",
  "rand 0.8.8",
