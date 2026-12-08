@@ -172,9 +172,13 @@
     for (const p of pending) if (p.url) URL.revokeObjectURL(p.url);
     pending = [];
   }
-  // Pending files belong to the task they were pasted in.
+  // Pending files belong to the task they were pasted in. Each `task_updated` replaces the `task`
+  // object (and reruns this effect), so compare ids: only a switch to another task clears them.
+  let pendingFor = untrack(() => task.id);
   $effect(() => {
-    void task.id;
+    const id = task.id;
+    if (id === pendingFor) return;
+    pendingFor = id;
     untrack(() => {
       clearPending();
       showAttachError(null);
