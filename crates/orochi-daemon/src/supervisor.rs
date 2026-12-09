@@ -2758,15 +2758,18 @@ const ARTIFACT_ENV: &str = "CLAUDE_CODE_ARTIFACT";
 
 impl AppState {
     /// The variables every process orochi runs for `task` gets on top of the environment it
-    /// starts from (`base`: the login shell's, else the daemon's): its agent sessions and its
-    /// `!` commands. The one place they are decided; agent sessions add only `OROCHI_*`.
+    /// starts from (`base`: the login shell's, else the daemon's): its agent sessions, its
+    /// `!` commands and its terminal. The one place they are decided; agent sessions add only `OROCHI_*`.
     pub(crate) async fn task_env(
         self: &Arc<Self>,
         task: &TaskId,
         repo: Option<&orochi_core::Repo>,
         base: Option<&[(String, String)]>,
     ) -> Vec<(String, String)> {
-        let mut env = Vec::new();
+        // Marks every environment orochi sets up for a task (the terminal's too, which gets no
+        // `OROCHI_SESSION_ID`), so rc files can leave orochi's choices (`SSH_AUTH_SOCK`) alone.
+        // Nothing in orochi keys on it.
+        let mut env = vec![("OROCHI_TASK_ID".into(), task.as_str().to_string())];
         // `gh api`, `gh search` and `gh` outside a checkout default to github.com; point them
         // at the repo's host. Overrides a GH_HOST in the user's environment.
         if let Some(host) = repo.and_then(|r| gh_host(&self.config(), r)) {

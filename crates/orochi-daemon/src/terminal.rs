@@ -291,6 +291,11 @@ fn spawn_shell(
         .env_remove("TERM_PROGRAM_VERSION")
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
+        // The shell is the user's, not an agent session's: hooks and the CLI read these as
+        // "this process is that session", even when inherited from the daemon's environment.
+        .env_remove("OROCHI_SESSION_ID")
+        .env_remove("OROCHI_SOCKET")
+        .env_remove("OROCHI_DAEMON_URL")
         .env("PWD", cwd);
     // SAFETY: setsid(2) and ioctl(TIOCSCTTY) are async-signal-safe and touch no parent memory.
     unsafe {

@@ -294,6 +294,17 @@ async fn terminal_runs_in_the_worktree_and_survives_reconnects() {
 }
 
 #[tokio::test]
+async fn terminal_gets_the_task_env_but_no_session_id() {
+    let (e, task, _) = env().await;
+    let mut ws = e.ws(&task).await;
+    // The tty echoes the typed line with the `$` names; only the output has the values.
+    ws.send("echo env-task=$OROCHI_TASK_ID env-session=${OROCHI_SESSION_ID:-unset}\n")
+        .await;
+    ws.wait_for(&format!("env-task={task} env-session=unset"))
+        .await;
+}
+
+#[tokio::test]
 async fn terminal_needs_a_client_token() {
     let (e, task, _) = env().await;
     let err = e.ws_refused(&task, "").await;

@@ -2331,6 +2331,10 @@ async fn task_without_worktree_starts_in_main_and_leases_nothing() {
         .env
         .iter()
         .any(|(k, v)| k == "OROCHI_SESSION_ID" && v == specs[0].session_id.as_str()));
+    assert!(specs[0]
+        .env
+        .iter()
+        .any(|(k, v)| k == "OROCHI_TASK_ID" && v == &tid));
     // `claude -p` leaves out the Artifact tools unless asked.
     assert!(specs[0]
         .env
