@@ -309,9 +309,11 @@ async fn terminal_needs_a_client_token() {
 async fn archive_asks_before_killing_what_runs_in_the_terminal() {
     let (e, task, slot) = env().await;
     let mut ws = e.ws(&task).await;
-    ws.send("echo started; sleep 300\n").await;
-    ws.wait_for("started").await;
-    // `ps` sees the sleep a moment after the shell forks it.
+    // Wait for the output, not the tty echoing the typed line back (which says `$((1+1))`). The
+    // subshell forks before it prints, so by then something besides the shell is on the terminal.
+    ws.send("(echo started-$((1+1)); exec sleep 300)\n").await;
+    ws.wait_for("started-2").await;
+    // `ps` names it `sleep 300` once the subshell execs.
     let start = Instant::now();
     let v = loop {
         let (st, v) = e.archive(&task, json!({"branch": "keep"})).await;
