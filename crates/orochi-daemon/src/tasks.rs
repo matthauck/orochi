@@ -553,6 +553,8 @@ impl AppState {
                 return Err(ApiError::Conflict(describe_unsafe(&status)));
             }
         }
+        // The terminal goes with the worktree (the caller has checked nothing runs on it).
+        self.close_terminal(task_id).await;
         // Stop the agent first so it cannot write while we reset the slot.
         if let Some(h) = self.session_handle(task_id) {
             self.shutdown_session(&h, crate::supervisor::ExitMode::Done)

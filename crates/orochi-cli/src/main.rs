@@ -442,6 +442,10 @@ enum TaskCommand {
         /// deleted). Without it, an unmerged branch makes the archive fail with the reason.
         #[arg(long, value_parser = ["delete", "keep"], conflicts_with = "done")]
         branch: Option<String>,
+        /// Kill what still runs in the task's terminal. Without it, a command running there
+        /// makes the archive fail and names it (an idle shell is closed either way).
+        #[arg(long, conflicts_with = "done")]
+        kill_terminal: bool,
         /// Archive every already-finished task instead.
         #[arg(long)]
         done: bool,
@@ -1564,6 +1568,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
             task,
             force,
             branch,
+            kill_terminal,
             done,
             repo,
         } => {
@@ -1588,7 +1593,7 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                     "unarchived",
                 )
                 .await?;
-                let mut body = json!({"force": force});
+                let mut body = json!({"force": force, "kill_terminal": kill_terminal});
                 if let Some(b) = &branch {
                     body["branch"] = json!(b);
                 }
@@ -1598,6 +1603,8 @@ async fn task(ctx: Ctx, cmd: TaskCommand) -> anyhow::Result<()> {
                     .map_err(|e| {
                         if branch.is_none() && e.to_string().contains("Delete it") {
                             e.context("pass --branch delete or --branch keep")
+                        } else if !kill_terminal && e.to_string().contains("task's terminal") {
+                            e.context("pass --kill-terminal to stop it")
                         } else {
                             e
                         }

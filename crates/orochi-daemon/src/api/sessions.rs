@@ -35,6 +35,7 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
         ["api", "tasks", _, "shell"] if write => Some("shell"),
         ["api", "tasks", _, "shell", _, "kill"] if write => Some("shell"),
         ["api", "tasks", _, "attach"] => Some("terminal attach"),
+        ["api", "tasks", _, "terminal", ..] => Some("terminal"),
         ["api", "repos", ..] if write => Some("repository administration"),
         ["api", "rules", ..] if write => Some("rule administration"),
         ["api", "config", ..] if write => Some("config changes"),
@@ -248,6 +249,7 @@ mod tests {
         assert!(d(Method::POST, "/api/tasks/T1/shell"));
         assert!(d(Method::POST, "/api/tasks/T1/shell/R1/kill"));
         assert!(d(Method::GET, "/api/tasks/T1/attach"));
+        assert!(d(Method::GET, "/api/tasks/T1/terminal"));
         // Decided in the handler: questions are fine, other permissions are not.
         assert!(!d(Method::POST, "/api/permissions/P1"));
         assert!(!d(Method::GET, "/api/permissions"));

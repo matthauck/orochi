@@ -6,7 +6,7 @@ import {
   api, cancelEditor, currentTask, openClaudeLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, backgroundTask, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
-  sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
+  sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, terminalAllowed, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, isWatched, setPrWatch, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
 import { lockedKeys } from './keyunlock';
@@ -25,6 +25,7 @@ import { setTerm, type ListMode } from './lists';
 import { profileCommands } from './host';
 import { commandAllowedFor } from './scope';
 import { points } from './rewind';
+import { terminalCtl } from './terminal';
 
 export interface Command {
   id: string;
@@ -116,6 +117,7 @@ export function activeScopes(): Scope[] {
   if (ui.prRef && !ui.taskId) s.push('pr');
   if (ui.focus === 'pane' && (ui.taskId || ui.prRef || ui.rulesOpen || ui.reposOpen || ui.forgeOpen)) {
     if (ui.taskId && ui.tab === 'diff') s.push('diff');
+    if (ui.taskId && ui.tab === 'terminal') s.push('terminal');
     s.push('pane');
   }
   return s;
@@ -262,6 +264,8 @@ export const COMMANDS: Command[] = [
 
   { id: 'tab.transcript', title: 'Tab: Transcript', category: 'Task', when: hasTask, run: () => setTab('transcript') },
   { id: 'tab.diff', title: 'Tab: Diff', category: 'Task', when: hasTask, run: () => setTab('diff') },
+  { id: 'tab.terminal', title: 'Tab: Terminal', category: 'Task', when: () => hasTask() && terminalAllowed(), run: () => setTab('terminal') },
+  { id: 'terminal.focus', title: 'Type in the terminal', category: 'Task', when: () => hasTask() && ui.tab === 'terminal' && !!terminalCtl.focus, run: () => terminalCtl.focus?.() },
   { id: 'task.tab.pr', title: 'Tab: Pull request', category: 'Task', when: () => hasTask() && !!prForTask(ui.taskId ?? ''), run: () => setTab('pr') },
 
   {

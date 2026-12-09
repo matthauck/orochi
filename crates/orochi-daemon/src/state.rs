@@ -165,6 +165,10 @@ pub struct AppState {
     agent_token: std::sync::RwLock<String>,
     /// Running `!` shell commands.
     pub(crate) shell_runs: Mutex<HashMap<orochi_core::ShellRunId, crate::shell::ShellHandle>>,
+    /// Each task's terminal (the Terminal tab), started on first open.
+    pub(crate) terminals: Mutex<HashMap<TaskId, Arc<crate::terminal::Term>>>,
+    /// Held while a terminal starts, so two clients opening one at once share it.
+    pub(crate) terminal_start: tokio::sync::Mutex<()>,
     /// The user's login-shell environment, the base for agent sessions and `!` commands.
     /// Inactive until [`crate::run`] activates it, so tests stay hermetic.
     pub user_env: Arc<crate::userenv::UserEnv>,
@@ -246,6 +250,8 @@ impl AppState {
             repo_commands: Mutex::new(HashMap::new()),
             agent_token: std::sync::RwLock::new(crate::auth::random_token()),
             shell_runs: Mutex::new(HashMap::new()),
+            terminals: Mutex::new(HashMap::new()),
+            terminal_start: tokio::sync::Mutex::new(()),
             user_env: Arc::new(crate::userenv::UserEnv::new()),
             drain: Mutex::new(None),
             claude_auth: Default::default(),

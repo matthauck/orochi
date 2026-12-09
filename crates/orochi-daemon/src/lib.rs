@@ -50,6 +50,7 @@ mod supervisor;
 mod task_settings;
 mod task_tree;
 mod tasks;
+mod terminal;
 pub mod userenv;
 pub mod webhook;
 mod worktrees;

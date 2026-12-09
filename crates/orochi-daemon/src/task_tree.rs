@@ -78,16 +78,18 @@ impl AppState {
     }
 
     /// Archive `id` and, with `children`, every task under it. Without `force`, nothing is
-    /// archived when any of them has unsaved work: the error names each such task.
+    /// archived when any of them has unsaved work: the error names each such task. Likewise
+    /// `409 terminal_busy` when a command runs in any of their terminals, unless `kill_terminal`.
     pub(crate) async fn archive_tree(
         self: &Arc<Self>,
         id: &TaskId,
         force: bool,
         children: bool,
         branch: BranchChoice,
+        kill_terminal: bool,
     ) -> ApiResult<TaskView> {
         if !children {
-            return self.archive_task(id, force, branch).await;
+            return self.archive_task(id, force, branch, kill_terminal).await;
         }
         let kids = self.live_descendants(id).await?;
         let root = self.store.get_task(id).await?;
@@ -98,6 +100,8 @@ impl AppState {
         if !force {
             self.check_tree_saved(&root, &kids).await?;
         }
+        let all: Vec<&Task> = std::iter::once(&root).chain(kids.iter()).collect();
+        self.check_terminals(&all, kill_terminal).await?;
         // Checked above for all of them at once; each archive only applies the answer. With
         // `ask`, a branch that turned unmerged meanwhile is kept.
         let each = match branch {
@@ -106,9 +110,9 @@ impl AppState {
         };
         // Deepest first, so a parent is never archived with a live child still under it.
         for t in kids.iter().rev() {
-            self.archive_task(&t.id, force, each).await?;
+            self.archive_task(&t.id, force, each, kill_terminal).await?;
         }
-        self.archive_task(id, force, each).await
+        self.archive_task(id, force, each, kill_terminal).await
     }
 
     /// `409` naming each of `root` and `kids` whose worktree has unsaved work.

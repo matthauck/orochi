@@ -487,6 +487,9 @@ struct DoneReq {
     /// What to do with an unmerged branch: `delete` or `keep` (absent = `409 branch_unmerged`).
     #[serde(default)]
     branch: Option<String>,
+    /// Kill what still runs in the task's terminal (absent = `409 terminal_busy`).
+    #[serde(default)]
+    kill_terminal: bool,
 }
 
 impl DoneReq {
@@ -510,7 +513,10 @@ pub async fn done(
     let req: DoneReq = parse_body_or_empty(&body)?;
     let force = req.force || flag(&q, "force");
     let branch = req.branch_choice(&q)?;
-    Ok(Json(s.archive_task(&TaskId(id), force, branch).await?))
+    let kill = req.kill_terminal || flag(&q, "kill_terminal");
+    Ok(Json(
+        s.archive_task(&TaskId(id), force, branch, kill).await?,
+    ))
 }
 
 pub async fn seen(
@@ -628,8 +634,10 @@ pub async fn archive(
     let force = req.force || flag(&q, "force");
     let children = req.children || flag(&q, "children");
     let branch = req.branch_choice(&q)?;
+    let kill = req.kill_terminal || flag(&q, "kill_terminal");
     Ok(Json(
-        s.archive_tree(&TaskId(id), force, children, branch).await?,
+        s.archive_tree(&TaskId(id), force, children, branch, kill)
+            .await?,
     ))
 }
 

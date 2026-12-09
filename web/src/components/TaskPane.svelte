@@ -2,7 +2,7 @@
   import { keyHint } from '../lib/commands';
   import { isQuestionTool } from '../lib/questions';
   import { safeHref } from '../lib/format';
-  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, openAgent, prLabel, setTab, store, toast, ui } from '../lib/app.svelte';
+  import { cancelRename, closePane, renameTask, currentTask, interrupt, archiveTask, unarchiveTask, requestDelete, openSettingsPicker, setAutoResume, finishing, pendingComments, prForTask, openAgent, prLabel, setTab, store, terminalAllowed, toast, ui } from '../lib/app.svelte';
   import OverflowMenu from './OverflowMenu.svelte';
   import { taskHeadStatus } from '../lib/headmeta';
   import UsageMeter from './UsageMeter.svelte';
@@ -11,6 +11,7 @@
   import TodoPanel from './TodoPanel.svelte';
   import SubagentView from './SubagentView.svelte';
   import DiffView from './DiffView.svelte';
+  import TerminalView from './TerminalView.svelte';
   import CommentTray from './CommentTray.svelte';
   import PrDetail from './PrDetail.svelte';
   import RelatedBranches from './RelatedBranches.svelte';
@@ -95,9 +96,11 @@
     setTimeout(() => el?.classList.remove('flash'), 1400);
   }
   // The PR tab exists while the task has a linked PR (and while a deep link to it waits for the PR list).
+  // The Terminal tab while the task is not finished (and never for a mobile client).
   const tabs = $derived([
     ['transcript', 'Transcript', '1'], ['diff', 'Diff', '2'],
-    ...(linkedPr || ui.tab === 'pr' ? [['pr', 'PR', '3'] as const] : []),
+    ...(task && terminalAllowed() ? [['terminal', 'Terminal', '3'] as const] : []),
+    ...(linkedPr || ui.tab === 'pr' ? [['pr', 'PR', '4'] as const] : []),
   ] as const);
   // Every pending prompt of this task is an AskUserQuestion: say "Has a question", not "Needs approval".
   const onlyQuestions = $derived.by(() => {
@@ -259,6 +262,14 @@
           <div class="state" role="status">Worktree is still being prepared</div>
         {:else}
           {#key task.id}<DiffView {task} />{/key}
+        {/if}
+      {:else if ui.tab === 'terminal'}
+        {#if !terminalAllowed()}
+          <div class="state">{task.done_at ? 'This task is finished; its terminal was closed.' : 'The terminal is not available to this client.'}</div>
+        {:else if task.starting === 'worktree'}
+          <div class="state" role="status">Worktree is still being prepared</div>
+        {:else}
+          {#key task.id}<TerminalView {task} />{/key}
         {/if}
       {:else if linkedPr}
         {#if task.kind !== 'review'}<RelatedBranches {task} />{/if}

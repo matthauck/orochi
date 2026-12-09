@@ -20,20 +20,24 @@ impl AppState {
     /// Archive a task: finish it first if it is not done yet (stop the agent, release the slot;
     /// 409 on unsaved work unless `force`), then hide it and clean up its local branch: a
     /// merged branch is deleted; an unmerged one is `409 branch_unmerged` (nothing changes)
-    /// unless `branch` says to delete or keep it.
+    /// unless `branch` says to delete or keep it. Its terminal is closed; while anything but
+    /// the shell runs on it, `409 terminal_busy` (nothing changes) unless `kill_terminal`.
     pub async fn archive_task(
         self: &Arc<Self>,
         id: &TaskId,
         force: bool,
         branch: BranchChoice,
+        kill_terminal: bool,
     ) -> ApiResult<TaskView> {
         let task = self.store.get_task(id).await?;
         if branch == BranchChoice::Ask {
             self.check_branches_merged(&[&task]).await?;
         }
+        self.check_terminals(&[&task], kill_terminal).await?;
         if task.done_at.is_none() {
             self.finish_task(id, force).await?;
         }
+        self.close_terminal(id).await;
         if task.archived_at.is_none() {
             self.store
                 .update_task(
@@ -136,7 +140,9 @@ impl AppState {
             if done_before.is_some_and(|c| done > c) {
                 continue;
             }
-            self.archive_task(&t.id, false, BranchChoice::Keep).await?;
+            // A done task has no terminal (finishing closed it), so nothing is killed here.
+            self.archive_task(&t.id, false, BranchChoice::Keep, false)
+                .await?;
             out.push(t.id);
         }
         Ok(out)

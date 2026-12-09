@@ -255,6 +255,16 @@ impl AppState {
                 }
             }
         }
+        // The user's terminal is theirs alone: an agent never stops what runs in it.
+        let all: Vec<&orochi_core::Task> = std::iter::once(&target).chain(kids.iter()).collect();
+        self.check_terminals(&all, false)
+            .await
+            .map_err(|e| match e {
+                ApiError::TerminalBusy(m) => ApiError::TerminalBusy(format!(
+                    "{m}. Only the user can archive it; tell them instead"
+                )),
+                e => e,
+            })?;
         // Always the user's call, whatever the permission mode (the MCP tool is pre-allowed in
         // Claude so that this is the one prompt, and `auto`'s classifier cannot skip it).
         let (tool, what) = if req.force {
@@ -291,6 +301,7 @@ impl AppState {
             req.force,
             req.children,
             crate::branch_cleanup::BranchChoice::Keep,
+            false,
         )
         .await?;
         self.system_note(

@@ -118,8 +118,8 @@ describe('scoped bindings', () => {
       expect(new Set(scopes).size, `${keys}: ${scopes}`).toBe(scopes.length);
       // an unscoped binding must not be shadowed by a scoped one unless intended (esc;
       // 1 / 2 inside an open PR, where no task is open so the task meaning is moot; enter, n, / and
-      // j / k / arrows while the diff file tree or the find bar has the keyboard)
-      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', 'enter', 'n', '/', 'j', 'k', 'down', 'up', 'space a', 'space A', 'home', 'end', 'pagedown', 'pageup'], keys).toContain(keys);
+      // j / k / arrows while the diff file tree or the find bar has the keyboard; i / enter on the Terminal tab)
+      if (scopes.includes('*') && scopes.length > 1) expect(['esc', 'y', 'x', '1', '2', 'enter', 'i', 'n', '/', 'j', 'k', 'down', 'up', 'space a', 'space A', 'home', 'end', 'pagedown', 'pageup'], keys).toContain(keys);
     }
   });
 });
@@ -236,7 +236,10 @@ describe('task pane tab keys', () => {
   it('1 / 2 / 3 are the task tabs in a task pane; 1 / 2 are the PR sub-tabs only on a bare PR page', () => {
     expect(m().feed('1', ['pane'])).toMatchObject({ command: 'tab.transcript' });
     expect(m().feed('2', ['diff', 'pane'])).toMatchObject({ command: 'tab.diff' });
-    expect(m().feed('3', ['pane'])).toMatchObject({ command: 'task.tab.pr' });
+    expect(m().feed('3', ['pane'])).toMatchObject({ command: 'tab.terminal' });
+    expect(m().feed('4', ['pane'])).toMatchObject({ command: 'task.tab.pr' });
+    expect(m().feed('i', ['terminal', 'pane'])).toMatchObject({ command: 'terminal.focus' });
+    expect(m().feed('i', ['pane'])).toMatchObject({ command: 'composer.focus' });
     expect(m().feed('1', ['pr', 'pane'])).toMatchObject({ command: 'pr.tab.overview' });
     expect(m().feed('2', ['pr', 'pane'])).toMatchObject({ command: 'pr.tab.files' });
   });

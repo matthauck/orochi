@@ -11,6 +11,7 @@ mod repos;
 mod rules;
 mod sessions;
 mod tasks;
+mod terminal;
 mod ws;
 
 use crate::auth::require_token;
@@ -189,6 +190,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/tasks/{id}/shell/{run_id}/kill",
             post(tasks::shell_kill),
         )
+        .route("/api/tasks/{id}/terminal", get(terminal::terminal))
         .route("/api/tasks/{id}/background", post(tasks::background))
         .route(
             "/api/tasks/{id}/activity/{subwork_id}/stop",

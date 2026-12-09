@@ -18,7 +18,7 @@ pub async fn events(
 }
 
 /// Resolves when the session `id` is revoked (never, for no session).
-async fn revoked(
+pub(super) async fn revoked(
     s: &AppState,
     rx: &mut Option<tokio::sync::broadcast::Receiver<String>>,
     id: &Option<String>,

@@ -1192,6 +1192,7 @@ impl AppState {
     pub async fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         self.kill_all_shells();
+        self.hang_up_terminals();
         // Tells the next start that turns cut off now were stopped on purpose (resume them),
         // not by a crash (mark them errored). Written first: a slow shutdown still counts.
         let marker = self.clean_shutdown_marker();

@@ -26,6 +26,8 @@ const MOBILE_BLOCKED_COMMANDS = new Set([
   'permission.deny',
   'shell.send_last',
   'shell.stop',
+  'tab.terminal',
+  'terminal.focus',
 ]);
 export const commandAllowedFor = (scope: Scope, id: string): boolean => scope !== 'mobile' || !MOBILE_BLOCKED_COMMANDS.has(id);
 

@@ -167,6 +167,16 @@ const AGENT_REFUSAL: &str =
 /// The one route that accepts the token as `?token=` (the web client's WebSocket).
 const EVENTS_PATH: &str = "/api/events";
 
+/// WebSocket endpoints, where browsers cannot send a header: `/api/events` and
+/// `/api/tasks/:id/terminal`.
+fn is_websocket_path(path: &str) -> bool {
+    if path == EVENTS_PATH {
+        return true;
+    }
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(segs.as_slice(), ["api", "tasks", id, "terminal"] if !id.is_empty())
+}
+
 pub async fn require_token(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -181,7 +191,7 @@ pub async fn require_token(
     // `?token=` only on the WebSocket upgrade, which browsers cannot give a header; anywhere
     // else it would put the token in URLs (logs, history) for no reason.
     let supplied = header.or_else(|| {
-        (req.uri().path() == EVENTS_PATH)
+        is_websocket_path(req.uri().path())
             .then(|| query_token(req.uri().query()))
             .flatten()
     });
@@ -233,6 +243,16 @@ pub async fn require_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_tokens_only_on_websockets() {
+        assert!(is_websocket_path("/api/events"));
+        assert!(is_websocket_path("/api/tasks/T1/terminal"));
+        assert!(!is_websocket_path("/api/tasks//terminal"));
+        assert!(!is_websocket_path("/api/tasks/T1/terminal/x"));
+        assert!(!is_websocket_path("/api/tasks/T1"));
+        assert!(!is_websocket_path("/internal/tasks/T1/terminal"));
+    }
 
     #[test]
     fn read_token_never_creates() {

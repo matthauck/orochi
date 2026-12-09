@@ -296,7 +296,7 @@ The web client is primary because it does rich diffs and line comments well; the
 ### Web client (primary)
 
 - Served by the daemon on localhost; reached remotely over Tailscale or an SSH tunnel.
-- Layout: inbox / task list on the left, task pane on the right with tabs for **Transcript**, **Diff**, **PR**.
+- Layout: inbox / task list on the left, task pane on the right with tabs for **Transcript**, **Diff**, **Terminal** (the task's own shell in its worktree; started on first open, kept running until the task is archived), **PR**.
 - Transcript streams live: assistant text, collapsed tool calls with expandable input/output, pending permission prompts inline with approve / deny.
 - Diff view as described above, with line comments and a pending-comment tray.
 - Text fields (composer, comment editor, palette, filters, find bar, rename, new task; opt out with `data-no-lineedit`) behave like a readline line editor (`web/src/lib/lineedit.ts`, one document-level handler). On the real Control key only (Cmd is never captured, so Cmd-K / Cmd-N still work from text fields): `ctrl-w` delete word back (whitespace-delimited), `ctrl-u` delete to line start, `ctrl-k` delete to line end (joins the next line at end of line), `ctrl-y` yank, with one kill buffer shared by w/u/k/alt-d; `alt-b` / `alt-f` word motion, `alt-d` delete word forward. On macOS the Cocoa-native `ctrl-a/e/b/f/d/h/p/n` and option-arrows/option-backspace are left to WebKit; elsewhere we implement `ctrl-a/e/b/f/d/h` (and `ctrl-p/n` in textareas). `ctrl-p/n` in single-line inputs keep their list-navigation meaning.
@@ -339,7 +339,8 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `space A` | archive the task (unarchive if archived). `space a` = Add repo on the Repos page, `space d` = Discover repos |
 | `n` · `cmd-n` / `ctrl-n` | new task: repo picker, then prompt (`cmd-n` works from text fields too; browsers may keep it, the macOS app takes it) |
 | `enter` | open task |
-| `1` `2` | transcript · diff tab |
+| `1` `2` `3` `4` | transcript · diff · terminal · PR tab |
+| `esc` `esc` | in the terminal: leave it (the first `esc` still reaches the program; `cmd` shortcuts such as `cmd-k` go to the app, `cmd-c` / `cmd-v` copy and paste). `i` or `enter` on the Terminal tab types in it again |
 | `i` … `esc` | write a message to the agent (`esc` interrupts while it runs, the next `esc` leaves; `ctrl-[` always leaves in the web client, and `←` with the caret at the start (TUI: in an empty box) leaves too; `ctrl-enter` steers now (cmd-enter works too, but macOS often takes it), in an empty box it steers all queued messages) |
 | `y` · `x` | approve · deny the focused permission |
 | `ctrl-c` | interrupt the agent |
