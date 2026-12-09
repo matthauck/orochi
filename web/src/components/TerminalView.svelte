@@ -7,6 +7,7 @@
   import type { TaskView } from '../lib/types';
   import { ui } from '../lib/app.svelte';
   import { EscPair, routeKey, terminalCtl, terminalUrl } from '../lib/terminal';
+  import { hostTerminal, terminalFont } from '../lib/host';
 
   let { task }: { task: TaskView } = $props();
 
@@ -115,8 +116,8 @@
         await g.init();
         if (destroyed || !host) return;
         term = new g.Terminal({
-          fontFamily: css('--mono', 'ui-monospace, Menlo, monospace'),
-          fontSize: 13,
+          // The Mac app passes the font of the user's own terminal (Ghostty); colors stay orochi's.
+          ...terminalFont(hostTerminal(), css('--mono', 'ui-monospace, Menlo, monospace'), 13),
           cursorBlink: false,
           cursorStyle: 'bar',
           scrollback: 10000,

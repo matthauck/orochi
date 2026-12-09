@@ -175,8 +175,17 @@ The app injects, at document start, before the page's scripts:
 
 ```js
 window.__orochiHost = { app: "macos", profile: "devbox",
-  profiles: [{ name: "local", kind: "local" }, { name: "devbox", kind: "ssh" }] };
+  profiles: [{ name: "local", kind: "local" }, { name: "devbox", kind: "ssh" }],
+  terminal: { fontFamily: ["Monaco"], fontSize: 14 } };
 ```
+
+`terminal` (optional) is the font of the user's Ghostty on the Mac running the app: the
+non-default `font-family` values (fallbacks in order) and `font-size` from `ghostty +show-config`,
+read with the profile list (at launch and when the app becomes active) and used by the Terminal
+tab at the next page load. It is the app's machine, not the daemon's, because that is where the
+terminal is used and where the fonts are installed. Only the font: the terminal keeps orochi's
+colors. Absent when Ghostty is not installed or sets no font; the web client then uses its own
+monospace font at 13px, and ignores a malformed `terminal` without dropping the rest.
 
 and accepts `window.webkit.messageHandlers.orochiHost.postMessage(msg)` with
 `{type: "openProfile", name}` (focus or open that profile's window) and

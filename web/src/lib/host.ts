@@ -2,7 +2,29 @@
 
 export type ProfileKind = 'local' | 'ssh' | 'url';
 export interface HostProfile { name: string; kind: ProfileKind }
-export interface Host { app: 'macos' | 'ios'; profile: string; profiles: HostProfile[] }
+/** The user's own terminal font, read by the app on the machine it runs on (the Mac app: Ghostty's config).
+ *  Colors stay orochi's. */
+export interface HostTerminal { fontFamily: string[]; fontSize?: number }
+export interface Host { app: 'macos' | 'ios'; profile: string; profiles: HostProfile[]; terminal?: HostTerminal }
+
+/** Validate the bridge's `terminal`, keeping what is well formed; undefined when nothing is. */
+export function parseTerminal(raw: unknown): HostTerminal | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  // Family names end up in a CSS font-family list: no quotes, backslashes or list syntax.
+  const fontFamily = Array.isArray(r.fontFamily)
+    ? r.fontFamily.filter((f): f is string => typeof f === 'string' && /^[^"'\\,;{}<>]{1,100}$/.test(f.trim())).map((f) => f.trim())
+    : [];
+  const fontSize = typeof r.fontSize === 'number' && r.fontSize >= 4 && r.fontSize <= 72 ? r.fontSize : undefined;
+  if (!fontFamily.length && fontSize === undefined) return undefined;
+  return { fontFamily, ...(fontSize !== undefined ? { fontSize } : {}) };
+}
+
+/** The terminal's CSS font-family list and size: the host's families (quoted) before `fallback`, its size or `size`. */
+export function terminalFont(t: HostTerminal | null, fallback: string, size: number): { fontFamily: string; fontSize: number } {
+  const families = (t?.fontFamily ?? []).map((f) => `"${f}"`);
+  return { fontFamily: [...families, fallback].join(', '), fontSize: t?.fontSize ?? size };
+}
 
 /** Validate an untrusted bridge object; null when malformed. */
 export function parseHost(raw: unknown): Host | null {
@@ -17,7 +39,8 @@ export function parseHost(raw: unknown): Host | null {
       if (typeof name !== 'string' || !name || (kind !== 'local' && kind !== 'ssh' && kind !== 'url')) return null;
       profiles.push({ name, kind });
     }
-    return { app: r.app, profile: r.profile, profiles };
+    const terminal = parseTerminal(r.terminal);
+    return { app: r.app, profile: r.profile, profiles, ...(terminal ? { terminal } : {}) };
   } catch {
     return null;
   }
@@ -38,6 +61,8 @@ const host: Host | null = readHost();
 export const hostProfile = (): string | null => host?.profile ?? null;
 /** Which native app embeds us ('macos' | 'ios'), or null in a plain browser. */
 export const hostApp = (): Host['app'] | null => host?.app ?? null;
+/** The user's terminal font from the host machine, or null (plain browser, nothing configured). */
+export const hostTerminal = (): HostTerminal | null => host?.terminal ?? null;
 /** All profiles the host knows (empty without the bridge). */
 export const hostProfiles = (): HostProfile[] => host?.profiles ?? [];
 

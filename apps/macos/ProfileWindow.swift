@@ -414,7 +414,9 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         }
         add(notificationShim)
         let profiles = (app?.profiles ?? []).map { ["name": $0.name, "kind": $0.kind] }
-        add("window.__orochiHost = \(jsLiteral(["app": "macos", "profile": name, "profiles": profiles] as [String: Any]));")
+        var bridge: [String: Any] = ["app": "macos", "profile": name, "profiles": profiles]
+        if let font = app?.terminalFont { bridge["terminal"] = font }
+        add("window.__orochiHost = \(jsLiteral(bridge));")
         // The token only lives in memory (WebKit persists localStorage to disk): a global the web
         // client reads, and any `orochi.token` an older build stored is removed.
         if let o = origin {

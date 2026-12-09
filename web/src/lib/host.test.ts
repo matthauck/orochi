@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { editProfiles, hostApp, openProfile, parseHost, profileCommands } from './host';
+import { editProfiles, hostApp, openProfile, parseHost, parseTerminal, profileCommands, terminalFont } from './host';
 
 const good = { app: 'macos', profile: 'devbox', profiles: [{ name: 'local', kind: 'local' }, { name: 'devbox', kind: 'ssh' }, { name: 'ci', kind: 'url' }] };
 
@@ -15,6 +15,28 @@ describe('parseHost', () => {
       { ...good, profiles: [{ name: 'a', kind: 'weird' }] }, { ...good, profiles: [null] }, { ...good, profiles: [{ kind: 'local' }] }]) {
       expect(parseHost(bad), JSON.stringify(bad)).toBeNull();
     }
+  });
+});
+
+describe('terminal', () => {
+  it('keeps a valid terminal font', () => {
+    const t = { fontFamily: ['Monaco', 'JetBrains Mono'], fontSize: 14 };
+    expect(parseHost({ ...good, terminal: t })?.terminal).toEqual(t);
+  });
+  it('drops a malformed terminal but keeps the bridge', () => {
+    for (const bad of [null, 'x', 1, {}, { fontFamily: 'Monaco' }, { fontFamily: [], fontSize: '14' }, { fontSize: 400 }]) {
+      expect(parseHost({ ...good, terminal: bad }), JSON.stringify(bad)).toEqual(good);
+    }
+  });
+  it('keeps only safe family names and a sane size', () => {
+    expect(parseTerminal({ fontFamily: ['Monaco', 'x"; } body {', '', '  Menlo  ', 3], fontSize: 2 })).toEqual({ fontFamily: ['Monaco', 'Menlo'] });
+    expect(parseTerminal({ fontSize: 12.5 })).toEqual({ fontFamily: [], fontSize: 12.5 });
+  });
+  it('puts the host fonts before the fallback', () => {
+    expect(terminalFont({ fontFamily: ['Monaco', 'Fira Code'], fontSize: 14 }, 'ui-monospace, monospace', 13))
+      .toEqual({ fontFamily: '"Monaco", "Fira Code", ui-monospace, monospace', fontSize: 14 });
+    expect(terminalFont({ fontFamily: [] }, 'monospace', 13)).toEqual({ fontFamily: 'monospace', fontSize: 13 });
+    expect(terminalFont(null, 'monospace', 13)).toEqual({ fontFamily: 'monospace', fontSize: 13 });
   });
 });
 

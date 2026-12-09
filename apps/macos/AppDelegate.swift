@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Completions waiting for the refresh that is already running.
     private var refreshWaiters: [() -> Void] = []
     private var windowMenu: NSMenu?
+    /// The user's Ghostty font for the Terminal tab (`GhosttyFont`), read with the profiles.
+    var terminalFont: [String: Any]?
     /// Number of fixed items at the top of the Window menu; profile items follow.
     private let fixedWindowItems = 2
 
@@ -103,8 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         DispatchQueue.global().async {
             let r = CLI.run(["profile", "list", "--json"])
             let list = (r?.status == 0) ? r.flatMap { self.parseProfiles($0.out) } : nil
+            // Re-read with the profiles (launch, activation), so a changed Ghostty font shows at
+            // the next load like a changed profile list.
+            let font = GhosttyFont.read()
             DispatchQueue.main.async {
                 self.refreshing = false
+                self.terminalFont = font
                 if let list = list {
                     self.profiles = list
                     self.cliProfiles = true
