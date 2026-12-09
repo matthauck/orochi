@@ -275,13 +275,10 @@ impl AppState {
         spec.effort = effort;
         // The clone's WorktreeCreate hook tells orochi sessions apart from plain `claude` runs
         // by OROCHI_SESSION_ID; (re)install it so the session's cwd always has it.
-        let gh_host = match self.store.get_repo(&task.repo_id).await {
-            Ok(repo) => {
-                self.install_clone_hooks(&repo, cwd);
-                gh_host(&self.config(), &repo)
-            }
-            Err(_) => None,
-        };
+        let repo = self.store.get_repo(&task.repo_id).await.ok();
+        if let Some(repo) = &repo {
+            self.install_clone_hooks(repo, cwd);
+        }
         spec.base_env = self.user_env.get().await;
         spec.env = vec![
             ("OROCHI_SESSION_ID".into(), session.id.as_str().to_string()),
@@ -291,16 +288,11 @@ impl AppState {
                 self.info.socket_path.display().to_string(),
             ),
         ];
-        // `gh api`, `gh search` and `gh` outside a checkout default to github.com; point them
-        // at the repo's host. Overrides a GH_HOST in the user's environment.
-        if let Some(host) = gh_host {
-            spec.env.push(("GH_HOST".into(), host));
-        }
-        // `[ssh_agent]`: the task's own agent socket replaces the user's agent.
-        if let Some(sock) = self.ssh_agent_socket(&task.id).await {
-            spec.env
-                .push(("SSH_AUTH_SOCK".into(), sock.display().to_string()));
-        }
+        let base = spec.base_env.clone();
+        spec.env.extend(
+            self.task_env(&task.id, repo.as_ref(), base.as_deref().map(|v| &v[..]))
+                .await,
+        );
         let harness = self.harness_for(&session.harness)?;
         // A session made by a rewind or fork begins as a fork of an earlier conversation point.
         let fork = match resume_id {
@@ -2756,6 +2748,43 @@ impl Runner {
                     .await;
             }
         }
+    }
+}
+
+/// Claude Code leaves its Artifact tools (`Artifact`, `ArtifactComments`, `ArtifactData`) out
+/// of `claude -p` sessions unless this (undocumented) variable is set.
+const ARTIFACT_ENV: &str = "CLAUDE_CODE_ARTIFACT";
+
+impl AppState {
+    /// The variables every process orochi runs for `task` gets on top of the environment it
+    /// starts from (`base`: the login shell's, else the daemon's): its agent sessions and its
+    /// `!` commands. The one place they are decided; agent sessions add only `OROCHI_*`.
+    pub(crate) async fn task_env(
+        self: &Arc<Self>,
+        task: &TaskId,
+        repo: Option<&orochi_core::Repo>,
+        base: Option<&[(String, String)]>,
+    ) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        // `gh api`, `gh search` and `gh` outside a checkout default to github.com; point them
+        // at the repo's host. Overrides a GH_HOST in the user's environment.
+        if let Some(host) = repo.and_then(|r| gh_host(&self.config(), r)) {
+            env.push(("GH_HOST".into(), host));
+        }
+        // `[ssh_agent]`: the task's own agent socket replaces the user's agent.
+        if let Some(sock) = self.ssh_agent_socket(task).await {
+            env.push(("SSH_AUTH_SOCK".into(), sock.display().to_string()));
+        }
+        // The Artifact tools for headless sessions (and a `claude -p` run from a `!` command),
+        // unless the starting environment already says otherwise (e.g. `0` to opt out).
+        let inherited = match base {
+            Some(vars) => vars.iter().any(|(k, _)| k == ARTIFACT_ENV),
+            None => std::env::var_os(ARTIFACT_ENV).is_some(),
+        };
+        if !inherited {
+            env.push((ARTIFACT_ENV.into(), "1".into()));
+        }
+        env
     }
 }
 

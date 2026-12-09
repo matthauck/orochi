@@ -498,3 +498,35 @@ async fn a_failing_login_shell_falls_back_to_the_daemon_environment() {
         .await;
     assert_eq!(done["output"], "home=set\n", "{done}");
 }
+
+#[tokio::test]
+async fn commands_get_the_artifact_tools_unless_the_login_shell_opts_out() {
+    let e = setup(|_| {}).await;
+    let script = |login: &str| {
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"-l\" ]; then\n\
+               {login}\n\
+               exec /bin/sh -c \"$4\"\n\
+             fi\n\
+             exec /bin/sh \"$@\"\n"
+        )
+    };
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    for (name, login, want) in [
+        ("plain-sh", ":", "artifact=1\n"),
+        ("optout-sh", "export CLAUDE_CODE_ARTIFACT=0", "artifact=0\n"),
+    ] {
+        let sh = fake_shell(e._tmp.path(), name, &script(login));
+        e.state.user_env.set_shell(sh);
+        e.state.user_env.activate(true);
+        let r = e
+            .run(&tid, "echo artifact=${CLAUDE_CODE_ARTIFACT:-unset}")
+            .await;
+        let done = e
+            .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(15))
+            .await;
+        assert_eq!(done["output"], want, "{name}: {done}");
+    }
+}

@@ -1,6 +1,7 @@
 //! `!` shell commands: the user runs a command in a task's worktree from the message box.
 //!
 //! The command runs as `$SHELL -c <command>` (fallback `/bin/sh`) with the daemon's environment
+//! (the login shell's when resolved) plus the task env its agent session gets (`task_env`),
 //! in a new session (no controlling terminal) with stdin on /dev/null, so anything that prompts
 //! (sudo, git credentials) fails at once instead of hanging. stdout and stderr share one pipe,
 //! so their output stays in order. The run is a `shell_run` transcript entry: live output goes
@@ -203,19 +204,10 @@ impl AppState {
         };
         let this = self.clone();
         let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
-        // As its agent session has: `[ssh_agent]`'s task socket and GH_HOST.
-        let mut env = Vec::new();
-        if let Some(sock) = self.ssh_agent_socket(task_id).await {
-            env.push(("SSH_AUTH_SOCK".to_string(), sock.display().to_string()));
-        }
-        if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
-            if let Some(host) = crate::supervisor::gh_host(&self.config(), &repo) {
-                env.push(("GH_HOST".to_string(), host));
-            }
-        }
+        let repo = self.store.get_repo(&task.repo_id).await.ok();
         tokio::spawn(async move {
             let run_id = live.run.run_id.clone();
-            this.drive_shell(live, cwd, timeout, stop_rx, pgid, env)
+            this.drive_shell(live, cwd, timeout, stop_rx, pgid, repo)
                 .await;
             lock(&this.shell_runs).remove(&run_id);
             drop(done_tx);
@@ -224,16 +216,24 @@ impl AppState {
     }
 
     async fn drive_shell(
-        &self,
+        self: &Arc<Self>,
         mut live: Live,
         cwd: PathBuf,
         timeout: Duration,
         mut stop_rx: watch::Receiver<bool>,
         pgid: Arc<AtomicI32>,
-        env: Vec<(String, String)>,
+        repo: Option<orochi_core::Repo>,
     ) {
         let shell = self.user_env.shell();
         let base = self.user_env.get().await;
+        // The same task env its agent session gets.
+        let env = self
+            .task_env(
+                &live.task_id,
+                repo.as_ref(),
+                base.as_deref().map(|v| &v[..]),
+            )
+            .await;
         let spawned = spawn_shell(
             &shell,
             &live.run.command,

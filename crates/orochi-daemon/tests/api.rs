@@ -2331,6 +2331,11 @@ async fn task_without_worktree_starts_in_main_and_leases_nothing() {
         .env
         .iter()
         .any(|(k, v)| k == "OROCHI_SESSION_ID" && v == specs[0].session_id.as_str()));
+    // `claude -p` leaves out the Artifact tools unless asked.
+    assert!(specs[0]
+        .env
+        .iter()
+        .any(|(k, v)| k == "CLAUDE_CODE_ARTIFACT" && v == "1"));
     // The clone root carries the WorktreeCreate / WorktreeRemove hooks for plain claude runs.
     let local: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join(".claude/settings.local.json")).unwrap(),
