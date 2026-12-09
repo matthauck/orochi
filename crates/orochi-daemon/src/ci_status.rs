@@ -18,8 +18,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The longest a single call may wait.
-pub const MAX_WAIT: Duration = Duration::from_secs(1800);
+/// The longest a single call may wait: 6 h, GitHub Actions' limit for one job, since some builds
+/// take hours. A message from the user releases a held call early.
+pub const MAX_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often the stored detail is re-read while waiting.
 const POLL_EVERY: Duration = Duration::from_secs(3);
 /// How often a forge refresh of the PR is requested while waiting.

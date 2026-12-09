@@ -230,11 +230,12 @@ fn comment_reply_schema() -> Value {
 }
 
 fn ci_status_schema() -> Value {
+    let max = crate::ci_status::MAX_WAIT.as_secs();
     json!({
         "name": CI_STATUS_TOOL,
-        "description": "CI result of this task's PR. Call it right after every push to a PR (new PR or more commits), before you reply, with `sha` (your pushed HEAD) and `wait_secs` (up to 1800): it holds until checks settle and names the failures so you fix them in the same turn. If it returns still pending, call again or end your turn as `waiting` (orochi messages you when CI finishes). If `interrupted`, the user sent a message: answer it, then call again. Without `wait_secs` it returns at once. Pass `expect_checks` so a fast check passing before slower ones start is not taken as the result; take names from the CI config without calling the forge (GitHub Actions: each job's `name:`, else its id; matrix jobs as `name*`; skip jobs that will not run for this PR) or from an earlier call's `checks`. Needs the PR to exist.",
+        "description": format!("CI result of this task's PR. Call it right after every push to a PR (new PR or more commits), before you reply, with `sha` (your pushed HEAD) and `wait_secs` (up to {max}): it holds until checks settle and names the failures so you fix them in the same turn. If it returns still pending, call again or end your turn as `waiting` (orochi messages you when CI finishes). If `interrupted`, the user sent a message: answer it, then call again. Without `wait_secs` it returns at once. Pass `expect_checks` so a fast check passing before slower ones start is not taken as the result; take names from the CI config without calling the forge (GitHub Actions: each job's `name:`, else its id; matrix jobs as `name*`; skip jobs that will not run for this PR) or from an earlier call's `checks`. Needs the PR to exist."),
         "inputSchema": {"type": "object", "properties": {
-            "wait_secs": {"type": "integer", "minimum": 0, "maximum": 1800, "description": "How long to wait for CI to finish (default 0 = do not wait; at most 1800)"},
+            "wait_secs": {"type": "integer", "minimum": 0, "maximum": max, "description": format!("How long to wait for CI to finish (default 0 = do not wait; at most {max})")},
             "sha": {"type": "string", "description": "The commit you pushed (full or abbreviated); results for any other head do not count as settled"},
             "expect_checks": {"type": "array", "items": {"type": "string"}, "description": "Check names that must exist before a pass counts (case-insensitive; a trailing `*` matches a prefix, e.g. `test*` for a matrix job). A failed check still settles at once"}
         }}
@@ -679,7 +680,7 @@ impl Approver for HttpApprover {
             .get("wait_secs")
             .and_then(Value::as_u64)
             .unwrap_or(0)
-            .min(1800);
+            .min(crate::ci_status::MAX_WAIT.as_secs());
         body.insert("wait_secs".into(), json!(wait));
         body.insert("session_id".into(), json!(self.session_id));
         // The daemon holds the request for up to `wait` seconds.
