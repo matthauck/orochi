@@ -281,7 +281,7 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                     f,
                     r,
                     &title,
-                    Some("enter send · alt-enter steer now (empty: all queued) · esc interrupt, then keep draft"),
+                    Some("enter send (running: steer now; empty: all queued) · alt-enter queue · esc interrupt, then keep draft"),
                     t.accent,
                     input_lines(&st.buf, (r.width as usize).saturating_sub(4)),
                 );
@@ -800,10 +800,10 @@ pub fn help_lines(m: &Model) -> Vec<Line<'static>> {
     }
     out.push(Line::raw(""));
     for l in [
-        "In inputs: enter submit (while the agent runs: queue for its next turn;",
-        "alt-enter steers it now) · esc cancel · ^u clear · ^w delete word.",
+        "In inputs: enter submit (while the agent runs: steer it now;",
+        "alt-enter queues for its next turn) · esc cancel · ^u clear · ^w delete word.",
         "esc while the agent runs interrupts (queued text, or the unanswered prompt, comes back);",
-        "a second esc leaves, keeping the draft. alt-enter on an empty draft steers all queued.",
+        "a second esc leaves, keeping the draft. enter on an empty draft steers all queued.",
         "q quits (ctrl-c never does; it interrupts the agent).",
     ] {
         out.push(Line::styled(l, th().dim));

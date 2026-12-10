@@ -2294,12 +2294,11 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                         let running = m.task(&t).and_then(|x| x.agent_state)
                             == Some(orochi_core::AgentState::Running);
                         let queued = queued_seqs(m, &t);
-                        if text.is_empty()
-                            && running
-                            && k.modifiers.contains(KeyModifiers::ALT)
-                            && !queued.is_empty()
-                        {
-                            // alt-enter on an empty draft: steer everything that is queued.
+                        // While the agent runs enter steers and alt-enter queues (like a comment's
+                        // send now / add to batch).
+                        let queue = k.modifiers.contains(KeyModifiers::ALT);
+                        if text.is_empty() && running && !queue && !queued.is_empty() {
+                            // enter on an empty draft: steer everything that is queued.
                             fx.push(Effect::SteerQueued {
                                 task: t,
                                 seqs: queued,
@@ -2335,9 +2334,7 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 p.tab = Tab::Transcript;
                                 p.follow = true;
                             }
-                            let steer = k.modifiers.contains(KeyModifiers::ALT)
-                                && m.task(&t).and_then(|x| x.agent_state)
-                                    == Some(orochi_core::AgentState::Running);
+                            let steer = !queue && running;
                             fx.push(Effect::SendMessage {
                                 task: t,
                                 text,
@@ -3692,7 +3689,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn alt_enter_on_empty_draft_steers_all_queued_and_command_does_too() {
+    fn enter_on_empty_draft_steers_all_queued_and_command_does_too() {
         let mut m = sample_model();
         m.tasks.get_mut("T1").unwrap().agent_state = Some(orochi_core::AgentState::Running);
         m.transcripts.insert(
@@ -3709,17 +3706,26 @@ pub(crate) mod tests {
         press(&mut m, "enter i");
         let fx = update(
             &mut m,
-            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         );
         assert!(
             matches!(&fx[..], [Effect::SteerQueued { seqs, .. }] if seqs == &[2, 3]),
             "{fx:?}"
         );
         assert!(m.overlay.is_none());
-        // nothing queued: not available, and alt-enter on an empty draft does nothing
+        // nothing queued: not available, and enter on an empty draft does nothing
         m.transcripts
             .insert("T1".into(), vec![user(1, "go", false)]);
         assert!(!commands::enabled(&m, "message.steer_queued"));
+        // with text, enter steers and alt-enter queues
+        for (mods, want) in [(KeyModifiers::NONE, true), (KeyModifiers::ALT, false)] {
+            press(&mut m, "i x");
+            let fx = update(&mut m, Msg::Key(KeyEvent::new(KeyCode::Enter, mods)));
+            assert!(
+                matches!(&fx[..], [Effect::SendMessage { text, steer, .. }] if text == "x" && *steer == want),
+                "{fx:?}"
+            );
+        }
     }
 
     #[test]

@@ -336,10 +336,11 @@
       // Inside an unclosed ``` block plain enter is a newline (the default); ⌘/ctrl-enter still sends.
       if (!e.metaKey && !e.ctrlKey && el && el.selectionStart === el.selectionEnd && inOpenFence(text, el.selectionStart)) return;
       e.preventDefault();
-      // While the agent works, ⌘/ctrl-enter writes to it right away; plain enter holds the message.
-      // In an empty box it steers every queued message instead.
-      if ((e.metaKey || e.ctrlKey) && running && queuedCount && !text.trim() && !pending.length) void steerAllQueued(task.id);
-      else void send(e.metaKey || e.ctrlKey);
+      // While the agent works, plain enter writes to it right away (steer, like a comment's send now);
+      // ⌘/ctrl-enter holds the message until the turn ends. In an empty box enter steers every queued message.
+      const queue = e.metaKey || e.ctrlKey;
+      if (!queue && running && queuedCount && !text.trim() && !pending.length) void steerAllQueued(task.id);
+      else void send(!queue);
     } else if (e.key === 'ArrowUp' && !text && queuedOf(store.transcripts[task.id]).length) {
       // pull the latest still-queued message back for editing (it has not been delivered yet)
       e.preventDefault();
@@ -405,8 +406,8 @@
       onpaste={onPaste}
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
-      aria-label={shellCmd !== null ? 'Shell command to run in the worktree' : running ? 'Queue a message for the agent' : 'Message the agent'}
-      placeholder={running ? 'Queue a message (sent when the agent finishes)…' : 'Message the agent…'}
+      aria-label={shellCmd !== null ? 'Shell command to run in the worktree' : running ? 'Steer the agent' : 'Message the agent'}
+      placeholder={running ? 'Steer the agent (it reads this at its next tool call)…' : 'Message the agent…'}
       spellcheck="true"
       enterkeyhint={shellCmd !== null ? 'go' : 'send'}
     ></textarea>
@@ -415,7 +416,7 @@
         {#if shellCmd !== null}
           <span class="shellTag">! shell</span> <kbd>⏎</kbd> run in the worktree<span class="sep">·</span>the agent does not see it
         {:else if running}
-          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> queue<span class="sep">·</span><kbd>ctrl⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
+          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>ctrl⏎</kbd> queue<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
           <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd>/<kbd>←</kbd> leave
         {:else}
@@ -434,9 +435,9 @@
           </button>
         {/if}
         {#if running}
-          <button class="steer" disabled={!canSend} onclick={() => send(true)} title={`Steer now (ctrl+enter): sent to the agent immediately, it reads it at its next tool call`}>Steer now</button>
+          <button class="steer" disabled={!canSend} onclick={() => send(false)} title="Queue (ctrl+enter): sent when the agent finishes">Queue</button>
         {/if}
-        <button class="send" class:ready={canSend} disabled={!canSend} onclick={() => send(false)} title={running ? 'Queue (enter): sent when the agent finishes' : 'Send (enter)'} aria-label={running ? 'Queue message' : 'Send'}>
+        <button class="send" class:ready={canSend} disabled={!canSend} onclick={() => send(true)} title={running ? 'Steer now (enter): sent to the agent immediately, it reads it at its next tool call' : 'Send (enter)'} aria-label={running ? 'Steer now' : 'Send'}>
           {#if sending}
             <span class="spin" aria-hidden="true"></span>
           {:else}
