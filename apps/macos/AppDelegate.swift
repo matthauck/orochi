@@ -26,10 +26,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         // smart quotes or smart dashes by default. Registered defaults only, so toggling them in
         // Edit > Spelling and Substitutions sticks. Spell-check underlines and the user's own text
         // replacements stay on.
+        // Holding a key repeats it (as in a terminal: the Terminal tab is an editable element, so
+        // press-and-hold would open the accent picker and send no repeats). Accents stay on Option.
         UserDefaults.standard.register(defaults: [
             "WebAutomaticSpellingCorrectionEnabled": false,
             "WebAutomaticQuoteSubstitutionEnabled": false,
             "WebAutomaticDashSubstitutionEnabled": false,
+            "ApplePressAndHoldEnabled": false,
         ])
         buildMenu()
         UNUserNotificationCenter.current().delegate = self
