@@ -6,21 +6,21 @@ const key = (k: string, code = '', mods: Partial<KeyboardEvent> = {}) => ({
 });
 
 describe('routeKey', () => {
-  it('sends a single Esc to the shell and leaves on a quick second one', () => {
+  it('holds a single Esc and leaves on a quick second one', () => {
     const p = new EscPair();
-    expect(routeKey(key('Escape'), p, 1000)).toBe('term');
+    expect(routeKey(key('Escape'), p, 1000)).toBe('hold');
     expect(routeKey(key('Escape'), p, 1000 + DOUBLE_ESC_MS - 1)).toBe('leave');
     // A third Esc starts over.
-    expect(routeKey(key('Escape'), p, 1000 + DOUBLE_ESC_MS)).toBe('term');
+    expect(routeKey(key('Escape'), p, 1000 + DOUBLE_ESC_MS)).toBe('hold');
   });
 
   it('does not count slow Escs, held-down repeats or Escs with other keys between', () => {
     const p = new EscPair();
-    expect(routeKey(key('Escape'), p, 0)).toBe('term');
-    expect(routeKey(key('Escape'), p, DOUBLE_ESC_MS + 1)).toBe('term');
+    expect(routeKey(key('Escape'), p, 0)).toBe('hold');
+    expect(routeKey(key('Escape'), p, DOUBLE_ESC_MS + 1)).toBe('hold');
     expect(routeKey(key('Escape', '', { repeat: true }), p, DOUBLE_ESC_MS + 2)).toBe('term');
     expect(routeKey(key('j', 'KeyJ'), p, DOUBLE_ESC_MS + 3)).toBe('term');
-    expect(routeKey(key('Escape'), p, DOUBLE_ESC_MS + 4)).toBe('term');
+    expect(routeKey(key('Escape'), p, DOUBLE_ESC_MS + 4)).toBe('hold');
     expect(routeKey(key('Escape', '', { altKey: true }), p, DOUBLE_ESC_MS + 5)).toBe('term');
   });
 

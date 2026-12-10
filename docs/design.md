@@ -340,7 +340,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `n` · `cmd-n` / `ctrl-n` | new task: repo picker, then prompt (`cmd-n` works from text fields too; browsers may keep it, the macOS app takes it) |
 | `enter` | open task |
 | `1` `2` `3` `4` | transcript · diff · terminal · PR tab |
-| `esc` `esc` | in the terminal: leave it (the first `esc` still reaches the program; `cmd` shortcuts such as `cmd-k` go to the app, `cmd-c` / `cmd-v` copy and paste). `i` or `enter` on the Terminal tab types in it again |
+| `esc` `esc` | in the terminal: leave it (neither `esc` reaches the program, and a lone one reaches it 300 ms late; the shell exiting leaves it too; `cmd` shortcuts such as `cmd-k` go to the app, `cmd-c` / `cmd-v` copy and paste). `i` or `enter` on the Terminal tab types in it again |
 | `i` … `esc` | write a message to the agent (`esc` interrupts while it runs, the next `esc` leaves; `ctrl-[` always leaves in the web client, and `←` with the caret at the start (TUI: in an empty box) leaves too; `ctrl-enter` steers now (cmd-enter works too, but macOS often takes it), in an empty box it steers all queued messages) |
 | `y` · `x` | approve · deny the focused permission |
 | `ctrl-c` | interrupt the agent |

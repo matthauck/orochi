@@ -1,12 +1,13 @@
 <script lang="ts">
   // The task's terminal (Terminal tab): ghostty-web (Ghostty's VT parser as WebAssembly) on the daemon's pty,
   // over GET /api/tasks/:id/terminal. The shell starts the first time the tab opens and keeps running when the
-  // tab, the pane or the window closes; reopening replays its recent output. Esc Esc leaves the terminal.
+  // tab, the pane or the window closes; reopening replays its recent output. Esc Esc leaves the terminal, and so
+  // does the shell exiting.
   import { onDestroy, onMount } from 'svelte';
   import type { Terminal as GTerminal, FitAddon as GFitAddon } from 'ghostty-web';
   import type { TaskView } from '../lib/types';
   import { ui } from '../lib/app.svelte';
-  import { EscPair, routeKey, terminalCtl, terminalUrl } from '../lib/terminal';
+  import { DOUBLE_ESC_MS, EscPair, routeKey, terminalCtl, terminalUrl } from '../lib/terminal';
   import { hostTerminal, terminalFont } from '../lib/host';
 
   let { task }: { task: TaskView } = $props();
@@ -24,6 +25,10 @@
   let retry = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   const pair = new EscPair();
+  /** A lone Esc waiting to reach the shell (see `routeKey`'s 'hold'). */
+  let heldEsc: ReturnType<typeof setTimeout> | undefined;
+  /** Replaying the held Esc through ghostty-web, which encodes it for the program's keyboard mode. */
+  let replaying = false;
   const enc = new TextEncoder();
 
   function css(name: string, fallback: string): string {
@@ -44,7 +49,27 @@
     };
   }
 
+  function dropEsc() {
+    clearTimeout(heldEsc);
+    heldEsc = undefined;
+  }
+
+  /** Send the held Esc to the shell now. */
+  function flushEsc() {
+    if (heldEsc === undefined) return;
+    dropEsc();
+    pair.reset();
+    replaying = true;
+    try {
+      // Not bubbling: only ghostty-web's listener on the element sees it, never the app's key handler.
+      host?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, cancelable: true }));
+    } finally {
+      replaying = false;
+    }
+  }
+
   function leave() {
+    dropEsc();
     term?.blur();
     (document.activeElement as HTMLElement | null)?.blur?.();
     focused = false;
@@ -80,14 +105,19 @@
         if (m.type === 'ready') {
           opened = true;
           retry = 0;
-          // The replay that follows redraws everything this client had.
-          term.reset();
+          // The replay that follows redraws everything this client had. A full reset (RIS) plus clearing the
+          // scrollback, not `term.reset()`: that frees ghostty-web's VT for a new one its selection manager never
+          // sees, and does not force a full redraw, so a new shell drew over the old screen's leftovers.
+          term.clearSelection();
+          term.write('\x1bc\x1b[3J');
           cwd = m.cwd ?? '';
           status = 'live';
           if (ui.focus === 'pane') term.focus();
         } else if (m.type === 'exit') {
           exited = true;
           status = 'exited';
+          // Keys go back to the app; `enter` (or `i`) on the tab starts a new shell.
+          if (host?.contains(document.activeElement)) leave();
           message = `Shell exited${m.code !== undefined && m.code !== 0 ? ` (code ${m.code})` : ''}. Press enter for a new one.`;
         }
         return;
@@ -133,12 +163,20 @@
           if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols, rows }));
         });
         term.attachCustomKeyEventHandler((e) => {
-          if (e.type !== 'keydown') return false;
+          if (e.type !== 'keydown' || replaying) return false;
           if (status === 'exited' && e.key === 'Enter') {
             connect();
             return true;
           }
-          switch (routeKey(e, pair, performance.now())) {
+          const route = routeKey(e, pair, performance.now());
+          if (route === 'hold') {
+            dropEsc();
+            heldEsc = setTimeout(flushEsc, DOUBLE_ESC_MS);
+            return true;
+          }
+          // Any other key sends a held Esc first, so `esc` then `b` still reaches the program in order.
+          if (route !== 'leave') flushEsc();
+          switch (route) {
             case 'leave':
               leave();
               return true;
@@ -171,6 +209,7 @@
   onDestroy(() => {
     destroyed = true;
     clearTimeout(retryTimer);
+    dropEsc();
     if (terminalCtl.focus === focusTerm) terminalCtl.focus = null;
     // Closing the connection leaves the shell running on the daemon.
     ws?.close();

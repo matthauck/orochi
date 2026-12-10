@@ -11,14 +11,18 @@ export function terminalUrl(taskId: string, cols: number, rows: number, loc: Pic
   return `${proto}//${loc.host}/api/tasks/${encodeURIComponent(taskId)}/terminal?${q}`;
 }
 
-/** Two Escs this close together leave the terminal. */
-export const DOUBLE_ESC_MS = 400;
+/** Two Escs this close together leave the terminal; a lone Esc reaches the shell this much later. */
+export const DOUBLE_ESC_MS = 300;
 
 /** Where a keydown in the terminal goes. */
 export type KeyRoute =
-  /** To the shell (ghostty-web encodes it). */
+  /** To the shell (ghostty-web encodes it), after any held Esc. */
   | 'term'
-  /** Leave the terminal: the second Esc of a quick pair (the first already reached the shell). */
+  /** Hold this Esc: the shell gets it when the pair window passes or another key comes, not if a second Esc
+   * leaves. Sent at once, it would sit in the shell as an Esc prefix (zsh, readline) and garble the first key
+   * typed on coming back (an arrow turning into `[A`). */
+  | 'hold'
+  /** Leave the terminal: the second Esc of a quick pair (the held first one is dropped). */
   | 'leave'
   /** To the app (Cmd shortcuts: palette, new task, ...); the shell never sees it. */
   | 'app'
@@ -44,11 +48,11 @@ export class EscPair {
 
 type KeyLike = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'repeat'>;
 
-/** Route a keydown in the terminal. The first Esc of a pair goes to the shell at once (nothing waits on a timer). */
+/** Route a keydown in the terminal. */
 export function routeKey(e: KeyLike, pair: EscPair, now: number): KeyRoute {
   if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
     if (e.repeat) return 'term';
-    return pair.hit(now) ? 'leave' : 'term';
+    return pair.hit(now) ? 'leave' : 'hold';
   }
   pair.reset();
   if (e.metaKey) return e.code === 'KeyC' || e.code === 'KeyV' ? 'native' : 'app';
