@@ -1071,6 +1071,7 @@ impl AppState {
         let mut hooks = self.clone_hooks();
         if clone == repo.root_path {
             add_repo_hook_dispatch(&mut hooks, &repo.root_path);
+            crate::repo_skills::sync(&repo.root_path);
         }
         if let Err(e) = merge_hooks(clone, &hooks) {
             tracing::warn!(path = %clone.display(), error = %e, "could not install worktree hooks");

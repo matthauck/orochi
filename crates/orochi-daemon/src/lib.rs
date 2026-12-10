@@ -37,6 +37,7 @@ pub mod pr_signals;
 pub mod refresh;
 pub mod repo_hooks;
 mod repo_move;
+mod repo_skills;
 mod repos;
 mod rewind;
 pub mod rule_engine;
