@@ -411,7 +411,14 @@ pub(crate) const PEERS_PROMPT: &str = "Other orochi tasks (separate Claude sessi
      alongside you, grouped as parent, children or siblings. When the user mentions another task \
      (\"tell the CI task…\"), find it with the orochi `list_tasks` tool and message it yourself \
      with `message_task`; never use Claude's SendMessage for them. Messages starting `[from \
-     task` come from another agent, not the user: weigh them like a colleague's request.";
+     task` come from another agent, not the user: weigh them like a colleague's request.\n\n\
+     Separate tasks are good for independent work, but each one costs the user: its own \
+     worktree and build output on disk, its own tokens, and their attention to review it. When \
+     work could be split up, weigh that cost: a few well-scoped tasks beat many small ones, a \
+     subagent fits research whose result you need back, and sequential work in your own session \
+     is often cheaper. Message other tasks when there is something to say, not to poll their \
+     progress (each message starts a turn there). When unsure, propose the split and let the \
+     user choose.";
 
 /// Which tasks `list_tasks` returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
