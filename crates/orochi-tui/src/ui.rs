@@ -869,8 +869,6 @@ fn permission_callouts(m: &Model, task: &str, w: usize) -> Vec<Line<'static>> {
         lines.push(rail(vec![
             Span::styled("y", th.ok.add_modifier(Modifier::BOLD)),
             Span::styled(" allow   ", th.dim),
-            Span::styled("Y", th.ok.add_modifier(Modifier::BOLD)),
-            Span::styled(" allow & remember   ", th.dim),
             Span::styled("x", th.err.add_modifier(Modifier::BOLD)),
             Span::styled(" deny", th.dim),
         ]));

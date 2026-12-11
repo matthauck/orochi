@@ -273,7 +273,6 @@ export const COMMANDS: Command[] = [
     run: () => { setTab('transcript'); ui.focus = 'pane'; ui.mobilePane = true; ui.composerTick++; },
   },
   { id: 'permission.allow', title: 'Approve permission', category: 'Task', when: () => !!focusedPermissionId(), run: () => void decide(focusedPermissionId()!, 'allow') },
-  { id: 'permission.allowAlways', title: 'Approve permission and remember for this task', category: 'Task', when: () => !!focusedPermissionId(), run: () => void decide(focusedPermissionId()!, 'allow', true) },
   { id: 'permission.deny', title: 'Deny permission', category: 'Task', when: () => !!focusedPermissionId(), run: () => void decide(focusedPermissionId()!, 'deny') },
   {
     id: 'task.interrupt', title: 'Interrupt the agent', category: 'Task',

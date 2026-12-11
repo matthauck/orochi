@@ -372,11 +372,7 @@ async fn mobile_answers_questions_but_not_permissions() {
     // A tool permission: every decision is refused, and it stays pending.
     let bash = ask("Bash", json!({"command": "ls"}));
     let pid = pending_id("Bash").await;
-    for body in [
-        json!({"decision": "allow"}),
-        json!({"decision": "deny"}),
-        json!({"decision": "allow", "remember": true}),
-    ] {
+    for body in [json!({"decision": "allow"}), json!({"decision": "deny"})] {
         let (st, v) = e
             .req(&tok, "POST", &format!("/api/permissions/{pid}"), Some(body))
             .await;

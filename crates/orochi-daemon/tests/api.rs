@@ -817,10 +817,27 @@ async fn permission_roundtrip() {
             && x["permission_id"] == pid
             && x["decision"].is_null()));
 
+    // `remember` is gone: `true` is refused, the prompt stays open, `false` is harmless.
     let (st, r) = e
         .post(
             &format!("/api/permissions/{pid}"),
             json!({"decision": "allow", "remember": true}),
+        )
+        .await;
+    assert_eq!(st, 400, "{r}");
+    assert!(r["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("remember is no longer supported"));
+    assert!(
+        !pending.is_finished(),
+        "a refused decision leaves it pending"
+    );
+    assert_eq!(e.task(&tid).await["pending_permissions"], 1);
+    let (st, r) = e
+        .post(
+            &format!("/api/permissions/{pid}"),
+            json!({"decision": "allow", "remember": false}),
         )
         .await;
     assert_eq!((st, r["ok"].clone()), (200, json!(true)));
@@ -849,22 +866,44 @@ async fn permission_roundtrip() {
         .any(|x| x["type"] == "permission_prompt" && x["decision"] == "allow"));
     assert_eq!(e.task(&tid).await["pending_permissions"], 0);
 
-    // remembered -> auto-allowed immediately
-    let r: Value = tokio::time::timeout(
-        Duration::from_secs(5),
-        e.http
-            .post(format!("{}/internal/permissions", e.base))
-            .bearer_auth(e.state.agent_token())
-            .json(&body)
-            .send(),
+    // An identical call is prompted again: nothing is remembered.
+    let (http, base, agent, b) = (
+        e.http.clone(),
+        e.base.clone(),
+        e.state.agent_token(),
+        body.clone(),
+    );
+    let again = tokio::spawn(async move {
+        http.post(format!("{base}/internal/permissions"))
+            .bearer_auth(agent)
+            .json(&b)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    let mut pid_again = String::new();
+    for _ in 0..100 {
+        let (_, list) = e.get("/api/permissions").await;
+        if let Some(p) = list.as_array().and_then(|a| a.first()) {
+            pid_again = p["id"].as_str().unwrap().to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!pid_again.is_empty(), "the repeat must prompt again");
+    e.post(
+        &format!("/api/permissions/{pid_again}"),
+        json!({"decision": "deny"}),
     )
-    .await
-    .unwrap()
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
-    assert_eq!(r["behavior"], "allow");
+    .await;
+    let res = tokio::time::timeout(Duration::from_secs(5), again)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(res["behavior"], "deny");
 
     // a different tool: deny with a message
     let agent = e.state.agent_token();
@@ -977,7 +1016,7 @@ async fn ask_user_question_is_answered_through_its_permission() {
     let (st, r) = e
         .post(
             &format!("/api/permissions/{pid}"),
-            json!({"decision": "allow", "answers": answers, "remember": true}),
+            json!({"decision": "allow", "answers": answers}),
         )
         .await;
     assert_eq!(st, 200, "{r}");

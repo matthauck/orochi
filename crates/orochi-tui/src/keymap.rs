@@ -73,7 +73,6 @@ pub fn default_bindings() -> Vec<Binding> {
         b("i", "composer.focus"),
         b("y", "permission.allow"),
         b("x", "permission.deny"),
-        b("Y", "permission.allowAlways"),
         b("ctrl-c", "task.interrupt"),
         b(":", "cmdline.open"),
         b("esc", "pane.back"),

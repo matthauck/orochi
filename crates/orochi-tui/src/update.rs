@@ -121,7 +121,6 @@ pub enum Effect {
     Decide {
         id: String,
         allow: bool,
-        remember: bool,
     },
     /// Answer an `AskUserQuestion` prompt (answers keyed by question text).
     Answer {
@@ -1484,10 +1483,7 @@ fn start_interrupt(m: &mut Model, task: String, fx: &mut Vec<Effect>) {
 
 pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
     if !commands::enabled(m, id) {
-        if matches!(
-            id,
-            "permission.allow" | "permission.deny" | "permission.allowAlways"
-        ) {
+        if matches!(id, "permission.allow" | "permission.deny") {
             m.set_toast("no pending permission here", false);
         } else if id == "task.interrupt" {
             m.set_toast("no running task selected", false);
@@ -1712,7 +1708,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 }));
             }
         }
-        "permission.allow" | "permission.allowAlways" | "permission.deny" => {
+        "permission.allow" | "permission.deny" => {
             // A question is answered in a form, not approved; `x` skips it.
             if let Some(p) = m
                 .focused_permission()
@@ -1723,7 +1719,6 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                     fx.push(Effect::Decide {
                         id: pid.clone(),
                         allow: false,
-                        remember: false,
                     });
                     m.permissions.retain(|p| p.id.0 != pid);
                 } else {
@@ -1739,7 +1734,6 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Decide {
                     id: pid.clone(),
                     allow: id != "permission.deny",
-                    remember: id == "permission.allowAlways",
                 });
                 m.permissions.retain(|p| p.id.0 != pid);
             }
@@ -2612,7 +2606,6 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Decide {
                     id: st.id.clone(),
                     allow: false,
-                    remember: false,
                 });
                 m.permissions.retain(|p| p.id.0 != st.id);
             }
@@ -3428,24 +3421,12 @@ pub(crate) mod tests {
     fn y_x_decide_focused_permission() {
         let mut m = sample_model();
         let fx = press(&mut m, "y");
-        assert!(
-            matches!(&fx[..], [Effect::Decide { id, allow: true, remember: false }] if id == "P1")
-        );
+        assert!(matches!(&fx[..], [Effect::Decide { id, allow: true }] if id == "P1"));
         assert!(m.permissions.is_empty(), "optimistic removal");
         let mut m = sample_model();
         press(&mut m, "enter");
         let fx = press(&mut m, "x");
         assert!(matches!(&fx[..], [Effect::Decide { allow: false, .. }]));
-        let mut m = sample_model();
-        let fx = press(&mut m, "Y");
-        assert!(matches!(
-            &fx[..],
-            [Effect::Decide {
-                allow: true,
-                remember: true,
-                ..
-            }]
-        ));
     }
 
     fn question_model() -> Model {
@@ -3487,14 +3468,7 @@ pub(crate) mod tests {
     fn x_on_question_skips() {
         let mut m = question_model();
         let fx = press(&mut m, "x");
-        assert!(matches!(
-            &fx[..],
-            [Effect::Decide {
-                allow: false,
-                remember: false,
-                ..
-            }]
-        ));
+        assert!(matches!(&fx[..], [Effect::Decide { allow: false, .. }]));
         assert!(m.permissions.is_empty());
     }
 

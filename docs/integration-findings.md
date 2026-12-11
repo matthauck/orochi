@@ -1,6 +1,6 @@
 # Daemon <-> web integration findings
 
-Run: daemon (isolated data dir, port 7899, model haiku) + web client built from `HEAD` (`web/dist`, pre-M2), driven in the browser pane and with curl. Verified end to end: token bootstrap, task list/inbox/board/tree, repo picker, new task, permission prompt (button and `y` key), partial-text streaming, whole-change / per-turn / since-I-looked diffs, follow-up message, steer (`queued: true`), interrupt, done (409, then force), queued task starting when a slot frees, deny with message, remember, restart + `--resume`, WS reconnect. All JSON field names/types of every endpoint match `web/src/lib/types.ts` (checked programmatically). No console errors apart from expected WS failures while the daemon was restarting.
+Run: daemon (isolated data dir, port 7899, model haiku) + web client built from `HEAD` (`web/dist`, pre-M2), driven in the browser pane and with curl. Verified end to end: token bootstrap, task list/inbox/board/tree, repo picker, new task, permission prompt (button and `y` key), partial-text streaming, whole-change / per-turn / since-I-looked diffs, follow-up message, steer (`queued: true`), interrupt, done (409, then force), queued task starting when a slot frees, deny with message, restart + `--resume`, WS reconnect. All JSON field names/types of every endpoint match `web/src/lib/types.ts` (checked programmatically). No console errors apart from expected WS failures while the daemon was restarting.
 
 Everything below is web-side (not edited, per instructions).
 

@@ -152,7 +152,7 @@ claude -p --verbose \
 
 - **One long-lived process per active session.** User turns are written to stdin as stream-json messages; steering mid-turn is a queued message.
 - **Resume.** Store the `session_id` from the init event; restart with `--resume` after a daemon restart or idle reap.
-- **Permission routing.** The daemon exposes a small MCP server (`orochi`) whose `approve` tool blocks until I decide in a client. Each pending call becomes an inbox item. A per-task allowlist can auto-approve repeats.
+- **Permission routing.** The daemon exposes a small MCP server (`orochi`) whose `approve` tool blocks until I decide in a client. Each pending call becomes an inbox item. Every prompt is a one-off decision: there is no allowlist, and standing allows belong in Claude Code's own permission settings.
 - **System prompt as a file.** orochi's add-on system prompt is written (mode 0600) to `<data dir>/run/<session id>.system-prompt.md` at each launch and passed with `--append-system-prompt-file`, so `ps` lines stay short; the file is removed when the session ends.
 - **Pin behavior explicitly.** Never pass `--bare`; pass every flag the design depends on rather than relying on `-p` defaults, which may change.
 - **Hooks.** Install a `Stop`/`PostToolUse` hook (via `--settings` or project settings) that calls `orochi snapshot <task>` so snapshots are taken even if stream parsing misses something.

@@ -1189,7 +1189,7 @@ export function createMockApi(): Api {
       return { entries, last_seq: transcripts[tid].length };
     },
     async listPermissions() { return Object.values(perms).map((x) => ({ ...x })); },
-    async decidePermission(pid, body: { decision: Decision; message?: string; remember?: boolean; answers?: Record<string, string> }) {
+    async decidePermission(pid, body: { decision: Decision; message?: string; answers?: Record<string, string> }) {
       const x = perms[pid];
       if (!x) throw new ApiError(404, 'not_found', `permission ${pid} not found`);
       delete perms[pid];

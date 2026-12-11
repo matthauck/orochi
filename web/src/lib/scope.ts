@@ -22,7 +22,6 @@ export function normalizeWhoami(j: unknown): Whoami {
 /** Command ids a mobile client may not run (the daemon answers 403 to the routes behind them). */
 const MOBILE_BLOCKED_COMMANDS = new Set([
   'permission.allow',
-  'permission.allowAlways',
   'permission.deny',
   'shell.send_last',
   'shell.stop',

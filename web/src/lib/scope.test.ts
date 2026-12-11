@@ -43,7 +43,7 @@ describe('scope', () => {
     expect(commandAllowedFor('mobile', 'task.interrupt')).toBe(true);
   });
   it('every blocked id names a real command', () => {
-    for (const id of ['permission.allow', 'permission.allowAlways', 'permission.deny', 'shell.send_last', 'shell.stop']) {
+    for (const id of ['permission.allow', 'permission.deny', 'shell.send_last', 'shell.stop']) {
       expect(REGISTRY.has(id), id).toBe(true);
     }
   });

@@ -1,4 +1,4 @@
-//! Permission routing: pending requests from `mcp-approve` long-polls, allowlist,
+//! Permission routing: pending requests from `mcp-approve` long-polls,
 //! resolution via the API, and cleanup when sessions die.
 
 use crate::error::{ApiError, ApiResult};
@@ -39,18 +39,6 @@ fn validate_answers(input: &Value, answers: &serde_json::Map<String, Value>) -> 
     Ok(())
 }
 
-/// Allowlist pattern for a tool call: the exact command for `Bash`, none otherwise.
-fn pattern_for(tool: &str, input: &Value) -> Option<String> {
-    (tool == "Bash")
-        .then(|| {
-            input
-                .get("command")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .flatten()
-}
-
 /// Denies the permission if the long-poll future is dropped before a decision arrives.
 struct DisconnectGuard {
     state: Arc<AppState>,
@@ -70,7 +58,6 @@ impl Drop for DisconnectGuard {
                     &id,
                     Decision::Deny,
                     Some("approval connection closed".into()),
-                    false,
                     "disconnect",
                 )
                 .await;
@@ -79,7 +66,7 @@ impl Drop for DisconnectGuard {
 }
 
 impl AppState {
-    /// Register a permission request and wait for the user's decision (or the allowlist).
+    /// Register a permission request and wait for the user's decision.
     pub async fn request_permission(
         self: &Arc<Self>,
         session_id: &SessionId,
@@ -89,7 +76,6 @@ impl AppState {
     ) -> ApiResult<Resolution> {
         let session = self.store.get_session(session_id).await?;
         let task_id = session.task_id.clone();
-        let pattern = pattern_for(tool, &input);
         // Pre-allowed orochi tools (`comment_reply`) never need a prompt: they write only to
         // orochi's own state.
         if orochi_harness::claude::PREALLOWED_TOOLS.contains(&tool) {
@@ -97,25 +83,6 @@ impl AppState {
                 "permission_decision",
                 Some(task_id.as_str()),
                 json!({"tool": tool, "decision": "allow", "source": "preallowed_tool"}),
-            )
-            .await;
-            return Ok(Resolution {
-                decision: Decision::Allow,
-                message: None,
-                updated_input: None,
-            });
-        }
-        // A question always reaches the user: allowing it without answers says nothing.
-        if tool != ASK_USER_QUESTION
-            && self
-                .store
-                .is_allowed(&task_id, tool, pattern.as_deref())
-                .await?
-        {
-            self.audit(
-                "permission_decision",
-                Some(task_id.as_str()),
-                json!({"tool": tool, "input": input, "decision": "allow", "source": "allowlist"}),
             )
             .await;
             return Ok(Resolution {
@@ -188,7 +155,7 @@ impl AppState {
         }
         lock(&self.perm_answers).insert(id.clone(), updated);
         let res = self
-            .resolve_permission(id, Decision::Allow, None, false, "user")
+            .resolve_permission(id, Decision::Allow, None, "user")
             .await;
         if res.is_err() {
             lock(&self.perm_answers).remove(id);
@@ -202,7 +169,6 @@ impl AppState {
         id: &PermissionId,
         decision: Decision,
         message: Option<String>,
-        remember: bool,
         source: &str,
     ) -> ApiResult<()> {
         let rec = self
@@ -215,17 +181,7 @@ impl AppState {
                 }
                 other => other.into(),
             })?;
-        if remember && decision == Decision::Allow && rec.permission.tool != ASK_USER_QUESTION {
-            let p = &rec.permission;
-            self.store
-                .add_allow_rule(
-                    &p.task_id,
-                    &p.tool,
-                    pattern_for(&p.tool, &p.input).as_deref(),
-                )
-                .await?;
-        }
-        self.apply_resolution(&rec, source, remember).await;
+        self.apply_resolution(&rec, source).await;
         // The agent continues: back to running if nothing else is pending.
         let task_id = rec.permission.task_id.clone();
         let session_id = rec.permission.session_id.clone();
@@ -254,7 +210,7 @@ impl AppState {
     }
 
     /// Shared tail of every resolution: transcript entry, audit, event, wake the waiter.
-    async fn apply_resolution(&self, rec: &PermissionRecord, source: &str, remember: bool) {
+    async fn apply_resolution(&self, rec: &PermissionRecord, source: &str) {
         let p = &rec.permission;
         let decision = rec.decision.unwrap_or(Decision::Deny);
         let staged = lock(&self.perm_answers).remove(&p.id);
@@ -289,7 +245,7 @@ impl AppState {
             json!({
                 "permission_id": p.id, "tool": p.tool, "input": p.input,
                 "decision": decision, "message": rec.message,
-                "remember": remember, "source": source,
+                "source": source,
             }),
         )
         .await;
@@ -317,7 +273,7 @@ impl AppState {
         {
             Ok(recs) => {
                 for rec in &recs {
-                    self.apply_resolution(rec, "session_ended", false).await;
+                    self.apply_resolution(rec, "session_ended").await;
                 }
                 if !recs.is_empty() {
                     self.publish(Event::InboxChanged);
@@ -342,7 +298,6 @@ impl AppState {
                     &p.id,
                     Decision::Deny,
                     Some("daemon restarted".into()),
-                    false,
                     "restart",
                 )
                 .await;

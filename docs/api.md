@@ -568,16 +568,16 @@ Pending (unresolved) permissions, oldest first. `200` -> `PendingPermission[]`
 ### `POST /api/permissions/:id`
 Request:
 ```json
-{ "decision": "allow", "message": "optional text shown to the agent on deny", "remember": false }
+{ "decision": "allow", "message": "optional text shown to the agent on deny" }
 ```
-`remember: true` adds a per-task allowlist entry for this tool (+ exact input pattern for Bash) so repeats auto-approve.
+Every decision is a one-off: nothing is remembered, and the same call prompts again next time. The old `remember` field is gone; `remember: true` is `400` (`remember: false` is accepted and ignored). Standing allows belong in Claude Code's own permission settings, not in orochi.
 `200` -> `{ "ok": true }`. `404` if unknown, `409` if already resolved.
 
 Answering Claude's `AskUserQuestion` tool: the optional `answers` field is a map from question text to the answer string (a multi-select answer is the chosen labels joined with `", "`; free text from the "Other" field is appended). It implies `allow` and is only valid with `"decision": "allow"` on an `AskUserQuestion` permission. A message I send to the task (`POST /api/tasks/:id/messages`, not a rule's automated one) while a question is pending skips it: the question is denied with a note that the user wrote instead, and the message is steered into the turn so the agent reads it next:
 ```json
 { "decision": "allow", "answers": { "Which target?": "Branch", "Which checks?": "Tests, Lint" } }
 ```
-`400` for a question text the input does not contain, an empty answer, any decision other than `allow`, or `answers` on another tool. Questions are never remembered (`remember` is ignored; the allowlist never auto-approves them). Skipping a question is a plain `deny`. After answering, the transcript entry's `permission_prompt.input` gains an `answers` map. The `/internal/permissions` response then carries `updatedInput` with the original input plus `answers`.
+`400` for a question text the input does not contain, an empty answer, any decision other than `allow`, or `answers` on another tool. Questions are never remembered. Skipping a question is a plain `deny`. After answering, the transcript entry's `permission_prompt.input` gains an `answers` map. The `/internal/permissions` response then carries `updatedInput` with the original input plus `answers`.
 
 ## Inbox
 
@@ -736,7 +736,7 @@ Request (from the MCP `approve` tool call that claude makes via `--permission-pr
 ```
 The daemon creates a `PendingPermission`, emits `permission_requested` + `inbox_changed`, sets the session `waiting_permission`, and **holds the HTTP response open** until the user decides via `POST /api/permissions/:id` (no server-side timeout; the client must use no read timeout; if the connection drops the permission is denied and resolved).
 `200` -> the JSON claude expects as the tool's text result:
-Auto-allow: if the per-task allowlist already covers the call (tool name, plus exact `command` for `Bash`) the response is immediate and no permission is created. `404` for an unknown `session_id`. Every decision (user, allowlist, disconnect, session end) is written to the audit log.
+Only orochi's own pre-allowed tools skip the prompt; every other call creates a permission. `404` for an unknown `session_id`. Every decision (user, disconnect, session end) is written to the audit log.
 - allow: `{ "behavior": "allow", "updatedInput": { ...original or edited input... } }`
 - deny:  `{ "behavior": "deny", "message": "User denied" }` (message from the user's decision if given)
 

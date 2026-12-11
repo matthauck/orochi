@@ -256,15 +256,11 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             .await?;
             note("answered")
         }
-        Effect::Decide {
-            id,
-            allow,
-            remember,
-        } => {
+        Effect::Decide { id, allow } => {
             env.send(
                 "POST",
                 &format!("/api/permissions/{id}"),
-                Some(json!({"decision": if allow {"allow"} else {"deny"}, "remember": remember})),
+                Some(json!({"decision": if allow {"allow"} else {"deny"}})),
             )
             .await?;
             note(if allow { "approved" } else { "denied" })

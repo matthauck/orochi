@@ -601,7 +601,6 @@ impl AppState {
                         id,
                         Decision::Deny,
                         Some(QUESTION_SUPERSEDED.into()),
-                        false,
                         "superseded_by_message",
                     )
                     .await

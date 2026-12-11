@@ -108,11 +108,6 @@ pub static COMMANDS: &[Command] = &[
     c("tab.diff", "Tab: Diff", "Task"),
     c("composer.focus", "Write a message to the agent", "Task"),
     c("permission.allow", "Approve permission", "Task"),
-    c(
-        "permission.allowAlways",
-        "Approve permission and remember for this task",
-        "Task",
-    ),
     c("permission.deny", "Deny permission", "Task"),
     c("task.interrupt", "Interrupt the agent", "Task"),
     c(
@@ -360,9 +355,7 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         }
         "rules.toggle" => m.focused_rule().is_some(),
         "composer.focus" => target_task(m).is_some_and(|t| t.task.done_at.is_none()) && in_task(m),
-        "permission.allow" | "permission.allowAlways" | "permission.deny" => {
-            m.focused_permission().is_some()
-        }
+        "permission.allow" | "permission.deny" => m.focused_permission().is_some(),
         "task.interrupt" => target_task(m).is_some_and(|t| t.task.done_at.is_none()),
         "task.background" => target_task(m).is_some_and(|t| {
             t.task.done_at.is_none() && t.agent_state == Some(orochi_core::AgentState::Running)

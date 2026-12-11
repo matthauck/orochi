@@ -406,7 +406,6 @@
             {:else}
               <button class="primary" onclick={() => decide(e.permission_id, 'allow')}>Approve <kbd>y</kbd></button>
               <button class="danger" onclick={() => decide(e.permission_id, 'deny')}>Deny <kbd>x</kbd></button>
-              <button class="ghost" onclick={() => decide(e.permission_id, 'allow', true)} title="Allow this tool for the rest of the task">Always allow</button>
             {/if}
           </div>
         {/if}

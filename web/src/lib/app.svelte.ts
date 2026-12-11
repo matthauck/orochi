@@ -1331,7 +1331,7 @@ export function toggleLayout() {
   lsSet('orochi.diffLayout', ui.layout);
 }
 
-export async function decide(permissionId: string, decision: Decision, remember = false) {
+export async function decide(permissionId: string, decision: Decision) {
   const p = store.permissions[permissionId];
   if (p && isQuestionTool(p.tool)) {
     if (decision === 'allow') {
@@ -1346,7 +1346,7 @@ export async function decide(permissionId: string, decision: Decision, remember 
     if (r) toast('Skipped the question');
     return;
   }
-  const r = await guard(api.decidePermission(permissionId, { decision, remember }));
+  const r = await guard(api.decidePermission(permissionId, { decision }));
   if (r && p) toast(`${decision === 'allow' ? 'Approved' : 'Denied'} ${p.tool}`);
 }
 

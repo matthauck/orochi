@@ -14,14 +14,6 @@ pub struct PermissionRecord {
     pub resolved_at: Option<Timestamp>,
 }
 
-/// Per-task allowlist entry (`remember: true`). `pattern = None` allows the tool wholesale.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AllowRule {
-    pub task_id: TaskId,
-    pub tool: String,
-    pub pattern: Option<String>,
-}
-
 fn record_from_row(r: &SqliteRow) -> Result<PermissionRecord> {
     Ok(PermissionRecord {
         permission: PendingPermission {
@@ -166,63 +158,5 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(record_from_row).collect()
-    }
-
-    /// Add a per-task allowlist entry (idempotent).
-    pub async fn add_allow_rule(
-        &self,
-        task_id: &TaskId,
-        tool: &str,
-        pattern: Option<&str>,
-    ) -> Result<()> {
-        // UNIQUE treats NULLs as distinct, so guard explicitly.
-        sqlx::query(
-            "INSERT INTO allow_rules (task_id,tool,pattern,created_at)
-             SELECT ?1,?2,?3,?4 WHERE NOT EXISTS
-               (SELECT 1 FROM allow_rules WHERE task_id=?1 AND tool=?2 AND pattern IS ?3)",
-        )
-        .bind(task_id.as_str())
-        .bind(tool)
-        .bind(pattern)
-        .bind(ts(&now()))
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// True if an allow rule covers `tool` with this exact input pattern
-    /// (rules with no pattern cover every input).
-    pub async fn is_allowed(
-        &self,
-        task_id: &TaskId,
-        tool: &str,
-        pattern: Option<&str>,
-    ) -> Result<bool> {
-        let n: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM allow_rules WHERE task_id=?1 AND tool=?2
-             AND (pattern IS NULL OR pattern IS ?3)",
-        )
-        .bind(task_id.as_str())
-        .bind(tool)
-        .bind(pattern)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(n > 0)
-    }
-
-    pub async fn list_allow_rules(&self, task_id: &TaskId) -> Result<Vec<AllowRule>> {
-        let rows = sqlx::query("SELECT * FROM allow_rules WHERE task_id=? ORDER BY id")
-            .bind(task_id.as_str())
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter()
-            .map(|r| {
-                Ok(AllowRule {
-                    task_id: TaskId(r.try_get("task_id")?),
-                    tool: r.try_get("tool")?,
-                    pattern: r.try_get("pattern")?,
-                })
-            })
-            .collect()
     }
 }

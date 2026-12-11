@@ -550,16 +550,6 @@ async fn permissions_flow_and_inbox() {
         .unwrap();
     assert_eq!(denied.len(), 1);
 
-    // Allowlist
-    s.add_allow_rule(&t.id, "Bash", Some("ls")).await.unwrap();
-    s.add_allow_rule(&t.id, "Bash", Some("ls")).await.unwrap();
-    s.add_allow_rule(&t.id, "Read", None).await.unwrap();
-    s.add_allow_rule(&t.id, "Read", None).await.unwrap();
-    assert_eq!(s.list_allow_rules(&t.id).await.unwrap().len(), 2);
-    assert!(s.is_allowed(&t.id, "Bash", Some("ls")).await.unwrap());
-    assert!(!s.is_allowed(&t.id, "Bash", Some("rm")).await.unwrap());
-    assert!(s.is_allowed(&t.id, "Read", Some("anything")).await.unwrap());
-
     // Inbox ordering + kinds + snooze: idle task (turn finished) and errored task.
     let mut nt2 = NewTask::new(repo.id.clone(), "finished", TaskKind::Work);
     nt2.slot_id = Some(slots[1].id.clone());
@@ -2030,4 +2020,38 @@ async fn migration_0025_tags_legacy_restart_messages() {
             "Error",
         ]
     );
+}
+
+#[tokio::test]
+async fn migration_0031_drops_remembered_allow_rules() {
+    let (s, repo) = setup().await;
+    let t = mk_task(&s, &repo, "one").await;
+    // Put the table back as an older daemon left it, with a remembered command in it.
+    // The migrations already dropped it on open.
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name='allow_rules'")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    sqlx::raw_sql(
+        "CREATE TABLE allow_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+         tool TEXT NOT NULL, pattern TEXT, created_at TEXT NOT NULL)",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO allow_rules (task_id,tool,pattern,created_at) VALUES (?, 'Bash', 'ls', '2026-01-01T00:00:00Z')")
+        .bind(t.id.as_str())
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0031_drop_allow_rules.sql"))
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name='allow_rules'")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "every remembered rule is gone with the table");
 }

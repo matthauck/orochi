@@ -22,8 +22,9 @@ pub async fn pending_permissions(
 struct DecideReq {
     decision: Decision,
     message: Option<String>,
+    /// Removed: accepted only so that `true` can be refused with a clear message.
     #[serde(default)]
-    remember: bool,
+    remember: Option<bool>,
     /// `AskUserQuestion` only: answers keyed by question text (implies allow).
     answers: Option<serde_json::Map<String, Value>>,
 }
@@ -35,6 +36,13 @@ pub async fn decide(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let req: DecideReq = parse_body(&body)?;
+    if req.remember == Some(true) {
+        return Err(ApiError::BadRequest(
+            "remember is no longer supported: every permission is a one-off decision; \
+             put standing allows in Claude Code's permission settings"
+                .into(),
+        ));
+    }
     if caller.is_mobile() {
         // A mobile client may answer or skip a question, never decide a tool permission.
         let rec = s
@@ -65,14 +73,8 @@ pub async fn decide(
         s.answer_question(&PermissionId(id), answers).await?;
         return Ok(Json(json!({"ok": true})));
     }
-    s.resolve_permission(
-        &PermissionId(id),
-        req.decision,
-        req.message,
-        req.remember,
-        "user",
-    )
-    .await?;
+    s.resolve_permission(&PermissionId(id), req.decision, req.message, "user")
+        .await?;
     Ok(Json(json!({"ok": true})))
 }
 

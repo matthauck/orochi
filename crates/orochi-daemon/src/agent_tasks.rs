@@ -185,8 +185,8 @@ fn repo_label(r: &Repo) -> String {
 /// answers it.
 pub const ARCHIVE_PERMISSION: &str = "archive_task";
 
-/// The same for a forced archive: a name of its own, so "always allow" given for plain
-/// archives never covers discarding work.
+/// The same for a forced archive: a name of its own, so the prompt (and the
+/// audit entry) says it discards work, unlike a plain archive.
 pub const FORCE_ARCHIVE_PERMISSION: &str = "archive_task (force: discard unsaved work)";
 
 #[derive(Debug, Deserialize)]
