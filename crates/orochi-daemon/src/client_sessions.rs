@@ -23,8 +23,10 @@ pub enum Scope {
     /// Everything except `/internal/*` (agent token only).
     #[default]
     Full,
-    /// Agents it starts or prompts always run under the auto-mode classifier; no shell, attach,
-    /// permission decisions, repo or daemon administration (see docs/api.md).
+    /// Agents it starts or prompts always run under the auto-mode classifier (only tasks in
+    /// `auto` or `plan` mode may be prompted); no shell, attach, permission decisions, forced
+    /// or branch-deleting archives, task deletion, file-restoring rewinds, claude sign-in, repo
+    /// or daemon administration (see docs/api.md).
     Mobile,
 }
 

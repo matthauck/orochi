@@ -190,6 +190,7 @@ export async function refetchKeys() {
 }
 
 export function openClaudeLogin() {
+  if (ui.whoami.scope === 'mobile') return toast('Signing the host in to Claude is not allowed from a mobile client: do it on the host', 'error');
   ui.claudeLogin = true;
   void refetchClaudeAuth(true);
 }
@@ -1559,6 +1560,14 @@ const RESTORE_LABEL: Record<RewindRestore, string> = {
  * and send again; the rewound part stays in the transcript, collapsed.
  */
 export async function rewindTask(taskId: string, seq: number, restore: RewindRestore = 'both'): Promise<boolean> {
+  if (ui.whoami.scope === 'mobile') {
+    // The daemon refuses to restore files for a mobile client: rewind the conversation only.
+    if (restore === 'code') {
+      toast('Restoring files is not allowed from a mobile client: do it on the host', 'error');
+      return false;
+    }
+    restore = 'conversation';
+  }
   try {
     const r = await api.rewind(taskId, seq, restore);
     store.transcripts[taskId] ??= [];
@@ -1652,6 +1661,9 @@ export async function archiveTask(taskId: string, force = false, children?: bool
       ui.branchPrompt = { taskId, title, message: e.message, children: !!children, force, killTerminal };
     } else if (e instanceof ApiError && e.code === 'terminal_busy') {
       ui.confirm = { taskId, title, message: e.message, children: !!children, branch, terminal: true, force };
+    } else if (e instanceof ApiError && e.status === 409 && ui.whoami.scope === 'mobile') {
+      // Forcing the archive is not allowed from a mobile client.
+      toast(`Archive failed (a forced archive needs the host): ${errMsg(e)}`, 'error');
     } else if (e instanceof ApiError && e.status === 409) {
       ui.confirm = { taskId, title, message: e.message, children: !!children, branch, killTerminal };
     } else toast(`Archive failed: ${errMsg(e)}`, 'error');
@@ -1788,6 +1800,7 @@ export async function unarchiveAndOpen(id: string) {
 
 /** First step of delete: dry run, then the confirm dialog shows exactly what will go. */
 export async function requestDelete(id: string) {
+  if (ui.whoami.scope === 'mobile') return toast('Deleting a task is not allowed from a mobile client: do it on the host', 'error');
   const why = notDoneReason(store.tasks[id], 'delete');
   if (why) return toast(why, 'error');
   const summary = await guard(api.deleteTask(id, true));

@@ -62,6 +62,10 @@
     if (isRewound(seq, rewinds) || task.done_at) return [fork];
     const busy = task.agent_state === 'running';
     const why = busy ? 'The agent is working: interrupt it first' : undefined;
+    // A mobile client may not restore files, so it rewinds the conversation only.
+    if (ui.whoami.scope === 'mobile') {
+      return [{ label: 'Rewind the conversation', title: why ?? 'Go back to before this message. The message returns to the box', disabled: busy, run: () => void rewindTask(task.id, seq, 'conversation') }, fork];
+    }
     return [
       { label: 'Rewind here', title: why ?? 'Go back to before this message: the conversation and the files. The message returns to the box', disabled: busy, run: () => void rewindTask(task.id, seq, 'both') },
       { label: 'Rewind the conversation only', title: why ?? 'Go back to before this message, keeping the files as they are', disabled: busy, run: () => void rewindTask(task.id, seq, 'conversation') },

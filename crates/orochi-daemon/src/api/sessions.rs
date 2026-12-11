@@ -23,9 +23,8 @@ use std::sync::Arc;
 /// `POST /api/permissions/:id`, which a mobile client may use only to answer or skip an
 /// `AskUserQuestion`; see `misc::decide`).
 ///
-/// `/api/claude/auth/login*` is allowed on purpose: re-signing the host's `claude` in from a
-/// phone is the point of it, and it only stores whatever account the user signs in to (the
-/// code comes from a browser sign-in, not from the client).
+/// `POST /api/claude/auth/login` and `/code` are denied: they can sign the host's `claude` in
+/// to a different account. Cancelling a login in progress stays allowed.
 fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -39,6 +38,11 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
         ["api", "repos", ..] if write => Some("repository administration"),
         ["api", "rules", ..] if write => Some("rule administration"),
         ["api", "config", ..] if write => Some("config changes"),
+        ["api", "claude", "auth", "login"] | ["api", "claude", "auth", "login", "code"]
+            if write && *method == Method::POST =>
+        {
+            Some("signing the host's claude in to an account")
+        }
         ["api", "shutdown"] => Some("daemon control"),
         ["api", "drain"] if write => Some("daemon control"),
         // A passphrase-guessing oracle for what may be the user's main ssh key; while it is
@@ -126,7 +130,8 @@ pub(crate) fn check_mobile_text(caller: &Caller, text: &str) -> ApiResult<()> {
     }
 }
 
-/// A mobile client may not prompt a task that runs with `bypassPermissions`.
+/// A mobile client may only prompt a task whose effective permission mode is `auto` or `plan`
+/// (so its agent runs under the auto-mode classifier or cannot act at all).
 pub(crate) async fn check_mobile_prompt(
     s: &AppState,
     caller: &Caller,
@@ -142,9 +147,9 @@ pub(crate) async fn check_mobile_prompt(
         t.model.as_deref(),
         t.effort.as_deref(),
     );
-    if e.permission_mode.value.as_deref() == Some("bypassPermissions") {
+    if !matches!(e.permission_mode.value.as_deref(), Some("auto" | "plan")) {
         return Err(ApiError::mobile_denied(
-            "prompting a task that runs with bypassPermissions",
+            "prompting a task whose permission mode is not auto or plan",
         ));
     }
     Ok(())
@@ -262,8 +267,9 @@ mod tests {
         assert!(d(Method::DELETE, "/api/drain"));
         assert!(!d(Method::GET, "/api/drain"));
         assert!(!d(Method::POST, "/api/tasks/T1/messages"));
-        assert!(!d(Method::POST, "/api/claude/auth/login"));
-        assert!(!d(Method::POST, "/api/claude/auth/login/code"));
+        assert!(d(Method::POST, "/api/claude/auth/login"));
+        assert!(d(Method::POST, "/api/claude/auth/login/code"));
+        assert!(!d(Method::GET, "/api/claude/auth"));
         assert!(d(Method::POST, "/api/keys/unlock"));
         assert!(!d(Method::GET, "/api/keys"));
     }

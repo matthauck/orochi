@@ -36,14 +36,14 @@ describe('scope', () => {
     expect(FULL_WHOAMI.scope).toBe('full');
   });
   it('filters shell and permission commands for mobile only', () => {
-    for (const id of ['permission.allow', 'permission.deny', 'shell.stop']) {
+    for (const id of ['permission.allow', 'permission.deny', 'shell.stop', 'task.delete', 'claude.login']) {
       expect(commandAllowedFor('mobile', id), id).toBe(false);
       expect(commandAllowedFor('full', id), id).toBe(true);
     }
     expect(commandAllowedFor('mobile', 'task.interrupt')).toBe(true);
   });
   it('every blocked id names a real command', () => {
-    for (const id of ['permission.allow', 'permission.deny', 'shell.send_last', 'shell.stop']) {
+    for (const id of ['permission.allow', 'permission.deny', 'shell.send_last', 'shell.stop', 'task.delete', 'claude.login']) {
       expect(REGISTRY.has(id), id).toBe(true);
     }
   });

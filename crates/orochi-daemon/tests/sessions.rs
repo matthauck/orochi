@@ -272,7 +272,13 @@ async fn whoami_reports_the_caller() {
 async fn mobile_is_denied_the_dangerous_routes() {
     let e = setup(|_| {}).await;
     let (_, tok) = e.mint("ios", "mobile").await;
-    let cases: [(&str, &str, Option<Value>); 11] = [
+    let cases: [(&str, &str, Option<Value>); 13] = [
+        ("POST", "/api/claude/auth/login", Some(json!({}))),
+        (
+            "POST",
+            "/api/claude/auth/login/code",
+            Some(json!({"code": "a#b"})),
+        ),
         (
             "POST",
             "/api/tasks/T1/shell",
@@ -596,6 +602,161 @@ async fn mobile_cannot_prompt_a_bypass_task() {
         )
         .await;
     assert_eq!(st, 202);
+}
+
+/// A mobile client may only prompt a task running `auto` or `plan`; anything else (including
+/// the unset default) is refused. A full session is unaffected.
+#[tokio::test]
+async fn mobile_prompts_only_auto_or_plan_tasks() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    for (mode, ok) in [
+        (Some("auto"), true),
+        (Some("plan"), true),
+        (Some("acceptEdits"), false),
+        (Some("default"), false),
+        // Unset: the configured default (auto here) decides.
+        (None, true),
+    ] {
+        let mut body = json!({"repo_id": repo, "prompt": "hi"});
+        if let Some(m) = mode {
+            body["permission_mode"] = json!(m);
+        }
+        let (st, v) = e.req(TOKEN, "POST", "/api/tasks", Some(body)).await;
+        assert_eq!(st, 201, "{v}");
+        let id = v["id"].as_str().unwrap().to_string();
+        for (p, b) in [
+            (format!("/api/tasks/{id}/messages"), json!({"text": "x"})),
+            (format!("/api/tasks/{id}/messages/1/steer"), json!({})),
+            (format!("/api/tasks/{id}/comments/send"), json!({})),
+        ] {
+            let (st, v) = e.req(&tok, "POST", &p, Some(b)).await;
+            if ok && !p.ends_with("/steer") {
+                assert_ne!(st, 403, "{mode:?} {p}: {v}");
+            } else if !ok {
+                assert_eq!(st, 403, "{mode:?} {p}: {v}");
+                assert!(v["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("permission mode"));
+            }
+        }
+        // A full session is not restricted.
+        let (st, v) = e
+            .req(
+                TOKEN,
+                "POST",
+                &format!("/api/tasks/{id}/messages"),
+                Some(json!({"text": "x"})),
+            )
+            .await;
+        assert_eq!(st, 202, "{mode:?}: {v}");
+    }
+}
+
+/// Forced archives, branch deletion, task deletion and file-restoring rewinds are for the host.
+#[tokio::test]
+async fn mobile_cannot_force_delete_or_restore_files() {
+    let e = setup(|_| {}).await;
+    let repo = e.repo().await;
+    let (_, tok) = e.mint("ios", "mobile").await;
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/tasks",
+            Some(json!({"repo_id": repo, "prompt": "hi", "permission_mode": "auto"})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let denied: [(&str, String, Value); 9] = [
+        (
+            "POST",
+            format!("/api/tasks/{id}/archive"),
+            json!({"force": true}),
+        ),
+        (
+            "POST",
+            format!("/api/tasks/{id}/archive"),
+            json!({"branch": "delete"}),
+        ),
+        (
+            "POST",
+            format!("/api/tasks/{id}/archive?force=true"),
+            json!({}),
+        ),
+        (
+            "POST",
+            format!("/api/tasks/{id}/archive?branch=delete"),
+            json!({}),
+        ),
+        (
+            "POST",
+            format!("/api/tasks/{id}/done"),
+            json!({"force": true}),
+        ),
+        (
+            "POST",
+            format!("/api/tasks/{id}/done?branch=delete"),
+            json!({}),
+        ),
+        ("DELETE", format!("/api/tasks/{id}"), json!(null)),
+        ("POST", format!("/api/tasks/{id}/rewind"), json!({"seq": 1})),
+        (
+            "POST",
+            format!("/api/tasks/{id}/rewind"),
+            json!({"seq": 1, "restore": "code"}),
+        ),
+    ];
+    for (m, p, b) in denied {
+        let body = (!b.is_null()).then_some(b);
+        let (st, v) = e.req(&tok, m, &p, body).await;
+        assert_eq!(st, 403, "{m} {p}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("not allowed for a mobile client ("),
+            "{v}"
+        );
+    }
+    // Not refused as mobile: a conversation-only rewind, a dry-run delete, archive_done.
+    let (st, v) = e
+        .req(
+            &tok,
+            "POST",
+            &format!("/api/tasks/{id}/rewind"),
+            Some(json!({"seq": 1, "restore": "conversation"})),
+        )
+        .await;
+    assert_ne!(st, 403, "{v}");
+    let (st, v) = e
+        .req(
+            &tok,
+            "DELETE",
+            &format!("/api/tasks/{id}?dry_run=true"),
+            None,
+        )
+        .await;
+    assert_ne!(st, 403, "{v}");
+    let (st, v) = e.req(&tok, "POST", "/api/tasks/archive_done", None).await;
+    assert_eq!(st, 200, "{v}");
+    // A full session may force, and a plain mobile archive works.
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            &format!("/api/tasks/{id}/archive"),
+            Some(json!({"force": true, "branch": "delete"})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = e
+        .req(TOKEN, "DELETE", &format!("/api/tasks/{id}"), None)
+        .await;
+    assert_eq!(st, 200, "{v}");
 }
 
 #[tokio::test]

@@ -363,10 +363,14 @@ struct RewindReq {
 /// `POST /api/tasks/:id/rewind`: go back to before user message `seq`.
 pub async fn rewind(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let req: RewindReq = parse_body(&body)?;
+    if caller.is_mobile() && req.restore.code() {
+        return Err(ApiError::mobile_denied("restoring files with a rewind"));
+    }
     let r = s.rewind_task(&TaskId(id), req.seq, req.restore).await?;
     Ok(Json(
         serde_json::to_value(r).map_err(|e| ApiError::Internal(e.to_string()))?,
@@ -503,9 +507,21 @@ impl DoneReq {
     }
 }
 
+/// A mobile client may not force an archive or delete the branch.
+fn check_mobile_archive(caller: &Caller, force: bool, branch: BranchChoice) -> ApiResult<()> {
+    if caller.is_mobile() && force {
+        return Err(ApiError::mobile_denied("a forced archive"));
+    }
+    if caller.is_mobile() && branch == BranchChoice::Delete {
+        return Err(ApiError::mobile_denied("deleting a branch"));
+    }
+    Ok(())
+}
+
 /// Deprecated alias of `archive` (a task is finished in one step now).
 pub async fn done(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
     body: Bytes,
@@ -513,6 +529,7 @@ pub async fn done(
     let req: DoneReq = parse_body_or_empty(&body)?;
     let force = req.force || flag(&q, "force");
     let branch = req.branch_choice(&q)?;
+    check_mobile_archive(&caller, force, branch)?;
     let kill = req.kill_terminal || flag(&q, "kill_terminal");
     Ok(Json(
         s.archive_task(&TaskId(id), force, branch, kill).await?,
@@ -626,6 +643,7 @@ pub async fn unsnooze(
 
 pub async fn archive(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
     body: Bytes,
@@ -634,6 +652,7 @@ pub async fn archive(
     let force = req.force || flag(&q, "force");
     let children = req.children || flag(&q, "children");
     let branch = req.branch_choice(&q)?;
+    check_mobile_archive(&caller, force, branch)?;
     let kill = req.kill_terminal || flag(&q, "kill_terminal");
     Ok(Json(
         s.archive_tree(&TaskId(id), force, children, branch, kill)
@@ -664,8 +683,13 @@ pub async fn archive_done(State(s): State<Arc<AppState>>, body: Bytes) -> ApiRes
 /// `DELETE /api/tasks/:id[?dry_run=true]`.
 pub async fn delete(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<orochi_core::TaskDeleteSummary>> {
+    // A dry run only reports what would go.
+    if caller.is_mobile() && !flag(&q, "dry_run") {
+        return Err(ApiError::mobile_denied("deleting a task"));
+    }
     Ok(Json(s.delete_task(&TaskId(id), flag(&q, "dry_run")).await?))
 }
