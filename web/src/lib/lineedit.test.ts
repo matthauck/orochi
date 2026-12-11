@@ -128,7 +128,10 @@ describe('key mapping', () => {
 });
 
 describe('inOpenFence', () => {
-  const at = (v: string) => inOpenFence(v.replace('|', ''), v.indexOf('|'));
+  const at = (v: string) => {
+    const k = v.indexOf('|');
+    return inOpenFence(v.slice(0, k) + v.slice(k + 1), k);
+  };
   it('is inside after an opener, also on the opener line itself', () => {
     expect(at('look:\n```ts|')).toBe(true);
     expect(at('```\nlet a = 1;|')).toBe(true);
