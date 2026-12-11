@@ -87,14 +87,17 @@ async fn setup() -> Env {
 impl Env {
     async fn req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let token = if path.starts_with("/internal/") {
+            self.state
+                .agent_token_for_body_for_test(body.as_ref())
+                .await
+        } else {
+            TOKEN.to_string()
+        };
         let mut rb = self
             .http
             .request(m, format!("{}{path}", self.base))
-            .bearer_auth(if path.starts_with("/internal/") {
-                self.state.agent_token()
-            } else {
-                TOKEN.to_string()
-            });
+            .bearer_auth(token);
         if let Some(b) = body {
             rb = rb.json(&b);
         }

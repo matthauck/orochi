@@ -20,7 +20,7 @@ const TOUCH_EVERY: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
-    /// Everything except `/internal/*` (agent token only).
+    /// Everything except `/internal/*` (agent session tokens only).
     #[default]
     Full,
     /// Agents it starts or prompts always run under the auto-mode classifier (only tasks in
@@ -44,7 +44,10 @@ impl Scope {
 pub enum Credential {
     /// A request on the daemon's Unix socket from a process of the daemon's own user.
     Local,
-    Agent,
+    /// A per-session agent token: the request acts as that orochi session and no other.
+    Agent {
+        session: orochi_core::SessionId,
+    },
     Session {
         id: String,
     },
@@ -54,7 +57,7 @@ impl Credential {
     pub fn as_str(&self) -> &'static str {
         match self {
             Credential::Local => "local",
-            Credential::Agent => "agent",
+            Credential::Agent { .. } => "agent",
             Credential::Session { .. } => "session",
         }
     }
@@ -79,6 +82,14 @@ impl Caller {
 
     pub fn is_mobile(&self) -> bool {
         self.scope == Scope::Mobile
+    }
+
+    /// The orochi session an agent token belongs to.
+    pub fn agent_session(&self) -> Option<&orochi_core::SessionId> {
+        match &self.credential {
+            Credential::Agent { session } => Some(session),
+            _ => None,
+        }
     }
 
     /// The session id, if the credential is a client session.
@@ -117,7 +128,7 @@ impl Default for ClientSessions {
     }
 }
 
-fn hash(token: &str) -> String {
+pub(crate) fn hash(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))

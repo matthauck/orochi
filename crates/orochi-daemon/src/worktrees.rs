@@ -1068,10 +1068,11 @@ impl AppState {
             .unwrap_or_else(|_| "orochi".into());
         let cmd = |action: &str| {
             serde_json::json!([{"hooks": [{"type": "command", "timeout": 120, "command": format!(
-                "{} hook-worktree {action} --daemon {} --token-file {}",
+                "{} hook-worktree {action} --daemon {} --socket {} --run-dir {}",
                 sh_quote(&exe),
                 sh_quote(&self.info.url),
-                sh_quote(&self.info.agent_token_path().display().to_string()),
+                sh_quote(&self.info.socket_path.display().to_string()),
+                sh_quote(&self.info.run_dir().display().to_string()),
             )}]}])
         };
         let stop = serde_json::json!([{"hooks": [{"type": "command", "timeout": 10,

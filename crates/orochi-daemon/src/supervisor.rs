@@ -301,6 +301,11 @@ impl AppState {
                 .await,
         );
         let harness = self.harness_for(&session.harness)?;
+        // This launch's own agent token, revoked (and its file removed) when the session ends,
+        // including when this function fails before the runner starts.
+        let token_guard = SessionTokenGuard::issue(self, &session.id)
+            .map_err(|e| ApiError::Internal(format!("writing the session token: {e}")))?;
+        spec.token_file = Some(token_guard.path.clone());
         // A session made by a rewind or fork begins as a fork of an earlier conversation point.
         let fork = match resume_id {
             Some(_) => None,
@@ -365,6 +370,7 @@ impl AppState {
         let pid_guard = AgentPidGuard::register(self, hs.pid(), &session.id);
         tokio::spawn(async move {
             let _pid_guard = pid_guard;
+            let _token_guard = token_guard;
             runner.run(hs, rx).await
         });
         Ok(handle)
@@ -1589,6 +1595,39 @@ impl Drop for AgentPidGuard {
         if let Some(p) = self.pid {
             self.state.agent_pids.remove(p);
             tracing::debug!(pid = p, "unregistered agent root pid");
+        }
+    }
+}
+
+/// A session launch's agent token (see [`crate::auth::AgentTokens`]): minted and written to
+/// `<data_dir>/run/<session>.token` (0600) for its MCP server and hooks; revoked, and the file
+/// removed if it still holds this token, when dropped. A relaunch of the same session writes a
+/// new token to the same path, which the long-lived `mcp-approve` re-reads before each request.
+struct SessionTokenGuard {
+    state: Arc<AppState>,
+    token: String,
+    path: std::path::PathBuf,
+}
+
+impl SessionTokenGuard {
+    fn issue(state: &Arc<AppState>, session: &orochi_core::SessionId) -> std::io::Result<Self> {
+        let path = state.info.session_token_path(session);
+        let token = state.agent_tokens.mint(session);
+        let guard = Self {
+            state: state.clone(),
+            token,
+            path,
+        };
+        crate::auth::write_token(&guard.path, &guard.token)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for SessionTokenGuard {
+    fn drop(&mut self) {
+        self.state.agent_tokens.revoke(&self.token);
+        if crate::auth::read_token(&self.path).is_ok_and(|t| t == self.token) {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }

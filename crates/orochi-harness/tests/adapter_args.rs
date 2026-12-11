@@ -6,13 +6,13 @@ fn adapter() -> ClaudeAdapter {
     ClaudeAdapter::new(ClaudeConfig::new(
         "/usr/local/bin/orochi",
         "http://127.0.0.1:7878",
-        "/data/token",
     ))
 }
 
 #[test]
 fn args_pin_required_flags() {
     let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     spec.model = Some("haiku".into());
     spec.effort = Some("low".into());
     spec.append_system_prompt = Some("be brief".into());
@@ -67,6 +67,7 @@ fn args_pin_required_flags() {
 #[test]
 fn fork_flags_go_with_resume_only() {
     let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     let mcp = Path::new("/run/sess1.mcp.json");
     let plain = adapter().build_args(&spec, Some("abc"), mcp);
     assert!(!plain.iter().any(|a| a.starts_with("--fork-session")));
@@ -84,7 +85,8 @@ fn fork_flags_go_with_resume_only() {
 
 #[test]
 fn mcp_config_and_hooks() {
-    let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     let mcp = adapter().mcp_config_json(&spec);
     assert_eq!(
         mcp["mcpServers"]["orochi"]["command"],
@@ -120,7 +122,8 @@ fn version_parsing() {
 
 #[test]
 fn hooks_settings_installs_the_drain_pre_tool_use_hook() {
-    let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     let hooks = adapter().hooks_settings(&spec);
     let pre = &hooks["hooks"]["PreToolUse"][0];
     assert_eq!(pre["matcher"], "Task|Agent|Bash");
@@ -135,16 +138,13 @@ fn hooks_settings_installs_the_drain_pre_tool_use_hook() {
 
 #[test]
 fn protected_paths_become_read_and_edit_deny_rules() {
-    let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     assert_eq!(
         adapter().hooks_settings(&spec)["permissions"]["deny"],
         serde_json::json!([])
     );
-    let mut cfg = ClaudeConfig::new(
-        "/usr/local/bin/orochi",
-        "http://127.0.0.1:7878",
-        "/data/agent-token",
-    );
+    let mut cfg = ClaudeConfig::new("/usr/local/bin/orochi", "http://127.0.0.1:7878");
     cfg.protected_paths = vec![
         "/data/token".into(),
         "/cfg/**".into(),
@@ -189,11 +189,7 @@ fn edit_protected_paths_become_edit_only_deny_rules() {
         "/src/proj/wt/*/.git".into(),
         "relative/ignored".into(),
     ];
-    let mut cfg = ClaudeConfig::new(
-        "/usr/local/bin/orochi",
-        "http://127.0.0.1:7878",
-        "/data/agent-token",
-    );
+    let mut cfg = ClaudeConfig::new("/usr/local/bin/orochi", "http://127.0.0.1:7878");
     cfg.protected_paths = vec!["/cfg/**".into()];
     let hooks = ClaudeAdapter::new(cfg).hooks_settings(&spec);
     assert_eq!(

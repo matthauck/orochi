@@ -19,7 +19,7 @@ async fn launch(untrusted: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
     std::fs::write(&bin, format!("#!/bin/sh\ncat '{}'\n", replay.display())).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1", dir.path().join("token"));
+    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1");
     cfg.binary = bin;
     cfg.runtime_dir = dir.path().join("run");
     cfg.trust_workspaces = true;

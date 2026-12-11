@@ -32,6 +32,8 @@ use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
 pub struct SpawnTaskReq {
+    /// Filled in from the caller's agent token (a value sent must match it).
+    #[serde(default)]
     pub session_id: String,
     pub prompt: String,
     /// The repo to start it in: a repo id, `owner/name` or a name (default: the caller's).
@@ -191,6 +193,8 @@ pub const FORCE_ARCHIVE_PERMISSION: &str = "archive_task (force: discard unsaved
 
 #[derive(Debug, Deserialize)]
 pub struct ArchiveTaskReq {
+    /// Filled in from the caller's agent token (a value sent must match it).
+    #[serde(default)]
     pub session_id: String,
     pub task_id: String,
     /// Discard unsaved work (uncommitted or unpushed changes in the task's worktree). Asks the
@@ -343,6 +347,8 @@ impl AppState {
 
 #[derive(Debug, Deserialize)]
 pub struct SetParentReq {
+    /// Filled in from the caller's agent token (a value sent must match it).
+    #[serde(default)]
     pub session_id: String,
     /// The task to move; absent = the caller's own.
     #[serde(default)]
@@ -424,6 +430,8 @@ pub enum ListScope {
 
 #[derive(Debug, Deserialize)]
 pub struct ListTasksReq {
+    /// Filled in from the caller's agent token (a value sent must match it).
+    #[serde(default)]
     pub session_id: String,
     /// Default: `family`, or `all` with a `query`.
     #[serde(default)]
@@ -473,6 +481,8 @@ fn excerpt(text: &str, words: &[String], width: usize) -> String {
 
 #[derive(Debug, Deserialize)]
 pub struct MessageTaskReq {
+    /// Filled in from the caller's agent token (a value sent must match it).
+    #[serde(default)]
     pub session_id: String,
     /// The task's id, its session name (`peer_name`), or `parent`.
     pub task_id: String,

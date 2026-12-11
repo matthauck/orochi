@@ -1,5 +1,5 @@
-//! Auth: the Unix-socket `Local` credential, bearer tokens (client sessions, the agent token)
-//! and the axum middleware. There is no master token.
+//! Auth: the Unix-socket `Local` credential, bearer tokens (client sessions, per-session agent
+//! tokens) and the axum middleware. There is no master token.
 
 use crate::client_sessions::{Caller, Credential, Scope};
 use crate::error::ApiError;
@@ -10,6 +10,8 @@ use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::Response;
+use orochi_core::SessionId;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -21,8 +23,42 @@ pub fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Agent tokens: one random token per running agent session, minted when the daemon launches
+/// it and revoked when it ends. Kept in memory only, as SHA-256 of the token, each mapped to its
+/// session: a request with one acts as that session and no other, so a token a process reads
+/// off disk is worth exactly what the session's own MCP tools already are.
+#[derive(Default)]
+pub struct AgentTokens(std::sync::Mutex<HashMap<String, SessionId>>);
+
+impl AgentTokens {
+    /// A fresh token for `session` (a session may briefly hold two while it relaunches).
+    pub fn mint(&self, session: &SessionId) -> String {
+        let token = random_token();
+        crate::state::lock(&self.0).insert(crate::client_sessions::hash(&token), session.clone());
+        token
+    }
+
+    /// The session `token` belongs to, if it is live.
+    pub fn resolve(&self, token: &str) -> Option<SessionId> {
+        crate::state::lock(&self.0)
+            .get(&crate::client_sessions::hash(token))
+            .cloned()
+    }
+
+    pub fn revoke(&self, token: &str) {
+        crate::state::lock(&self.0).remove(&crate::client_sessions::hash(token));
+    }
+
+    /// Whether `session` holds a live token (its process runs under this daemon).
+    pub fn is_live(&self, session: &str) -> bool {
+        crate::state::lock(&self.0)
+            .values()
+            .any(|s| s.as_str() == session)
+    }
+}
+
 /// Create `dir` (and parents) and restrict it to the owner (0700), tightening an existing one.
-/// The data dir holds the agent token, database, logs and socket; other users must not read them.
+/// The data dir holds the agent session tokens, database, logs and socket; other users must not read them.
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -79,80 +115,6 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     res
 }
 
-/// Why a token file (or its directory) may have been readable by someone else: a symlink or
-/// not a regular file, not owned by us, group/other permission bits, or a directory that is
-/// not ours or not private. `None`: protected (a missing file is not exposed).
-#[cfg(unix)]
-pub fn token_exposure(path: &Path) -> Option<String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let me = unsafe { libc::geteuid() };
-    if let Some(dir) = path.parent() {
-        if let Ok(m) = std::fs::symlink_metadata(dir) {
-            if m.uid() != me {
-                return Some(format!("{} is owned by uid {}", dir.display(), m.uid()));
-            }
-            let mode = m.permissions().mode() & 0o777;
-            if mode & 0o077 != 0 {
-                return Some(format!("{} has mode {mode:o}", dir.display()));
-            }
-        }
-    }
-    let m = std::fs::symlink_metadata(path).ok()?;
-    if !m.file_type().is_file() {
-        return Some(format!("{} is not a regular file", path.display()));
-    }
-    if m.uid() != me {
-        return Some(format!("{} is owned by uid {}", path.display(), m.uid()));
-    }
-    let mode = m.permissions().mode() & 0o777;
-    (mode & 0o077 != 0).then(|| format!("{} has mode {mode:o}", path.display()))
-}
-
-#[cfg(not(unix))]
-pub fn token_exposure(_path: &Path) -> Option<String> {
-    None
-}
-
-/// What [`guard_token_file`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenGuard {
-    /// Protected and holding the current token.
-    Ok,
-    /// Missing or stale (not the current token) but never exposed: rewritten as is.
-    Rewritten,
-    /// Possibly read by someone else (the reason): a fresh token was written.
-    Rotated { reason: String, token: String },
-}
-
-/// Check the token file at `path` against the in-memory `current` token and repair it: a
-/// missing or stale file is rewritten with `current`; an exposed one (see [`token_exposure`])
-/// gets its directory tightened and a fresh token, which the caller must switch to.
-pub fn guard_token_file(path: &Path, current: &str) -> std::io::Result<TokenGuard> {
-    if let Some(reason) = token_exposure(path) {
-        let token = random_token();
-        let _ = std::fs::remove_file(path);
-        write_token(path, &token)?;
-        return Ok(TokenGuard::Rotated { reason, token });
-    }
-    match std::fs::read_to_string(path) {
-        Ok(t) if token_eq(t.trim(), current) => Ok(TokenGuard::Ok),
-        _ => {
-            write_token(path, current)?;
-            Ok(TokenGuard::Rewritten)
-        }
-    }
-}
-
-/// Constant-time-ish comparison.
-fn token_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 fn query_token(query: Option<&str>) -> Option<String> {
     query?.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
@@ -163,6 +125,47 @@ fn query_token(query: Option<&str>) -> Option<String> {
 /// Why a token-free socket request from an agent's process is refused.
 const AGENT_REFUSAL: &str =
     "an agent session may not use its daemon's API without a token (see the session's system prompt)";
+
+/// `/internal/*` routes a token-free `Local` caller may use: the clone's worktree hooks, which a
+/// plain `claude` run (not an orochi session, so it has no agent token) calls too.
+const LOCAL_INTERNAL: &[&str] = &["/internal/enter-worktree", "/internal/exit-worktree"];
+
+/// Refuse a token-free socket request from one of this daemon's agents: the peer descends from
+/// a live agent session's root process, or its environment carries `OROCHI_SESSION_ID` naming a
+/// session this daemon knows (live, or in its database: an orphaned leftover of an ended one).
+///
+/// Both are speed bumps, not walls: the agent runs as the user, so `env -u OROCHI_SESSION_ID`
+/// together with escaping the process tree (`launchctl submit`, `systemd-run --user`, an rc file
+/// the user's next shell runs) gets past them. Only an OS sandbox closes that. They stop the
+/// harmless-looking cases: a curl from the agent's shell, a background job that outlives it.
+/// An unreadable environment (another uid, an Apple platform binary such as `/usr/bin/curl` on
+/// macOS) counts as no marker.
+async fn refuse_agent_peer(state: &AppState, p: &UnixPeer) -> Result<(), ApiError> {
+    let root = state.agent_pids.find_in(&p.ancestors);
+    let by_env = match (&root, &p.session_env) {
+        (None, Some(sid)) => {
+            state.agent_tokens.is_live(sid)
+                || state
+                    .store
+                    .get_session(&SessionId(sid.clone()))
+                    .await
+                    .is_ok()
+        }
+        _ => false,
+    };
+    if root.is_none() && !by_env {
+        return Ok(());
+    }
+    if !p.agent_warned.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            session_pid = root.unwrap_or(0),
+            session = p.session_env.as_deref().unwrap_or(""),
+            peer_pid = p.ancestors.first().copied().unwrap_or(0),
+            "refusing token-free socket access from an agent session's process"
+        );
+    }
+    Err(ApiError::Forbidden(AGENT_REFUSAL.into()))
+}
 
 /// The one route that accepts the token as `?token=` (the web client's WebSocket).
 const EVENTS_PATH: &str = "/api/events";
@@ -195,41 +198,41 @@ pub async fn require_token(
             .then(|| query_token(req.uri().query()))
             .flatten()
     });
-    let internal = req.uri().path().starts_with("/internal/");
+    let path = req.uri().path();
+    let internal = path.starts_with("/internal/");
     let peer = req
         .extensions()
         .get::<ConnectInfo<UnixPeer>>()
         .map(|c| &c.0);
     let local = peer.is_some_and(|p| p.local);
     let caller = match supplied {
-        // No token: a peer on the Unix socket running as the daemon's user is `Local`
-        // (never for `/internal/*`, which only the agent token opens). TCP is never `Local`.
-        // Unless the peer descends from one of this daemon's agent sessions: that is the
-        // agent, which must use its tokens.
+        // No token: a peer on the Unix socket running as the daemon's user is `Local`. TCP is
+        // never `Local`. Under `/internal/*` only the worktree hooks of a plain `claude` run take
+        // it (everything else there acts as an agent session and needs its token). Unless the
+        // peer is one of this daemon's agents: that must use its own token.
         None => {
-            if let (true, Some(p)) = (local && !internal, peer) {
-                if let Some(root) = state.agent_pids.find_in(&p.ancestors) {
-                    if !p.agent_warned.swap(true, Ordering::Relaxed) {
-                        tracing::warn!(
-                            session_pid = root,
-                            peer_pid = p.ancestors.first().copied().unwrap_or(0),
-                            "refusing token-free socket access from an agent session's process"
-                        );
-                    }
-                    return Err(ApiError::Forbidden(AGENT_REFUSAL.into()));
-                }
+            if let (true, Some(p)) = (local, peer) {
+                refuse_agent_peer(&state, p).await?;
             }
-            (local && !internal).then(Caller::local)
+            (local && (!internal || LOCAL_INTERNAL.contains(&path))).then(Caller::local)
         }
-        // The agent token only opens `/internal/*` (hooks, MCP tools).
-        Some(t) if internal && token_eq(&t, &state.agent_token()) => Some(Caller {
-            credential: Credential::Agent,
-            client: None,
-            scope: Scope::Full,
-        }),
+        // Agent tokens only open `/internal/*` (hooks, MCP tools), as their session.
+        Some(t) if internal => match state.agent_tokens.resolve(&t) {
+            Some(session) => Some(Caller {
+                credential: Credential::Agent { session },
+                client: None,
+                scope: Scope::Full,
+            }),
+            None => {
+                return Err(ApiError::Unauthorized(
+                    "unknown agent token: this session was started by an older orochi or has \
+                     ended; restart the task's session to get a new one"
+                        .into(),
+                ))
+            }
+        },
         // Client sessions open `/api/*`, never `/internal/*`.
-        Some(t) if !internal => state.client_sessions.resolve(&t),
-        Some(_) => None,
+        Some(t) => state.client_sessions.resolve(&t),
     };
     match caller {
         Some(c) => {
@@ -285,60 +288,9 @@ mod tests {
         assert_eq!(mode(&d.path().join("c")), 0o700);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn exposed_token_files_are_rotated() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let dir = d.path().join("data");
-        let p = dir.join("token");
-        let t = random_token();
-        write_token(&p, &t).unwrap();
-        assert_eq!(token_exposure(&p), None);
-        assert_eq!(guard_token_file(&p, &t).unwrap(), TokenGuard::Ok);
-        // Deleted, or overwritten while private: the current token is written back.
-        std::fs::remove_file(&p).unwrap();
-        assert_eq!(guard_token_file(&p, &t).unwrap(), TokenGuard::Rewritten);
-        assert_eq!(read_token(&p).unwrap(), t);
-        // World-readable file: a new token, 0600 again.
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(token_exposure(&p).unwrap().contains("mode 644"));
-        let TokenGuard::Rotated { token, .. } = guard_token_file(&p, &t).unwrap() else {
-            panic!("not rotated")
-        };
-        assert_ne!(token, t);
-        assert_eq!(read_token(&p).unwrap(), token);
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&p), 0o600);
-        // A loose directory counts too, and is tightened.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(matches!(
-            guard_token_file(&p, &token).unwrap(),
-            TokenGuard::Rotated { .. }
-        ));
-        assert_eq!(mode(&dir), 0o700);
-        // A symlink is replaced, not followed.
-        let target = d.path().join("elsewhere");
-        std::fs::write(&target, "x").unwrap();
-        std::fs::remove_file(&p).unwrap();
-        std::os::unix::fs::symlink(&target, &p).unwrap();
-        let TokenGuard::Rotated {
-            reason,
-            token: fresh,
-        } = guard_token_file(&p, &token).unwrap()
-        else {
-            panic!("not rotated")
-        };
-        assert!(reason.contains("not a regular file"));
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "x");
-        assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_file());
-        assert_eq!(read_token(&p).unwrap(), fresh);
-    }
-
     #[test]
     fn query_token_parse() {
         assert_eq!(query_token(Some("a=1&token=xyz")), Some("xyz".into()));
         assert_eq!(query_token(Some("a=1")), None);
-        assert!(token_eq("abc", "abc") && !token_eq("abc", "abd"));
     }
 }

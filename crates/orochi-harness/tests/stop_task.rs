@@ -44,7 +44,7 @@ async fn session(
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1", dir.join("token"));
+    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1");
     cfg.binary = bin;
     cfg.runtime_dir = dir.join("run");
     cfg.claude_config_dir = Some(dir.join("claude-config"));
@@ -125,7 +125,7 @@ async fn system_prompt_is_passed_as_a_private_file() {
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1", dir.path().join("token"));
+    let mut cfg = ClaudeConfig::new("orochi", "http://127.0.0.1:1");
     cfg.binary = bin;
     cfg.runtime_dir = dir.path().join("run");
     cfg.claude_config_dir = Some(dir.path().join("claude-config"));

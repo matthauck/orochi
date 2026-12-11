@@ -110,13 +110,24 @@ async fn setup() -> Env {
 
 impl Env {
     async fn req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let plain_hook = matches!(path, "/internal/enter-worktree" | "/internal/exit-worktree")
+            && body.as_ref().is_some_and(|b| {
+                b.get("session_id").is_none_or(Value::is_null)
+                    && b.get("task_id").is_none_or(Value::is_null)
+            });
+        if plain_hook {
+            // A plain `claude` run's worktree hook: token-free over the socket, as the user.
+            return self.unix_req(method, path, body).await;
+        }
         let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
         let mut rb = self
             .http
             .request(m, format!("{}{path}", self.base))
             // `/internal/*` takes the agent token only; everything else a client session.
             .bearer_auth(if path.starts_with("/internal/") {
-                self.state.agent_token()
+                self.state
+                    .agent_token_for_body_for_test(body.as_ref())
+                    .await
             } else {
                 TOKEN.to_string()
             });
@@ -130,6 +141,20 @@ impl Env {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// A token-free request over the daemon's Unix socket (`Local`), started on first use.
+    async fn unix_req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let sock = self._tmp.path().join("env.sock");
+        if !sock.exists() {
+            let l = tokio::net::UnixListener::bind(&sock).unwrap();
+            tokio::spawn(orochi_daemon::serve_unix(self.state.clone(), l));
+        }
+        let (st, bytes) =
+            orochi_daemon::client::unix_request(&sock, method, path, "", body.as_ref())
+                .await
+                .unwrap();
+        (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
     async fn get(&self, path: &str) -> (u16, Value) {
@@ -768,7 +793,7 @@ async fn permission_roundtrip() {
 
     let input = json!({"file_path": "/x/hello.txt", "content": "hi\n"});
     let body = json!({"session_id": session.id, "tool_name": "Write", "input": input, "tool_use_id": "toolu_9"});
-    let agent = e.state.agent_token();
+    let agent = e.state.session_token_for_test(&session.id);
     let (http, base) = (e.http.clone(), e.base.clone());
     let b = body.clone();
     let pending = tokio::spawn(async move {
@@ -870,7 +895,7 @@ async fn permission_roundtrip() {
     let (http, base, agent, b) = (
         e.http.clone(),
         e.base.clone(),
-        e.state.agent_token(),
+        e.state.session_token_for_test(&session.id),
         body.clone(),
     );
     let again = tokio::spawn(async move {
@@ -906,7 +931,7 @@ async fn permission_roundtrip() {
     assert_eq!(res["behavior"], "deny");
 
     // a different tool: deny with a message
-    let agent = e.state.agent_token();
+    let agent = e.state.session_token_for_test(&session.id);
     let (http, base) = (e.http.clone(), e.base.clone());
     let b =
         json!({"session_id": session.id, "tool_name": "Bash", "input": {"command": "rm -rf x"}});
@@ -974,7 +999,7 @@ async fn ask_user_question_is_answered_through_its_permission() {
     ]});
     let ask = |input: Value| {
         let (http, base, sid) = (e.http.clone(), e.base.clone(), session.id.clone());
-        let agent = e.state.agent_token();
+        let agent = e.state.session_token_for_test(&session.id);
         tokio::spawn(async move {
             http.post(format!("{base}/internal/permissions"))
                 .bearer_auth(agent)
@@ -1103,7 +1128,7 @@ async fn dropped_longpoll_denies_permission() {
         .unwrap();
     let http = e.http.clone();
     let url = format!("{}/internal/permissions", e.base);
-    let agent = e.state.agent_token();
+    let agent = e.state.session_token_for_test(&session.id);
     let b = json!({"session_id": session.id, "tool_name": "Bash", "input": {"command": "ls -la"}});
     let h = tokio::spawn(async move {
         let _ = http.post(url).bearer_auth(agent).json(&b).send().await;
@@ -2012,12 +2037,14 @@ async fn comments_flow() {
         .await
         .unwrap()
         .unwrap();
-    let agent = e.state.agent_token();
+    let agent = e.state.session_token_for_test(&session.id);
     let reply = |sid: &str, cid: &str, resolve: bool| {
+        // Each session calls with its own agent token.
         let (http, url, agent) = (
             e.http.clone(),
             format!("{}/internal/comment-reply", e.base),
-            agent.clone(),
+            e.state
+                .session_token_for_test(&orochi_core::SessionId(sid.to_string())),
         );
         let b = json!({"session_id": sid, "comment_id": cid, "body": "Done, see turn 5", "resolve": resolve});
         async move {
@@ -2112,6 +2139,17 @@ async fn comments_flow() {
         .unwrap();
     let (st, _) = reply(other_session.id.as_str(), &id1, false).await;
     assert_eq!(st, 404);
+    // One session's token cannot act as another session.
+    let (st, _) = e
+        .http
+        .post(format!("{}/internal/comment-reply", e.base))
+        .bearer_auth(&agent)
+        .json(&json!({"session_id": other_session.id, "comment_id": id1, "body": "x"}))
+        .send()
+        .await
+        .map(|r| (r.status().as_u16(), ()))
+        .unwrap();
+    assert_eq!(st, 403);
     let (st, _) = e
         .http
         .post(format!("{}/internal/comment-reply", e.base))
@@ -2651,7 +2689,7 @@ async fn base_branch_is_picked_by_me_or_the_agent_and_drives_the_diff() {
     let r: Value = e
         .http
         .post(format!("{}/internal/base-branch", e.base))
-        .bearer_auth(e.state.agent_token())
+        .bearer_auth(e.state.session_token_for_test(&session.id))
         .json(&json!({"session_id": session.id}))
         .send()
         .await
@@ -2687,7 +2725,7 @@ async fn an_agent_spawns_a_task_in_its_repo_with_its_own_permission_mode() {
     let spawn = |body: Value| {
         e.http
             .post(format!("{}/internal/spawn-task", e.base))
-            .bearer_auth(e.state.agent_token())
+            .bearer_auth(e.state.session_token_for_test(&session.id))
             .json(&body)
             .send()
     };
@@ -2852,7 +2890,7 @@ async fn agents_list_and_message_related_tasks() {
         let req = e
             .http
             .post(format!("{}{path}", e.base))
-            .bearer_auth(e.state.agent_token())
+            .bearer_auth(e.state.session_token_for_test(&session.id))
             .json(&body);
         async move {
             let r = req.send().await.unwrap();
@@ -3076,7 +3114,7 @@ async fn tasks_group_under_a_parent_and_archive_together() {
     let r = e
         .http
         .post(format!("{}/internal/set-parent", e.base))
-        .bearer_auth(e.state.agent_token())
+        .bearer_auth(e.state.session_token_for_test(&session.id))
         .json(&json!({"session_id": session.id, "parent": top}))
         .send()
         .await
@@ -3086,7 +3124,7 @@ async fn tasks_group_under_a_parent_and_archive_together() {
     let r = e
         .http
         .post(format!("{}/internal/set-parent", e.base))
-        .bearer_auth(e.state.agent_token())
+        .bearer_auth(e.state.session_token_for_test(&session.id))
         .json(&json!({"session_id": session.id, "task_id": top, "parent": "me"}))
         .send()
         .await
@@ -3095,7 +3133,7 @@ async fn tasks_group_under_a_parent_and_archive_together() {
     let r = e
         .http
         .post(format!("{}/internal/set-parent", e.base))
-        .bearer_auth(e.state.agent_token())
+        .bearer_auth(e.state.session_token_for_test(&session.id))
         .json(&json!({"session_id": session.id, "parent": null}))
         .send()
         .await
@@ -3108,7 +3146,7 @@ async fn tasks_group_under_a_parent_and_archive_together() {
     let r = e
         .http
         .post(format!("{}/internal/archive-task", e.base))
-        .bearer_auth(e.state.agent_token())
+        .bearer_auth(e.state.session_token_for_test(&session.id))
         .json(&json!({"session_id": session.id, "task_id": top, "children": true}))
         .send()
         .await
@@ -3170,7 +3208,11 @@ async fn an_agent_archives_a_task_of_its_repo_and_forcing_asks_me() {
         .unwrap()
         .unwrap();
     let archive = |body: Value| {
-        let (http, base, token) = (e.http.clone(), e.base.clone(), e.state.agent_token());
+        let (http, base, token) = (
+            e.http.clone(),
+            e.base.clone(),
+            e.state.session_token_for_test(&session.id),
+        );
         async move {
             let r = http
                 .post(format!("{base}/internal/archive-task"))
@@ -4171,7 +4213,11 @@ async fn repo_agent_rules_reach_new_sessions() {
         .unwrap()
         .unwrap();
     let agent = |body: Value| {
-        let (http, base, tok) = (e.http.clone(), e.base.clone(), e.state.agent_token());
+        let (http, base, tok) = (
+            e.http.clone(),
+            e.base.clone(),
+            e.state.session_token_for_test(&session.id),
+        );
         async move {
             let r = http
                 .post(format!("{base}/internal/repo-rules"))

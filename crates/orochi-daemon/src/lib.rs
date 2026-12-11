@@ -234,7 +234,6 @@ fn spawn_maintenance(state: Arc<AppState>) {
             let mut t = tokio::time::interval(Duration::from_secs(30));
             loop {
                 t.tick().await;
-                state.guard_tokens();
                 let mins = u64::from(state.config().idle_reap_minutes);
                 if mins > 0 {
                     state.reap_idle(Duration::from_secs(mins * 60)).await;
@@ -345,6 +344,10 @@ fn protected_paths(config: &Config) -> Vec<String> {
     vec![
         format!("{data}/orochi.db*"),
         format!("{data}/daemon.log"),
+        // Session token files (and MCP configs naming them), and the shared token of old
+        // versions.
+        format!("{data}/run/**"),
+        format!("{data}/agent-token"),
         format!("{}/**", abs(&config.config_dir())),
     ]
 }
@@ -410,8 +413,16 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .map(PathBuf::from)
         .or_else(|| std::env::current_exe().ok())
         .unwrap_or_else(|| PathBuf::from("orochi"));
-    let agent_token_path = data_dir.join("agent-token");
-    let mut cc = ClaudeConfig::new(orochi_bin, url.clone(), agent_token_path.clone());
+    // One shared agent token was replaced by per-session ones (`AgentTokens`).
+    let legacy_agent_token = data_dir.join("agent-token");
+    if legacy_agent_token.exists() && std::fs::remove_file(&legacy_agent_token).is_ok() {
+        tracing::info!(
+            "removed {}: sessions get their own agent tokens now (claude-tmux sessions started \
+             by an older orochi need a restart)",
+            legacy_agent_token.display()
+        );
+    }
+    let mut cc = ClaudeConfig::new(orochi_bin, url.clone());
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
     cc.protected_paths = protected_paths(&config);
@@ -439,7 +450,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let state = AppState::new(config, store, harness, info);
     state.enable_claude_side_jobs();
     state.maybe_update_claude("daemon start");
-    auth::write_token(&agent_token_path, &state.agent_token()).context("agent token file")?;
     {
         let mut tc = TmuxClaudeConfig::new(claude_cfg);
         tc.tmux_bin = state.config().tmux_bin.clone().into();

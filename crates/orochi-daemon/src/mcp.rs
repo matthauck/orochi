@@ -993,8 +993,10 @@ pub fn worktree_create_output(answer: Result<Value, String>) -> Result<String, S
 
 /// Entry point for `orochi hook-worktree create|remove`: the `WorktreeCreate` / `WorktreeRemove`
 /// hooks installed in each clone's `.claude/settings.local.json` (stdin: Claude's hook JSON).
-/// `session` is orochi's session id (`OROCHI_SESSION_ID`, set for sessions orochi started); without
-/// it the run is a plain `claude` session and Claude's own session id + cwd identify it.
+/// `session` is orochi's session id (`OROCHI_SESSION_ID`, set for sessions orochi started): the
+/// call then carries that session's agent token, `<run_dir>/<session>.token`. Without it the run
+/// is a plain `claude` session, which Claude's own session id + cwd identify, and the call goes
+/// token-free over the daemon's Unix `socket` as the user (`Local`).
 ///
 /// `create` returns the path to print. It is never refused: daemon calls are retried, and if
 /// the daemon still cannot help, a worktree is created locally with `git worktree add` so the
@@ -1003,17 +1005,18 @@ pub async fn hook_worktree(
     action: &str,
     session: Option<String>,
     daemon_url: String,
-    token_file: &Path,
+    run_dir: &Path,
+    socket: &Path,
 ) -> Result<String, String> {
     use tokio::io::AsyncReadExt;
     let mut raw = String::new();
     // A missing stdin is not fatal: Claude always sends one, tests may not.
     let _ = tokio::io::stdin().read_to_string(&mut raw).await;
     let hook: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-    let token = std::fs::read_to_string(token_file)
-        .map(|t| t.trim().to_string())
-        .unwrap_or_default();
     let session = session.filter(|s| !s.is_empty());
+    let token = session
+        .as_ref()
+        .map(|s| read_token_file(&run_dir.join(format!("{s}.token"))));
     let cwd = hook["cwd"]
         .as_str()
         .map(std::path::PathBuf::from)
@@ -1037,7 +1040,10 @@ pub async fn hook_worktree(
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(400 * attempt)).await;
         }
-        answer = post_json(&url, &token, &body).await;
+        answer = match &token {
+            Some(t) => post_json(&url, t, &body).await,
+            None => post_unix(socket, &format!("/internal/{endpoint}"), &body).await,
+        };
         match &answer {
             Ok(_) => break,
             Err(e) => eprintln!("orochi: {endpoint} attempt {} failed: {e}", attempt + 1),
@@ -1113,6 +1119,23 @@ async fn local_worktree(cwd: &Path, name: Option<&str>) -> Result<String, String
     let p = path.to_string_lossy().into_owned();
     git(cwd, &["worktree", "add", "-b", &leaf, &p, "HEAD"]).await?;
     Ok(p)
+}
+
+/// A token-free POST over the daemon's Unix socket (the `Local` credential).
+async fn post_unix(socket: &Path, path: &str, body: &Value) -> Result<Value, String> {
+    let (status, bytes) = crate::client::unix_request(socket, "POST", path, "", Some(body))
+        .await
+        .map_err(|e| format!("daemon unreachable: {e}"))?;
+    let v: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("bad daemon response: {e}"))?;
+    if !(200..300).contains(&status) {
+        return Err(v
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("request failed")
+            .to_string());
+    }
+    Ok(v)
 }
 
 async fn post_json(url: &str, token: &str, body: &Value) -> Result<Value, String> {

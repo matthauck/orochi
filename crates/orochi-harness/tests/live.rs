@@ -9,11 +9,7 @@ use orochi_harness::{Harness, HarnessEvent, SessionSpec, UserMessage};
 #[ignore = "runs the real claude CLI"]
 async fn live_haiku_roundtrip_and_resume() {
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = ClaudeConfig::new(
-        "/nonexistent/orochi",
-        "http://127.0.0.1:1",
-        dir.path().join("token"),
-    );
+    let mut cfg = ClaudeConfig::new("/nonexistent/orochi", "http://127.0.0.1:1");
     cfg.runtime_dir = dir.path().join("run");
     let adapter = ClaudeAdapter::new(cfg);
     adapter.check_version().await.unwrap();

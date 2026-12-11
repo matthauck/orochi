@@ -310,7 +310,9 @@ async fn terminal_needs_a_client_token() {
     let err = e.ws_refused(&task, "").await;
     assert!(err.contains("401"), "{err}");
     // The agent token only opens /internal/*.
-    let agent = e.state.agent_token();
+    let agent = e
+        .state
+        .mint_agent_token_for_test(&"S-test".to_string().into());
     let err = e.ws_refused(&task, &format!("?token={agent}")).await;
     assert!(err.contains("401"), "{err}");
     assert_eq!(e.state.open_terminal_count(), 0);

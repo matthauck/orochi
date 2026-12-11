@@ -1,6 +1,8 @@
 //! Who is on the other end of the daemon's Unix socket. A peer whose uid is the daemon's own
 //! is the `Local` credential (no token). A peer that is `sshd` is refused: OpenSSH forwarding
 //! the socket for a remote client (a key line without `permitopen=` allows that) is not local.
+//! The peer's ancestry and its `OROCHI_SESSION_ID` tell one of the daemon's agents apart from
+//! the user (see `auth::refuse_agent_peer`).
 
 use axum::extract::connect_info::Connected;
 use axum::serve::IncomingStream;
@@ -17,6 +19,9 @@ pub struct UnixPeer {
     /// The peer's pid and its parents up to pid 1 (empty when the pid is unknown). Taken when
     /// the connection is accepted.
     pub ancestors: Vec<u32>,
+    /// `OROCHI_SESSION_ID` from the peer process's environment (as it was at exec), when
+    /// readable: every agent session's processes inherit it.
+    pub session_env: Option<String>,
     /// Set once an agent-descendant refusal has been logged for this connection (shared by the
     /// clones each request gets).
     pub agent_warned: Arc<AtomicBool>,
@@ -52,6 +57,90 @@ pub fn process_name(pid: i32) -> Option<String> {
 #[cfg(not(unix))]
 pub fn process_name(_pid: i32) -> Option<String> {
     None
+}
+
+/// The variable the daemon sets in every agent session (`spec.env`, the tmux harness included).
+pub use crate::stop_hook::SESSION_ENV;
+
+/// The value of `name` in a NUL-separated `KEY=value` environment block.
+pub fn env_value(block: &[u8], name: &str) -> Option<String> {
+    block.split(|b| *b == 0).find_map(|kv| {
+        let rest = kv.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?;
+        Some(String::from_utf8_lossy(rest).into_owned())
+    })
+}
+
+/// The environment block of `pid` as it was at exec: `/proc/<pid>/environ` (readable for our
+/// own uid's processes). `None` when unreadable.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn process_env(pid: u32) -> Option<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/environ")).ok()
+}
+
+/// The environment block of `pid` as it was at exec, from `sysctl(KERN_PROCARGS2)` (the kernel
+/// serves it for processes of our own uid): `argc`, the exec path, NUL padding, `argc` argument
+/// strings, then the environment strings. `None` when unreadable. macOS leaves the environment
+/// out for Apple platform binaries (`/bin/sh`, `/usr/bin/curl`), so this marker is a best-effort
+/// signal there, not a boundary.
+#[cfg(target_os = "macos")]
+pub fn process_env(pid: u32) -> Option<Vec<u8>> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    // SAFETY: a size query (null buffer) on a mib array we own.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: sysctl writes at most `size` bytes into `buf`, which is that large.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    procargs_env(&buf).map(<[u8]>::to_vec)
+}
+
+#[cfg(not(unix))]
+pub fn process_env(_pid: u32) -> Option<Vec<u8>> {
+    None
+}
+
+/// The environment part of a `KERN_PROCARGS2` buffer (see [`process_env`]).
+// Only the macOS build of `process_env` calls this; the tests cover it everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn procargs_env(buf: &[u8]) -> Option<&[u8]> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+    let mut rest = buf.get(4..)?;
+    // The exec path, then NUL padding.
+    let end = rest.iter().position(|b| *b == 0)?;
+    rest = rest.get(end..)?;
+    let start = rest.iter().position(|b| *b != 0).unwrap_or(rest.len());
+    rest = rest.get(start..)?;
+    for _ in 0..argc.max(0) {
+        let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+        rest = rest.get((end + 1).min(rest.len())..)?;
+    }
+    Some(rest)
 }
 
 /// Most parent hops [`ancestors`] follows.
@@ -121,10 +210,14 @@ pub fn walk_ancestors(pid: u32, parent: impl Fn(u32) -> Option<u32>) -> Vec<u32>
 impl Connected<IncomingStream<'_, UnixListener>> for UnixPeer {
     fn connect_info(stream: IncomingStream<'_, UnixListener>) -> Self {
         let mut chain = Vec::new();
+        let mut session_env = None;
         let local = match stream.io().peer_cred() {
             Ok(cred) => {
                 if let Some(pid) = cred.pid().and_then(|p| u32::try_from(p).ok()) {
                     chain = ancestors(pid);
+                    session_env = process_env(pid)
+                        .and_then(|env| env_value(&env, SESSION_ENV))
+                        .filter(|v| !v.is_empty());
                 }
                 // SAFETY: geteuid has no preconditions and cannot fail.
                 let me = unsafe { libc::geteuid() };
@@ -143,6 +236,7 @@ impl Connected<IncomingStream<'_, UnixListener>> for UnixPeer {
         UnixPeer {
             local,
             ancestors: chain,
+            session_env,
             agent_warned: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -209,6 +303,56 @@ mod tests {
         // SAFETY: getppid has no preconditions and cannot fail.
         let ppid = unsafe { libc::getppid() } as u32;
         assert!(chain.contains(&ppid), "{chain:?} lacks {ppid}");
+    }
+
+    #[test]
+    fn env_blocks_parse() {
+        let block = b"A=1\0OROCHI_SESSION_ID=S1\0OROCHI_SESSION_IDX=no\0B=\0";
+        assert_eq!(env_value(block, SESSION_ENV).as_deref(), Some("S1"));
+        assert_eq!(env_value(block, "B").as_deref(), Some(""));
+        assert_eq!(env_value(block, "C"), None);
+        assert_eq!(env_value(b"OROCHI_SESSION_IDX=no", SESSION_ENV), None);
+        // KERN_PROCARGS2: argc, exec path, padding, argv, env.
+        let mut buf = 2i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/bin/sh\0\0\0sh\0-c\0X=1\0OROCHI_SESSION_ID=S2\0");
+        let env = procargs_env(&buf).unwrap();
+        assert_eq!(env_value(env, SESSION_ENV).as_deref(), Some("S2"));
+        assert_eq!(env_value(env, "sh"), None);
+        assert!(procargs_env(b"\x01").is_none());
+    }
+
+    /// Child for [`child_env_is_readable`]: idles while the parent reads its environment.
+    #[test]
+    #[ignore = "helper process for child_env_is_readable"]
+    fn env_test_sleeper() {
+        if std::env::var_os(SESSION_ENV).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+    }
+
+    /// A child's environment carries the marker it was given. The child is this test binary,
+    /// not `/bin/sleep`: macOS hides the environment of Apple platform binaries.
+    #[cfg(unix)]
+    #[test]
+    fn child_env_is_readable() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "peer::tests::env_test_sleeper", "--ignored"])
+            .env(SESSION_ENV, "S-env-test")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut env = None;
+        for _ in 0..50 {
+            env = process_env(child.id()).filter(|e| env_value(e, SESSION_ENV).is_some());
+            if env.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let env = env.expect("own uid's child env readable");
+        assert_eq!(env_value(&env, SESSION_ENV).as_deref(), Some("S-env-test"));
     }
 
     #[cfg(unix)]

@@ -188,7 +188,9 @@ impl Env {
             .http
             .request(m, format!("{}{path}", self.base))
             .bearer_auth(if path.starts_with("/internal/") {
-                self.state.agent_token()
+                self.state
+                    .agent_token_for_body_for_test(body.as_ref())
+                    .await
             } else {
                 TOKEN.to_string()
             });

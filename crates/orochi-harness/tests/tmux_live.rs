@@ -35,11 +35,7 @@ async fn next_turn(
 async fn live_haiku_in_tmux() {
     let dir = tempfile::tempdir().unwrap();
     let socket = format!("orochi-live-{}", std::process::id());
-    let mut cfg = ClaudeConfig::new(
-        "/nonexistent/orochi",
-        "http://127.0.0.1:1",
-        dir.path().join("token"),
-    );
+    let mut cfg = ClaudeConfig::new("/nonexistent/orochi", "http://127.0.0.1:1");
     cfg.runtime_dir = dir.path().join("run");
     let mut tcfg = TmuxClaudeConfig::new(cfg);
     tcfg.socket = Some(socket.clone());

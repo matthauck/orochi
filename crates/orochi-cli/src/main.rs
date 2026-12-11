@@ -202,8 +202,16 @@ enum Command {
             default_value = "http://127.0.0.1:7878"
         )]
         daemon: String,
-        #[arg(long, env = "OROCHI_TOKEN_FILE")]
-        token_file: PathBuf,
+        /// The daemon's Unix socket: a plain `claude` run calls over it without a token.
+        #[arg(long, env = "OROCHI_SOCKET")]
+        socket: Option<PathBuf>,
+        /// The daemon's per-session dir, holding `<session>.token` (the session's agent token).
+        #[arg(long)]
+        run_dir: Option<PathBuf>,
+        /// Hooks written by older versions name the shared agent token, which no longer
+        /// exists: its directory locates `run/`.
+        #[arg(long, hide = true)]
+        token_file: Option<PathBuf>,
     },
     /// Attach to a task's interactive session (`claude-tmux` harness): `tmux attach`, or
     /// `switch-client` when already inside tmux.
@@ -758,16 +766,26 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             action,
             session,
             daemon,
+            socket,
+            run_dir,
             token_file,
-        } => match orochi_daemon::hook_worktree(&action, session, daemon, &token_file).await {
-            Ok(out) => {
-                if !out.is_empty() {
-                    println!("{out}");
+        } => {
+            let ctx = Ctx::load(cli.config.clone())
+                .or_else(|_| Ctx::load(Some(PathBuf::from("/nonexistent"))))?;
+            let run_dir = run_dir
+                .or_else(|| token_file.and_then(|f| Some(f.parent()?.join("run"))))
+                .unwrap_or_else(|| ctx.config.data_dir().join("run"));
+            let socket = socket.unwrap_or_else(|| ctx.config.socket_path());
+            match orochi_daemon::hook_worktree(&action, session, daemon, &run_dir, &socket).await {
+                Ok(out) => {
+                    if !out.is_empty() {
+                        println!("{out}");
+                    }
+                    Ok(())
                 }
-                Ok(())
+                Err(e) => bail!("{e}"),
             }
-            Err(e) => bail!("{e}"),
-        },
+        }
         Command::Attach { task } => attach(Ctx::load(cli.config)?, &task).await,
         Command::Daemon {
             bind,

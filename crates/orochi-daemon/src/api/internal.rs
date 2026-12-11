@@ -1,17 +1,40 @@
+//! `/internal/*`: hooks and MCP tools of agent sessions. Every call acts as the session whose
+//! agent token it carries ([`acting_session`]); a `session_id` in the body is only checked.
+
 use super::parse_body;
+use crate::client_sessions::Caller;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::Extension;
 use axum::Json;
 use orochi_core::{AgentStatus, CommentId, Decision, SessionId, TaskId};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// The session a request acts as: the one its agent token was minted for. A `session_id` the
+/// body names must be that one (`403` otherwise), so a token read off disk never speaks for
+/// another session. Token-free `Local` callers have no session here.
+pub(crate) fn acting_session(caller: &Caller, claimed: Option<&str>) -> ApiResult<SessionId> {
+    let Some(own) = caller.agent_session() else {
+        return Err(ApiError::Forbidden(
+            "this call needs an agent session's token".into(),
+        ));
+    };
+    match claimed.filter(|c| !c.is_empty()) {
+        Some(c) if c != own.as_str() => Err(ApiError::Forbidden(format!(
+            "this agent token belongs to session {own}, not {c}"
+        ))),
+        _ => Ok(own.clone()),
+    }
+}
+
 #[derive(Deserialize)]
 struct PermReq {
+    #[serde(default)]
     session_id: String,
     tool_name: String,
     #[serde(default)]
@@ -19,12 +42,16 @@ struct PermReq {
     tool_use_id: Option<String>,
 }
 
-/// Long-poll: held open until the user decides.
-pub async fn permissions(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+/// Long-poll: held open until the user decides. Only the session's own inbox.
+pub async fn permissions(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
     let req: PermReq = parse_body(&body)?;
     let res = s
         .request_permission(
-            &SessionId(req.session_id),
+            &acting_session(&caller, Some(&req.session_id))?,
             &req.tool_name,
             req.tool_use_id.as_deref(),
             req.input.clone(),
@@ -44,6 +71,7 @@ pub async fn permissions(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResu
 
 #[derive(Deserialize)]
 struct CommentReplyReq {
+    #[serde(default)]
     session_id: String,
     comment_id: String,
     body: String,
@@ -51,16 +79,17 @@ struct CommentReplyReq {
     resolve: bool,
 }
 
-/// `POST /internal/comment-reply` (`comment_reply` MCP tool, agent or user token): the agent
+/// `POST /internal/comment-reply` (`comment_reply` MCP tool): the agent
 /// answers a diff line comment of its own task. `404` for a comment of another task.
 pub async fn comment_reply(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let req: CommentReplyReq = parse_body(&body)?;
     let (c, resolved) = s
         .agent_comment_reply(
-            &SessionId(req.session_id),
+            &acting_session(&caller, Some(&req.session_id))?,
             &CommentId(req.comment_id),
             req.body,
             req.resolve,
@@ -79,6 +108,7 @@ pub async fn comment_reply(
 
 #[derive(Deserialize)]
 struct StatusReq {
+    #[serde(default)]
     session_id: String,
     status: String,
     #[serde(default)]
@@ -87,7 +117,11 @@ struct StatusReq {
 
 /// `POST /internal/status` (`set_status` MCP tool): the agent reports the end-of-turn verdict.
 /// `400` for an unknown status or a blank reason, `404` for a session that is not live.
-pub async fn status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+pub async fn status(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
     let req: StatusReq = parse_body(&body)?;
     let status = AgentStatus::parse(req.status.trim()).ok_or_else(|| {
         ApiError::BadRequest(format!(
@@ -99,8 +133,12 @@ pub async fn status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Js
     if reason.is_empty() {
         return Err(ApiError::BadRequest("reason must not be blank".into()));
     }
-    s.record_tool_status(&SessionId(req.session_id), status, reason)
-        .await?;
+    s.record_tool_status(
+        &acting_session(&caller, Some(&req.session_id))?,
+        status,
+        reason,
+    )
+    .await?;
     Ok(Json(json!({
         "status": status,
         "message": format!("status recorded: {}", status.as_str()),
@@ -109,6 +147,7 @@ pub async fn status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Js
 
 #[derive(Deserialize)]
 struct CiStatusReq {
+    #[serde(default)]
     session_id: String,
     #[serde(default)]
     wait_secs: u64,
@@ -120,11 +159,15 @@ struct CiStatusReq {
 /// `POST /internal/ci-status` (`ci_status` MCP tool): the CI state of the session's own PR,
 /// optionally held open until the checks settle (at most thirty minutes). `409` when the task has
 /// no PR, `404` when orochi has not mirrored it yet.
-pub async fn ci_status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+pub async fn ci_status(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
     let req: CiStatusReq = parse_body(&body)?;
     let out = s
         .ci_status(
-            &SessionId(req.session_id),
+            &acting_session(&caller, Some(&req.session_id))?,
             std::time::Duration::from_secs(req.wait_secs),
             req.sha.as_deref(),
             &req.expect_checks,
@@ -135,6 +178,7 @@ pub async fn ci_status(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult
 
 #[derive(Deserialize)]
 struct BaseBranchReq {
+    #[serde(default)]
     session_id: String,
     /// `null` / absent = back to the PR's base / the default branch.
     branch: Option<String>,
@@ -142,9 +186,16 @@ struct BaseBranchReq {
 
 /// `POST /internal/base-branch` (`set_base_branch` MCP tool): the agent picks the branch its
 /// task's diff is against (stacked work, or the default branch again after a rebase).
-pub async fn base_branch(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+pub async fn base_branch(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
     let req: BaseBranchReq = parse_body(&body)?;
-    let session = s.store.get_session(&SessionId(req.session_id)).await?;
+    let session = s
+        .store
+        .get_session(&acting_session(&caller, Some(&req.session_id))?)
+        .await?;
     let view = s
         .set_base_branch(&session.task_id, req.branch, "agent")
         .await?;
@@ -159,6 +210,7 @@ pub async fn base_branch(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResu
 
 #[derive(Deserialize)]
 struct RepoRulesReq {
+    #[serde(default)]
     session_id: String,
     /// Set for a write; absent for a read.
     #[serde(default)]
@@ -170,9 +222,16 @@ struct RepoRulesReq {
 /// `POST /internal/repo-rules` (`get_repo_rules` / `set_repo_rules` MCP tools): the user's rules
 /// for the session's repo. Without `text` it reads them; with `text` it replaces them, and then
 /// `revision` (from a read) is required and must still be current (`409` otherwise).
-pub async fn repo_rules(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+pub async fn repo_rules(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
     let req: RepoRulesReq = parse_body(&body)?;
-    let session = s.store.get_session(&SessionId(req.session_id)).await?;
+    let session = s
+        .store
+        .get_session(&acting_session(&caller, Some(&req.session_id))?)
+        .await?;
     let task = s.store.get_task(&session.task_id).await?;
     let repo = s.store.get_repo(&task.repo_id).await?;
     let Some(text) = req.text else {
@@ -196,37 +255,59 @@ pub async fn repo_rules(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResul
 /// with the session's permission mode. `201` with `{task_id, title, permission_mode, message}`.
 pub async fn spawn_task(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let req: crate::agent_tasks::SpawnTaskReq = parse_body(&body)?;
+    let mut req: crate::agent_tasks::SpawnTaskReq = parse_body(&body)?;
+    req.session_id = acting_session(&caller, Some(&req.session_id))?.0;
     Ok((StatusCode::CREATED, Json(s.spawn_task(req).await?)))
 }
 
 /// `POST /internal/archive-task` (`archive_task` MCP tool): archive another task of the
 /// session's repo. With `force` the request is held until the user decides (`403` if denied).
-pub async fn archive_task(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
-    let req: crate::agent_tasks::ArchiveTaskReq = parse_body(&body)?;
+pub async fn archive_task(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let mut req: crate::agent_tasks::ArchiveTaskReq = parse_body(&body)?;
+    req.session_id = acting_session(&caller, Some(&req.session_id))?.0;
     Ok(Json(s.agent_archive_task(req).await?))
 }
 
 /// `POST /internal/set-parent` (`set_parent` MCP tool): group a task of the session's repo
 /// under another, or back at the top level.
-pub async fn set_parent(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
-    let req: crate::agent_tasks::SetParentReq = parse_body(&body)?;
+pub async fn set_parent(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let mut req: crate::agent_tasks::SetParentReq = parse_body(&body)?;
+    req.session_id = acting_session(&caller, Some(&req.session_id))?.0;
     Ok(Json(s.agent_set_parent(req).await?))
 }
 
 /// `POST /internal/list-tasks` (`list_tasks` MCP tool): the tasks related to the session's
 /// (or all of them), with how to reach each.
-pub async fn list_tasks(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
-    let req: crate::agent_tasks::ListTasksReq = parse_body(&body)?;
+pub async fn list_tasks(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let mut req: crate::agent_tasks::ListTasksReq = parse_body(&body)?;
+    req.session_id = acting_session(&caller, Some(&req.session_id))?.0;
     Ok(Json(s.agent_list_tasks(req).await?))
 }
 
 /// `POST /internal/message-task` (`message_task` MCP tool): deliver a message to another
 /// task's agent.
-pub async fn message_task(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
-    let req: crate::agent_tasks::MessageTaskReq = parse_body(&body)?;
+pub async fn message_task(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let mut req: crate::agent_tasks::MessageTaskReq = parse_body(&body)?;
+    req.session_id = acting_session(&caller, Some(&req.session_id))?.0;
     Ok(Json(s.agent_message_task(req).await?))
 }
 
@@ -236,31 +317,65 @@ struct SnapReq {
     reason: Option<String>,
 }
 
-pub async fn snapshot(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
+pub async fn snapshot(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
     let req: SnapReq = parse_body(&body)?;
+    // Only the session's own task.
+    let own = acting_session(&caller, None)?;
+    let session = s.store.get_session(&own).await?;
+    if session.task_id.as_str() != req.task_id {
+        return Err(ApiError::Forbidden(
+            "an agent token snapshots its own task only".into(),
+        ));
+    }
     let reason = req.reason.unwrap_or_else(|| "manual".into());
     let turn = s.hook_snapshot(&TaskId(req.task_id), &reason).await?;
     Ok(Json(json!({"created": turn.is_some(), "turn": turn})))
 }
 
+/// The orochi session a worktree hook acts for: the agent token's, or none for a plain
+/// `claude` run (token-free `Local` on the socket), which may not name one.
+fn hook_session(caller: &Caller, claimed: Option<SessionId>) -> ApiResult<Option<SessionId>> {
+    match caller.agent_session() {
+        Some(_) => acting_session(caller, claimed.as_ref().map(|c| c.as_str())).map(Some),
+        None if claimed.is_some() => Err(ApiError::Forbidden(
+            "an orochi session's worktree hook needs its agent token".into(),
+        )),
+        None => Ok(None),
+    }
+}
+
 /// `POST /internal/enter-worktree` (`WorktreeCreate` hook): lease or create a slot for the
 /// orochi session's task, or for a plain `claude` run in a clone, and return its path.
 /// Idempotent per session.
-pub async fn enter_worktree(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
-    let req: crate::worktrees::EnterWorktreeReq = parse_body(&body)?;
+pub async fn enter_worktree(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let mut req: crate::worktrees::EnterWorktreeReq = parse_body(&body)?;
+    req.session_id = hook_session(&caller, req.session_id.take())?;
     let out = s.enter_worktree(&req).await?;
     Ok(Json(json!(out)))
 }
 
 /// `POST /internal/exit-worktree` (`WorktreeRemove` hook): release the session's slot unless it
 /// holds unsaved work.
-pub async fn exit_worktree(State(s): State<Arc<AppState>>, body: Bytes) -> ApiResult<Json<Value>> {
-    let req: crate::worktrees::ExitWorktreeReq = parse_body(&body)?;
+pub async fn exit_worktree(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let mut req: crate::worktrees::ExitWorktreeReq = parse_body(&body)?;
+    req.session_id = hook_session(&caller, req.session_id.take())?;
     let out = s.exit_worktree(&req).await?;
     Ok(Json(json!(out)))
 }
 
-/// `GET /internal/drain` (agent or user token): whether the daemon is draining, for the
+/// `GET /internal/drain` (agent token): whether the daemon is draining, for the
 /// `PreToolUse` hook. Cheap: no sub-work count.
 pub async fn drain(State(s): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({"draining": s.is_draining()}))

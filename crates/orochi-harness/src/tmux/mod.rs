@@ -237,7 +237,7 @@ impl TmuxClaudeAdapter {
             "{orochi} hook-permission --session {} --daemon {} --token-file {}",
             shell_quote(spec.session_id.as_str()),
             shell_quote(&c.daemon_url),
-            shell_quote(&c.token_file.display().to_string()),
+            shell_quote(&c.token_file(spec).display().to_string()),
         )}]);
         // WorktreeCreate / WorktreeRemove live in each clone's `.claude/settings.local.json`
         // (installed by the daemon), so a plain `claude` run there uses the pool too.

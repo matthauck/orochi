@@ -39,9 +39,15 @@ pub struct DaemonInfo {
 }
 
 impl DaemonInfo {
-    /// File holding the agent token (`<data_dir>/agent-token`, 0600).
-    pub fn agent_token_path(&self) -> PathBuf {
-        self.data_dir.join("agent-token")
+    /// Per-session generated files: MCP config, system prompt, agent token.
+    pub fn run_dir(&self) -> PathBuf {
+        self.data_dir.join("run")
+    }
+
+    /// The file holding a running session's agent token (`<data_dir>/run/<session>.token`,
+    /// 0600), which its MCP server and hooks read. Written at each launch, removed at the end.
+    pub fn session_token_path(&self, session: &orochi_core::SessionId) -> PathBuf {
+        self.run_dir().join(format!("{session}.token"))
     }
 }
 
@@ -160,9 +166,10 @@ pub struct AppState {
     pub(crate) repo_commands: Mutex<HashMap<orochi_core::RepoId, orochi_core::InitCommands>>,
     /// Claude config dir override for the completions scan (default `$CLAUDE_CONFIG_DIR` / `~/.claude`).
     pub(crate) claude_config_dir: Mutex<Option<std::path::PathBuf>>,
-    /// Token for processes the daemon spawns (agent sessions): accepted on `/internal/*` only,
-    /// so an agent cannot call `/api/*` (approve its own permissions, ...).
-    agent_token: std::sync::RwLock<String>,
+    /// Per-session agent tokens (see [`crate::auth::AgentTokens`]): accepted on `/internal/*`
+    /// only, so an agent cannot call `/api/*` (approve its own permissions, ...), and only as
+    /// their own session.
+    pub(crate) agent_tokens: crate::auth::AgentTokens,
     /// Running `!` shell commands.
     pub(crate) shell_runs: Mutex<HashMap<orochi_core::ShellRunId, crate::shell::ShellHandle>>,
     /// Each task's terminal (the Terminal tab), started on first open.
@@ -248,7 +255,7 @@ impl AppState {
             task_commands: Mutex::new(HashMap::new()),
             claude_config_dir: Mutex::new(None),
             repo_commands: Mutex::new(HashMap::new()),
-            agent_token: std::sync::RwLock::new(crate::auth::random_token()),
+            agent_tokens: Default::default(),
             shell_runs: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
             terminal_start: tokio::sync::Mutex::new(()),
@@ -293,40 +300,40 @@ impl AppState {
         self.agent_pids.remove(pid);
     }
 
-    /// The agent token (`/internal/*` only), handed to sessions as a file path.
-    pub fn agent_token(&self) -> String {
-        self.agent_token
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    /// Test hook: the agent token of `session`'s current launch (read from its token file), or
+    /// a fresh one when it is not running.
+    #[doc(hidden)]
+    pub fn session_token_for_test(&self, session: &orochi_core::SessionId) -> String {
+        crate::auth::read_token(&self.info.session_token_path(session))
+            .ok()
+            .filter(|t| self.agent_tokens.resolve(t).is_some())
+            .unwrap_or_else(|| self.agent_tokens.mint(session))
     }
 
-    /// Check the agent token file (see [`crate::auth::guard_token_file`]): a missing one is
-    /// written back; one someone else may have read is replaced and the daemon switches to
-    /// the new token at once (sessions holding the old one get 401 on their next hook call and
-    /// read the file again). Run at start and every few seconds.
-    pub fn guard_tokens(&self) {
-        let path = self.info.agent_token_path();
-        let current = self.agent_token();
-        match crate::auth::guard_token_file(&path, &current) {
-            Ok(crate::auth::TokenGuard::Ok) => {}
-            Ok(crate::auth::TokenGuard::Rewritten) => {
-                tracing::info!(
-                    "agent token file {} was missing or stale: rewritten",
-                    path.display()
-                );
-            }
-            Ok(crate::auth::TokenGuard::Rotated { reason, token }) => {
-                *self.agent_token.write().unwrap_or_else(|e| e.into_inner()) = token;
-                tracing::warn!(
-                    "agent token may have been exposed ({reason}): replaced with a new one"
-                );
-            }
-            Err(e) => tracing::warn!(
-                "checking the agent token file {} failed: {e}",
-                path.display()
-            ),
-        }
+    /// Test hook: the agent token an `/internal/*` request with `body` would carry: that of its
+    /// `session_id`, else of its `task_id`'s latest session, else one for a made-up session.
+    #[doc(hidden)]
+    pub async fn agent_token_for_body_for_test(&self, body: Option<&serde_json::Value>) -> String {
+        let field = |k: &str| body.and_then(|b| b.get(k)).and_then(|v| v.as_str());
+        let session = match (field("session_id"), field("task_id")) {
+            (Some(s), _) => Some(orochi_core::SessionId(s.to_string())),
+            (None, Some(t)) => self
+                .store
+                .latest_session_for_task(&TaskId(t.to_string()))
+                .await
+                .ok()
+                .flatten()
+                .map(|s| s.id),
+            _ => None,
+        };
+        let session = session.unwrap_or_else(|| orochi_core::SessionId("test-session".into()));
+        self.session_token_for_test(&session)
+    }
+
+    /// Test hook: mint an agent token for `session` without launching it.
+    #[doc(hidden)]
+    pub fn mint_agent_token_for_test(&self, session: &orochi_core::SessionId) -> String {
+        self.agent_tokens.mint(session)
     }
 
     /// Snapshot of the current config (cheap; never hold across a reload expectation).

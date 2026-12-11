@@ -243,7 +243,9 @@ async fn session_token_works_on_api_but_not_internal() {
     assert_eq!(e.req(&tok, "GET", "/internal/drain", None).await.0, 401);
     assert_eq!(e.req("nope", "GET", "/api/repos", None).await.0, 401);
     // /internal takes the agent token only.
-    let agent = e.state.agent_token();
+    let agent = e
+        .state
+        .mint_agent_token_for_test(&"S-test".to_string().into());
     assert_eq!(e.req(&agent, "GET", "/internal/drain", None).await.0, 200);
     assert_eq!(e.req(&agent, "GET", "/api/repos", None).await.0, 401);
     // Never persisted: only the registry knows it, and there is no token file at all.
@@ -341,7 +343,7 @@ async fn mobile_answers_questions_but_not_permissions() {
     let ask = |tool: &str, input: Value| {
         let (http, base) = (e.http.clone(), e.base.clone());
         let body = json!({"session_id": sid, "tool_name": tool, "input": input});
-        let agent = e.state.agent_token();
+        let agent = e.state.session_token_for_test(&sid);
         tokio::spawn(async move {
             http.post(format!("{base}/internal/permissions"))
                 .bearer_auth(agent)
@@ -934,7 +936,9 @@ async fn local_does_not_open_internal() {
     let e = setup(|_| {}).await;
     let (_d, sock) = serve_socket(&e).await;
     assert_eq!(unix(&sock, "GET", "/internal/drain", "", None).await.0, 401);
-    let agent = e.state.agent_token();
+    let agent = e
+        .state
+        .mint_agent_token_for_test(&"S-test".to_string().into());
     assert_eq!(
         unix(&sock, "GET", "/internal/drain", &agent, None).await.0,
         200
@@ -959,7 +963,9 @@ async fn token_free_socket_access_from_an_agent_process_is_refused() {
     // A session token still works on the same socket.
     assert_eq!(unix(&sock, "GET", "/api/repos", TOKEN, None).await.0, 200);
     // The agent token still opens /internal.
-    let agent = e.state.agent_token();
+    let agent = e
+        .state
+        .mint_agent_token_for_test(&"S-test".to_string().into());
     assert_eq!(
         unix(&sock, "GET", "/internal/drain", &agent, None).await.0,
         200

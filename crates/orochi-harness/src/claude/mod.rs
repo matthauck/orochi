@@ -67,13 +67,12 @@ pub struct ClaudeConfig {
     pub orochi_binary: PathBuf,
     /// Daemon base URL handed to `orochi mcp-approve --daemon`.
     pub daemon_url: String,
-    /// Bearer token file handed to `orochi mcp-approve --token-file`.
-    pub token_file: PathBuf,
     /// Absolute paths (gitignore-style patterns, e.g. `/home/me/.config/orochi/**`) the agent's
-    /// Read/Edit tools are denied: the daemon's main token, database and config. Not a sandbox
+    /// Read/Edit tools are denied: session token files, the database and config. Not a sandbox
     /// (Bash runs as the same user), but it keeps the agent from stumbling onto credentials.
     pub protected_paths: Vec<String>,
-    /// Directory for generated per-session files (MCP config, appended system prompt).
+    /// Directory for generated per-session files (MCP config, appended system prompt, the
+    /// default agent token file).
     pub runtime_dir: PathBuf,
     /// How long `shutdown` waits for a clean exit before killing the process group.
     pub shutdown_timeout: Duration,
@@ -86,18 +85,13 @@ pub struct ClaudeConfig {
 }
 
 impl ClaudeConfig {
-    pub fn new(
-        orochi_binary: impl Into<PathBuf>,
-        daemon_url: impl Into<String>,
-        token_file: impl Into<PathBuf>,
-    ) -> Self {
+    pub fn new(orochi_binary: impl Into<PathBuf>, daemon_url: impl Into<String>) -> Self {
         Self {
             binary: "claude".into(),
             default_args: Vec::new(),
             partial_messages: true,
             orochi_binary: orochi_binary.into(),
             daemon_url: daemon_url.into(),
-            token_file: token_file.into(),
             protected_paths: Vec::new(),
             runtime_dir: std::env::temp_dir().join("orochi-harness"),
             shutdown_timeout: Duration::from_secs(5),
@@ -112,6 +106,14 @@ impl ClaudeConfig {
     pub fn system_prompt_path(&self, session_id: &str) -> PathBuf {
         self.runtime_dir
             .join(format!("{session_id}.system-prompt.md"))
+    }
+
+    /// The session's agent token file: `spec.token_file`, else `<runtime_dir>/<id>.token`.
+    pub fn token_file(&self, spec: &SessionSpec) -> PathBuf {
+        spec.token_file.clone().unwrap_or_else(|| {
+            self.runtime_dir
+                .join(format!("{}.token", spec.session_id.as_str()))
+        })
     }
 }
 
@@ -254,7 +256,7 @@ impl ClaudeAdapter {
                 "mcp-approve",
                 "--session", spec.session_id.as_str(),
                 "--daemon", self.cfg.daemon_url,
-                "--token-file", self.cfg.token_file.display().to_string(),
+                "--token-file", self.cfg.token_file(spec).display().to_string(),
             ],
         }}})
     }
@@ -273,7 +275,7 @@ impl ClaudeAdapter {
             shell_quote(&self.cfg.orochi_binary.display().to_string()),
             shell_quote(spec.session_id.as_str()),
             shell_quote(&self.cfg.daemon_url),
-            shell_quote(&self.cfg.token_file.display().to_string()),
+            shell_quote(&self.cfg.token_file(spec).display().to_string()),
         )}]);
         json!({
             "hooks": {
@@ -707,14 +709,14 @@ pub(crate) fn allowed_tools() -> String {
         .join(",")
 }
 
-/// `orochi snapshot --task <id> --token-file <agent token>` (the hook gets its token explicitly;
-/// sessions carry no token path in their environment).
+/// `orochi snapshot --task <id> --token-file <session token>` (the hook gets its token
+/// explicitly; sessions carry no token path in their environment).
 pub(crate) fn snapshot_command(cfg: &ClaudeConfig, spec: &SessionSpec) -> String {
     format!(
         "{} snapshot --task {} --token-file {}",
         shell_quote(&cfg.orochi_binary.display().to_string()),
         shell_quote(spec.task_id.as_str()),
-        shell_quote(&cfg.token_file.display().to_string()),
+        shell_quote(&cfg.token_file(spec).display().to_string()),
     )
 }
 

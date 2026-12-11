@@ -9,13 +9,13 @@ fn adapter() -> TmuxClaudeAdapter {
     TmuxClaudeAdapter::new(TmuxClaudeConfig::new(ClaudeConfig::new(
         "/usr/local/bin/orochi",
         "http://127.0.0.1:7878",
-        "/data/token",
     )))
 }
 
 #[test]
 fn claude_args_for_interactive_mode() {
     let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     spec.model = Some("haiku".into());
     spec.append_system_prompt = Some("be brief".into());
     spec.permission_mode = "plan".into();
@@ -67,7 +67,8 @@ fn claude_args_for_interactive_mode() {
 
 #[test]
 fn hooks_route_permissions_and_snapshots() {
-    let spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     let h = adapter().hooks_settings(&spec);
     let perm = &h["hooks"]["PermissionRequest"][0]["hooks"][0];
     assert_eq!(
@@ -169,6 +170,7 @@ fn attach_target() {
 #[test]
 fn login_shell_environment_is_the_base_under_orochi_vars() {
     let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    spec.token_file = Some("/data/token".into());
     spec.env = vec![("OROCHI_SOCKET".into(), "/d/orochi.sock".into())];
     spec.base_env = Some(std::sync::Arc::new(vec![
         ("PATH".into(), "/opt/bin:/usr/bin".into()),
