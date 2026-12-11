@@ -45,9 +45,11 @@ public final class StaticFileServer: @unchecked Sendable {
     }
 
     public func stop() async {
-        let ch: Channel? = channel.withLock {
-            defer { $0 = nil }
-            return $0
+        // No `$0` inside `defer`: older Swift toolchains (the CI runners') reject it.
+        let ch: Channel? = channel.withLock { slot in
+            let current = slot
+            slot = nil
+            return current
         }
         try? await ch?.close().get()
     }
