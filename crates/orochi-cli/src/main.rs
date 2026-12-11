@@ -537,15 +537,6 @@ impl Ctx {
         }
     }
 
-    /// A full session for a browser or app on this machine: the one this process was given
-    /// (remote profile), else a fresh `<prefix>@<host>` session minted over the local socket.
-    async fn session_token(&self, prefix: &str) -> anyhow::Result<String> {
-        if let Some(t) = self.token()? {
-            return Ok(t);
-        }
-        mint_local(&self.client()?, prefix).await
-    }
-
     /// The local Unix socket, unless this process talks to another profile's daemon (the
     /// socket here belongs to this machine's daemon).
     fn socket_opt(&self) -> Option<PathBuf> {
@@ -907,11 +898,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             if print_url {
-                println!(
-                    "{}/?token={}",
-                    ctx.url(),
-                    ctx.session_token("browser").await?
-                );
+                println!("{}", login_url(&ctx).await?);
                 return Ok(());
             }
             open_ui(&ctx).await
@@ -1069,14 +1056,31 @@ async fn daemon_running(ctx: &Ctx) -> bool {
     )
 }
 
-/// Open `<url>/?token=<session token>` (a `browser@<host>` session); when no browser can be launched (or `OROCHI_NO_OPEN` is set) print
-/// the URL instead.
+/// `<url>/?code=<one-time login code>`: the page trades the code for a `browser@<host>` session
+/// (`POST /api/login`). The code works once and for 60 s, so the URL is worthless in browser
+/// history, `ps` or scrollback; a session token never appears in it.
+async fn login_url(ctx: &Ctx) -> anyhow::Result<String> {
+    let client = ctx.client()?;
+    let v = client
+        .call(
+            "POST",
+            "/api/login-codes",
+            Some(serde_json::json!({"client": tunnel::client_label("browser")})),
+        )
+        .await
+        .context("minting a login code (is the daemon running?)")?;
+    let code = v
+        .get("code")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .context("the daemon returned no login code")?;
+    Ok(format!("{}/?code={code}", ctx.url()))
+}
+
+/// Open the web UI with a one-time login code (see [`login_url`]); when no browser can be
+/// launched (or `OROCHI_NO_OPEN` is set) print the URL instead.
 async fn open_ui(ctx: &Ctx) -> anyhow::Result<()> {
-    let url = format!(
-        "{}/?token={}",
-        ctx.url(),
-        ctx.session_token("browser").await?
-    );
+    let url = login_url(ctx).await?;
     if open::open_url(&url) {
         println!("opened {} in your browser", ctx.url());
     } else {

@@ -6,7 +6,7 @@ Everything here is also reachable from the web client's command palette (`⌘K` 
 
 ```sh
 orochi daemon                             # start in the background (logs: <data dir>/daemon.log); --foreground to stay attached
-orochi open [--print-url]                 # open the web UI (mints a `browser@<host>` session over the Unix socket)
+orochi open [--print-url]                 # open the web UI with a one-time login code (a `browser@<host>` session; a printed URL works once)
 orochi session new --client <name> [--scope full|mobile]   # mint a revocable client token (last stdout line); also `session list`, `session revoke <client>|--id <id>`
 orochi repo add <git-url>                 # register a repo; orochi repo list; orochi repo remove <name>
 orochi repo move <name> [<path>]          # move its clone under repos_root (default: where repos_layout puts it)

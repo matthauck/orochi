@@ -102,9 +102,11 @@ after that the error is shown as before. The `local` profile uses the socket wit
 never does this.
 
 **Web client.** It keeps its token in memory only (browsers persist `localStorage` to disk): the
-Mac and iOS apps inject `window.__OROCHI_TOKEN__`, a plain browser takes `?token=` once and strips
-it from the URL (`orochi open` prints such a URL). A reload of a plain-browser tab loses the token;
-run `orochi open` again (or paste a token into the page that asks).
+Mac and iOS apps inject `window.__OROCHI_TOKEN__`. `orochi open` gives a plain browser
+`/?code=<one-time code>`: the page trades it once (`POST /api/login`, valid 60 s) for a
+`browser@<host>` session and strips it from the URL, so the URL in history or `ps` is worthless
+afterwards. A pasted `?token=` still works and is stripped the same way. A reload of a plain-browser
+tab loses the token; run `orochi open` again (or paste a token into the page that asks).
 
 **Warning: keep `permitopen=` on restricted keys.** A restricted `authorized_keys` line must keep
 `permitopen="127.0.0.1:<daemon port>"`. Without it the key may forward to the daemon's Unix socket

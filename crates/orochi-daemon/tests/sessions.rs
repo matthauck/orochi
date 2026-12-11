@@ -946,6 +946,95 @@ async fn local_does_not_open_internal() {
 }
 
 #[tokio::test]
+async fn login_code_is_single_use_and_full_only() {
+    let e = setup(|_| {}).await;
+    let (st, v) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/login-codes",
+            Some(json!({"client": "browser@h"})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["expires_in"], 60);
+    let code = v["code"].as_str().unwrap().to_string();
+    // No token needed to redeem; the session is full and works.
+    let (st, v) = e
+        .req("", "POST", "/api/login", Some(json!({"code": code})))
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["scope"], "full");
+    assert_eq!(v["client"], "browser@h");
+    let tok = v["token"].as_str().unwrap().to_string();
+    assert_eq!(e.req(&tok, "GET", "/api/whoami", None).await.0, 200);
+    // A second use, and a made-up code, are refused.
+    for c in [code.as_str(), "nope"] {
+        let (st, _) = e
+            .req("", "POST", "/api/login", Some(json!({"code": c})))
+            .await;
+        assert_eq!(st, 401);
+    }
+    // A bad client name is 400; a mobile session may not mint codes, a full one may.
+    let (st, _) = e
+        .req(
+            TOKEN,
+            "POST",
+            "/api/login-codes",
+            Some(json!({"client": "a b"})),
+        )
+        .await;
+    assert_eq!(st, 400);
+    let (_, mobile) = e.mint("ios", "mobile").await;
+    let (st, _) = e
+        .req(
+            &mobile,
+            "POST",
+            "/api/login-codes",
+            Some(json!({"client": "x"})),
+        )
+        .await;
+    assert_eq!(st, 403);
+    // No token at all cannot mint either.
+    let (st, _) = e
+        .req("", "POST", "/api/login-codes", Some(json!({"client": "x"})))
+        .await;
+    assert_eq!(st, 401);
+}
+
+#[tokio::test]
+async fn host_allowlist_and_security_headers() {
+    let e = setup(|c| c.allowed_hosts = vec!["orochi.lan".into()]).await;
+    let get = |host: &'static str| {
+        let url = format!("{}/api/health", e.base);
+        let http = e.http.clone();
+        async move {
+            http.get(url)
+                .header("host", host)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(get("localhost:5555").await, 200);
+    assert_eq!(get("[::1]:5555").await, 200);
+    assert_eq!(get("orochi.lan:7878").await, 200);
+    assert_eq!(get("evil.example").await, 421);
+    assert_eq!(get("evil.example:7878").await, 421);
+    // Pages carry the security headers.
+    let r = e.http.get(format!("{}/", e.base)).send().await.unwrap();
+    let h = r.headers();
+    assert!(h["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("default-src 'none'"));
+    assert_eq!(h["x-content-type-options"], "nosniff");
+    assert_eq!(h["referrer-policy"], "no-referrer");
+}
+
+#[tokio::test]
 async fn token_free_socket_access_from_an_agent_process_is_refused() {
     let e = setup(|_| {}).await;
     let (_d, sock) = serve_socket(&e).await;

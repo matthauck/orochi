@@ -7,7 +7,7 @@ import { activePrTask, anyActivePrTask, withTask } from './prtasks';
 import { createInflight } from './inflight';
 import { checkWebBuild } from './webbuild';
 import { cleanTitle } from './rename';
-import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, setToken, type Api, type BranchChoice } from './api';
+import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, redeemLoginCode, setToken, type Api, type BranchChoice } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { wantsArchived, applyCollapsed, buildSections, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
@@ -32,6 +32,7 @@ import type {
 
 initFromUrl();
 export const mock = isMock();
+if (!mock) await redeemLoginCode();
 // The mock API and its demo data load only in mock mode (`?mock=1`), so they stay out of the main bundle.
 export const api: Api = mock ? withMockLatency((await import('./mock')).createMockApi()) : createHttpApi();
 

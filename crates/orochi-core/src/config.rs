@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// Bind address for HTTP/WS.
     pub bind: String,
+    /// Extra `Host` names the TCP listener accepts besides loopback, IP literals and the bind host (a
+    /// hostname, optionally with a port). Needed behind a reverse proxy or for a LAN name.
+    pub allowed_hosts: Vec<String>,
     /// Root of the repo tree, default `~/code`. Layout: see `repos_layout`.
     pub repos_root: PathBuf,
     /// Where new clones go under `repos_root`: `host` (default, `<host>/<owner>/<repo>`) or
@@ -515,6 +518,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:7878".into(),
+            allowed_hosts: Vec::new(),
             repos_root: home().join("code"),
             repos_layout: ReposLayout::default(),
             pool_size: 3,
@@ -570,6 +574,9 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 
 ## Address of the web UI / API. Keep it on loopback unless you know why not.
 # bind = "127.0.0.1:7878"
+## Extra Host names the listener answers to (loopback, IP addresses and the bind host always work), e.g. a
+## reverse proxy's name or a LAN name. Other Host headers get 421 (DNS-rebinding guard).
+# allowed_hosts = ["orochi.example.net"]
 
 ## Where `orochi repo add` puts clones: <repos_root>/<repo> (<repo>-<owner> when that name is taken).
 # repos_root = "~/code"

@@ -277,6 +277,10 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 
 Clients on the daemon's host use the Unix socket as the Local credential and need no token (`orochi session new` itself included). Every client that needs HTTP/TCP, and every other machine, holds a **client session token**: 64 hex characters minted by the daemon, kept only in daemon memory (the registry is keyed by the SHA-256 of the token, and nothing is written to disk), so it dies on a daemon restart or when revoked (`401`; the client mints a new one). A session token is accepted on `/api/*` (Bearer header, `?token=` on the WebSockets `/api/events` and `/api/tasks/:id/terminal` only, TCP and Unix socket); `/internal/*` takes the agent token only (not Local, not a session). Each client name keeps at most 8 sessions; minting a 9th drops that client's oldest. `last_seen_at` is refreshed on use, at most once a minute.
 
+**Login codes** (what `orochi open` puts in its URL instead of a token): `POST /api/login-codes` `{client}` (Local or a `full` session; `403` for `mobile`) -> `201 {code, client, expires_in: 60}`. `POST /api/login` `{code}` needs no token: a live, unused code becomes a `full` session for that client -> `201 {id, client, scope, created_at, token}`; a used, expired or unknown code is `401`. Each code works once.
+
+**Host check and security headers.** The TCP listener answers only requests whose `Host` is a loopback name (`127.0.0.1`, `localhost`, `[::1]`, any port), an IP literal, the `bind` host, or one of `allowed_hosts` in the config; any other name is `421` (a DNS-rebinding guard, which only a name can get past; the Unix socket is exempt). The web client's pages and assets carry `Content-Security-Policy` (scripts only from the daemon plus the hashed inline theme script, no framing, no form posts, connections only to the page's own origin and WebSockets), `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+
 Client names match `^[A-Za-z0-9._@-]{1,64}$` (else `400`). Scopes: `full` (default; everything except `/internal/*`) and `mobile` (below).
 
 ### `POST /api/client-sessions`  (full scope)

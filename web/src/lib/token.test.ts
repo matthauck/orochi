@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getToken, initFromUrl, resetTokensForTest, setToken } from './api';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getToken, initFromUrl, redeemLoginCode, resetTokensForTest, setToken } from './api';
 
 const g = globalThis as { __OROCHI_TOKEN__?: unknown };
 
@@ -28,6 +28,40 @@ describe('session token lives in memory only', () => {
     expect(location.search).toBe('?x=1');
     expect(location.hash).toBe('#/t');
     expect(localStorage.length).toBe(0);
+  });
+
+  it('?code= is stripped and traded once for a session token', async () => {
+    at('/?code=c1#/t');
+    initFromUrl();
+    expect(location.search).toBe('');
+    expect(location.hash).toBe('#/t');
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ token: 'tok' }), { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await redeemLoginCode();
+      expect(getToken()).toBe('tok');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(path).toBe('/api/login');
+      expect(JSON.parse(String(init.body))).toEqual({ code: 'c1' });
+      await redeemLoginCode();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('a refused code leaves no token', async () => {
+    at('/?code=used');
+    initFromUrl();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
+    try {
+      await redeemLoginCode();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(getToken()).toBeNull();
   });
 
   it('window.__OROCHI_TOKEN__ beats ?token=', () => {

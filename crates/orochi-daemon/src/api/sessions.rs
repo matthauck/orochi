@@ -31,6 +31,7 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
     match segs.as_slice() {
         ["internal", ..] => Some("internal endpoint"),
         ["api", "client-sessions", ..] => Some("client sessions"),
+        ["api", "login-codes", ..] => Some("login codes"),
         ["api", "tasks", _, "shell"] if write => Some("shell"),
         ["api", "tasks", _, "shell", _, "kill"] if write => Some("shell"),
         ["api", "tasks", _, "attach"] => Some("terminal attach"),
@@ -196,6 +197,81 @@ pub async fn mint(
     ))
 }
 
+#[derive(Deserialize, Default)]
+struct CodeReq {
+    client: Option<String>,
+}
+
+/// `POST /api/login-codes`: a one-time code (valid 60 s) that `POST /api/login` turns into a
+/// `full` session for `client`. Refused to `mobile` callers (see [`mobile_denied`]).
+pub async fn mint_code(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if caller.scope != Scope::Full {
+        return Err(ApiError::mobile_denied("login codes"));
+    }
+    let req: CodeReq = parse_body_or_empty(&body)?;
+    let client = req
+        .client
+        .ok_or_else(|| ApiError::BadRequest("`client` is required".into()))?;
+    if !valid_client_name(&client) {
+        return Err(ApiError::BadRequest(
+            "invalid client name (allowed: A-Z a-z 0-9 . _ @ -, 1 to 64 characters)".into(),
+        ));
+    }
+    let code = crate::auth::random_token();
+    s.client_sessions.mint_code(&code, &client, Scope::Full);
+    s.audit("login_code_minted", None, json!({"client": client}))
+        .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "code": code,
+            "client": client,
+            "expires_in": crate::client_sessions::LOGIN_CODE_TTL.as_secs(),
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct LoginReq {
+    code: String,
+}
+
+/// `POST /api/login` (no token): redeem a login code for the session it was minted for. The
+/// code is consumed whatever happens next.
+pub async fn login(
+    State(s): State<Arc<AppState>>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let req: LoginReq = super::parse_body(&body)?;
+    let Some((client, scope)) = s.client_sessions.redeem_code(req.code.trim()) else {
+        return Err(ApiError::Unauthorized(
+            "invalid, used or expired login code".into(),
+        ));
+    };
+    let token = crate::auth::random_token();
+    let info = s.client_sessions.mint(&token, &client, scope);
+    s.audit(
+        "client_session_minted",
+        None,
+        json!({"id": info.id, "client": info.client, "scope": info.scope, "via": "login_code"}),
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": info.id,
+            "client": info.client,
+            "scope": info.scope,
+            "created_at": info.created_at,
+            "token": token,
+        })),
+    ))
+}
+
 /// `GET /api/client-sessions`.
 pub async fn list(
     State(s): State<Arc<AppState>>,
@@ -263,6 +339,7 @@ mod tests {
         assert!(d(Method::PUT, "/api/config/pr_commands"));
         assert!(!d(Method::GET, "/api/config/pr_commands"));
         assert!(d(Method::GET, "/api/client-sessions"));
+        assert!(d(Method::POST, "/api/login-codes"));
         assert!(d(Method::POST, "/api/shutdown"));
         assert!(d(Method::DELETE, "/api/drain"));
         assert!(!d(Method::GET, "/api/drain"));

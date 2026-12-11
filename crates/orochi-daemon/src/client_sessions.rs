@@ -116,9 +116,23 @@ struct Entry {
     last_touch: Instant,
 }
 
+/// How long a login code can be redeemed.
+pub const LOGIN_CODE_TTL: Duration = Duration::from_secs(60);
+/// Most unredeemed codes kept; minting more drops the oldest.
+const MAX_CODES: usize = 32;
+
+/// A minted, unredeemed login code: the session it will create.
+struct PendingCode {
+    client: String,
+    scope: Scope,
+    expires: Instant,
+}
+
 /// The in-memory registry, keyed by SHA-256 (hex) of the token.
 pub struct ClientSessions {
     map: Mutex<HashMap<String, Entry>>,
+    /// Pending one-time login codes (SHA-256 of the code -> what it will mint).
+    codes: Mutex<HashMap<String, PendingCode>>,
     revoked: broadcast::Sender<String>,
 }
 
@@ -146,6 +160,7 @@ impl ClientSessions {
     pub fn new() -> Self {
         ClientSessions {
             map: Mutex::new(HashMap::new()),
+            codes: Mutex::new(HashMap::new()),
             revoked: broadcast::channel(64).0,
         }
     }
@@ -274,6 +289,45 @@ impl ClientSessions {
         ids.len()
     }
 
+    /// Register a one-time login code (the caller generates it) that [`Self::redeem_code`]
+    /// turns into a session for `client` with `scope`, once, within [`LOGIN_CODE_TTL`].
+    pub fn mint_code(&self, code: &str, client: &str, scope: Scope) {
+        self.mint_code_at(code, client, scope, Instant::now());
+    }
+
+    fn mint_code_at(&self, code: &str, client: &str, scope: Scope, now: Instant) {
+        let mut codes = lock(&self.codes);
+        codes.retain(|_, c| c.expires > now);
+        if codes.len() >= MAX_CODES {
+            if let Some(oldest) = codes
+                .iter()
+                .min_by_key(|(_, c)| c.expires)
+                .map(|(k, _)| k.clone())
+            {
+                codes.remove(&oldest);
+            }
+        }
+        codes.insert(
+            hash(code),
+            PendingCode {
+                client: client.to_string(),
+                scope,
+                expires: now + LOGIN_CODE_TTL,
+            },
+        );
+    }
+
+    /// Consume a login code: its client name and scope, or `None` when unknown, already used
+    /// or expired. A code works exactly once.
+    pub fn redeem_code(&self, code: &str) -> Option<(String, Scope)> {
+        self.redeem_code_at(code, Instant::now())
+    }
+
+    fn redeem_code_at(&self, code: &str, now: Instant) -> Option<(String, Scope)> {
+        let c = lock(&self.codes).remove(&hash(code))?;
+        (c.expires > now).then_some((c.client, c.scope))
+    }
+
     /// Ids of sessions as they are revoked (WebSockets close on their own id).
     pub fn subscribe_revoked(&self) -> broadcast::Receiver<String> {
         self.revoked.subscribe()
@@ -293,6 +347,51 @@ mod tests {
         assert!(!valid_client_name("a/b"));
         assert!(!valid_client_name(&"x".repeat(65)));
         assert!(valid_client_name(&"x".repeat(64)));
+    }
+
+    #[test]
+    fn login_code_is_single_use() {
+        let s = ClientSessions::new();
+        s.mint_code("c1", "browser@h", Scope::Full);
+        assert_eq!(s.redeem_code("nope"), None);
+        assert_eq!(
+            s.redeem_code("c1"),
+            Some(("browser@h".to_string(), Scope::Full))
+        );
+        assert_eq!(s.redeem_code("c1"), None);
+    }
+
+    #[test]
+    fn login_code_expires() {
+        let s = ClientSessions::new();
+        let t0 = Instant::now();
+        s.mint_code_at("c1", "b", Scope::Full, t0);
+        s.mint_code_at("c2", "b", Scope::Full, t0);
+        assert!(s
+            .redeem_code_at("c1", t0 + LOGIN_CODE_TTL - Duration::from_secs(1))
+            .is_some());
+        // An expired code is gone for good, and is refused.
+        assert!(s
+            .redeem_code_at("c2", t0 + LOGIN_CODE_TTL + Duration::from_secs(1))
+            .is_none());
+        assert!(s.redeem_code_at("c2", t0).is_none());
+    }
+
+    #[test]
+    fn login_codes_are_capped() {
+        let s = ClientSessions::new();
+        let t0 = Instant::now();
+        for i in 0..=MAX_CODES {
+            s.mint_code_at(
+                &format!("c{i}"),
+                "b",
+                Scope::Full,
+                t0 + Duration::from_millis(i as u64),
+            );
+        }
+        assert!(lock(&s.codes).len() <= MAX_CODES);
+        assert!(s.redeem_code_at("c0", t0).is_none());
+        assert!(s.redeem_code_at(&format!("c{MAX_CODES}"), t0).is_some());
     }
 
     #[test]

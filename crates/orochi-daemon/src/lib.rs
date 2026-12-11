@@ -26,6 +26,7 @@ mod drain;
 pub mod drain_hook;
 pub mod error;
 pub mod forge;
+mod host_guard;
 pub mod keyring;
 mod limit_resume;
 pub mod mcp;
@@ -149,7 +150,12 @@ pub async fn serve_tcp(
     listener: tokio::net::TcpListener,
 ) -> std::io::Result<()> {
     let mut stop = state.shutdown.subscribe();
-    axum::serve(listener, router(state).into_make_service())
+    // The Host allowlist is for TCP only; the Unix socket is not reachable from a web page.
+    let app = router(state.clone()).layer(axum::middleware::from_fn_with_state(
+        state,
+        host_guard::require_host,
+    ));
+    axum::serve(listener, app.into_make_service())
         .with_graceful_shutdown(async move {
             let _ = stop.wait_for(|v| *v).await;
         })

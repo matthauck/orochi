@@ -103,13 +103,92 @@ fn with_cache_headers(mut r: Response, immutable: bool) -> Response {
     r
 }
 
-/// Serve the SPA build with `index.html` fallback; a hint page when it is missing.
+/// `Content-Security-Policy` of the web client. The only inline script is the theme bootstrap in
+/// `index.html`, allowed by hash (`{HASHES}`); styles need `'unsafe-inline'` for Svelte's style
+/// attributes.
+const CSP: &str =
+    "default-src 'none'; script-src 'self'{HASHES}; style-src 'self' 'unsafe-inline'; \
+img-src 'self' blob: data:; connect-src 'self' ws: wss:; font-src 'self'; manifest-src 'self'; \
+worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+
+/// `'sha256-...'` source expressions (each with a leading space) for every inline classic
+/// `<script>` in `html`, so the policy follows whatever the build emitted.
+fn inline_script_hashes(html: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(i) = lower.get(at..).and_then(|r| r.find("<script")) {
+        let open = at + i;
+        let Some(gt) = lower.get(open..).and_then(|r| r.find('>')) else {
+            break;
+        };
+        let tag_end = open + gt;
+        let Some(close) = lower.get(tag_end..).and_then(|r| r.find("</script")) else {
+            break;
+        };
+        let body_end = tag_end + close;
+        let tag = lower.get(open..tag_end).unwrap_or("");
+        if !tag.contains("src=") {
+            if let Some(body) = html.get(tag_end + 1..body_end) {
+                let h = Sha256::digest(body.as_bytes());
+                out.push_str(&format!(
+                    " 'sha256-{}'",
+                    base64::engine::general_purpose::STANDARD.encode(h)
+                ));
+            }
+        }
+        at = body_end;
+    }
+    out
+}
+
+/// The CSP with the hashes of `index.html`'s inline scripts.
+fn csp_for(dir: Option<&std::path::Path>) -> String {
+    let hashes = dir
+        .and_then(|d| std::fs::read_to_string(d.join("index.html")).ok())
+        .map(|h| inline_script_hashes(&h))
+        .unwrap_or_default();
+    CSP.replace("{HASHES}", &hashes)
+}
+
+/// The security headers every page and asset of the web client carries.
+fn with_security_headers(mut r: Response, csp: &str) -> Response {
+    use axum::http::HeaderValue;
+    let h = r.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(csp) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    r
+}
+
+/// Serve the SPA build with `index.html` fallback; a hint page when it is missing. Every
+/// response carries the security headers.
 async fn static_files(State(state): State<Arc<AppState>>, req: Request) -> Response {
     let dir = state
         .info
         .web_dir
         .clone()
         .filter(|d| d.join("index.html").is_file());
+    // `index.html` is re-read per page so a rebuild is picked up; assets need no hashes.
+    let csp = if req.uri().path().starts_with("/assets/") {
+        csp_for(None)
+    } else {
+        csp_for(dir.as_deref())
+    };
+    with_security_headers(serve_static(dir, req).await, &csp)
+}
+
+async fn serve_static(dir: Option<std::path::PathBuf>, req: Request) -> Response {
     let Some(dir) = dir else {
         return (StatusCode::OK, Html(NO_WEB)).into_response();
     };
@@ -306,6 +385,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/client-sessions/{id}",
             axum::routing::delete(sessions::revoke_id),
         )
+        .route("/api/login-codes", post(sessions::mint_code))
         .route("/api/whoami", get(sessions::whoami))
         // internal
         .route("/internal/permissions", post(internal::permissions))
@@ -329,6 +409,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/api/health", get(health))
+        // Tokenless by design: the one-time code is the credential.
+        .route("/api/login", post(sessions::login))
         .merge(protected)
         .fallback(static_files)
         .layer(
@@ -343,4 +425,28 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]),
         )
         .with_state(state)
+}
+
+#[cfg(test)]
+mod csp_tests {
+    use super::*;
+
+    #[test]
+    fn hashes_inline_scripts_only() {
+        let html = "<head><script>var a=1;</script><SCRIPT type=\"module\" src=\"/x.js\"></SCRIPT>\
+<script> b </script></head>";
+        let h = inline_script_hashes(html);
+        assert_eq!(h.matches("'sha256-").count(), 2);
+        assert!(h.starts_with(" 'sha256-"));
+        assert_eq!(inline_script_hashes("<script src=\"a.js\"></script>"), "");
+        assert_eq!(inline_script_hashes("no scripts"), "");
+        assert_eq!(inline_script_hashes("<script>unterminated"), "");
+    }
+
+    #[test]
+    fn policy_lists_the_hash() {
+        let csp = CSP.replace("{HASHES}", " 'sha256-abc'");
+        assert!(csp.contains("script-src 'self' 'sha256-abc';"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+    }
 }

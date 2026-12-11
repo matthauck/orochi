@@ -94,6 +94,9 @@ function safeSet(k: string, v: string | null) {
  * injects it at document start), the `?token=` of the page URL. */
 let pastedToken: string | null = null;
 let urlToken: string | null = null;
+/** `?code=` of the page URL (from `orochi open`): a one-time login code, traded for a session by
+ * [`redeemLoginCode`]. */
+let urlCode: string | null = null;
 
 /** `window.__OROCHI_TOKEN__` when the native shell (or the dev server) set one. */
 function injectedToken(): string | null {
@@ -111,7 +114,7 @@ export function setToken(t: string | null) {
   pastedToken = t;
 }
 
-/** Read `?token=` (and `?mock=1`) from the URL once and strip them from the address bar. The token
+/** Read `?token=`, `?code=` (and `?mock=1`) from the URL once and strip them from the address bar. The token
  * stays in memory; nothing token-shaped is written to storage, and an `orochi.token` entry an older
  * build left in localStorage is removed. */
 export function initFromUrl(): void {
@@ -125,6 +128,12 @@ export function initFromUrl(): void {
     url.searchParams.delete('token');
     changed = true;
   }
+  const c = url.searchParams.get('code');
+  if (c) {
+    urlCode = c;
+    url.searchParams.delete('code');
+    changed = true;
+  }
   const m = url.searchParams.get('mock');
   if (m !== null) {
     safeSet(MOCK_KEY, m === '0' ? null : '1');
@@ -134,10 +143,31 @@ export function initFromUrl(): void {
   if (changed) history.replaceState(null, '', url.pathname + url.search + url.hash);
 }
 
+/** Trade the `?code=` from `orochi open` for a session token (`POST /api/login`, no auth). The
+ * code works once; on failure (used, expired) the page asks for a token as without one. */
+export async function redeemLoginCode(): Promise<void> {
+  const code = urlCode;
+  urlCode = null;
+  if (!code || typeof fetch === 'undefined') return;
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    if (!res.ok) return;
+    const v = (await res.json()) as { token?: unknown };
+    if (typeof v.token === 'string' && v.token) urlToken = v.token;
+  } catch {
+    /* offline or old daemon: fall through to the access page */
+  }
+}
+
 /** Test hook: forget the in-memory tokens. */
 export function resetTokensForTest() {
   pastedToken = null;
   urlToken = null;
+  urlCode = null;
 }
 export function isMock(): boolean {
   return import.meta.env.VITE_MOCK === '1' || safeGet(MOCK_KEY) === '1';
