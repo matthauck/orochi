@@ -2218,7 +2218,7 @@ dependencies = [
 [[package]]
 name = "octobot_events"
 version = "0.1.0"
-source = "git+https://github.com/tanium/octobot?rev=25d399c1fb24d5497483e300e06b898785126d63#25d399c1fb24d5497483e300e06b898785126d63"
+source = "git+https://github.com/tanium/octobot?rev=8fb6a940ee59a4afabab1e06c6d1e8a8ffbc698b#8fb6a940ee59a4afabab1e06c6d1e8a8ffbc698b"
 dependencies = [
  "anyhow",
  "log",
@@ -4137,7 +4137,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
