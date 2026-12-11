@@ -960,3 +960,55 @@ async fn restore_tree_brings_back_a_snapshot() {
     assert_eq!(git(&wt, &["diff", "--cached", "--name-only"]), "");
     assert_eq!(snapshot_tree(&wt).await.unwrap(), s1.tree);
 }
+
+#[tokio::test]
+async fn prepare_slot_for_pr_never_resets_a_branch_with_unpushed_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    git(&remote, &["switch", "-q", "-c", "feature"]);
+    write(&remote.join("src/new.rs"), "fn pr() {}\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "pr change"]);
+    let pr_sha = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["update-ref", "refs/pull/7/head", &pr_sha]);
+    git(&remote, &["switch", "-q", "main"]);
+    git(&remote, &["branch", "-q", "-D", "feature"]);
+
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let slot = &repo.slots[0].path;
+    // An ancestor of the PR head (here: main) is fast-forwarded.
+    git(slot, &["branch", "old", "origin/main"]);
+    let r = prepare_slot_for_pr(slot, "old", 7, "main", &repo.config, Checkout::Own)
+        .await
+        .unwrap();
+    assert!(!r.created);
+    assert_eq!(git(slot, &["rev-parse", "HEAD"]), pr_sha);
+    git(slot, &["switch", "-q", "--detach"]);
+
+    // A branch with a commit the PR lacks is refused and left alone.
+    let mine = git(
+        slot,
+        &[
+            "commit-tree",
+            "origin/main^{tree}",
+            "-p",
+            "origin/main",
+            "-m",
+            "mine",
+        ],
+    );
+    git(slot, &["branch", "work", &mine]);
+    let err = prepare_slot_for_pr(slot, "work", 7, "main", &repo.config, Checkout::Own)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, GitError::BranchDiverged(_)), "{err}");
+    assert_eq!(git(slot, &["rev-parse", "refs/heads/work"]), mine);
+
+    // Names git would read as options or revisions are refused outright.
+    assert!(
+        prepare_slot_for_pr(slot, "-x", 7, "main", &repo.config, Checkout::Own)
+            .await
+            .is_err()
+    );
+}

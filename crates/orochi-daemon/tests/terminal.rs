@@ -379,20 +379,13 @@ async fn a_done_task_gets_no_terminal() {
 #[tokio::test]
 async fn a_mobile_client_gets_no_terminal() {
     let (e, task, _) = env().await;
-    let mint = |scope: &'static str| {
-        let e = &e;
-        async move {
-            let (st, v) = e
-                .post(
-                    "/api/client-sessions",
-                    json!({"client": "ios", "scope": scope}),
-                )
-                .await;
-            assert_eq!(st, 201, "{v}");
-            v["token"].as_str().unwrap().to_string()
-        }
+    // Sessions are minted over the Unix socket only; mint in-process.
+    let mint = |scope| {
+        let token = orochi_daemon::auth::random_token();
+        e.state.client_sessions.mint(&token, "ios", scope);
+        token
     };
-    let mobile = mint("mobile").await;
+    let mobile = mint(orochi_daemon::client_sessions::Scope::Mobile);
 
     // The WebSocket upgrade is refused before any shell starts.
     let err = e.ws_refused(&task, &format!("?token={mobile}")).await;
@@ -417,7 +410,7 @@ async fn a_mobile_client_gets_no_terminal() {
     assert_eq!(e.state.open_terminal_count(), 0);
 
     // A full-scope session token for the same client name opens it.
-    let full = mint("full").await;
+    let full = mint(orochi_daemon::client_sessions::Scope::Full);
     let url = e.ws_url(&task, &format!("?token={full}"));
     let (_sock, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     assert_eq!(e.state.open_terminal_count(), 1);

@@ -104,20 +104,12 @@ impl Env {
     }
 
     /// Mint a session as the fixed full test session; returns `(id, token)`.
+    /// Minting over HTTP needs the Local socket, so tests mint in-process.
     async fn mint(&self, client: &str, scope: &str) -> (String, String) {
-        let (st, v) = self
-            .req(
-                TOKEN,
-                "POST",
-                "/api/client-sessions",
-                Some(json!({"client": client, "scope": scope})),
-            )
-            .await;
-        assert_eq!(st, 201, "{v}");
-        (
-            v["id"].as_str().unwrap().to_string(),
-            v["token"].as_str().unwrap().to_string(),
-        )
+        let token = orochi_daemon::auth::random_token();
+        let scope = serde_json::from_value(json!(scope)).unwrap();
+        let info = self.state.client_sessions.mint(&token, client, scope);
+        (info.id, token)
     }
 
     async fn repo(&self) -> String {
@@ -152,33 +144,44 @@ impl Env {
 #[tokio::test]
 async fn mint_list_revoke() {
     let e = setup(|_| {}).await;
-    let (st, v) = e
-        .req(
+    let (_d, sock) = serve_socket(&e).await;
+    // A session token may not mint sessions; only the host's own user (the socket) does.
+    assert_eq!(
+        e.req(
             TOKEN,
             "POST",
             "/api/client-sessions",
-            Some(json!({"client": "ios", "scope": "mobile"})),
+            Some(json!({"client": "x"}))
         )
-        .await;
+        .await
+        .0,
+        403
+    );
+    let (st, v) = unix(
+        &sock,
+        "POST",
+        "/api/client-sessions",
+        "",
+        Some(json!({"client": "ios", "scope": "mobile"})),
+    )
+    .await;
     assert_eq!(st, 201);
     assert_eq!(v["scope"], "mobile");
     assert_eq!(v["token"].as_str().unwrap().len(), 64);
     let (a_id, a_tok) = (v["id"].as_str().unwrap().to_string(), v["token"].clone());
     // Scope defaults to full; bad names are 400.
-    let (st, v) = e
-        .req(
-            TOKEN,
-            "POST",
-            "/api/client-sessions",
-            Some(json!({"client": "mac"})),
-        )
-        .await;
+    let (st, v) = unix(
+        &sock,
+        "POST",
+        "/api/client-sessions",
+        "",
+        Some(json!({"client": "mac"})),
+    )
+    .await;
     assert_eq!(st, 201);
     assert_eq!(v["scope"], "full");
     for bad in [json!({"client": "a b"}), json!({"scope": "full"})] {
-        let (st, _) = e
-            .req(TOKEN, "POST", "/api/client-sessions", Some(bad))
-            .await;
+        let (st, _) = unix(&sock, "POST", "/api/client-sessions", "", Some(bad)).await;
         assert_eq!(st, 400);
     }
 

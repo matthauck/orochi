@@ -390,8 +390,10 @@ impl AppState {
         Ok(format!("{name}-{suffix}"))
     }
 
-    /// Branch for a PR task: work tasks use the PR's head branch (so pushes update the PR),
-    /// review tasks a unique throwaway name.
+    /// Branch for a PR task: work tasks use the PR's head branch (so pushes update the PR) when
+    /// it lives in the PR's own repo and is a safe branch name, else `pr/<number>` (a fork's
+    /// branch name is the fork author's choice and may collide with a local branch); review
+    /// tasks a unique throwaway name.
     pub(crate) async fn pick_pr_branch(
         &self,
         task: &Task,
@@ -405,13 +407,26 @@ impl AppState {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             let prs = self.store.list_prs(&Default::default()).await?;
-            let head = prs
+            let found = prs
                 .iter()
-                .find(|p| p.number == number && p.key().full_repo().to_ascii_lowercase() == full)
-                .map(|p| p.head_ref.clone())
-                .filter(|h| !h.is_empty());
-            if let Some(h) = head {
-                return Ok(h);
+                .find(|p| p.number == number && p.key().full_repo().to_ascii_lowercase() == full);
+            if let Some(p) = found {
+                // Only a head repo known to differ is a fork: rows mirrored before the forge
+                // reported `head_repo` (and deleted forks) keep using the head branch, so pushes
+                // from the user's own PR tasks still update the PR.
+                let same_repo = match self.store.get_pr_row(&p.key()).await {
+                    Ok(row) => row.detail["head_repo"]
+                        .as_str()
+                        .is_none_or(|h| h.eq_ignore_ascii_case(&full)),
+                    Err(_) => true,
+                };
+                if !p.head_ref.is_empty() {
+                    if same_repo && orochi_git::valid_branch_name(&p.head_ref) {
+                        return Ok(p.head_ref.clone());
+                    }
+                    tracing::info!(pr = number, head_ref = %p.head_ref, same_repo, "PR head branch not used locally; using pr/<n>");
+                    return Ok(format!("pr/{number}"));
+                }
             }
         }
         self.pick_branch(task).await

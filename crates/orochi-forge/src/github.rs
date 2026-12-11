@@ -312,7 +312,15 @@ impl GitHubForge {
                     )))
                 }
             }
-            next = page.next;
+            // The bearer token goes with every page: only follow a `next` link on the API's
+            // own origin (a hostile or proxied server could name any host).
+            next = page.next.filter(|n| {
+                let ok = same_origin(n, &self.rest_base);
+                if !ok {
+                    tracing::warn!(next = %n, "pagination link to another origin ignored");
+                }
+                ok
+            });
         }
         Ok(out)
     }
@@ -819,6 +827,18 @@ impl Forge for GitHubForge {
     }
 }
 
+/// Whether `url` has the same scheme, host and port as `base`.
+fn same_origin(url: &str, base: &str) -> bool {
+    match (reqwest::Url::parse(url), reqwest::Url::parse(base)) {
+        (Ok(a), Ok(b)) => {
+            a.scheme() == b.scheme()
+                && a.host_str() == b.host_str()
+                && a.port_or_known_default() == b.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
 fn next_link(h: &HeaderMap) -> Option<String> {
     let link = h.get("link")?.to_str().ok()?;
     link.split(',').find_map(|part| {
@@ -979,6 +999,8 @@ struct RawBranch {
 struct RawRepoMeta {
     #[serde(default)]
     archived: bool,
+    #[serde(default)]
+    full_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1032,6 +1054,7 @@ impl RawPull {
             mergeable_state: self.mergeable_state,
             head_sha: self.head.sha,
             head_ref: self.head.ref_,
+            head_repo: self.head.repo.and_then(|r| r.full_name),
             repo_archived: self.base.repo.as_ref().is_some_and(|r| r.archived),
             base_ref: self.base.ref_,
             updated_at: self.updated_at,
@@ -1259,5 +1282,28 @@ impl GqlThread {
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    #[test]
+    fn pagination_stays_on_the_api_origin() {
+        let base = "https://api.github.com";
+        assert!(super::same_origin(
+            "https://api.github.com/repos/a/b/pulls?page=2",
+            base
+        ));
+        assert!(super::same_origin("https://api.github.com:443/x", base));
+        assert!(!super::same_origin(
+            "https://evil.example/repos?page=2",
+            base
+        ));
+        assert!(!super::same_origin("http://api.github.com/x", base));
+        assert!(!super::same_origin(
+            "https://api.github.com.evil.example/x",
+            base
+        ));
+        assert!(!super::same_origin("not a url", base));
     }
 }

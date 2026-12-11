@@ -137,6 +137,7 @@ pub fn sample_pr(pr: PrRef, author: &str, updated_at: Timestamp) -> PrDetail {
         author: author.to_string(),
         head_sha: format!("sha{}", pr.number),
         head_ref: format!("branch-{}", pr.number),
+        head_repo: Some(pr.full_repo()),
         base_ref: "main".into(),
         updated_at,
         html_url: format!("https://example.test/{}/pull/{}", pr.full_repo(), pr.number),

@@ -80,7 +80,6 @@ impl AttachTarget {
     }
 }
 
-/// tmux session name for an orochi session.
 /// Pane command wrapper: load the env file ($0), delete it, run the rest.
 const ENV_WRAPPER: &str = ". \"$0\"; rm -f \"$0\"; exec \"$@\"";
 
@@ -88,6 +87,7 @@ fn sh_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// tmux session name for an orochi session.
 pub fn session_name(orochi_session_id: &str) -> String {
     format!("{SESSION_PREFIX}{orochi_session_id}")
 }

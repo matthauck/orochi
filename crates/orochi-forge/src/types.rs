@@ -302,6 +302,10 @@ pub struct PrDetail {
     pub mergeable_state: Option<String>,
     pub head_sha: String,
     pub head_ref: String,
+    /// `owner/name` of the repo the head branch lives in (differs from `pr` for a fork); `None`
+    /// when the forge does not say (e.g. the fork was deleted).
+    #[serde(default)]
+    pub head_repo: Option<String>,
     pub base_ref: String,
     pub updated_at: Timestamp,
     pub html_url: String,

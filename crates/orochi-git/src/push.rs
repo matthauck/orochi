@@ -38,6 +38,12 @@ fn bad_branch(branch: &str) -> GitError {
     GitError::Parse(format!("invalid branch name {branch:?}"))
 }
 
+/// Whether `branch` is acceptable as a local branch name to pass to git (no option-like or
+/// revision-syntax names).
+pub fn valid_branch_name(branch: &str) -> bool {
+    check_branch(branch).is_ok()
+}
+
 pub(crate) fn check_branch(branch: &str) -> Result<()> {
     let ok = !branch.is_empty()
         && !branch.starts_with('-')

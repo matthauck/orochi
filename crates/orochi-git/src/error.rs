@@ -18,6 +18,9 @@ pub enum GitError {
     /// On-disk layout is not what we expect.
     #[error("layout error: {0}")]
     Layout(String),
+    /// A local branch holds commits the operation would discard.
+    #[error("{0}")]
+    BranchDiverged(String),
     /// A setup/teardown hook failed.
     #[error("{name} hook failed (exit {code:?}): {output}")]
     Hook {

@@ -166,8 +166,19 @@ struct MintReq {
 /// `POST /api/client-sessions`: mint a session token (shown only in this response).
 pub async fn mint(
     State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    // Only the host's own user mints sessions (the CLI over the socket, and `orochi session new`
+    // run over ssh): a session that minted others could outlive its own revocation through
+    // them, or crowd a real client's sessions out of the per-client cap.
+    if !matches!(caller.credential, crate::client_sessions::Credential::Local) {
+        return Err(ApiError::Forbidden(
+            "client sessions are minted on the daemon's host (orochi session new), not with a \
+             session token"
+                .into(),
+        ));
+    }
     let req: MintReq = parse_body_or_empty(&body)?;
     let client = req
         .client

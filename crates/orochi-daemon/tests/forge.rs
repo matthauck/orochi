@@ -2785,3 +2785,59 @@ async fn old_merged_prs_are_pruned_unless_a_task_uses_them() {
     assert_eq!(st(e.get(&format!("{p}/51")).await), 200, "a task uses it");
     assert_eq!(st(e.get(&format!("{p}/52")).await), 200, "recent: kept");
 }
+
+/// A fork PR's head branch name is the fork author's choice: the work task gets `pr/<n>`.
+#[tokio::test]
+async fn work_task_on_a_fork_pr_uses_a_pr_n_branch() {
+    let e = setup().await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 1), "carol", Utc::now());
+    d.head_ref = "main".into();
+    d.head_repo = Some("carol/proj".into());
+    d.requested_reviewers = vec!["me".into()];
+    e.forge.set_pr(d);
+    e.poll().await;
+    e.add_repo().await;
+    let (st, w) = e
+        .post(
+            "/api/prs/github/origin/proj/1/task",
+            json!({"kind": "work", "prompt": "fix it"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{w}");
+    let wv = wait_task_idle(&e, w["id"].as_str().unwrap()).await;
+    assert_eq!(wv["branch"], "pr/1", "{wv}");
+}
+
+/// A local branch named like the PR's head, with commits the PR lacks, is never reset.
+#[tokio::test]
+async fn work_task_refuses_to_reset_a_diverged_local_branch() {
+    let e = setup().await;
+    e.forge
+        .set_pr(sample_pr(PrRef::new("origin", "proj", 1), "me", Utc::now()));
+    e.poll().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    let path = PathBuf::from(slots[0]["path"].as_str().unwrap());
+    let mine = git(
+        &path,
+        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unpushed"],
+    );
+    git(&path, &["branch", "branch-1", &mine]);
+    let (st, w) = e
+        .post(
+            "/api/prs/github/origin/proj/1/task",
+            json!({"kind": "work", "prompt": "fix it"}),
+        )
+        .await;
+    let tid = w["id"].as_str().unwrap_or_default().to_string();
+    // Whether the refusal is the response or the task's start error, the branch survives.
+    if st == 201 {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let v = e.get(&format!("/api/tasks/{tid}")).await.1;
+        assert_ne!(v["branch"], "branch-1", "{v}");
+    } else {
+        assert_eq!(st, 409, "{w}");
+    }
+    assert_eq!(git(&path, &["rev-parse", "refs/heads/branch-1"]), mine);
+}

@@ -283,8 +283,8 @@ Clients on the daemon's host use the Unix socket as the Local credential and nee
 
 Client names match `^[A-Za-z0-9._@-]{1,64}$` (else `400`). Scopes: `full` (default; everything except `/internal/*`) and `mobile` (below).
 
-### `POST /api/client-sessions`  (full scope)
-Body `{ "client": "ios", "scope": "mobile" }` (`scope` defaults to `full`). `201 -> { "id", "client", "scope", "created_at", "token" }`. The token is shown only here.
+### `POST /api/client-sessions`  (Local only)
+Body `{ "client": "ios", "scope": "mobile" }` (`scope` defaults to `full`). `201 -> { "id", "client", "scope", "created_at", "token" }`. The token is shown only here. Only the token-free Unix socket (`orochi session new`, the Mac app) may mint; a session token gets `403`, so a leaked token cannot mint itself a longer-lived replacement.
 
 ### `GET /api/client-sessions`  (full scope)
 `200 -> [ { "id", "client", "scope", "created_at", "last_seen_at" } ]`, newest first, never the token.
@@ -594,7 +594,7 @@ Only things I must act on: one item per pending permission, one per task whose `
 ## Snapshots and diffs
 
 ### `GET /api/tasks/:id/file?path=<p>&rev=<ref>&start=<n>&end=<n>`
-Lines of one file on a diff side, used by the web diff's "expand context" rows. `path` is repo-relative (absolute paths and `..` are `400`); `rev` is `live` (default; working tree, or the latest snapshot for a task without a slot) | `base` | `seen` | `turn:N` | `head` (the worktree's current HEAD commit; `404` without a worktree) | `commit:<sha>` (7-40 hex chars naming a commit in the repo: `400` if malformed, `404` if unknown); `start`/`end` are 1-based inclusive and optional (default whole file, clamped). A file missing on that side reads as empty. `404` when the task has no worktree yet.
+Lines of one file on a diff side, used by the web diff's "expand context" rows. `path` is repo-relative (absolute paths and `..` are `400`); `rev` is `live` (default; working tree, or the latest snapshot for a task without a slot) | `base` | `seen` | `turn:N` | `head` (the worktree's current HEAD commit; `404` without a worktree) | `commit:<sha>` (7-40 hex chars naming a commit in the repo: `400` if malformed, `404` if unknown); `start`/`end` are 1-based inclusive and optional (default whole file, clamped). A file missing on that side reads as empty; a file over 8 MiB is `400`. `404` when the task has no worktree yet.
 
 `200`: `{ "lines": ["..."], "total": 120 }` (`total` = number of lines in the file).
 

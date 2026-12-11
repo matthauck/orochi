@@ -156,16 +156,26 @@ pub async fn file_lines(
                 tokio::fs::canonicalize(&full).await,
                 tokio::fs::canonicalize(dir).await,
             ) {
-                (Ok(f), Ok(d)) if f.starts_with(&d) => tokio::fs::read(&f).await?,
+                (Ok(f), Ok(d)) if f.starts_with(&d) => {
+                    check_size(tokio::fs::metadata(&f).await?.len(), path)?;
+                    tokio::fs::read(&f).await?
+                }
                 (Ok(_), _) => return Err(GitError::Parse(format!("bad path {path:?}"))),
                 _ => Vec::new(),
             }
         }
         DiffSide::Commit(c) => {
             let spec = format!("{c}:{path}");
-            run_bytes(dir, &["show", &spec], &[])
-                .await
-                .unwrap_or_default()
+            match run(dir, &["cat-file", "-s", &spec]).await {
+                Ok(size) => {
+                    check_size(size.trim().parse().unwrap_or(u64::MAX), path)?;
+                    run_bytes(dir, &["show", &spec], &[])
+                        .await
+                        .unwrap_or_default()
+                }
+                // Not in that commit (an added or deleted file's other side).
+                Err(_) => Vec::new(),
+            }
         }
     };
     let text = String::from_utf8_lossy(&bytes);
@@ -181,6 +191,18 @@ pub async fn file_lines(
             .collect()
     };
     Ok((lines, total))
+}
+
+/// Largest file [`file_lines`] reads (the whole file is loaded to count its lines).
+pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+fn check_size(len: u64, path: &str) -> Result<()> {
+    if len > MAX_FILE_BYTES {
+        return Err(GitError::Parse(format!(
+            "{path} is too large to show ({len} bytes, limit {MAX_FILE_BYTES})"
+        )));
+    }
+    Ok(())
 }
 
 async fn resolve(slot: &Path, side: &DiffSide) -> Result<(String, String)> {

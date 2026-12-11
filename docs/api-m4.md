@@ -145,6 +145,7 @@ secret = "..."                 # or env OROCHI_WEBHOOK_SECRET; enabled without a
 The listener serves exactly one route, `POST /webhook/github` (no token auth, no `/api`, no WebSocket; anything else is `404`/`405`). Configure the GitHub webhook with content type `application/json`, the same secret, and the events `pull_request`, `pull_request_review`, `pull_request_review_comment`, `issue_comment`, `check_suite`, `check_run`.
 
 - Every delivery must carry `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body>`; the compare is constant-time. Missing or wrong -> `401` and nothing happens.
+- A body over 2 MiB is `413`, and a delivery that takes over 10 s (body included) is dropped with `408`: the body is read before the signature can be checked.
 - `ping` -> `200`. Other events, comments on plain issues, and check events that list no PR (fork PRs) -> `202 ignored`.
 - A handled event -> `202 queued`: the daemon re-fetches that PR through the poller (`Poller::poll_pr`), so webhooks and polling share one normalization path, events, rules and notifications. Hints are coalesced and filtered as described under "Change hints" below. A PR the poller has never seen falls back to one full poll cycle.
 - Polling keeps running; webhooks only make it faster.

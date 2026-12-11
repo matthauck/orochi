@@ -204,8 +204,28 @@ pub fn webhook_router(state: Arc<AppState>, secret: &str) -> Router {
     };
     Router::new()
         .route("/webhook/github", post(github))
-        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        // The listener may face the internet and the body is read before the signature can be
+        // checked: keep it small (only the PR it names is used) and the request short.
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(axum::middleware::from_fn(time_limit))
         .with_state(hook)
+}
+
+/// Largest delivery accepted. GitHub's `pull_request` and review payloads are tens of KB.
+const MAX_BODY: usize = 2 * 1024 * 1024;
+
+/// How long one delivery (body included) may take before it is dropped with `408`.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn time_limit(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
+        Ok(r) => r,
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, "request took too long").into_response(),
+    }
 }
 
 /// Serve the webhook router until the state's shutdown flag flips.

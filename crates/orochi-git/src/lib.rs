@@ -34,8 +34,8 @@ pub use pool::{
     MainRefresh, MAIN_NAME, TRASH_NAME,
 };
 pub use push::{
-    branch_head, commits_ahead_of_default, push_commit, push_summary, CommitInfo, FileStat,
-    PushSummary,
+    branch_head, commits_ahead_of_default, push_commit, push_summary, valid_branch_name,
+    CommitInfo, FileStat, PushSummary,
 };
 pub use relocate::{rebase_path, registered_worktrees, repair_worktrees};
 pub use repo::{

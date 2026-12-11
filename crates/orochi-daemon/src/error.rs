@@ -102,6 +102,7 @@ impl From<orochi_git::GitError> for ApiError {
             orochi_git::GitError::AlreadyExists(m) => ApiError::Conflict(format!(
                 "repo already exists on disk at {m} (try POST /api/repos/discover)"
             )),
+            orochi_git::GitError::BranchDiverged(m) => ApiError::Conflict(m),
             other => ApiError::Internal(other.to_string()),
         }
     }

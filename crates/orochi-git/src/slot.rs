@@ -195,7 +195,8 @@ pub async fn fetch_pr_head(dir: &Path, number: u64) -> Result<String> {
 }
 
 /// Like [`prepare_slot`] but the branch starts at the head of PR `number`
-/// (`refs/pull/<n>/head`, fetched fresh). An existing `branch` is reset to the PR head.
+/// (`refs/pull/<n>/head`, fetched fresh). An existing `branch` is fast-forwarded to the PR
+/// head; one with commits the PR head lacks is refused (it would be reset, losing them).
 /// A review of someone else's PR passes [`Checkout::Untrusted`]: no setup hook runs.
 pub async fn prepare_slot_for_pr(
     slot_path: &Path,
@@ -242,9 +243,17 @@ pub async fn prepare_slot_for_pr(
         "prepare PR slot: fetched default branch and PR head"
     );
     let t = std::time::Instant::now();
+    crate::push::check_branch(branch)?;
     let local = format!("refs/heads/{branch}");
     let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
     let pr_ref = pr_head_ref(number);
+    // `switch -C` below resets the branch: never throw away commits that are not in the PR.
+    if exists && !succeeds(slot_path, &["merge-base", "--is-ancestor", &local, &pr_ref]).await? {
+        return Err(GitError::BranchDiverged(format!(
+            "local branch {branch} has commits that are not in PR #{number}'s head; \
+             push or rename it (or delete it if you do not need it) and try again"
+        )));
+    }
     if checkout == Checkout::Untrusted {
         set_untrusted_checkout(slot_path, true).await?;
     }
