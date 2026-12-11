@@ -10,6 +10,9 @@
 //! project dir, it runs that checkout's own `.claude/settings.json` hooks for the event, with
 //! Claude's semantics: matcher, stdin payload, `CLAUDE_PROJECT_DIR`, exit 2 blocks with stderr.
 //!
+//! A checkout marked untrusted (a review task's PR head, see `orochi_git::Checkout`) never has
+//! its hooks run.
+//!
 //! Choices: only `command` hooks run (prompt/agent/http hooks are skipped). Matchers support
 //! exact names, `|` alternatives and `*` / `.*` wildcards, not full regexes. When several hooks
 //! print to stdout, the first JSON object wins (it carries the decision), else the texts are
@@ -209,6 +212,10 @@ pub async fn dispatch(event: &str, payload: &str, project_dir: Option<&Path>) ->
     let Some(dir) = target_checkout(Path::new(cwd), project_dir).await else {
         return Dispatched::default();
     };
+    // A PR head under review: its hooks are someone else's code.
+    if orochi_git::is_untrusted_checkout(&dir).await {
+        return Dispatched::default();
+    }
     let Some(settings) = read_project_settings(&dir) else {
         return Dispatched::default();
     };
@@ -355,5 +362,18 @@ mod tests {
         let outside = json!({"cwd": root.display().to_string(), "tool_name": "Write"});
         let d = dispatch("PreToolUse", &outside.to_string(), Some(&wt)).await;
         assert_eq!(d, Dispatched::default());
+
+        // A PR head under review: its hooks never run.
+        std::fs::remove_file(wt.join("seen.json")).unwrap();
+        orochi_git::set_untrusted_checkout(&wt, true).await.unwrap();
+        assert_eq!(
+            dispatch("PreToolUse", &bash, Some(&root)).await,
+            Dispatched::default()
+        );
+        assert_eq!(
+            dispatch("PreToolUse", &write, Some(&root)).await,
+            Dispatched::default()
+        );
+        assert!(!wt.join("seen.json").exists());
     }
 }

@@ -97,7 +97,9 @@ async fn full_flow() {
     let slot = repo.slot_path("00");
     let branch = branch_name("matt", "Fix the flaky test");
     assert_eq!(branch, "matt/fix-the-flaky-test");
-    let prep = prepare_slot(&slot, &branch, "main", &cfg).await.unwrap();
+    let prep = prepare_slot(&slot, &branch, "main", &cfg, Checkout::Own)
+        .await
+        .unwrap();
     assert!(prep.created);
     assert_eq!(prep.base_commit, remote_head);
     assert!(slot.join("target/setup-ran").exists());
@@ -254,7 +256,7 @@ async fn full_flow() {
 
     // reopened task: switch to the existing branch in another slot, base unchanged
     let slot1 = repo.slot_path("01");
-    let again = prepare_slot(&slot1, &branch, "main", &repo.config)
+    let again = prepare_slot(&slot1, &branch, "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     assert!(!again.created);
@@ -279,7 +281,7 @@ async fn clean_release_without_force_and_watcher() {
         .await
         .unwrap();
     let slot = repo.slot_path("00");
-    prepare_slot(&slot, "me/x", "main", &repo.config)
+    prepare_slot(&slot, "me/x", "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     assert_eq!(
@@ -350,7 +352,7 @@ async fn landed_commits_are_not_unpushed() {
     let root = tmp.path().join("repos");
     let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
     let slot = &repo.slots[0].path;
-    prepare_slot(slot, "t/work", "main", &repo.config)
+    prepare_slot(slot, "t/work", "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     write(&slot.join("a.txt"), "a\n");
@@ -407,7 +409,7 @@ async fn prepare_slot_for_pr_checks_out_pull_head() {
     let root = tmp.path().join("repos");
     let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
     let slot = &repo.slots[0].path;
-    let r = prepare_slot_for_pr(slot, "review/pr-7", 7, "main", &repo.config)
+    let r = prepare_slot_for_pr(slot, "review/pr-7", 7, "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     assert_eq!(r.branch, "review/pr-7");
@@ -447,10 +449,75 @@ async fn prepare_slot_for_pr_checks_out_pull_head() {
     ));
     // A missing PR ref is an error, not silently the default branch.
     assert!(
-        prepare_slot_for_pr(slot, "review/pr-8", 8, "main", &repo.config)
+        prepare_slot_for_pr(slot, "review/pr-8", 8, "main", &repo.config, Checkout::Own)
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn untrusted_pr_slot_runs_no_repo_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = make_remote(tmp.path());
+    git(&remote, &["switch", "-q", "-c", "feature"]);
+    write(&remote.join("src/new.rs"), "fn pr() {}\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "pr change"]);
+    let pr_sha = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["update-ref", "refs/pull/7/head", &pr_sha]);
+    git(&remote, &["switch", "-q", "main"]);
+
+    let root = tmp.path().join("repos");
+    let repo = add_repo(remote.to_str().unwrap(), &root, 1).await.unwrap();
+    let slot = &repo.slots[0].path;
+    let marks = tmp.path().join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    let mut cfg = repo.config.clone();
+    cfg.hooks.setup = Some(format!("touch {}/setup", marks.display()));
+    cfg.hooks.teardown = Some(format!("touch {}/teardown", marks.display()));
+
+    assert!(!is_untrusted_checkout(slot).await);
+    prepare_slot_for_pr(slot, "review/pr-7", 7, "main", &cfg, Checkout::Untrusted)
+        .await
+        .unwrap();
+    assert_eq!(git(slot, &["rev-parse", "HEAD"]), pr_sha);
+    assert!(!marks.join("setup").exists(), "no setup hook on a PR head");
+    assert!(is_untrusted_checkout(slot).await);
+    assert!(
+        is_untrusted_checkout(&slot.join("src")).await,
+        "from a subdir"
+    );
+    assert_eq!(
+        git(slot, &["status", "--porcelain"]),
+        "",
+        "marker is outside"
+    );
+
+    // New pushes: the slot moves and stays marked.
+    write(&remote.join("src/more.rs"), "fn more() {}\n");
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "next"]);
+    let next = git(&remote, &["rev-parse", "HEAD"]);
+    git(&remote, &["update-ref", "refs/pull/7/head", &next]);
+    refresh_slot_to_pr_head(slot, "review/pr-7", 7, "main")
+        .await
+        .unwrap();
+    assert_eq!(git(slot, &["rev-parse", "HEAD"]), next);
+    assert!(is_untrusted_checkout(slot).await);
+
+    // Release: no teardown, and the mark goes with the code.
+    let out = release_slot(slot, "main", &cfg, false).await.unwrap();
+    assert_eq!(out, ReleaseOutcome::Released);
+    assert!(!marks.join("teardown").exists(), "no teardown on a PR head");
+    assert!(!is_untrusted_checkout(slot).await);
+
+    // The user's own branch in the same slot gets both hooks again.
+    prepare_slot(slot, "me/x", "main", &cfg, Checkout::Own)
+        .await
+        .unwrap();
+    assert!(marks.join("setup").exists());
+    release_slot(slot, "main", &cfg, false).await.unwrap();
+    assert!(marks.join("teardown").exists());
 }
 
 #[tokio::test]
@@ -475,7 +542,7 @@ async fn pr_prepare_fetches_only_default_branch_and_pr_head() {
     git(&remote, &["update-ref", "refs/pull/3/head", &pr_sha]);
     git(&remote, &["switch", "-q", "main"]);
 
-    let r = prepare_slot_for_pr(slot, "review/pr-3", 3, "main", &repo.config)
+    let r = prepare_slot_for_pr(slot, "review/pr-3", 3, "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     assert_eq!(git(slot, &["rev-parse", "HEAD"]), pr_sha);
@@ -541,7 +608,7 @@ async fn unchecked_slot_is_populated_once_by_prepare_for_pr() {
         .await
         .unwrap();
     assert!(!slot.join("src/lib.rs").exists(), "nothing checked out yet");
-    let r = prepare_slot_for_pr(&slot, "review/pr-7", 7, "main", &repo.config)
+    let r = prepare_slot_for_pr(&slot, "review/pr-7", 7, "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     assert_eq!(r.branch, "review/pr-7");
@@ -554,7 +621,7 @@ async fn unchecked_slot_is_populated_once_by_prepare_for_pr() {
     let slot2 = add_slot_unchecked(&repo.bare_path, &wt, "06", "main")
         .await
         .unwrap();
-    prepare_slot(&slot2, "feat/x", "main", &repo.config)
+    prepare_slot(&slot2, "feat/x", "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     assert!(slot2.join("src/lib.rs").is_file());
@@ -815,7 +882,7 @@ async fn upstream_branch_and_worktree_heads() {
         .await
         .unwrap();
     let slot = repo.slot_path("00");
-    prepare_slot(&slot, "me/x", "main", &repo.config)
+    prepare_slot(&slot, "me/x", "main", &repo.config, Checkout::Own)
         .await
         .unwrap();
     // A fresh local branch tracks nothing.

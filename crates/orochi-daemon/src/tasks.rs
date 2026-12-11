@@ -72,6 +72,16 @@ pub(crate) async fn fresh_slot_status(
     }
 }
 
+/// How a task's worktree is prepared: review/triage worktrees hold someone else's code, so no
+/// repo hook runs in them (see [`TaskKind::untrusted_checkout`]).
+pub(crate) fn checkout_for(task: &Task) -> orochi_git::Checkout {
+    if task.kind.untrusted_checkout() {
+        orochi_git::Checkout::Untrusted
+    } else {
+        orochi_git::Checkout::Own
+    }
+}
+
 pub(crate) fn describe_unsafe(status: &orochi_git::SlotStatus) -> String {
     let mut parts = Vec::new();
     if !status.unpushed.is_empty() {
@@ -445,12 +455,26 @@ impl AppState {
                     ));
                 }
                 tracing::info!(task = %task.id, %branch, pr = n, "activate: fetching PR head and switching");
-                orochi_git::prepare_slot_for_pr(&slot.path, &branch, n, &repo.default_branch, &cfg)
-                    .await?
+                orochi_git::prepare_slot_for_pr(
+                    &slot.path,
+                    &branch,
+                    n,
+                    &repo.default_branch,
+                    &cfg,
+                    checkout_for(task),
+                )
+                .await?
             }
             None => {
                 let branch = self.pick_branch(task).await?;
-                orochi_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await?
+                orochi_git::prepare_slot(
+                    &slot.path,
+                    &branch,
+                    &repo.default_branch,
+                    &cfg,
+                    checkout_for(task),
+                )
+                .await?
             }
         };
         tracing::info!(task = %task.id, branch = %prep.branch, elapsed_ms = began.elapsed().as_millis() as u64, "activate: worktree ready");

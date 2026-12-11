@@ -161,3 +161,22 @@ fn protected_paths_become_read_and_edit_deny_rules() {
         ])
     );
 }
+
+#[test]
+fn untrusted_workspace_loads_only_user_settings() {
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mcp = Path::new("/run/sess1.mcp.json");
+    let has = |args: &[String], w: &[&str]| args.windows(w.len()).any(|x| x == w);
+    let own = adapter().build_args(&spec, None, mcp);
+    assert!(!own.iter().any(|a| a == "--setting-sources"));
+    assert!(!own.iter().any(|a| a == "--strict-mcp-config"));
+    spec.untrusted_workspace = true;
+    for resume in [None, Some("abc")] {
+        let args = adapter().build_args(&spec, resume, mcp);
+        assert!(has(&args, &["--setting-sources", "user"]), "{resume:?}");
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        // orochi's own MCP server and hooks still come in.
+        assert!(has(&args, &["--mcp-config", "/run/sess1.mcp.json"]));
+        assert!(args.iter().any(|a| a == "--settings"));
+    }
+}

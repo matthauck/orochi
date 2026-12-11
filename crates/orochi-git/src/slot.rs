@@ -15,6 +15,91 @@ pub struct PrepareResult {
     pub created: bool,
 }
 
+/// Whose code a slot holds, which decides whether the repo's hooks may run in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkout {
+    /// The user's own branch: `.orochi/repo.toml`'s `setup` / `teardown` hooks run.
+    Own,
+    /// Code someone else wrote (a PR head under review). No repo hook runs in it, and the
+    /// slot is marked (see [`is_untrusted_checkout`]) until it is released, so nothing else
+    /// runs its project's hooks either.
+    Untrusted,
+}
+
+/// Marker file in a worktree's own git dir (outside the checkout, so the code in it cannot
+/// write or delete it) saying the checkout is [`Checkout::Untrusted`].
+const UNTRUSTED_MARKER: &str = "orochi-untrusted";
+
+async fn marker_path(dir: &Path) -> Result<std::path::PathBuf> {
+    let git_dir = run(dir, &["rev-parse", "--absolute-git-dir"]).await?;
+    Ok(Path::new(git_dir.trim()).join(UNTRUSTED_MARKER))
+}
+
+/// Mark (or unmark) the worktree at `dir` as holding untrusted code.
+pub async fn set_untrusted_checkout(dir: &Path, untrusted: bool) -> Result<()> {
+    let p = marker_path(dir).await?;
+    if untrusted {
+        std::fs::write(
+            &p,
+            b"PR head under review: no repo hooks or project settings\n",
+        )?;
+    } else {
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Whether the checkout around `dir` holds untrusted code (a slot prepared with
+/// [`Checkout::Untrusted`] and not released since). Not a checkout, or git fails: false.
+pub async fn is_untrusted_checkout(dir: &Path) -> bool {
+    match marker_path(dir).await {
+        Ok(p) => p.exists(),
+        Err(_) => false,
+    }
+}
+
+/// After the switch: run the repo's `setup` hook in a [`Checkout::Own`] slot (dropping a stale
+/// untrusted mark); an untrusted one gets none.
+async fn after_switch(
+    slot_path: &Path,
+    branch: &str,
+    default_branch: &str,
+    config: &RepoConfig,
+    checkout: Checkout,
+    pr: Option<u64>,
+) -> Result<()> {
+    if checkout == Checkout::Untrusted {
+        if config.hooks.setup.is_some() {
+            tracing::info!(?pr, %branch, "untrusted checkout: setup hook not run");
+        }
+        return Ok(());
+    }
+    set_untrusted_checkout(slot_path, false).await?;
+    if let Some(setup) = &config.hooks.setup {
+        let t = std::time::Instant::now();
+        run_hook(
+            "setup",
+            setup,
+            slot_path,
+            &[
+                ("OROCHI_BRANCH", branch),
+                ("OROCHI_DEFAULT_BRANCH", default_branch),
+            ],
+        )
+        .await?;
+        tracing::info!(
+            ?pr,
+            setup_ms = t.elapsed().as_millis() as u64,
+            "prepare slot: setup hook done"
+        );
+    }
+    Ok(())
+}
+
 /// A worktree made with `--no-checkout` that nothing has populated yet: HEAD has files but the
 /// index is empty. Switching away from it needs `-f` (the "deleted" files are not user changes).
 async fn is_unchecked(slot_path: &Path) -> bool {
@@ -41,13 +126,19 @@ async fn is_unchecked(slot_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Fetch, switch the slot to `branch` (creating it from `origin/<default>` if new), run setup.
+/// Fetch, switch the slot to `branch` (creating it from `origin/<default>` if new), run setup
+/// (only for [`Checkout::Own`]).
 pub async fn prepare_slot(
     slot_path: &Path,
     branch: &str,
     default_branch: &str,
     config: &RepoConfig,
+    checkout: Checkout,
 ) -> Result<PrepareResult> {
+    if checkout == Checkout::Untrusted {
+        // Before the switch, so the untrusted code is never there unmarked.
+        set_untrusted_checkout(slot_path, true).await?;
+    }
     if let Err(e) = fetch(slot_path).await {
         // Offline is survivable as long as origin/<default> already exists.
         tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
@@ -72,18 +163,7 @@ pub async fn prepare_slot(
         run(slot_path, &args).await?;
     }
     let base_commit = merge_base(slot_path, branch, default_branch).await?;
-    if let Some(setup) = &config.hooks.setup {
-        run_hook(
-            "setup",
-            setup,
-            slot_path,
-            &[
-                ("OROCHI_BRANCH", branch),
-                ("OROCHI_DEFAULT_BRANCH", default_branch),
-            ],
-        )
-        .await?;
-    }
+    after_switch(slot_path, branch, default_branch, config, checkout, None).await?;
     Ok(PrepareResult {
         branch: branch.to_string(),
         base_commit,
@@ -116,12 +196,14 @@ pub async fn fetch_pr_head(dir: &Path, number: u64) -> Result<String> {
 
 /// Like [`prepare_slot`] but the branch starts at the head of PR `number`
 /// (`refs/pull/<n>/head`, fetched fresh). An existing `branch` is reset to the PR head.
+/// A review of someone else's PR passes [`Checkout::Untrusted`]: no setup hook runs.
 pub async fn prepare_slot_for_pr(
     slot_path: &Path,
     branch: &str,
     number: u64,
     default_branch: &str,
     config: &RepoConfig,
+    checkout: Checkout,
 ) -> Result<PrepareResult> {
     // Cheap, so before the (slow) fetches.
     if let Some(other) = crate::repo::branch_in_other_worktree(slot_path, branch).await? {
@@ -163,6 +245,9 @@ pub async fn prepare_slot_for_pr(
     let local = format!("refs/heads/{branch}");
     let exists = succeeds(slot_path, &["rev-parse", "--verify", "--quiet", &local]).await?;
     let pr_ref = pr_head_ref(number);
+    if checkout == Checkout::Untrusted {
+        set_untrusted_checkout(slot_path, true).await?;
+    }
     let mut args = vec!["switch"];
     if is_unchecked(slot_path).await {
         args.push("-f");
@@ -175,24 +260,15 @@ pub async fn prepare_slot_for_pr(
         "prepare PR slot: switched to PR head"
     );
     let base_commit = merge_base(slot_path, branch, default_branch).await?;
-    if let Some(setup) = &config.hooks.setup {
-        let t = std::time::Instant::now();
-        run_hook(
-            "setup",
-            setup,
-            slot_path,
-            &[
-                ("OROCHI_BRANCH", branch),
-                ("OROCHI_DEFAULT_BRANCH", default_branch),
-            ],
-        )
-        .await?;
-        tracing::info!(
-            pr = number,
-            setup_ms = t.elapsed().as_millis() as u64,
-            "prepare PR slot: setup hook done"
-        );
-    }
+    after_switch(
+        slot_path,
+        branch,
+        default_branch,
+        config,
+        checkout,
+        Some(number),
+    )
+    .await?;
     Ok(PrepareResult {
         branch: branch.to_string(),
         base_commit,
@@ -200,9 +276,9 @@ pub async fn prepare_slot_for_pr(
     })
 }
 
-/// Move a PR slot's branch to the PR's current head (after new pushes), without hooks.
-/// Refuses when the worktree has uncommitted changes. Returns the new merge base with
-/// `origin/<default_branch>`.
+/// Move a review slot's branch to the PR's current head (after new pushes), without hooks.
+/// The slot stays (or becomes) marked [`Checkout::Untrusted`]. Refuses when the worktree has
+/// uncommitted changes. Returns the new merge base with `origin/<default_branch>`.
 pub async fn refresh_slot_to_pr_head(
     slot_path: &Path,
     branch: &str,
@@ -220,6 +296,7 @@ pub async fn refresh_slot_to_pr_head(
         tracing::warn!(error = %e, "fetch failed; continuing with cached refs");
     }
     fetch_pr_head(slot_path, number).await?;
+    set_untrusted_checkout(slot_path, true).await?;
     run(
         slot_path,
         &["switch", "--no-track", "-C", branch, &pr_head_ref(number)],
@@ -431,7 +508,8 @@ pub enum ReleaseOutcome {
     NeedsConfirmation { status: SlotStatus },
 }
 
-/// Release a slot: check for unsaved work (unless `force`), run teardown, detach, clean, reset.
+/// Release a slot: check for unsaved work (unless `force`), run teardown (not in an untrusted
+/// checkout), detach, clean, reset, and drop the untrusted mark.
 pub async fn release_slot(
     slot_path: &Path,
     default_branch: &str,
@@ -442,7 +520,8 @@ pub async fn release_slot(
     if !force && !status.is_clean() {
         return Ok(ReleaseOutcome::NeedsConfirmation { status });
     }
-    if let Some(td) = &config.hooks.teardown {
+    let untrusted = is_untrusted_checkout(slot_path).await;
+    if let (Some(td), false) = (&config.hooks.teardown, untrusted) {
         if let Err(e) = run_hook("teardown", td, slot_path, &[]).await {
             if !force {
                 return Err(e);
@@ -470,5 +549,8 @@ pub async fn release_slot(
     clean.extend(excludes.iter().map(String::as_str));
     run(slot_path, &clean).await?;
     run(slot_path, &["reset", "--hard"]).await?;
+    if untrusted {
+        set_untrusted_checkout(slot_path, false).await?;
+    }
     Ok(ReleaseOutcome::Released)
 }

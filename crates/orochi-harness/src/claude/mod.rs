@@ -233,6 +233,9 @@ impl ClaudeAdapter {
                 path.display().to_string(),
             ]);
         }
+        if spec.untrusted_workspace {
+            a.extend(crate::types::UNTRUSTED_WORKSPACE_ARGS.map(String::from));
+        }
         a.extend(["--settings".into(), self.hooks_settings(spec).to_string()]);
         a.extend(self.cfg.default_args.iter().cloned());
         a
@@ -298,7 +301,9 @@ impl ClaudeAdapter {
         )
         .await?;
         let system_prompt = write_system_prompt(&self.cfg, &spec).await?;
-        if self.cfg.trust_workspaces {
+        // An untrusted checkout loads no project settings, so trust would only matter to the
+        // code in it; leave it unaccepted.
+        if self.cfg.trust_workspaces && !spec.untrusted_workspace {
             let mut env: Vec<(String, String)> =
                 spec.base_env.as_deref().cloned().unwrap_or_default();
             env.extend(spec.env.iter().cloned());

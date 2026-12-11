@@ -69,7 +69,18 @@ pub struct SessionSpec {
     /// `--name`: the session's display name, which is also the name other Claude sessions on
     /// this machine address it by (`ListAgents` / `SendMessage`). `None` = claude's own pick.
     pub name: Option<String>,
+    /// `cwd` holds code the user did not write (a PR head under review): claude loads only
+    /// the user's own settings and orochi's (`--setting-sources user --strict-mcp-config`),
+    /// never the checkout's `.claude/settings*.json` hooks/permissions/env or its `.mcp.json`
+    /// servers, and the workspace is not pre-trusted. Set on every launch of such a task.
+    pub untrusted_workspace: bool,
 }
+
+/// Flags that keep a checkout's project config out of a session (see
+/// [`SessionSpec::untrusted_workspace`]). orochi's own hooks and MCP server still apply: they
+/// come from `--settings` and `--mcp-config`.
+pub const UNTRUSTED_WORKSPACE_ARGS: [&str; 3] =
+    ["--setting-sources", "user", "--strict-mcp-config"];
 
 impl SessionSpec {
     pub fn new(cwd: impl Into<PathBuf>, session_id: SessionId, task_id: TaskId) -> Self {
@@ -88,6 +99,7 @@ impl SessionSpec {
             fork_session: false,
             resume_at: None,
             name: None,
+            untrusted_workspace: false,
         }
     }
 }

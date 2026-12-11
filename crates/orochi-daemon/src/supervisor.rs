@@ -269,6 +269,12 @@ impl AppState {
                 tracing::warn!(task = %task.id, error = %e, "could not create attachment dir")
             }
         }
+        // A PR head under review is someone else's code: none of its project settings, hooks
+        // or MCP servers load, on this and every later launch (resume, respawn after the
+        // worktree moved to new pushes). The marker check also catches a slot that still
+        // holds such code whatever the task's kind.
+        spec.untrusted_workspace =
+            task.kind.untrusted_checkout() || orochi_git::is_untrusted_checkout(cwd).await;
         let (mode, model, effort) = self.session_settings(task)?;
         spec.permission_mode = mode;
         spec.model = model;

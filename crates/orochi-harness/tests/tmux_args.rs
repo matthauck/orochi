@@ -181,3 +181,21 @@ fn login_shell_environment_is_the_base_under_orochi_vars() {
         ]
     );
 }
+
+#[test]
+fn untrusted_workspace_loads_only_user_settings() {
+    let mut spec = SessionSpec::new("/slot", "sess1".into(), "task1".into());
+    let mcp = Path::new("/run/s.mcp.json");
+    let has = |args: &[String], w: &[&str]| args.windows(w.len()).any(|x| x == w);
+    let own = adapter().build_args(&spec, "abc", false, mcp);
+    assert!(!own.iter().any(|a| a == "--setting-sources"));
+    assert!(!own.iter().any(|a| a == "--strict-mcp-config"));
+    spec.untrusted_workspace = true;
+    for resume in [false, true] {
+        let args = adapter().build_args(&spec, "abc", resume, mcp);
+        assert!(has(&args, &["--setting-sources", "user"]), "{resume}");
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(has(&args, &["--mcp-config", "/run/s.mcp.json"]));
+        assert!(args.iter().any(|a| a == "--settings"));
+    }
+}

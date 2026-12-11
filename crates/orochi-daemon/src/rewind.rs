@@ -587,8 +587,14 @@ impl AppState {
         orochi_git::create_branch_at(&repo.bare_path, &branch, head).await?;
         let slot = self.acquire_slot(&repo, SlotOwner::Task(&task)).await?;
         let prep = async {
-            let prep =
-                orochi_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await?;
+            let prep = orochi_git::prepare_slot(
+                &slot.path,
+                &branch,
+                &repo.default_branch,
+                &cfg,
+                crate::tasks::checkout_for(&task),
+            )
+            .await?;
             orochi_git::restore_tree(&slot.path, snapshot).await?;
             Ok::<_, ApiError>(prep)
         }

@@ -130,6 +130,15 @@ pub enum TaskKind {
     Scratch,
 }
 
+impl TaskKind {
+    /// Review and triage tasks work in code someone else wrote (a PR head, possibly from a
+    /// fork): the repo's setup/teardown hooks never run in their worktree, and their agent
+    /// ignores the checkout's project settings, hooks and MCP servers.
+    pub fn untrusted_checkout(self) -> bool {
+        matches!(self, TaskKind::Review | TaskKind::Triage)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,

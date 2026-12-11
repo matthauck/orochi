@@ -219,6 +219,9 @@ impl TmuxClaudeAdapter {
                 path.display().to_string(),
             ]);
         }
+        if spec.untrusted_workspace {
+            a.extend(crate::types::UNTRUSTED_WORKSPACE_ARGS.map(String::from));
+        }
         a.extend(["--settings".into(), self.hooks_settings(spec).to_string()]);
         a.extend(self.cfg.claude.default_args.iter().cloned());
         a

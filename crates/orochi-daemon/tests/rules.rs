@@ -904,6 +904,7 @@ async fn builtin_re_review_moves_the_review_worktree_and_reuses_the_session() {
     };
     let e = setup_with("", cmds).await;
     e.add_repo().await;
+    let marks = with_repo_hooks(&e).await;
     e.poll().await; // baseline
     let key = PrRef::new("origin", "proj", 1);
     e.forge.set_pr(review_requested_pr("carol", 1));
@@ -923,6 +924,20 @@ async fn builtin_re_review_moves_the_review_worktree_and_reuses_the_session() {
         user_messages(&e, &tid).await,
         [format!("/review-pr {PR_URL}")]
     );
+    // The PR head is someone else's code: no setup hook, and the agent loads none of its
+    // project settings.
+    assert!(!marks.join("setup").exists(), "setup hook ran on a PR head");
+    assert!(e.fake.specs()[0].untrusted_workspace);
+    let slot = e
+        .state
+        .store
+        .slot_for_task(&tid.as_str().into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(orochi_git::is_untrusted_checkout(&slot.path).await);
+    // The agent is reaped while idle, so the re-review respawns it in the moved worktree.
+    assert_eq!(e.state.reap_idle(Duration::ZERO).await, 1);
 
     // The author pushes a new commit to the PR.
     let seed = e.tmp.path().join("seed");
@@ -982,6 +997,70 @@ async fn builtin_re_review_moves_the_review_worktree_and_reuses_the_session() {
     assert_eq!(git(&slot.path, &["rev-parse", "HEAD"]), new_sha);
     let open: Vec<_> = e.state.store.list_tasks(&Default::default()).await.unwrap();
     assert_eq!(open.len(), 1, "no extra task was started");
+    // The respawn on the new head is just as locked down.
+    assert_eq!(e.fake.resumed().len(), 1);
+    let specs = e.fake.specs();
+    assert_eq!(specs.len(), 2);
+    assert!(specs.iter().all(|s| s.untrusted_workspace));
+    assert!(orochi_git::is_untrusted_checkout(&slot.path).await);
+
+    // Archived: the slot is reset without the teardown hook, and loses its mark.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/archive"),
+            json!({"force": true, "branch": "delete"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert!(
+        !marks.join("teardown").exists(),
+        "teardown ran on a PR head"
+    );
+    assert!(!orochi_git::is_untrusted_checkout(&slot.path).await);
+}
+
+/// Give the registered repo `.orochi/repo.toml` setup/teardown hooks that touch files in the
+/// returned directory.
+async fn with_repo_hooks(e: &Env) -> PathBuf {
+    let marks = e.tmp.path().join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    let root = e.state.store.list_repos().await.unwrap()[0]
+        .root_path
+        .clone();
+    std::fs::create_dir_all(root.join(".orochi")).unwrap();
+    let m = marks.display();
+    std::fs::write(
+        root.join(".orochi/repo.toml"),
+        format!("[hooks]\nsetup = \"touch {m}/setup\"\nteardown = \"touch {m}/teardown\"\n"),
+    )
+    .unwrap();
+    marks
+}
+
+#[tokio::test]
+async fn work_task_keeps_repo_hooks_and_project_settings() {
+    let e = setup("").await;
+    let rid = e.add_repo().await;
+    let marks = with_repo_hooks(&e).await;
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "worktree": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_idle(&e, &tid).await;
+    assert!(marks.join("setup").exists());
+    assert!(!e.fake.specs()[0].untrusted_workspace);
+    let slot = e
+        .state
+        .store
+        .slot_for_task(&tid.as_str().into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!orochi_git::is_untrusted_checkout(&slot.path).await);
 }
 
 #[test]

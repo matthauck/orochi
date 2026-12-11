@@ -622,6 +622,7 @@ impl AppState {
                             n,
                             &repo.default_branch,
                             &cfg,
+                            crate::tasks::checkout_for(&task),
                         )
                         .await?
                     }
@@ -635,8 +636,14 @@ impl AppState {
                         if attempt > 0 {
                             branch = format!("{branch}-{}", attempt + 1);
                         }
-                        orochi_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg)
-                            .await?
+                        orochi_git::prepare_slot(
+                            &slot.path,
+                            &branch,
+                            &repo.default_branch,
+                            &cfg,
+                            crate::tasks::checkout_for(&task),
+                        )
+                        .await?
                     }
                 })
             }
@@ -745,11 +752,19 @@ impl AppState {
                         n,
                         &repo.default_branch,
                         &cfg,
+                        crate::tasks::checkout_for(task),
                     )
                     .await
                 }
                 _ => {
-                    orochi_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await
+                    orochi_git::prepare_slot(
+                        &slot.path,
+                        &branch,
+                        &repo.default_branch,
+                        &cfg,
+                        crate::tasks::checkout_for(task),
+                    )
+                    .await
                 }
             };
             let prep = match prep {
@@ -895,7 +910,15 @@ impl AppState {
             } else {
                 format!("{base}-{}", slot.name)
             };
-            match orochi_git::prepare_slot(&slot.path, &branch, &repo.default_branch, &cfg).await {
+            match orochi_git::prepare_slot(
+                &slot.path,
+                &branch,
+                &repo.default_branch,
+                &cfg,
+                orochi_git::Checkout::Own,
+            )
+            .await
+            {
                 Ok(prep) => {
                     tracing::info!(repo = %repo.name, slot = %slot.name, branch = %prep.branch, "plain claude session entered a worktree");
                     return Ok(EnteredWorktree {
