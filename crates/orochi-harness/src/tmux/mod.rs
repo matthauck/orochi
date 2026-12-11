@@ -81,6 +81,13 @@ impl AttachTarget {
 }
 
 /// tmux session name for an orochi session.
+/// Pane command wrapper: load the env file ($0), delete it, run the rest.
+const ENV_WRAPPER: &str = ". \"$0\"; rm -f \"$0\"; exec \"$@\"";
+
+fn sh_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 pub fn session_name(orochi_session_id: &str) -> String {
     format!("{SESSION_PREFIX}{orochi_session_id}")
 }
@@ -251,41 +258,26 @@ impl TmuxClaudeAdapter {
         })
     }
 
-    /// `tmux new-session ...` argv (without the tmux binary and `-L`).
+    /// `tmux new-session ...` argv (without the tmux binary and `-L`). The session's
+    /// environment is not in the argv (any local user can read it with `ps`): the pane
+    /// command sources and deletes `env_file`, which holds [`Self::env_script`].
     pub fn new_session_args(
         &self,
         spec: &SessionSpec,
         name: &str,
         claude_args: &[String],
+        env_file: &Path,
     ) -> Vec<String> {
         let remove = match &spec.base_env {
             Some(base) => crate::hostenv::host_vars_to_remove(base.iter().cloned()),
             None => crate::hostenv::current_host_vars_to_remove(),
         };
-        self.new_session_args_with(spec, name, claude_args, &remove)
+        self.new_session_args_with(spec, name, claude_args, &remove, env_file)
     }
 
-    /// [`Self::new_session_args`] with an explicit list of inherited vars to unset.
-    pub fn new_session_args_with(
-        &self,
-        spec: &SessionSpec,
-        name: &str,
-        claude_args: &[String],
-        remove_env: &[String],
-    ) -> Vec<String> {
-        let mut a: Vec<String> = vec![
-            "new-session".into(),
-            "-d".into(),
-            "-s".into(),
-            name.into(),
-            "-x".into(),
-            self.cfg.width.to_string(),
-            "-y".into(),
-            self.cfg.height.to_string(),
-            "-c".into(),
-            spec.cwd.display().to_string(),
-        ];
-        // The login-shell environment (if resolved) first, then orochi's own vars over it.
+    /// The environment the session's command runs with: the login-shell environment
+    /// (if resolved), then orochi's own vars over it, minus `remove_env`.
+    pub fn session_env(spec: &SessionSpec, remove_env: &[String]) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = spec
             .base_env
             .iter()
@@ -299,9 +291,44 @@ impl TmuxClaudeAdapter {
                 env.push(("PATH".into(), p.to_string_lossy().into_owned()));
             }
         }
+        env
+    }
+
+    /// The `sh` script (one `export K='v'` per var) the pane command sources.
+    pub fn env_script(env: &[(String, String)]) -> String {
+        let mut out = String::new();
         for (k, v) in env {
-            a.extend(["-e".into(), format!("{k}={v}")]);
+            let valid = !k.is_empty()
+                && !k.starts_with(|c: char| c.is_ascii_digit())
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if valid {
+                out.push_str(&format!("export {k}={}\n", sh_single_quote(v)));
+            }
         }
+        out
+    }
+
+    /// [`Self::new_session_args`] with an explicit list of inherited vars to unset.
+    pub fn new_session_args_with(
+        &self,
+        spec: &SessionSpec,
+        name: &str,
+        claude_args: &[String],
+        remove_env: &[String],
+        env_file: &Path,
+    ) -> Vec<String> {
+        let mut a: Vec<String> = vec![
+            "new-session".into(),
+            "-d".into(),
+            "-s".into(),
+            name.into(),
+            "-x".into(),
+            self.cfg.width.to_string(),
+            "-y".into(),
+            self.cfg.height.to_string(),
+            "-c".into(),
+            spec.cwd.display().to_string(),
+        ];
         // Drop a Claude host's session vars (see `hostenv`) that the tmux server may
         // have inherited; vars set explicitly via `-e` above are not removed.
         let mut unset: Vec<String> = Vec::new();
@@ -324,7 +351,12 @@ impl TmuxClaudeAdapter {
             .map(|s| shell_quote(&s))
             .collect::<Vec<_>>()
             .join(" ");
-        a.push(format!("exec {cmd}"));
+        // `sh -c SCRIPT FILE cmd...`: $0 is the env file, "$@" the command.
+        a.push(format!(
+            "exec sh -c {} {} {cmd}",
+            shell_quote(ENV_WRAPPER),
+            shell_quote(&env_file.display().to_string())
+        ));
         // Keep the pane (and claude's last words) around when claude dies with an error.
         a.extend([
             ";".into(),
@@ -385,8 +417,25 @@ impl TmuxClaudeAdapter {
             write_private(&mcp_path, &serde_json::to_vec_pretty(&mcp)?).await?;
             crate::claude::write_system_prompt(&self.cfg.claude, &spec).await?;
             let args = self.build_args(&spec, &claude_id, resume.is_some(), &mcp_path);
-            let ns = self.new_session_args(&spec, &name, &args);
-            let out = tmux.run(&ns).await?;
+            // The environment goes through a 0600 file the pane command sources and
+            // deletes, never through argv (visible to every local user via `ps`).
+            let env_file = self
+                .cfg
+                .claude
+                .runtime_dir
+                .join(format!("{}.env", spec.session_id));
+            let remove = match &spec.base_env {
+                Some(base) => crate::hostenv::host_vars_to_remove(base.iter().cloned()),
+                None => crate::hostenv::current_host_vars_to_remove(),
+            };
+            let script = Self::env_script(&Self::session_env(&spec, &remove));
+            write_private(&env_file, script.as_bytes()).await?;
+            let ns = self.new_session_args_with(&spec, &name, &args, &remove, &env_file);
+            let out = tmux.run(&ns).await;
+            if !matches!(&out, Ok(o) if o.status.success()) {
+                let _ = tokio::fs::remove_file(&env_file).await;
+            }
+            let out = out?;
             if !out.status.success() {
                 return Err(HarnessError::Other(format!(
                     "tmux new-session failed: {}",

@@ -109,14 +109,19 @@ fn new_session_command() {
         "orochi-sess1",
         &["--append-system-prompt".into(), "it's fine".into()],
         &[],
+        Path::new("/run/s.env"),
     );
     assert_eq!(&args[..4], ["new-session", "-d", "-s", "orochi-sess1"]);
     assert!(args.windows(2).any(|w| w == ["-c", "/slot dir"]));
-    assert!(args
-        .windows(2)
-        .any(|w| w == ["-e", "OROCHI_SOCKET=/d/orochi.sock"]));
+    // The environment never appears in argv.
+    assert!(!args
+        .iter()
+        .any(|a| a == "-e" || a.contains("OROCHI_SOCKET")));
     let cmd = args.iter().find(|s| s.starts_with("exec ")).unwrap();
-    assert_eq!(cmd, "exec claude --append-system-prompt 'it'\\''s fine'");
+    assert_eq!(
+        cmd,
+        "exec sh -c '. \"$0\"; rm -f \"$0\"; exec \"$@\"' /run/s.env claude --append-system-prompt 'it'\\''s fine'"
+    );
     assert!(args.windows(2).any(|w| w == ["remain-on-exit", "failed"]));
 
     // Inherited Claude-host vars are unset, except ones the session sets explicitly.
@@ -125,9 +130,13 @@ fn new_session_command() {
         "orochi-sess1",
         &[],
         &["CLAUDECODE".into(), "OROCHI_SOCKET".into()],
+        Path::new("/run/s.env"),
     );
     let cmd = args.iter().find(|s| s.starts_with("exec ")).unwrap();
-    assert_eq!(cmd, "exec env -u CLAUDECODE claude");
+    assert!(
+        cmd.ends_with("/run/s.env env -u CLAUDECODE claude"),
+        "{cmd}"
+    );
 }
 
 #[test]
@@ -178,20 +187,24 @@ fn login_shell_environment_is_the_base_under_orochi_vars() {
         ("GOPATH".into(), "/go".into()),
         ("CLAUDECODE".into(), "1".into()),
     ]));
-    let a = adapter();
-    let args = a.new_session_args_with(&spec, "orochi-sess1", &[], &["CLAUDECODE".into()]);
-    let envs: Vec<&str> = args
-        .windows(2)
-        .filter(|w| w[0] == "-e")
-        .map(|w| w[1].as_str())
-        .collect();
+    let env = TmuxClaudeAdapter::session_env(&spec, &["CLAUDECODE".into()]);
+    let script = TmuxClaudeAdapter::env_script(&env);
     assert_eq!(
-        envs,
-        [
-            "PATH=/opt/bin:/usr/bin",
-            "GOPATH=/go",
-            "OROCHI_SOCKET=/d/orochi.sock"
-        ]
+        script,
+        "export PATH='/opt/bin:/usr/bin'\nexport GOPATH='/go'\nexport OROCHI_SOCKET='/d/orochi.sock'\n"
+    );
+}
+
+#[test]
+fn env_script_quotes_values_and_skips_bad_names() {
+    let env = vec![
+        ("GH_TOKEN".to_string(), "it's a\nsecret".to_string()),
+        ("bad-name".to_string(), "x".to_string()),
+        ("1X".to_string(), "x".to_string()),
+    ];
+    assert_eq!(
+        TmuxClaudeAdapter::env_script(&env),
+        "export GH_TOKEN='it'\\''s a\nsecret'\n"
     );
 }
 
