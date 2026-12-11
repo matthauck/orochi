@@ -642,8 +642,8 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         decisionHandler(.cancel)
     }
 
-    /// Open a link that leaves the app. Web and mail links open directly; anything else a page
-    /// can link to (`file://`, other apps' schemes) asks first, showing the full URL, because
+    /// Open a link that leaves the app. Web and mail links open directly; `file:` links are only
+    /// revealed in Finder, never opened; other apps' schemes ask first, showing the full URL, because
     /// PR text and transcripts are written by other people. Script-like schemes never open.
     func openExternal(_ url: URL) {
         let scheme = (url.scheme ?? "").lowercased()
@@ -654,10 +654,17 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         if scheme.isEmpty || ["javascript", "data", "blob", "about", "vbscript"].contains(scheme) {
             return
         }
+        if scheme == "file" {
+            // Never open: a planted .command/.app would run. Showing it in Finder is safe.
+            if url.isFileURL, FileManager.default.fileExists(atPath: url.path) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+            return
+        }
         let a = NSAlert()
         a.alertStyle = .warning
-        a.messageText = scheme == "file" ? "Open this file?" : "Open this \(scheme): link?"
-        a.informativeText = "\(scheme == "file" ? url.path : url.absoluteString)\n\nThe link is not a web page. Only open it if you expected it; links can come from other people's PR text."
+        a.messageText = "Open this \(scheme): link?"
+        a.informativeText = "\(url.absoluteString)\n\nThe link is not a web page. Only open it if you expected it; links can come from other people's PR text."
         a.addButton(withTitle: "Open")
         a.addButton(withTitle: "Cancel")
         if a.runModal() == .alertFirstButtonReturn {
