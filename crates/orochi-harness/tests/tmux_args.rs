@@ -85,6 +85,17 @@ fn hooks_route_permissions_and_snapshots() {
 }
 
 #[test]
+fn hooks_carry_the_sessions_edit_deny_rules() {
+    let mut spec = SessionSpec::new("/src/proj/wt/00", "sess1".into(), "task1".into());
+    spec.edit_protected_paths = vec!["/src/proj/.bare/**".into()];
+    let h = adapter().hooks_settings(&spec);
+    assert_eq!(
+        h["permissions"]["deny"],
+        serde_json::json!(["Edit(//src/proj/.bare/**)"])
+    );
+}
+
+#[test]
 fn new_session_command() {
     let mut spec = SessionSpec::new("/slot dir", "sess1".into(), "task1".into());
     spec.env = vec![

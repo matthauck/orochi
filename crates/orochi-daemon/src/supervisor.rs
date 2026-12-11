@@ -284,6 +284,7 @@ impl AppState {
         let repo = self.store.get_repo(&task.repo_id).await.ok();
         if let Some(repo) = &repo {
             self.install_clone_hooks(repo, cwd);
+            spec.edit_protected_paths = crate::clone_edit_protected_paths(&repo.root_path);
         }
         spec.base_env = self.user_env.get().await;
         spec.env = vec![

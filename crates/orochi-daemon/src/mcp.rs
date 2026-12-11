@@ -1068,6 +1068,7 @@ pub async fn hook_worktree(
 async fn local_worktree(cwd: &Path, name: Option<&str>) -> Result<String, String> {
     async fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
         let out = tokio::process::Command::new("git")
+            .args(orochi_git::SAFE_GIT_ARGS)
             .arg("-C")
             .arg(cwd)
             .args(args)

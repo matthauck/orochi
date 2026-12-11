@@ -180,3 +180,29 @@ fn untrusted_workspace_loads_only_user_settings() {
         assert!(args.iter().any(|a| a == "--settings"));
     }
 }
+
+#[test]
+fn edit_protected_paths_become_edit_only_deny_rules() {
+    let mut spec = SessionSpec::new("/src/proj/wt/00", "sess1".into(), "task1".into());
+    spec.edit_protected_paths = vec![
+        "/src/proj/.orochi/**".into(),
+        "/src/proj/wt/*/.git".into(),
+        "relative/ignored".into(),
+    ];
+    let mut cfg = ClaudeConfig::new(
+        "/usr/local/bin/orochi",
+        "http://127.0.0.1:7878",
+        "/data/agent-token",
+    );
+    cfg.protected_paths = vec!["/cfg/**".into()];
+    let hooks = ClaudeAdapter::new(cfg).hooks_settings(&spec);
+    assert_eq!(
+        hooks["permissions"]["deny"],
+        serde_json::json!([
+            "Read(//cfg/**)",
+            "Edit(//cfg/**)",
+            "Edit(//src/proj/.orochi/**)",
+            "Edit(//src/proj/wt/*/.git)"
+        ])
+    );
+}

@@ -349,6 +349,36 @@ fn protected_paths(config: &Config) -> Vec<String> {
     ]
 }
 
+/// What a session's file tools may read but not write in its repo's clone at `root`: files the
+/// daemon or git act on outside the agent's permission prompts. `.orochi/` (`repo.toml` hooks run
+/// via `sh -c`, `AGENTS.md` goes into every later session's prompt), `.bare/` (its `config` names
+/// commands git runs: fsmonitor, filters, hooks), the `.git` pointer files of the root and of
+/// each worktree, and the root's `.claude/settings*.json` (the daemon's worktree hooks).
+/// Per session, from that repo's root: clones can live outside `repos_root`. The canonical path
+/// is listed too when it differs (a symlinked root).
+pub(crate) fn clone_edit_protected_paths(root: &Path) -> Vec<String> {
+    let mut roots = vec![std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())];
+    if let Ok(c) = std::fs::canonicalize(root) {
+        if !roots.contains(&c) {
+            roots.push(c);
+        }
+    }
+    roots
+        .iter()
+        .flat_map(|r| {
+            let r = r.display().to_string();
+            let r = r.trim_end_matches('/');
+            [
+                format!("{r}/.orochi/**"),
+                format!("{r}/.bare/**"),
+                format!("{r}/.git"),
+                format!("{r}/wt/*/.git"),
+                format!("{r}/.claude/settings*.json"),
+            ]
+        })
+        .collect()
+}
+
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let data_dir = config.data_dir();

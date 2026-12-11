@@ -16,15 +16,110 @@ pub fn set_ssh_auth_sock(sock: Option<PathBuf>) {
     *SSH_AUTH_SOCK.write().unwrap_or_else(|e| e.into_inner()) = sock;
 }
 
-fn git_cmd(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
+/// Leading `-c` options for every git the daemon runs: never start the repo's fsmonitor or run
+/// its hooks. Both are commands named by repo-local config (`.bare/config`, a worktree's
+/// `config.worktree`, `core.hooksPath`) that an agent can write, and the daemon's git runs
+/// outside the agent's permission prompts. The user's global config still applies (LFS filters
+/// and the like are legitimate).
+pub const SAFE_GIT_ARGS: [&str; 4] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+];
+
+/// Which repository git must use for `dir`, decided from orochi's layout instead of the `.git`
+/// pointer files inside it (an agent can rewrite those to a gitdir of its own making).
+#[derive(Debug, PartialEq)]
+enum Pin {
+    /// Not an orochi path: plain git discovery.
+    None,
+    /// A bare repo (`<root>/.bare`, or the clone root whose `.git` points at it).
+    Bare(PathBuf),
+    /// A linked worktree `<root>/wt/<name>` and its admin dir under `.bare/worktrees/`.
+    Worktree {
+        git_dir: PathBuf,
+        work_tree: PathBuf,
+    },
+}
+
+fn pin_for(dir: &Path) -> Result<Pin> {
+    if dir.file_name().is_some_and(|n| n == ".bare") && dir.join("HEAD").is_file() {
+        return Ok(Pin::Bare(dir.to_path_buf()));
+    }
+    let own_bare = dir.join(".bare");
+    if own_bare.join("HEAD").is_file() {
+        return Ok(Pin::Bare(own_bare));
+    }
+    let Some(wt) = dir
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "wt"))
+    else {
+        return Ok(Pin::None);
+    };
+    let Some(bare) = wt
+        .parent()
+        .map(|root| root.join(".bare"))
+        .filter(|b| b.join("HEAD").is_file())
+    else {
+        return Ok(Pin::None);
+    };
+    match registered_admin_dir(&bare, dir) {
+        Some(git_dir) => Ok(Pin::Worktree {
+            git_dir,
+            work_tree: dir.to_path_buf(),
+        }),
+        None => Err(GitError::Layout(format!(
+            "{} is not a worktree registered in {}",
+            dir.display(),
+            bare.display()
+        ))),
+    }
+}
+
+/// The admin dir `<bare>/worktrees/<id>` whose `gitdir` file names `<slot>/.git`. Read only from
+/// the bare repo's side, so whatever the slot's own `.git` file says does not matter.
+fn registered_admin_dir(bare: &Path, slot: &Path) -> Option<PathBuf> {
+    let want = std::fs::canonicalize(slot).ok()?;
+    for entry in std::fs::read_dir(bare.join("worktrees")).ok()?.flatten() {
+        let admin = entry.path();
+        let Ok(text) = std::fs::read_to_string(admin.join("gitdir")) else {
+            continue;
+        };
+        // `worktree.useRelativePaths` writes it relative to the admin dir.
+        let dotgit = admin.join(text.trim());
+        if dotgit.file_name().is_some_and(|n| n == ".git")
+            && dotgit
+                .parent()
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .is_some_and(|p| p == want)
+        {
+            return Some(admin);
+        }
+    }
+    None
+}
+
+fn git_cmd(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<Command> {
+    let pin = pin_for(dir)?;
     let mut c = Command::new("git");
     c.current_dir(dir)
+        .args(SAFE_GIT_ARGS)
         .args(args)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C");
+    match pin {
+        Pin::None => {}
+        Pin::Bare(git_dir) => {
+            c.env("GIT_DIR", git_dir);
+        }
+        Pin::Worktree { git_dir, work_tree } => {
+            c.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", work_tree);
+        }
+    }
     if let Some(sock) = SSH_AUTH_SOCK
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -35,12 +130,17 @@ fn git_cmd(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
     for (k, v) in envs {
         c.env(k, v);
     }
-    c
+    Ok(c)
+}
+
+/// [`git_cmd`] for callers that drive the child themselves (stdin pipes).
+pub(crate) fn command(dir: &Path, args: &[&str]) -> Result<Command> {
+    git_cmd(dir, args, &[])
 }
 
 /// Run git, returning raw stdout. Non-zero exit becomes `GitError::Command`.
 pub(crate) async fn run_bytes(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<Vec<u8>> {
-    let out = git_cmd(dir, args, envs).output().await?;
+    let out = git_cmd(dir, args, envs)?.output().await?;
     if !out.status.success() {
         return Err(GitError::Command {
             args: args.join(" "),
@@ -63,7 +163,7 @@ pub(crate) async fn run_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) ->
 
 /// Run git and report only whether it exited zero (for `rev-parse --verify` style checks).
 pub(crate) async fn succeeds(dir: &Path, args: &[&str]) -> Result<bool> {
-    let out = git_cmd(dir, args, &[]).output().await?;
+    let out = git_cmd(dir, args, &[])?.output().await?;
     Ok(out.status.success())
 }
 
@@ -76,7 +176,7 @@ pub(crate) async fn run_streaming(
     on_line: &mut (dyn FnMut(&str) + Send),
 ) -> Result<()> {
     use tokio::io::AsyncReadExt;
-    let mut c = git_cmd(dir, args, &[]);
+    let mut c = git_cmd(dir, args, &[])?;
     c.stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = c.spawn()?;
     let mut stderr = child

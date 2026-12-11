@@ -35,7 +35,15 @@ pub fn claude_json_path(env: &[(String, String)]) -> Option<PathBuf> {
 /// module docs) and `cwd` itself.
 pub fn trust_roots(cwd: &Path) -> Vec<PathBuf> {
     let mut out = vec![cwd.to_path_buf()];
+    // Same as `orochi_git::SAFE_GIT_ARGS`: no repo fsmonitor or hooks (this crate does not
+    // depend on orochi-git).
     let common = std::process::Command::new("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(cwd)
         .stderr(std::process::Stdio::null())

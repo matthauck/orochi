@@ -21,7 +21,7 @@ pub use cleanup::{
     assess_branch, branch_exists, branch_merge_state, create_branch_at, delete_branch,
     delete_branches, stale_branches, BranchDisposition, MergeState, StaleBranch, StaleKind,
 };
-pub use cmd::set_ssh_auth_sock;
+pub use cmd::{set_ssh_auth_sock, SAFE_GIT_ARGS};
 pub use diff::{
     diff, file_diff_from_patch, file_lines, language_for, Diff, DiffLine, DiffSide, DiffStats,
     FileDiff, FileStatus, Hunk, LineKind,

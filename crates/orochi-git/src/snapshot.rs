@@ -190,9 +190,7 @@ pub async fn prune_snapshots(repo: &Path, task_id: &str) -> Result<usize> {
     }
     // `update-ref --stdin` reads from stdin; feed it via a tiny child process.
     use tokio::io::AsyncWriteExt;
-    let mut child = tokio::process::Command::new("git")
-        .current_dir(repo)
-        .args(["update-ref", "--stdin"])
+    let mut child = crate::cmd::command(repo, &["update-ref", "--stdin"])?
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())

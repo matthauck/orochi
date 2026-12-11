@@ -59,6 +59,11 @@ pub struct SessionSpec {
     pub base_env: Option<std::sync::Arc<Vec<(String, String)>>>,
     /// `--add-dir` directories the agent may read without asking (e.g. the task's attachments).
     pub add_dirs: Vec<PathBuf>,
+    /// Absolute paths (gitignore-style patterns) the agent's file tools may read but not write
+    /// (`Edit(...)` deny rules, which also cover `Write`): the session's clone's own files that
+    /// orochi or git act on outside the agent's permission prompts (`.orochi/`, `.bare/`, the
+    /// `.git` pointer files).
+    pub edit_protected_paths: Vec<String>,
     /// With `resume`: continue in a copy of the session under a new harness id instead of
     /// appending to it (`--fork-session`). The new id arrives in `Init`.
     pub fork_session: bool,
@@ -96,6 +101,7 @@ impl SessionSpec {
             env: Vec::new(),
             base_env: None,
             add_dirs: Vec::new(),
+            edit_protected_paths: Vec::new(),
             fork_session: false,
             resume_at: None,
             name: None,

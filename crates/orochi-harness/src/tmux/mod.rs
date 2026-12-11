@@ -247,7 +247,7 @@ impl TmuxClaudeAdapter {
                 "PostToolUse": [{"matcher": "*", "hooks": snap}],
                 "PermissionRequest": [{"hooks": perm}],
             },
-            "permissions": {"deny": deny_rules(c)},
+            "permissions": {"deny": deny_rules(c, spec)},
         })
     }
 

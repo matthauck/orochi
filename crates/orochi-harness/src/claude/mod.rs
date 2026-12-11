@@ -281,7 +281,7 @@ impl ClaudeAdapter {
                 "PostToolUse": [{"matcher": "*", "hooks": hook}],
                 "PreToolUse": [{"matcher": "Task|Agent|Bash", "hooks": pre}],
             },
-            "permissions": {"deny": deny_rules(&self.cfg)},
+            "permissions": {"deny": deny_rules(&self.cfg, spec)},
         })
     }
 
@@ -718,14 +718,21 @@ pub(crate) fn snapshot_command(cfg: &ClaudeConfig, spec: &SessionSpec) -> String
     )
 }
 
-/// `permissions.deny` entries for [`ClaudeConfig::protected_paths`]. Claude Code writes an
-/// absolute path as `//abs/path`; `Edit` also covers `Write`.
-pub(crate) fn deny_rules(cfg: &ClaudeConfig) -> Vec<String> {
-    cfg.protected_paths
+/// `permissions.deny` entries for [`ClaudeConfig::protected_paths`] (read and write) and the
+/// session's [`SessionSpec::edit_protected_paths`] (write only). Claude Code writes an absolute
+/// path as `//abs/path`; `Edit` also covers `Write`.
+pub(crate) fn deny_rules(cfg: &ClaudeConfig, spec: &SessionSpec) -> Vec<String> {
+    let rw = cfg
+        .protected_paths
         .iter()
         .filter(|p| p.starts_with('/'))
-        .flat_map(|p| [format!("Read(/{p})"), format!("Edit(/{p})")])
-        .collect()
+        .flat_map(|p| [format!("Read(/{p})"), format!("Edit(/{p})")]);
+    let edit = spec
+        .edit_protected_paths
+        .iter()
+        .filter(|p| p.starts_with('/'))
+        .map(|p| format!("Edit(/{p})"));
+    rw.chain(edit).collect()
 }
 
 pub(crate) fn shell_quote(s: &str) -> String {

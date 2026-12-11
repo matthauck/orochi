@@ -135,6 +135,7 @@ pub(crate) fn read_project_settings(dir: &Path) -> Option<Value> {
 /// project dir (Claude already ran its hooks) or not inside a checkout.
 async fn target_checkout(cwd: &Path, project_dir: Option<&Path>) -> Option<PathBuf> {
     let out = tokio::process::Command::new("git")
+        .args(orochi_git::SAFE_GIT_ARGS)
         .arg("-C")
         .arg(cwd)
         .args(["rev-parse", "--show-toplevel"])
