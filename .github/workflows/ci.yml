@@ -64,8 +64,11 @@ jobs:
       - run: npm run build
 
   # Land any Dependabot PR once both jobs above pass: green CI is the bar, majors included.
-  # GitHub's own auto-merge needs branch protection, which this private repo's plan lacks,
-  # so this merges directly.
+  # This merges directly rather than through GitHub's auto-merge, so it works with or without
+  # branch protection. With the ruleset on main (PR required, checks Service and Web required,
+  # linear history) the merge still passes: it runs only after both checks are green. Never make
+  # this job a required check itself: it only runs on Dependabot PRs, so a required check would
+  # block every other PR.
   dependabot-merge:
     name: Dependabot auto-merge
     needs: [service, web]

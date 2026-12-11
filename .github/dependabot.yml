@@ -3,6 +3,10 @@ version: 2
 # Per ecosystem: minor and patch bumps share one PR, and every major bump gets its own
 # PR (majors match no group), so one breaking upgrade never holds up the routine ones or
 # the other majors. Security updates get their own group.
+# Cooldown: a release must be out 5 days before Dependabot proposes it, so a hijacked or
+# yanked release is usually caught first. Per GitHub's dependabot options reference,
+# cooldown applies to version updates only, never security updates, so the *-security
+# groups still open immediately.
 # CI (dependabot-merge job) squash-merges every Dependabot PR once it passes; a failing
 # one stays open for a human. The PR limit is raised from the default 5 so failing PRs
 # left open don't stop new ones from being opened.
@@ -11,6 +15,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 20
     # ssh-key's next major can't build until ssh-agent-lib (latest 0.6.0) and the pinned
     # octobot_events rev move to it, and signature's major comes with it: skip their
@@ -36,6 +42,8 @@ updates:
     directory: /web
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 20
     groups:
       npm-minor-patch:
@@ -48,6 +56,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 20
     groups:
       actions-minor-patch:

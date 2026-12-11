@@ -66,6 +66,7 @@ Watch the transcript, approve permission prompts and review diffs in the app. Pr
 | [docs/design.md](docs/design.md) | Product spec and architecture |
 | [docs/decisions.md](docs/decisions.md) | Technical decisions |
 | [docs/api.md](docs/api.md) | HTTP and WebSocket contract |
+| [SECURITY.md](SECURITY.md) | Threat model and reporting vulnerabilities |
 
 ## Development
 

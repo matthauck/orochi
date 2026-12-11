@@ -28,7 +28,7 @@ Read `docs/design.md` (product spec), `docs/decisions.md` (tech decisions) and `
 
 ## Git history
 
-`main` is linear: no merge commits. Rebase a branch (including agent worktree branches) onto `main` and land it with `git merge --ff-only` or `git cherry-pick`; never a plain `git merge` or `git pull` that creates a merge commit (use `git pull --rebase`). Squash fixup commits before landing; each commit on `main` should build and pass the checks below.
+`main` is linear: no merge commits, and no direct pushes to it; every change lands through a pull request. Work on a branch (agent worktree branches included) and keep it rebased onto `origin/main` (`git pull --rebase`, never a plain `git merge` or `git pull` that creates a merge commit). Squash fixup commits before opening the PR; each commit should build and pass the checks below. Merge the PR with squash or rebase, never a merge commit.
 
 ## Commands
 
@@ -40,7 +40,7 @@ cargo fmt --all
 cd web && npm run check && npm test && npm run build   # when web/ changed
 ```
 
-CI (`.github/workflows`) runs all of these. After pushing to `main`, find the run for your commit (`gh run list --commit <sha>`; reading this repo's own CI is fine under the rule below) and see it through: if it fails, fix it forward before moving on, even when the failure looks unrelated, since `main` stays red for everyone until someone does.
+CI (`.github/workflows`) runs all of these on every PR; the `Service` and `Web` jobs must be green to merge. After pushing a PR branch, call the orochi `ci_status` tool and do not watch CI yourself (no `gh run watch`). If a check fails, fix it on the branch and push again, even when the failure looks unrelated, since `main` stays red for everyone until someone does. Opening and updating this repo's own PRs is the one use of GitHub the rule below allows; it still applies to every other repo.
 
 ## Hard rule: live GitHub
 
