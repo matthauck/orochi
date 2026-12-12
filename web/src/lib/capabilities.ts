@@ -105,6 +105,18 @@ export function modelChoicesFor(opts: Options, query: string, lock: Vendor | nul
 
 const all = (opts: Options) => pickerModels(opts, null);
 
+/**
+ * Autocomplete for a typed model name: catalog models whose id or label contains `typed` (ids and labels that start
+ * with it first), at most `max`. Nothing for blank text or text that already is a catalog id.
+ */
+export function modelSuggestions(opts: Options, typed: string, lock: Vendor | null, max = 8): ModelChoice[] {
+  const q = typed.trim().toLowerCase();
+  if (!q || all(opts).some((m) => m.id.toLowerCase() === q)) return [];
+  const starts = (c: ModelChoice) => c.value.toLowerCase().startsWith(q) || c.label.toLowerCase().startsWith(q);
+  const hits = modelChoicesFor(opts, typed, lock).filter((c) => !c.free);
+  return [...hits.filter(starts), ...hits.filter((c) => !starts(c))].slice(0, max);
+}
+
 /** Group choices by vendor, Anthropic first; empty groups are dropped. */
 export function groupByVendor(choices: ModelChoice[]): Array<{ vendor: Vendor; label: string; items: ModelChoice[] }> {
   return (['anthropic', 'open_ai'] as Vendor[])
