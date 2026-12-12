@@ -6,8 +6,10 @@
 //!
 //! `archive_task` (MCP tool, `POST /internal/archive-task`): an agent archives another task of
 //! its repo (for instance one it spawned and is finished with). The daemon asks the user before
-//! every archive ([`ARCHIVE_PERMISSION`]), so no permission mode (not even `auto`'s classifier)
-//! can skip it; the MCP tool is pre-allowed in Claude so that this is the only prompt. A plain
+//! the archive ([`ARCHIVE_PERMISSION`]), so no permission mode (not even `auto`'s classifier)
+//! can skip it; the MCP tool is pre-allowed in Claude so that this is the only prompt. A task
+//! (and every task under it, with `children`) whose PR is merged is archived without asking:
+//! nothing is lost, and the user can unarchive it. A plain
 //! archive refuses a task with unsaved work up front; `force` discards that work and asks under
 //! a name of its own ([`FORCE_ARCHIVE_PERMISSION`]).
 //!
@@ -25,7 +27,7 @@ use crate::state::AppState;
 use crate::tasks::CreateTask;
 use crate::TaskSettingsInput;
 use orochi_core::transcript::SystemLevel;
-use orochi_core::{Decision, Repo, SessionId, Task, TaskId, TaskKind};
+use orochi_core::{Decision, Repo, SessionId, Task, TaskId, TaskKind, TaskStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -279,8 +281,11 @@ impl AppState {
                 )),
                 e => e,
             })?;
-        // Always the user's call, whatever the permission mode (the MCP tool is pre-allowed in
-        // Claude so that this is the one prompt, and `auto`'s classifier cannot skip it).
+        // The user's call, whatever the permission mode (the MCP tool is pre-allowed in Claude
+        // so that this is the one prompt, and `auto`'s classifier cannot skip it). Except when
+        // every task in it has its PR merged: nothing is lost then (unsaved work was refused
+        // above, and an unarchive brings it all back), so there is nothing to ask.
+        let merged = !req.force && self.all_merged(&all).await?;
         let (tool, what) = if req.force {
             (
                 FORCE_ARCHIVE_PERMISSION,
@@ -289,24 +294,26 @@ impl AppState {
         } else {
             (ARCHIVE_PERMISSION, "archiving the task")
         };
-        let res = self
-            .request_permission(
-                &session_id,
-                tool,
-                None,
-                json!({
-                    "task_id": id,
-                    "title": target.title,
-                    "force": req.force,
-                    "children": kids.iter().map(|t| &t.title).collect::<Vec<_>>(),
-                }),
-            )
-            .await?;
-        if res.decision != Decision::Allow {
-            return Err(ApiError::Forbidden(format!(
-                "the user did not allow {what}{}",
-                res.message.map(|m| format!(": {m}")).unwrap_or_default()
-            )));
+        if !merged {
+            let res = self
+                .request_permission(
+                    &session_id,
+                    tool,
+                    None,
+                    json!({
+                        "task_id": id,
+                        "title": target.title,
+                        "force": req.force,
+                        "children": kids.iter().map(|t| &t.title).collect::<Vec<_>>(),
+                    }),
+                )
+                .await?;
+            if res.decision != Decision::Allow {
+                return Err(ApiError::Forbidden(format!(
+                    "the user did not allow {what}{}",
+                    res.message.map(|m| format!(": {m}")).unwrap_or_default()
+                )));
+            }
         }
         // A merged branch goes; an unmerged one is kept (the user archives it themselves to
         // decide otherwise).
@@ -337,7 +344,7 @@ impl AppState {
         self.audit(
             "task_archived_by_agent",
             Some(id.as_str()),
-            json!({"by_task": caller.id, "force": req.force, "children": kids.len()}),
+            json!({"by_task": caller.id, "force": req.force, "children": kids.len(), "asked": !merged}),
         )
         .await;
         let and_kids = match kids.len() {
@@ -352,6 +359,25 @@ impl AppState {
             "children_archived": kids.iter().map(|t| &t.id).collect::<Vec<_>>(),
             "message": format!("Archived task {:?}{and_kids}. The user can unarchive them.", target.title),
         }))
+    }
+}
+
+impl AppState {
+    /// Whether every one of `tasks` has its PR merged and nothing going on (status `merged`, or
+    /// `done` with a merged PR): archiving those loses nothing, so an agent's `archive_task`
+    /// does not ask.
+    async fn all_merged(&self, tasks: &[&Task]) -> ApiResult<bool> {
+        for t in tasks {
+            let ok = match self.store.get_task_view(&t.id).await?.status {
+                TaskStatus::Merged => true,
+                TaskStatus::Done => self.task_pr_merged(t).await,
+                _ => false,
+            };
+            if !ok {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

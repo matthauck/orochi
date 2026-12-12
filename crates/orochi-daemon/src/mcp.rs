@@ -166,13 +166,13 @@ fn spawn_task_schema() -> Value {
 }
 
 /// MCP tool name for archiving another task (pre-allowed in Claude: the daemon asks the user
-/// before every archive itself, in every permission mode).
+/// itself, in every permission mode, unless the task's PR is merged).
 pub const ARCHIVE_TASK_TOOL: &str = "archive_task";
 
 fn archive_task_schema() -> Value {
     json!({
         "name": ARCHIVE_TASK_TOOL,
-        "description": "Archive another orochi task of this repository: stops its agent, frees its worktree and hides it (the user can unarchive). Only for a task you started with spawn_task whose work is merged or no longer needed, or when the user asks; never your own. The user approves every archive. Refused when its worktree has uncommitted or unpushed work; `force: true` discards that work for good, so use it only when the user said the work can go. `children: true` archives the tasks grouped under it too (all or nothing).",
+        "description": "Archive another orochi task of this repository: stops its agent, frees its worktree and hides it (the user can unarchive). Only for a task you started with spawn_task whose work is merged or no longer needed, or when the user asks; never your own. The user approves each archive, except of a task whose PR is merged (nothing is lost then). Refused when its worktree has uncommitted or unpushed work; `force: true` discards that work for good, so use it only when the user said the work can go. `children: true` archives the tasks grouped under it too (all or nothing).",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task's id (as spawn_task returned it)"},
             "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (asks the user; default false)"},
