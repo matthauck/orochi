@@ -105,10 +105,12 @@ fn with_cache_headers(mut r: Response, immutable: bool) -> Response {
 
 /// `Content-Security-Policy` of the web client. The only inline script is the theme bootstrap in
 /// `index.html`, allowed by hash (`{HASHES}`); styles need `'unsafe-inline'` for Svelte's style
-/// attributes.
+/// attributes. The terminal (ghostty-web) compiles WebAssembly (`'wasm-unsafe-eval'`) that it
+/// bundles as a `data:` URL and fetches (`connect-src data:`); without either it falls back to
+/// `./ghostty-vt.wasm`, which the SPA answers with `index.html`.
 const CSP: &str =
-    "default-src 'none'; script-src 'self'{HASHES}; style-src 'self' 'unsafe-inline'; \
-img-src 'self' blob: data:; connect-src 'self' ws: wss:; font-src 'self'; manifest-src 'self'; \
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'{HASHES}; style-src 'self' 'unsafe-inline'; \
+img-src 'self' blob: data:; connect-src 'self' data: ws: wss:; font-src 'self'; manifest-src 'self'; \
 worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
 
 /// `'sha256-...'` source expressions (each with a leading space) for every inline classic
@@ -446,7 +448,9 @@ mod csp_tests {
     #[test]
     fn policy_lists_the_hash() {
         let csp = CSP.replace("{HASHES}", " 'sha256-abc'");
-        assert!(csp.contains("script-src 'self' 'sha256-abc';"));
+        assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval' 'sha256-abc';"));
+        // The terminal's wasm: fetched from a data: URL, then compiled.
+        assert!(csp.contains("connect-src 'self' data: "));
         assert!(csp.contains("frame-ancestors 'none'"));
     }
 }
