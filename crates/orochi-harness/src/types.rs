@@ -59,6 +59,9 @@ pub struct SessionSpec {
     pub base_env: Option<std::sync::Arc<Vec<(String, String)>>>,
     /// `--add-dir` directories the agent may read without asking (e.g. the task's attachments).
     pub add_dirs: Vec<PathBuf>,
+    /// Directories outside the cwd the agent's shell commands may write (Codex's sandbox: a
+    /// clone's `.bare/`, where commits go), minus `edit_protected_paths`.
+    pub write_dirs: Vec<PathBuf>,
     /// Absolute paths (gitignore-style patterns) the agent's file tools may read but not write
     /// (`Edit(...)` deny rules, which also cover `Write`): the session's clone's own files that
     /// orochi or git act on outside the agent's permission prompts (`.orochi/`, `.bare/`, the
@@ -104,6 +107,7 @@ impl SessionSpec {
             env: Vec::new(),
             base_env: None,
             add_dirs: Vec::new(),
+            write_dirs: Vec::new(),
             edit_protected_paths: Vec::new(),
             fork_session: false,
             resume_at: None,

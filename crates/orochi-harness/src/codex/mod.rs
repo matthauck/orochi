@@ -118,6 +118,8 @@ pub struct CodexConfig {
     /// files, the database, the config. Enforced by the permission profile (the sandbox), so
     /// unlike claude's tool rules it also holds for shell commands.
     pub protected_paths: Vec<String>,
+    /// Commands may use the network (except in an untrusted checkout).
+    pub network: bool,
     /// Extra arguments after `app-server`.
     pub extra_args: Vec<String>,
     /// How long `shutdown` waits for a clean exit before killing the process group.
@@ -136,6 +138,7 @@ impl CodexConfig {
             daemon_url: String::new(),
             runtime_dir: std::env::temp_dir().join("orochi-harness"),
             protected_paths: Vec::new(),
+            network: false,
             extra_args: Vec::new(),
             shutdown_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(60),
@@ -220,13 +223,23 @@ impl CodexAdapter {
         };
         let has_rules = !self.protected(spec).is_empty();
         let profiled = has_rules && profile.sandbox != "read-only";
+        // A PR under review is someone else's code: its commands get no network.
+        let network = self.cfg.network && !spec.untrusted_workspace;
         if profiled {
             config.extend(permission_profile_config(&ProfileSpec {
                 read_only: &spec.edit_protected_paths,
                 deny: &self.cfg.protected_paths,
                 readable: &spec.add_dirs,
+                writable: &spec.write_dirs,
+                network,
                 full_access: profile.sandbox == "danger-full-access",
             }));
+        } else if network && profile.sandbox == "workspace-write" {
+            merge_into(
+                &mut config,
+                "sandbox_workspace_write",
+                json!({"network_access": true}),
+            );
         }
         // Always say how the project is trusted: left unsaid, Codex marks every writable
         // workspace trusted in the user's own `~/.codex/config.toml`.
@@ -1027,6 +1040,27 @@ mod tests {
         assert_eq!(
             own["config"]["projects"]["/r/wt/01"]["trust_level"],
             "trusted"
+        );
+        // Network follows the config, except in someone else's checkout.
+        let mut net = CodexConfig::new("codex");
+        net.network = true;
+        net.protected_paths = vec!["/d/run/**".into()];
+        let adapter = CodexAdapter::new(net);
+        let prof = permission_profile("manual").unwrap();
+        let own = adapter.thread_params(&spec_with(|_| {}), &prof);
+        assert_eq!(
+            own["config"]["permissions"]["orochi"]["network"]["enabled"],
+            true
+        );
+        let pr = adapter.thread_params(&spec_with(|s| s.untrusted_workspace = true), &prof);
+        assert!(pr["config"]["permissions"]["orochi"]
+            .get("network")
+            .is_none());
+        let own =
+            CodexAdapter::new(CodexConfig::new("codex")).thread_params(&spec_with(|_| {}), &prof);
+        assert_eq!(
+            own["config"]["sandbox_workspace_write"],
+            serde_json::Value::Null
         );
         // CLAUDE.md stands in for a missing AGENTS.md, except in someone else's checkout.
         assert_eq!(

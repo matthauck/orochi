@@ -144,7 +144,7 @@ fn expand(pattern: &str) -> Vec<PathBuf> {
     for seg in segments(base) {
         let mut next = Vec::new();
         for dir in &cur {
-            if seg == "*" && prev == "wt" {
+            if seg == "*" && matches!(prev.as_str(), "wt" | "worktrees") {
                 // A worktree slot the daemon creates later (`wt/NN`, see `next_slot_name`)
                 // is covered too: the profile is fixed at launch.
                 next.extend((0..FUTURE_SLOTS).map(|n| dir.join(format!("{n:02}"))));
@@ -180,6 +180,11 @@ pub struct ProfileSpec<'a> {
     pub deny: &'a [String],
     /// Extra directories to read (attachments).
     pub readable: &'a [PathBuf],
+    /// Directories outside the cwd the sandbox lets commands write (the read-only and deny
+    /// entries below still win inside them).
+    pub writable: &'a [PathBuf],
+    /// Commands may use the network.
+    pub network: bool,
     /// The profile stands in for `danger-full-access`: everything writable, network on.
     pub full_access: bool,
 }
@@ -197,6 +202,9 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
     for d in spec.readable {
         fs.insert(d.display().to_string(), json!("read"));
     }
+    for d in spec.writable {
+        fs.insert(d.display().to_string(), json!("write"));
+    }
     for pat in spec.read_only.iter().filter(|p| p.starts_with('/')) {
         for p in expand(pat) {
             fs.insert(p.display().to_string(), json!("read"));
@@ -212,6 +220,9 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
         profile.insert("network".into(), json!({"enabled": true}));
     } else {
         profile.insert("extends".into(), json!(":workspace"));
+        if spec.network {
+            profile.insert("network".into(), json!({"enabled": true}));
+        }
     }
     profile.insert("filesystem".into(), Value::Object(fs));
     let mut cfg = Map::new();
@@ -358,6 +369,8 @@ mod tests {
             read_only: &rd,
             deny: &deny,
             readable: &att,
+            writable: &[],
+            network: false,
             full_access: false,
         });
         assert_eq!(cfg["default_permissions"], PROFILE_NAME);
@@ -384,6 +397,8 @@ mod tests {
             read_only: &rd,
             deny: &[],
             readable: &[],
+            writable: &[],
+            network: false,
             full_access: false,
         });
         let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
@@ -412,11 +427,64 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_can_open_the_network_and_a_writable_dir() {
+        let wr = [PathBuf::from("/r/.bare")];
+        let rd = pats(&["/r/.bare/config"]);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &rd,
+            deny: &[],
+            readable: &[],
+            writable: &wr,
+            network: true,
+            full_access: false,
+        });
+        let prof = &cfg["permissions"][PROFILE_NAME];
+        assert_eq!(prof["network"]["enabled"], true);
+        assert_eq!(prof["filesystem"]["/r/.bare"], "write");
+        // The carve-out inside the writable dir stays read-only.
+        assert_eq!(prof["filesystem"]["/r/.bare/config"], "read");
+        let off = permission_profile_config(&ProfileSpec {
+            read_only: &[],
+            deny: &[],
+            readable: &[],
+            writable: &[],
+            network: false,
+            full_access: false,
+        });
+        assert!(off["permissions"][PROFILE_NAME].get("network").is_none());
+    }
+
+    #[test]
+    fn worktree_config_files_of_future_slots_are_listed() {
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        let rd = pats(&[&format!(
+            "{}/.bare/worktrees/*/config.worktree",
+            r.display()
+        )]);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &rd,
+            deny: &[],
+            readable: &[],
+            writable: &[],
+            network: false,
+            full_access: false,
+        });
+        let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
+        assert_eq!(
+            fs[format!("{}/.bare/worktrees/05/config.worktree", r.display())],
+            "read"
+        );
+    }
+
+    #[test]
     fn full_access_profile_is_everything_writable() {
         let cfg = permission_profile_config(&ProfileSpec {
             read_only: &pats(&["/r/.orochi/**"]),
             deny: &[],
             readable: &[],
+            writable: &[],
+            network: false,
             full_access: true,
         });
         let prof = &cfg["permissions"][PROFILE_NAME];
