@@ -134,6 +134,15 @@ pub async fn prune_branches(
     Ok(Json(s.prune_repo_branches(&repo, dry_run).await?))
 }
 
+/// `POST /api/worktrees/prune[?dry_run=true]`: remove unused worktree slots of every repo.
+pub async fn prune_worktrees(
+    State(s): State<Arc<AppState>>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<crate::worktrees::WorktreePrune>> {
+    let dry_run = q.get("dry_run").is_some_and(|v| v == "true" || v == "1");
+    Ok(Json(s.prune_worktrees(dry_run).await?))
+}
+
 /// `POST /api/repos/:id/move`.
 pub async fn move_repo(
     State(s): State<Arc<AppState>>,

@@ -345,6 +345,62 @@ async fn auth_and_errors() {
     assert!(r.text().await.unwrap().contains("npm run build"));
 }
 
+/// Freeing disk space removes the unused slots (with their build output) and trash leftovers,
+/// never a leased one; a dry run only reports.
+#[tokio::test]
+async fn prune_worktrees_removes_unused_slots_only() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let t = e.new_task(&rid, "busy").await;
+    let leased = e.slot_path(&rid, &t).await;
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    let free: Vec<PathBuf> = slots
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["state"] == "free")
+        .map(|s| PathBuf::from(s["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(free.len(), 1, "{slots}");
+    std::fs::create_dir_all(free[0].join(".git-ignored-build")).unwrap();
+    std::fs::write(free[0].join(".git-ignored-build/blob"), vec![0u8; 4096]).unwrap();
+    let left = root.join("wt/.trash/03-123");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("x"), vec![0u8; 1000]).unwrap();
+
+    let (st, dry) = e.post("/api/worktrees/prune?dry_run=true", json!({})).await;
+    assert_eq!(st, 200, "{dry}");
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(
+        dry["repos"][0]["slots"].as_array().unwrap().len(),
+        1,
+        "{dry}"
+    );
+    assert_eq!(dry["repos"][0]["trash"], 1, "{dry}");
+    assert!(dry["bytes"].as_u64().unwrap() >= 5096, "{dry}");
+    assert!(free[0].exists() && left.exists());
+
+    let (st, v) = e.post("/api/worktrees/prune", json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["bytes"], dry["bytes"], "{v}");
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    assert_eq!(
+        slots.as_array().unwrap().len(),
+        1,
+        "only the leased slot: {slots}"
+    );
+    wait_for("trash purged", || async {
+        !free[0].exists() && !left.exists()
+    })
+    .await;
+    assert!(leased.join("README.md").exists());
+    // Nothing left: an empty answer.
+    let (_, v) = e.post("/api/worktrees/prune?dry_run=true", json!({})).await;
+    assert_eq!(v["repos"], json!([]), "{v}");
+}
+
 #[tokio::test]
 async fn repo_add_duplicate_and_discover() {
     let e = setup().await;

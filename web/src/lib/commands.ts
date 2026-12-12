@@ -3,7 +3,7 @@
 import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
-  api, cancelEditor, currentTask, openClaudeLogin, openCodexLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
+  api, cancelEditor, currentTask, openClaudeLogin, openCodexLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, requestPruneWorktrees, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, backgroundTask, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, toggleSubtasks, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, terminalAllowed, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
@@ -396,6 +396,7 @@ export const COMMANDS: Command[] = [
   { id: 'pr.forge', title: 'PR: open on forge', label: 'Open on forge', category: 'PR', when: () => !!forgePr(), run: () => { window.open(forgePr()!.html_url, '_blank', 'noopener'); } },
   { id: 'repo.discover', title: 'Discover repos', category: 'Repos', run: () => void discoverRepos() },
   { id: 'repo.add', title: 'Add repo…', category: 'Repos', run: addRepoHere },
+  { id: 'repo.pruneWorktrees', title: 'Free disk space: remove unused worktrees…', label: 'Free disk space', category: 'Repos', run: () => void requestPruneWorktrees() },
   { id: 'repos.add', title: 'Add repo', label: 'Add repo', category: 'Repos', hidden: true, when: () => ui.reposOpen, run: addRepoHere },
   { id: 'repos.discover', title: 'Discover repos', label: 'Discover repos', category: 'Repos', hidden: true, when: () => ui.reposOpen, run: () => void discoverRepos() },
 

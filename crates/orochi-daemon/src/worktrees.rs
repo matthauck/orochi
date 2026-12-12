@@ -15,7 +15,7 @@ use orochi_core::{
 };
 use orochi_store::{TaskFilter, TaskPatch};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Answer of [`AppState::enter_worktree`].
@@ -290,86 +290,177 @@ impl AppState {
     /// Remove free slots beyond `max(pool_size, 2 x leased)` (highest names first; see
     /// [`slots_to_keep_free`]). Leased and dirty slots are never touched. Returns how many were removed.
     pub async fn trim_pool(&self, repo: &Repo) -> usize {
-        // Under the lock: decide, drop the rows and move the directories aside (instant), so
-        // a start never waits on deleting a big checkout. The deletion runs after the lock.
-        let trashed: Vec<(String, PathBuf)> = {
-            let _g = self.queue_lock.lock().await;
-            if lock(&self.acquiring).get(&repo.id).is_some_and(|n| *n > 0) {
-                // A task is waiting for a slot of this repo: leave the free ones for it.
-                return 0;
+        let trashed = self.take_free_slots(repo, None).await;
+        let removed = trashed.len();
+        self.purge_in_background(repo, trashed, "pool trimmed: removed extra slot");
+        removed
+    }
+
+    /// Under the queue lock: drop the rows of free slots and move their directories aside
+    /// (instant), so a start never waits on deleting a big checkout. `keep`: how many free slots
+    /// may stay (`None`: [`slots_to_keep_free`] of the repo's `pool_size`). Nothing is taken
+    /// while a task waits for a slot of the repo. Returns `(slot name, trashed path)`.
+    async fn take_free_slots(&self, repo: &Repo, keep: Option<usize>) -> Vec<(String, PathBuf)> {
+        let _g = self.queue_lock.lock().await;
+        if lock(&self.acquiring).get(&repo.id).is_some_and(|n| *n > 0) {
+            // A task is waiting for a slot of this repo: leave the free ones for it.
+            return Vec::new();
+        }
+        let slots = match self.store.list_slots(&repo.id).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "list slots failed");
+                return Vec::new();
             }
-            let keep = orochi_git::RepoConfig::load(&repo.root_path)
+        };
+        let allowed = keep.unwrap_or_else(|| {
+            let pool = orochi_git::RepoConfig::load(&repo.root_path)
                 .unwrap_or_default()
                 .pool_size as usize;
-            let slots = match self.store.list_slots(&repo.id).await {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::warn!(error = %e, "list slots failed");
-                    return 0;
-                }
-            };
             let leased = slots
                 .iter()
                 .filter(|s| s.state == SlotState::Leased)
                 .count();
-            let mut out = Vec::new();
-            let mut free: Vec<&Slot> = slots
-                .iter()
-                .filter(|s| s.state == SlotState::Free && s.leased_task.is_none())
-                .collect();
-            free.sort_by(|a, b| b.name.cmp(&a.name));
-            let mut free_count = free.len();
-            let allowed = slots_to_keep_free(keep, leased);
-            let wt = repo.root_path.join("wt");
-            for s in free {
-                if free_count <= allowed {
-                    break;
+            slots_to_keep_free(pool, leased)
+        });
+        let mut out = Vec::new();
+        let mut free: Vec<&Slot> = slots.iter().filter(|s| is_unused(s)).collect();
+        free.sort_by(|a, b| b.name.cmp(&a.name));
+        let mut free_count = free.len();
+        let wt = repo.root_path.join("wt");
+        for s in free {
+            if free_count <= allowed {
+                break;
+            }
+            // The row goes first (atomic against a concurrent lease), then the directory.
+            match self.store.delete_slot_if_free(&s.id).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    tracing::warn!(error = %e, "delete slot failed");
+                    continue;
                 }
-                // The row goes first (atomic against a concurrent lease), then the directory.
-                match self.store.delete_slot_if_free(&s.id).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "delete slot failed");
-                        continue;
+            }
+            free_count -= 1;
+            match orochi_git::trash_slot(&wt, &s.path) {
+                Ok(t) => out.push((s.name.clone(), t)),
+                Err(e) => {
+                    tracing::warn!(slot = %s.name, error = %e, "moving extra slot aside failed; deleting it in place");
+                    out.push((s.name.clone(), s.path.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Delete trashed slot directories in the background (one purge at a time, see
+    /// `purge_gate`), logging each with `what`.
+    fn purge_in_background(
+        &self,
+        repo: &Repo,
+        trashed: Vec<(String, PathBuf)>,
+        what: &'static str,
+    ) {
+        if trashed.is_empty() {
+            return;
+        }
+        let bare = repo.bare_path.clone();
+        let name = repo.name.clone();
+        let gate = lock(&self.purge_gate).clone();
+        tokio::spawn(async move {
+            if let Some(g) = gate {
+                if let Ok(p) = g.acquire().await {
+                    p.forget();
+                }
+            }
+            for (slot, path) in trashed {
+                let began = std::time::Instant::now();
+                match orochi_git::purge_trash(&bare, &path).await {
+                    Ok(()) => {
+                        tracing::info!(repo = %name, %slot, ms = began.elapsed().as_millis() as u64, "{what}")
                     }
-                }
-                free_count -= 1;
-                match orochi_git::trash_slot(&wt, &s.path) {
-                    Ok(t) => out.push((s.name.clone(), t)),
                     Err(e) => {
-                        tracing::warn!(slot = %s.name, error = %e, "moving extra slot aside failed; deleting it in place");
-                        out.push((s.name.clone(), s.path.clone()));
+                        tracing::warn!(%slot, error = %e, "removing slot failed")
                     }
                 }
             }
-            out
-        };
-        let removed = trashed.len();
-        if removed > 0 {
-            let bare = repo.bare_path.clone();
-            let name = repo.name.clone();
-            let gate = lock(&self.purge_gate).clone();
-            tokio::spawn(async move {
-                if let Some(g) = gate {
-                    if let Ok(p) = g.acquire().await {
-                        p.forget();
-                    }
-                }
-                for (slot, path) in trashed {
-                    let began = std::time::Instant::now();
-                    match orochi_git::purge_trash(&bare, &path).await {
-                        Ok(()) => {
-                            tracing::info!(repo = %name, %slot, ms = began.elapsed().as_millis() as u64, "pool trimmed: removed extra slot")
-                        }
-                        Err(e) => {
-                            tracing::warn!(%slot, error = %e, "removing extra slot failed")
-                        }
-                    }
-                }
+        });
+    }
+
+    /// Free disk space on demand (`POST /api/worktrees/prune`): remove every unused worktree
+    /// slot of every repo (free, clean, not leased; the pool grows again when a task needs
+    /// one), and anything left in `wt/.trash` by an interrupted purge. `dry_run` only reports.
+    pub async fn prune_worktrees(&self, dry_run: bool) -> ApiResult<WorktreePrune> {
+        let mut repos = Vec::new();
+        for repo in self.store.list_repos().await? {
+            if repo.clone.is_some() {
+                continue;
+            }
+            let wt = repo.root_path.join("wt");
+            let leftovers: Vec<PathBuf> = std::fs::read_dir(wt.join(orochi_git::TRASH_NAME))
+                .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
+                .unwrap_or_default();
+            let (slots, mut paths): (Vec<String>, Vec<PathBuf>) = if dry_run {
+                self.store
+                    .list_slots(&repo.id)
+                    .await?
+                    .into_iter()
+                    .filter(is_unused)
+                    .map(|s| (s.name, s.path))
+                    .unzip()
+            } else {
+                self.take_free_slots(&repo, Some(0))
+                    .await
+                    .into_iter()
+                    .unzip()
+            };
+            // Read before this prune trashed anything, so no directory is counted twice.
+            paths.extend(leftovers);
+            if paths.is_empty() {
+                continue;
+            }
+            let measured = paths.clone();
+            let bytes =
+                tokio::task::spawn_blocking(move || measured.iter().map(|p| dir_size(p)).sum())
+                    .await
+                    .unwrap_or(0);
+            let trash = paths.len() - slots.len();
+            if !dry_run {
+                let all = paths
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            p.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            p,
+                        )
+                    })
+                    .collect();
+                self.purge_in_background(&repo, all, "worktree prune: removed unused slot");
+            }
+            repos.push(RepoPrune {
+                repo_id: repo.id.clone(),
+                name: repo.full_name.clone().unwrap_or(repo.name.clone()),
+                slots,
+                trash,
+                bytes,
             });
         }
-        removed
+        let bytes = repos.iter().map(|r| r.bytes).sum();
+        if !dry_run {
+            self.audit(
+                "worktrees_pruned",
+                None,
+                serde_json::json!({"slots": repos.iter().map(|r| r.slots.len()).sum::<usize>(), "bytes": bytes}),
+            )
+            .await;
+        }
+        Ok(WorktreePrune {
+            dry_run,
+            repos,
+            bytes,
+        })
     }
 
     /// [`Self::trim_pool`] for every repo (retention sweep).
@@ -1933,4 +2024,43 @@ mod codex_push_tests {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&val.stdout).trim(), "false");
     }
+}
+
+/// A slot no task uses: free, clean (not `dirty`) and not leased.
+fn is_unused(s: &Slot) -> bool {
+    s.state == SlotState::Free && s.leased_task.is_none()
+}
+
+/// Bytes on disk under `path` (files only; symlinks are not followed). Unreadable entries count as 0.
+fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    std::fs::read_dir(path)
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| dir_size(&e.path())).sum())
+        .unwrap_or(0)
+}
+
+/// What `POST /api/worktrees/prune` removed (or, with `dry_run`, would remove).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct WorktreePrune {
+    pub dry_run: bool,
+    /// Repos with something to remove.
+    pub repos: Vec<RepoPrune>,
+    /// Total bytes freed (or that would be).
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RepoPrune {
+    pub repo_id: orochi_core::RepoId,
+    pub name: String,
+    /// Slot names removed.
+    pub slots: Vec<String>,
+    /// Leftover directories in `wt/.trash` removed.
+    pub trash: usize,
+    pub bytes: u64,
 }

@@ -27,8 +27,9 @@ import { queuedOf, refreshAfter } from './interrupt';
 import { shellSendText, type ShellRunEntry } from './shell';
 import { FALLBACK_OPTIONS, patchBody, type Options, type SettingField } from './taskSettings';
 import type {
-  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, SubWork, TaskDeleteSummary, TaskView,
+  AttachmentRef, Comment, CommentAnchor, Completions, Decision, DiffResponse, IgnoringEntry, PersonTag, PrDiffResponse, PrRef, PrView, RemoveReviewRequestBody, Repo, RewindRestore, SnoozeBody, SubWork, TaskDeleteSummary, TaskView, WorktreePrune,
 } from './types';
+import { formatBytes } from './attachments';
 
 initFromUrl();
 export const mock = isMock();
@@ -80,6 +81,8 @@ export const ui = $state({
   groupRepo: { tasks: lsGet('orochi.groupRepo.tasks') === '1', prs: lsGet('orochi.groupRepo.prs') === '1' } as Record<'tasks' | 'prs', boolean>,
   /** List archived tasks too (fetches `archived=all`). */
   showArchived: lsGet('orochi.showArchived') === '1',
+  /** "Free disk space" confirm: the dry run of `POST /api/worktrees/prune`. */
+  confirmPrune: null as null | { summary: WorktreePrune; busy: boolean },
   /** Delete confirm: the dry-run summary of what will be removed / kept. */
   confirmDelete: null as null | { summary: TaskDeleteSummary; busy: boolean },
   /** Confirm before dropping a review request on the forge: `team: null` = decline for me; `choices` = teams to pick from. */
@@ -1839,6 +1842,26 @@ export async function unarchiveAndOpen(id: string) {
   await unarchiveTask(id);
   if (store.tasks[id] && !store.tasks[id].archived_at) openTask(id);
 }
+
+/** Free disk space: dry run of the worktree prune, then a confirm listing what goes (or a toast when nothing would). */
+export async function requestPruneWorktrees() {
+  const summary = await guard(api.pruneWorktrees(true));
+  if (!summary) return;
+  if (!summary.repos.length) return toast('No unused worktrees to remove');
+  ui.confirmPrune = { summary, busy: false };
+}
+export async function confirmPruneWorktrees() {
+  const c = ui.confirmPrune;
+  if (!c || c.busy) return;
+  c.busy = true;
+  const r = await guard(api.pruneWorktrees(false));
+  ui.confirmPrune = null;
+  if (!r) return;
+  const n = r.repos.reduce((a, x) => a + x.slots.length, 0);
+  toast(`Removed ${n} unused worktree${n === 1 ? '' : 's'}, freeing ${formatBytes(r.bytes)}`);
+  store.repos = await api.listRepos();
+}
+export const cancelPrune = () => (ui.confirmPrune = null);
 
 /** First step of delete: dry run, then the confirm dialog shows exactly what will go. */
 export async function requestDelete(id: string) {

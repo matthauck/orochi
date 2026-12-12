@@ -226,6 +226,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(repos::prune_branches),
         )
         .route("/api/repos/{id}/slots", get(repos::slots))
+        .route("/api/worktrees/prune", post(repos::prune_worktrees))
         .route("/api/repos/{id}/completions", get(repos::completions))
         .route("/api/repos/{id}/branches", get(repos::base_branches))
         .route(
