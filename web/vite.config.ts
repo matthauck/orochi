@@ -30,6 +30,9 @@ export default defineConfig(({ mode }) => ({
       '/internal': { target, changeOrigin: true },
     },
   },
-  build: { outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 600 },
+  // 700 kB: the largest chunk is ghostty-web (~640 kB), already split out by TerminalView's dynamic import and
+  // only fetched when the Terminal tab opens. The package inlines its WASM as base64, so it can't shrink
+  // further. The entry chunk (~520 kB) stays under the limit, so the warning still flags real growth.
+  build: { outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 700 },
   test: { environment: 'jsdom', include: ['src/**/*.test.ts'] },
 }));
