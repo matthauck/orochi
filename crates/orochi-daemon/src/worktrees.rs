@@ -1068,12 +1068,15 @@ impl AppState {
     }
 
     /// Configure `branch`'s upstream in the clone's `.bare/config` (`origin`,
-    /// `refs/heads/<branch>`), and `push.autoSetupRemote` / `push.default=current` if unset, so a
-    /// plain `git push` from a Codex session publishes the branch. Codex's sandbox keeps
-    /// `.bare/config` read-only, so `git push -u` cannot write it; the daemon does, outside the
-    /// sandbox. Best effort; never overrides a value already set.
-    pub(crate) async fn preconfigure_upstream(&self, repo: &Repo, branch: &str) {
-        let bare = &repo.bare_path;
+    /// `refs/heads/<branch>`) and `push.default=current` if unset, so a plain `git push` from a
+    /// Codex session publishes the branch. Codex's sandbox keeps `.bare/config` read-only, so the
+    /// daemon does this outside the sandbox. Remove autoSetupRemote only when it is still `true`,
+    /// the value Orochi used to set; preserve any other value as a user setting.
+    pub(crate) async fn configure_codex_push_defaults(&self, repo: &Repo) {
+        Self::configure_codex_push_defaults_at(&repo.bare_path).await;
+    }
+
+    async fn configure_codex_push_defaults_at(bare: &std::path::Path) {
         let get = |key: String| async move {
             tokio::process::Command::new("git")
                 .arg("-C")
@@ -1097,17 +1100,65 @@ impl AppState {
                 tracing::warn!(%key, "setting a git config value failed");
             }
         };
+        // Earlier Orochi versions set this to true. Do not remove a user's different value.
+        if get("push.autoSetupRemote".to_string()).await.as_deref() == Some("true") {
+            let _ = tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(bare)
+                .args(["config", "--unset", "push.autoSetupRemote"])
+                .status()
+                .await;
+        }
+        for (key, val) in [("push.default".to_string(), "current".to_string())] {
+            if get(key.clone()).await.is_none() {
+                set(key, val).await;
+            }
+        }
+    }
+
+    /// Set tracking for a branch after Codex has pushed it. GitHub/git server access is only
+    /// through the configured `origin`; this read is local to the clone's remote operation.
+    pub(crate) async fn configure_pushed_branch(&self, repo: &Repo, branch: &str) {
+        Self::configure_pushed_branch_at(&repo.bare_path, branch).await;
+    }
+
+    async fn configure_pushed_branch_at(bare: &std::path::Path, branch: &str) {
+        let exists = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(bare)
+            .args(["ls-remote", "--exit-code", "origin"])
+            .arg(format!("refs/heads/{branch}"))
+            .output()
+            .await
+            .is_ok_and(|o| o.status.success() && !o.stdout.is_empty());
+        if !exists {
+            return;
+        }
         for (key, val) in [
             (format!("branch.{branch}.remote"), "origin".to_string()),
             (
                 format!("branch.{branch}.merge"),
                 format!("refs/heads/{branch}"),
             ),
-            ("push.autoSetupRemote".to_string(), "true".to_string()),
-            ("push.default".to_string(), "current".to_string()),
         ] {
-            if get(key.clone()).await.is_none() {
-                set(key, val).await;
+            let configured = tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(bare)
+                .args(["config", "--local", "--get", &key])
+                .output()
+                .await
+                .is_ok_and(|o| o.status.success());
+            if !configured {
+                let ok = tokio::process::Command::new("git")
+                    .arg("-C")
+                    .arg(bare)
+                    .args(["config", "--local", &key, &val])
+                    .status()
+                    .await
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    tracing::warn!(%key, "setting a git upstream value failed");
+                }
             }
         }
     }
@@ -1128,11 +1179,11 @@ impl AppState {
                 ..Default::default()
             })
             .await?;
-        if let Some(branch) = &w.branch {
+        if w.branch.is_some() {
             let session = self.store.get_session(session_id).await?;
             let task = self.store.get_task(&session.task_id).await?;
             let repo = self.store.get_repo(&task.repo_id).await?;
-            self.preconfigure_upstream(&repo, branch).await;
+            self.configure_codex_push_defaults(&repo).await;
         }
         Ok(serde_json::json!({
             "path": w.path,
@@ -1533,8 +1584,9 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
 /// (Codex has no `EnterWorktree`).
 pub(crate) fn worktree_prompt_codex(in_slot: bool) -> String {
     if in_slot {
-        "You are in your own git worktree on your own branch; commit there as usual. Its upstream \
-         is already configured: publish with a plain `git push` (not `-u` / `--set-upstream`). \
+        "You are in your own git worktree on your own branch; commit there as usual. A plain \
+         `git push` publishes any branch; never use `-u` / `--set-upstream` (orochi sets tracking \
+         after the push). \
          The `exit_worktree` tool of the `orochi` MCP server leaves it."
             .to_string()
     } else {
@@ -1544,8 +1596,8 @@ pub(crate) fn worktree_prompt_codex(in_slot: bool) -> String {
          Read and run read-only commands in `wt/main/`; never edit there. Before any edit, file \
          change, branch or commit, call `mcp__orochi__enter_worktree` (the user asks for a \
          worktree for every change), then use the path it returns as the workdir of every \
-         command and for every file edit. The branch's upstream is already configured: publish \
-         it with a plain `git push` (not `-u` / `--set-upstream`). Then read `CLAUDE.md` / `AGENTS.md` at the worktree \
+         command and for every file edit. A plain `git push` publishes any branch; never use `-u` / \
+         `--set-upstream` (orochi sets tracking after the push). Then read `CLAUDE.md` / `AGENTS.md` at the worktree \
          root (Codex finds neither from the clone root) and follow them."
             .to_string()
     }
@@ -1752,5 +1804,133 @@ mod keep_tests {
         assert_eq!(slots_to_keep_free(2, 3), 6);
         assert_eq!(slots_to_keep_free(0, 0), 0);
         assert_eq!(slots_to_keep_free(4, 2), 4);
+    }
+}
+
+#[cfg(test)]
+mod codex_push_tests {
+    use super::AppState;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn plain_push_creates_branch_and_daemon_configures_tracking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let remote = tmp.path().join("remote.git");
+        let clone = tmp.path().join("clone");
+        let bare = tmp.path().join("bare-clone.git");
+        assert!(Command::new("git")
+            .args(["init", "--bare"])
+            .arg(&remote)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["clone"])
+            .arg(&remote)
+            .arg(&clone)
+            .status()
+            .unwrap()
+            .success());
+        assert!(git(&clone, &["config", "user.name", "Test"])
+            .status
+            .success());
+        assert!(
+            git(&clone, &["config", "user.email", "test@example.invalid"])
+                .status
+                .success()
+        );
+        assert!(git(&clone, &["config", "push.default", "current"])
+            .status
+            .success());
+        let _ = git(&clone, &["config", "--unset", "push.autoSetupRemote"]);
+        std::fs::write(clone.join("file"), "test").unwrap();
+        assert!(git(&clone, &["add", "file"]).status.success());
+        assert!(git(&clone, &["commit", "-m", "test"]).status.success());
+        assert!(git(&clone, &["checkout", "-b", "codex-new-branch"])
+            .status
+            .success());
+        assert!(git(&clone, &["push", "origin"]).status.success());
+        let refs = Command::new("git")
+            .args(["--git-dir"])
+            .arg(&remote)
+            .args(["show-ref", "--verify", "refs/heads/codex-new-branch"])
+            .output()
+            .unwrap();
+        assert!(refs.status.success());
+
+        assert!(Command::new("git")
+            .args(["clone", "--bare"])
+            .arg(&remote)
+            .arg(&bare)
+            .status()
+            .unwrap()
+            .success());
+        AppState::configure_pushed_branch_at(&bare, "codex-new-branch").await;
+        let upstream = Command::new("git")
+            .arg("--git-dir")
+            .arg(&bare)
+            .args([
+                "config",
+                "--local",
+                "--get",
+                "branch.codex-new-branch.remote",
+            ])
+            .output()
+            .unwrap();
+        assert!(upstream.status.success());
+        assert_eq!(String::from_utf8_lossy(&upstream.stdout).trim(), "origin");
+        let merge = Command::new("git")
+            .arg("--git-dir")
+            .arg(&bare)
+            .args([
+                "config",
+                "--local",
+                "--get",
+                "branch.codex-new-branch.merge",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&merge.stdout).trim(),
+            "refs/heads/codex-new-branch"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_push_auto_setup_setting_is_preserved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path();
+        assert!(Command::new("git")
+            .args(["init", "--bare"])
+            .arg(bare.join("repo.git"))
+            .status()
+            .unwrap()
+            .success());
+        let git_dir = bare.join("repo.git");
+        assert!(Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_dir)
+            .args(["config", "push.autoSetupRemote", "false"])
+            .status()
+            .unwrap()
+            .success());
+        AppState::configure_codex_push_defaults_at(&git_dir).await;
+        let val = Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_dir)
+            .args(["config", "--local", "--get", "push.autoSetupRemote"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&val.stdout).trim(), "false");
     }
 }
