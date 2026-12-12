@@ -7,7 +7,7 @@
   import TrustNote from './TrustNote.svelte';
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
-  import { VENDOR_LABEL, capsForModel, groupByVendor, modeAllowed, modelChoicesFor } from '../lib/capabilities';
+  import { VENDOR_LABEL, capsForModel, effortsFor, groupByVendor, modeAllowed, modelChoicesFor } from '../lib/capabilities';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
 
   let step = $state<'repo' | 'prompt'>(ui.newTask.repoId ? 'prompt' : 'repo');
@@ -24,12 +24,12 @@
   // What the chosen model's backend can do (blank model = the configured default's).
   const caps = $derived(capsForModel(model, opts));
   const modeChoices = $derived(choicesFor('permission_mode', opts, 'work').filter((c) => c.value !== null && modeAllowed(caps, c.value)));
-  const effortChoices = $derived(opts.efforts.filter((e) => caps.efforts.includes(e)));
+  const effortChoices = $derived(effortsFor(opts, caps, model.trim()));
   const modelGroups = $derived(groupByVendor(modelChoicesFor(opts, '', null)));
   // A choice the new backend cannot do is dropped, so it is never sent.
   $effect(() => {
     if (mode && !modeAllowed(caps, mode)) mode = '';
-    if (effort && !caps.efforts.includes(effort)) effort = '';
+    if (effort && !effortChoices.includes(effort)) effort = '';
   });
   const risk = $derived(mode ? modeRisk(mode, opts) : 'normal');
   let qInput: HTMLInputElement | undefined = $state();

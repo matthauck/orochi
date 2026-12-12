@@ -8584,6 +8584,60 @@ async fn codex_usage_limit_and_windows_are_kept_apart_from_claudes() {
         .is_none());
 }
 
+/// A model that lists its efforts (codex's `model/list`) takes only those: a PATCH with another
+/// is a 400, `ultra` is fine where listed, and switching to a model that lacks the task's
+/// effort clears it.
+#[tokio::test]
+async fn effort_is_validated_against_the_models_own_list() {
+    let e = setup().await;
+    e.state
+        .register_harness("codex", Arc::new(FakeHarness::new()));
+    e.state.models.set_dynamic(
+        orochi_core::Vendor::OpenAi,
+        vec![
+            orochi_core::ModelInfo::new("gpt-big", "Big", orochi_core::Vendor::OpenAi)
+                .with_efforts(&["low", "high", "ultra"]),
+            orochi_core::ModelInfo::new("gpt-small", "Small", orochi_core::Vendor::OpenAi)
+                .with_efforts(&["low", "medium"]),
+        ],
+    );
+    let (_, o) = e.get("/api/options").await;
+    let models = o["models"].as_array().unwrap();
+    let eff = |id: &str| models.iter().find(|m| m["id"] == id).unwrap()["efforts"].clone();
+    assert_eq!(eff("gpt-big"), json!(["low", "high", "ultra"]));
+    assert_eq!(
+        eff("opus"),
+        json!(["low", "medium", "high", "xhigh", "max"])
+    );
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "model": "gpt-big", "effort": "ultra"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    let (st, b) = patch_task(&e, &tid, json!({"effort": "max"})).await;
+    assert_eq!(st, 400, "{b}");
+    assert!(b.to_string().contains("low, high, ultra"), "{b}");
+    let (st, b) = patch_task(&e, &tid, json!({"effort": "high"})).await;
+    assert_eq!(st, 200, "{b}");
+    // gpt-small has no `high`: the effort goes back to the default with the model change.
+    let (st, b) = patch_task(&e, &tid, json!({"model": "gpt-small"})).await;
+    assert_eq!(st, 200, "{b}");
+    assert!(b["effort"].is_null(), "{b}");
+    // Claude's own models keep low..max and refuse the rest.
+    let (st, c) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "y", "model": "opus", "effort": "ultra"}),
+        )
+        .await;
+    assert_eq!(st, 400, "{c}");
+}
+
 #[tokio::test]
 async fn a_withdrawn_codex_question_leaves_no_pending_permission() {
     let e = setup().await;

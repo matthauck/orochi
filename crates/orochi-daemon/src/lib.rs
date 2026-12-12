@@ -491,7 +491,12 @@ fn catalog_models(models: &[orochi_harness::codex::CodexModel]) -> Vec<orochi_co
             } else {
                 &m.display_name
             };
-            orochi_core::ModelInfo::new(&m.id, label, orochi_core::Vendor::OpenAi)
+            let info = orochi_core::ModelInfo::new(&m.id, label, orochi_core::Vendor::OpenAi);
+            if m.efforts.is_empty() {
+                info
+            } else {
+                info.with_efforts(&m.efforts)
+            }
         })
         .collect()
 }

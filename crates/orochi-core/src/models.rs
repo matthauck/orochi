@@ -18,6 +18,11 @@ pub struct ModelInfo {
     pub id: String,
     pub label: String,
     pub vendor: Vendor,
+    /// Effort levels this model accepts, lowest first, when known (claude models: all of
+    /// [`crate::settings::EFFORTS`]; codex models: what `model/list` reports). `None`: the
+    /// harness's own list applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
 }
 
 impl ModelInfo {
@@ -26,17 +31,24 @@ impl ModelInfo {
             id: id.into(),
             label: label.into(),
             vendor,
+            efforts: None,
         }
+    }
+
+    pub fn with_efforts<S: AsRef<str>>(mut self, efforts: &[S]) -> Self {
+        self.efforts = Some(efforts.iter().map(|e| e.as_ref().to_string()).collect());
+        self
     }
 }
 
 /// Suggested Anthropic models (aliases claude accepts).
 pub fn builtin_models() -> Vec<ModelInfo> {
     vec![
-        ModelInfo::new("fable", "Fable", Vendor::Anthropic),
-        ModelInfo::new("opus", "Opus", Vendor::Anthropic),
-        ModelInfo::new("sonnet", "Sonnet", Vendor::Anthropic),
-        ModelInfo::new("haiku", "Haiku", Vendor::Anthropic),
+        ModelInfo::new("fable", "Fable", Vendor::Anthropic).with_efforts(&crate::settings::EFFORTS),
+        ModelInfo::new("opus", "Opus", Vendor::Anthropic).with_efforts(&crate::settings::EFFORTS),
+        ModelInfo::new("sonnet", "Sonnet", Vendor::Anthropic)
+            .with_efforts(&crate::settings::EFFORTS),
+        ModelInfo::new("haiku", "Haiku", Vendor::Anthropic).with_efforts(&crate::settings::EFFORTS),
         ModelInfo::new("gpt-5.5", "GPT-5.5", Vendor::OpenAi),
         ModelInfo::new("gpt-5.5-codex", "GPT-5.5 Codex", Vendor::OpenAi),
     ]
@@ -96,6 +108,14 @@ impl ModelCatalog {
             .collect();
         out.extend(dynamic);
         out
+    }
+
+    /// The efforts the catalog model `id` accepts, when it is listed with them.
+    pub fn efforts_for(&self, id: &str) -> Option<Vec<String>> {
+        self.list()
+            .into_iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.efforts)
     }
 
     pub fn ids(&self) -> Vec<String> {

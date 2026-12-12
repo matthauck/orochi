@@ -458,6 +458,17 @@ impl Harness for CodexAdapter {
 
 /// `base[key]` extended with the entries of `add` (both objects); `base[key] = add` when
 /// `base` has no object there.
+/// Codex's `ReasoningEffort` for an orochi effort name. Orochi's own levels (`low` ..
+/// `max`) and the extra ones Codex models list (`none`, `minimal`, `ultra`) are the same
+/// strings on the wire; anything else is not a level Codex knows (`None`: leave unset).
+pub fn codex_effort(effort: &str) -> Option<&'static str> {
+    [
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    ]
+    .into_iter()
+    .find(|k| k.eq_ignore_ascii_case(effort.trim()))
+}
+
 fn merge_into(base: &mut Map<String, Value>, key: &str, add: Value) {
     match (base.get_mut(key), add) {
         (Some(Value::Object(have)), Value::Object(add)) => have.extend(add),
@@ -753,8 +764,11 @@ impl HarnessSession for CodexSession {
         if let Some(m) = &self.model {
             params["model"] = json!(m);
         }
-        if let Some(e) = &self.effort {
-            params["effort"] = json!(e);
+        if let Some(e) = self.effort.as_deref() {
+            match codex_effort(e) {
+                Some(e) => params["effort"] = json!(e),
+                None => tracing::warn!(effort = e, "unknown effort for codex; leaving it unset"),
+            }
         }
         let r = self.request("turn/start", params).await?;
         if let Some(id) = r["turn"]["id"].as_str() {
@@ -840,6 +854,14 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn efforts_map_to_codex_levels() {
+        assert_eq!(codex_effort("xhigh"), Some("xhigh"));
+        assert_eq!(codex_effort(" Max "), Some("max"));
+        assert_eq!(codex_effort("ultra"), Some("ultra"));
+        assert_eq!(codex_effort("turbo"), None);
     }
 
     #[test]

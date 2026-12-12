@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  effortsFor,
   FULL_CAPS, can, capsForModel, capsOf, groupByVendor, harnessFor, modeAllowed, modelChoicesFor, nextMode, pickerModels, vendorLock, vendorOf,
 } from './capabilities';
 import { FALLBACK_OPTIONS, type Options } from './taskSettings';
@@ -79,5 +80,20 @@ describe('model picker', () => {
     expect(modelChoicesFor(opts, 'codex', null).map((c) => c.value)).toEqual(['gpt-5-codex', 'codex']);
     const old: Options = { ...FALLBACK_OPTIONS };
     expect(modelChoicesFor(old, '', null).map((c) => c.value)).toEqual(['fable', 'opus', 'sonnet', 'haiku']);
+  });
+});
+
+describe('effortsFor', () => {
+  const opts: Options = {
+    ...FALLBACK_OPTIONS,
+    models: [
+      { id: 'gpt-big', label: 'Big', vendor: 'open_ai', efforts: ['low', 'high', 'ultra'] },
+      { id: 'gpt-plain', label: 'Plain', vendor: 'open_ai' },
+    ],
+  };
+  it("offers the model's own efforts when known, else the harness's list", () => {
+    expect(effortsFor(opts, CODEX_CAPS, 'gpt-big')).toEqual(['low', 'high', 'ultra']);
+    expect(effortsFor(opts, CODEX_CAPS, 'gpt-plain')).toEqual(opts.efforts.filter((e) => CODEX_CAPS.efforts.includes(e)));
+    expect(effortsFor(opts, CLAUDE_CAPS, null)).toEqual(opts.efforts);
   });
 });

@@ -218,6 +218,20 @@ pub fn choices_for_task(field: SettingField, t: &TaskView, options: Option<&Valu
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
+    let own_efforts = (field == SettingField::Effort)
+        .then(|| model_efforts(t, options))
+        .flatten();
+    // A model that lists its efforts (codex's `model/list`) offers exactly those.
+    let patched;
+    let options = match (&own_efforts, options) {
+        (Some(list), Some(o)) => {
+            let mut o = o.clone();
+            o["efforts"] = serde_json::json!(list);
+            patched = o;
+            Some(&patched)
+        }
+        _ => options,
+    };
     let mut rows = choices(field, &kind, options);
     let c = caps::caps_of(t, options);
     let current = field.resolved(t).and_then(|r| r.value.clone());
@@ -226,6 +240,7 @@ pub fn choices_for_task(field: SettingField, t: &TaskView, options: Option<&Valu
             None => true,
             Some(v) => caps::mode_allowed(&c, v) || current.as_deref() == Some(v),
         }),
+        SettingField::Effort if own_efforts.is_some() => {}
         SettingField::Effort => rows.retain(|r| match &r.value {
             None => true,
             Some(v) => c.efforts.contains(v),
@@ -243,6 +258,28 @@ pub fn choices_for_task(field: SettingField, t: &TaskView, options: Option<&Valu
         }
     }
     rows
+}
+
+/// The efforts the task's model accepts, when the catalog lists them (`GET /api/options`
+/// `models[].efforts`).
+fn model_efforts(t: &TaskView, options: Option<&Value>) -> Option<Vec<String>> {
+    let model = SettingField::Model
+        .resolved(t)
+        .and_then(|r| r.value.clone())
+        .or_else(|| t.task.model.clone())?;
+    options?
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|m| m["id"] == model.as_str())?
+        .get("efforts")?
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .filter(|l: &Vec<String>| !l.is_empty())
 }
 
 /// One line under a model picker for a locked task, `None` otherwise.
@@ -352,6 +389,32 @@ mod tests {
         t.harness = Some(harness.into());
         t.capabilities = Some(Box::new(caps));
         t
+    }
+
+    #[test]
+    fn a_model_that_lists_efforts_offers_exactly_those() {
+        let mut o = opts();
+        o["models"] = json!([
+            {"id": "gpt-big", "label": "Big", "vendor": "open_ai", "efforts": ["low", "ultra"]},
+        ]);
+        let codex = orochi_core::HarnessCapabilities {
+            efforts: vec!["low".into(), "high".into()],
+            ..orochi_core::HarnessCapabilities::none()
+        };
+        let mut t = task_with("codex", codex);
+        t.task.model = Some("gpt-big".into());
+        let vals: Vec<_> = choices_for_task(SettingField::Effort, &t, Some(&o))
+            .into_iter()
+            .filter_map(|c| c.value)
+            .collect();
+        assert_eq!(vals, ["low", "ultra"]);
+        // Another model without a list falls back to the harness's.
+        t.task.model = Some("gpt-other".into());
+        let vals: Vec<_> = choices_for_task(SettingField::Effort, &t, Some(&o))
+            .into_iter()
+            .filter_map(|c| c.value)
+            .collect();
+        assert!(!vals.contains(&"ultra".to_string()), "{vals:?}");
     }
 
     #[test]
