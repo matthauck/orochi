@@ -278,7 +278,8 @@ fn interrupted_turn_ends_as_aborted_streaming() {
     let r = replay("steer_interrupt", "/work/proj", false);
     let s = shape(&r.events);
     assert!(s.last().unwrap().starts_with("turn_end:aborted_streaming:"));
-    assert!(!s.contains(&"checkpoint".to_string()));
+    // An interrupted turn is a valid fork point (verified live), so it checkpoints.
+    assert!(s.contains(&"checkpoint".to_string()));
 }
 
 #[test]
@@ -401,4 +402,18 @@ fn an_interrupted_or_closed_subagent_ends_stopped() {
             .collect();
         assert_eq!(ends, ["end_turn"], "{name}");
     }
+}
+
+#[test]
+fn interrupted_turn_checkpoint_is_preserved_before_later_completed_turn() {
+    let r = replay("interrupted_then_completed", "/work/proj", false);
+    let checkpoints: Vec<_> = r
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Checkpoint { uuid } => Some(uuid.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(checkpoints, ["turn-interrupted", "turn-completed"]);
 }

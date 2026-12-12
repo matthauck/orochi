@@ -739,7 +739,13 @@ impl Translator {
         let status = turn["status"].as_str().unwrap_or("completed");
         let mut out = Vec::new();
         let stop_reason = match status {
-            "interrupted" => "aborted_streaming",
+            "interrupted" => {
+                out.push(Out::Event(HarnessEvent::Checkpoint { uuid: id }));
+                "aborted_streaming"
+            }
+            // No checkpoint for a failed turn: forking at one was never verified live (a
+            // failure cannot be provoked on demand), and a usage-limit / auth failure leaves
+            // nothing worth forking at.
             "failed" => {
                 if !self.error_in_turn {
                     out.extend(usage_limit(&turn["error"]));
@@ -1260,8 +1266,11 @@ mod tests {
         else {
             panic!()
         };
-        tr.handle(&json!({"method": "turn/completed",
+        let out = tr.handle(&json!({"method": "turn/completed",
             "params": {"threadId": "t", "turn": {"id": "u", "status": "interrupted"}}}));
         assert!(cancelled(&reply));
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Out::Event(HarnessEvent::Checkpoint { uuid }) if uuid == "u")));
     }
 }
