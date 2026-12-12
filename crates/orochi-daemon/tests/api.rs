@@ -9221,3 +9221,335 @@ async fn drain_waits_for_a_running_codex_subagent() {
     let (_, v) = e.get("/api/drain").await;
     assert_eq!(v["running"], 0, "{v}");
 }
+
+// ---- the repo's own Claude hooks, run by the daemon for a harness with none (codex) ----
+
+/// `.claude/settings.json` hooks for `events`, each writing marker files into `marks`.
+fn repo_hook_settings(marks: &Path, events: &[&str]) -> Value {
+    let m = marks.display();
+    let cmd = |c: String| json!([{"matcher": "", "hooks": [{"type": "command", "command": c}]}]);
+    let all = [
+        (
+            "SessionStart",
+            format!("cat > {m}/start.json; printenv CLAUDE_PROJECT_DIR > {m}/projdir"),
+        ),
+        ("PostToolUse", format!("cat > {m}/post.json")),
+        (
+            "UserPromptSubmit",
+            format!("cat > {m}/prompt.json; if grep -q forbidden {m}/prompt.json; then echo 'no forbidden words' >&2; exit 2; fi"),
+        ),
+        (
+            "Stop",
+            format!("[ -f {m}/stopped ] && exit 0; touch {m}/stopped; echo 'run the linter first' >&2; exit 2"),
+        ),
+        (
+            "PreToolUse",
+            format!(
+                "cat > {m}/pre.json; if grep -q 'rm -rf' {m}/pre.json; then echo 'never rm -rf' >&2; exit 2; fi; \
+                 if grep -q 'echo ok' {m}/pre.json; then echo '{{\"hookSpecificOutput\":{{\"permissionDecision\":\"allow\"}}}}'; fi"
+            ),
+        ),
+    ];
+    let mut hooks = serde_json::Map::new();
+    for (ev, c) in all {
+        if events.contains(&ev) {
+            hooks.insert(ev.into(), cmd(c));
+        }
+    }
+    json!({ "hooks": hooks })
+}
+
+/// A repo whose default-branch checkout (`wt/main`) carries hooks for `events`, and a task on
+/// `model` (turns held open). Returns the env, the fake, the task id, the marker dir and
+/// `wt/main`.
+async fn repo_hooks_task(
+    caps_stop_hook: bool,
+    model: Option<&str>,
+    events: &[&str],
+    untrusted: bool,
+) -> (Env, FakeHarness, String, PathBuf, PathBuf) {
+    let e = setup().await;
+    let fake = FakeHarness::scripted(vec![vec![]; 3]).with_capabilities(HarnessCapabilities {
+        stop_hook: caps_stop_hook,
+        ..HarnessCapabilities::claude()
+    });
+    e.state.register_harness(
+        if model.is_some() { "codex" } else { "claude" },
+        Arc::new(fake.clone()),
+    );
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    let main = orochi_git::ensure_main(&root.join(".bare"), &root.join("wt"), "main")
+        .await
+        .unwrap();
+    let marks = e._tmp.path().join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::create_dir_all(main.join(".claude")).unwrap();
+    std::fs::write(
+        main.join(".claude/settings.json"),
+        repo_hook_settings(&marks, events).to_string(),
+    )
+    .unwrap();
+    if untrusted {
+        orochi_git::set_untrusted_checkout(&main, true)
+            .await
+            .unwrap();
+    }
+    let mut body = json!({"repo_id": rid, "prompt": "hi"});
+    if let Some(m) = model {
+        body["model"] = json!(m);
+    }
+    let (st, t) = e.post("/api/tasks", body).await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("first turn sent", || async { !fake.sent().is_empty() }).await;
+    (e, fake, tid, marks, main)
+}
+
+fn read_json(p: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn codex_runs_the_repos_session_start_and_post_tool_use_hooks() {
+    let (e, codex, tid, marks, main) = repo_hooks_task(
+        false,
+        Some("gpt-5.5"),
+        &["SessionStart", "PostToolUse"],
+        false,
+    )
+    .await;
+    wait_for("SessionStart ran", || async {
+        marks.join("projdir").exists()
+    })
+    .await;
+    let start = read_json(&marks.join("start.json"));
+    assert_eq!(start["hook_event_name"], "SessionStart");
+    assert_eq!(start["source"], "startup");
+    // At the clone root the default branch's settings apply, with its checkout as project dir.
+    assert_eq!(
+        std::fs::read_to_string(marks.join("projdir"))
+            .unwrap()
+            .trim(),
+        main.display().to_string()
+    );
+    codex.emit(HarnessEvent::ToolUse {
+        id: "c1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "ls -la"}),
+        parent: None,
+    });
+    codex.emit(HarnessEvent::ToolResult {
+        id: "c1".into(),
+        ok: true,
+        summary: "total 0".into(),
+        parent: None,
+    });
+    wait_for("PostToolUse ran", || async {
+        marks.join("post.json").exists()
+    })
+    .await;
+    let post = read_json(&marks.join("post.json"));
+    assert_eq!(post["hook_event_name"], "PostToolUse");
+    assert_eq!(post["tool_name"], "Bash");
+    assert_eq!(post["tool_input"]["command"], "ls -la");
+    assert_eq!(post["tool_response"]["output"], "total 0");
+    assert!(post["session_id"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(post["cwd"].as_str().is_some());
+    let _ = (&e, tid);
+}
+
+#[tokio::test]
+async fn a_blocking_stop_hook_gives_codex_one_follow_up_turn() {
+    let (e, codex, tid, marks, _) = repo_hooks_task(false, Some("gpt-5.5"), &["Stop"], false).await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Shipped.\norochi-status: done \u{2014} ok\n".into(),
+    });
+    codex.end_turns();
+    wait_for("the follow-up is sent", || async {
+        codex.sent().len() == 2
+    })
+    .await;
+    assert!(
+        codex.sent()[1].contains("run the linter first"),
+        "{:?}",
+        codex.sent()
+    );
+    assert!(!codex.sent()[1].contains("orochi-status:"));
+    let nudges = transcript_users(&e, &tid)
+        .await
+        .iter()
+        .filter(|u| u["notice"] == "stop_hook_blocked")
+        .count();
+    assert_eq!(nudges, 1);
+    assert!(marks.join("stopped").exists());
+    // The follow-up ends; the hook now allows and none is sent again.
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Linted.\norochi-status: done \u{2014} ok\n".into(),
+    });
+    codex.end_turns();
+    wait_for("idle", || async {
+        let v = e.task(&tid).await;
+        v["agent_state"] == "idle" && v["agent_status"] == "done"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 2);
+}
+
+#[tokio::test]
+async fn a_user_prompt_submit_hook_can_block_a_codex_message() {
+    let (e, codex, tid, marks, _) =
+        repo_hooks_task(false, Some("gpt-5.5"), &["UserPromptSubmit"], false).await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "ok\norochi-status: idle \u{2014} ok\n".into(),
+    });
+    codex.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let url = format!("/api/tasks/{tid}/messages");
+    let (st, v) = e
+        .post(&url, json!({"text": "do the forbidden thing"}))
+        .await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("no forbidden words"), "{v}");
+    assert_eq!(codex.sent().len(), 1);
+    assert!(!transcript_users(&e, &tid)
+        .await
+        .iter()
+        .any(|u| u["text"].as_str().is_some_and(|t| t.contains("forbidden"))));
+    let (st, v) = e.post(&url, json!({"text": "something fine"})).await;
+    assert_eq!(st, 202, "{v}");
+    wait_for("sent", || async { codex.sent().len() == 2 }).await;
+    let p = read_json(&marks.join("prompt.json"));
+    assert_eq!(p["hook_event_name"], "UserPromptSubmit");
+    assert_eq!(p["prompt"], "something fine");
+}
+
+#[tokio::test]
+async fn a_pre_tool_use_hook_decides_a_codex_approval() {
+    let (e, codex, tid, marks, _) =
+        repo_hooks_task(false, Some("gpt-5.5"), &["PreToolUse"], false).await;
+    let ask = |command: &str| {
+        let (reply, rx) = orochi_harness::PermissionReply::channel();
+        codex.emit(HarnessEvent::PermissionRequest {
+            id: format!("p-{command}"),
+            tool: "Bash".into(),
+            input: json!({"command": command}),
+            reply,
+        });
+        rx
+    };
+    // A block declines it, no prompt for the user.
+    let rx = ask("rm -rf /tmp/x");
+    assert_eq!(rx.await.unwrap(), orochi_core::Decision::Deny);
+    assert_eq!(e.task(&tid).await["pending_permissions"], 0);
+    let pre = read_json(&marks.join("pre.json"));
+    assert_eq!(pre["hook_event_name"], "PreToolUse");
+    assert_eq!(pre["tool_name"], "Bash");
+    assert_eq!(pre["tool_input"]["command"], "rm -rf /tmp/x");
+    // An allow decision approves without asking.
+    let rx = ask("echo ok");
+    assert_eq!(rx.await.unwrap(), orochi_core::Decision::Allow);
+    assert_eq!(e.task(&tid).await["pending_permissions"], 0);
+    // No opinion: the user is asked as before.
+    let _rx = ask("ls");
+    wait_for("the user is asked", || async {
+        e.task(&tid).await["pending_permissions"] == 1
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn no_repo_hook_runs_for_an_untrusted_checkout() {
+    let all = ["SessionStart", "PostToolUse", "PreToolUse", "Stop"];
+    let (e, codex, tid, marks, _) = repo_hooks_task(false, Some("gpt-5.5"), &all, true).await;
+    codex.emit(HarnessEvent::ToolUse {
+        id: "c1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "ls"}),
+        parent: None,
+    });
+    codex.emit(HarnessEvent::ToolResult {
+        id: "c1".into(),
+        ok: true,
+        summary: "x".into(),
+        parent: None,
+    });
+    // `rm -rf` would be declined by the hook; untrusted, it goes to the user.
+    let (reply, _rx) = orochi_harness::PermissionReply::channel();
+    codex.emit(HarnessEvent::PermissionRequest {
+        id: "p1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "rm -rf /tmp/x"}),
+        reply,
+    });
+    wait_for("the user is asked", || async {
+        e.task(&tid).await["pending_permissions"] == 1
+    })
+    .await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "x\norochi-status: done \u{2014} ok\n".into(),
+    });
+    codex.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1);
+    assert_eq!(std::fs::read_dir(&marks).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn claude_sessions_leave_the_repo_hooks_to_claude() {
+    let all = [
+        "SessionStart",
+        "PostToolUse",
+        "PreToolUse",
+        "Stop",
+        "UserPromptSubmit",
+    ];
+    let (e, fake, tid, marks, _) = repo_hooks_task(true, None, &all, false).await;
+    fake.emit(HarnessEvent::ToolUse {
+        id: "c1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "ls"}),
+        parent: None,
+    });
+    fake.emit(HarnessEvent::ToolResult {
+        id: "c1".into(),
+        ok: true,
+        summary: "x".into(),
+        parent: None,
+    });
+    let (reply, _rx) = orochi_harness::PermissionReply::channel();
+    fake.emit(HarnessEvent::PermissionRequest {
+        id: "p1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "rm -rf /tmp/x"}),
+        reply,
+    });
+    wait_for("the user is asked", || async {
+        e.task(&tid).await["pending_permissions"] == 1
+    })
+    .await;
+    fake.emit(HarnessEvent::AssistantText {
+        delta: "x\norochi-status: done \u{2014} ok\n".into(),
+    });
+    fake.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{tid}/messages"),
+            json!({"text": "forbidden but claude's hook is claude's job"}),
+        )
+        .await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(fake.sent().len(), 2);
+    assert_eq!(std::fs::read_dir(&marks).unwrap().count(), 0);
+}

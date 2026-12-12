@@ -13,6 +13,7 @@ export const NOTICE_LABELS: Record<Notice, string> = {
   restarted: 'orochi restarted: asked the agent to continue',
   restart_stopped_work: 'orochi restarted: told the agent which subagents / background jobs it stopped',
   status_line_missing: 'orochi asked the agent for its status line',
+  stop_hook_blocked: 'A Stop hook of the repo asked the agent to continue',
 };
 
 /** The label of a notice, or a generic one for a kind this client does not know yet. */

@@ -113,9 +113,12 @@ pub fn decide(
     match turn_end::check(&turn_end::FinalReply {
         text: Some(&text),
         set_status_called,
+        repo_stop_block: None,
     }) {
         Verdict::Allow => None,
-        Verdict::Nudge(reason) => Some(json!({"decision": "block", "reason": reason}).to_string()),
+        Verdict::Nudge(reason) => {
+            Some(json!({"decision": "block", "reason": reason.as_ref()}).to_string())
+        }
     }
 }
 
