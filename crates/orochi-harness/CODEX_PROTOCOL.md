@@ -67,6 +67,10 @@ when the text starts with `/<skill name>`.
   (never `cancel`, which would end the turn).
 - `add_dirs` become `read` entries of the permission profile (the workspace sandbox reads everywhere anyway); `token_file` selects the token the orochi MCP server reads. `edit_protected_paths`, `untrusted_workspace` and the config's `protected_paths` are described under "Security" below.
 
+## Command auto-approval (`manual`, `acceptEdits`)
+
+To prompt about as often as claude's default mode, the adapter answers `item/commandExecution/requestApproval` itself (`accept`, or `decline` for a deny rule; no `PermissionRequest`, the `item/started` tool call still shows) when it carries no escalation (`additionalPermissions`, `networkApprovalContext`, `sandbox_permissions`, any `reason`) and either every `;` `&&` `||` `|` newline segment of the unwrapped `bash -lc` script is a read-only allowlist command (`codex/readonly.rs`; unparseable or unknown means ask) or it matches an `allow` `Bash(...)` rule of the user's claude settings (project settings only in a trusted checkout) with no `deny`/`ask` match (`codex/cmdpolicy.rs`). Policy and rationale: `docs/decisions.md`. Fixtures: `approval_readonly.jsonl` (derived from `approval_command.jsonl`).
+
 ## Security
 
 Verified against 0.177.1 with throwaway `CODEX_HOME`s (the app-server writes to the user's config, see below).

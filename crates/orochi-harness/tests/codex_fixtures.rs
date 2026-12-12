@@ -33,8 +33,20 @@ struct Run {
 }
 
 fn replay(name: &str, cwd: &str, auto_accept_edits: bool) -> Run {
+    replay_with(name, cwd, auto_accept_edits, None)
+}
+
+fn replay_with(
+    name: &str,
+    cwd: &str,
+    auto_accept_edits: bool,
+    policy: Option<orochi_harness::codex::cmdpolicy::CommandPolicy>,
+) -> Run {
     let turns = Arc::new(Mutex::new(TurnState::default()));
     let mut tr = Translator::new(cwd.into(), auto_accept_edits, turns.clone());
+    if let Some(p) = policy {
+        tr = tr.with_command_policy(p);
+    }
     let mut run = Run {
         events: vec![],
         responses: vec![],
@@ -134,6 +146,105 @@ async fn command_approval_waits_for_the_decision() {
     assert_eq!(rx.await.unwrap(), Decision::Allow);
     assert_eq!(kind.response(Decision::Allow)["decision"], "accept");
     assert_eq!(kind.response(Decision::Deny)["decision"], "decline");
+}
+
+fn policy(dir: &std::path::Path) -> orochi_harness::codex::cmdpolicy::CommandPolicy {
+    orochi_harness::codex::cmdpolicy::CommandPolicy {
+        user_dir: dir.to_path_buf(),
+        trusted: true,
+    }
+}
+
+#[test]
+fn a_read_only_command_approval_is_answered_without_a_prompt() {
+    let d = tempfile::tempdir().unwrap();
+    let r = replay_with(
+        "approval_readonly",
+        "/work/proj",
+        false,
+        Some(policy(d.path())),
+    );
+    let s = shape(&r.events);
+    assert_eq!(
+        s[0], "use:Bash:exec",
+        "the call still shows in the transcript"
+    );
+    assert!(!s.iter().any(|l| l.starts_with("perm:")), "{s:?}");
+    assert!(r.awaits.is_empty());
+    assert_eq!(r.responses.len(), 1);
+    assert_eq!(r.responses[0].0, 0);
+    assert_eq!(r.responses[0].1["decision"], "accept");
+}
+
+#[test]
+fn a_write_command_still_prompts_with_the_policy_on() {
+    let d = tempfile::tempdir().unwrap();
+    let r = replay_with(
+        "approval_command",
+        "/work/proj",
+        false,
+        Some(policy(d.path())),
+    );
+    assert_eq!(shape(&r.events)[1], "perm:Bash");
+    assert!(r.responses.is_empty());
+    assert_eq!(r.awaits.len(), 1);
+}
+
+#[test]
+fn a_read_only_command_that_asks_for_more_than_the_sandbox_still_prompts() {
+    let d = tempfile::tempdir().unwrap();
+    let escalate = |key: &str, val: &str| {
+        let t = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/codex/approval_readonly.jsonl"),
+        )
+        .unwrap()
+        .replace(
+            "\"commandActions\"",
+            &format!("\"{key}\":{val},\"commandActions\""),
+        );
+        let turns = Arc::new(Mutex::new(TurnState::default()));
+        let mut tr = Translator::new("/work/proj".into(), false, turns)
+            .with_command_policy(policy(d.path()));
+        let mut prompted = false;
+        for l in t.lines() {
+            let e: Value = serde_json::from_str(l).unwrap();
+            if e["dir"] != "in" {
+                continue;
+            }
+            for o in tr.handle(&e["msg"]) {
+                if matches!(o, Out::Await { .. }) {
+                    prompted = true;
+                }
+            }
+        }
+        prompted
+    };
+    assert!(escalate("reason", "\"needs network\""));
+    assert!(escalate(
+        "additionalPermissions",
+        "{\"network\":{\"enabled\":true}}"
+    ));
+    assert!(escalate("networkApprovalContext", "{\"host\":\"x\"}"));
+    assert!(!escalate("reason", "null"));
+}
+
+#[test]
+fn a_deny_rule_declines_without_a_prompt() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("settings.json"),
+        r#"{"permissions":{"deny":["Bash(git status:*)"]}}"#,
+    )
+    .unwrap();
+    let r = replay_with(
+        "approval_readonly",
+        "/work/proj",
+        false,
+        Some(policy(d.path())),
+    );
+    assert!(r.awaits.is_empty());
+    assert_eq!(r.responses[0].1["decision"], "decline");
 }
 
 #[test]

@@ -14,6 +14,9 @@ pub struct PermissionProfile {
     /// Answer `item/fileChange/requestApproval` for paths inside the session's cwd with
     /// "accept" instead of asking.
     pub auto_accept_edits: bool,
+    /// Answer `item/commandExecution/requestApproval` without asking when the command is
+    /// read-only or the user's Claude `Bash` allow rules cover it (see `cmdpolicy`).
+    pub auto_commands: bool,
 }
 
 /// Map `SessionSpec::permission_mode` to a [`PermissionProfile`]. `plan` (and any unknown
@@ -24,6 +27,7 @@ pub fn permission_profile(mode: &str) -> Result<PermissionProfile> {
         sandbox,
         reviewer,
         auto_accept_edits,
+        auto_commands: matches!(mode, "manual" | "default" | "acceptEdits"),
     };
     match mode {
         // `untrusted` asks before anything but known-safe reads; `on-request` would let the
@@ -73,6 +77,20 @@ mod tests {
             t("bypassPermissions"),
             ("never", "danger-full-access", "user", false)
         );
+    }
+
+    #[test]
+    fn only_manual_and_accept_edits_auto_approve_safe_commands() {
+        for (m, want) in [
+            ("manual", true),
+            ("default", true),
+            ("acceptEdits", true),
+            ("auto", false),
+            ("dontAsk", false),
+            ("bypassPermissions", false),
+        ] {
+            assert_eq!(permission_profile(m).unwrap().auto_commands, want, "{m}");
+        }
     }
 
     #[test]
