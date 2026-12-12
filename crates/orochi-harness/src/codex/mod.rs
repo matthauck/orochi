@@ -403,6 +403,13 @@ impl CodexAdapter {
         let names: Vec<String> = s.skills.iter().map(|(n, _)| n.clone()).collect();
         let mut slash_commands = vec!["compact".to_string()];
         slash_commands.extend(names.iter().filter(|n| *n != "compact").cloned());
+        // Best effort too: the usage windows, so the display is not empty until Codex's first
+        // `account/rateLimits/updated` (which only follows a turn).
+        if let Ok(r) = s.request("account/rateLimits/read", json!({})).await {
+            if let Some(l) = rate_limits(&r["rateLimits"]) {
+                let _ = s.tx.send(HarnessEvent::RateLimits(l));
+            }
+        }
         let _ = s.tx.send(HarnessEvent::Init {
             harness_id: id,
             model: resp["model"].as_str().map(String::from),

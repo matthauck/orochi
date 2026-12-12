@@ -1,6 +1,6 @@
 use crate::util::*;
 use crate::{Result, Store};
-use orochi_core::{PlanLimits, SessionId, Usage};
+use orochi_core::{PlanLimits, SessionId, Usage, Vendor};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, Sqlite, Transaction};
 
@@ -26,6 +26,10 @@ pub struct UsageReport {
     /// The subscription limit windows claude last reported; absent until it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<PlanLimits>,
+    /// The same for the other vendors, keyed by `Vendor`'s wire name (`open_ai`: codex's
+    /// windows); only vendors that have reported.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub vendor_limits: std::collections::BTreeMap<String, PlanLimits>,
 }
 
 impl Store {
@@ -68,6 +72,48 @@ impl Store {
             .await?;
         row.map(|r| parse_json(&r.try_get::<String, _>("json")?))
             .transpose()
+    }
+
+    /// The limits snapshot of `vendor` (Anthropic's is [`Store::plan_limits`]).
+    pub async fn plan_limits_for(&self, vendor: Vendor) -> Result<Option<PlanLimits>> {
+        if vendor == Vendor::Anthropic {
+            return self.plan_limits().await;
+        }
+        let row = sqlx::query("SELECT json FROM plan_limits_vendor WHERE vendor = ?")
+            .bind(vendor_key(vendor))
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| parse_json(&r.try_get::<String, _>("json")?))
+            .transpose()
+    }
+
+    pub async fn set_plan_limits_for(&self, vendor: Vendor, l: &PlanLimits) -> Result<()> {
+        if vendor == Vendor::Anthropic {
+            return self.set_plan_limits(l).await;
+        }
+        sqlx::query(
+            "INSERT INTO plan_limits_vendor (vendor, json) VALUES (?1, ?2)
+             ON CONFLICT(vendor) DO UPDATE SET json = excluded.json",
+        )
+        .bind(vendor_key(vendor))
+        .bind(serde_json::to_string(l).map_err(|e| crate::StoreError::Corrupt(e.to_string()))?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn vendor_limits(&self) -> Result<std::collections::BTreeMap<String, PlanLimits>> {
+        let rows = sqlx::query("SELECT vendor, json FROM plan_limits_vendor")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("vendor")?,
+                    parse_json(&r.try_get::<String, _>("json")?)?,
+                ))
+            })
+            .collect()
     }
 
     pub async fn set_plan_limits(&self, l: &PlanLimits) -> Result<()> {
@@ -118,6 +164,15 @@ impl Store {
             days,
             total: usage_from_row(&t)?,
             limits: self.plan_limits().await?,
+            vendor_limits: self.vendor_limits().await?,
         })
     }
+}
+
+/// `Vendor`'s wire name (`open_ai`).
+fn vendor_key(v: Vendor) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
 }

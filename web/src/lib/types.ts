@@ -708,12 +708,16 @@ export interface LimitWindow {
   utilization: number;
   resets_at: string;
   status: string;
+  /** Length of the window in minutes, when the vendor reports it (codex does). */
+  duration_mins?: number | null;
 }
 
 /** Subscription (Pro/Max) usage windows; account-wide (docs/api.md). */
 export interface PlanLimits {
   five_hour: LimitWindow | null;
   seven_day: LimitWindow | null;
+  /** Windows beyond the two slots, each with its own `duration_mins` (codex: all of them). */
+  windows?: LimitWindow[];
   using_overage: boolean;
   updated_at: string;
 }
@@ -723,6 +727,8 @@ export interface UsageResponse {
   total: Usage;
   /** Omitted until claude has reported limits. */
   limits?: PlanLimits;
+  /** Other vendors' limits, keyed by vendor (`open_ai`: codex); only those that have reported. */
+  vendor_limits?: Partial<Record<import('./taskSettings').Vendor, PlanLimits>>;
 }
 
 // ---------- M2: line comments (docs/api-m2.md) ----------
@@ -852,7 +858,7 @@ export type OrochiEvent =
   | { type: 'drain_status'; status: DrainStatus }
   | { type: 'claude_auth'; status: ClaudeAuthStatus }
   | { type: 'key_status'; key: KeyStatus }
-  | { type: 'plan_limits'; limits: PlanLimits }
+  | { type: 'plan_limits'; limits: PlanLimits; vendor?: import('./taskSettings').Vendor }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }
   | { type: 'repo_removed'; repo_id: string }

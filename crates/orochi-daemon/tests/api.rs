@@ -7960,8 +7960,10 @@ async fn usage_limit_schedules_auto_resume_and_a_message_cancels_it() {
                     utilization: 1.0,
                     resets_at: now + chrono::Duration::hours(3),
                     status: "rejected".into(),
+                    duration_mins: None,
                 }),
                 seven_day: None,
+                windows: vec![],
                 using_overage: false,
                 updated_at: now,
             }),
@@ -8055,8 +8057,10 @@ async fn overage_pauses_the_turn_until_a_typed_message_allows_it() {
                 utilization: 1.0,
                 resets_at: reset,
                 status: "rejected".into(),
+                duration_mins: None,
             }),
             seven_day: None,
+            windows: vec![],
             using_overage: true,
             updated_at: now,
         })
@@ -8514,6 +8518,70 @@ async fn an_agent_hands_work_to_codex_with_spawn_task() {
     // The parent's (claude) prompt keeps its own wording.
     let claude_prompt = e.fake.specs().remove(0).append_system_prompt.unwrap();
     assert!(claude_prompt.contains("EnterWorktree") && claude_prompt.contains("TodoWrite"));
+}
+
+/// Limits are kept per vendor: codex's windows (each with its real length) are served apart
+/// from claude's, and a codex usage limit schedules the resume of the codex task only.
+#[tokio::test]
+async fn codex_usage_limit_and_windows_are_kept_apart_from_claudes() {
+    use orochi_core::{LimitWindow, PlanLimits, Usage};
+    let now = orochi_core::now();
+    let win = |u: f64, mins: u64, status: &str| LimitWindow {
+        utilization: u,
+        resets_at: now + chrono::Duration::hours(2),
+        status: status.into(),
+        duration_mins: Some(mins),
+    };
+    let codex = FakeHarness::scripted(vec![vec![
+        HarnessEvent::RateLimits(PlanLimits {
+            five_hour: None,
+            seven_day: None,
+            windows: vec![win(1.0, 300, "rejected"), win(0.4, 43200, "allowed")],
+            using_overage: false,
+            updated_at: now,
+        }),
+        HarnessEvent::UsageLimit { resets_at: None },
+        HarnessEvent::Error {
+            message: "You've hit your usage limit".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "error".into(),
+            usage: Usage::default(),
+        },
+    ]]);
+    let e = setup().await;
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    // A claude task first: it reports nothing and must stay unaffected.
+    let claude = e.new_task(&rid, "claude work").await;
+    let cid = claude["id"].as_str().unwrap().to_string();
+    e.wait_turns(&cid, 1).await;
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "gpt work", "model": "gpt-5.5"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let xid = t["id"].as_str().unwrap().to_string();
+    wait_for("the codex limit resume", || async {
+        e.task(&xid).await["limit_resume_at"].is_string()
+    })
+    .await;
+    let (_, u) = e.get("/api/usage").await;
+    assert!(u.get("limits").is_none(), "claude has none: {u}");
+    let w = &u["vendor_limits"]["open_ai"]["windows"];
+    assert_eq!(w[0]["duration_mins"], 300, "{u}");
+    assert_eq!(w[1]["duration_mins"], 43200, "{u}");
+    assert!(e.task(&cid).await.get("limit_resume_at").is_none());
+    // Their windows block only codex's side.
+    assert!(e
+        .store
+        .plan_limits_for(orochi_core::Vendor::Anthropic)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

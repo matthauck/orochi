@@ -1,6 +1,7 @@
 // Pure helpers for the subscription-limit gauge (UsageResponse.limits, docs/api.md).
 
 import type { LimitWindow, PlanLimits, UsageResponse } from './types';
+import type { Vendor } from './taskSettings';
 import { ERR_PCT, WARN_PCT, formatCost, type ContextLevel } from './usage';
 
 export interface WindowView {
@@ -22,6 +23,42 @@ export function windowView(w: LimitWindow | null | undefined, nowMs: number): Wi
   return { pct, level, reset, resetsAt };
 }
 
+/** Whose limits a task shows: codex tasks their own windows, everything else claude's. */
+export function limitsFor(u: UsageResponse | null | undefined, vendor?: Vendor | null): PlanLimits | undefined {
+  return vendor === 'open_ai' ? u?.vendor_limits?.open_ai : u?.limits;
+}
+
+/** A window's length as a label: `5h`, `weekly`, `monthly`, else `Nd` / `Nh` / `Nm`. */
+export function durationLabel(mins: number): string {
+  if (mins === 300) return '5h';
+  if (mins === 7 * 1440) return 'weekly';
+  if (mins >= 28 * 1440 && mins <= 31 * 1440) return 'monthly';
+  if (mins % 1440 === 0) return `${mins / 1440}d`;
+  if (mins % 60 === 0) return `${mins / 60}h`;
+  return `${mins}m`;
+}
+
+export interface NamedWindow {
+  /** Row label in the panel. */
+  label: string;
+  /** Hover-line label. */
+  name: string;
+  w: LimitWindow;
+}
+
+/** Every reported window, shortest first: claude's two slots, or codex's windows labelled by their length. */
+export function limitWindows(l: PlanLimits | null | undefined): NamedWindow[] {
+  const out: NamedWindow[] = [];
+  if (l?.five_hour) out.push({ label: '5-hour session', name: '5-hour window', w: l.five_hour });
+  if (l?.seven_day) out.push({ label: 'Week', name: 'Weekly window', w: l.seven_day });
+  for (const w of [...(l?.windows ?? [])].sort((a, b) => (a.duration_mins ?? Infinity) - (b.duration_mins ?? Infinity))) {
+    const d = w.duration_mins ? durationLabel(w.duration_mins) : null;
+    const text = d === '5h' ? '5-hour' : d === 'weekly' ? 'Weekly' : d === 'monthly' ? 'Monthly' : d ? `${d} window` : 'Usage';
+    out.push({ label: d === '5h' ? '5-hour session' : text, name: d === '5h' || d === 'weekly' || d === 'monthly' ? `${text} window` : text, w });
+  }
+  return out;
+}
+
 /** "2h 05m", "45m", "3d 4h", "<1m"; "now" once past. */
 export function formatUntil(targetMs: number, nowMs: number): string {
   const mins = Math.floor((targetMs - nowMs) / 60_000);
@@ -41,7 +78,7 @@ export function formatUntil(targetMs: number, nowMs: number): string {
  */
 export function usingCredits(l: PlanLimits | null | undefined, nowMs: number): boolean {
   if (!l?.using_overage) return false;
-  return ![l.five_hour, l.seven_day].some((w) => windowView(w, nowMs)?.reset);
+  return !limitWindows(l).some(({ w }) => windowView(w, nowMs)?.reset);
 }
 
 export const CREDITS_NOTE = 'Plan limit reached: using extra-usage credits';
@@ -64,12 +101,12 @@ function costNote(u: UsageResponse, nowMs: number, taskCost: number | undefined)
   return `API-equivalent cost: ${taskCost ? `${formatCost(taskCost)} this task, ` : ''}${today}`;
 }
 
-/** Multi-line hover text: both windows, then the API-equivalent cost (this task, today). */
-export function limitsTitle(u: UsageResponse | null, nowMs: number, taskCost?: number): string {
-  const l: PlanLimits | undefined = u?.limits;
-  const lines = [line('5-hour window', l?.five_hour, nowMs), line('Weekly window', l?.seven_day, nowMs)].filter(
-    (s): s is string => s != null,
-  );
+/** Multi-line hover text: every window, then the API-equivalent cost (this task, today). */
+export function limitsTitle(u: UsageResponse | null, nowMs: number, taskCost?: number, vendor?: Vendor | null): string {
+  const l = limitsFor(u, vendor);
+  const lines = limitWindows(l)
+    .map(({ name, w }) => line(name, w, nowMs))
+    .filter((s): s is string => s != null);
   if (usingCredits(l, nowMs)) lines.push(CREDITS_NOTE);
   if (u) lines.push(costNote(u, nowMs, taskCost));
   return lines.join('\n');
@@ -89,10 +126,11 @@ export function limitsDetail(
   u: UsageResponse | null,
   nowMs: number,
   taskCost?: number,
+  vendor?: Vendor | null,
 ): { rows: LimitRow[]; notes: string[]; credits: boolean } {
-  const l = u?.limits;
+  const l = limitsFor(u, vendor);
   const rows: LimitRow[] = [];
-  for (const [label, w] of [['5-hour session', l?.five_hour], ['Week', l?.seven_day]] as const) {
+  for (const { label, w } of limitWindows(l)) {
     const view = windowView(w, nowMs);
     if (!view) continue;
     const d = new Date(view.resetsAt);
@@ -108,8 +146,7 @@ export function limitsDetail(
 /** The latest future reset among windows claude reports exhausted (`rejected` or full), else null. Mirrors `PlanLimits::blocked_until`. */
 export function blockedUntil(l: PlanLimits | null | undefined, nowMs: number): number | null {
   let best: number | null = null;
-  for (const w of [l?.five_hour, l?.seven_day]) {
-    if (!w) continue;
+  for (const { w } of limitWindows(l)) {
     const t = Date.parse(w.resets_at);
     if (Number.isFinite(t) && t > nowMs && (w.status === 'rejected' || w.utilization >= 1) && (best === null || t > best)) best = t;
   }

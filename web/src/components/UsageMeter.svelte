@@ -2,16 +2,18 @@
   import { store } from '../lib/app.svelte';
   import type { TaskUsage } from '../lib/types';
   import { contextLabel, contextLevel, contextTitle, costTitle, formatCost } from '../lib/usage';
+  import { limitWindows, limitsFor } from '../lib/limits';
+  import type { Vendor } from '../lib/taskSettings';
   import LimitsGauge from './LimitsGauge.svelte';
 
-  let { usage }: { usage: TaskUsage | undefined } = $props();
+  let { usage, vendor }: { usage: TaskUsage | undefined; vendor?: Vendor | null } = $props();
   const label = $derived(contextLabel(usage));
   const level = $derived(contextLevel(usage?.context_pct));
   const fill = $derived(Math.max(0, Math.min(100, usage?.context_pct ?? 0)));
   const spent = $derived(usage && usage.cost_usd > 0);
   // On a subscription the plan's limit rings go where the dollars would (the dollars are an
   // API-equivalent figure there, so they move into the hover); without limits data, show dollars.
-  const plan = $derived(!!(store.usage?.limits?.five_hour || store.usage?.limits?.seven_day));
+  const plan = $derived(limitWindows(limitsFor(store.usage, vendor)).length > 0);
 </script>
 
 {#if plan || (usage && (label || spent))}
@@ -25,7 +27,7 @@
       </span>
     {/if}
     {#if plan}
-      <LimitsGauge taskCost={usage?.cost_usd} />
+      <LimitsGauge taskCost={usage?.cost_usd} {vendor} />
     {:else if usage && spent}
       <span class="cost" title={costTitle(usage)}>{formatCost(usage.cost_usd)}</span>
     {/if}

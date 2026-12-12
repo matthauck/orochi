@@ -746,6 +746,7 @@ fn rate_limits(v: &Value) -> Option<orochi_core::PlanLimits> {
             utilization: w["utilization"].as_f64()?.clamp(0.0, 1.0),
             resets_at: Timestamp::from_timestamp(w["resetsAt"].as_i64()?, 0)?,
             status: w["status"].as_str().unwrap_or("allowed").to_string(),
+            duration_mins: None,
         })
     };
     let (five_hour, seven_day) = (window("five_hour"), window("seven_day"));
@@ -755,6 +756,7 @@ fn rate_limits(v: &Value) -> Option<orochi_core::PlanLimits> {
     Some(PlanLimits {
         five_hour,
         seven_day,
+        windows: vec![],
         using_overage: info["isUsingOverage"].as_bool().unwrap_or(false),
         updated_at: orochi_core::now(),
     })

@@ -56,6 +56,8 @@ pub enum Msg {
         texts: Vec<String>,
     },
     Options(serde_json::Value),
+    /// `GET /api/usage`.
+    Usage(serde_json::Value),
     Failure(String),
     /// The daemon rejected our session token (HTTP 401). `term::run` may exit to reconnect;
     /// otherwise the accompanying `Failure` / `Conn::Down` shows the error.
@@ -194,6 +196,8 @@ pub enum Effect {
     },
     /// Fetch `GET /api/options` once.
     LoadOptions,
+    /// Fetch `GET /api/usage` (the plan-limit windows) once.
+    LoadUsage,
     /// Write an OSC 9 desktop notification to the terminal.
     DesktopNotify {
         title: String,
@@ -292,8 +296,24 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
             if m.options.is_none() {
                 fx.push(Effect::LoadOptions);
             }
+            if !std::mem::replace(&mut m.usage_requested, true) {
+                fx.push(Effect::LoadUsage);
+            }
         }
         Msg::Options(v) => m.options = Some(v),
+        Msg::Usage(v) => {
+            // A `plan_limits` event that arrived first is newer than this read: keep it.
+            let mut put = |vendor, l: Option<&serde_json::Value>| {
+                if let Some(l) = l.and_then(|l| serde_json::from_value(l.clone()).ok()) {
+                    m.limits.entry(vendor).or_insert(l);
+                }
+            };
+            put(orochi_core::Vendor::Anthropic, v.get("limits"));
+            put(
+                orochi_core::Vendor::OpenAi,
+                v.pointer("/vendor_limits/open_ai"),
+            );
+        }
         Msg::InboxLoaded(items) => {
             m.inbox = items;
             m.clamp_cursor();
@@ -760,8 +780,10 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         | Event::TurnSnapshotted { .. }
         | Event::DrainStatus { .. }
         | Event::ClaudeAuth { .. }
-        | Event::KeyStatus { .. }
-        | Event::PlanLimits { .. } => {}
+        | Event::KeyStatus { .. } => {}
+        Event::PlanLimits { limits, vendor } => {
+            m.limits.insert(vendor, limits.clone());
+        }
     }
 }
 

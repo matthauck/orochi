@@ -386,6 +386,7 @@ impl AppState {
         let runner = Runner {
             state: self.clone(),
             handle: handle.clone(),
+            vendor: crate::tasks::harness_vendor(&session.harness),
             cur: None,
             dirty: false,
             think_started: None,
@@ -602,7 +603,8 @@ impl AppState {
     /// A message typed while the plan reports extra-usage credits in use is the go-ahead to
     /// spend them (`pause_on_overage`): the task's next turn is not paused.
     async fn note_overage_consent(&self, task_id: &TaskId) {
-        if matches!(self.store.plan_limits().await, Ok(Some(l)) if l.using_overage) {
+        let vendor = self.task_vendor_now(task_id).await;
+        if matches!(self.store.plan_limits_for(vendor).await, Ok(Some(l)) if l.using_overage) {
             lock(&self.overage_consent).insert(task_id.clone());
         }
     }
@@ -1742,6 +1744,8 @@ struct Foreground {
 struct Runner {
     state: Arc<AppState>,
     handle: Arc<SessionHandle>,
+    /// Whose plan limits this session reports and runs under (its harness's vendor).
+    vendor: orochi_core::Vendor,
     /// The assistant message currently streaming.
     cur: Option<TranscriptEntry>,
     dirty: bool,
@@ -2291,14 +2295,16 @@ impl Runner {
                 }
             }
             HarnessEvent::RateLimits(report) => {
-                let mut limits = match self.state.store.plan_limits().await {
+                let vendor = self.vendor;
+                let mut limits = match self.state.store.plan_limits_for(vendor).await {
                     Ok(Some(l)) => l,
                     _ => report.clone(),
                 };
                 limits.merge(&report);
-                match self.state.store.set_plan_limits(&limits).await {
+                match self.state.store.set_plan_limits_for(vendor, &limits).await {
                     Ok(()) => self.state.publish(orochi_core::Event::PlanLimits {
                         limits: limits.clone(),
+                        vendor,
                     }),
                     Err(e) => tracing::warn!(error = %e, "store plan limits failed"),
                 }

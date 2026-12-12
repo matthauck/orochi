@@ -473,6 +473,10 @@ pub struct Model {
     pub overlay: Option<Overlay>,
     /// `GET /api/options` (allowed modes / efforts / suggested models / defaults).
     pub options: Option<serde_json::Value>,
+    /// Plan-limit windows per vendor (`GET /api/usage`, then `plan_limits` events).
+    pub limits: std::collections::HashMap<orochi_core::Vendor, orochi_core::PlanLimits>,
+    /// `GET /api/usage` was asked for.
+    pub usage_requested: bool,
     pub bindings: Vec<Binding>,
     pub matcher: SequenceMatcher,
     pub pending_ticks: u32,
@@ -519,6 +523,8 @@ impl Model {
             screen: Screen::List,
             overlay: None,
             options: None,
+            limits: Default::default(),
+            usage_requested: false,
             matcher: SequenceMatcher::new(bindings.clone()),
             bindings,
             pending_ticks: 0,

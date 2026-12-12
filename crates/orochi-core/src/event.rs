@@ -158,7 +158,14 @@ pub enum Event {
     /// The account's subscription limit windows changed (`GET /api/usage` `limits`).
     PlanLimits {
         limits: crate::PlanLimits,
+        /// Whose limits: claude's (`anthropic`, absent on older daemons) or codex's (`open_ai`).
+        #[serde(default = "anthropic")]
+        vendor: crate::Vendor,
     },
+}
+
+fn anthropic() -> crate::Vendor {
+    crate::Vendor::Anthropic
 }
 
 /// Task plus derived status, as served by `GET /api/tasks`.

@@ -22,9 +22,9 @@
   import PrTable from './PrTable.svelte';
   import { tick } from 'svelte';
   import { subworkSummary } from '../lib/subwork';
-  import { limitResumeText } from '../lib/limits';
+  import { limitResumeText, limitWindows, limitsFor } from '../lib/limits';
   import { inPlanMode } from '../lib/planmode';
-  import { VENDOR_LABEL, can, capsOf, vendorLock } from '../lib/capabilities';
+  import { VENDOR_LABEL, can, capsOf, vendorLock, vendorOf } from '../lib/capabilities';
   import { copyText } from '../lib/clipboard';
 
   const task = $derived(currentTask());
@@ -84,8 +84,10 @@
     return () => clearInterval(t);
   });
   // Only a Pro/Max subscription has limits to resume after (the daemon has seen them reported).
-  const onPlan = $derived(!!(store.usage?.limits?.five_hour || store.usage?.limits?.seven_day));
-  const limitChip = $derived(task && !task.done_at ? limitResumeText(task.limit_resume_at, store.usage?.limits, limitNow) : null);
+  const taskVendor = $derived(task ? (vendorLock(task) ?? vendorOf(task.model)) : null);
+  const taskLimits = $derived(limitsFor(store.usage, taskVendor));
+  const onPlan = $derived(limitWindows(taskLimits).length > 0);
+  const limitChip = $derived(task && !task.done_at ? limitResumeText(task.limit_resume_at, taskLimits, limitNow) : null);
   /** A running subagent opens its conversation; background jobs alone (nothing to read but their output) are scrolled to. */
   async function showSubWork() {
     if (!task) return;
@@ -200,7 +202,7 @@
                 <i></i><span class="ref">{linkedPr.repo}#{linkedPr.number}</span><span class="go" aria-hidden="true">↗</span>
               </a>
             {/if}
-            <span class="usageWide"><UsageMeter usage={task.usage} /></span>
+            <span class="usageWide"><UsageMeter usage={task.usage} vendor={taskVendor} /></span>
             <div class="actions">
               {#if !task.done_at}
                 {#if task.agent_state === 'running'}
@@ -221,7 +223,7 @@
         <div class="meta">
           {#if hs}<span class="stat" title={hs.detail ?? hs.label}><i class="dot d-{hs.dot}" class:live={hs.live} aria-hidden="true"></i>{hs.label}</span>{/if}
           {#if planning && caps.plan_mode}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
-          <span class="usageNarrow"><UsageMeter usage={task.usage} /></span>
+          <span class="usageNarrow"><UsageMeter usage={task.usage} vendor={taskVendor} /></span>
           {#if subSummary && !task.done_at}<button class="subchip" class:on={!!ui.agent} onclick={showSubWork} title="Running now: {subSummary}. Click to see what they are doing." aria-label="Running now: {subSummary}. Show what they are doing"><i></i>{subSummary}</button>{/if}
           {#if limitChip}<span class="limitchip" title="A usage limit stopped the agent's turn. orochi tells it to continue once the window resets (checked at least every 30 minutes). Sending a message cancels this.">{limitChip}</span>{/if}
           <span>{task.repo_name}</span>

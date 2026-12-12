@@ -1,6 +1,7 @@
 <script lang="ts">
   import { sendMessage, setAutoResume, store } from '../lib/app.svelte';
-  import { limitResumeBarText, limitResumeMs, usingCredits } from '../lib/limits';
+  import { limitResumeBarText, limitResumeMs, limitsFor, usingCredits } from '../lib/limits';
+  import { vendorLock, vendorOf } from '../lib/capabilities';
   import type { TaskView } from '../lib/types';
 
   // A usage limit stopped the turn and orochi will tell the agent to continue: say when, with a
@@ -13,9 +14,10 @@
     const t = setInterval(() => (nowMs = Date.now()), 30_000);
     return () => clearInterval(t);
   });
-  const at = $derived(task.done_at ? null : limitResumeMs(task.limit_resume_at, store.usage?.limits, nowMs));
+  const limits = $derived(limitsFor(store.usage, vendorLock(task) ?? vendorOf(task.model)));
+  const at = $derived(task.done_at ? null : limitResumeMs(task.limit_resume_at, limits, nowMs));
   // The plan's limit is reached and extra-usage credits are on: going on now bills them (`pause_on_overage`).
-  const credits = $derived(usingCredits(store.usage?.limits, nowMs));
+  const credits = $derived(usingCredits(limits, nowMs));
   const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   let busy = $state(false);
   async function act(f: () => Promise<unknown>) {

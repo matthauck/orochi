@@ -49,6 +49,66 @@ pub fn level(pct: f64) -> Tone {
     }
 }
 
+/// A window's length as a label: `5h`, `weekly`, `monthly`, else `Nd` / `Nh` / `Nm`.
+pub fn duration_label(mins: u64) -> String {
+    match mins {
+        300 => "5h".into(),
+        10080 => "weekly".into(),
+        m if (28 * 1440..=31 * 1440).contains(&m) => "monthly".into(),
+        m if m % 1440 == 0 => format!("{}d", m / 1440),
+        m if m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{m}m"),
+    }
+}
+
+/// `2h05m`, `3d4h`, `45m`, `<1m`, `now`.
+fn until(mins: i64) -> String {
+    match mins {
+        m if m < 0 => "now".into(),
+        0 => "<1m".into(),
+        m if m >= 1440 => format!("{}d{}h", m / 1440, m % 1440 / 60),
+        m if m >= 60 => format!("{}h{:02}m", m / 60, m % 60),
+        m => format!("{m}m"),
+    }
+}
+
+/// One chip per reported window, shortest first, like the web gauge: `5h 42% ↻2h05m`,
+/// `weekly 10% ↻3d4h`, `monthly 40% ↻16d12h` (a window past its reset reads 0%). The tone
+/// grades the used share.
+pub fn limit_chips(
+    l: &orochi_core::PlanLimits,
+    now: orochi_core::Timestamp,
+) -> Vec<(String, Tone)> {
+    let slot = |w: &Option<orochi_core::LimitWindow>, label: &str| {
+        w.clone().map(|w| (label.to_string(), 0u64, w))
+    };
+    let mut all: Vec<(String, u64, orochi_core::LimitWindow)> =
+        [slot(&l.five_hour, "5h"), slot(&l.seven_day, "weekly")]
+            .into_iter()
+            .flatten()
+            .collect();
+    for w in &l.windows {
+        let label = w
+            .duration_mins
+            .map(duration_label)
+            .unwrap_or_else(|| "usage".into());
+        all.push((label, w.duration_mins.unwrap_or(u64::MAX), w.clone()));
+    }
+    // Claude's slots keep their order (5h, weekly: both sort first by duration 0 stably);
+    // codex's windows go by length.
+    all.sort_by_key(|(_, d, _)| *d);
+    all.into_iter()
+        .map(|(label, _, w)| {
+            if w.resets_at <= now {
+                return (format!("{label} 0%"), Tone::Dim);
+            }
+            let pct = (w.utilization * 100.0).round().clamp(0.0, 100.0);
+            let mins = (w.resets_at - now).num_minutes();
+            (format!("{label} {pct:.0}% ↻{}", until(mins)), level(pct))
+        })
+        .collect()
+}
+
 /// `ctx 42%` (or the token count when the window is unknown; `~` when it is assumed), with the
 /// tone for its fill. `None` before the first reply.
 pub fn context_chip(u: &TaskUsage) -> Option<(String, Tone)> {
@@ -69,6 +129,40 @@ pub fn context_chip(u: &TaskUsage) -> Option<(String, Tone)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn limit_chips_label_windows_by_length() {
+        use orochi_core::{LimitWindow, PlanLimits};
+        let now = orochi_core::now();
+        let w = |u: f64, mins: u64, in_mins: i64| LimitWindow {
+            utilization: u,
+            resets_at: now + chrono::Duration::minutes(in_mins),
+            status: "allowed".into(),
+            duration_mins: Some(mins),
+        };
+        let l = PlanLimits {
+            five_hour: None,
+            seven_day: None,
+            windows: vec![
+                w(0.4, 43200, 16 * 1440 + 12 * 60),
+                w(0.9, 300, 125),
+                w(0.1, 10080, -5),
+            ],
+            using_overage: false,
+            updated_at: now,
+        };
+        let chips = limit_chips(&l, now);
+        assert_eq!(
+            chips,
+            [
+                ("5h 90% ↻2h05m".to_string(), Tone::Warn),
+                ("weekly 0%".to_string(), Tone::Dim),
+                ("monthly 40% ↻16d12h".to_string(), Tone::Dim),
+            ]
+        );
+        assert_eq!(duration_label(4320), "3d");
+        assert_eq!(duration_label(45), "45m");
+    }
+
     use super::*;
 
     fn usage(tokens: Option<u64>, pct: Option<f64>, cost: f64) -> TaskUsage {
