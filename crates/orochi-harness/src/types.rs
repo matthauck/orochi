@@ -311,8 +311,17 @@ pub enum HarnessEvent {
     },
 }
 
+/// Harness name of the OpenAI Codex backend (`codex app-server`).
+pub const CODEX_HARNESS_NAME: &str = "codex";
+
+pub use orochi_core::HarnessCapabilities;
+
 #[async_trait]
 pub trait Harness: Send + Sync {
+    /// What this backend can do; clients hide the rest. Defaults to the full Claude set.
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities::claude()
+    }
     async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>>;
     async fn resume(&self, spec: SessionSpec, harness_id: &str) -> Result<Box<dyn HarnessSession>>;
 }

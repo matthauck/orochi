@@ -203,6 +203,7 @@ pub(crate) struct ViewRow {
 const VIEW_SQL: &str = "
 SELECT t.*, r.name AS repo_name, s.name AS slot_name,
   (SELECT x.state FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS agent_state,
+  (SELECT x.harness FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS session_harness,
   (SELECT x.state_changed_at FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS state_changed_at,
   (SELECT COUNT(*) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS pending,
   (SELECT MIN(p.requested_at) FROM permissions p WHERE p.task_id=t.id AND p.decision IS NULL) AS oldest_pending,
@@ -352,6 +353,8 @@ fn view_from_row(
                     task.effort.as_deref(),
                 )
             }),
+            harness: r.try_get("session_harness")?,
+            capabilities: None,
             activity: Default::default(),
             starting,
             waiting_on,
@@ -560,6 +563,7 @@ impl Store {
             .transpose()?
             .map(|mut r| {
                 r.view.activity = self.subwork_activity(&r.view.task.id);
+                self.fill_capabilities(&mut r.view);
                 r.view.limit_resume_at = self.limit_resume(&r.view.task.id).map(|(_, at)| at);
                 r.view
             })
@@ -589,6 +593,7 @@ impl Store {
             let (starting, waiting_on) = (self.starting_phase(&id), self.waiting_on(&id));
             let mut v = view_from_row(r, self.settings_config().as_deref(), starting, waiting_on)?;
             v.view.activity = self.subwork_activity(&v.view.task.id);
+            self.fill_capabilities(&mut v.view);
             v.view.limit_resume_at = self.limit_resume(&v.view.task.id).map(|(_, at)| at);
             if filter.turn.is_none_or(|t| t == v.view.turn) {
                 out.push(v);

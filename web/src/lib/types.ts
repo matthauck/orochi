@@ -112,6 +112,9 @@ export interface TaskView {
   waiting_since: string | null;
   /** Running (and recently finished) subagents / background tasks. */
   activity?: SubWorkActivity;
+  /** Harness the task's sessions run under (derived from its model) and what it supports. */
+  harness?: string;
+  capabilities?: import('./taskSettings').HarnessCapabilities;
   /** Set while the first session is being prepared; omitted otherwise (docs/api.md). */
   /** What the running agent is blocked on: `ci` while it waits in the ci_status tool. */
   waiting_on?: 'ci' | null;

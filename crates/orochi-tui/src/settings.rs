@@ -4,7 +4,7 @@
 //! loaded) the constants from `orochi_core::settings` stand in.
 
 use orochi_core::event::TaskView;
-use orochi_core::settings::{EFFORTS, PERMISSION_MODES, SUGGESTED_MODELS};
+use orochi_core::settings::{EFFORTS, PERMISSION_MODES};
 use orochi_core::{Resolved, SettingSource};
 use serde_json::Value;
 
@@ -196,7 +196,12 @@ pub fn choices(field: SettingField, kind: &str, options: Option<&Value>) -> Vec<
                         .filter_map(|x| x.as_str().map(str::to_string))
                         .collect()
                 })
-                .unwrap_or_else(|| SUGGESTED_MODELS.iter().map(|s| s.to_string()).collect());
+                .unwrap_or_else(|| {
+                    orochi_core::models::builtin_models()
+                        .into_iter()
+                        .map(|m| m.id)
+                        .collect()
+                });
             for mdl in listed {
                 out.push(row(&mdl, "alias", Risk::Normal, true));
             }

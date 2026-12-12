@@ -35,6 +35,15 @@ fn valid_harness(h: &str) -> Option<&'static str> {
     HARNESSES.iter().copied().find(|k| *k == h)
 }
 
+/// The vendor a harness name belongs to.
+pub fn harness_vendor(name: &str) -> orochi_core::Vendor {
+    if name == orochi_harness::CODEX_HARNESS_NAME {
+        orochi_core::Vendor::OpenAi
+    } else {
+        orochi_core::Vendor::Anthropic
+    }
+}
+
 fn derive_title(prompt: &str) -> String {
     let line = prompt
         .lines()
@@ -228,44 +237,84 @@ impl AppState {
         Ok(view)
     }
 
-    /// Which harness a new session of `task` uses: the task's own choice, then the repo's
-    /// `.orochi/repo.toml` `default_harness`, then the config's per-kind `harnesses`, then
-    /// `default_harness`, then `claude`. Unknown names are skipped with a warning.
-    pub async fn harness_name_for(&self, task: &Task) -> String {
-        let pick = |src: &str, name: Option<&str>| -> Option<String> {
-            let name = name?;
-            match valid_harness(name) {
-                Some(h) => Some(h.to_string()),
-                None => {
-                    tracing::warn!(harness = name, source = src, "unknown harness; ignoring");
-                    None
-                }
+    /// The vendor of the model `task` runs with (task > kind > global config; none = Anthropic).
+    pub fn task_vendor(&self, task: &Task) -> orochi_core::Vendor {
+        let e = self.config().effective_settings(
+            task.kind,
+            task.permission_mode.as_deref(),
+            task.model.as_deref(),
+            task.effort.as_deref(),
+        );
+        orochi_core::models::vendor_of_opt(e.model.value.as_deref())
+    }
+
+    fn pick_harness(src: &str, name: Option<&str>) -> Option<String> {
+        let name = name?;
+        match valid_harness(name) {
+            Some(h) => Some(h.to_string()),
+            None => {
+                tracing::warn!(harness = name, source = src, "unknown harness; ignoring");
+                None
             }
+        }
+    }
+
+    fn kind_key(task: &Task) -> String {
+        serde_json::to_value(task.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    /// Cheap, synchronous harness guess for a task that has no session yet: the model's vendor,
+    /// else the task / config choice (not `repo.toml`).
+    pub(crate) fn harness_name_quick(&self, task: &Task) -> String {
+        if self.task_vendor(task) == orochi_core::Vendor::OpenAi {
+            return orochi_harness::CODEX_HARNESS_NAME.to_string();
+        }
+        let cfg = self.config();
+        Self::pick_harness("task", task.harness.as_deref())
+            .or_else(|| {
+                Self::pick_harness(
+                    "config harnesses",
+                    cfg.harnesses.get(&Self::kind_key(task)).map(String::as_str),
+                )
+            })
+            .or_else(|| Self::pick_harness("config default_harness", Some(&cfg.default_harness)))
+            .unwrap_or_else(|| "claude".to_string())
+    }
+
+    /// Which harness a new session of `task` uses. A task that has had a session keeps that
+    /// session's vendor (a later change of the config's default model must not move it to
+    /// another backend mid-task); otherwise the model decides: an OpenAI model runs under
+    /// `codex`. Within Anthropic: the task's own choice, then the repo's `.orochi/repo.toml`
+    /// `default_harness`, then the config's per-kind `harnesses`, then `default_harness`, then
+    /// `claude`. Unknown names are skipped with a warning.
+    pub async fn harness_name_for(&self, task: &Task) -> String {
+        let pinned = match self.store.latest_session_for_task(&task.id).await {
+            Ok(s) => s.map(|s| harness_vendor(&s.harness)),
+            Err(_) => None,
         };
-        if let Some(h) = pick("task", task.harness.as_deref()) {
+        let vendor = pinned.unwrap_or_else(|| self.task_vendor(task));
+        if vendor == orochi_core::Vendor::OpenAi {
+            return orochi_harness::CODEX_HARNESS_NAME.to_string();
+        }
+        if let Some(h) = Self::pick_harness("task", task.harness.as_deref()) {
             return h;
         }
         if let Ok(repo) = self.store.get_repo(&task.repo_id).await {
             if let Ok(cfg) = orochi_git::RepoConfig::load(&repo.root_path) {
-                if let Some(h) = pick("repo.toml", cfg.default_harness.as_deref()) {
+                if let Some(h) = Self::pick_harness("repo.toml", cfg.default_harness.as_deref()) {
                     return h;
                 }
             }
         }
-        let kind = serde_json::to_value(task.kind)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
-        if let Some(h) = pick(
+        let cfg = self.config();
+        Self::pick_harness(
             "config harnesses",
-            self.config().harnesses.get(&kind).map(String::as_str),
-        ) {
-            return h;
-        }
-        pick(
-            "config default_harness",
-            Some(self.config().default_harness.as_str()),
+            cfg.harnesses.get(&Self::kind_key(task)).map(String::as_str),
         )
+        .or_else(|| Self::pick_harness("config default_harness", Some(&cfg.default_harness)))
         .unwrap_or_else(|| "claude".to_string())
     }
 

@@ -442,6 +442,10 @@ async fn resumed_cost_baseline(
 
 #[async_trait]
 impl Harness for ClaudeAdapter {
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities::claude()
+    }
+
     async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>> {
         self.launch(spec, None).await
     }

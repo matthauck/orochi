@@ -493,6 +493,21 @@ impl TmuxClaudeAdapter {
 
 #[async_trait]
 impl Harness for TmuxClaudeAdapter {
+    /// Interactive claude in tmux: no fork / rewind (`--resume-session-at` is print-mode only),
+    /// no control channel (stop_task, background) and no sub-work or image input.
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            rewind: false,
+            fork: false,
+            sub_work: false,
+            stop_task: false,
+            background: false,
+            inline_images: false,
+            rate_limits: false,
+            ..HarnessCapabilities::claude()
+        }
+    }
+
     async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>> {
         self.launch(spec, None).await
     }

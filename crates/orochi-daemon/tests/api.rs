@@ -3,7 +3,7 @@
 use orochi_core::{AgentState, Config, TaskId, TranscriptKind};
 use orochi_daemon::{AppState, DaemonInfo};
 use orochi_harness::fake::FakeHarness;
-use orochi_harness::HarnessEvent;
+use orochi_harness::{HarnessCapabilities, HarnessEvent};
 use orochi_store::Store;
 use serde_json::{json, Value};
 use std::future::Future;
@@ -8349,4 +8349,199 @@ async fn a_worktree_deleted_from_disk_is_replaced_on_the_next_message() {
     let t2 = e.new_task(&rid, "second").await;
     let p2 = e.slot_path(&rid, &t2).await;
     assert!(p2.join(".git").exists(), "{p2:?}");
+}
+
+// ---- model decides the harness; vendor lock ----
+
+async fn transcript_has(e: &Env, tid: &str, needle: &str) -> bool {
+    let (_, tr) = e.get(&format!("/api/tasks/{tid}/transcript")).await;
+    tr["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x.to_string().contains(needle))
+}
+
+#[tokio::test]
+async fn openai_model_without_codex_harness_fails_clearly() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "hi", "model": "gpt-5.5"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let id = t["id"].as_str().unwrap().to_string();
+    wait_for("start error noted", || async {
+        transcript_has(&e, &id, "codex harness is not available").await
+    })
+    .await;
+    assert_eq!(e.fake.started(), 0);
+    let task = e.store.get_task(&TaskId(id)).await.unwrap();
+    assert_eq!(e.state.harness_name_for(&task).await, "codex");
+}
+
+#[tokio::test]
+async fn openai_model_uses_registered_codex_harness() {
+    let e = setup().await;
+    let codex = FakeHarness::new().with_capabilities(HarnessCapabilities {
+        fork: false,
+        ..HarnessCapabilities::claude()
+    });
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "hi", "model": "gpt-5.5"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let id = t["id"].as_str().unwrap().to_string();
+    wait_for("codex session started", || async { codex.started() == 1 }).await;
+    assert_eq!(e.fake.started(), 0);
+    let v = e.task(&id).await;
+    assert_eq!(v["harness"], "codex");
+    assert_eq!(v["capabilities"]["fork"], false);
+    assert_eq!(v["capabilities"]["rewind"], true);
+    let (_, opts) = e.get("/api/options").await;
+    assert_eq!(opts["harness_capabilities"]["codex"]["fork"], false);
+    assert!(opts["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["id"] == "gpt-5.5" && m["vendor"] == "open_ai"));
+    // A claude task is unaffected.
+    let t = e.new_task(&rid, "claude one").await;
+    e.wait_turns(t["id"].as_str().unwrap(), 1).await;
+    assert_eq!(e.task(t["id"].as_str().unwrap()).await["harness"], "claude");
+}
+
+#[tokio::test]
+async fn vendor_is_locked_once_a_task_has_a_session() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    // Before any session a task may still change vendor.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *e.state.start_gate.lock().unwrap() = Some(gate.clone());
+    let (st, t) = e
+        .post("/api/tasks", json!({"repo_id": rid, "prompt": "first"}))
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let id = t["id"].as_str().unwrap().to_string();
+    let (st, v) = patch_task(&e, &id, json!({"model": "gpt-5.5"})).await;
+    assert_eq!(st, 200, "{v}");
+    let (st, _) = patch_task(&e, &id, json!({"model": "haiku"})).await;
+    assert_eq!(st, 200);
+    gate.add_permits(1);
+    e.wait_turns(&id, 1).await;
+
+    // After one: same vendor is fine, another vendor is a 400.
+    let (st, v) = patch_task(&e, &id, json!({"model": "opus"})).await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = patch_task(&e, &id, json!({"model": "gpt-5.5"})).await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("start a new task"), "{v}");
+    // Clearing falls back to the (Anthropic) default: same vendor.
+    let (st, _) = patch_task(&e, &id, json!({"model": null})).await;
+    assert_eq!(st, 200);
+}
+
+#[tokio::test]
+async fn global_openai_default_model_picks_codex() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let tid = TaskId(t["id"].as_str().unwrap().to_string());
+    e.wait_turns(tid.as_str(), 1).await;
+    let task = e.store.get_task(&tid).await.unwrap();
+    let s = state_with(&e, |c| c.model = Some("gpt-5.5".into()));
+    let mut fresh = task.clone();
+    fresh.model = None;
+    fresh.id = TaskId("01HNOSESSIONYET".into());
+    assert_eq!(s.harness_name_for(&fresh).await, "codex");
+    // An explicit Anthropic model on the task still wins over the global default.
+    fresh.model = Some("opus".into());
+    assert_eq!(s.harness_name_for(&fresh).await, "claude");
+}
+
+#[tokio::test]
+async fn task_keeps_its_backend_when_the_global_default_model_changes_vendor() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    // The task never named a model (the pin of the model its init reported is undone).
+    e.store
+        .update_task(
+            &TaskId(id.clone()),
+            &orochi_store::TaskPatch {
+                model: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // The global default now turns OpenAI.
+    let mut cfg = e.config.clone();
+    cfg.model = Some("gpt-5.5".into());
+    e.state.set_config(cfg);
+    let task = e.store.get_task(&TaskId(id.clone())).await.unwrap();
+    assert_eq!(e.state.harness_name_for(&task).await, "claude");
+    // Clearing to that default would move the task to another vendor: refused.
+    let (st, v) = patch_task(&e, &id, json!({"model": null})).await;
+    assert_eq!(st, 400, "{v}");
+    // A new session (idle one recycled by a settings change) keeps claude and drops the model.
+    let (st, v) = patch_task(&e, &id, json!({"effort": "high"})).await;
+    assert_eq!(st, 200, "{v}");
+    wait_for("session process gone", || async {
+        e.state.session_handle(&TaskId(id.clone())).is_none()
+    })
+    .await;
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&id, 2).await;
+    assert_eq!(e.fake.started(), 1);
+    assert_eq!(e.fake.specs().last().unwrap().model, None);
+    assert!(transcript_has(&e, &id, "another vendor").await);
+}
+
+#[tokio::test]
+async fn view_capabilities_follow_the_sessions_persisted_harness() {
+    let e = setup().await;
+    e.state.register_harness(
+        "claude-tmux",
+        Arc::new(FakeHarness::new().with_capabilities(HarnessCapabilities {
+            fork: false,
+            ..HarnessCapabilities::claude()
+        })),
+    );
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    assert_eq!(e.task(&id).await["harness"], "claude");
+    // A later session recorded under claude-tmux (as repo.toml would choose): the view reads
+    // it from the database, so it survives a daemon restart.
+    e.store
+        .create_session(&TaskId(id.clone()), "claude-tmux")
+        .await
+        .unwrap();
+    let v = e.task(&id).await;
+    assert_eq!(v["harness"], "claude-tmux");
+    assert_eq!(v["capabilities"]["fork"], false);
 }

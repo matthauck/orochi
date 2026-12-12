@@ -61,6 +61,13 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// Names a task's harness (given the latest session's, if any) and what it supports (see [`Store::set_capability_resolver`]).
+pub type CapabilityResolver = std::sync::Arc<
+    dyn Fn(&orochi_core::Task, Option<&str>) -> Option<(String, orochi_core::HarnessCapabilities)>
+        + Send
+        + Sync,
+>;
+
 /// Handle to the database.
 #[derive(Clone)]
 pub struct Store {
@@ -89,6 +96,7 @@ pub struct Store {
         >,
     >,
     limit_resume_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    capability_resolver: std::sync::Arc<std::sync::RwLock<Option<CapabilityResolver>>>,
 }
 
 impl Store {
@@ -119,6 +127,24 @@ impl Store {
     pub fn set_settings_config(&self, cfg: orochi_core::Config) {
         if let Ok(mut g) = self.settings_cfg.write() {
             *g = Some(std::sync::Arc::new(cfg));
+        }
+    }
+
+    /// Attach the function that names a task's harness and its capabilities (filled into
+    /// every [`orochi_core::event::TaskView`]). The daemon sets it; without one the fields
+    /// stay empty.
+    pub fn set_capability_resolver(&self, f: CapabilityResolver) {
+        if let Ok(mut g) = self.capability_resolver.write() {
+            *g = Some(f);
+        }
+    }
+
+    pub(crate) fn fill_capabilities(&self, view: &mut orochi_core::event::TaskView) {
+        let f = self.capability_resolver.read().ok().and_then(|g| g.clone());
+        // `view.harness` holds the latest session's harness (from SQL) while there is one.
+        if let Some((name, caps)) = f.and_then(|f| f(&view.task, view.harness.as_deref())) {
+            view.harness = Some(name);
+            view.capabilities = Some(Box::new(caps));
         }
     }
 
@@ -285,6 +311,7 @@ impl Store {
             pool,
             settings_cfg: Default::default(),
             subwork: Default::default(),
+            capability_resolver: Default::default(),
             starting: Default::default(),
             waiting_on: Default::default(),
             limit_resume: Default::default(),

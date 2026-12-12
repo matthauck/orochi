@@ -6,7 +6,7 @@ use crate::state::AppState;
 use orochi_core::event::TaskView;
 use orochi_core::settings::{
     check_mode_allowed, normalize_effort, normalize_model, normalize_permission_mode, EFFORTS,
-    PERMISSION_MODES, SUGGESTED_MODELS,
+    PERMISSION_MODES,
 };
 use orochi_core::transcript::SystemLevel;
 use orochi_core::{Task, TaskId, TaskKind};
@@ -178,6 +178,23 @@ impl AppState {
         {
             return Ok(self.store.get_task_view(task_id).await?);
         }
+        if let Some(new_model) = &patch.model {
+            let task = self.store.get_task(task_id).await?;
+            let mut changed = task.clone();
+            changed.model = new_model.clone();
+            let pinned = self
+                .store
+                .latest_session_for_task(task_id)
+                .await?
+                .map(|s| crate::tasks::harness_vendor(&s.harness));
+            if pinned.is_some_and(|v| v != self.task_vendor(&changed)) {
+                return Err(ApiError::BadRequest(
+                    "this task already ran with a model from another vendor; a task keeps its \
+                     vendor, so start a new task to use that model"
+                        .into(),
+                ));
+            }
+        }
         let old_title = if title.is_some() {
             Some(self.store.get_task(task_id).await?.title)
         } else {
@@ -275,10 +292,13 @@ impl AppState {
             )
         })
         .collect();
+        let caps = self.all_harness_capabilities();
         json!({
             "permission_modes": modes,
             "efforts": EFFORTS,
-            "suggested_models": SUGGESTED_MODELS,
+            "suggested_models": self.models.ids(),
+            "models": self.models.list(),
+            "harness_capabilities": caps,
             "allow_bypass_permissions": cfg.allow_bypass_permissions,
             "defaults": defaults,
         })

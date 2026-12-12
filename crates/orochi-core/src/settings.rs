@@ -2,7 +2,7 @@
 //!
 //! Resolution order (first set wins): the task's own value, the per-task-kind config table
 //! (`permission_modes`, `efforts`), the global config value (`permission_mode`, `effort`,
-//! `model`), then claude's own default.
+//! `model`), then the backend's own default.
 
 use crate::{Config, TaskKind};
 use serde::{Deserialize, Serialize};
@@ -21,9 +21,6 @@ pub const PERMISSION_MODES: [&str; 6] = [
 /// `--effort` levels, lowest first.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Model aliases suggested in pickers; any other (full) model name is accepted too.
-pub const SUGGESTED_MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
-
 /// The mode that needs `allow_bypass_permissions = true` in the config.
 pub const BYPASS_MODE: &str = "bypassPermissions";
 
@@ -37,7 +34,7 @@ pub enum SettingSource {
     Kind,
     /// The global config key.
     Global,
-    /// Nothing configured: claude's own default.
+    /// Nothing configured: the backend's own default.
     Default,
 }
 
@@ -144,7 +141,7 @@ fn kind_key(kind: TaskKind) -> &'static str {
 }
 
 impl Config {
-    /// Resolve a task's effective settings: task > kind > global > claude default.
+    /// Resolve a task's effective settings: task > kind > global > backend default.
     pub fn effective_settings(
         &self,
         kind: TaskKind,
@@ -303,7 +300,7 @@ review = "low"
         assert_eq!(e.model.value.as_deref(), Some("haiku"));
         assert_eq!(e.effort.value.as_deref(), Some("max"));
         assert_eq!(e.effort.source, SettingSource::Task);
-        // Nothing configured: claude's default for model and effort.
+        // Nothing configured: the backend's default for model and effort.
         let e = Config::from_toml("")
             .unwrap()
             .effective_settings(TaskKind::Work, None, None, None);
