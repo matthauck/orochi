@@ -16,6 +16,7 @@ import { CODEX_CAPS, MOCK_OPTIONS, mockEffective, validateMockSettings } from '.
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
   ClaudeAuthStatus,
+  CodexAuthStatus,
   Completions,
   AgentState,
   AttachmentRef,
@@ -94,6 +95,11 @@ export function createMockApi(): Api {
   };
   let claudeLogin: ClaudeAuthStatus['login'] = null;
   const claudeStatus = (): ClaudeAuthStatus => ({ ...claudeAuth, login: claudeLogin ? { ...claudeLogin } : null });
+
+  // The host's Codex login: signed out; signing in succeeds on its own a few seconds later.
+  let codexAuth: CodexAuthStatus = { available: true, logged_in: false, checked_at: new Date().toISOString() };
+  let codexLogin: CodexAuthStatus['login'] = null;
+  const codexStatus = (): CodexAuthStatus => ({ ...codexAuth, login: codexLogin ? { ...codexLogin } : null });
 
   const agentRules: Record<string, string> = {};
   // Stand-in for the daemon's content hash.
@@ -821,6 +827,29 @@ export function createMockApi(): Api {
       claudeLogin = null;
       emit({ type: 'claude_auth', status: claudeStatus() });
       return claudeStatus();
+    },
+    async codexAuth() {
+      return codexStatus();
+    },
+    async codexLoginStart(method) {
+      const id = `L${Date.now()}`;
+      codexLogin = {
+        id, state: 'awaiting_sign_in', method: method ?? 'device_code', started_at: new Date().toISOString(),
+        url: 'https://auth.openai.com/codex/device', user_code: method === 'browser' ? null : 'ABCD-1234',
+      };
+      setTimeout(() => {
+        if (codexLogin?.id !== id) return;
+        codexLogin = { ...codexLogin, state: 'succeeded', message: 'Signed in.' };
+        codexAuth = { ...codexAuth, logged_in: true, auth_method: 'chatgpt', email: 'you@example.com', plan: 'plus' };
+        emit({ type: 'codex_auth', status: codexStatus() });
+      }, 4000);
+      emit({ type: 'codex_auth', status: codexStatus() });
+      return codexStatus();
+    },
+    async codexLoginCancel() {
+      codexLogin = null;
+      emit({ type: 'codex_auth', status: codexStatus() });
+      return codexStatus();
     },
     async snoozeTask(tid, b) {
       const t = get(tid);

@@ -1,6 +1,7 @@
 //! OpenAI Codex adapter: drives `codex app-server` (JSON-RPC over stdio, protocol v2).
 //! See `CODEX_PROTOCOL.md`.
 
+pub mod auth;
 mod models;
 mod parse;
 mod perm;

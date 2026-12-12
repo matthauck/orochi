@@ -18,6 +18,7 @@ pub mod claude_auth;
 mod claude_update;
 pub mod client;
 pub mod client_sessions;
+pub mod codex_auth;
 mod comments;
 mod completions;
 mod config_reload;
@@ -463,6 +464,13 @@ fn register_codex(state: &Arc<AppState>, cfg: Option<CodexConfig>) {
     );
     let state = state.clone();
     tokio::spawn(async move { refresh_codex_models(&state, &bin).await });
+}
+
+/// [`refresh_codex_models`] with the binary the config names (after a sign-in).
+pub(crate) async fn refresh_codex_models_now(state: &AppState) {
+    if let Some(bin) = orochi_harness::codex::resolve_codex_bin(&state.config().codex_bin) {
+        refresh_codex_models(state, &bin).await;
+    }
 }
 
 /// Fill the OpenAI part of the model catalog from `codex`'s `model/list`. Best effort: a

@@ -780,6 +780,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         | Event::TurnSnapshotted { .. }
         | Event::DrainStatus { .. }
         | Event::ClaudeAuth { .. }
+        | Event::CodexAuth { .. }
         | Event::KeyStatus { .. } => {}
         Event::PlanLimits { limits, vendor } => {
             m.limits.insert(vendor, limits.clone());

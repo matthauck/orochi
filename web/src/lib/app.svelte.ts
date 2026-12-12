@@ -107,6 +107,8 @@ export const ui = $state({
   /** M3: snooze picker modal. */
   /** The "sign in to Claude on the host" dialog (`ClaudeLogin.svelte`). */
   claudeLogin: false,
+  /** The "sign in to Codex on the host" dialog (`CodexLogin.svelte`). */
+  codexLogin: false,
   /** `key_file` the ssh key dialog is about (`KeyUnlock.svelte`). */
   keyUnlock: null as string | null,
   /** An attached image shown full size over the page (clicked in the transcript or the composer). */
@@ -192,6 +194,19 @@ export async function refetchKeys() {
   try {
     store.keys = await api.keys();
   } catch { /* older daemon, or offline */ }
+}
+
+/** Re-read the host's Codex login. An older daemon (404) leaves it `null`. */
+export async function refetchCodexAuth(refresh = false) {
+  try {
+    store.codexAuth = await api.codexAuth(refresh);
+  } catch { /* older daemon, or offline */ }
+}
+
+export function openCodexLogin() {
+  if (ui.whoami.scope === 'mobile') return toast('Signing the host in to Codex is not allowed from a mobile client: do it on the host', 'error');
+  ui.codexLogin = true;
+  void refetchCodexAuth(true);
 }
 
 export function openClaudeLogin() {
@@ -546,6 +561,7 @@ export async function refetchAll() {
     store.drain = drain;
     // Not awaited: `claude auth status` can take a moment and nothing else waits on it.
     void refetchClaudeAuth();
+    void refetchCodexAuth();
     void refetchKeys();
     store.usage = usage;
     if (who) ui.whoami = who;

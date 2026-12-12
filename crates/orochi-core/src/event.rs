@@ -132,6 +132,11 @@ pub enum Event {
     DrainStatus {
         status: crate::pr::DrainStatus,
     },
+    /// The host's Codex login changed or a sign-in moved on; same body as
+    /// `GET /api/codex/auth`.
+    CodexAuth {
+        status: crate::codex_auth::CodexAuthStatus,
+    },
     /// The daemon host's Claude login changed or a remote login flow moved on
     /// (`/api/claude/auth`); same body as `GET /api/claude/auth`.
     ClaudeAuth {

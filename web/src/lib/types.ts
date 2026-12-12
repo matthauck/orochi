@@ -512,6 +512,33 @@ export interface ClaudeAuthStatus {
   login?: ClaudeLoginFlow | null;
 }
 
+/** A ChatGPT sign-in on the daemon host (`POST /api/codex/auth/login`). */
+export interface CodexLoginFlow {
+  id: string;
+  state: 'starting' | 'awaiting_sign_in' | 'succeeded' | 'failed';
+  /** Open in a browser. */
+  url?: string | null;
+  /** The code to enter there (device-code sign-ins). */
+  user_code?: string | null;
+  message?: string | null;
+  /** `device_code` (any browser) or `browser` (one on the host). */
+  method: string;
+  started_at: string;
+}
+
+/** The daemon host's Codex login (`GET /api/codex/auth`, `codex_auth` event). */
+export interface CodexAuthStatus {
+  /** `codex` was found on the host. */
+  available: boolean;
+  logged_in: boolean;
+  auth_method?: string | null;
+  email?: string | null;
+  plan?: string | null;
+  checked_at?: string | null;
+  error?: string | null;
+  login?: CodexLoginFlow | null;
+}
+
 /** An ssh key the daemon holds (`GET /api/keys`, `key_status` event). */
 export interface KeyStatus {
   /** The path as configured; the id for `POST /api/keys/unlock`. */
@@ -857,6 +884,7 @@ export type OrochiEvent =
   | { type: 'forge_removed'; forge: string }
   | { type: 'drain_status'; status: DrainStatus }
   | { type: 'claude_auth'; status: ClaudeAuthStatus }
+  | { type: 'codex_auth'; status: CodexAuthStatus }
   | { type: 'key_status'; key: KeyStatus }
   | { type: 'plan_limits'; limits: PlanLimits; vendor?: import('./taskSettings').Vendor }
   | { type: 'repo_updated'; repo: Repo }
