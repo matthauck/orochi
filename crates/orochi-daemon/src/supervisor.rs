@@ -353,6 +353,10 @@ impl AppState {
                 }
                 spec.edit_protected_paths = crate::clone_codex_protected_paths(&repo.root_path);
                 spec.write_dirs = crate::clone_write_dirs(&repo.root_path);
+                spec.deny_paths = Some(crate::protected_paths_for(
+                    &self.config(),
+                    Some(&repo.root_path),
+                ));
             } else {
                 spec.edit_protected_paths = crate::clone_edit_protected_paths(&repo.root_path);
             }

@@ -158,6 +158,28 @@ async fn start_send_approve_turn_end_shutdown() {
 }
 
 #[tokio::test]
+async fn a_signed_out_codex_says_to_sign_in() {
+    // Recorded with an empty CODEX_HOME: thread/start works, the turn gets 401 from the API.
+    let r = rig("signed_out", "manual");
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let mut events = s.events();
+    s.send(UserMessage::text("go")).await.unwrap();
+    let ev = until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+    let msgs: Vec<&String> = ev
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Error { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(msgs.len(), 1, "{ev:?}");
+    assert!(msgs[0].contains("Codex isn't signed in"), "{}", msgs[0]);
+    assert!(msgs[0].contains("codex login"), "{}", msgs[0]);
+    assert!(!msgs[0].contains("401"), "{}", msgs[0]);
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn deny_answers_decline() {
     let r = rig("approval_command", "manual");
     let mut s = r.adapter.start(r.spec.clone()).await.unwrap();

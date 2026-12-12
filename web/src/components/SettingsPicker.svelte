@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import CodexSignedOutHint from './CodexSignedOutHint.svelte';
   import { setTaskSetting, store, ui } from '../lib/app.svelte';
   import { choicesFor, effectiveOf, fieldName, defaultLabel, AUTO_NOTE } from '../lib/taskSettings';
   import { LOCK_HINT, VENDOR_LABEL, capsOf, effortsFor, modeAllowed, modelChoicesFor, vendorLock } from '../lib/capabilities';
@@ -67,6 +68,7 @@
     {#if field === 'model'}
       <input bind:this={input} bind:value={query} placeholder="alias or full model name" spellcheck="false" autocomplete="off" />
     {/if}
+    {#if field === 'model'}<CodexSignedOutHint model={query.trim() || rows[sel]?.value} />{/if}
     {#if field === 'model' && lock}<p class="dim hint">{VENDOR_LABEL[lock]} models only. {LOCK_HINT}</p>{/if}
     {#each rows as r, i}
       {#if r.group && r.group !== rows[i - 1]?.group}<div class="grp">{r.group}</div>{/if}

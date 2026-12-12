@@ -478,6 +478,15 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 Err(_) => vec![],
             })
         }
+        Effect::LoadCodexAuth => Ok(
+            match env
+                .get::<orochi_core::codex_auth::CodexAuthStatus>("/api/codex/auth")
+                .await
+            {
+                Ok(v) => vec![Msg::CodexAuth(v)],
+                Err(_) => vec![],
+            },
+        ),
         Effect::LoadUsage => Ok(match env.get::<Value>("/api/usage").await {
             Ok(v) => vec![Msg::Usage(v)],
             Err(_) => vec![],

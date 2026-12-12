@@ -342,22 +342,69 @@ async fn shutdown_signal() {
 /// of every task) and the config dir (rules, forge settings, `allow_bypass_permissions`). The
 /// agent token and attachments stay readable; they live beside these in the data dir.
 fn protected_paths(config: &Config) -> Vec<String> {
+    protected_paths_for(config, None)
+}
+
+/// [`protected_paths`] for a session in the clone at `clone_root`. Codex's sandbox denies reads
+/// too, so a directory that holds the clone (`OROCHI_CONFIG=/x/config.toml` with
+/// `repos_root=/x/repos`) cannot be denied whole: git then fails on `/x` itself. In that case
+/// the sensitive files of the directory are denied one by one instead.
+pub(crate) fn protected_paths_for(config: &Config, clone_root: Option<&Path>) -> Vec<String> {
     let abs = |p: &Path| {
         std::path::absolute(p)
             .unwrap_or_else(|_| p.to_path_buf())
             .display()
             .to_string()
     };
-    let data = abs(&config.data_dir());
-    vec![
+    let holds_clone = |dir: &Path| {
+        let Some(root) = clone_root else {
+            return false;
+        };
+        let mut roots = vec![std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())];
+        if let Ok(c) = std::fs::canonicalize(root) {
+            roots.push(c);
+        }
+        let mut dirs = vec![std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())];
+        if let Ok(c) = std::fs::canonicalize(dir) {
+            dirs.push(c);
+        }
+        roots.iter().any(|r| dirs.iter().any(|d| r.starts_with(d)))
+    };
+    let data_dir = config.data_dir();
+    let data = abs(&data_dir);
+    let mut out = vec![
         format!("{data}/orochi.db*"),
         format!("{data}/daemon.log"),
         // Session token files (and MCP configs naming them), and the shared token of old
         // versions.
         format!("{data}/run/**"),
         format!("{data}/agent-token"),
-        format!("{}/**", abs(&config.config_dir())),
-    ]
+    ];
+    let config_dir = config.config_dir();
+    let cfg = abs(&config_dir);
+    if holds_clone(&config_dir) {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(
+                "the config dir {cfg} contains a repository clone: Codex sessions are denied \
+                 its sensitive files (config, rules, profiles, prompts, keys), not the whole \
+                 directory; keep the config dir apart from repos_root to protect all of it"
+            );
+        });
+        out.extend([
+            format!("{cfg}/config.toml"),
+            format!("{cfg}/profiles.toml"),
+            format!("{cfg}/prompts/**"),
+            format!("{cfg}/*key*"),
+            format!("{cfg}/*_ed25519*"),
+            format!("{cfg}/*_rsa*"),
+            format!("{cfg}/*_ecdsa*"),
+        ]);
+        out.push(abs(&config.rules_path()));
+    } else {
+        out.push(format!("{cfg}/**"));
+    }
+    out
 }
 
 /// What a session's file tools may read but not write in its repo's clone at `root`: files the
@@ -393,7 +440,8 @@ pub(crate) fn clone_edit_protected_paths(root: &Path) -> Vec<String> {
 /// [`clone_edit_protected_paths`] for a Codex session. Codex's shell can commit, so `.bare/` is
 /// writable (see [`clone_write_dirs`]) except the files that run code or redirect git: its
 /// `config` (hooksPath, sshCommand, aliases, filters), `hooks/`, `info/attributes` and each
-/// worktree's `config.worktree`. Unlike claude's file-tool rules, these also bind commands.
+/// worktree's `config.worktree`, plus the slot metadata only `git worktree` writes (`gitdir`,
+/// `commondir`, `locked`). Unlike claude's file-tool rules, these also bind commands.
 pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
     clone_edit_protected_paths(root)
         .into_iter()
@@ -404,6 +452,14 @@ pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
                 format!("{r}/.bare/hooks/**"),
                 format!("{r}/.bare/info/attributes"),
                 format!("{r}/.bare/worktrees/*/config.worktree"),
+                // `git worktree add/move/repair/remove` write these, and orochi runs those
+                // outside the sandbox; commit, push, fetch, rebase, merge and branch never
+                // do. `gitdir` points a slot's admin dir at its checkout (and is how git
+                // finds the slot), `commondir` at the shared repo, `locked` is the lock
+                // reason. Rewriting them would redirect git or break other slots.
+                format!("{r}/.bare/worktrees/*/gitdir"),
+                format!("{r}/.bare/worktrees/*/commondir"),
+                format!("{r}/.bare/worktrees/*/locked"),
             ]
         }))
         .collect()
@@ -789,6 +845,9 @@ mod codex_tests {
             "/r/.bare/hooks/**",
             "/r/.bare/info/attributes",
             "/r/.bare/worktrees/*/config.worktree",
+            "/r/.bare/worktrees/*/gitdir",
+            "/r/.bare/worktrees/*/commondir",
+            "/r/.bare/worktrees/*/locked",
             "/r/.orochi/**",
             "/r/wt/*/.git",
         ] {
@@ -803,6 +862,48 @@ mod codex_tests {
         );
         // Claude's file-tool rules keep all of `.bare/`.
         assert!(clone_edit_protected_paths(Path::new("/r")).contains(&"/r/.bare/**".to_string()));
+    }
+
+    #[test]
+    fn a_config_dir_apart_from_the_clone_is_denied_whole() {
+        let cfg = Config {
+            source_dir: Some("/c/orochi".into()),
+            data_dir: Some("/d".into()),
+            ..Config::default()
+        };
+        let p = protected_paths_for(&cfg, Some(Path::new("/code/r")));
+        assert!(p.iter().any(|x| x == "/c/orochi/**"));
+        assert_eq!(p, protected_paths(&cfg));
+    }
+
+    #[test]
+    fn a_config_dir_holding_the_clone_denies_its_files_not_itself() {
+        let t = tempfile::tempdir().unwrap();
+        let x = std::fs::canonicalize(t.path()).unwrap();
+        let root = x.join("repos/proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = Config {
+            source_dir: Some(x.clone()),
+            data_dir: Some("/d".into()),
+            ..Config::default()
+        };
+        let p = protected_paths_for(&cfg, Some(&root));
+        let x = x.display().to_string();
+        assert!(!p.iter().any(|e| e == &format!("{x}/**") || e == &x));
+        for f in [
+            "config.toml",
+            "rules.toml",
+            "profiles.toml",
+            "prompts/**",
+            "*_ed25519*",
+        ] {
+            assert!(p.contains(&format!("{x}/{f}")), "{f}: {p:?}");
+        }
+        assert!(p.iter().any(|e| e == "/d/run/**"));
+        // The clone itself is no ancestor of anything denied.
+        assert!(!p
+            .iter()
+            .any(|e| root.display().to_string().starts_with(e.as_str())));
     }
 
     #[test]
