@@ -51,6 +51,7 @@ struct Shared {
 #[derive(Clone, Default)]
 pub struct FakeHarness {
     shared: Arc<Shared>,
+    caps: Arc<Mutex<Option<HarnessCapabilities>>>,
 }
 
 impl FakeHarness {
@@ -71,6 +72,12 @@ impl FakeHarness {
     /// parser and split into turns at each `TurnEnd`.
     pub fn from_jsonl(jsonl: &str) -> Self {
         Self::scripted(turns_from_jsonl(jsonl))
+    }
+
+    /// Report these capabilities (default: the full Claude set). Shared by clones.
+    pub fn with_capabilities(self, caps: HarnessCapabilities) -> Self {
+        *self.caps.lock().unwrap_or_else(|e| e.into_inner()) = Some(caps);
+        self
     }
 
     /// Texts passed to `send`, in order.
@@ -232,6 +239,14 @@ impl FakeHarness {
 
 #[async_trait]
 impl Harness for FakeHarness {
+    fn capabilities(&self) -> HarnessCapabilities {
+        self.caps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(HarnessCapabilities::claude)
+    }
+
     async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>> {
         let n = self.shared.started.fetch_add(1, Ordering::SeqCst);
         Ok(self.open(spec, format!("fake-{n}")))

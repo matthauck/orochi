@@ -352,6 +352,8 @@ fn view_from_row(
                     task.effort.as_deref(),
                 )
             }),
+            harness: None,
+            capabilities: None,
             activity: Default::default(),
             starting,
             waiting_on,
@@ -560,6 +562,7 @@ impl Store {
             .transpose()?
             .map(|mut r| {
                 r.view.activity = self.subwork_activity(&r.view.task.id);
+                self.fill_capabilities(&mut r.view);
                 r.view.limit_resume_at = self.limit_resume(&r.view.task.id).map(|(_, at)| at);
                 r.view
             })
@@ -589,6 +592,7 @@ impl Store {
             let (starting, waiting_on) = (self.starting_phase(&id), self.waiting_on(&id));
             let mut v = view_from_row(r, self.settings_config().as_deref(), starting, waiting_on)?;
             v.view.activity = self.subwork_activity(&v.view.task.id);
+            self.fill_capabilities(&mut v.view);
             v.view.limit_resume_at = self.limit_resume(&v.view.task.id).map(|(_, at)| at);
             if filter.turn.is_none_or(|t| t == v.view.turn) {
                 out.push(v);

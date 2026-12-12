@@ -93,6 +93,11 @@ pub struct AppState {
     pub harness: Arc<dyn Harness>,
     /// Additional harnesses by name (`claude-tmux`); `harness` serves `claude`.
     pub(crate) extra_harnesses: Mutex<HashMap<String, Arc<dyn Harness>>>,
+    /// Model suggestions (built-ins plus what a backend reported at runtime).
+    pub models: orochi_core::ModelCatalog,
+    /// The harness each task's last session start resolved to (includes `repo.toml`, which the
+    /// synchronous view resolver cannot read).
+    pub(crate) task_harness: Mutex<HashMap<TaskId, String>>,
     pub info: DaemonInfo,
     pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
     pub(crate) waiters: Mutex<HashMap<PermissionId, oneshot::Sender<Resolution>>>,
@@ -220,60 +225,72 @@ impl AppState {
         info: DaemonInfo,
     ) -> Arc<Self> {
         store.set_settings_config(config.clone());
-        Arc::new(Self {
-            config: std::sync::RwLock::new(Arc::new(config)),
-            store,
-            bus: EventBus::default(),
-            harness,
-            extra_harnesses: Mutex::new(HashMap::new()),
-            agent_pids: AgentPids::default(),
-            info,
-            sessions: Mutex::new(HashMap::new()),
-            waiters: Mutex::new(HashMap::new()),
-            perm_answers: Mutex::new(HashMap::new()),
-            watchers: Mutex::new(HashMap::new()),
-            snapshot_locks: Mutex::new(HashMap::new()),
-            queue_lock: tokio::sync::Mutex::new(()),
-            main_lock: tokio::sync::Mutex::new(()),
-            main_refreshed: Mutex::new(HashMap::new()),
-            config_write_lock: tokio::sync::Mutex::new(()),
-            enter_lock: tokio::sync::Mutex::new(()),
-            spawn_lock: tokio::sync::Mutex::new(()),
-            activating: Mutex::new(HashMap::new()),
-            pre_held: Mutex::new(HashMap::new()),
-            start_gate: Mutex::new(None),
-            clone_gate: Mutex::new(None),
-            purge_gate: Mutex::new(None),
-            acquiring: Mutex::new(HashMap::new()),
-            clones: Mutex::new(HashMap::new()),
-            comment_send_lock: tokio::sync::Mutex::new(()),
-            forges: Mutex::new(Vec::new()),
-            notify: Mutex::new(None),
-            rules: Mutex::new(Arc::new(Default::default())),
-            rule_tx: Mutex::new(None),
-            rule_pending: Mutex::new(Default::default()),
-            webhook_pending: Mutex::new(Default::default()),
-            ci_waits: Mutex::new(Default::default()),
-            ci_released: Mutex::new(Default::default()),
-            overage_consent: Mutex::new(Default::default()),
-            claude_update: Default::default(),
-            claude_side_jobs: AtomicBool::new(false),
-            task_commands: Mutex::new(HashMap::new()),
-            claude_config_dir: Mutex::new(None),
-            repo_commands: Mutex::new(HashMap::new()),
-            agent_tokens: Default::default(),
-            shell_runs: Mutex::new(HashMap::new()),
-            terminals: Mutex::new(HashMap::new()),
-            terminal_start: tokio::sync::Mutex::new(()),
-            user_env: Arc::new(crate::userenv::UserEnv::new()),
-            drain: Mutex::new(None),
-            claude_auth: Default::default(),
-            keys: Default::default(),
-            ssh_agent: Default::default(),
-            shutting_down: AtomicBool::new(false),
-            shutdown: watch::channel(false).0,
-            stop_requested: tokio::sync::Notify::new(),
-            client_sessions: crate::client_sessions::ClientSessions::new(),
+        let resolver_store = store.clone();
+        Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
+            let w = weak.clone();
+            resolver_store.set_capability_resolver(Arc::new(move |task| {
+                let s = w.upgrade()?;
+                let name = s.harness_name_quick(task);
+                let caps = s.harness_capabilities(&name)?;
+                Some((name, caps))
+            }));
+            Self {
+                config: std::sync::RwLock::new(Arc::new(config)),
+                store,
+                bus: EventBus::default(),
+                harness,
+                extra_harnesses: Mutex::new(HashMap::new()),
+                models: Default::default(),
+                task_harness: Mutex::new(HashMap::new()),
+                agent_pids: AgentPids::default(),
+                info,
+                sessions: Mutex::new(HashMap::new()),
+                waiters: Mutex::new(HashMap::new()),
+                perm_answers: Mutex::new(HashMap::new()),
+                watchers: Mutex::new(HashMap::new()),
+                snapshot_locks: Mutex::new(HashMap::new()),
+                queue_lock: tokio::sync::Mutex::new(()),
+                main_lock: tokio::sync::Mutex::new(()),
+                main_refreshed: Mutex::new(HashMap::new()),
+                config_write_lock: tokio::sync::Mutex::new(()),
+                enter_lock: tokio::sync::Mutex::new(()),
+                spawn_lock: tokio::sync::Mutex::new(()),
+                activating: Mutex::new(HashMap::new()),
+                pre_held: Mutex::new(HashMap::new()),
+                start_gate: Mutex::new(None),
+                clone_gate: Mutex::new(None),
+                purge_gate: Mutex::new(None),
+                acquiring: Mutex::new(HashMap::new()),
+                clones: Mutex::new(HashMap::new()),
+                comment_send_lock: tokio::sync::Mutex::new(()),
+                forges: Mutex::new(Vec::new()),
+                notify: Mutex::new(None),
+                rules: Mutex::new(Arc::new(Default::default())),
+                rule_tx: Mutex::new(None),
+                rule_pending: Mutex::new(Default::default()),
+                webhook_pending: Mutex::new(Default::default()),
+                ci_waits: Mutex::new(Default::default()),
+                ci_released: Mutex::new(Default::default()),
+                overage_consent: Mutex::new(Default::default()),
+                claude_update: Default::default(),
+                claude_side_jobs: AtomicBool::new(false),
+                task_commands: Mutex::new(HashMap::new()),
+                claude_config_dir: Mutex::new(None),
+                repo_commands: Mutex::new(HashMap::new()),
+                agent_tokens: Default::default(),
+                shell_runs: Mutex::new(HashMap::new()),
+                terminals: Mutex::new(HashMap::new()),
+                terminal_start: tokio::sync::Mutex::new(()),
+                user_env: Arc::new(crate::userenv::UserEnv::new()),
+                drain: Mutex::new(None),
+                claude_auth: Default::default(),
+                keys: Default::default(),
+                ssh_agent: Default::default(),
+                shutting_down: AtomicBool::new(false),
+                shutdown: watch::channel(false).0,
+                stop_requested: tokio::sync::Notify::new(),
+                client_sessions: crate::client_sessions::ClientSessions::new(),
+            }
         })
     }
 
@@ -369,9 +386,35 @@ impl AppState {
         if name == "claude" {
             return Ok(self.harness.clone());
         }
+        if name == orochi_harness::CODEX_HARNESS_NAME {
+            return Err(ApiError::BadRequest(
+                "the codex harness is not available in this daemon".into(),
+            ));
+        }
         Err(ApiError::BadRequest(format!(
             "harness {name:?} is not available"
         )))
+    }
+
+    /// What the named harness supports; `None` when it is not registered.
+    pub fn harness_capabilities(&self, name: &str) -> Option<orochi_core::HarnessCapabilities> {
+        self.harness_for(name).ok().map(|h| h.capabilities())
+    }
+
+    /// Capabilities of every registered harness, by name (`GET /api/options`).
+    pub fn all_harness_capabilities(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        m.insert(
+            "claude".into(),
+            serde_json::to_value(self.harness.capabilities()).unwrap_or_default(),
+        );
+        for (k, h) in lock(&self.extra_harnesses).iter() {
+            m.insert(
+                k.clone(),
+                serde_json::to_value(h.capabilities()).unwrap_or_default(),
+            );
+        }
+        serde_json::Value::Object(m)
     }
 
     /// Install the notification hub (producers find it via [`AppState::notifier`]).

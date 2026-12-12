@@ -20,10 +20,33 @@ export interface ModeOption {
   risk: ModeRisk;
   enabled: boolean;
 }
+export type Vendor = 'anthropic' | 'open_ai';
+export interface ModelInfo {
+  id: string;
+  label: string;
+  vendor: Vendor;
+}
+export interface HarnessCapabilities {
+  rewind: boolean;
+  fork: boolean;
+  slash_commands: boolean;
+  sub_work: boolean;
+  stop_task: boolean;
+  background: boolean;
+  plan_mode: boolean;
+  efforts: string[];
+  rate_limits: boolean;
+  inline_images: boolean;
+  permission_modes: string[];
+}
 export interface Options {
   permission_modes: ModeOption[];
   efforts: string[];
   suggested_models: string[];
+  /** Model catalog with vendors; absent on older daemons (use `suggested_models`). */
+  models?: ModelInfo[];
+  /** Capabilities of each registered harness, by name. */
+  harness_capabilities?: Record<string, HarnessCapabilities>;
   allow_bypass_permissions: boolean;
   defaults: Record<string, EffectiveSettings>;
 }

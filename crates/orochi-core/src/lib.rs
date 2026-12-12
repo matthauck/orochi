@@ -3,6 +3,7 @@
 //! Everything here is pure (no IO except config file parsing helpers) so every other
 //! crate and the web client contract (docs/api.md) can depend on it.
 
+pub mod capabilities;
 pub mod claude_auth;
 pub mod comment;
 pub mod completions;
@@ -12,6 +13,7 @@ pub mod ids;
 pub mod keys;
 pub mod limits;
 pub mod model;
+pub mod models;
 pub mod peer;
 pub mod pr;
 pub mod profiles;
@@ -23,6 +25,7 @@ pub mod subwork;
 pub mod task_status;
 pub mod transcript;
 
+pub use capabilities::HarnessCapabilities;
 pub use claude_auth::{ClaudeAuthStatus, ClaudeLoginFlow, ClaudeLoginState};
 pub use comment::{Comment, CommentAnchor, CommentAuthor, CommentSide, CommentStatus};
 pub use completions::{CompletionItem, CompletionSource, Completions, InitCommands};
@@ -32,6 +35,7 @@ pub use ids::*;
 pub use keys::{KeyState, KeyStatus};
 pub use limits::{LimitWindow, PlanLimits};
 pub use model::*;
+pub use models::{vendor_of, ModelCatalog, ModelInfo, Vendor};
 pub use peer::peer_name;
 pub use pr::*;
 pub use rule::*;

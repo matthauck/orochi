@@ -194,6 +194,13 @@ pub struct TaskView {
     /// by the store from the daemon's config; `None` only when no config is attached (tests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective: Option<crate::EffectiveSettings>,
+    /// The harness (`claude`, `claude-tmux`, `codex`) the task's sessions run under, derived
+    /// from its model; `None` when the daemon cannot say (tests, no resolver attached).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// What that harness supports, so clients hide what it cannot do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Box<crate::HarnessCapabilities>>,
     /// Running (and recently finished) subagents / background tasks of the live session.
     #[serde(default)]
     pub activity: crate::SubWorkActivity,
