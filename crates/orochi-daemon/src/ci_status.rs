@@ -12,7 +12,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::webhook::Target;
 use orochi_core::{PrKey, Repo, SessionId, TaskId};
-use orochi_forge::{CheckStatus, ChecksConclusion, PrDetail, PrState};
+use orochi_forge::{CheckItem, CheckStatus, ChecksConclusion, PrDetail, PrState};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -312,6 +312,36 @@ fn missing_checks<'a>(d: &PrDetail, expect: &'a [String]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Whether `expect` names at least one check and every check it names has run and none
+/// failed (at least one passed): the checks the caller cares about are done, so others still
+/// running (a slow code scan, say) are not waited for.
+fn expected_passed(d: &PrDetail, expect: &[String]) -> bool {
+    let wanted: Vec<String> = expect
+        .iter()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect();
+    if wanted.is_empty() || !missing_checks(d, expect).is_empty() {
+        return false;
+    }
+    let matched: Vec<&CheckItem> = d
+        .checks
+        .items
+        .iter()
+        .filter(|i| {
+            let name = i.name.to_lowercase();
+            wanted.iter().any(|e| match e.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix),
+                None => name == *e,
+            })
+        })
+        .collect();
+    matched
+        .iter()
+        .all(|i| matches!(i.status, CheckStatus::Passed | CheckStatus::Skipped))
+        && matched.iter().any(|i| i.status == CheckStatus::Passed)
+}
+
 /// Whether the checks of `d` have settled, and whether `d` is the commit the caller pushed.
 fn settled(
     d: &PrDetail,
@@ -329,6 +359,7 @@ fn settled(
     let settled = d.state != PrState::Open
         || (on_sha
             && (d.checks.failed > 0
+                || expected_passed(d, expect)
                 || (complete
                     && (c.is_terminal()
                         || (c == ChecksConclusion::None
@@ -340,9 +371,15 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, expect: &[String], waited: 
     let c = &d.checks;
     let missing = missing_checks(d, expect);
     let failing = c.conclusion == ChecksConclusion::Pending && c.failed > 0;
+    // The expected checks passed while others still run: that is the answer.
+    let expected_only = settled
+        && c.conclusion == ChecksConclusion::Pending
+        && !failing
+        && expected_passed(d, expect);
     let state = match c.conclusion {
         ChecksConclusion::None => "none",
         ChecksConclusion::Pending if failing => "failure",
+        ChecksConclusion::Pending if expected_only => "success",
         ChecksConclusion::Pending => "pending",
         ChecksConclusion::Success => "success",
         ChecksConclusion::Failure => "failure",
@@ -369,6 +406,19 @@ fn render(d: &PrDetail, settled: bool, on_sha: bool, expect: &[String], waited: 
             c.failed_names.join(", "),
             c.pending,
             c.total
+        )
+    } else if expected_only {
+        let running: Vec<&str> = c
+            .items
+            .iter()
+            .filter(|i| i.status == CheckStatus::Pending)
+            .map(|i| i.name.as_str())
+            .collect();
+        format!(
+            "CI passed: every expected check passed. Not waiting for the {} other check(s) still \
+             running ({}); they do not gate this PR.",
+            running.len(),
+            running.join(", ")
         )
     } else if !settled && !missing.is_empty() {
         format!(
@@ -575,6 +625,39 @@ mod tests {
             render(&d, true, true, &expect, S)["missing_checks"],
             json!([])
         );
+    }
+
+    #[test]
+    fn expected_checks_passing_settle_without_waiting_for_the_rest() {
+        let mut d = detail(ChecksConclusion::Pending, "abc");
+        let item = |name: &str, status| CheckItem {
+            name: name.into(),
+            status,
+            ..Default::default()
+        };
+        d.checks.items = vec![
+            item("Service", CheckStatus::Passed),
+            item("Web", CheckStatus::Pending),
+            item("CodeQL", CheckStatus::Pending),
+        ];
+        d.checks.total = 3;
+        d.checks.passed = 1;
+        d.checks.pending = 2;
+        let expect = vec!["service".to_string(), "Web".to_string()];
+        assert!(!settled(&d, None, &expect, S, false).0);
+        d.checks.items[1].status = CheckStatus::Passed;
+        d.checks.passed = 2;
+        d.checks.pending = 1;
+        assert!(settled(&d, None, &expect, S, false).0);
+        let v = render(&d, true, true, &expect, S);
+        assert_eq!(v["ci"], "success", "{v}");
+        assert!(v["message"].as_str().unwrap().contains("CodeQL"), "{v}");
+        // Without `expect_checks` it still waits for everything.
+        assert!(!settled(&d, None, &[], S, false).0);
+        // A skipped expected check alone is not a pass.
+        d.checks.items[0].status = CheckStatus::Skipped;
+        d.checks.items[1].status = CheckStatus::Skipped;
+        assert!(!settled(&d, None, &expect, S, false).0);
     }
 
     #[test]
