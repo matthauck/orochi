@@ -131,7 +131,11 @@ fn start(
 }
 
 #[cfg(target_os = "linux")]
-fn start(slot: &Path, excludes: &[String], tick: impl Fn() + Send + 'static) -> Result<Shared> {
+fn start(
+    slot: &Path,
+    excludes: &[String],
+    tick: impl Fn() + Send + Sync + 'static,
+) -> Result<Shared> {
     use notify::event::ModifyKind;
     use notify::EventKind;
     use std::sync::{Arc, Mutex};
@@ -139,6 +143,8 @@ fn start(slot: &Path, excludes: &[String], tick: impl Fn() + Send + 'static) -> 
     // Paths that may be new directories, watched by the thread below: `watch` cannot be
     // called from the callback (it runs on notify's event loop, which `watch` waits on).
     let (new_tx, new_rx) = std::sync::mpsc::channel::<PathBuf>();
+    let tick = Arc::new(tick);
+    let tick_cb = Arc::clone(&tick);
     let slot_cb = slot.to_path_buf();
     let excludes_cb = excludes.to_vec();
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -160,7 +166,7 @@ fn start(slot: &Path, excludes: &[String], tick: impl Fn() + Send + 'static) -> 
             }
         }
         if any {
-            tick();
+            tick_cb();
         }
     })?;
     let shared = Arc::new(Mutex::new(watcher));
@@ -189,10 +195,16 @@ fn start(slot: &Path, excludes: &[String], tick: impl Fn() + Send + 'static) -> 
                 }
                 let Some(shared) = weak.upgrade() else { return };
                 let mut w = shared.lock().unwrap_or_else(|e| e.into_inner());
+                let mut populated = false;
                 for dir in watch_dirs(&slot, &p, &excludes) {
                     if !add(&mut w, &dir, &mut full) {
                         break;
                     }
+                    // Entries made before this watch existed raised no event: report them.
+                    populated |= std::fs::read_dir(&dir).is_ok_and(|mut rd| rd.next().is_some());
+                }
+                if populated {
+                    tick();
                 }
             }
         })?;
