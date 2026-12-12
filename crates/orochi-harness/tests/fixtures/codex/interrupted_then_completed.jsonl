@@ -1,0 +1,4 @@
+{"dir":"in","msg":{"method":"item/agentMessage/delta","params":{"itemId":"partial","delta":"partial work"}}}
+{"dir":"in","msg":{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn-interrupted","status":"interrupted","items":[{"type":"agentMessage","text":"partial work"}]}}}}
+{"dir":"in","msg":{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn-completed"}}}}
+{"dir":"in","msg":{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn-completed","status":"completed","items":[]}}}}
