@@ -317,6 +317,30 @@ impl CodexAdapter {
 
 #[async_trait]
 impl Harness for CodexAdapter {
+    fn capabilities(&self) -> HarnessCapabilities {
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        HarnessCapabilities {
+            rewind: true,
+            fork: true,
+            slash_commands: true,
+            sub_work: false,
+            stop_task: false,
+            background: false,
+            plan_mode: false,
+            // Codex's ReasoningEffort, limited to the levels orochi names (no `max`).
+            efforts: strs(&["low", "medium", "high", "xhigh"]),
+            rate_limits: true,
+            inline_images: true,
+            permission_modes: strs(&[
+                "manual",
+                "acceptEdits",
+                "auto",
+                "dontAsk",
+                "bypassPermissions",
+            ]),
+        }
+    }
+
     async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>> {
         self.launch(spec, None).await
     }
