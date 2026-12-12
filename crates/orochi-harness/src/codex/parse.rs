@@ -1,0 +1,558 @@
+//! Codex app-server messages -> [`HarnessEvent`]s. Pure: no IO, so fixtures replay in tests.
+
+use crate::types::{result_summary, HarnessEvent, PermissionReply};
+use orochi_core::{Decision, LimitWindow, PlanLimits, Usage};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
+const SUMMARY_MAX: usize = 500;
+
+/// Turn bookkeeping the session handle shares with the translator.
+#[derive(Debug, Default)]
+pub struct TurnState {
+    /// The turn currently running (`turn/started` .. `turn/completed`).
+    pub active: Option<String>,
+    /// The turn that completed last (guards a late `turn/start` response).
+    pub last_done: Option<String>,
+}
+
+/// What kind of approval a server request is, to build its JSON-RPC response.
+#[derive(Debug, Clone)]
+pub enum ApprovalKind {
+    Command,
+    FileChange,
+    /// `item/permissions/requestApproval`; holds the requested permission profile.
+    Permissions(Value),
+}
+
+impl ApprovalKind {
+    /// The JSON-RPC `result` for a decision. Deny is `decline` (the turn goes on and the model
+    /// sees the refusal), never `cancel` (which would end the turn).
+    pub fn response(&self, d: Decision) -> Value {
+        let allow = d == Decision::Allow;
+        match self {
+            Self::Command | Self::FileChange => {
+                json!({"decision": if allow { "accept" } else { "decline" }})
+            }
+            Self::Permissions(requested) => {
+                let granted = match (allow, requested) {
+                    (true, Value::Object(m)) => Value::Object(
+                        m.iter()
+                            .filter(|(_, v)| !v.is_null())
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
+                    ),
+                    _ => json!({}),
+                };
+                json!({"permissions": granted, "scope": "turn"})
+            }
+        }
+    }
+}
+
+/// What the translator wants done.
+pub enum Out {
+    Event(HarnessEvent),
+    /// Answer a server request right away.
+    Respond {
+        id: Value,
+        result: Value,
+    },
+    /// Refuse a server request (JSON-RPC error).
+    Reject {
+        id: Value,
+        code: i64,
+        message: String,
+    },
+    /// Answer a server request once the user decided.
+    Await {
+        id: Value,
+        kind: ApprovalKind,
+        rx: oneshot::Receiver<Decision>,
+    },
+}
+
+pub struct Translator {
+    cwd: PathBuf,
+    auto_accept_edits: bool,
+    turns: Arc<Mutex<TurnState>>,
+    /// Items whose text arrived as deltas (so `item/completed` must not repeat it).
+    streamed: HashSet<String>,
+    /// fileChange item id -> the paths it touches.
+    edits: HashMap<String, Vec<String>>,
+    turn_usage: Usage,
+    context_window: Option<u64>,
+    error_in_turn: bool,
+}
+
+impl Translator {
+    pub fn new(cwd: PathBuf, auto_accept_edits: bool, turns: Arc<Mutex<TurnState>>) -> Self {
+        Self {
+            cwd,
+            auto_accept_edits,
+            turns,
+            streamed: HashSet::new(),
+            edits: HashMap::new(),
+            turn_usage: Usage::default(),
+            context_window: None,
+            error_in_turn: false,
+        }
+    }
+
+    /// Handle one server -> client message that has a `method` (a notification, or a request
+    /// when it also has an `id`).
+    pub fn handle(&mut self, msg: &Value) -> Vec<Out> {
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            return vec![];
+        };
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match msg.get("id") {
+            Some(id) => self.request(id.clone(), method, &params),
+            None => self.notification(method, &params),
+        }
+    }
+
+    fn request(&mut self, id: Value, method: &str, p: &Value) -> Vec<Out> {
+        match method {
+            "item/commandExecution/requestApproval" => {
+                let input = json!({
+                    "command": display_command(&p["command"], &p["commandActions"]),
+                    "cwd": p["cwd"],
+                    "reason": p["reason"],
+                });
+                let item = approval_item_id(p);
+                self.approval(id, ApprovalKind::Command, item, "Bash", input)
+            }
+            "item/fileChange/requestApproval" => {
+                let item = str_of(p, "itemId");
+                let paths = self.edits.get(&item).cloned().unwrap_or_default();
+                let inside = !paths.is_empty()
+                    && p["grantRoot"].is_null()
+                    && paths.iter().all(|x| inside_cwd(&self.cwd, x));
+                if self.auto_accept_edits && inside {
+                    return vec![Out::Respond {
+                        id,
+                        result: ApprovalKind::FileChange.response(Decision::Allow),
+                    }];
+                }
+                let input = json!({
+                    "file_path": paths.first(),
+                    "paths": paths,
+                    "reason": p["reason"],
+                    "grant_root": p["grantRoot"],
+                });
+                self.approval(id, ApprovalKind::FileChange, item, "Edit", input)
+            }
+            "item/permissions/requestApproval" => {
+                let input = json!({
+                    "permissions": p["permissions"],
+                    "reason": p["reason"],
+                    "cwd": p["cwd"],
+                });
+                let kind = ApprovalKind::Permissions(p["permissions"].clone());
+                self.approval(id, kind, str_of(p, "itemId"), "Permissions", input)
+            }
+            "item/tool/requestUserInput" => {
+                tracing::warn!("codex asked the user for input; answering with none");
+                vec![Out::Respond {
+                    id,
+                    result: json!({"answers": {}}),
+                }]
+            }
+            "mcpServer/elicitation/request" => {
+                tracing::warn!(server = %str_of(p, "serverName"), "mcp elicitation declined");
+                vec![Out::Respond {
+                    id,
+                    result: json!({"action": "decline", "content": null, "_meta": null}),
+                }]
+            }
+            other => {
+                tracing::warn!(method = other, "unsupported codex server request");
+                vec![Out::Reject {
+                    id,
+                    code: -32601,
+                    message: format!("orochi does not handle `{other}`"),
+                }]
+            }
+        }
+    }
+
+    fn approval(
+        &mut self,
+        id: Value,
+        kind: ApprovalKind,
+        item: String,
+        tool: &str,
+        input: Value,
+    ) -> Vec<Out> {
+        let (reply, rx) = PermissionReply::channel();
+        vec![
+            Out::Event(HarnessEvent::PermissionRequest {
+                id: item,
+                tool: tool.into(),
+                input,
+                reply,
+            }),
+            Out::Await { id, kind, rx },
+        ]
+    }
+
+    fn notification(&mut self, method: &str, p: &Value) -> Vec<Out> {
+        let ev = |e| vec![Out::Event(e)];
+        match method {
+            "turn/started" => {
+                self.turn_usage = Usage::default();
+                self.error_in_turn = false;
+                if let Ok(mut t) = self.turns.lock() {
+                    t.active = p["turn"]["id"].as_str().map(String::from);
+                }
+                vec![]
+            }
+            "item/started" => self.item_started(&p["item"]),
+            "item/completed" => self.item_completed(&p["item"]),
+            "item/agentMessage/delta" => {
+                self.streamed.insert(str_of(p, "itemId"));
+                ev(HarnessEvent::AssistantText {
+                    delta: str_of(p, "delta"),
+                })
+            }
+            "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
+                self.streamed.insert(str_of(p, "itemId"));
+                ev(HarnessEvent::Thinking {
+                    delta: str_of(p, "delta"),
+                })
+            }
+            "thread/tokenUsage/updated" => self.token_usage(&p["tokenUsage"]),
+            "account/rateLimits/updated" => rate_limits(&p["rateLimits"])
+                .map(|l| Out::Event(HarnessEvent::RateLimits(l)))
+                .into_iter()
+                .collect(),
+            "error" => {
+                if p["willRetry"].as_bool().unwrap_or(false) {
+                    tracing::info!(msg = %p["error"]["message"], "codex will retry");
+                    return vec![];
+                }
+                self.error_in_turn = true;
+                ev(HarnessEvent::Error {
+                    message: error_message(&p["error"]),
+                })
+            }
+            "turn/completed" => self.turn_completed(&p["turn"]),
+            // Informational: tracked by the daemon through other events, or not at all.
+            "thread/started"
+            | "thread/status/changed"
+            | "thread/settings/updated"
+            | "skills/changed"
+            | "turn/plan/updated"
+            | "turn/diff/updated"
+            | "item/autoApprovalReview/started"
+            | "item/autoApprovalReview/completed"
+            | "serverRequest/resolved"
+            | "item/commandExecution/outputDelta"
+            | "item/fileChange/outputDelta"
+            | "mcpServer/startupStatus/updated" => vec![],
+            "warning" | "guardianWarning" | "configWarning" | "deprecationNotice" => {
+                tracing::warn!(method, params = %p, "codex warning");
+                vec![]
+            }
+            _ => {
+                tracing::trace!(method, "ignored codex notification");
+                vec![]
+            }
+        }
+    }
+
+    fn item_started(&mut self, item: &Value) -> Vec<Out> {
+        let id = str_of(item, "id");
+        if item["type"] == "fileChange" {
+            let paths = item["changes"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|c| c["path"].as_str()))
+                .into_iter()
+                .flatten()
+                .map(String::from)
+                .collect();
+            self.edits.insert(id.clone(), paths);
+        }
+        match tool_use(item) {
+            Some((name, input)) => vec![Out::Event(HarnessEvent::ToolUse {
+                id,
+                name,
+                input,
+                parent: None,
+            })],
+            None => vec![],
+        }
+    }
+
+    fn item_completed(&mut self, item: &Value) -> Vec<Out> {
+        let id = str_of(item, "id");
+        match item["type"].as_str().unwrap_or("") {
+            "agentMessage" => {
+                let text = str_of(item, "text");
+                if self.streamed.remove(&id) || text.is_empty() {
+                    return vec![];
+                }
+                vec![Out::Event(HarnessEvent::AssistantText { delta: text })]
+            }
+            "reasoning" => {
+                if self.streamed.remove(&id) {
+                    return vec![];
+                }
+                let text = item["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // An empty delta still marks that the model thought.
+                vec![Out::Event(HarnessEvent::Thinking { delta: text })]
+            }
+            _ => {
+                self.edits.remove(&id);
+                match tool_result(item) {
+                    Some((ok, summary)) => vec![Out::Event(HarnessEvent::ToolResult {
+                        id,
+                        ok,
+                        summary,
+                        parent: None,
+                    })],
+                    None => vec![],
+                }
+            }
+        }
+    }
+
+    fn token_usage(&mut self, u: &Value) -> Vec<Out> {
+        let last = &u["last"];
+        let n = |k: &str| last[k].as_u64().unwrap_or(0);
+        let cached = n("cachedInputTokens");
+        self.turn_usage.add(&Usage {
+            input_tokens: n("inputTokens").saturating_sub(cached),
+            output_tokens: n("outputTokens"),
+            cache_read_tokens: cached,
+            cache_creation_tokens: n("cacheWriteInputTokens"),
+            cost_usd: 0.0,
+        });
+        self.context_window = u["modelContextWindow"].as_u64().or(self.context_window);
+        vec![Out::Event(HarnessEvent::Context {
+            tokens: last["inputTokens"].as_u64(),
+            window: self.context_window,
+        })]
+    }
+
+    fn turn_completed(&mut self, turn: &Value) -> Vec<Out> {
+        let id = str_of(turn, "id");
+        if let Ok(mut t) = self.turns.lock() {
+            t.active = None;
+            t.last_done = Some(id.clone());
+        }
+        let status = turn["status"].as_str().unwrap_or("completed");
+        let mut out = Vec::new();
+        let stop_reason = match status {
+            "interrupted" => "aborted_streaming",
+            "failed" => {
+                if !self.error_in_turn {
+                    out.push(Out::Event(HarnessEvent::Error {
+                        message: error_message(&turn["error"]),
+                    }));
+                }
+                "error"
+            }
+            _ => {
+                out.push(Out::Event(HarnessEvent::Checkpoint { uuid: id }));
+                "end_turn"
+            }
+        };
+        out.push(Out::Event(HarnessEvent::TurnEnd {
+            stop_reason: stop_reason.into(),
+            usage: std::mem::take(&mut self.turn_usage),
+        }));
+        out
+    }
+}
+
+fn str_of(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or("").to_string()
+}
+
+fn approval_item_id(p: &Value) -> String {
+    p["approvalId"]
+        .as_str()
+        .or_else(|| p["itemId"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn error_message(e: &Value) -> String {
+    let m = e["message"].as_str().unwrap_or("codex error");
+    match e["additionalDetails"].as_str() {
+        Some(d) if !d.is_empty() => format!("{m}: {d}"),
+        _ => m.to_string(),
+    }
+}
+
+fn inside_cwd(cwd: &Path, path: &str) -> bool {
+    let p = Path::new(path);
+    // Lexical check: `..` components are refused outright.
+    p.is_absolute()
+        && p.starts_with(cwd)
+        && !p.components().any(|c| c == std::path::Component::ParentDir)
+}
+
+/// The command as the model wrote it: Codex runs `bash -lc "<cmd>"`, and when its parse of
+/// the command is a single action that action's text is the unwrapped command.
+fn display_command(command: &Value, actions: &Value) -> Value {
+    match actions.as_array().map(Vec::as_slice) {
+        Some([one]) if one["command"].is_string() => one["command"].clone(),
+        _ => command.clone(),
+    }
+}
+
+/// `(name, input)` of the tool call an item starts, for the items that are tool calls.
+pub fn tool_use(item: &Value) -> Option<(String, Value)> {
+    let s = |k: &str| item[k].as_str().unwrap_or("");
+    Some(match item["type"].as_str()? {
+        "commandExecution" => {
+            let command = display_command(&item["command"], &item["commandActions"]);
+            (
+                "Bash".into(),
+                json!({"command": command, "cwd": item["cwd"]}),
+            )
+        }
+        "fileChange" => {
+            let first = item["changes"][0]["path"].clone();
+            (
+                "Edit".into(),
+                json!({"file_path": first, "changes": item["changes"]}),
+            )
+        }
+        "mcpToolCall" => (
+            format!("mcp__{}__{}", s("server"), s("tool")),
+            item["arguments"].clone(),
+        ),
+        "dynamicToolCall" => (s("tool").to_string(), item["arguments"].clone()),
+        "webSearch" => ("WebSearch".into(), json!({"query": item["query"]})),
+        "imageView" => ("ImageView".into(), json!({"path": item["path"]})),
+        // Collaboration with other agents (no fixture yet, so no SubWork mapping).
+        "collabAgentToolCall" => (
+            format!("collab__{}", s("tool")),
+            json!({"prompt": item["prompt"], "model": item["model"],
+                   "receivers": item["receiverThreadIds"]}),
+        ),
+        _ => return None,
+    })
+}
+
+/// `(ok, summary)` of a finished tool-call item.
+pub fn tool_result(item: &Value) -> Option<(bool, String)> {
+    let status = item["status"].as_str().unwrap_or("completed");
+    let done = status == "completed";
+    Some(match item["type"].as_str()? {
+        "commandExecution" => {
+            let code = item["exitCode"].as_i64();
+            let ok = done && code.unwrap_or(0) == 0;
+            let out = item["aggregatedOutput"].as_str().unwrap_or("");
+            let summary = if out.trim().is_empty() {
+                match (done, code) {
+                    (true, Some(c)) => format!("exit code {c}"),
+                    _ => status.to_string(),
+                }
+            } else {
+                result_summary(out, SUMMARY_MAX)
+            };
+            (ok, summary)
+        }
+        "fileChange" => {
+            let n = item["changes"].as_array().map_or(0, Vec::len);
+            let summary = if done {
+                format!("applied {n} file change(s)")
+            } else {
+                status.to_string()
+            };
+            (done, summary)
+        }
+        "mcpToolCall" => {
+            let text = if let Some(e) = item["error"]["message"].as_str() {
+                e.to_string()
+            } else {
+                let parts: Vec<&str> = item["result"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["text"].as_str())
+                    .collect();
+                if parts.is_empty() {
+                    item["result"]["structuredContent"].to_string()
+                } else {
+                    parts.join("\n")
+                }
+            };
+            (done, result_summary(&text, SUMMARY_MAX))
+        }
+        "dynamicToolCall" => {
+            let text: Vec<&str> = item["contentItems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["text"].as_str())
+                .collect();
+            let ok = item["success"].as_bool().unwrap_or(done);
+            (ok, result_summary(&text.join("\n"), SUMMARY_MAX))
+        }
+        "webSearch" | "imageView" => (true, String::new()),
+        "collabAgentToolCall" => (done, status.to_string()),
+        _ => return None,
+    })
+}
+
+/// Map a rate-limit snapshot onto orochi's two windows: a window of a day or less is the
+/// "five hour" one, anything longer the "seven day" one (Codex plans mix weekly and monthly
+/// windows). `None` when the snapshot carries no window.
+pub fn rate_limits(s: &Value) -> Option<PlanLimits> {
+    let reached = !s["rateLimitReachedType"].is_null();
+    let mut out = PlanLimits {
+        five_hour: None,
+        seven_day: None,
+        using_overage: false,
+        updated_at: orochi_core::now(),
+    };
+    for key in ["primary", "secondary"] {
+        let w = &s[key];
+        let (Some(used), Some(resets)) = (w["usedPercent"].as_f64(), w["resetsAt"].as_i64()) else {
+            continue;
+        };
+        let Some(resets_at) = chrono::DateTime::from_timestamp(resets, 0) else {
+            continue;
+        };
+        let window = LimitWindow {
+            utilization: (used / 100.0).clamp(0.0, 1.0),
+            resets_at,
+            status: if reached || used >= 100.0 {
+                "rejected".into()
+            } else {
+                "allowed".into()
+            },
+        };
+        let short = w["windowDurationMins"]
+            .as_u64()
+            .is_some_and(|m| m <= 24 * 60);
+        let slot = if short {
+            &mut out.five_hour
+        } else {
+            &mut out.seven_day
+        };
+        // A second window of the same class keeps the busier one.
+        if slot
+            .as_ref()
+            .is_none_or(|o| o.utilization < window.utilization)
+        {
+            *slot = Some(window);
+        }
+    }
+    (out.five_hour.is_some() || out.seven_day.is_some()).then_some(out)
+}

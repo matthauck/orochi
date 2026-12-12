@@ -1,0 +1,250 @@
+//! Drives the Codex adapter against a fake `codex app-server` (a python script replaying a
+//! recorded transcript, see tests/fixtures/codex/fake_app_server.py). No network, no codex.
+
+use futures::stream::BoxStream;
+use futures::StreamExt;
+use orochi_core::{Decision, SessionId, TaskId};
+use orochi_harness::codex::{CodexAdapter, CodexConfig};
+use orochi_harness::{Harness, HarnessError, HarnessEvent, SessionSpec, UserMessage};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::time::Duration;
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex")
+}
+
+struct Rig {
+    spec: SessionSpec,
+    log: PathBuf,
+    adapter: CodexAdapter,
+    _tmp: tempfile::TempDir,
+}
+
+fn rig(fixture: &str, mode: &str) -> Rig {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("requests.jsonl");
+    let mut spec = SessionSpec::new(tmp.path(), SessionId::new(), TaskId::new());
+    spec.permission_mode = mode.into();
+    spec.model = Some("gpt-test".into());
+    spec.effort = Some("low".into());
+    spec.append_system_prompt = Some("be terse".into());
+    spec.env = vec![
+        (
+            "FAKE_CODEX_FIXTURE".into(),
+            dir().join(format!("{fixture}.jsonl")).display().to_string(),
+        ),
+        ("FAKE_CODEX_LOG".into(), log.display().to_string()),
+    ];
+    let mut cfg = CodexConfig::new(dir().join("fake_app_server.py"));
+    cfg.thread_config
+        .insert("mcp_servers".into(), serde_json::json!({"orochi": {}}));
+    cfg.shutdown_timeout = Duration::from_secs(5);
+    Rig {
+        spec,
+        log,
+        adapter: CodexAdapter::new(cfg),
+        _tmp: tmp,
+    }
+}
+
+impl Rig {
+    fn requests(&self) -> Vec<Value> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn request(&self, method: &str) -> Value {
+        self.requests()
+            .into_iter()
+            .find(|r| r["method"] == method)
+            .unwrap_or_else(|| panic!("no {method} request"))
+    }
+}
+
+async fn next(events: &mut BoxStream<'static, HarnessEvent>) -> HarnessEvent {
+    tokio::time::timeout(Duration::from_secs(20), events.next())
+        .await
+        .expect("timed out waiting for an event")
+        .expect("event stream ended")
+}
+
+async fn until<F: Fn(&HarnessEvent) -> bool>(
+    events: &mut BoxStream<'static, HarnessEvent>,
+    f: F,
+) -> Vec<HarnessEvent> {
+    let mut seen = Vec::new();
+    loop {
+        let e = next(events).await;
+        let done = f(&e);
+        seen.push(e);
+        if done {
+            return seen;
+        }
+    }
+}
+
+#[tokio::test]
+async fn start_send_approve_turn_end_shutdown() {
+    let r = rig("approval_command", "manual");
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let mut events = s.events();
+
+    let HarnessEvent::Init {
+        harness_id, model, ..
+    } = next(&mut events).await
+    else {
+        panic!("first event is Init");
+    };
+    assert_eq!(s.harness_id(), Some(harness_id.as_str()));
+    assert_eq!(model.as_deref(), Some("gpt-6-luna"));
+    let ts = r.request("thread/start");
+    let p = &ts["params"];
+    assert_eq!(p["approvalPolicy"], "untrusted");
+    assert_eq!(p["sandbox"], "workspace-write");
+    assert_eq!(p["approvalsReviewer"], "user");
+    assert_eq!(p["developerInstructions"], "be terse");
+    assert_eq!(p["model"], "gpt-test");
+    assert_eq!(
+        p["config"]["mcp_servers"],
+        serde_json::json!({"orochi": {}})
+    );
+    assert_eq!(
+        r.request("initialize")["params"]["clientInfo"]["name"],
+        "orochi"
+    );
+
+    s.send(UserMessage::text("create hello.txt")).await.unwrap();
+    let ev = until(&mut events, |e| {
+        matches!(e, HarnessEvent::PermissionRequest { .. })
+    })
+    .await;
+    let Some(HarnessEvent::PermissionRequest { reply, tool, .. }) = ev.last() else {
+        panic!()
+    };
+    assert_eq!(tool, "Bash");
+    // The turn must not finish before the decision: the fake waits for the answer.
+    assert!(reply.send(Decision::Allow));
+    let ev = until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::Checkpoint { .. })));
+
+    let turn = r.request("turn/start");
+    assert_eq!(turn["params"]["threadId"], harness_id.as_str());
+    assert_eq!(turn["params"]["effort"], "low");
+    assert_eq!(turn["params"]["model"], "gpt-test");
+    assert_eq!(turn["params"]["input"][0]["text"], "create hello.txt");
+    let answer = r
+        .requests()
+        .into_iter()
+        .find(|m| m.get("method").is_none() && m["id"] == 0)
+        .expect("the approval was answered");
+    assert_eq!(answer["result"]["decision"], "accept");
+
+    s.shutdown().await.unwrap();
+    // The stream ends once the session (which holds a sender) is gone.
+    drop(s);
+    let rest: Vec<_> = tokio::time::timeout(Duration::from_secs(10), events.collect())
+        .await
+        .unwrap();
+    assert!(
+        matches!(rest.last(), Some(HarnessEvent::Exited { code: Some(0) })),
+        "{rest:?}"
+    );
+}
+
+#[tokio::test]
+async fn deny_answers_decline() {
+    let r = rig("approval_command", "manual");
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let mut events = s.events();
+    s.send(UserMessage::text("go")).await.unwrap();
+    let ev = until(&mut events, |e| {
+        matches!(e, HarnessEvent::PermissionRequest { .. })
+    })
+    .await;
+    let Some(HarnessEvent::PermissionRequest { reply, .. }) = ev.last() else {
+        panic!()
+    };
+    reply.send(Decision::Deny);
+    until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+    let answer = r
+        .requests()
+        .into_iter()
+        .find(|m| m.get("method").is_none() && m["id"] == 0)
+        .unwrap();
+    assert_eq!(answer["result"]["decision"], "decline");
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn steer_then_interrupt() {
+    let r = rig("steer_interrupt", "auto");
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let mut events = s.events();
+    until(&mut events, |e| matches!(e, HarnessEvent::Init { .. })).await;
+    assert_eq!(
+        r.request("thread/start")["params"]["approvalsReviewer"],
+        "auto_review"
+    );
+
+    s.send(UserMessage::text("sleep 40")).await.unwrap();
+    // A turn is running: the next message steers it instead of starting another.
+    s.send(UserMessage::text("also say hi")).await.unwrap();
+    let steer = r.request("turn/steer");
+    assert_eq!(steer["params"]["input"][0]["text"], "also say hi");
+    assert!(steer["params"]["expectedTurnId"].is_string());
+    assert_eq!(
+        r.requests()
+            .iter()
+            .filter(|m| m["method"] == "turn/start")
+            .count(),
+        1
+    );
+
+    s.interrupt().await.unwrap();
+    assert!(r.request("turn/interrupt")["params"]["turnId"].is_string());
+    let ev = until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+    let Some(HarnessEvent::TurnEnd { stop_reason, .. }) = ev.last() else {
+        panic!()
+    };
+    assert_eq!(stop_reason, "aborted_streaming");
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_and_fork_pick_the_right_methods() {
+    let r = rig("fork_resume", "acceptEdits");
+    let s = r.adapter.resume(r.spec.clone(), "thr-old").await;
+    let mut s = s.unwrap();
+    let t = r.request("thread/resume");
+    assert_eq!(t["params"]["threadId"], "thr-old");
+    assert_eq!(t["params"]["approvalPolicy"], "on-request");
+    s.shutdown().await.unwrap();
+
+    let mut r = rig("fork_resume", "manual");
+    r.spec.fork_session = true;
+    r.spec.resume_at = Some("turn-9".into());
+    let mut s = r.adapter.resume(r.spec.clone(), "thr-old").await.unwrap();
+    let t = r.request("thread/fork");
+    assert_eq!(t["params"]["threadId"], "thr-old");
+    assert_eq!(t["params"]["lastTurnId"], "turn-9");
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_mode_is_unsupported() {
+    let r = rig("simple_ls", "plan");
+    let e = r
+        .adapter
+        .start(r.spec.clone())
+        .await
+        .err()
+        .expect("plan is refused");
+    assert!(matches!(e, HarnessError::Unsupported(_)), "{e:?}");
+    assert!(r.requests().is_empty(), "nothing was spawned");
+}
