@@ -8493,21 +8493,20 @@ async fn an_agent_hands_work_to_codex_with_spawn_task() {
     wait_for("codex session started", || async { codex.started() == 1 }).await;
     let c = e.task(&child).await;
     assert_eq!(c["harness"], "codex", "{c}");
-    // No EnterWorktree under Codex: the task has its worktree from the start.
-    wait_for("worktree leased", || async {
-        e.store
-            .slot_for_task(&TaskId(child.clone()))
-            .await
-            .unwrap()
-            .is_some()
-    })
-    .await;
+    // Like claude, it starts at the clone root and takes a worktree on demand.
+    assert!(e
+        .store
+        .slot_for_task(&TaskId(child.clone()))
+        .await
+        .unwrap()
+        .is_none());
     let spec = codex.specs().remove(0);
     let prompt = spec.append_system_prompt.unwrap();
     for claude_only in ["EnterWorktree", "ExitWorktree", "TodoWrite", "SendMessage"] {
         assert!(!prompt.contains(claude_only), "{claude_only}: {prompt}");
     }
     assert!(prompt.contains("todo_write") && prompt.contains("message_task"));
+    assert!(prompt.contains("mcp__orochi__enter_worktree"), "{prompt}");
     // The security inputs reach the adapter.
     assert!(spec
         .edit_protected_paths
@@ -8636,6 +8635,134 @@ async fn effort_is_validated_against_the_models_own_list() {
         )
         .await;
     assert_eq!(st, 400, "{c}");
+}
+
+#[tokio::test]
+async fn a_codex_task_takes_and_leaves_a_worktree_through_the_mcp_tools() {
+    let e = setup().await;
+    let codex = FakeHarness::new();
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let root = PathBuf::from(repo["repo"]["root_path"].as_str().unwrap());
+    // The user's CLAUDE files, which Codex does not load itself, reach its instructions.
+    std::fs::write(root.join("CLAUDE.local.md"), "never touch org X").unwrap();
+    let t = new_task_main(&e, &rid, "claude one").await;
+    let claude_id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&claude_id, 1).await;
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "go", "model": "gpt-5.5"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    // It starts in the clone root with no slot, and is told to enter a worktree before editing.
+    let spec = codex.specs().remove(0);
+    assert_eq!(spec.cwd, root);
+    let prompt = spec.append_system_prompt.unwrap();
+    assert!(prompt.contains("mcp__orochi__enter_worktree"), "{prompt}");
+    assert!(prompt.contains("never touch org X"), "{prompt}");
+    assert!(e.task(&id).await["slot_id"].is_null());
+    let session = |tid: &str| {
+        let (st, tid) = (e.store.clone(), tid.to_string());
+        async move {
+            st.latest_session_for_task(&TaskId(tid))
+                .await
+                .unwrap()
+                .unwrap()
+                .id
+        }
+    };
+    let sid = session(&id).await;
+    // Claude has its own EnterWorktree: the endpoint refuses its sessions.
+    let csid = session(&claude_id).await;
+    let (st, v) = e
+        .post("/internal/worktree-tool/enter", json!({"session_id": csid}))
+        .await;
+    assert_eq!(st, 403, "{v}");
+    assert!(e.task(&claude_id).await["slot_id"].is_null());
+    // Codex enters: a slot is leased, and the answer says where to work.
+    let (st, w) = e
+        .post(
+            "/internal/worktree-tool/enter",
+            json!({"session_id": sid, "name": "mh/codex-1"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{w}");
+    let path = PathBuf::from(w["cwd"].as_str().unwrap());
+    assert!(
+        path.starts_with(root.join("wt").canonicalize().unwrap()),
+        "{w}"
+    );
+    assert_eq!(w["branch"], "mh/codex-1");
+    assert!(w["message"]
+        .as_str()
+        .unwrap()
+        .contains(w["cwd"].as_str().unwrap()));
+    let v = e.task(&id).await;
+    assert!(v["slot_id"].is_string(), "{v}");
+    // Calling it again returns the same worktree.
+    let (_, again) = e
+        .post("/internal/worktree-tool/enter", json!({"session_id": sid}))
+        .await;
+    assert_eq!(again["cwd"], w["cwd"]);
+    assert_eq!(again["created"], false);
+    // A turn that edits there is snapshotted when it ends (no codex hook involved).
+    std::fs::write(path.join("from-codex.txt"), "hello").unwrap();
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "edit"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&id, 2).await;
+    let bare = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    wait_for("snapshot ref", || async {
+        !git_out(&bare, &["for-each-ref", &format!("refs/orochi/{id}/")]).is_empty()
+    })
+    .await;
+    // Unsaved work keeps the slot, and the session stays where it is.
+    let (st, x) = e
+        .post("/internal/worktree-tool/exit", json!({"session_id": sid}))
+        .await;
+    assert_eq!(st, 200, "{x}");
+    assert_eq!(x["released"], false, "{x}");
+    assert_eq!(x["cwd"], w["cwd"], "{x}");
+    assert!(x["kept_reason"].is_string());
+    // A session that restarts while it holds a slot starts in it.
+    let (st, _) = patch_task(&e, &id, json!({"effort": "high"})).await;
+    assert_eq!(st, 200);
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "more"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    wait_for("session restarted in the slot", || async {
+        codex
+            .specs()
+            .last()
+            .is_some_and(|s| s.cwd.canonicalize().ok().as_ref() == Some(&path))
+    })
+    .await;
+    // Clean again: leaving releases the slot and moves the session back to the clone root.
+    std::fs::remove_file(path.join("from-codex.txt")).unwrap();
+    let sid = session(&id).await;
+    let (st, x) = e
+        .post("/internal/worktree-tool/exit", json!({"session_id": sid}))
+        .await;
+    assert_eq!(st, 200, "{x}");
+    assert_eq!(x["released"], true, "{x}");
+    assert_eq!(
+        PathBuf::from(x["cwd"].as_str().unwrap()),
+        root.canonicalize().unwrap()
+    );
+    assert!(e.task(&id).await["slot_id"].is_null());
 }
 
 #[tokio::test]

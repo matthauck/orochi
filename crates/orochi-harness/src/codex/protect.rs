@@ -20,6 +20,10 @@ use std::path::{Component, Path, PathBuf};
 pub const PROFILE_NAME: &str = "orochi";
 
 /// Name of orochi's MCP server in Codex (tools show as `mcp__orochi__<tool>`, like in claude).
+/// The tools only a Codex session gets (`orochi mcp-approve` lists them with this flag).
+pub const WORKTREE_TOOLS: [&str; 2] = ["enter_worktree", "exit_worktree"];
+/// The `mcp-approve` flag that turns them on.
+pub const WORKTREE_TOOLS_FLAG: &str = "--worktree-tools";
 pub const MCP_SERVER_NAME: &str = "orochi";
 
 /// A call to an orochi MCP tool may take as long as the user needs (a permission, CI, an
@@ -136,9 +140,15 @@ fn canonical_prefix(p: &Path) -> Option<PathBuf> {
 fn expand(pattern: &str) -> Vec<PathBuf> {
     let base = pattern.strip_suffix("/**").unwrap_or(pattern);
     let mut cur = vec![PathBuf::from("/")];
+    let mut prev = String::new();
     for seg in segments(base) {
         let mut next = Vec::new();
         for dir in &cur {
+            if seg == "*" && prev == "wt" {
+                // A worktree slot the daemon creates later (`wt/NN`, see `next_slot_name`)
+                // is covered too: the profile is fixed at launch.
+                next.extend((0..FUTURE_SLOTS).map(|n| dir.join(format!("{n:02}"))));
+            }
             if !seg.contains('*') {
                 next.push(dir.join(&seg));
                 continue;
@@ -152,9 +162,15 @@ fn expand(pattern: &str) -> Vec<PathBuf> {
             }
         }
         cur = next;
+        prev = seg;
     }
+    cur.sort();
+    cur.dedup();
     cur
 }
+
+/// How many `wt/NN` slots a pattern with `wt/*` also lists when they do not exist yet.
+const FUTURE_SLOTS: usize = 64;
 
 /// Inputs of the permission profile.
 pub struct ProfileSpec<'a> {
@@ -248,7 +264,9 @@ pub fn orochi_mcp_server(
     token_file: &Path,
     spec: &SessionSpec,
 ) -> Value {
+    // The worktree tools are Codex-only (Claude has its own `EnterWorktree`) and never prompt.
     let tools: Map<String, Value> = preallowed_orochi_tools()
+        .chain(WORKTREE_TOOLS)
         .map(|t| (t.to_string(), json!({"approval_mode": "approve"})))
         .collect();
     json!({
@@ -258,6 +276,7 @@ pub fn orochi_mcp_server(
             "--session", spec.session_id.as_str(),
             "--daemon", daemon_url,
             "--token-file", token_file.display().to_string(),
+            WORKTREE_TOOLS_FLAG,
         ],
         "default_tools_approval_mode": "prompt",
         "tools": Value::Object(tools),
@@ -353,6 +372,43 @@ mod tests {
         assert_eq!(fs[format!("{}/data/orochi.db*", r.display())], "deny");
         assert_eq!(fs[format!("{}/data/run", r.display())], "deny");
         assert!(fs.get(":root").is_none());
+    }
+
+    #[test]
+    fn a_worktree_created_after_launch_has_its_git_pointer_protected() {
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(r.join("wt/00")).unwrap();
+        let rd = pats(&[&format!("{}/wt/*/.git", r.display())]);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &rd,
+            deny: &[],
+            readable: &[],
+            full_access: false,
+        });
+        let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
+        // `wt/17` does not exist yet; the sandbox still keeps the agent from rewriting its `.git`.
+        assert_eq!(fs[format!("{}/wt/17/.git", r.display())], "read");
+        assert_eq!(fs[format!("{}/wt/00/.git", r.display())], "read");
+    }
+
+    #[test]
+    fn the_worktree_tools_are_codex_only_and_never_prompt() {
+        let spec = SessionSpec::new(
+            "/w",
+            orochi_core::SessionId::new(),
+            orochi_core::TaskId::new(),
+        );
+        let v = orochi_mcp_server(Path::new("/b"), "http://x", Path::new("/t"), &spec);
+        assert!(v["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == WORKTREE_TOOLS_FLAG));
+        for t in WORKTREE_TOOLS {
+            assert_eq!(v["tools"][t]["approval_mode"], "approve", "{t}");
+            assert!(!PREALLOWED_TOOLS.iter().any(|p| p.ends_with(t)));
+        }
     }
 
     #[test]

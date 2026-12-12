@@ -23,6 +23,16 @@ pub const CONTINUE_AFTER_DRAIN: &str = "orochi restarted as planned. Continue wh
 pub const DRAIN_CANCELLED: &str = "The pending orochi restart was cancelled. You may start \
     subagents and background jobs again; continue where you left off.";
 
+/// [`DRAIN_STEER`] for a Codex session (it has no subagents or background jobs orochi tracks;
+/// the restart ends its running turn).
+pub const DRAIN_STEER_CODEX: &str = "orochi is about to restart, which will end your running \
+    turn. Do not start long-running commands. Wrap up at a good stopping point and end your \
+    turn; you will be told to continue after the restart.";
+
+/// [`DRAIN_CANCELLED`] for a Codex session.
+pub const DRAIN_CANCELLED_CODEX: &str =
+    "The pending orochi restart was cancelled. Continue where you left off.";
+
 /// What the `PreToolUse` hook shows the model when it blocks a tool call.
 pub const DRAIN_DENY_REASON: &str = "orochi is restarting soon: don't start new subagents or \
     background jobs. Let running ones finish, then stop at a good point; you'll be told to \
@@ -35,6 +45,12 @@ pub(crate) struct DrainInfo {
 }
 
 impl AppState {
+    /// Whether the task's latest session runs under the Codex harness.
+    async fn is_codex_task(&self, t: &TaskId) -> bool {
+        matches!(self.store.latest_session_for_task(t).await, Ok(Some(s))
+            if crate::tasks::harness_vendor(&s.harness) == orochi_core::Vendor::OpenAi)
+    }
+
     pub fn is_draining(&self) -> bool {
         lock(&self.drain).is_some()
     }
@@ -121,13 +137,13 @@ impl AppState {
             let steered = self.take_steered();
             for t in steered {
                 if self.task_wants_continue(&t).await {
+                    let text = if self.is_codex_task(&t).await {
+                        DRAIN_CANCELLED_CODEX
+                    } else {
+                        DRAIN_CANCELLED
+                    };
                     if let Err(e) = self
-                        .send_notice(
-                            &t,
-                            Notice::RestartCancelled,
-                            DRAIN_CANCELLED.to_string(),
-                            true,
-                        )
+                        .send_notice(&t, Notice::RestartCancelled, text.to_string(), true)
                         .await
                     {
                         tracing::warn!(task = %t, error = %e, "telling agent the drain was cancelled failed");
@@ -165,8 +181,13 @@ impl AppState {
             let t = t.clone();
             async move {
                 // steer: written into the running turn, not queued behind it
+                let text = if s.is_codex_task(&t).await {
+                    DRAIN_STEER_CODEX
+                } else {
+                    DRAIN_STEER
+                };
                 let r = s
-                    .send_notice(&t, Notice::RestartPending, DRAIN_STEER.to_string(), true)
+                    .send_notice(&t, Notice::RestartPending, text.to_string(), true)
                     .await;
                 (t, r)
             }

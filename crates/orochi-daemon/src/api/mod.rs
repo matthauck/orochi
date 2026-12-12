@@ -400,6 +400,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/snapshot", post(internal::snapshot))
         .route("/internal/enter-worktree", post(internal::enter_worktree))
         .route("/internal/exit-worktree", post(internal::exit_worktree))
+        .route(
+            "/internal/worktree-tool/enter",
+            post(internal::tool_enter_worktree),
+        )
+        .route(
+            "/internal/worktree-tool/exit",
+            post(internal::tool_exit_worktree),
+        )
         .route("/internal/comment-reply", post(internal::comment_reply))
         .route("/internal/status", post(internal::status))
         .route("/internal/ci-status", post(internal::ci_status))

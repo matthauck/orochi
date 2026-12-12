@@ -235,6 +235,15 @@ impl CodexAdapter {
         } else {
             "trusted"
         };
+        // Codex reads `AGENTS.md` only; where a directory has none, `CLAUDE.md` stands in (a
+        // checkout of someone else's code is left to AGENTS.md alone).
+        if !spec.untrusted_workspace {
+            merge_into(
+                &mut config,
+                "project_doc_fallback_filenames",
+                json!(["CLAUDE.md"]),
+            );
+        }
         for (k, v) in project_trust_config(&spec.cwd, trust) {
             merge_into(&mut config, &k, v);
         }
@@ -771,6 +780,10 @@ impl HarnessSession for CodexSession {
                 None => tracing::warn!(effort = e, "unknown effort for codex; leaving it unset"),
             }
         }
+        // After `enter_worktree` / `exit_worktree` the thread moves to the new directory.
+        if let Some(cwd) = self.turns.lock().ok().and_then(|t| t.cwd.clone()) {
+            params["cwd"] = json!(cwd);
+        }
         let r = self.request("turn/start", params).await?;
         if let Some(id) = r["turn"]["id"].as_str() {
             if let Ok(mut t) = self.turns.lock() {
@@ -1015,6 +1028,12 @@ mod tests {
             own["config"]["projects"]["/r/wt/01"]["trust_level"],
             "trusted"
         );
+        // CLAUDE.md stands in for a missing AGENTS.md, except in someone else's checkout.
+        assert_eq!(
+            own["config"]["project_doc_fallback_filenames"],
+            json!(["CLAUDE.md"])
+        );
+        assert!(p["config"].get("project_doc_fallback_filenames").is_none());
     }
 
     #[test]

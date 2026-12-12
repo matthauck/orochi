@@ -263,6 +263,28 @@ impl AppState {
                 p.push_str("\n\n");
                 p.push_str(peers);
             }
+            if codex {
+                // Claude Code loads CLAUDE.md / CLAUDE.local.md itself; Codex only knows
+                // AGENTS.md, and does not find the clone root's files at all.
+                let slot = self.store.slot_for_task(&task.id).await.ok().flatten();
+                let slot_dir = slot.as_ref().map(|s| s.path.as_path());
+                let untrusted =
+                    task.kind.untrusted_checkout() || orochi_git::is_untrusted_checkout(cwd).await;
+                let slot_dir = slot_dir.filter(|_| !untrusted);
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                if let (Some(sec), Some(p)) = (
+                    crate::agent_rules::claude_md_section(
+                        home.as_deref(),
+                        &repo.root_path,
+                        slot_dir,
+                    )
+                    .await,
+                    spec.append_system_prompt.as_mut(),
+                ) {
+                    p.push_str("\n\n");
+                    p.push_str(&sec);
+                }
+            }
             let rules = crate::agent_rules::read_rules(&repo).await;
             if let (Some(sec), Some(p)) = (
                 crate::agent_rules::prompt_section(&rules),

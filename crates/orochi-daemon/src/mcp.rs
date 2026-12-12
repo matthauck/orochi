@@ -59,6 +59,19 @@ pub trait Approver: Send + Sync {
     async fn list_tasks(&self, _args: Value) -> Result<Value, String> {
         Err("list_tasks is not available here".into())
     }
+    /// Whether this server offers `enter_worktree` / `exit_worktree` (a Codex session: Claude
+    /// has its own `EnterWorktree`).
+    fn worktree_tools(&self) -> bool {
+        false
+    }
+    /// Take a worktree for the session's task: `args` = `{name?}`.
+    async fn enter_worktree(&self, _args: Value) -> Result<Value, String> {
+        Err("enter_worktree is not available here".into())
+    }
+    /// Leave the worktree: `args` = `{action?}` (`keep` | `remove`).
+    async fn exit_worktree(&self, _args: Value) -> Result<Value, String> {
+        Err("exit_worktree is not available here".into())
+    }
     /// Message another task's agent: `args` = `{task_id, message}`.
     async fn message_task(&self, _args: Value) -> Result<Value, String> {
         Err("message_task is not available here".into())
@@ -69,6 +82,38 @@ pub trait Approver: Send + Sync {
 pub const GET_REPO_RULES_TOOL: &str = "get_repo_rules";
 /// MCP tool name for replacing them (asks permission: they reach every later session).
 pub const SET_REPO_RULES_TOOL: &str = "set_repo_rules";
+
+/// MCP tool names for the worktree tools of a Codex session.
+pub const ENTER_WORKTREE_TOOL: &str = "enter_worktree";
+pub const EXIT_WORKTREE_TOOL: &str = "exit_worktree";
+
+fn enter_worktree_schema() -> Value {
+    json!({
+        "name": ENTER_WORKTREE_TOOL,
+        "description": "Take your task's own git worktree (and branch) in this repo's clone. \
+            Call it before any edit, commit or branch change: the clone root and `wt/main` are \
+            for reading only. Optional `name` proposes a branch name (a ticket branch); it is \
+            used only for a task that has no branch yet. Returns the worktree `path`: use it as \
+            the workdir of every command and for every file edit afterwards. Calling it again \
+            returns the same worktree.",
+        "inputSchema": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "Branch name to use, if valid and free."}},
+            "additionalProperties": false},
+    })
+}
+
+fn exit_worktree_schema() -> Value {
+    json!({
+        "name": EXIT_WORKTREE_TOOL,
+        "description": "Leave your worktree and go back to the clone root. `action` `remove` \
+            (default) hands the worktree back to the pool, unless it holds uncommitted changes \
+            or unpushed commits (it is then kept and the reason is returned); `keep` leaves it \
+            assigned to your task for later. Returns where to work next (`cwd`).",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["keep", "remove"]}},
+            "additionalProperties": false},
+    })
+}
 
 fn get_repo_rules_schema() -> Value {
     json!({
@@ -333,6 +378,10 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(set_parent_schema());
             tools.push(list_tasks_schema());
             tools.push(message_task_schema());
+            if approver.worktree_tools() {
+                tools.push(enter_worktree_schema());
+                tools.push(exit_worktree_schema());
+            }
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -346,6 +395,30 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
                     Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
                     Err(e) => json!({"isError": true,
                         "content": [{"type": "text", "text": format!("reply not created: {e}")}]}),
+                };
+                return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if name == ENTER_WORKTREE_TOOL || name == EXIT_WORKTREE_TOOL {
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let res = if !approver.worktree_tools() {
+                    Err("not available in this session (Claude has EnterWorktree)".to_string())
+                } else if name == ENTER_WORKTREE_TOOL {
+                    approver.enter_worktree(args).await
+                } else {
+                    approver.exit_worktree(args).await
+                };
+                let result = match res {
+                    Ok(v) => {
+                        let text =
+                            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string());
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
+                    Err(e) => json!({"isError": true,
+                        "content": [{"type": "text", "text": format!("{name}: {e}")}]}),
                 };
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
@@ -573,6 +646,7 @@ pub struct HttpApprover {
     /// exposed) is picked up by a long-lived `mcp-approve` without a restart.
     token_file: Option<std::path::PathBuf>,
     session_id: String,
+    worktree_tools: bool,
 }
 
 impl HttpApprover {
@@ -600,7 +674,14 @@ impl HttpApprover {
             token,
             token_file: None,
             session_id,
+            worktree_tools: false,
         }
+    }
+
+    /// Offer `enter_worktree` / `exit_worktree` (Codex sessions).
+    pub fn with_worktree_tools(mut self, on: bool) -> Self {
+        self.worktree_tools = on;
+        self
     }
 }
 
@@ -640,6 +721,29 @@ impl Approver for HttpApprover {
             return Err(format!("{status}: {m}"));
         }
         Ok(v)
+    }
+
+    fn worktree_tools(&self) -> bool {
+        self.worktree_tools
+    }
+
+    async fn enter_worktree(&self, args: Value) -> Result<Value, String> {
+        let mut body = args.as_object().cloned().unwrap_or_default();
+        body.insert("session_id".into(), json!(self.session_id));
+        // Creating a worktree can mean a first checkout of a big repo.
+        self.post_internal_for(
+            "/internal/worktree-tool/enter",
+            Value::Object(body),
+            std::time::Duration::from_secs(600),
+        )
+        .await
+    }
+
+    async fn exit_worktree(&self, args: Value) -> Result<Value, String> {
+        let mut body = args.as_object().cloned().unwrap_or_default();
+        body.insert("session_id".into(), json!(self.session_id));
+        self.post_internal("/internal/worktree-tool/exit", Value::Object(body))
+            .await
     }
 
     async fn comment_reply(&self, args: Value) -> Result<Value, String> {
@@ -922,12 +1026,12 @@ pub async fn mcp_approve(
     session: String,
     daemon_url: String,
     token_file: &Path,
+    worktree_tools: bool,
 ) -> anyhow::Result<()> {
-    serve_stdio(Arc::new(HttpApprover::from_token_file(
-        &daemon_url,
-        token_file,
-        session,
-    )))
+    serve_stdio(Arc::new(
+        HttpApprover::from_token_file(&daemon_url, token_file, session)
+            .with_worktree_tools(worktree_tools),
+    ))
     .await?;
     Ok(())
 }
@@ -1363,6 +1467,63 @@ mod tests {
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("`prompt`"), "{text}");
         assert!(!orochi_harness::claude::PREALLOWED_TOOLS.contains(&"mcp__orochi__spawn_task"));
+    }
+
+    struct WithWorktree(Mock);
+    #[async_trait]
+    impl Approver for WithWorktree {
+        async fn approve(&self, a: Value) -> Result<Value, String> {
+            self.0.approve(a).await
+        }
+        async fn comment_reply(&self, a: Value) -> Result<Value, String> {
+            self.0.comment_reply(a).await
+        }
+        async fn set_status(&self, a: Value) -> Result<Value, String> {
+            self.0.set_status(a).await
+        }
+        fn worktree_tools(&self) -> bool {
+            true
+        }
+        async fn enter_worktree(&self, a: Value) -> Result<Value, String> {
+            Ok(json!({"cwd": "/r/wt/00", "got": a}))
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_codex_server_lists_and_serves_the_worktree_tools() {
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let call = |n: &str| json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":n,"arguments":{"name":"x"}}});
+        let names = |r: &Value| -> Vec<String> {
+            r["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // Claude's server: the list is the old one and a call is refused.
+        let plain = mock(Ok(json!({})));
+        let n = names(&handle_message(&list, &plain).await.unwrap());
+        assert_eq!(n.len(), 12);
+        assert!(!n.iter().any(|t| t.ends_with("_worktree")));
+        let r = handle_message(&call("enter_worktree"), &plain)
+            .await
+            .unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        // Codex's: both tools, and the call reaches the approver.
+        let codex = WithWorktree(mock(Ok(json!({}))));
+        let n = names(&handle_message(&list, &codex).await.unwrap());
+        assert_eq!(n.len(), 14);
+        assert!(
+            n.contains(&"enter_worktree".to_string()) && n.contains(&"exit_worktree".to_string())
+        );
+        let r = handle_message(&call("enter_worktree"), &codex)
+            .await
+            .unwrap();
+        assert!(r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("/r/wt/00"));
     }
 
     #[tokio::test]

@@ -147,6 +147,10 @@ enum Command {
         daemon: String,
         #[arg(long)]
         token_file: PathBuf,
+        /// Also offer `enter_worktree` / `exit_worktree` (Codex sessions; Claude has its own
+        /// `EnterWorktree`).
+        #[arg(long)]
+        worktree_tools: bool,
     },
     /// `PermissionRequest` hook for interactive (`claude-tmux`) sessions: asks the daemon and
     /// prints the hook decision (spawned by claude).
@@ -728,7 +732,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             session,
             daemon,
             token_file,
-        } => orochi_daemon::mcp_approve(session, daemon, &token_file).await,
+            worktree_tools,
+        } => orochi_daemon::mcp_approve(session, daemon, &token_file, worktree_tools).await,
         Command::HookStopStatus => {
             orochi_daemon::hook_stop_status();
             Ok(())
