@@ -92,7 +92,7 @@ impl AppState {
 
     /// Whether the forge says the task's PR is merged (a squash merge on a host whose result
     /// git cannot match, e.g. after later commits touched the same lines).
-    async fn task_pr_merged(&self, task: &Task) -> bool {
+    pub(crate) async fn task_pr_merged(&self, task: &Task) -> bool {
         let Some(number) = task.pr_number else {
             return false;
         };
