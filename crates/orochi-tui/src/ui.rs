@@ -835,8 +835,15 @@ fn chips_for(t: &orochi_core::event::TaskView, w: usize) -> Option<String> {
         return crate::settings::header_chips(t);
     }
     let e = t.effective.as_ref()?;
-    let parts: Vec<String> = [&e.permission_mode, &e.model, &e.effort]
+    let efforts = !crate::caps::caps_of(t, None).efforts.is_empty();
+    let shown = [
+        Some(&e.permission_mode),
+        Some(&e.model),
+        efforts.then_some(&e.effort),
+    ];
+    let mut parts: Vec<String> = shown
         .into_iter()
+        .flatten()
         .filter_map(|r| {
             let v = r.value.as_deref()?;
             let star = if r.source == SettingSource::Task {
@@ -847,6 +854,9 @@ fn chips_for(t: &orochi_core::event::TaskView, w: usize) -> Option<String> {
             Some(format!("{v}{star}"))
         })
         .collect();
+    if let Some(v) = crate::caps::vendor_lock(t) {
+        parts.push(crate::caps::vendor_label(v).to_string());
+    }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 

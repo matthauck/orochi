@@ -25,6 +25,7 @@ import { setTerm, type ListMode } from './lists';
 import { profileCommands } from './host';
 import { commandAllowedFor } from './scope';
 import { points } from './rewind';
+import { can, capsOf } from './capabilities';
 import { terminalCtl } from './terminal';
 
 export interface Command {
@@ -43,8 +44,10 @@ const hasTask = () => !!ui.taskId;
 /** The open task can be rewound: not done, has a message, and the agent is not working (the daemon says 409 then). */
 const canRewind = () => {
   const t = ui.taskId ? store.tasks[ui.taskId] : undefined;
-  return !!t && !t.done_at && t.agent_state !== 'running' && points(store.transcripts[t.id], true).length > 0;
+  return !!t && can(t, 'rewind', ui.options) && !t.done_at && t.agent_state !== 'running' && points(store.transcripts[t.id], true).length > 0;
 };
+/** The open task's backend supports `f` (true when no task is open). */
+const cap = (f: Parameters<typeof can>[1]) => can(ui.taskId ? store.tasks[ui.taskId] : undefined, f, ui.options);
 const canSet = () => !!ui.taskId && !store.tasks[ui.taskId]?.done_at;
 
 /**
@@ -290,24 +293,24 @@ export const COMMANDS: Command[] = [
   {
     // The latest running subagent's conversation (else the latest); from one, back to the task.
     id: 'task.subagents', title: 'Open a subagent / back to the task', label: 'Subagents', category: 'Task',
-    when: () => hasTask() && (!!ui.agent || !!currentTask()?.activity?.subagents.length || (store.transcripts[ui.taskId!] ?? []).some((e) => e.type === 'tool_use' && subKindOf(e.name, e.input) === 'subagent')),
+    when: () => hasTask() && cap('sub_work') && (!!ui.agent || !!currentTask()?.activity?.subagents.length || (store.transcripts[ui.taskId!] ?? []).some((e) => e.type === 'tool_use' && subKindOf(e.name, e.input) === 'subagent')),
     run: () => (ui.agent ? closeAgent() : openAgent(ui.taskId!)),
   },
   {
     id: 'task.subagent_tree', title: "Show / hide this task's subagents in the list", label: 'Subagent tree', category: 'Task',
-    when: () => { const t = currentTask(); return !!t && listedSubagents(t).length > 0; },
+    when: () => { const t = currentTask(); return !!t && cap('sub_work') && listedSubagents(t).length > 0; },
     run: () => { const t = currentTask(); if (t) { toggleSubTree(t); toast(subTreeOpen(t) ? 'Subagents shown in the list' : 'Subagents hidden in the list'); } },
   },
   {
     // Ctrl+B in claude. Not bound in the keymap (ctrl-b toggles the list): App.svelte fires it when ctrl-b is
     // pressed twice within 500ms, so the pair leaves the list as it was.
     id: 'task.background', title: 'Move running commands to the background', label: 'Background', category: 'Task',
-    when: () => { const t = currentTask(); return !!t && !t.done_at && t.agent_state === 'running' && foregroundCalls(store.transcripts[t.id] ?? [], t.activity).length > 0; },
+    when: () => { const t = currentTask(); return !!t && cap('background') && !t.done_at && t.agent_state === 'running' && foregroundCalls(store.transcripts[t.id] ?? [], t.activity).length > 0; },
     run: () => void backgroundTask(ui.taskId!),
   },
   {
     id: 'task.stop_background', title: 'Stop background jobs', category: 'Task',
-    when: () => hasTask() && !currentTask()?.done_at && runningBackgroundWork(currentTask()?.activity).length > 0,
+    when: () => hasTask() && cap('stop_task') && !currentTask()?.done_at && runningBackgroundWork(currentTask()?.activity).length > 0,
     run: () => void stopBackground(ui.taskId!),
   },
   {
@@ -329,10 +332,10 @@ export const COMMANDS: Command[] = [
   { id: 'task.rename', title: 'Rename task', label: 'Rename', category: 'Task', when: () => !!targetTask(), run: startRename },
   { id: 'task.set_mode', title: 'Task: set permission mode…', label: 'Mode', category: 'Task', when: canSet, run: () => openSettingsPicker('permission_mode') },
   { id: 'task.set_model', title: 'Task: set model…', label: 'Model', category: 'Task', when: canSet, run: () => openSettingsPicker('model') },
-  { id: 'task.set_effort', title: 'Task: set effort…', label: 'Effort', category: 'Task', when: canSet, run: () => openSettingsPicker('effort') },
+  { id: 'task.set_effort', title: 'Task: set effort…', label: 'Effort', category: 'Task', when: () => canSet() && capsOf(ui.taskId ? store.tasks[ui.taskId] : undefined, ui.options).efforts.length > 0, run: () => openSettingsPicker('effort') },
   // Rewind / fork pick a message of the open task in the palette (the transcript's ⋯ menus offer the same per message).
   { id: 'task.rewind', title: 'Rewind to before a message…', label: 'Rewind', category: 'Task', when: canRewind, run: () => openPalette('rewind') },
-  { id: 'task.fork', title: 'Fork task from a message…', label: 'Fork', category: 'Task', when: hasTask, run: () => openPalette('fork') },
+  { id: 'task.fork', title: 'Fork task from a message…', label: 'Fork', category: 'Task', when: () => hasTask() && cap('fork'), run: () => openPalette('fork') },
   { id: 'task.parent', title: 'Group under task…', label: 'Group under…', category: 'Task', when: hasTask, run: () => openPalette('parent') },
   { id: 'task.archive', title: 'Archive task', label: 'Archive', category: 'Task', when: () => { const t = targetTask(); return !!t && !t.archived_at; }, run: () => void archiveTask(targetTask()!.id) },
   // Bound to `space A`: archives, or unarchives an archived task (the two plain commands are for the palette).

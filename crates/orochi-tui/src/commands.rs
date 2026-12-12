@@ -1,6 +1,7 @@
 //! Command registry: every action is a named command (same ids as `web/src/lib/commands.ts`);
 //! keys are just bindings (see `keymap.rs`). Execution lives in `update.rs`.
 
+use crate::caps::Feature;
 use crate::model::{DiffState, Model, Screen, Tab, Target};
 
 pub struct Command {
@@ -312,6 +313,21 @@ fn diff_ready(m: &Model) -> bool {
     m.task_pane()
         .is_some_and(|p| p.tab == Tab::Diff && matches!(p.diff.state, DiffState::Ready { .. }))
 }
+fn can(m: &Model, t: &orochi_core::event::TaskView, f: Feature) -> bool {
+    crate::caps::can(t, m.options.as_ref(), f)
+}
+
+/// Whether the task's backend supports the command at all (an orochi `/rewind` or `/fork` typed
+/// where it is unsupported goes to the agent as plain text).
+pub fn supported(m: &Model, task: &str, id: &str) -> bool {
+    let Some(t) = m.task(task) else { return true };
+    match id {
+        "task.rewind" => can(m, t, Feature::Rewind),
+        "task.fork" => can(m, t, Feature::Fork),
+        _ => true,
+    }
+}
+
 fn open_task_id(m: &Model) -> Option<String> {
     m.task_pane().map(|p| p.id.clone())
 }
@@ -358,7 +374,9 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "permission.allow" | "permission.deny" => m.focused_permission().is_some(),
         "task.interrupt" => target_task(m).is_some_and(|t| t.task.done_at.is_none()),
         "task.background" => target_task(m).is_some_and(|t| {
-            t.task.done_at.is_none() && t.agent_state == Some(orochi_core::AgentState::Running)
+            can(m, t, Feature::Background)
+                && t.task.done_at.is_none()
+                && t.agent_state == Some(orochi_core::AgentState::Running)
         }),
         "message.steer_queued" => target_task(m).is_some_and(|t| {
             t.task.done_at.is_none()
@@ -368,10 +386,14 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         // Rewind needs an idle agent with no held messages (the daemon says 409 otherwise).
         "task.rewind" => open_task_id(m).is_some_and(|t| {
             m.task(&t).is_some_and(|x| {
-                x.task.done_at.is_none() && x.agent_state != Some(orochi_core::AgentState::Running)
+                can(m, x, Feature::Rewind)
+                    && x.task.done_at.is_none()
+                    && x.agent_state != Some(orochi_core::AgentState::Running)
             }) && crate::update::queued_seqs(m, &t).is_empty()
         }),
-        "task.fork" => open_task_id(m).is_some(),
+        "task.fork" => {
+            open_task_id(m).is_some_and(|t| m.task(&t).is_some_and(|x| can(m, x, Feature::Fork)))
+        }
         "task.rename" => target_task(m).is_some(),
         "task.archiveToggle" => target_task(m).is_some(),
         "task.archive" => target_task(m).is_some_and(|t| t.task.archived_at.is_none()),
@@ -379,8 +401,12 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "task.delete" => target_task(m).is_some_and(|t| t.task.done_at.is_some()),
         "task.openHelix" => target_task(m).is_some(),
         "task.openWeb" => m.focus_target().is_some() || m.overlay.is_some(),
-        "task.set_mode" | "task.set_model" | "task.set_effort" => {
+        "task.set_mode" | "task.set_model" => {
             target_task(m).is_some_and(|t| t.task.done_at.is_none())
+        }
+        // Hidden for a backend without effort levels.
+        "task.set_effort" => {
+            target_task(m).is_some_and(|t| t.task.done_at.is_none() && can(m, t, Feature::Efforts))
         }
         "task.snooze" => matches!(m.focus_target(), Some(Target::Task(_) | Target::Pr(_))),
         "author.watch" | "author.mute" | "author.priority" => m.focused_author().is_some(),

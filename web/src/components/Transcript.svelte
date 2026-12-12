@@ -13,6 +13,7 @@
   import { isPoint, isRewound, rewindSummary, rewindsOf, shownWithRewinds } from '../lib/rewind';
   import OverflowMenu, { type MenuItem } from './OverflowMenu.svelte';
   import { offerSignIn } from '../lib/claudeauth';
+  import { can, capsOf } from '../lib/capabilities';
   import { sentShellCommand, shellFailed, shellStatusText } from '../lib/shell';
   import { clockTime, permText, prettyJson, renderMarkdown, summarizeInput, toolLabel } from '../lib/format';
   import type { TaskView } from '../lib/types';
@@ -55,22 +56,25 @@
 
   // Rewound ranges are collapsed behind their `rewind` entry until opened (by that entry's seq).
   const rewinds = $derived(rewindsOf(entries));
+  const caps = $derived(capsOf(task, ui.options));
   let rewindOpen = $state<Record<number, boolean>>({});
   /** "Rewind / fork from before this message" for a message the conversation can go back to. */
   function pointMenu(seq: number): MenuItem[] {
+    const canFork = can(task, 'fork', ui.options);
+    const canRew = can(task, 'rewind', ui.options);
     const fork: MenuItem = { label: 'Fork from here', title: 'A new task that continues from before this message, with the files of that point', run: () => void forkTask(task.id, seq) };
-    if (isRewound(seq, rewinds) || task.done_at) return [fork];
+    if (isRewound(seq, rewinds) || task.done_at || !canRew) return canFork ? [fork] : [];
     const busy = task.agent_state === 'running';
     const why = busy ? 'The agent is working: interrupt it first' : undefined;
     // A mobile client may not restore files, so it rewinds the conversation only.
     if (ui.whoami.scope === 'mobile') {
-      return [{ label: 'Rewind the conversation', title: why ?? 'Go back to before this message. The message returns to the box', disabled: busy, run: () => void rewindTask(task.id, seq, 'conversation') }, fork];
+      return [{ label: 'Rewind the conversation', title: why ?? 'Go back to before this message. The message returns to the box', disabled: busy, run: () => void rewindTask(task.id, seq, 'conversation') }, ...(canFork ? [fork] : [])];
     }
     return [
       { label: 'Rewind here', title: why ?? 'Go back to before this message: the conversation and the files. The message returns to the box', disabled: busy, run: () => void rewindTask(task.id, seq, 'both') },
       { label: 'Rewind the conversation only', title: why ?? 'Go back to before this message, keeping the files as they are', disabled: busy, run: () => void rewindTask(task.id, seq, 'conversation') },
       { label: 'Restore the files only', title: why ?? 'Put the files back as they were before this message; the conversation goes on', disabled: busy, run: () => void rewindTask(task.id, seq, 'code') },
-      fork,
+      ...(canFork ? [fork] : []),
     ];
   }
 
@@ -219,10 +223,10 @@
       {#if b.sub === 'subagent'}
         <button class="openbtn" class:shift={st.status === 'running'} onclick={() => openAgent(task.id, u.tool_use_id)} title="Open this subagent's conversation" aria-label="Open this subagent's conversation"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5h-2.5v9h9v-2.5M9 3.5h3.5v3.5M12.5 3.5 7.5 8.5" /></svg></button>
       {/if}
-      {#if foreground.has(u.tool_use_id)}
+      {#if foreground.has(u.tool_use_id) && caps.background}
         <button class="bgbtn" class:shift={b.sub === 'subagent'} onclick={() => backgroundTask(task.id, u.tool_use_id)} title="Move to the background (⌃B ⌃B): the agent goes on and is told when it ends">bg</button>
       {/if}
-      {#if st.status === 'running'}
+      {#if st.status === 'running' && caps.stop_task}
         <button class="stopbtn" onclick={() => stopActivity(task.id, u.tool_use_id)} title="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}" aria-label="Stop this {b.sub === 'subagent' ? 'subagent' : 'background job'}">×</button>
       {/if}
       {#if open[u.seq]}
@@ -308,7 +312,7 @@
         <span class="tsum mono">{summarizeInput(u.name, u.input)}</span>
         <span class="tstat">{#if !b.result}<span class="spin"></span>{:else if b.result.ok}✓{:else if isInterruptedResult(b.result)}■ interrupted{:else}✗ failed{/if}</span>
       </button>
-      {#if foreground.has(u.tool_use_id)}
+      {#if foreground.has(u.tool_use_id) && caps.background}
         <button class="bgbtn" onclick={() => backgroundTask(task.id, u.tool_use_id)} title="Move to the background (⌃B ⌃B): the agent goes on and is told when it ends">bg</button>
       {/if}
       {#if open[u.seq]}
@@ -344,7 +348,7 @@
           {:else if e.steered}<span class="steered" title="Written to the agent while it worked; it reads it at its next tool call">sent mid-turn</span>
           {/if}
           <time>{clockTime(e.ts)}</time>
-          {#if !agent && isPoint(e)}<span class="pmenu"><OverflowMenu items={pointMenu(e.seq)} label="Rewind or fork from before this message" /></span>{/if}
+          {#if !agent && isPoint(e) && (caps.rewind || caps.fork)}<span class="pmenu"><OverflowMenu items={pointMenu(e.seq)} label="Rewind or fork from before this message" /></span>{/if}
         </div>
       </div>
     {:else if e.type === 'rewind'}

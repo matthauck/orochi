@@ -7,6 +7,7 @@
   import TrustNote from './TrustNote.svelte';
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
+  import { VENDOR_LABEL, capsForModel, groupByVendor, modeAllowed, modelChoicesFor } from '../lib/capabilities';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
 
   let step = $state<'repo' | 'prompt'>(ui.newTask.repoId ? 'prompt' : 'repo');
@@ -20,8 +21,16 @@
   let model = $state('');
   let effort = $state('');
   const opts = $derived(ui.options);
-  const modeChoices = $derived(choicesFor('permission_mode', opts, 'work').filter((c) => c.value !== null));
-  const effortChoices = $derived(opts.efforts);
+  // What the chosen model's backend can do (blank model = the configured default's).
+  const caps = $derived(capsForModel(model, opts));
+  const modeChoices = $derived(choicesFor('permission_mode', opts, 'work').filter((c) => c.value !== null && modeAllowed(caps, c.value)));
+  const effortChoices = $derived(opts.efforts.filter((e) => caps.efforts.includes(e)));
+  const modelGroups = $derived(groupByVendor(modelChoicesFor(opts, '', null)));
+  // A choice the new backend cannot do is dropped, so it is never sent.
+  $effect(() => {
+    if (mode && !modeAllowed(caps, mode)) mode = '';
+    if (effort && !caps.efforts.includes(effort)) effort = '';
+  });
   const risk = $derived(mode ? modeRisk(mode, opts) : 'normal');
   let qInput: HTMLInputElement | undefined = $state();
   let pInput: HTMLTextAreaElement | undefined = $state();
@@ -139,15 +148,23 @@
             </select>
           </label>
           <label>Model
-            <input list="model-suggestions" bind:value={model} placeholder={defaultLabel('model', opts, 'work')} spellcheck="false" autocomplete="off" />
-            <datalist id="model-suggestions">{#each opts.suggested_models as m}<option value={m}></option>{/each}</datalist>
+            <input bind:value={model} placeholder={defaultLabel('model', opts, 'work')} spellcheck="false" autocomplete="off" />
           </label>
-          <label>Effort
-            <select bind:value={effort}>
-              <option value="">{defaultLabel('effort', opts, 'work')}</option>
-              {#each effortChoices as e}<option value={e}>{e}</option>{/each}
-            </select>
-          </label>
+          {#if effortChoices.length}
+            <label>Effort
+              <select bind:value={effort}>
+                <option value="">{defaultLabel('effort', opts, 'work')}</option>
+                {#each effortChoices as e}<option value={e}>{e}</option>{/each}
+              </select>
+            </label>
+          {/if}
+        </div>
+        <div class="models" role="group" aria-label="Models">
+          {#each modelGroups as g}
+            <div class="mgrp"><span class="mv">{g.label}</span>
+              {#each g.items as m}<button type="button" class="mchip" class:on={model.trim() === m.value} aria-pressed={model.trim() === m.value} title={m.value} onclick={() => (model = model.trim() === m.value ? '' : m.value)}>{m.label}</button>{/each}
+            </div>
+          {/each}
         </div>
         {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
         {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orochi's approval flow.</div>{/if}
@@ -162,6 +179,12 @@
 </div>
 
 <style>
+  .models { display: flex; flex-direction: column; gap: 4px; }
+  .mgrp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .mv { font-size: var(--fs-xs); color: var(--fg-faint); text-transform: uppercase; letter-spacing: 0.06em; min-width: 72px; }
+  .mchip { font-size: var(--fs-sm); padding: 1px 8px; border-radius: 10px; background: transparent; color: var(--fg-dim); }
+  .mchip.on { border-color: var(--accent); color: var(--fg); }
+  @media (max-width: 800px) { .mchip { min-height: 36px; padding: 0 12px; } .mv { flex: 1 0 100%; } }
   .top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   .scope { font-size: var(--fs-xs); color: var(--accent); border: 0; background: var(--accent-soft); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
   .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-base); }

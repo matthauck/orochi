@@ -520,13 +520,9 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
             );
         }
         Overlay::Setting(st) => {
-            use crate::settings::{choices, Risk};
+            use crate::settings::{choices_for_task, Risk};
             let Some(task) = m.task(&st.task) else { return };
-            let kind = serde_json::to_value(task.task.kind)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default();
-            let rows = choices(st.field, &kind, m.options.as_ref());
+            let rows = choices_for_task(st.field, task, m.options.as_ref());
             let mut lines: Vec<Line<'static>> = vec![];
             for (i, r) in rows.iter().enumerate() {
                 let style = match (r.enabled, r.risk) {
@@ -560,6 +556,11 @@ pub fn draw_overlay(f: &mut Frame, area: Rect, m: &Model, ov: &Overlay) {
                     Span::raw(buf.clone()),
                     Span::styled("▏", t.accent),
                 ]));
+            } else if st.field == crate::settings::SettingField::Model {
+                if let Some(h) = crate::settings::lock_hint(task) {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::styled(h, t.dim));
+                }
             } else if st.field == crate::settings::SettingField::Mode {
                 lines.push(Line::raw(""));
                 lines.push(Line::styled(

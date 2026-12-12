@@ -1,25 +1,33 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { setTaskSetting, store, ui } from '../lib/app.svelte';
-  import { choicesFor, effectiveOf, fieldName, modelChoices, defaultLabel, AUTO_NOTE } from '../lib/taskSettings';
+  import { choicesFor, effectiveOf, fieldName, defaultLabel, AUTO_NOTE } from '../lib/taskSettings';
+  import { LOCK_HINT, VENDOR_LABEL, capsOf, modeAllowed, modelChoicesFor, vendorLock } from '../lib/capabilities';
 
   const field = ui.picker.field;
   const task = store.tasks[ui.picker.taskId ?? ''];
   const kind = task?.kind ?? 'work';
   const current = $derived(task ? effectiveOf(task, ui.options)[field] : null);
   const own = $derived(task?.[field] ?? null);
+  const lock = $derived(vendorLock(task));
+  const caps = $derived(capsOf(task, ui.options));
 
   let query = $state(field === 'model' ? (task?.model ?? '') : '');
   let sel = $state(0);
   let box: HTMLElement | undefined = $state();
   let input: HTMLInputElement | undefined = $state();
 
-  type Row = { value: string | null; label: string; hint: string; risk: 'normal' | 'auto' | 'dangerous'; enabled: boolean };
+  type Row = { value: string | null; label: string; hint: string; group?: string; risk: 'normal' | 'auto' | 'dangerous'; enabled: boolean };
   const rows = $derived.by((): Row[] => {
-    if (field !== 'model') return choicesFor(field, ui.options, kind);
+    if (field === 'permission_mode') {
+      // Keep the current mode visible even when the backend does not support it, but never offer others.
+      return choicesFor(field, ui.options, kind).filter((r) => r.value === null || modeAllowed(caps, r.value) || r.value === current?.value);
+    }
+    if (field === 'effort') return choicesFor(field, ui.options, kind).filter((r) => r.value === null || caps.efforts.includes(r.value));
     const def: Row = { value: null, label: defaultLabel('model', ui.options, kind), hint: 'use the configured default', risk: 'normal', enabled: true };
-    const rest = modelChoices(ui.options, query).map((c): Row => ({
-      value: c.value, label: c.free ? `Use "${c.value}"` : c.value, hint: c.free ? 'full model name' : 'alias', risk: 'normal', enabled: true,
+    const rest = modelChoicesFor(ui.options, query, lock).map((c): Row => ({
+      value: c.value, label: c.free ? `Use "${c.value}"` : c.label, hint: c.free ? 'full model name' : c.label !== c.value ? c.value : 'alias',
+      group: VENDOR_LABEL[c.vendor], risk: 'normal', enabled: true,
     }));
     return query.trim() ? rest : [def, ...rest];
   });
@@ -56,7 +64,9 @@
     {#if field === 'model'}
       <input bind:this={input} bind:value={query} placeholder="alias or full model name" spellcheck="false" autocomplete="off" />
     {/if}
+    {#if field === 'model' && lock}<p class="dim hint">{VENDOR_LABEL[lock]} models only. {LOCK_HINT}</p>{/if}
     {#each rows as r, i}
+      {#if r.group && r.group !== rows[i - 1]?.group}<div class="grp">{r.group}</div>{/if}
       <button class="opt" class:sel={i === sel} class:auto={r.risk === 'auto'} class:danger={r.risk === 'dangerous'} disabled={!r.enabled}
         onmousemove={() => (sel = i)} onclick={() => choose(i)}>
         {#if field !== 'model'}<kbd>{i + 1}</kbd>{/if}
@@ -86,6 +96,8 @@
   .cur { font-size: var(--fs-xs); color: var(--ok); border: 1px solid var(--ok); border-radius: 8px; padding: 0 5px; margin-left: 4px; }
   .note { font-size: var(--fs-sm); margin: 8px 0 0; padding: 6px 8px; border-radius: 5px; }
   .note.auto { border: 1px solid var(--accent); color: var(--fg-dim); }
+  .grp { font-size: var(--fs-xs); color: var(--fg-faint); text-transform: uppercase; letter-spacing: 0.06em; padding: 6px 8px 2px; }
+  .hint { margin: 0 0 6px; }
   .foot { margin: 8px 0 0; }
   @media (max-width: 800px) {
     .t { white-space: normal; }
