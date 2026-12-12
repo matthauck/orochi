@@ -1364,6 +1364,22 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
     }
 }
 
+/// [`worktree_prompt`] for a Codex session. Codex has no `EnterWorktree`: a task on an OpenAI
+/// model always gets its worktree up front (see `create_task`), so the root case only means
+/// the model was changed after the task started in the clone root.
+pub(crate) fn worktree_prompt_codex(in_slot: bool) -> String {
+    if in_slot {
+        "You are in your own git worktree on your own branch; commit there as usual.".to_string()
+    } else {
+        "You are in the root of this repo's orochi clone, not a checkout: `.bare/` is the bare \
+         repo and `wt/main/` a shared checkout of the default branch. orochi cannot give you a \
+         worktree from here, so do not edit, commit or switch branches in this clone; read \
+         what you need, and tell the user to restart the task so it starts in a worktree of \
+         its own."
+            .to_string()
+    }
+}
+
 /// Add-on for sessions linked to a PR (opened from the PR inbox or by a rule): messages from
 /// orochi there are one-liners (`Review this PR: <url>`), so the guidance on forge text is here.
 pub(crate) const PR_SESSION_PROMPT: &str = "This session is about a pull request; orochi's \
@@ -1377,6 +1393,12 @@ pub(crate) const PR_SESSION_PROMPT: &str = "This session is about a pull request
 pub(crate) const TOOLS_PROMPT: &str = "Use the orochi MCP tools: `todo_write` for any multi-step \
      task list (it replaces TodoWrite here); `comment_reply` to answer the `[c:<id>]` diff \
      comments in a user message starting `Review comments on your changes (N):`.";
+
+/// [`TOOLS_PROMPT`] for a Codex session (it has a plan tool of its own, and no `TodoWrite`).
+pub(crate) const TOOLS_PROMPT_CODEX: &str = "Use the orochi MCP tools (server `orochi`): \
+     `todo_write` for any multi-step task list (the user sees it in orochi; use it instead of \
+     your own plan tool); `comment_reply` to answer the `[c:<id>]` diff comments in a user \
+     message starting `Review comments on your changes (N):`.";
 
 /// Keeps the agent off the API of the daemon supervising it (the socket is token-free for local
 /// processes, which agents are). A daemon the agent starts itself for testing is fine.

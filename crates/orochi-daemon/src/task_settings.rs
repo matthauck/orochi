@@ -293,11 +293,12 @@ impl AppState {
         })
         .collect();
         let caps = self.all_harness_capabilities();
+        let models = self.available_models();
         json!({
             "permission_modes": modes,
             "efforts": EFFORTS,
-            "suggested_models": self.models.ids(),
-            "models": self.models.list(),
+            "suggested_models": models.iter().map(|m| &m.id).collect::<Vec<_>>(),
+            "models": models,
             "harness_capabilities": caps,
             "allow_bypass_permissions": cfg.allow_bypass_permissions,
             "defaults": defaults,

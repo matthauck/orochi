@@ -28,6 +28,10 @@ pub struct Config {
     pub idle_reap_minutes: u32,
     /// Path to the `claude` binary.
     pub claude_bin: String,
+    /// Path to the `codex` binary (OpenAI Codex, the backend of OpenAI models). Empty = look it
+    /// up (`PATH`, then the ChatGPT desktop app's bundle); not found = no Codex support, and
+    /// tasks on an OpenAI model fail to start with that message.
+    pub codex_bin: String,
     /// Run `claude update` when the daemon starts and when its last session ends (never while a
     /// session runs; at most every few hours).
     pub claude_auto_update: bool,
@@ -526,6 +530,7 @@ impl Default for Config {
             max_sessions: 6,
             idle_reap_minutes: 30,
             claude_bin: "claude".into(),
+            codex_bin: String::new(),
             claude_auto_update: true,
             auto_title: true,
             auto_title_model: "haiku".into(),

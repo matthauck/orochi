@@ -1,5 +1,6 @@
 //! Codex app-server messages -> [`HarnessEvent`]s. Pure: no IO, so fixtures replay in tests.
 
+use super::protect::Protected;
 use crate::types::{result_summary, HarnessEvent, PermissionReply};
 use orochi_core::{Decision, LimitWindow, PlanLimits, Usage};
 use serde_json::{json, Value};
@@ -26,6 +27,8 @@ pub enum ApprovalKind {
     FileChange,
     /// `item/permissions/requestApproval`; holds the requested permission profile.
     Permissions(Value),
+    /// `mcpServer/elicitation/request` asking to run an MCP tool.
+    McpTool,
 }
 
 impl ApprovalKind {
@@ -36,6 +39,9 @@ impl ApprovalKind {
         match self {
             Self::Command | Self::FileChange => {
                 json!({"decision": if allow { "accept" } else { "decline" }})
+            }
+            Self::McpTool => {
+                json!({"action": if allow { "accept" } else { "decline" }, "content": null, "_meta": null})
             }
             Self::Permissions(requested) => {
                 let granted = match (allow, requested) {
@@ -72,6 +78,9 @@ pub enum Out {
         id: Value,
         kind: ApprovalKind,
         rx: oneshot::Receiver<Decision>,
+        /// Cancelled when Codex stops waiting (see [`Translator::cancel_approvals`]): the
+        /// answer is then not sent.
+        reply: PermissionReply,
     },
 }
 
@@ -86,11 +95,17 @@ pub struct Translator {
     turn_usage: Usage,
     context_window: Option<u64>,
     error_in_turn: bool,
+    /// Files orochi acts on: an edit touching one is refused without asking.
+    protected: Protected,
+    /// Approvals Codex is waiting on, by JSON-RPC request id.
+    approvals: HashMap<String, PermissionReply>,
 }
 
 impl Translator {
     pub fn new(cwd: PathBuf, auto_accept_edits: bool, turns: Arc<Mutex<TurnState>>) -> Self {
         Self {
+            protected: Protected::default(),
+            approvals: HashMap::new(),
             cwd,
             auto_accept_edits,
             turns,
@@ -99,6 +114,21 @@ impl Translator {
             turn_usage: Usage::default(),
             context_window: None,
             error_in_turn: false,
+        }
+    }
+
+    /// Refuse `fileChange` approvals for these paths (see [`Protected`]).
+    pub fn with_protected(mut self, protected: Protected) -> Self {
+        self.protected = protected;
+        self
+    }
+
+    /// Codex no longer waits for the approvals still open (the turn ended, the process is
+    /// going away): tell whoever asks the user. Without it an interrupted turn would leave its
+    /// prompt on screen for a question nobody reads the answer of.
+    pub fn cancel_approvals(&mut self) {
+        for (_, reply) in self.approvals.drain() {
+            reply.cancel();
         }
     }
 
@@ -129,6 +159,13 @@ impl Translator {
             "item/fileChange/requestApproval" => {
                 let item = str_of(p, "itemId");
                 let paths = self.edits.get(&item).cloned().unwrap_or_default();
+                if let Some(hit) = paths.iter().find(|x| self.protected.matches(&self.cwd, x)) {
+                    tracing::warn!(path = %hit, "refusing an edit of a protected path");
+                    return vec![Out::Respond {
+                        id,
+                        result: ApprovalKind::FileChange.response(Decision::Deny),
+                    }];
+                }
                 let inside = !paths.is_empty()
                     && p["grantRoot"].is_null()
                     && paths.iter().all(|x| inside_cwd(&self.cwd, x));
@@ -162,6 +199,20 @@ impl Translator {
                     result: json!({"answers": {}}),
                 }]
             }
+            "mcpServer/elicitation/request"
+                if p["_meta"]["codex_approval_kind"] == "mcp_tool_call" =>
+            {
+                // Codex asking before it runs an MCP tool (`approval_mode = "prompt"`): the
+                // same question claude's permission prompt asks, under claude's tool name.
+                let tool = format!(
+                    "mcp__{}__{}",
+                    str_of(p, "serverName"),
+                    str_of(&p["_meta"], "tool_name")
+                );
+                let input = p["_meta"]["tool_params"].clone();
+                let key = format!("{}:{}", str_of(p, "turnId"), id);
+                self.approval(id, ApprovalKind::McpTool, key, &tool, input)
+            }
             "mcpServer/elicitation/request" => {
                 tracing::warn!(server = %str_of(p, "serverName"), "mcp elicitation declined");
                 vec![Out::Respond {
@@ -189,14 +240,20 @@ impl Translator {
         input: Value,
     ) -> Vec<Out> {
         let (reply, rx) = PermissionReply::channel();
+        self.approvals.insert(id.to_string(), reply.clone());
         vec![
             Out::Event(HarnessEvent::PermissionRequest {
                 id: item,
                 tool: tool.into(),
                 input,
-                reply,
+                reply: reply.clone(),
             }),
-            Out::Await { id, kind, rx },
+            Out::Await {
+                id,
+                kind,
+                rx,
+                reply,
+            },
         ]
     }
 
@@ -240,7 +297,18 @@ impl Translator {
                     message: error_message(&p["error"]),
                 })
             }
-            "turn/completed" => self.turn_completed(&p["turn"]),
+            "serverRequest/resolved" => {
+                // Answered, or withdrawn by Codex (an interrupt): drop the bookkeeping, and
+                // cancel an open question so its prompt goes away.
+                if let Some(reply) = self.approvals.remove(&p["requestId"].to_string()) {
+                    reply.cancel();
+                }
+                vec![]
+            }
+            "turn/completed" => {
+                self.cancel_approvals();
+                self.turn_completed(&p["turn"])
+            }
             // Informational: tracked by the daemon through other events, or not at all.
             "thread/started"
             | "thread/status/changed"
@@ -250,7 +318,6 @@ impl Translator {
             | "turn/diff/updated"
             | "item/autoApprovalReview/started"
             | "item/autoApprovalReview/completed"
-            | "serverRequest/resolved"
             | "item/commandExecution/outputDelta"
             | "item/fileChange/outputDelta"
             | "mcpServer/startupStatus/updated" => vec![],
@@ -555,4 +622,133 @@ pub fn rate_limits(s: &Value) -> Option<PlanLimits> {
         }
     }
     (out.five_hour.is_some() || out.seven_day.is_some()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn translator(auto_accept: bool, protected: &[&str]) -> Translator {
+        let p: Vec<String> = protected.iter().map(|s| s.to_string()).collect();
+        Translator::new(
+            PathBuf::from("/r/wt/01"),
+            auto_accept,
+            Arc::new(Mutex::new(TurnState::default())),
+        )
+        .with_protected(Protected::new(&p))
+    }
+
+    fn file_change(tr: &mut Translator, paths: &[&str]) -> Vec<Out> {
+        let changes: Vec<Value> = paths
+            .iter()
+            .map(|p| json!({"path": p, "kind": {"type": "update"}, "diff": ""}))
+            .collect();
+        tr.handle(&json!({"method": "item/started", "params": {
+            "item": {"type": "fileChange", "id": "i1", "changes": changes, "status": "inProgress"}}}));
+        tr.handle(
+            &json!({"id": 7, "method": "item/fileChange/requestApproval",
+            "params": {"itemId": "i1", "threadId": "t", "turnId": "u", "grantRoot": null}}),
+        )
+    }
+
+    #[test]
+    fn an_edit_of_a_protected_path_is_declined_without_asking() {
+        let mut tr = translator(false, &["/r/.orochi/**", "/r/.git"]);
+        let out = file_change(&mut tr, &["/r/wt/01/a.rs", "/r/.orochi/repo.toml"]);
+        match out.as_slice() {
+            [Out::Respond { id, result }] => {
+                assert_eq!(id, &json!(7));
+                assert_eq!(result, &json!({"decision": "decline"}));
+            }
+            _ => panic!("expected an immediate decline"),
+        }
+        assert!(tr.approvals.is_empty());
+    }
+
+    #[test]
+    fn an_edit_elsewhere_still_asks_and_acceptedits_still_accepts() {
+        let mut tr = translator(false, &["/r/.orochi/**"]);
+        let out = file_change(&mut tr, &["/r/wt/01/a.rs"]);
+        assert!(matches!(
+            out.as_slice(),
+            [
+                Out::Event(HarnessEvent::PermissionRequest { .. }),
+                Out::Await { .. }
+            ]
+        ));
+        let mut tr = translator(true, &["/r/.orochi/**"]);
+        let out = file_change(&mut tr, &["/r/wt/01/a.rs"]);
+        assert!(matches!(out.as_slice(), [Out::Respond { result, .. }]
+            if result == &json!({"decision": "accept"})));
+        // acceptEdits never waves a protected path through.
+        let out = file_change(&mut tr, &["/r/.orochi/AGENTS.md"]);
+        assert!(matches!(out.as_slice(), [Out::Respond { result, .. }]
+            if result == &json!({"decision": "decline"})));
+    }
+
+    fn elicitation(tr: &mut Translator) -> Vec<Out> {
+        tr.handle(
+            &json!({"id": 3, "method": "mcpServer/elicitation/request", "params": {
+            "threadId": "t", "turnId": "u", "serverName": "orochi", "mode": "form",
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "spawn_task",
+                      "tool_params": {"prompt": "do it"}},
+            "message": "Allow the orochi MCP server to run tool \"spawn_task\"?",
+            "requestedSchema": {"type": "object", "properties": {}}}}),
+        )
+    }
+
+    #[test]
+    fn an_mcp_tool_approval_is_a_permission_request_under_claudes_tool_name() {
+        let mut tr = translator(false, &[]);
+        let out = elicitation(&mut tr);
+        let [Out::Event(HarnessEvent::PermissionRequest { tool, input, .. }), Out::Await { kind, .. }] =
+            out.as_slice()
+        else {
+            panic!("expected a permission request");
+        };
+        assert_eq!(tool, "mcp__orochi__spawn_task");
+        assert_eq!(input, &json!({"prompt": "do it"}));
+        assert_eq!(
+            kind.response(Decision::Allow),
+            json!({"action": "accept", "content": null, "_meta": null})
+        );
+        assert_eq!(kind.response(Decision::Deny)["action"], "decline");
+    }
+
+    #[test]
+    fn other_elicitations_are_still_declined() {
+        let mut tr = translator(false, &[]);
+        let out = tr.handle(&json!({"id": 4, "method": "mcpServer/elicitation/request",
+            "params": {"serverName": "x", "_meta": null, "message": "name?"}}));
+        assert!(matches!(out.as_slice(), [Out::Respond { result, .. }]
+            if result["action"] == "decline"));
+    }
+
+    #[test]
+    fn open_questions_are_cancelled_when_codex_withdraws_them_or_the_turn_ends() {
+        let mut tr = translator(false, &[]);
+        let out = elicitation(&mut tr);
+        let Some(Out::Event(HarnessEvent::PermissionRequest { reply, .. })) =
+            out.into_iter().next()
+        else {
+            panic!()
+        };
+        let cancelled =
+            |r: &PermissionReply| futures::FutureExt::now_or_never(r.cancelled()).is_some();
+        assert!(!cancelled(&reply));
+        tr.handle(&json!({"method": "serverRequest/resolved",
+            "params": {"threadId": "t", "requestId": 3}}));
+        assert!(cancelled(&reply));
+
+        // A turn that ends with a question open (an interrupt) cancels it too.
+        let out = elicitation(&mut tr);
+        let Some(Out::Event(HarnessEvent::PermissionRequest { reply, .. })) =
+            out.into_iter().next()
+        else {
+            panic!()
+        };
+        tr.handle(&json!({"method": "turn/completed",
+            "params": {"threadId": "t", "turn": {"id": "u", "status": "interrupted"}}}));
+        assert!(cancelled(&reply));
+    }
 }

@@ -1,9 +1,12 @@
 //! OpenAI Codex adapter: drives `codex app-server` (JSON-RPC over stdio, protocol v2).
 //! See `CODEX_PROTOCOL.md`.
 
+mod models;
 mod parse;
 mod perm;
+pub mod protect;
 
+pub use models::{list_models, CodexModel};
 pub use parse::{rate_limits, tool_result, tool_use, ApprovalKind, Out, Translator, TurnState};
 pub use perm::{permission_profile, PermissionProfile};
 
@@ -12,6 +15,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use orochi_core::Decision;
+use protect::{permission_profile_config, project_trust_config, ProfileSpec, Protected};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -57,6 +61,25 @@ pub fn discover_codex_bin_in(
         .find(|p| is_executable(p))
 }
 
+/// The `codex` binary a config's `codex_bin` names: empty = [`discover_codex_bin`]; a path
+/// (it has a `/`) as given; a bare name looked up on `PATH`. `None` when it is not an
+/// executable file.
+pub fn resolve_codex_bin(configured: &str) -> Option<PathBuf> {
+    let configured = configured.trim();
+    if configured.is_empty() {
+        return discover_codex_bin();
+    }
+    if configured.contains('/') {
+        let p = PathBuf::from(configured);
+        return is_executable(&p).then_some(p);
+    }
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join(configured))
+        .find(|p| is_executable(p))
+}
+
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -83,6 +106,17 @@ pub struct CodexConfig {
     pub thread_config: Map<String, Value>,
     /// Extra thread `config` computed per session; its keys override `thread_config`'s.
     pub thread_config_fn: Option<ConfigFn>,
+    /// The `orochi` binary: with it set every session gets orochi's MCP server
+    /// (`mcp_servers.orochi`, see [`protect::orochi_mcp_server`]) in its thread config.
+    pub orochi_binary: Option<PathBuf>,
+    /// Daemon base URL handed to `orochi mcp-approve --daemon`.
+    pub daemon_url: String,
+    /// Directory of the per-session token files (default token path `<id>.token`).
+    pub runtime_dir: PathBuf,
+    /// Absolute paths (gitignore-style) a session may neither read nor write: session token
+    /// files, the database, the config. Enforced by the permission profile (the sandbox), so
+    /// unlike claude's tool rules it also holds for shell commands.
+    pub protected_paths: Vec<String>,
     /// Extra arguments after `app-server`.
     pub extra_args: Vec<String>,
     /// How long `shutdown` waits for a clean exit before killing the process group.
@@ -97,16 +131,38 @@ impl CodexConfig {
             codex_bin: codex_bin.into(),
             thread_config: Map::new(),
             thread_config_fn: None,
+            orochi_binary: None,
+            daemon_url: String::new(),
+            runtime_dir: std::env::temp_dir().join("orochi-harness"),
+            protected_paths: Vec::new(),
             extra_args: Vec::new(),
             shutdown_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(60),
         }
     }
 
-    /// The `config` object for a session's thread: [`Self::thread_config`] overlaid with
+    /// The session's agent token file: `spec.token_file`, else `<runtime_dir>/<id>.token`.
+    pub fn token_file(&self, spec: &SessionSpec) -> PathBuf {
+        spec.token_file.clone().unwrap_or_else(|| {
+            self.runtime_dir
+                .join(format!("{}.token", spec.session_id.as_str()))
+        })
+    }
+
+    /// The `config` object for a session's thread: [`Self::thread_config`] plus orochi's MCP
+    /// server (when [`Self::orochi_binary`] is set), overlaid with
     /// [`Self::thread_config_fn`]'s result (shallow, by top-level key).
     pub fn thread_config(&self, spec: &SessionSpec) -> Value {
         let mut m = self.thread_config.clone();
+        if let Some(bin) = &self.orochi_binary {
+            let server =
+                protect::orochi_mcp_server(bin, &self.daemon_url, &self.token_file(spec), spec);
+            merge_into(
+                &mut m,
+                "mcp_servers",
+                json!({ protect::MCP_SERVER_NAME: server }),
+            );
+        }
         if let Some(f) = &self.thread_config_fn {
             m.extend((f.0)(spec));
         }
@@ -141,15 +197,55 @@ impl CodexAdapter {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// The files the sandbox keeps the session out of (see [`Protected`]).
+    fn protected(&self, spec: &SessionSpec) -> Protected {
+        Protected::new(
+            self.cfg
+                .protected_paths
+                .iter()
+                .chain(&spec.edit_protected_paths),
+        )
+    }
+
     /// Params shared by `thread/start`, `thread/resume` and `thread/fork`.
+    ///
+    /// With protected paths the sandbox comes from a permission profile in the thread
+    /// `config` and the `sandbox` field is left out: Codex ignores profiles when it is set.
+    /// An untrusted workspace is marked untrusted so Codex loads none of its own config.
     pub fn thread_params(&self, spec: &SessionSpec, profile: &PermissionProfile) -> Value {
+        let mut config = match self.cfg.thread_config(spec) {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        let has_rules = !self.protected(spec).is_empty();
+        let profiled = has_rules && profile.sandbox != "read-only";
+        if profiled {
+            config.extend(permission_profile_config(&ProfileSpec {
+                read_only: &spec.edit_protected_paths,
+                deny: &self.cfg.protected_paths,
+                readable: &spec.add_dirs,
+                full_access: profile.sandbox == "danger-full-access",
+            }));
+        }
+        // Always say how the project is trusted: left unsaid, Codex marks every writable
+        // workspace trusted in the user's own `~/.codex/config.toml`.
+        let trust = if spec.untrusted_workspace {
+            "untrusted"
+        } else {
+            "trusted"
+        };
+        for (k, v) in project_trust_config(&spec.cwd, trust) {
+            merge_into(&mut config, &k, v);
+        }
         let mut p = json!({
             "cwd": spec.cwd,
             "approvalPolicy": profile.approval_policy,
-            "sandbox": profile.sandbox,
             "approvalsReviewer": profile.reviewer,
-            "config": self.cfg.thread_config(spec),
+            "config": config,
         });
+        if !profiled {
+            p["sandbox"] = json!(profile.sandbox);
+        }
         if let Some(m) = &spec.model {
             p["model"] = json!(m);
         }
@@ -224,7 +320,8 @@ impl CodexAdapter {
         let monitor = tokio::spawn(monitor(
             child,
             stdout,
-            Translator::new(spec.cwd.clone(), profile.auto_accept_edits, turns.clone()),
+            Translator::new(spec.cwd.clone(), profile.auto_accept_edits, turns.clone())
+                .with_protected(self.protected(&spec)),
             tx.clone(),
             wtx.clone(),
             pending.clone(),
@@ -350,6 +447,17 @@ impl Harness for CodexAdapter {
     }
 }
 
+/// `base[key]` extended with the entries of `add` (both objects); `base[key] = add` when
+/// `base` has no object there.
+fn merge_into(base: &mut Map<String, Value>, key: &str, add: Value) {
+    match (base.get_mut(key), add) {
+        (Some(Value::Object(have)), Value::Object(add)) => have.extend(add),
+        (_, add) => {
+            base.insert(key.to_string(), add);
+        }
+    }
+}
+
 /// `(name, path)` of each enabled skill in a `skills/list` response.
 fn skills_of(r: &Value) -> Vec<(String, String)> {
     r["data"]
@@ -425,6 +533,8 @@ async fn monitor(
             }
         }
     }
+    // Questions still open will never be answered.
+    tr.cancel_approvals();
     let status = child.wait().await.ok();
     // Fail whatever request was still waiting.
     if let Ok(mut p) = pending.lock() {
@@ -477,12 +587,23 @@ fn dispatch(
                 json!({"id": id, "error": {"code": code, "message": message}}),
             ));
         }
-        Out::Await { id, kind, rx } => {
+        Out::Await {
+            id,
+            kind,
+            rx,
+            reply,
+        } => {
             let wtx = wtx.clone();
             tokio::spawn(async move {
-                // A dropped reply handle counts as a refusal.
-                let d = rx.await.unwrap_or(Decision::Deny);
-                let _ = wtx.send(line(json!({"id": id, "result": kind.response(d)})));
+                tokio::select! {
+                    // A dropped reply handle counts as a refusal.
+                    d = rx => {
+                        let d = d.unwrap_or(Decision::Deny);
+                        let _ = wtx.send(line(json!({"id": id, "result": kind.response(d)})));
+                    }
+                    // Codex stopped waiting (interrupt, exit): nothing to answer.
+                    () = reply.cancelled() => {}
+                }
             });
         }
     }
@@ -729,6 +850,17 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_codex_bin_is_a_path_or_a_name_on_path() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("mycodex");
+        assert_eq!(resolve_codex_bin(bin.to_str().unwrap()), None);
+        exe(&bin);
+        assert_eq!(resolve_codex_bin(bin.to_str().unwrap()), Some(bin.clone()));
+        // A bare name is looked up on PATH, never in the working directory.
+        assert_eq!(resolve_codex_bin("no-such-codex-binary-xyz"), None);
+    }
+
+    #[test]
     fn thread_config_overlays_the_per_session_hook() {
         let mut cfg = CodexConfig::new("codex");
         cfg.thread_config
@@ -770,5 +902,102 @@ mod tests {
         assert_eq!(p["developerInstructions"], "be brief");
         assert_eq!(p["model"], "m");
         assert_eq!(p["cwd"], "/w");
+    }
+
+    fn spec_with(f: impl FnOnce(&mut SessionSpec)) -> SessionSpec {
+        let mut spec = SessionSpec::new(
+            "/r/wt/01",
+            orochi_core::SessionId::new(),
+            orochi_core::TaskId::new(),
+        );
+        f(&mut spec);
+        spec
+    }
+
+    #[test]
+    fn thread_params_without_protected_paths_use_the_sandbox_field() {
+        let adapter = CodexAdapter::new(CodexConfig::new("codex"));
+        let p = adapter.thread_params(&spec_with(|_| {}), &permission_profile("manual").unwrap());
+        assert_eq!(p["sandbox"], "workspace-write");
+        assert!(p["config"].get("default_permissions").is_none());
+        assert_eq!(
+            p["config"]["projects"]["/r/wt/01"]["trust_level"],
+            "trusted"
+        );
+    }
+
+    #[test]
+    fn protected_paths_move_the_sandbox_into_a_profile() {
+        let mut cfg = CodexConfig::new("codex");
+        cfg.protected_paths = vec!["/data/run/**".into()];
+        let adapter = CodexAdapter::new(cfg);
+        let spec = spec_with(|s| {
+            s.edit_protected_paths = vec!["/r/.orochi/**".into(), "/r/.bare/**".into()];
+            s.add_dirs = vec!["/att".into()];
+        });
+        let p = adapter.thread_params(&spec, &permission_profile("auto").unwrap());
+        // Codex ignores a profile when `sandbox` is set.
+        assert!(p.get("sandbox").is_none());
+        assert_eq!(p["config"]["default_permissions"], "orochi");
+        let fs = &p["config"]["permissions"]["orochi"]["filesystem"];
+        assert_eq!(fs["/r/.orochi"], "read");
+        assert_eq!(fs["/r/.bare"], "read");
+        assert_eq!(fs["/data/run"], "deny");
+        assert_eq!(fs["/att"], "read");
+        assert_eq!(
+            p["config"]["permissions"]["orochi"]["extends"],
+            ":workspace"
+        );
+        // bypass keeps full access, minus the protected paths.
+        let b = adapter.thread_params(&spec, &permission_profile("bypassPermissions").unwrap());
+        assert!(b.get("sandbox").is_none());
+        assert_eq!(
+            b["config"]["permissions"]["orochi"]["filesystem"][":root"],
+            "write"
+        );
+        assert_eq!(
+            b["config"]["permissions"]["orochi"]["filesystem"]["/r/.orochi"],
+            "read"
+        );
+    }
+
+    #[test]
+    fn untrusted_workspace_marks_the_project_untrusted() {
+        let adapter = CodexAdapter::new(CodexConfig::new("codex"));
+        let spec = spec_with(|s| s.untrusted_workspace = true);
+        let p = adapter.thread_params(&spec, &permission_profile("manual").unwrap());
+        assert_eq!(
+            p["config"]["projects"]["/r/wt/01"]["trust_level"],
+            "untrusted"
+        );
+        // A trusted task is marked trusted explicitly, so Codex does not write the trust
+        // entry into the user's config itself.
+        let own = adapter.thread_params(&spec_with(|_| {}), &permission_profile("manual").unwrap());
+        assert_eq!(
+            own["config"]["projects"]["/r/wt/01"]["trust_level"],
+            "trusted"
+        );
+    }
+
+    #[test]
+    fn the_orochi_mcp_server_joins_the_thread_config() {
+        let mut cfg = CodexConfig::new("codex");
+        cfg.orochi_binary = Some("/bin/orochi".into());
+        cfg.daemon_url = "http://127.0.0.1:7878".into();
+        cfg.thread_config
+            .insert("mcp_servers".into(), json!({"mine": {"command": "x"}}));
+        let spec = spec_with(|s| s.token_file = Some("/run/s.token".into()));
+        let c = cfg.thread_config(&spec);
+        assert_eq!(c["mcp_servers"]["mine"]["command"], "x");
+        let o = &c["mcp_servers"]["orochi"];
+        assert_eq!(o["command"], "/bin/orochi");
+        assert_eq!(o["args"][4], "http://127.0.0.1:7878");
+        assert_eq!(o["args"][6], "/run/s.token");
+        assert_eq!(o["tools"]["todo_write"]["approval_mode"], "approve");
+        // Without a binary there is no server.
+        cfg.orochi_binary = None;
+        assert!(cfg.thread_config(&spec)["mcp_servers"]
+            .get("orochi")
+            .is_none());
     }
 }
