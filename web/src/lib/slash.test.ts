@@ -114,3 +114,13 @@ describe('orochi slash commands', () => {
     expect(withOrochiSlash(null).commands).toHaveLength(2);
   });
 });
+
+describe('withOrochiSlash capabilities', () => {
+  const agent = { skills: [{ name: 'review', description: '' }], commands: [{ name: 'compact', description: '' }], source: 'scan' as const };
+  it('drops the agent commands and unsupported orochi ones', () => {
+    const c = withOrochiSlash(agent, { slash_commands: false, rewind: false, fork: false });
+    expect(c.commands).toEqual([]);
+    expect(c.skills).toEqual([]);
+    expect(withOrochiSlash(agent, { slash_commands: true, rewind: true, fork: false }).commands.map((x) => x.name)).toEqual(['rewind', 'compact']);
+  });
+});

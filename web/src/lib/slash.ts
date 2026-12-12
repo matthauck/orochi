@@ -106,9 +106,13 @@ export function orochiSlash(text: string): string | null {
 }
 
 /** The agent's completions plus orochi's own commands (which replace an agent command of the same name). */
-export function withOrochiSlash(c: Completions | null): Completions {
-  const own = OROCHI_SLASH.map(({ name, description }) => ({ name, description }));
-  const base: Completions = c ?? { skills: [], commands: [], source: 'scan' };
+export function withOrochiSlash(
+  c: Completions | null,
+  caps?: { slash_commands: boolean; rewind: boolean; fork: boolean },
+): Completions {
+  // A backend without slash commands gets none of the agent's, and only the orochi ones it can do.
+  const own = OROCHI_SLASH.filter((o) => !caps || caps[o.name]).map(({ name, description }) => ({ name, description }));
+  const base: Completions = c && (!caps || caps.slash_commands) ? c : { skills: [], commands: [], source: 'scan' };
   const taken = new Set<string>(own.map((o) => o.name));
   return { ...base, commands: [...own, ...base.commands.filter((x) => !taken.has(x.name))] };
 }

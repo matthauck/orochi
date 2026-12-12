@@ -11,7 +11,8 @@ import { createMockPrs } from './mockprs';
 import { isSnoozed } from './snooze';
 import { foregroundCalls } from './subwork';
 import { isRewound, rewindsOf } from './rewind';
-import { MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
+import { vendorOf, vendorOfHarness } from './capabilities';
+import { CODEX_CAPS, MOCK_OPTIONS, mockEffective, validateMockSettings } from './mocksettings';
 import { composeMessage, evaluateComment, sortForSend } from './comments';
 import type {
   ClaudeAuthStatus,
@@ -542,6 +543,15 @@ export function createMockApi(): Api {
   put('T7', { type: 'assistant_text', message_id: 'm7', text: 'Fixed three typos. Pushed and merged.', partial: false }, ago(259000));
   versions['T7'] = { '0': {}, '1': {}, live: {} };
 
+  // A Codex task: its backend has fewer capabilities, so the UI hides plan mode, rewind, fork, etc.
+  mkTask('T10', 'Port the retry helper to Codex', 'R1', 'mhauck/retry-helper', 'me', 'idle', 600, {
+    model: 'gpt-5-codex', harness: 'codex', capabilities: CODEX_CAPS, turn_count: 1, seen_turn: 0, agent_status: 'done',
+    usage: mkUsage(18_000, 400_000, 0.04),
+  });
+  put('T10', { type: 'user_message', text: 'Port the retry helper to use exponential backoff.', queued: false }, ago(580));
+  put('T10', { type: 'assistant_text', message_id: 'm10', text: 'Done: `retry()` now backs off exponentially with jitter. Tests pass.', partial: false }, ago(300));
+  versions['T10'] = { '0': {}, '1': {}, live: {} };
+
   // F: running subagents and a background task (sub-work indicator demo)
   const sw = (id: string, label: string, detail: string | null, backgrounded: boolean, status: SubWork['status'], startedAgo: number, endedAgo: number | null, tool_uses = 0, current_tool: string | null = null): SubWork =>
     ({ id, label, detail, backgrounded, status, started_at: ago(startedAgo), ended_at: endedAgo === null ? null : ago(endedAgo), tool_uses, current_tool });
@@ -971,6 +981,9 @@ export function createMockApi(): Api {
         }
       }
       const clean = validateMockSettings(rest);
+      if (clean.model && t.harness && vendorOf(clean.model) !== vendorOfHarness(t.harness)) {
+        throw new ApiError(400, 'bad_request', `this task already ran on ${t.harness}; a ${vendorOf(clean.model)} model needs a new task`);
+      }
       Object.assign(t, clean);
       for (const k of ['permission_mode', 'model', 'effort'] as const) if (t[k] == null) delete t[k];
       t.effective = mockEffective(t);

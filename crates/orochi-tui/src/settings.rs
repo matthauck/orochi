@@ -111,12 +111,15 @@ pub fn header_chips(t: &TaskView) -> Option<String> {
         };
         format!("{name} {}{star}", r.value.as_deref().unwrap_or("default"))
     };
-    Some(format!(
-        "{} · {} · {}",
-        one("mode", &e.permission_mode),
-        one("model", &e.model),
-        one("effort", &e.effort)
-    ))
+    let mut parts = vec![one("mode", &e.permission_mode), one("model", &e.model)];
+    // No effort for a backend without effort levels.
+    if !crate::caps::caps_of(t, None).efforts.is_empty() {
+        parts.push(one("effort", &e.effort));
+    }
+    if let Some(v) = crate::caps::vendor_lock(t) {
+        parts.push(crate::caps::vendor_label(v).to_string());
+    }
+    Some(parts.join(" · "))
 }
 
 /// Rows for `field`. Row 0 is always "Default (…)" with what the default currently resolves to
@@ -188,22 +191,10 @@ pub fn choices(field: SettingField, kind: &str, options: Option<&Value>) -> Vec<
             }
         }
         SettingField::Model => {
-            let listed: Vec<String> = options
-                .and_then(|o| o.get("suggested_models"))
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_else(|| {
-                    orochi_core::models::builtin_models()
-                        .into_iter()
-                        .map(|m| m.id)
-                        .collect()
-                });
-            for mdl in listed {
-                out.push(row(&mdl, "alias", Risk::Normal, true));
+            // Grouped by vendor (Anthropic first); the note names the vendor.
+            for mdl in crate::caps::models_for(options, None) {
+                let note = format!("{} · {}", crate::caps::vendor_label(mdl.vendor), mdl.label);
+                out.push(row(&mdl.id, &note, Risk::Normal, true));
             }
             out.push(Choice {
                 value: None,
@@ -216,6 +207,52 @@ pub fn choices(field: SettingField, kind: &str, options: Option<&Value>) -> Vec<
         }
     }
     out
+}
+
+/// `choices` for an existing task: only what its backend supports. A mode or effort the task
+/// already has stays listed (shown as is), but nothing unsupported is offered; a task that has
+/// had a session offers only models of its vendor.
+pub fn choices_for_task(field: SettingField, t: &TaskView, options: Option<&Value>) -> Vec<Choice> {
+    use crate::caps;
+    let kind = serde_json::to_value(t.task.kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let mut rows = choices(field, &kind, options);
+    let c = caps::caps_of(t, options);
+    let current = field.resolved(t).and_then(|r| r.value.clone());
+    match field {
+        SettingField::Mode => rows.retain(|r| match &r.value {
+            None => true,
+            Some(v) => caps::mode_allowed(&c, v) || current.as_deref() == Some(v),
+        }),
+        SettingField::Effort => rows.retain(|r| match &r.value {
+            None => true,
+            Some(v) => c.efforts.contains(v),
+        }),
+        SettingField::Model => {
+            if let Some(lock) = caps::vendor_lock(t) {
+                let keep: Vec<String> = caps::models_for(options, Some(lock))
+                    .into_iter()
+                    .map(|m| m.id)
+                    .collect();
+                rows.retain(|r| {
+                    r.custom || r.value.is_none() || r.value.iter().any(|v| keep.contains(v))
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// One line under a model picker for a locked task, `None` otherwise.
+pub fn lock_hint(t: &TaskView) -> Option<String> {
+    crate::caps::vendor_lock(t).map(|v| {
+        format!(
+            "{} models only; switching vendor means a new task",
+            crate::caps::vendor_label(v)
+        )
+    })
 }
 
 /// Index of the row matching the task's own value (so the picker opens on it).
@@ -302,6 +339,68 @@ mod tests {
         assert_eq!(current_index(&r, None), 0);
         assert_eq!(current_index(&r, Some("haiku")), 4);
         assert_eq!(current_index(&r, Some("claude-x-1")), r.len() - 1);
+    }
+
+    fn task_with(harness: &str, caps: orochi_core::HarnessCapabilities) -> TaskView {
+        let mut t: TaskView = serde_json::from_value(json!({
+            "id": "T1", "repo_id": "R1", "title": "t", "kind": "work", "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z", "turn": "me", "turn_count": 1, "seen_turn": 0,
+            "pending_permissions": 0, "status": "idle",
+            "usage": {"context_tokens": null, "context_window": null, "context_window_assumed": false, "context_pct": null, "cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0},
+        }))
+        .unwrap();
+        t.harness = Some(harness.into());
+        t.capabilities = Some(Box::new(caps));
+        t
+    }
+
+    #[test]
+    fn a_task_offers_only_what_its_backend_supports() {
+        let mut o = opts();
+        o["models"] = json!([
+            {"id": "sonnet", "label": "Sonnet", "vendor": "anthropic"},
+            {"id": "gpt-5", "label": "GPT-5", "vendor": "open_ai"},
+        ]);
+        o["efforts"] = json!(["low", "high", "max"]);
+        o["permission_modes"] = json!([
+            {"id": "manual", "description": "", "risk": "normal", "enabled": true},
+            {"id": "plan", "description": "", "risk": "normal", "enabled": true},
+            {"id": "auto", "description": "", "risk": "auto", "enabled": true},
+        ]);
+        let codex = orochi_core::HarnessCapabilities {
+            efforts: vec!["low".into(), "high".into()],
+            permission_modes: vec!["manual".into(), "auto".into()],
+            ..orochi_core::HarnessCapabilities::none()
+        };
+        let t = task_with("codex", codex);
+        let vals = |f| {
+            choices_for_task(f, &t, Some(&o))
+                .into_iter()
+                .filter_map(|c| c.value)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(vals(SettingField::Mode), ["manual", "auto"]);
+        assert_eq!(vals(SettingField::Effort), ["low", "high"]);
+        // Locked to OpenAI: only its models (and the free-text row).
+        assert_eq!(vals(SettingField::Model), ["gpt-5"]);
+        assert!(choices_for_task(SettingField::Model, &t, Some(&o))
+            .iter()
+            .any(|c| c.custom));
+        assert!(lock_hint(&t).unwrap().starts_with("OpenAI"));
+        // No effort chip when the backend has no efforts.
+        let none = task_with("codex", orochi_core::HarnessCapabilities::none());
+        assert!(choices_for_task(SettingField::Effort, &none, Some(&o))
+            .iter()
+            .all(|c| c.value.is_none()));
+        // A new-vendor-free task keeps everything.
+        let claude = task_with("claude", orochi_core::HarnessCapabilities::claude());
+        assert_eq!(
+            choices_for_task(SettingField::Model, &claude, Some(&o))
+                .iter()
+                .filter_map(|c| c.value.as_deref())
+                .collect::<Vec<_>>(),
+            ["sonnet"]
+        );
     }
 
     #[test]

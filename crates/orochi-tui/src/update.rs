@@ -1764,7 +1764,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             }
         }
         "task.set_mode" | "task.set_model" | "task.set_effort" => {
-            use crate::settings::{choices, current_index, own_value, SettingField};
+            use crate::settings::{choices_for_task, current_index, own_value, SettingField};
             let field = match id {
                 "task.set_mode" => SettingField::Mode,
                 "task.set_model" => SettingField::Model,
@@ -1773,11 +1773,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
             match focus {
                 Some(Target::Task(tid)) => match m.task(&tid) {
                     Some(t) if t.task.done_at.is_none() => {
-                        let kind = serde_json::to_value(t.task.kind)
-                            .ok()
-                            .and_then(|v| v.as_str().map(str::to_string))
-                            .unwrap_or_default();
-                        let rows = choices(field, &kind, m.options.as_ref());
+                        let rows = choices_for_task(field, t, m.options.as_ref());
                         let sel = current_index(&rows, own_value(field, t));
                         m.overlay = Some(Overlay::Setting(SettingPicker {
                             field,
@@ -2297,7 +2293,9 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 task: t,
                                 seqs: queued,
                             });
-                        } else if let Some(cmd) = orochi_slash(&text) {
+                        } else if let Some(cmd) =
+                            orochi_slash(&text).filter(|c| commands::supported(m, &t, c))
+                        {
                             // `/rewind`, `/fork`: orochi's own commands, never sent to the agent.
                             if commands::enabled(m, cmd) {
                                 m.composers.remove(&t);
@@ -2537,15 +2535,14 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
             _ => m.overlay = Some(Overlay::Pr(key)),
         },
         Overlay::Setting(mut st) => {
-            use crate::settings::choices;
-            let kind = match m.task(&st.task) {
-                Some(t) => serde_json::to_value(t.task.kind)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_default(),
+            use crate::settings::choices_for_task;
+            let (rows, lock) = match m.task(&st.task) {
+                Some(t) => (
+                    choices_for_task(st.field, t, m.options.as_ref()),
+                    crate::caps::vendor_lock(t),
+                ),
                 None => return,
             };
-            let rows = choices(st.field, &kind, m.options.as_ref());
             if let Some(buf) = st.typing.as_mut() {
                 match k.code {
                     KeyCode::Esc => st.typing = None,
@@ -2553,6 +2550,11 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                         let v = buf.trim().to_string();
                         if v.is_empty() || v.chars().any(char::is_whitespace) {
                             m.set_toast("model: a non-empty name without spaces", true);
+                        } else if !crate::caps::model_name_fits(&v, lock) {
+                            m.set_toast(
+                                "that model is another vendor's; switching vendor means a new task",
+                                true,
+                            );
                         } else {
                             fx.push(Effect::SetSetting {
                                 task: st.task,
@@ -3700,6 +3702,33 @@ pub(crate) mod tests {
                 "{fx:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_backend_without_a_capability_hides_its_commands() {
+        let mut m = sample_model();
+        m.transcripts
+            .insert("T1".into(), vec![user(1, "first", false)]);
+        press(&mut m, "enter");
+        assert!(commands::enabled(&m, "task.rewind"));
+        assert!(commands::enabled(&m, "task.fork"));
+        assert!(commands::enabled(&m, "task.set_effort"));
+        let t = m.tasks.get_mut("T1").unwrap();
+        t.harness = Some("codex".into());
+        t.capabilities = Some(Box::new(orochi_core::HarnessCapabilities::none()));
+        for id in [
+            "task.rewind",
+            "task.fork",
+            "task.background",
+            "task.set_effort",
+        ] {
+            assert!(!commands::enabled(&m, id), "{id}");
+        }
+        // Mode and model stay; `/rewind` is then plain text for the agent.
+        assert!(commands::enabled(&m, "task.set_mode"));
+        assert!(commands::enabled(&m, "task.set_model"));
+        assert!(!commands::supported(&m, "T1", "task.rewind"));
+        assert!(commands::supported(&m, "T1", "task.set_mode"));
     }
 
     #[test]

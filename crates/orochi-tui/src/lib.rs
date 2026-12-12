@@ -2,6 +2,7 @@
 //! `review`, `transcript`, `layout`, `theme`, `ui`) are unit-tested; `api` and `term` do the IO.
 
 pub mod api;
+pub mod caps;
 pub mod commands;
 pub mod diff;
 pub mod fuzzy;

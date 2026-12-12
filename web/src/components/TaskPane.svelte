@@ -24,6 +24,7 @@
   import { subworkSummary } from '../lib/subwork';
   import { limitResumeText } from '../lib/limits';
   import { inPlanMode } from '../lib/planmode';
+  import { VENDOR_LABEL, can, capsOf, vendorLock } from '../lib/capabilities';
   import { copyText } from '../lib/clipboard';
 
   const task = $derived(currentTask());
@@ -44,7 +45,10 @@
   }
   const planning = $derived(!!task && !task.done_at && inPlanMode(store.transcripts[task.id]));
   const eff = $derived(task ? effectiveOf(task, ui.options) : null);
-  const chipFields: SettingField[] = ['permission_mode', 'model', 'effort'];
+  const caps = $derived(capsOf(task, ui.options));
+  // No effort chip for a backend without effort levels.
+  const chipFields = $derived<SettingField[]>(caps.efforts.length ? ['permission_mode', 'model', 'effort'] : ['permission_mode', 'model']);
+  const vendor = $derived(vendorLock(task));
   let draft = $state('');
   let finished = false;
   const editing = $derived(!!task && ui.renaming === task.id);
@@ -70,7 +74,7 @@
     if (e.key === 'Enter') { e.preventDefault(); void commit(el, 'enter'); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finished = true; cancelRename(); }
   }
-  const subSummary = $derived(task ? subworkSummary(task.activity) : null);
+  const subSummary = $derived(task && can(task, 'sub_work', ui.options) ? subworkSummary(task.activity) : null);
   // A usage limit stopped the turn: when orochi resumes it (ticks while pending).
   let limitNow = $state(Date.now());
   $effect(() => {
@@ -216,7 +220,7 @@
         </div>
         <div class="meta">
           {#if hs}<span class="stat" title={hs.detail ?? hs.label}><i class="dot d-{hs.dot}" class:live={hs.live} aria-hidden="true"></i>{hs.label}</span>{/if}
-          {#if planning}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
+          {#if planning && caps.plan_mode}<span class="planchip" title="The agent switched itself into plan mode: it explores and writes a plan, and changes nothing until you approve the plan. The mode chip shows the session's configured mode, which applies again after that."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5" /></svg>Planning</span>{/if}
           <span class="usageNarrow"><UsageMeter usage={task.usage} /></span>
           {#if subSummary && !task.done_at}<button class="subchip" class:on={!!ui.agent} onclick={showSubWork} title="Running now: {subSummary}. Click to see what they are doing." aria-label="Running now: {subSummary}. Show what they are doing"><i></i>{subSummary}</button>{/if}
           {#if limitChip}<span class="limitchip" title="A usage limit stopped the agent's turn. orochi tells it to continue once the window resets (checked at least every 30 minutes). Sending a message cancels this.">{limitChip}</span>{/if}
@@ -231,6 +235,7 @@
                 <button class="chip" class:auto={risk === 'auto'} class:danger={risk === 'dangerous'} class:own={eff[f].source === 'task'}
                   disabled={!!task.done_at} title={chipTitle(f, eff[f])} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
               {/each}
+              {#if vendor}<span class="vendor" title="Runs on {VENDOR_LABEL[vendor]}'s agent backend. Switching vendor means a new task.">{VENDOR_LABEL[vendor]}</span>{/if}
               {#if onPlan}
                 {@const on = task.auto_resume_on_limit !== false}
                 <button class="chip resume" class:off={!on} class:own={task.auto_resume !== undefined} disabled={!!task.done_at} aria-pressed={on}
@@ -357,6 +362,7 @@
   .chip:disabled { cursor: default; }
   .chip + .chip::before { content: '/'; margin-right: var(--sp-2); color: var(--fg-faint); }
   .chip.own { color: var(--fg); }
+  .vendor { color: var(--fg-faint); font-size: var(--fs-xs); border: 1px solid var(--border, currentColor); border-radius: 8px; padding: 0 5px; margin-left: var(--sp-2); white-space: nowrap; }
   .chip.auto { color: var(--accent); font-weight: 600; }
   .chip.danger { color: var(--err); font-weight: 700; }
   .chip.resume.off { color: var(--fg-faint); }

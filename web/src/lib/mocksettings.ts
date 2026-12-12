@@ -1,7 +1,7 @@
 // Mock-mode backend for per-task permission mode / model / effort (mirrors orochi_core::settings).
 
 import { ApiError } from './api';
-import { AUTO_NOTE, type EffectiveSettings, type Options, type Resolved } from './taskSettings';
+import { AUTO_NOTE, type EffectiveSettings, type HarnessCapabilities, type Options, type Resolved } from './taskSettings';
 
 const CONFIG = { permission_mode: 'manual', model: 'sonnet', effort: null as string | null };
 const KIND_MODE: Record<string, string> = { review: 'plan', triage: 'plan' };
@@ -33,7 +33,26 @@ function effectiveFor(kind: string, own: { permission_mode?: string | null; mode
 
 export const mockEffective = (t: { kind: string; permission_mode?: string | null; model?: string | null; effort?: string | null }) => effectiveFor(t.kind, t);
 
+export const CLAUDE_CAPS: HarnessCapabilities = {
+  rewind: true, fork: true, slash_commands: true, sub_work: true, stop_task: true, background: true, plan_mode: true,
+  efforts: EFFORTS, rate_limits: true, inline_images: true, permission_modes: MODES.map((m) => m[0]),
+};
+/** What the Codex backend lacks: plan mode, `max` effort, rewind, fork, sub-work, background, slash commands. */
+export const CODEX_CAPS: HarnessCapabilities = {
+  rewind: false, fork: false, slash_commands: false, sub_work: false, stop_task: false, background: false, plan_mode: false,
+  efforts: ['low', 'medium', 'high', 'xhigh'], rate_limits: false, inline_images: false, permission_modes: ['manual', 'acceptEdits', 'auto'],
+};
+
 export const MOCK_OPTIONS: Options = {
+  models: [
+    { id: 'fable', label: 'Fable', vendor: 'anthropic' },
+    { id: 'opus', label: 'Opus', vendor: 'anthropic' },
+    { id: 'sonnet', label: 'Sonnet', vendor: 'anthropic' },
+    { id: 'haiku', label: 'Haiku', vendor: 'anthropic' },
+    { id: 'gpt-5-codex', label: 'GPT-5 Codex', vendor: 'open_ai' },
+    { id: 'gpt-5', label: 'GPT-5', vendor: 'open_ai' },
+  ],
+  harness_capabilities: { claude: CLAUDE_CAPS, codex: CODEX_CAPS },
   permission_modes: MODES.map(([id, label, description, risk]) => ({ id, label, description, risk, enabled: id !== 'bypassPermissions' })),
   efforts: EFFORTS,
   suggested_models: ['fable', 'opus', 'sonnet', 'haiku'],
