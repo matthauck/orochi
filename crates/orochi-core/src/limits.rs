@@ -1,5 +1,6 @@
-//! Subscription (Pro/Max) usage limits: the rolling five-hour and weekly windows claude reports
-//! on its `rate_limit_event`s. Account-wide, not per task (`GET /api/usage` `limits`, the
+//! Subscription (Pro/Max, ChatGPT) usage limits: the rolling five-hour and weekly windows claude
+//! reports on its `rate_limit_event`s, and codex's own windows. Per vendor (one snapshot each),
+//! account-wide, not per task (`GET /api/usage` `limits`, the
 //! `plan_limits` event).
 
 use crate::Timestamp;
@@ -14,6 +15,10 @@ pub struct LimitWindow {
     pub resets_at: Timestamp,
     /// As claude reports it: `allowed`, `allowed_warning`, `rejected`, ...
     pub status: String,
+    /// Length of the window in minutes, when the vendor reports it (codex does; claude's two
+    /// windows are known by slot). Clients label the window from it (`5h`, `weekly`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_mins: Option<u64>,
 }
 
 /// The latest limits snapshot. A window is `None` until claude has reported it.
@@ -23,6 +28,11 @@ pub struct PlanLimits {
     pub five_hour: Option<LimitWindow>,
     #[serde(default)]
     pub seven_day: Option<LimitWindow>,
+    /// Windows that fit neither slot, each with its own `duration_mins` (codex reports a
+    /// primary and a secondary window of any length: 5 hours, weekly, monthly, ...). Every
+    /// codex window lives here; claude's stay in the two slots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<LimitWindow>,
     /// Running on paid overage credits rather than the plan's own allowance.
     #[serde(default)]
     pub using_overage: bool,
@@ -39,6 +49,10 @@ impl PlanLimits {
         if newer.seven_day.is_some() {
             self.seven_day = newer.seven_day.clone();
         }
+        // A snapshot lists every window it knows, so it replaces the list.
+        if !newer.windows.is_empty() {
+            self.windows = newer.windows.clone();
+        }
         self.using_overage = newer.using_overage;
         self.updated_at = newer.updated_at;
     }
@@ -49,6 +63,7 @@ impl PlanLimits {
         [&self.five_hour, &self.seven_day]
             .into_iter()
             .flatten()
+            .chain(self.windows.iter())
             .filter(|w| w.resets_at > now && (w.status == "rejected" || w.utilization >= 1.0))
             .map(|w| w.resets_at)
             .max()
@@ -100,6 +115,7 @@ mod tests {
             utilization: u,
             resets_at: chrono::DateTime::from_timestamp(at, 0).unwrap(),
             status: "allowed".into(),
+            duration_mins: None,
         }
     }
 
@@ -109,12 +125,14 @@ mod tests {
         let mut a = PlanLimits {
             five_hour: Some(win(0.1, 100)),
             seven_day: Some(win(0.2, 200)),
+            windows: vec![],
             using_overage: false,
             updated_at: t,
         };
         let b = PlanLimits {
             five_hour: Some(win(0.3, 300)),
             seven_day: None,
+            windows: vec![],
             using_overage: true,
             updated_at: t,
         };
@@ -153,6 +171,7 @@ mod tests {
         let l = PlanLimits {
             five_hour: Some(win(1.0, 2000)),
             seven_day: Some(rejected),
+            windows: vec![],
             using_overage: false,
             updated_at: now,
         };
@@ -163,6 +182,7 @@ mod tests {
         let free = PlanLimits {
             five_hour: Some(win(0.5, 2000)),
             seven_day: None,
+            windows: vec![],
             using_overage: false,
             updated_at: now,
         };

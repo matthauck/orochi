@@ -3,7 +3,7 @@
 import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
-  api, cancelEditor, currentTask, openClaudeLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
+  api, cancelEditor, currentTask, openClaudeLogin, openCodexLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, backgroundTask, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, toggleSubtasks, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, terminalAllowed, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
@@ -206,6 +206,7 @@ export const COMMANDS: Command[] = [
   { id: 'palette.people', title: 'Find person…', category: 'Global', run: () => openPalette('people') },
   { id: 'cmdline.open', title: 'Command line', category: 'Global', hidden: true, run: () => openPalette('commands') },
   { id: 'palette.files', title: 'Find file in diff…', label: 'Find file', category: 'Global', when: inFileView, run: () => openPalette('files') },
+  { id: 'codex.login', title: 'Sign in to Codex (ChatGPT) on the host…', label: 'Codex sign-in', category: 'Global', when: () => store.codexAuth?.available === true, run: openCodexLogin },
   { id: 'claude.login', title: 'Sign in to Claude on the host…', label: 'Claude sign-in', category: 'Global', run: openClaudeLogin },
   { id: 'keys.unlock', title: 'Unlock ssh key…', label: 'Unlock key', category: 'Global', when: () => ui.whoami.scope !== 'mobile' && lockedKeys(store.keys).length > 0, run: () => openKeyUnlock() },
   { id: 'help.toggle', title: 'Show keybindings', category: 'Global', when: () => !touchOnly(), run: () => { ui.help = !ui.help; } },

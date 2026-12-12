@@ -34,6 +34,16 @@ describe('applyEvent', () => {
     expect(s.usage?.limits?.using_overage).toBe(true);
   });
 
+  it('plan_limits of another vendor is kept apart from claude\'s', () => {
+    const s = emptyState();
+    const l = { five_hour: { utilization: 0.2, resets_at: '', status: 'allowed' }, seven_day: null, using_overage: false, updated_at: '' };
+    const cx = { five_hour: null, seven_day: null, windows: [{ utilization: 0.5, resets_at: '', status: 'allowed', duration_mins: 43200 }], using_overage: false, updated_at: '' };
+    applyEvent(s, { type: 'plan_limits', limits: l, vendor: 'anthropic' });
+    applyEvent(s, { type: 'plan_limits', limits: cx, vendor: 'open_ai' });
+    expect(s.usage?.limits).toEqual(l);
+    expect(s.usage?.vendor_limits?.open_ai).toEqual(cx);
+  });
+
   it('session_state_changed updates state and turn', () => {
     const s = emptyState();
     applyEvent(s, { type: 'task_updated', task: task() });

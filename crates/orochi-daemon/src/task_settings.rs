@@ -43,8 +43,25 @@ impl AppState {
         normalize_model(m).map_err(ApiError::BadRequest)
     }
 
-    fn clean_effort(e: &str) -> ApiResult<String> {
-        normalize_effort(e).map_err(ApiError::BadRequest)
+    /// Validate an effort for `model` (the task's effective model, `None` = default): the model's
+    /// own list when the catalog has one (codex models list theirs, some with `ultra`), else
+    /// claude's `low..max`.
+    fn clean_effort(&self, e: &str, model: Option<&str>) -> ApiResult<String> {
+        match model.and_then(|m| self.models.efforts_for(m)) {
+            Some(list) => {
+                let e = e.trim();
+                if list.iter().any(|k| k == e) {
+                    Ok(e.to_string())
+                } else {
+                    Err(ApiError::BadRequest(format!(
+                        "effort {e:?} is not supported by {} (expected one of: {})",
+                        model.unwrap_or_default(),
+                        list.join(", ")
+                    )))
+                }
+            }
+            None => normalize_effort(e).map_err(ApiError::BadRequest),
+        }
     }
 
     /// Validate and normalise the three optional settings of a new task.
@@ -59,7 +76,11 @@ impl AppState {
                 .map(|m| self.clean_mode(m))
                 .transpose()?,
             model: s.model.as_deref().map(Self::clean_model).transpose()?,
-            effort: s.effort.as_deref().map(Self::clean_effort).transpose()?,
+            effort: s
+                .effort
+                .as_deref()
+                .map(|e| self.clean_effort(e, s.model.as_deref()))
+                .transpose()?,
         })
     }
 
@@ -168,8 +189,38 @@ impl AppState {
         if let Some(m) = &change.model {
             patch.model = Some(m.as_deref().map(Self::clean_model).transpose()?);
         }
-        if let Some(e) = &change.effort {
-            patch.effort = Some(e.as_deref().map(Self::clean_effort).transpose()?);
+        if has_settings {
+            // Effort is checked against the model the task will have: the new one, else its own.
+            let task = self.store.get_task(task_id).await?;
+            let model = match &patch.model {
+                Some(m) => m.clone(),
+                None => task.model.clone(),
+            };
+            let model = model.or_else(|| {
+                self.config()
+                    .effective_settings(
+                        task.kind,
+                        task.permission_mode.as_deref(),
+                        None,
+                        task.effort.as_deref(),
+                    )
+                    .model
+                    .value
+            });
+            if let Some(e) = &change.effort {
+                patch.effort = Some(
+                    e.as_deref()
+                        .map(|e| self.clean_effort(e, model.as_deref()))
+                        .transpose()?,
+                );
+            } else if patch.model.is_some() {
+                // A new model that does not take the task's effort drops it back to the default.
+                if let Some(old) = task.effort.as_deref() {
+                    if self.clean_effort(old, model.as_deref()).is_err() {
+                        patch.effort = Some(None);
+                    }
+                }
+            }
         }
         if patch.permission_mode.is_none()
             && patch.model.is_none()

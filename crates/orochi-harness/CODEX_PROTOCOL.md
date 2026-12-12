@@ -97,7 +97,7 @@ Verified against 0.177.1 with throwaway `CODEX_HOME`s (the app-server writes to 
 | `item/started` commandExecution / fileChange / mcpToolCall / dynamicToolCall / webSearch / imageView / collabAgentToolCall | `ToolUse` named `Bash` / `Edit` / `mcp__<server>__<tool>` / `<tool>` / `WebSearch` / `ImageView` / `collab__<tool>` |
 | `item/completed` of those | `ToolResult` (`ok` from status/exit code; summary = output, 500 chars) |
 | `thread/tokenUsage/updated` | `Context{tokens: last.inputTokens, window}`; `last` is summed per turn for `Usage` (`input` excludes cached; `cost_usd` is 0) |
-| `account/rateLimits/updated` | `RateLimits`: a window of <= 24 h -> `five_hour`, longer -> `seven_day` (the recorded free plan has one 30-day window) |
+| `account/rateLimits/updated` (and `account/rateLimits/read`, asked once after `Init`) | `RateLimits`: every `primary`/`secondary` window as `PlanLimits.windows[]` with its `windowDurationMins` (`duration_mins`), `resetsAt`, `usedPercent` (shortest first; `rejected` when `rateLimitReachedType` is set or 100% used). Codex mixes 5-hour, weekly and 30-day (the recorded free plan has one 30-day window) windows, so nothing is squeezed into claude's two slots |
 | `turn/completed` completed | `Checkpoint{uuid: turn id}`, `TurnEnd{end_turn}` |
 | `turn/completed` interrupted | `TurnEnd{aborted_streaming}` (what the daemon treats as an interrupt) |
 | `turn/completed` failed / `error` (`willRetry:false`) | `Error` (once per turn), `TurnEnd{error}` |
@@ -111,3 +111,19 @@ Ignored: `turn/diff/updated`, `item/autoApprovalReview/*` (auto-review
 progress; its outcome is just the approval being resolved), `thread/*` status, MCP startup status,
 `turn/moderationMetadata`, output deltas. Not mapped: collab/subagent items become plain tool
 calls (`SubWork` needs a recorded multi-agent transcript), `contextCompaction`.
+
+## Usage limits
+
+`codexErrorInfo` of an `error` notification (and of `turn/completed.turn.error` for a failed turn) is mostly a string enum (`CodexErrorInfo`; some variants are objects like `httpConnectionFailed`): `usageLimitExceeded` is the plan's usage limit stopping the turn, the others (`rateLimitExceeded`, `serverOverloaded`, `contextWindowExceeded`, spend limits of an API key / project / organization, ...) are not. The adapter emits `UsageLimit { resets_at: None }` before the `Error`, once per turn. The reset time is only in the message prose, so the daemon takes it from the stored codex windows (`PlanLimits::blocked_until`), else re-checks every 30 minutes like claude. Not verified against a real limit (we do not trigger one): the fixture test (`a_usage_limit_error_is_tagged_once_per_turn`) is built from the schema (`codex app-server generate-json-schema`).
+
+## Rewind and fork
+
+`Checkpoint.uuid` is a completed turn's id and `thread/fork`'s `lastTurnId` is inclusive, so "rewind to before message X" = fork at the checkpoint that ended just before X (the previous completed turn), and the first message (no checkpoint) starts a fresh thread. No `thread/revert` is needed. The new thread's later turns get new ids and its own checkpoints. Files are restored by the daemon's own snapshots, which do not depend on the harness. Limitation: an interrupted or failed turn emits no `Checkpoint`, so a message sent after one rewinds to the last turn that completed (the interrupted turn's partial context is dropped, its file changes are still undone by the snapshot): codex documents that the referenced turn cannot be in progress, and forking at an interrupted one was not verified.
+
+## Efforts
+
+`ReasoningEffort` is a free non-empty string; `model/list` reports `supportedReasoningEfforts` per model (`ModelInfo.efforts`). The adapter passes orochi's effort through as `turn/start.effort` when it is one of `none, minimal, low, medium, high, xhigh, max, ultra` and leaves it unset (with a warning) otherwise; the daemon validates it against the model's own list first.
+
+## Account
+
+`account/read` (`{refreshToken:false}`) -> `{account: null | {type: "chatgpt", email, planType} | {type: "apiKey"} , requiresOpenaiAuth}`. `account/login/start {type: "chatgpt"}` -> `{type:"chatgpt", loginId, authUrl}` (redirect to the host's localhost); `{type: "chatgptDeviceCode"}` -> `{loginId, verificationUrl, userCode}`. The server then sends `account/login/completed {loginId, success, error}` and `account/updated`. `account/login/cancel {loginId}`. Used by `orochi_harness::codex::auth` through a throwaway app-server.

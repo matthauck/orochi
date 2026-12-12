@@ -5,6 +5,7 @@
 
 pub mod capabilities;
 pub mod claude_auth;
+pub mod codex_auth;
 pub mod comment;
 pub mod completions;
 pub mod config;
@@ -27,6 +28,7 @@ pub mod transcript;
 
 pub use capabilities::HarnessCapabilities;
 pub use claude_auth::{ClaudeAuthStatus, ClaudeLoginFlow, ClaudeLoginState};
+pub use codex_auth::{CodexAuthStatus, CodexLoginFlow, CodexLoginState};
 pub use comment::{Comment, CommentAnchor, CommentAuthor, CommentSide, CommentStatus};
 pub use completions::{CompletionItem, CompletionSource, Completions, InitCommands};
 pub use config::Config;

@@ -109,9 +109,11 @@ fn simple_ls_turn() {
     let HarnessEvent::RateLimits(l) = &r.events[3] else {
         panic!()
     };
-    // The free plan's 30-day window lands in the long slot.
-    assert!(l.five_hour.is_none());
-    assert_eq!(l.seven_day.as_ref().unwrap().status, "allowed");
+    // The free plan's 30-day window keeps its real length.
+    assert!(l.five_hour.is_none() && l.seven_day.is_none());
+    assert_eq!(l.windows.len(), 1);
+    assert_eq!(l.windows[0].duration_mins, Some(43200));
+    assert_eq!(l.windows[0].status, "allowed");
 }
 
 #[tokio::test]

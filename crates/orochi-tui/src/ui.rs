@@ -770,6 +770,14 @@ fn task_header(
         }
     }
     let mut right1 = vec![];
+    // The plan-limit windows of the task's vendor (claude's 5h / weekly, codex's own).
+    let vendor = crate::caps::vendor_lock(t)
+        .unwrap_or_else(|| orochi_core::models::vendor_of_opt(t.task.model.as_deref()));
+    if let Some(l) = m.limits.get(&vendor) {
+        for (chip, tone) in crate::usage::limit_chips(l, m.now) {
+            right1.push(Span::styled(format!("{chip}  "), tone_style(tone)));
+        }
+    }
     if let Some((ctx, tone)) = crate::usage::context_chip(&t.usage) {
         right1.push(Span::styled(ctx, tone_style(tone)));
     }

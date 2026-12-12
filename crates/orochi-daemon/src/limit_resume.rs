@@ -105,9 +105,28 @@ impl AppState {
         Ok(())
     }
 
+    /// The vendor whose limits govern the task: its latest session's harness (a task keeps its
+    /// vendor), else what its model implies. A codex usage limit never pauses or resumes a
+    /// claude task, and the other way round.
+    pub(crate) async fn task_vendor_now(&self, task_id: &TaskId) -> orochi_core::Vendor {
+        if let Ok(Some(s)) = self.store.latest_session_for_task(task_id).await {
+            return crate::tasks::harness_vendor(&s.harness);
+        }
+        match self.store.get_task(task_id).await {
+            Ok(t) => self.task_vendor(&t),
+            Err(_) => orochi_core::Vendor::Anthropic,
+        }
+    }
+
     /// The reset the stored plan limits (or the error) point at, if a window is exhausted.
-    async fn limit_reset(&self, hint: Option<Timestamp>, now: Timestamp) -> Option<Timestamp> {
-        let stored = match self.store.plan_limits().await {
+    async fn limit_reset(
+        &self,
+        task_id: &TaskId,
+        hint: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Option<Timestamp> {
+        let vendor = self.task_vendor_now(task_id).await;
+        let stored = match self.store.plan_limits_for(vendor).await {
             Ok(l) => l.and_then(|l| l.blocked_until(now)),
             Err(e) => {
                 tracing::debug!(error = %e, "reading plan limits failed");
@@ -129,7 +148,7 @@ impl AppState {
             let now = orochi_core::now();
             let at = match first.take() {
                 Some(at) => at.max(now),
-                None => limit_check_at(self.limit_reset(hint, now).await, now),
+                None => limit_check_at(self.limit_reset(&task_id, hint, now).await, now),
             };
             let gen = self.store.set_limit_resume(&task_id, at);
             self.save_limit_resume(&task_id, Some(at)).await;
@@ -150,7 +169,7 @@ impl AppState {
             // minute cap is up: retrying is the check (a turn that hits the limit again
             // schedules the next one).
             let now = orochi_core::now();
-            if self.limit_reset(hint, now).await.is_none() {
+            if self.limit_reset(&task_id, hint, now).await.is_none() {
                 break;
             }
         }

@@ -17,6 +17,7 @@ import type {
   ForgeEventItem,
   DrainStatus,
   ClaudeAuthStatus,
+  CodexAuthStatus,
   KeyStatus,
   ForgeStatus,
   IgnoringEntry,
@@ -361,6 +362,11 @@ export interface Api {
   /** Hand the code from the sign-in page to the waiting login; resolves once it finished. */
   claudeLoginCode(code: string, id?: string): Promise<ClaudeAuthStatus>;
   claudeLoginCancel(): Promise<ClaudeAuthStatus>;
+  /** The daemon host's Codex login; `refresh` skips the daemon's one-minute cache. */
+  codexAuth(refresh?: boolean): Promise<CodexAuthStatus>;
+  /** Start a ChatGPT sign-in on the host (a code to enter at a URL, or `browser` on the host); resolves once Codex has the URL. */
+  codexLoginStart(method?: 'device_code' | 'browser'): Promise<CodexAuthStatus>;
+  codexLoginCancel(): Promise<CodexAuthStatus>;
   forgeStatus(): Promise<ForgeStatus[]>;
   forgePoll(forge?: string): Promise<ForgeStatus[]>;
   /** ssh keys the daemon holds. */
@@ -634,6 +640,9 @@ export function createHttpApi(): Api {
     claudeLoginStart: (console) => req('POST', '/api/claude/auth/login', { console: !!console }),
     claudeLoginCode: (code, id) => req('POST', '/api/claude/auth/login/code', { code, id }),
     claudeLoginCancel: () => req('DELETE', '/api/claude/auth/login'),
+    codexAuth: (refresh) => req('GET', refresh ? '/api/codex/auth?refresh=true' : '/api/codex/auth'),
+    codexLoginStart: (method) => req('POST', '/api/codex/auth/login', { method: method ?? 'device_code' }),
+    codexLoginCancel: () => req('DELETE', '/api/codex/auth/login'),
     forgeStatus: () => req('GET', '/api/forge/status'),
     forgePoll: (forge) => req('POST', '/api/forge/poll', forge ? { forge } : {}),
     keys: () => req('GET', '/api/keys'),

@@ -299,9 +299,11 @@ impl Translator {
                     return vec![];
                 }
                 self.error_in_turn = true;
-                ev(HarnessEvent::Error {
+                let mut out = usage_limit(&p["error"]);
+                out.push(Out::Event(HarnessEvent::Error {
                     message: error_message(&p["error"]),
-                })
+                }));
+                out
             }
             "serverRequest/resolved" => {
                 // Answered, or withdrawn by Codex (an interrupt): drop the bookkeeping, and
@@ -457,6 +459,7 @@ impl Translator {
             "interrupted" => "aborted_streaming",
             "failed" => {
                 if !self.error_in_turn {
+                    out.extend(usage_limit(&turn["error"]));
                     out.push(Out::Event(HarnessEvent::Error {
                         message: error_message(&turn["error"]),
                     }));
@@ -495,6 +498,16 @@ fn approval_item_id(p: &Value) -> String {
         .or_else(|| p["itemId"].as_str())
         .unwrap_or("")
         .to_string()
+}
+
+/// `UsageLimit` for a turn error whose `codexErrorInfo` is `usageLimitExceeded`. The reset time is not in the error (only in its prose), so
+/// the daemon takes it from the rate-limit windows.
+fn usage_limit(e: &Value) -> Vec<Out> {
+    if e["codexErrorInfo"].as_str() == Some("usageLimitExceeded") {
+        vec![Out::Event(HarnessEvent::UsageLimit { resets_at: None })]
+    } else {
+        Vec::new()
+    }
 }
 
 fn error_message(e: &Value) -> String {
@@ -619,14 +632,15 @@ pub fn tool_result(item: &Value) -> Option<(bool, String)> {
     })
 }
 
-/// Map a rate-limit snapshot onto orochi's two windows: a window of a day or less is the
-/// "five hour" one, anything longer the "seven day" one (Codex plans mix weekly and monthly
-/// windows). `None` when the snapshot carries no window.
+/// A rate-limit snapshot as orochi windows, each with its real length (`windowDurationMins`)
+/// so clients can label it (5h, weekly, monthly: Codex plans mix them). `None` when the
+/// snapshot carries no window.
 pub fn rate_limits(s: &Value) -> Option<PlanLimits> {
     let reached = !s["rateLimitReachedType"].is_null();
     let mut out = PlanLimits {
         five_hour: None,
         seven_day: None,
+        windows: Vec::new(),
         using_overage: false,
         updated_at: orochi_core::now(),
     };
@@ -638,7 +652,7 @@ pub fn rate_limits(s: &Value) -> Option<PlanLimits> {
         let Some(resets_at) = chrono::DateTime::from_timestamp(resets, 0) else {
             continue;
         };
-        let window = LimitWindow {
+        out.windows.push(LimitWindow {
             utilization: (used / 100.0).clamp(0.0, 1.0),
             resets_at,
             status: if reached || used >= 100.0 {
@@ -646,29 +660,79 @@ pub fn rate_limits(s: &Value) -> Option<PlanLimits> {
             } else {
                 "allowed".into()
             },
-        };
-        let short = w["windowDurationMins"]
-            .as_u64()
-            .is_some_and(|m| m <= 24 * 60);
-        let slot = if short {
-            &mut out.five_hour
-        } else {
-            &mut out.seven_day
-        };
-        // A second window of the same class keeps the busier one.
-        if slot
-            .as_ref()
-            .is_none_or(|o| o.utilization < window.utilization)
-        {
-            *slot = Some(window);
-        }
+            duration_mins: w["windowDurationMins"].as_u64(),
+        });
     }
-    (out.five_hour.is_some() || out.seven_day.is_some()).then_some(out)
+    // Shortest window first, as claude's gauge lists 5-hour before weekly.
+    out.windows
+        .sort_by_key(|w| w.duration_mins.unwrap_or(u64::MAX));
+    (!out.windows.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limit_windows_keep_their_duration_and_reset() {
+        let snap = serde_json::json!({
+            "primary": {"usedPercent": 42.0, "windowDurationMins": 43200, "resetsAt": 1_800_000_000},
+            "secondary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1_799_990_000},
+            "rateLimitReachedType": null,
+        });
+        let l = rate_limits(&snap).unwrap();
+        assert!(l.five_hour.is_none() && l.seven_day.is_none());
+        // Shortest first, whatever the primary/secondary order.
+        let d: Vec<_> = l.windows.iter().map(|w| w.duration_mins).collect();
+        assert_eq!(d, [Some(300), Some(43200)]);
+        assert_eq!(l.windows[0].status, "rejected");
+        assert_eq!(l.windows[1].utilization, 0.42);
+        assert_eq!(l.windows[1].resets_at.timestamp(), 1_800_000_000);
+        // Only the exhausted window blocks.
+        let now = chrono::DateTime::from_timestamp(1_799_900_000, 0).unwrap();
+        assert_eq!(
+            l.blocked_until(now).map(|t| t.timestamp()),
+            Some(1_799_990_000)
+        );
+        assert!(rate_limits(&serde_json::json!({"primary": null})).is_none());
+    }
+
+    fn kinds(out: &[Out]) -> Vec<&'static str> {
+        out.iter()
+            .map(|o| match o {
+                Out::Event(HarnessEvent::UsageLimit { .. }) => "usage_limit",
+                Out::Event(HarnessEvent::Error { .. }) => "error",
+                Out::Event(HarnessEvent::TurnEnd { .. }) => "turn_end",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_usage_limit_error_is_tagged_once_per_turn() {
+        let err = json!({"message": "You've hit your usage limit. Try again at 3:00 PM.",
+            "codexErrorInfo": "usageLimitExceeded", "additionalDetails": null});
+        // Via the `error` notification, then the failed `turn/completed` that repeats it.
+        let mut tr = translator(false, &[]);
+        tr.handle(&json!({"method": "turn/started", "params": {"turn": {"id": "t1"}}}));
+        let a = tr.handle(&json!({"method": "error",
+            "params": {"error": err, "willRetry": false, "threadId": "th", "turnId": "t1"}}));
+        assert_eq!(kinds(&a), ["usage_limit", "error"]);
+        let b = tr.handle(&json!({"method": "turn/completed",
+            "params": {"turn": {"id": "t1", "status": "failed", "error": err}}}));
+        assert_eq!(kinds(&b), ["turn_end"]);
+        // Only the failed turn carries it: still tagged, before the error.
+        let mut tr = translator(false, &[]);
+        tr.handle(&json!({"method": "turn/started", "params": {"turn": {"id": "t2"}}}));
+        let c = tr.handle(&json!({"method": "turn/completed",
+            "params": {"turn": {"id": "t2", "status": "failed", "error": err}}}));
+        assert_eq!(kinds(&c), ["usage_limit", "error", "turn_end"]);
+        // Other failures are plain errors.
+        let mut tr = translator(false, &[]);
+        let d = tr.handle(&json!({"method": "error", "params": {"willRetry": false,
+            "error": {"message": "boom", "codexErrorInfo": "serverOverloaded"}}}));
+        assert_eq!(kinds(&d), ["error"]);
+    }
 
     fn translator(auto_accept: bool, protected: &[&str]) -> Translator {
         let p: Vec<String> = protected.iter().map(|s| s.to_string()).collect();

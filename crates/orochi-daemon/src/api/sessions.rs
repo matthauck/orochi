@@ -24,7 +24,8 @@ use std::sync::Arc;
 /// `AskUserQuestion`; see `misc::decide`).
 ///
 /// `POST /api/claude/auth/login` and `/code` are denied: they can sign the host's `claude` in
-/// to a different account. Cancelling a login in progress stays allowed.
+/// to a different account (`POST /api/codex/auth/login` likewise). Cancelling a login in
+/// progress stays allowed.
 fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -43,6 +44,9 @@ fn mobile_denied(method: &Method, path: &str) -> Option<&'static str> {
             if write && *method == Method::POST =>
         {
             Some("signing the host's claude in to an account")
+        }
+        ["api", "codex", "auth", "login"] if write && *method == Method::POST => {
+            Some("signing the host's codex in to an account")
         }
         ["api", "shutdown"] => Some("daemon control"),
         ["api", "drain"] if write => Some("daemon control"),
@@ -358,6 +362,9 @@ mod tests {
         assert!(d(Method::POST, "/api/claude/auth/login"));
         assert!(d(Method::POST, "/api/claude/auth/login/code"));
         assert!(!d(Method::GET, "/api/claude/auth"));
+        assert!(d(Method::POST, "/api/codex/auth/login"));
+        assert!(!d(Method::DELETE, "/api/codex/auth/login"));
+        assert!(!d(Method::GET, "/api/codex/auth"));
         assert!(d(Method::POST, "/api/keys/unlock"));
         assert!(!d(Method::GET, "/api/keys"));
     }

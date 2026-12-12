@@ -132,6 +132,11 @@ pub enum Event {
     DrainStatus {
         status: crate::pr::DrainStatus,
     },
+    /// The host's Codex login changed or a sign-in moved on; same body as
+    /// `GET /api/codex/auth`.
+    CodexAuth {
+        status: crate::codex_auth::CodexAuthStatus,
+    },
     /// The daemon host's Claude login changed or a remote login flow moved on
     /// (`/api/claude/auth`); same body as `GET /api/claude/auth`.
     ClaudeAuth {
@@ -158,7 +163,14 @@ pub enum Event {
     /// The account's subscription limit windows changed (`GET /api/usage` `limits`).
     PlanLimits {
         limits: crate::PlanLimits,
+        /// Whose limits: claude's (`anthropic`, absent on older daemons) or codex's (`open_ai`).
+        #[serde(default = "anthropic")]
+        vendor: crate::Vendor,
     },
+}
+
+fn anthropic() -> crate::Vendor {
+    crate::Vendor::Anthropic
 }
 
 /// Task plus derived status, as served by `GET /api/tasks`.

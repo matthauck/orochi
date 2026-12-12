@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { setTaskSetting, store, ui } from '../lib/app.svelte';
   import { choicesFor, effectiveOf, fieldName, defaultLabel, AUTO_NOTE } from '../lib/taskSettings';
-  import { LOCK_HINT, VENDOR_LABEL, capsOf, modeAllowed, modelChoicesFor, vendorLock } from '../lib/capabilities';
+  import { LOCK_HINT, VENDOR_LABEL, capsOf, effortsFor, modeAllowed, modelChoicesFor, vendorLock } from '../lib/capabilities';
 
   const field = ui.picker.field;
   const task = store.tasks[ui.picker.taskId ?? ''];
@@ -23,7 +23,10 @@
       // Keep the current mode visible even when the backend does not support it, but never offer others.
       return choicesFor(field, ui.options, kind).filter((r) => r.value === null || modeAllowed(caps, r.value) || r.value === current?.value);
     }
-    if (field === 'effort') return choicesFor(field, ui.options, kind).filter((r) => r.value === null || caps.efforts.includes(r.value));
+    if (field === 'effort') {
+      const allowed = effortsFor(ui.options, caps, task ? (effectiveOf(task, ui.options).model.value ?? task.model) : null);
+      return choicesFor(field, { ...ui.options, efforts: [...new Set([...ui.options.efforts, ...allowed])] }, kind).filter((r) => r.value === null || allowed.includes(r.value));
+    }
     const def: Row = { value: null, label: defaultLabel('model', ui.options, kind), hint: 'use the configured default', risk: 'normal', enabled: true };
     const rest = modelChoicesFor(ui.options, query, lock).map((c): Row => ({
       value: c.value, label: c.free ? `Use "${c.value}"` : c.label, hint: c.free ? 'full model name' : c.label !== c.value ? c.value : 'alias',

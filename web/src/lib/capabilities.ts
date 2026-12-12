@@ -70,6 +70,15 @@ export function pickerModels(opts: Options, lock: Vendor | null): ModelInfo[] {
 export const vendorLock = (task: { harness?: string } | null | undefined): Vendor | null =>
   task?.harness ? vendorOfHarness(task.harness) : null;
 
+/**
+ * The efforts to offer for `model` (blank / unlisted = the harness default's): the model's own list when the catalog
+ * has one, else the harness capability list `caps` (always filtered to what the daemon accepts at all).
+ */
+export function effortsFor(opts: Options, caps: HarnessCapabilities, model: string | null | undefined): string[] {
+  const own = model ? opts.models?.find((m) => m.id === model)?.efforts : undefined;
+  return own?.length ? own : opts.efforts.filter((e) => caps.efforts.includes(e));
+}
+
 export const LOCK_HINT = 'Switching vendor means a new task.';
 
 export interface ModelChoice {

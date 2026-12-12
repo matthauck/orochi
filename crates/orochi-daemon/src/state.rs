@@ -185,6 +185,8 @@ pub struct AppState {
     pub(crate) drain: Mutex<Option<crate::drain::DrainInfo>>,
     /// The host's Claude login status cache and remote login flow ([`crate::claude_auth`]).
     pub(crate) claude_auth: crate::claude_auth::ClaudeAuthState,
+    /// The host's Codex login status cache and sign-in flow ([`crate::codex_auth`]).
+    pub(crate) codex_auth: crate::codex_auth::CodexAuthState,
     /// ssh keys the daemon holds (octobot, `[ssh_agent]`), see [`crate::keyring`].
     pub keys: crate::keyring::Keyring,
     /// Per-task ssh agent sockets (`[ssh_agent]`), see [`crate::ssh_agent`].
@@ -283,6 +285,7 @@ impl AppState {
                 user_env: Arc::new(crate::userenv::UserEnv::new()),
                 drain: Mutex::new(None),
                 claude_auth: Default::default(),
+                codex_auth: Default::default(),
                 keys: Default::default(),
                 ssh_agent: Default::default(),
                 shutting_down: AtomicBool::new(false),

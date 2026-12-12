@@ -512,6 +512,33 @@ export interface ClaudeAuthStatus {
   login?: ClaudeLoginFlow | null;
 }
 
+/** A ChatGPT sign-in on the daemon host (`POST /api/codex/auth/login`). */
+export interface CodexLoginFlow {
+  id: string;
+  state: 'starting' | 'awaiting_sign_in' | 'succeeded' | 'failed';
+  /** Open in a browser. */
+  url?: string | null;
+  /** The code to enter there (device-code sign-ins). */
+  user_code?: string | null;
+  message?: string | null;
+  /** `device_code` (any browser) or `browser` (one on the host). */
+  method: string;
+  started_at: string;
+}
+
+/** The daemon host's Codex login (`GET /api/codex/auth`, `codex_auth` event). */
+export interface CodexAuthStatus {
+  /** `codex` was found on the host. */
+  available: boolean;
+  logged_in: boolean;
+  auth_method?: string | null;
+  email?: string | null;
+  plan?: string | null;
+  checked_at?: string | null;
+  error?: string | null;
+  login?: CodexLoginFlow | null;
+}
+
 /** An ssh key the daemon holds (`GET /api/keys`, `key_status` event). */
 export interface KeyStatus {
   /** The path as configured; the id for `POST /api/keys/unlock`. */
@@ -708,12 +735,16 @@ export interface LimitWindow {
   utilization: number;
   resets_at: string;
   status: string;
+  /** Length of the window in minutes, when the vendor reports it (codex does). */
+  duration_mins?: number | null;
 }
 
 /** Subscription (Pro/Max) usage windows; account-wide (docs/api.md). */
 export interface PlanLimits {
   five_hour: LimitWindow | null;
   seven_day: LimitWindow | null;
+  /** Windows beyond the two slots, each with its own `duration_mins` (codex: all of them). */
+  windows?: LimitWindow[];
   using_overage: boolean;
   updated_at: string;
 }
@@ -723,6 +754,8 @@ export interface UsageResponse {
   total: Usage;
   /** Omitted until claude has reported limits. */
   limits?: PlanLimits;
+  /** Other vendors' limits, keyed by vendor (`open_ai`: codex); only those that have reported. */
+  vendor_limits?: Partial<Record<import('./taskSettings').Vendor, PlanLimits>>;
 }
 
 // ---------- M2: line comments (docs/api-m2.md) ----------
@@ -851,8 +884,9 @@ export type OrochiEvent =
   | { type: 'forge_removed'; forge: string }
   | { type: 'drain_status'; status: DrainStatus }
   | { type: 'claude_auth'; status: ClaudeAuthStatus }
+  | { type: 'codex_auth'; status: CodexAuthStatus }
   | { type: 'key_status'; key: KeyStatus }
-  | { type: 'plan_limits'; limits: PlanLimits }
+  | { type: 'plan_limits'; limits: PlanLimits; vendor?: import('./taskSettings').Vendor }
   | { type: 'repo_updated'; repo: Repo }
   | { type: 'repo_clone_progress'; repo_id: string; clone: RepoClone }
   | { type: 'repo_removed'; repo_id: string }

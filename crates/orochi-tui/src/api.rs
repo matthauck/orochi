@@ -478,6 +478,10 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 Err(_) => vec![],
             })
         }
+        Effect::LoadUsage => Ok(match env.get::<Value>("/api/usage").await {
+            Ok(v) => vec![Msg::Usage(v)],
+            Err(_) => vec![],
+        }),
         Effect::Rename { task, title, prev } => {
             match env
                 .send(

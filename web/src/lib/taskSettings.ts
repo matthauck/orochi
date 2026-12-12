@@ -25,6 +25,8 @@ export interface ModelInfo {
   id: string;
   label: string;
   vendor: Vendor;
+  /** Efforts this model accepts, when known (codex lists them per model); else the harness's list. */
+  efforts?: string[];
 }
 export interface HarnessCapabilities {
   rewind: boolean;

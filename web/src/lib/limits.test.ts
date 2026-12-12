@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blockedUntil, formatUntil, limitResumeBarText, limitResumeMs, limitResumeText, limitsDetail, limitsTitle, windowView } from './limits';
+import { blockedUntil, durationLabel, formatUntil, limitWindows, limitResumeBarText, limitResumeMs, limitResumeText, limitsDetail, limitsTitle, windowView } from './limits';
 import type { UsageResponse } from './types';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
@@ -92,5 +92,30 @@ describe('limit auto-resume', () => {
     expect(limitResumeBarText(NOW - 1, NOW, () => 'x')).toBe('Usage limit: continuing now…');
     expect(limitResumeBarText(at, NOW, () => '2:05 PM', true)).toBe('Paused before using credits: continues on its own at 2:05 PM (in 2h 05m)');
     expect(limitResumeMs('2026-11-14T12:30:00Z', null, NOW)).toBe(Date.parse('2026-11-14T12:30:00Z'));
+  });
+});
+
+describe('codex windows', () => {
+  const cw = (u: number, resets: string, mins: number, status = 'allowed') => ({ utilization: u, resets_at: resets, status, duration_mins: mins });
+  const codex = {
+    five_hour: null,
+    seven_day: null,
+    windows: [cw(0.4, '2026-12-01T00:00:00Z', 43200), cw(0.97, '2026-11-14T15:00:00Z', 300, 'rejected'), cw(0.1, '2026-11-20T00:00:00Z', 10080), cw(0, '2026-11-17T00:00:00Z', 4320)],
+    using_overage: false,
+    updated_at: '',
+  };
+  const u: UsageResponse = { days: [], total: z, vendor_limits: { open_ai: codex } };
+  it('labels a window from its length', () => {
+    expect([300, 10080, 43200, 4320, 120, 45].map(durationLabel)).toEqual(['5h', 'weekly', 'monthly', '3d', '2h', '45m']);
+  });
+  it('lists windows shortest first with their labels, a 30-day one as monthly', () => {
+    expect(limitWindows(codex).map((w) => w.label)).toEqual(['5-hour session', '3d window', 'Weekly', 'Monthly']);
+    const d = limitsDetail(u, NOW, undefined, 'open_ai');
+    expect(d.rows.map((r) => [r.label, r.view.pct])).toEqual([['5-hour session', 97], ['3d window', 0], ['Weekly', 10], ['Monthly', 40]]);
+    expect(limitsTitle(u, NOW, undefined, 'open_ai').split('\n')[3]).toBe('Monthly window: 40% used, resets in 16d 12h');
+  });
+  it('keeps vendors apart', () => {
+    expect(limitsDetail(u, NOW).rows).toEqual([]);
+    expect(blockedUntil(codex, NOW)).toBe(Date.parse('2026-11-14T15:00:00Z'));
   });
 });

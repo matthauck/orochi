@@ -306,6 +306,73 @@ async fn rewind_conversation_and_code_then_fork_a_rewound_message() {
     );
 }
 
+/// A codex session rewinds "to before message X" by forking its thread at the previous turn:
+/// the checkpoint is the turn id that ended before X, and codex's `lastTurnId` is inclusive,
+/// so the fork keeps exactly the turns before X.
+#[tokio::test]
+async fn a_codex_session_rewinds_by_forking_at_the_previous_turn() {
+    let e = setup().await;
+    let codex = FakeHarness::new().with_capabilities(orochi_core::HarnessCapabilities {
+        rewind: true,
+        fork: true,
+        ..orochi_core::HarnessCapabilities::claude()
+    });
+    e._state.register_harness("codex", Arc::new(codex.clone()));
+    let rid = e.add_repo().await;
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "one", "model": "gpt-5.5", "worktree": true}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    assert_eq!(e.task(&tid).await["harness"], "codex");
+    let t = e.wait_turns(&tid, 1).await;
+    let slot = e.slot_path(&rid, &t).await;
+    std::fs::write(slot.join("a.txt"), "1").unwrap();
+    e.send(&tid, "two").await;
+    e.wait_turns(&tid, 2).await;
+    std::fs::write(slot.join("a.txt"), "2").unwrap();
+    e.send(&tid, "three").await;
+    e.wait_turns(&tid, 3).await;
+    let (two, three) = (e.seq_of(&tid, "two").await, e.seq_of(&tid, "three").await);
+
+    // Before "three": the fork keeps turns one and two, so it is cut at turn two's id, the
+    // checkpoint that ended just before "three".
+    let (st, r) = e
+        .post(
+            &format!("/api/tasks/{tid}/rewind"),
+            json!({"seq": three, "restore": "both"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    // The files go back to turn two's, as for claude (snapshots are the daemon's).
+    assert_eq!(read(&slot.join("a.txt")).as_deref(), Some("1"));
+    e.send(&tid, "three again").await;
+    e.wait_turns(&tid, 4).await;
+    let spec = codex.specs().last().cloned().unwrap();
+    assert!(spec.fork_session);
+    let at = spec.resume_at.clone().unwrap();
+    assert_eq!(codex.resumed().last().map(String::as_str), Some("fake-0"));
+
+    // Before "two": cut one turn earlier (turn one's id), a different, earlier point.
+    let (st, r) = e
+        .post(
+            &format!("/api/tasks/{tid}/rewind"),
+            json!({"seq": two, "restore": "conversation"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    e.send(&tid, "two again").await;
+    e.wait_turns(&tid, 5).await;
+    let spec = codex.specs().last().cloned().unwrap();
+    assert!(spec.fork_session);
+    let first = spec.resume_at.clone().unwrap();
+    let n = |u: &str| u.trim_start_matches("uuid-").parse::<u64>().unwrap();
+    assert!(n(&first) < n(&at), "{first} {at}");
+}
+
 #[tokio::test]
 async fn rewind_to_the_first_message_starts_fresh_and_code_only_keeps_the_conversation() {
     let e = setup().await;

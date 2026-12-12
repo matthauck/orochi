@@ -1,9 +1,10 @@
 <script lang="ts">
   import { store } from '../lib/app.svelte';
-  import { limitsDetail, limitsTitle, windowView } from '../lib/limits';
+  import { limitWindows, limitsDetail, limitsFor, limitsTitle, windowView } from '../lib/limits';
+  import type { Vendor } from '../lib/taskSettings';
 
   /** API-equivalent cost of the task on screen, listed with today's. */
-  let { taskCost }: { taskCost?: number } = $props();
+  let { taskCost, vendor }: { taskCost?: number; vendor?: Vendor | null } = $props();
 
   // Re-evaluate every 30s so a window that rolled over reads empty without a new report.
   let nowMs = $state(Date.now());
@@ -12,10 +13,12 @@
     return () => clearInterval(t);
   });
 
-  const five = $derived(windowView(store.usage?.limits?.five_hour, nowMs));
-  const week = $derived(windowView(store.usage?.limits?.seven_day, nowMs));
-  const title = $derived(limitsTitle(store.usage, nowMs, taskCost));
-  const detail = $derived(limitsDetail(store.usage, nowMs, taskCost));
+  // Inner ring and the % beside it: the shortest window; outer ring: the longest (when there are two or more).
+  const wins = $derived(limitWindows(limitsFor(store.usage, vendor)));
+  const five = $derived(windowView(wins[0]?.w, nowMs));
+  const week = $derived(wins.length > 1 ? windowView(wins[wins.length - 1].w, nowMs) : null);
+  const title = $derived(limitsTitle(store.usage, nowMs, taskCost, vendor));
+  const detail = $derived(limitsDetail(store.usage, nowMs, taskCost, vendor));
 
   // Concentric rings in one 24x24 box: the week outside, the current 5-hour session inside. Each arc fills
   // clockwise from 12 o'clock as its window fills.
@@ -68,7 +71,7 @@
         {/each}
       </svg>
       {#if five}<b class={five.level}>{five.pct}%</b>{/if}
-      <!-- The plan's windows are used up and claude is billing extra-usage credits. -->
+      <!-- The plan's windows are used up and extra-usage credits are billing extra-usage credits. -->
       {#if detail.credits}<span class="cr">$</span>{/if}
     </button>
     {#if open}

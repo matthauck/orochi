@@ -4,6 +4,7 @@ import type {
   Comment,
   DrainStatus,
   ClaudeAuthStatus,
+  CodexAuthStatus,
   KeyStatus,
   ForgeStatus,
   InboxItem,
@@ -48,6 +49,7 @@ export interface State {
   drain: DrainStatus | null;
   /** The daemon host's Claude login; `null` until loaded (or an older daemon). */
   claudeAuth: ClaudeAuthStatus | null;
+  codexAuth: CodexAuthStatus | null;
   /** ssh keys the daemon holds (`GET /api/keys`). */
   keys: KeyStatus[];
   /** Usage report (subscription limits + cost); `null` until loaded. */
@@ -82,6 +84,7 @@ export function emptyState(): State {
     forge: [],
     drain: null,
     claudeAuth: null,
+    codexAuth: null,
     keys: [],
     usage: null,
     people: [],
@@ -266,6 +269,9 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
     case 'drain_status':
       s.drain = ev.status;
       return {};
+    case 'codex_auth':
+      s.codexAuth = ev.status;
+      return {};
     case 'claude_auth':
       s.claudeAuth = ev.status;
       return {};
@@ -277,8 +283,12 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       s.usage = {
         days: s.usage?.days ?? [],
         total: s.usage?.total ?? { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: 0 },
-        limits: ev.limits,
+        limits: s.usage?.limits,
+        vendor_limits: s.usage?.vendor_limits,
       };
+      // Each vendor has its own snapshot (an older daemon sends no vendor: claude's).
+      if (ev.vendor && ev.vendor !== 'anthropic') s.usage.vendor_limits = { ...s.usage.vendor_limits, [ev.vendor]: ev.limits };
+      else s.usage.limits = ev.limits;
       return { refetchUsage: true };
     case 'rule_fired':
       s.firings = [ev.firing, ...s.firings.filter((f) => f.id !== ev.firing.id)].slice(0, 100);

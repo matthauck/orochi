@@ -1,6 +1,7 @@
 //! HTTP + WebSocket API (see docs/api.md).
 
 mod claude;
+mod codex;
 mod comments;
 mod diff;
 mod internal;
@@ -375,6 +376,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(claude::login_start).delete(claude::login_cancel),
         )
         .route("/api/claude/auth/login/code", post(claude::login_code))
+        .route("/api/codex/auth", get(codex::status))
+        .route(
+            "/api/codex/auth/login",
+            post(codex::login_start).delete(codex::login_cancel),
+        )
         .route("/api/events", get(ws::events))
         // client sessions
         .route(

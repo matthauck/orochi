@@ -346,14 +346,47 @@ async fn sessions_state_usage_and_active() {
             utilization: 0.42,
             resets_at: orochi_core::now(),
             status: "allowed".into(),
+            duration_mins: None,
         }),
         seven_day: None,
+        windows: vec![],
         using_overage: false,
         updated_at: orochi_core::now(),
     };
     s.set_plan_limits(&l).await.unwrap();
     s.set_plan_limits(&l).await.unwrap(); // upsert, not a second row
-    assert_eq!(s.usage_report(30).await.unwrap().limits, Some(l));
+    assert_eq!(s.usage_report(30).await.unwrap().limits, Some(l.clone()));
+
+    // Another vendor's snapshot is kept apart from claude's.
+    let mut cx = l.clone();
+    cx.five_hour = None;
+    cx.windows = vec![orochi_core::LimitWindow {
+        utilization: 0.9,
+        resets_at: orochi_core::now(),
+        status: "allowed".into(),
+        duration_mins: Some(43200),
+    }];
+    s.set_plan_limits_for(orochi_core::Vendor::OpenAi, &cx)
+        .await
+        .unwrap();
+    s.set_plan_limits_for(orochi_core::Vendor::OpenAi, &cx)
+        .await
+        .unwrap();
+    let rep = s.usage_report(30).await.unwrap();
+    assert_eq!(rep.limits, Some(l.clone()));
+    assert_eq!(rep.vendor_limits.get("open_ai"), Some(&cx));
+    assert_eq!(
+        s.plan_limits_for(orochi_core::Vendor::Anthropic)
+            .await
+            .unwrap(),
+        Some(l)
+    );
+    assert_eq!(
+        s.plan_limits_for(orochi_core::Vendor::OpenAi)
+            .await
+            .unwrap(),
+        Some(cx)
+    );
 }
 
 #[tokio::test]
