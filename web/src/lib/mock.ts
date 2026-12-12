@@ -553,10 +553,17 @@ export function createMockApi(): Api {
   mkTask('T10', 'Port the retry helper to Codex', 'R1', 'mhauck/retry-helper', 'me', 'idle', 600, {
     model: 'gpt-5-codex', harness: 'codex', capabilities: CODEX_CAPS, turn_count: 1, seen_turn: 0, agent_status: 'done',
     usage: mkUsage(18_000, 400_000, 0.04),
+    // A Codex subagent (`subAgentActivity`); it outlives the parent's turn, so it is `backgrounded`.
+    activity: { subagents: [{ id: 'call_cxsub1', label: 'count_retry_callers', detail: 'gpt-5-codex', backgrounded: true, status: 'done', started_at: ago(570), ended_at: ago(545), tool_uses: 1, current_tool: null }], background: [] },
   });
   put('T10', { type: 'user_message', text: 'Port the retry helper to use exponential backoff.', queued: false }, ago(580));
   put('T10', { type: 'tool_use', tool_use_id: 'cx_plan1', name: 'mcp__orochi__todo_write', input: { todos: [{ content: 'Read the retry helper', status: 'completed' }, { content: 'Add exponential backoff', status: 'in_progress' }, { content: 'Run the tests', status: 'pending' }] } }, ago(575));
   put('T10', { type: 'tool_result', tool_use_id: 'cx_plan1', ok: true, summary: 'plan updated' }, ago(575));
+  put('T10', { type: 'tool_use', tool_use_id: 'call_cxsub1', name: 'Agent', input: { description: 'count_retry_callers', subagent_type: 'gpt-5-codex', agent_path: '/root/count_retry_callers', agent_id: '01a26b9f-c0b2-7801-afb0-1c281b34aed3' } }, ago(570));
+  put('T10', { type: 'tool_use', tool_use_id: 'cx_sub_cmd', name: 'Bash', input: { command: 'rg -n "retry\\(" src', cwd: '/repo' }, parent_tool_use_id: 'call_cxsub1' }, ago(565));
+  put('T10', { type: 'tool_result', tool_use_id: 'cx_sub_cmd', ok: true, summary: 'src/api.ts:41: retry(fetchUser)', parent_tool_use_id: 'call_cxsub1' }, ago(560));
+  put('T10', { type: 'subagent_text', parent_tool_use_id: 'call_cxsub1', text: '`retry()` has one caller: `src/api.ts`.' }, ago(550));
+  put('T10', { type: 'tool_result', tool_use_id: 'call_cxsub1', ok: true, summary: '`retry()` has one caller: `src/api.ts`.' }, ago(545));
   put('T10', { type: 'tool_use', tool_use_id: 'cx_edit1', name: 'Edit', input: { file_path: '/repo/src/retry.ts', changes: [
     { path: '/repo/src/retry.ts', kind: { type: 'update', move_path: null }, diff: '@@ -3,5 +3,8 @@ export async function retry<T>(fn: () => Promise<T>) {\n   for (let i = 0; i < 3; i++) {\n     try { return await fn(); } catch (e) {\n-      await sleep(100);\n+      const base = 100 * 2 ** i;\n+      await sleep(base + Math.random() * base);\n     }\n   }\n' },
     { path: '/repo/src/retry.test.ts', kind: { type: 'add' }, diff: "import { retry } from './retry';\ntest('retries', async () => {\n  let n = 0;\n  await retry(async () => { if (n++ < 2) throw new Error('x'); });\n});\n" },
@@ -624,20 +631,20 @@ export function createMockApi(): Api {
   }, 75000);
 
   // G: the agent is idle but a background task is still running
-  mkTask('T10', 'Watch the web build while I review', 'R2', 'mhauck/web-watch', 'me', 'idle', 300, {
+  mkTask('T14', 'Watch the web build while I review', 'R2', 'mhauck/web-watch', 'me', 'idle', 300, {
     turn_count: 1, seen_turn: 0,
     activity: { subagents: [], background: [sw('toolu_bg2', 'Vite build in watch mode', 'npm run build -- --watch', true, 'running', 280, null)] },
   });
-  put('T10', { type: 'user_message', text: 'Start the web build in watch mode so I can review the output as it changes.', queued: false }, ago(310));
-  put('T10', { type: 'tool_use', tool_use_id: 'toolu_bg2', name: 'Bash', input: { command: 'npm run build -- --watch', description: 'Vite build in watch mode', run_in_background: true } }, ago(280));
-  put('T10', { type: 'tool_result', tool_use_id: 'toolu_bg2', ok: true, summary: 'Command running in background with ID: bg2. You will be notified when it completes.' }, ago(280));
-  put('T10', { type: 'assistant_text', message_id: 'm10', text: 'The build is running in the background in watch mode. Tell me when you want me to look at the output.', partial: false }, ago(275));
-  versions['T10'] = { '0': {}, '1': {}, live: {} };
+  put('T14', { type: 'user_message', text: 'Start the web build in watch mode so I can review the output as it changes.', queued: false }, ago(310));
+  put('T14', { type: 'tool_use', tool_use_id: 'toolu_bg2', name: 'Bash', input: { command: 'npm run build -- --watch', description: 'Vite build in watch mode', run_in_background: true } }, ago(280));
+  put('T14', { type: 'tool_result', tool_use_id: 'toolu_bg2', ok: true, summary: 'Command running in background with ID: bg2. You will be notified when it completes.' }, ago(280));
+  put('T14', { type: 'assistant_text', message_id: 'm10', text: 'The build is running in the background in watch mode. Tell me when you want me to look at the output.', partial: false }, ago(275));
+  versions['T14'] = { '0': {}, '1': {}, live: {} };
 
   // Background jobs' output files: a line every so often while the job runs (`background_output`).
   const bgLines: Record<string, string[]> = {
     'T9|toolu_bg1': ['   Compiling proc-macro2 v1.0.86', '   Compiling unicode-ident v1.0.12', '   Compiling serde v1.0.203', '   Compiling orochi-core v0.1.0', '   Compiling orochi-store v0.1.0', '   Compiling orochi-git v0.1.0', '   Compiling orochi-harness v0.1.0', '   Compiling orochi-daemon v0.1.0'],
-    'T10|toolu_bg2': ['vite v6.0.0 building for production...', 'watching for file changes...', '✓ 412 modules transformed.', 'dist/index.html  0.62 kB', 'dist/assets/index.js  478.15 kB │ gzip: 156.44 kB', '✓ built in 612ms', 'build started...'],
+    'T14|toolu_bg2': ['vite v6.0.0 building for production...', 'watching for file changes...', '✓ 412 modules transformed.', 'dist/index.html  0.62 kB', 'dist/assets/index.js  478.15 kB │ gzip: 156.44 kB', '✓ built in 612ms', 'build started...'],
   };
   for (const [k, lines] of Object.entries(bgLines)) {
     const [tid, id] = k.split('|');

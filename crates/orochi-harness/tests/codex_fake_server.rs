@@ -287,3 +287,52 @@ async fn plan_mode_is_unsupported() {
     assert!(matches!(e, HarnessError::Unsupported(_)), "{e:?}");
     assert!(r.requests().is_empty(), "nothing was spawned");
 }
+
+#[tokio::test]
+async fn stop_task_interrupts_the_subagent_thread() {
+    use orochi_core::SubWorkEvent;
+    let r = rig("subagent_interrupted", "auto");
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    assert!(r.adapter.capabilities().stop_task && r.adapter.capabilities().sub_work);
+    let mut events = s.events();
+    until(&mut events, |e| matches!(e, HarnessEvent::Init { .. })).await;
+    s.send(UserMessage::text("spawn one")).await.unwrap();
+    // The replay pauses before the recorded `turn/interrupt` of the child thread.
+    let seen = until(
+        &mut events,
+        |e| matches!(e, HarnessEvent::ToolUse { name, parent: Some(_), .. } if name == "Bash"),
+    )
+    .await;
+    let task_ref = seen
+        .iter()
+        .find_map(|e| match e {
+            HarnessEvent::SubWork(SubWorkEvent::TaskRef { task_ref, .. }) => Some(task_ref.clone()),
+            _ => None,
+        })
+        .expect("a task ref");
+    s.stop_task(&task_ref).await.unwrap();
+    let req = r
+        .requests()
+        .into_iter()
+        .rfind(|m| m["method"] == "turn/interrupt")
+        .expect("turn/interrupt");
+    assert_eq!(req["params"]["threadId"], task_ref.as_str());
+    assert!(req["params"]["turnId"].is_string());
+    let ev = until(&mut events, |e| {
+        matches!(
+            e,
+            HarnessEvent::ToolResult {
+                ok: false,
+                parent: None,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::SubWork(SubWorkEvent::Ended { .. }))));
+    // Unknown / finished threads are a no-op.
+    s.stop_task("no-such-thread").await.unwrap();
+    s.shutdown().await.unwrap();
+}

@@ -41,7 +41,7 @@ TERM/KILL on the process group).
 attachments (other files are appended to the text as path lines), and `{type:"skill",name,path}`
 when the text starts with `/<skill name>`.
 
-`stop_task` and `background` stay `Unsupported`.
+`stop_task {task_id}` -> `turn/interrupt {threadId: task_id, turnId}` on a subagent's thread (see "Subagents"). `background` stays `Unsupported`.
 
 ## Permission modes
 
@@ -111,10 +111,24 @@ Verified against 0.177.1 with throwaway `CODEX_HOME`s (the app-server writes to 
 | `fileChange` approval | `PermissionRequest{tool:"Edit", input:{file_path, paths, changes, reason, grant_root}}`; `changes` is the item's `[{path, kind:{type:add\|delete\|update, move_path?}, diff}]` (add/delete carry the whole content, update a unified diff) |
 | user message `/compact` | `thread/compact/start` instead of a turn; `compact` is in `Init.slash_commands` |
 
+| `item/started` `subAgentActivity` `kind: started` | `ToolUse Agent` + `SubWork::Started` + `TaskRef` (see "Subagents") |
+| child thread's notifications | nested `ToolUse`/`ToolResult`, `SubagentText`, `SubWork::Progress` / `Ended` |
+
 Ignored: `turn/diff/updated`, `item/autoApprovalReview/*` (auto-review
 progress; its outcome is just the approval being resolved), `thread/*` status, MCP startup status,
-`turn/moderationMetadata`, output deltas. Not mapped: collab/subagent items become plain tool
-calls (`SubWork` needs a recorded multi-agent transcript), `contextCompaction`.
+`turn/moderationMetadata`, output deltas. Not mapped: `contextCompaction`. The other collab calls (`wait`, ...) stay plain `collab__<tool>` tool calls.
+
+## Subagents
+
+Recorded with 0.177.1 (`subagent_run`, `subagent_interrupted`, `subagent_closed`; the model spawned them on its own, no flag needed: `multi_agent` is on by default, `multi_agent_v2` off yet the agents are named by path, `/root/<name>`).
+
+- **Spawning is not a `collabAgentToolCall`.** The spawn shows up as `item/started` + `item/completed` of a `subAgentActivity` item on the parent thread: `{id: <spawn call id>, kind: "started", agentThreadId, agentPath: "/root/<name>", model, reasoningEffort}`. The task text the model gave the agent is **not** in the stream (nor in `thread/read` of the child); only its name (`agentPath` leaf), model and thread id are. `thread/read {threadId: child}` has `parentThreadId`, `agentNickname`, `source.subAgent.thread_spawn`.
+- **One connection, several threads.** The child's `thread/status/changed`, `turn/started`, `item/*`, deltas and `turn/completed` arrive on the same connection, tagged with the child's `threadId` (no `thread/started` for it, no subscribe/resume needed). The child's turn has `rootTurnId` = the parent's turn id. The child's items also carry its `turnId`. `thread/tokenUsage/updated` / `error` are per thread too, so the translator drops the child's.
+- **Other collab items** (`wait`, close_agent ...) are `collabAgentToolCall` on the parent with `receiverThreadIds: []` and `agentsStates: {}` in these runs: only a card. A close (or an interrupt) shows up as a `subAgentActivity` `kind: "interrupted"` item, a finished child as `kind: "completed"` (`id: subagent-completed-<child turn id>`): both are ignored, because everything ends with the child's `turn/completed`.
+- **End**: `turn/completed` of the child thread, `status` `completed` (its `turn.items` hold the final `agentMessage`: the report), `interrupted` (closed or interrupted; `items` empty) or `failed`.
+- **Stopping**: `turn/interrupt {threadId: <child>, turnId: <child's turn>}` works (`{}` result, then the child's `turn/completed interrupted`; the parent's `wait` returns and its turn goes on).
+
+Mapping (as claude's, PROTOCOL.md "Subagents"): spawn -> `ToolUse{id: spawn id, name: "Agent", input: {description: <name>, subagent_type: <model>, agent_path, agent_id}}` + `SubWork::Started{id: spawn id, kind: Subagent, label: <name>, detail: <model>, backgrounded: true}` + `TaskRef{id, task_ref: child thread id}`. `backgrounded` is true because the agent keeps running when the parent's turn ends (the daemon's `end_foreground` would otherwise mark it stopped), and so the daemon stops it on an interrupt. Child `item/started` of a tool call -> `ToolUse{parent: spawn id}` + `Progress{tool_uses, current_tool}`; `item/completed` -> `ToolResult{parent}`; a finished `agentMessage` / `reasoning` -> `SubagentText{parent, thinking}` (whole items; the child's deltas are dropped). Child `turn/completed` -> `SubWork::Ended{done|stopped|failed}` + the spawn call's `ToolResult` (summary = the report, or `interrupted`). `TurnState.child_turns` (thread -> running turn) feeds `stop_task`; a thread's later turns (follow-up messages) are not tracked after its first ends. Not recorded: the older `spawnAgent` / `receiverThreadIds` form (still plain `collab__` cards).
 
 ## Usage limits
 

@@ -295,3 +295,110 @@ fn fork_resume_transcript_has_one_turn() {
         1
     );
 }
+
+/// The SubWork events of a replay, without the internal handles.
+fn subwork(events: &[HarnessEvent]) -> Vec<&orochi_core::SubWorkEvent> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::SubWork(w) => Some(w),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_spawned_subagent_is_sub_work_with_nested_calls_and_a_report() {
+    use orochi_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus};
+    let r = replay("subagent_run", "/work/proj", false);
+    let sw = subwork(&r.events);
+    let spawn_id = match sw[0] {
+        W::Started {
+            id,
+            kind: SubWorkKind::Subagent,
+            label,
+            detail,
+            backgrounded: true,
+        } => {
+            assert_eq!(label, "count_notes_lines");
+            assert_eq!(detail.as_deref(), Some("gpt-6-luna"));
+            id.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        matches!(sw[1], W::TaskRef { id, task_ref } if *id == spawn_id && task_ref.starts_with("01a26b9f-c0b2"))
+    );
+    assert!(
+        matches!(sw[2], W::Progress { tool_uses: Some(1), current_tool: Some(t), .. } if t == "Bash")
+    );
+    assert!(
+        matches!(sw.last().unwrap(), W::Ended { id, status: SubWorkStatus::Done } if *id == spawn_id)
+    );
+    assert_eq!(sw.len(), 4, "{sw:?}");
+
+    // The spawn is an `Agent` call; the child's command is nested under it; its report is a
+    // SubagentText and the Agent call's result.
+    assert!(r.events.iter().any(|e| matches!(e,
+        HarnessEvent::ToolUse { id, name, parent: None, .. } if *id == spawn_id && name == "Agent")));
+    assert!(r.events.iter().any(|e| matches!(e,
+        HarnessEvent::ToolUse { name, parent: Some(p), input, .. }
+        if name == "Bash" && *p == spawn_id && input["command"].as_str().is_some_and(|c| c.contains("wc -l")))));
+    assert!(r.events.iter().any(|e| matches!(e,
+        HarnessEvent::SubagentText { parent, text, thinking: false }
+        if *parent == spawn_id && text.contains("2 lines"))));
+    assert!(r.events.iter().any(|e| matches!(e,
+        HarnessEvent::ToolResult { id, ok: true, summary, parent: None }
+        if *id == spawn_id && summary.contains("2 lines"))));
+
+    // Nothing of the child leaks into the main conversation: one turn end, the parent's reply.
+    let ends = r
+        .events
+        .iter()
+        .filter(|e| matches!(e, HarnessEvent::TurnEnd { .. }))
+        .count();
+    assert_eq!(ends, 1);
+    let texts: String = r
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::AssistantText { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.contains("The subagent has completed"), "{texts}");
+    assert_eq!(texts.matches("has 2 lines").count(), 1, "{texts}");
+    assert!(r.turns.lock().unwrap().child_turns.is_empty());
+    assert!(r.turns.lock().unwrap().active.is_none());
+}
+
+#[test]
+fn an_interrupted_or_closed_subagent_ends_stopped() {
+    use orochi_core::{SubWorkEvent as W, SubWorkStatus};
+    for name in ["subagent_interrupted", "subagent_closed"] {
+        let r = replay(name, "/work/proj", false);
+        let sw = subwork(&r.events);
+        assert!(
+            matches!(
+                sw.last().unwrap(),
+                W::Ended {
+                    status: SubWorkStatus::Stopped,
+                    ..
+                }
+            ),
+            "{name}: {sw:?}"
+        );
+        assert!(r.events.iter().any(|e| matches!(e,
+            HarnessEvent::ToolResult { ok: false, summary, parent: None, .. } if summary == "interrupted")));
+        // The parent's turn still completes normally (the child's interrupt is not its own).
+        let ends: Vec<_> = r
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                HarnessEvent::TurnEnd { stop_reason, .. } => Some(stop_reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, ["end_turn"], "{name}");
+    }
+}

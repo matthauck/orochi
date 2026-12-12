@@ -37,9 +37,9 @@ export const CLAUDE_CAPS: HarnessCapabilities = {
   rewind: true, fork: true, slash_commands: true, sub_work: true, stop_task: true, background: true, plan_mode: true,
   efforts: EFFORTS, rate_limits: true, inline_images: true, permission_modes: MODES.map((m) => m[0]),
 };
-/** What the Codex backend lacks: plan mode, `max` effort, rewind, fork, sub-work, background, slash commands. */
+/** What the Codex backend lacks: plan mode, `max` effort, rewind, fork, background, slash commands. */
 export const CODEX_CAPS: HarnessCapabilities = {
-  rewind: false, fork: false, slash_commands: false, sub_work: false, stop_task: false, background: false, plan_mode: false,
+  rewind: false, fork: false, slash_commands: false, sub_work: true, stop_task: true, background: false, plan_mode: false,
   efforts: ['low', 'medium', 'high', 'xhigh'], rate_limits: false, inline_images: false, permission_modes: ['manual', 'acceptEdits', 'auto'],
 };
 
