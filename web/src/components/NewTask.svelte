@@ -8,7 +8,7 @@
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
   import CodexSignedOutHint from './CodexSignedOutHint.svelte';
-  import { VENDOR_LABEL, capsForModel, effortsFor, groupByVendor, modeAllowed, modelChoicesFor } from '../lib/capabilities';
+  import { VENDOR_LABEL, capsForModel, effortsFor, groupByVendor, modeAllowed, modelChoicesFor, modelSuggestions } from '../lib/capabilities';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
 
   let step = $state<'repo' | 'prompt'>(ui.newTask.repoId ? 'prompt' : 'repo');
@@ -33,6 +33,28 @@
     if (effort && !effortChoices.includes(effort)) effort = '';
   });
   const risk = $derived(mode ? modeRisk(mode, opts) : 'normal');
+  // Model name autocomplete: catalog matches for the typed text while the box has focus (Esc closes until the next edit).
+  let modelFocus = $state(false);
+  let modelAcOff = $state(false);
+  let modelSel = $state(0);
+  const modelAc = $derived(modelFocus && !modelAcOff ? modelSuggestions(opts, model, null) : []);
+  $effect(() => {
+    modelAc;
+    modelSel = 0;
+  });
+  function pickModel(v: string | undefined) {
+    if (v === undefined) return;
+    model = v;
+    modelAcOff = true;
+  }
+  function modelKey(e: KeyboardEvent) {
+    const n = modelAc.length;
+    if (!n) return;
+    if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); modelSel = (modelSel + 1) % n; }
+    else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); modelSel = (modelSel + n - 1) % n; }
+    else if ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); pickModel(modelAc[modelSel]?.value); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); modelAcOff = true; }
+  }
   let qInput: HTMLInputElement | undefined = $state();
   let pInput: HTMLTextAreaElement | undefined = $state();
 
@@ -148,8 +170,22 @@
               {#each modeChoices as c}<option value={c.value} disabled={!c.enabled}>{c.label}{c.risk === 'dangerous' ? ' (dangerous)' : ''}</option>{/each}
             </select>
           </label>
-          <label>Model
-            <input bind:value={model} placeholder={defaultLabel('model', opts, 'work')} spellcheck="false" autocomplete="off" />
+          <label class="mlabel">Model
+            <input bind:value={model} placeholder={defaultLabel('model', opts, 'work')} spellcheck="false" autocomplete="off"
+              role="combobox" aria-expanded={modelAc.length > 0} aria-controls="model-ac" aria-autocomplete="list"
+              aria-activedescendant={modelAc.length ? `model-ac-${modelSel}` : undefined}
+              oninput={() => (modelAcOff = false)} onkeydown={modelKey}
+              onfocus={() => (modelFocus = true)} onblur={() => (modelFocus = false)} />
+            {#if modelAc.length}
+              <ul class="mac" id="model-ac" role="listbox">
+                {#each modelAc as m, i}
+                  <!-- mousedown, not click: the input's blur would close the list first -->
+                  <li id="model-ac-{i}" role="option" aria-selected={i === modelSel} onmousedown={(e) => { e.preventDefault(); pickModel(m.value); }}>
+                    <span>{m.label}</span>{#if m.label !== m.value}<span class="mid">{m.value}</span>{/if}<span class="mven">{VENDOR_LABEL[m.vendor]}</span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           </label>
           {#if effortChoices.length}
             <label>Effort
@@ -181,6 +217,12 @@
 </div>
 
 <style>
+  .mlabel { position: relative; }
+  .mac { position: absolute; top: 100%; left: 0; right: 0; z-index: 5; margin: 2px 0 0; padding: 3px; list-style: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25); }
+  .mac li { display: flex; gap: 8px; align-items: baseline; padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: var(--fs-sm); color: var(--fg); }
+  .mac li[aria-selected='true'] { background: var(--bg-sel); }
+  .mac .mid { color: var(--fg-faint); font-family: var(--mono, monospace); font-size: var(--fs-xs); }
+  .mac .mven { margin-left: auto; color: var(--fg-faint); font-size: var(--fs-xs); }
   .models { display: flex; flex-direction: column; gap: 4px; }
   .mgrp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   .mv { font-size: var(--fs-xs); color: var(--fg-faint); text-transform: uppercase; letter-spacing: 0.06em; min-width: 72px; }

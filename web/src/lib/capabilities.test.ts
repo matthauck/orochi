@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   effortsFor,
-  FULL_CAPS, can, capsForModel, capsOf, groupByVendor, harnessFor, modeAllowed, modelChoicesFor, nextMode, pickerModels, vendorLock, vendorOf,
+  FULL_CAPS, can, capsForModel, capsOf, groupByVendor, harnessFor, modeAllowed, modelChoicesFor, modelSuggestions, nextMode, pickerModels, vendorLock, vendorOf,
 } from './capabilities';
 import { FALLBACK_OPTIONS, type Options } from './taskSettings';
 import { CLAUDE_CAPS, CODEX_CAPS, MOCK_OPTIONS } from './mocksettings';
@@ -80,6 +80,20 @@ describe('model picker', () => {
     expect(modelChoicesFor(opts, 'codex', null).map((c) => c.value)).toEqual(['gpt-5-codex', 'codex']);
     const old: Options = { ...FALLBACK_OPTIONS };
     expect(modelChoicesFor(old, '', null).map((c) => c.value)).toEqual(['fable', 'opus', 'sonnet', 'haiku']);
+  });
+});
+
+describe('modelSuggestions', () => {
+  it('completes typed text from the catalog, prefix matches first', () => {
+    expect(modelSuggestions(opts, 'o', null).map((c) => c.value)[0]).toBe('opus');
+    expect(modelSuggestions(opts, 'gpt', null).map((c) => c.value)).toEqual(['gpt-5-codex', 'gpt-5']);
+    expect(modelSuggestions(opts, 'codex', null).map((c) => c.value)).toEqual(['gpt-5-codex']);
+  });
+  it('offers nothing for blank text, an exact id or a free name', () => {
+    expect(modelSuggestions(opts, ' ', null)).toEqual([]);
+    expect(modelSuggestions(opts, 'opus', null)).toEqual([]);
+    expect(modelSuggestions(opts, 'claude-opus-4-1', null)).toEqual([]);
+    expect(modelSuggestions(opts, 'gpt', 'anthropic')).toEqual([]);
   });
 });
 
