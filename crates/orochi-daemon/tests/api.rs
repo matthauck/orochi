@@ -2412,11 +2412,18 @@ async fn task_without_worktree_starts_in_main_and_leases_nothing() {
         .env
         .iter()
         .any(|(k, v)| k == "OROCHI_TASK_ID" && v == &tid));
-    // `claude -p` leaves out the Artifact tools unless asked.
-    assert!(specs[0]
+    // `claude -p` leaves out the Artifact tools unless asked. A value the daemon's own
+    // environment already has (as when these tests run inside an orochi or Claude Code
+    // session) is inherited and left alone instead.
+    let artifact = specs[0]
         .env
         .iter()
-        .any(|(k, v)| k == "CLAUDE_CODE_ARTIFACT" && v == "1"));
+        .find(|(k, _)| k == "CLAUDE_CODE_ARTIFACT")
+        .map(|(_, v)| v.as_str());
+    match std::env::var("CLAUDE_CODE_ARTIFACT") {
+        Ok(_) => assert_eq!(artifact, None, "an inherited value is not overridden"),
+        Err(_) => assert_eq!(artifact, Some("1")),
+    }
     // The clone root carries the WorktreeCreate / WorktreeRemove hooks for plain claude runs.
     let local: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join(".claude/settings.local.json")).unwrap(),
