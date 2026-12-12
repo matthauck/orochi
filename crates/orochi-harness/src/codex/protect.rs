@@ -7,7 +7,7 @@
 //! * [`permission_profile_config`]: a named Codex permission profile that makes those paths
 //!   read-only (or unreadable) inside the sandbox. A profile only applies when `thread/start`
 //!   carries no `sandbox` field, so [`crate::codex::CodexAdapter::thread_params`] drops it.
-//! * [`untrusted_project_config`]: `projects.<cwd>.trust_level = "untrusted"`, which makes Codex
+//! * [`project_trust_config`]: `projects.<cwd>.trust_level = "untrusted"`, which makes Codex
 //!   skip the checkout's `.codex/` layers (config, hooks, rules, MCP servers).
 //! * [`orochi_mcp_server`]: orochi's MCP server entry (`mcp_servers.orochi`).
 
@@ -207,15 +207,19 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
     cfg
 }
 
-/// `projects.<cwd>`: untrusted, for the cwd as given and as resolved. Codex then loads no
-/// project `.codex/` layer from the checkout (config, hooks, rules, MCP servers) and does
-/// not mark the project trusted in the user's `~/.codex/config.toml`, even when the user
-/// trusted that repository before. Without it Codex trusts any workspace it is asked to
-/// write in.
-pub fn untrusted_project_config(cwd: &Path) -> Map<String, Value> {
+/// `projects.<cwd>` for a session, for the cwd as given and as resolved. `untrusted`: Codex
+/// loads no project `.codex/` layer from the checkout (config, hooks, rules, MCP servers), even
+/// when the user trusted that repository before. Left unsaid, Codex trusts any workspace it
+/// is asked to write in, by adding it to the user's `~/.codex/config.toml`.
+/// `projects.<cwd>` with the given `trust_level` (`trusted` or `untrusted`), as a session
+/// override: it decides how Codex treats the project for this thread and, unlike the default,
+/// leaves `~/.codex/config.toml` alone. A trusted task sets `trusted`: its project config
+/// loads as before, and Codex does not add a `[projects."<worktree>"]` entry to the user's
+/// config for every worktree slot.
+pub fn project_trust_config(cwd: &Path, trust_level: &str) -> Map<String, Value> {
     let mut projects = Map::new();
     let mut add = |p: &Path| {
-        projects.insert(p.display().to_string(), json!({"trust_level": "untrusted"}));
+        projects.insert(p.display().to_string(), json!({"trust_level": trust_level}));
     };
     add(cwd);
     if let Ok(real) = std::fs::canonicalize(cwd) {
@@ -369,7 +373,7 @@ mod tests {
     #[test]
     fn untrusted_marks_the_cwd_and_its_real_path() {
         let t = tempfile::tempdir().unwrap();
-        let cfg = untrusted_project_config(t.path());
+        let cfg = project_trust_config(t.path(), "untrusted");
         let real = std::fs::canonicalize(t.path()).unwrap();
         for p in [t.path(), real.as_path()] {
             assert_eq!(
@@ -377,6 +381,12 @@ mod tests {
                 "untrusted"
             );
         }
+    }
+
+    #[test]
+    fn trusted_marks_the_cwd_trusted() {
+        let cfg = project_trust_config(Path::new("/w/wt/01"), "trusted");
+        assert_eq!(cfg["projects"]["/w/wt/01"]["trust_level"], "trusted");
     }
 
     #[test]

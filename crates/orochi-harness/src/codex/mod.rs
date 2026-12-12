@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use orochi_core::Decision;
-use protect::{permission_profile_config, untrusted_project_config, ProfileSpec, Protected};
+use protect::{permission_profile_config, project_trust_config, ProfileSpec, Protected};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -227,10 +227,15 @@ impl CodexAdapter {
                 full_access: profile.sandbox == "danger-full-access",
             }));
         }
-        if spec.untrusted_workspace {
-            for (k, v) in untrusted_project_config(&spec.cwd) {
-                merge_into(&mut config, &k, v);
-            }
+        // Always say how the project is trusted: left unsaid, Codex marks every writable
+        // workspace trusted in the user's own `~/.codex/config.toml`.
+        let trust = if spec.untrusted_workspace {
+            "untrusted"
+        } else {
+            "trusted"
+        };
+        for (k, v) in project_trust_config(&spec.cwd, trust) {
+            merge_into(&mut config, &k, v);
         }
         let mut p = json!({
             "cwd": spec.cwd,
@@ -915,7 +920,10 @@ mod tests {
         let p = adapter.thread_params(&spec_with(|_| {}), &permission_profile("manual").unwrap());
         assert_eq!(p["sandbox"], "workspace-write");
         assert!(p["config"].get("default_permissions").is_none());
-        assert!(p["config"].get("projects").is_none());
+        assert_eq!(
+            p["config"]["projects"]["/r/wt/01"]["trust_level"],
+            "trusted"
+        );
     }
 
     #[test]
@@ -962,8 +970,13 @@ mod tests {
             p["config"]["projects"]["/r/wt/01"]["trust_level"],
             "untrusted"
         );
+        // A trusted task is marked trusted explicitly, so Codex does not write the trust
+        // entry into the user's config itself.
         let own = adapter.thread_params(&spec_with(|_| {}), &permission_profile("manual").unwrap());
-        assert!(own["config"].get("projects").is_none());
+        assert_eq!(
+            own["config"]["projects"]["/r/wt/01"]["trust_level"],
+            "trusted"
+        );
     }
 
     #[test]
