@@ -549,6 +549,15 @@ export function createMockApi(): Api {
     usage: mkUsage(18_000, 400_000, 0.04),
   });
   put('T10', { type: 'user_message', text: 'Port the retry helper to use exponential backoff.', queued: false }, ago(580));
+  put('T10', { type: 'tool_use', tool_use_id: 'cx_plan1', name: 'mcp__orochi__todo_write', input: { todos: [{ content: 'Read the retry helper', status: 'completed' }, { content: 'Add exponential backoff', status: 'in_progress' }, { content: 'Run the tests', status: 'pending' }] } }, ago(575));
+  put('T10', { type: 'tool_result', tool_use_id: 'cx_plan1', ok: true, summary: 'plan updated' }, ago(575));
+  put('T10', { type: 'tool_use', tool_use_id: 'cx_edit1', name: 'Edit', input: { file_path: '/repo/src/retry.ts', changes: [
+    { path: '/repo/src/retry.ts', kind: { type: 'update', move_path: null }, diff: '@@ -3,5 +3,8 @@ export async function retry<T>(fn: () => Promise<T>) {\n   for (let i = 0; i < 3; i++) {\n     try { return await fn(); } catch (e) {\n-      await sleep(100);\n+      const base = 100 * 2 ** i;\n+      await sleep(base + Math.random() * base);\n     }\n   }\n' },
+    { path: '/repo/src/retry.test.ts', kind: { type: 'add' }, diff: "import { retry } from './retry';\ntest('retries', async () => {\n  let n = 0;\n  await retry(async () => { if (n++ < 2) throw new Error('x'); });\n});\n" },
+  ] } }, ago(560));
+  put('T10', { type: 'tool_result', tool_use_id: 'cx_edit1', ok: true, summary: 'applied 2 file change(s)' }, ago(555));
+  put('T10', { type: 'tool_use', tool_use_id: 'cx_cmd1', name: 'Bash', input: { command: 'npm test -- retry', cwd: '/repo' } }, ago(540));
+  put('T10', { type: 'tool_result', tool_use_id: 'cx_cmd1', ok: true, summary: 'PASS src/retry.test.ts\n  ✓ retries (12 ms)\n\nTests: 1 passed, 1 total' }, ago(535));
   put('T10', { type: 'assistant_text', message_id: 'm10', text: 'Done: `retry()` now backs off exponentially with jitter. Tests pass.', partial: false }, ago(300));
   versions['T10'] = { '0': {}, '1': {}, live: {} };
 

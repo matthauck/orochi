@@ -219,6 +219,8 @@ Source of truth for the daemon (`orochi-daemon`) and clients (web, TUI, CLI). Wi
 // subagent's report also returns, framed, as the Agent call's tool_result). Entries recorded before this type
 // existed have only the subagent's calls.
 { "seq": 5, ..., "type": "permission_prompt", "permission_id": "...", "tool": "Bash", "input": {...}, "decision": null }   // "allow"|"deny" once resolved
+
+File edits by a Codex task use the tool name `Edit` in `tool_use` entries and permission prompts, with `input: { "file_path": <first path>, "changes": [ { "path", "kind": { "type": "add"|"delete"|"update", "move_path"? }, "diff" } ] }` (`add`/`delete` carry the whole file as `diff`, `update` a unified diff; permission prompts add `paths`, `reason`, `grant_root`). Clients render one diff per file. Codex's own plan appears as `mcp__orochi__todo_write` calls (same input as claude's), so the task's todo list follows it. A user message that is exactly `/compact` compacts a Codex thread (`compact` is in its `commands`).
 { "seq": 6, ..., "type": "system", "level": "info|warning|error", "text": "..." }
 { "seq": 7, ..., "type": "agent_status", "status": "needs_input|done|idle|blocked|waiting", "reason": "..." }   // turn's status, see "Agent status"
 // shell_run: a `!` command the user ran in the worktree (`POST /api/tasks/:id/shell`). The agent never sees it

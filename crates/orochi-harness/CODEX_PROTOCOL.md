@@ -103,7 +103,11 @@ Verified against 0.177.1 with throwaway `CODEX_HOME`s (the app-server writes to 
 | `turn/completed` failed / `error` (`willRetry:false`) | `Error` (once per turn), `TurnEnd{error}` |
 | process exit | `Exited` last (preceded by `Error` if unexpected) |
 
-Ignored: `turn/plan/updated`, `turn/diff/updated`, `item/autoApprovalReview/*` (auto-review
+| `turn/plan/updated` | a synthetic `ToolUse mcp__orochi__todo_write {todos}` plus its `ToolResult`, so the task's todo list (derived from those calls by the clients) follows Codex's plan; `inProgress` -> `in_progress` |
+| `fileChange` approval | `PermissionRequest{tool:"Edit", input:{file_path, paths, changes, reason, grant_root}}`; `changes` is the item's `[{path, kind:{type:add\|delete\|update, move_path?}, diff}]` (add/delete carry the whole content, update a unified diff) |
+| user message `/compact` | `thread/compact/start` instead of a turn; `compact` is in `Init.slash_commands` |
+
+Ignored: `turn/diff/updated`, `item/autoApprovalReview/*` (auto-review
 progress; its outcome is just the approval being resolved), `thread/*` status, MCP startup status,
 `turn/moderationMetadata`, output deltas. Not mapped: collab/subagent items become plain tool
 calls (`SubWork` needs a recorded multi-agent transcript), `contextCompaction`.

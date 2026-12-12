@@ -31,7 +31,7 @@
   import { buildBlocks, resultsById, type Block } from '../lib/transcriptblocks';
   import { subagentEntries } from '../lib/subagents';
   import { statsText, turnEnds } from '../lib/turnlabel';
-  import { KIDS_SHOWN, editPreview, subDigest, visibleKids, type EditPreview } from '../lib/editpreview';
+  import { KIDS_SHOWN, editPreviews, subDigest, visibleKids, type EditPreview } from '../lib/editpreview';
 
   const replyInput = (input: unknown): { comment_id: string; body: string; resolve: boolean } => {
     const i = (input ?? {}) as Record<string, unknown>;
@@ -163,15 +163,24 @@
     });
   });
 
+  /** Why Codex asks to write (its approval carries a reason). */
+  const reasonOf = (input: unknown): string | null => {
+    const r = input && typeof input === 'object' ? (input as Record<string, unknown>).reason : null;
+    return typeof r === 'string' && r ? r : null;
+  };
   const pendingIds = $derived(new Set(Object.keys(store.permissions)));
   const firstPending = $derived(
     Object.values(store.permissions).filter((p) => p.task_id === task.id).sort((a, b) => (a.requested_at < b.requested_at ? -1 : 1))[0]?.id,
   );
 </script>
 
+{#snippet editDiffs(ps: EditPreview[], result: string | null)}
+  {#each ps as p, i}{@render editDiff(p, i === ps.length - 1 ? result : null)}{/each}
+{/snippet}
+
 {#snippet editDiff(p: EditPreview, result: string | null)}
   <div class="ediff">
-    <div class="efile"><span class="mono" title={p.file}>{p.file}</span><span class="estat">{#if p.added}<span class="add">+{p.added}</span>{/if}{#if p.removed}<span class="del">−{p.removed}</span>{/if}{#if p.kind === 'write'}<span class="dim">whole file</span>{/if}</span></div>
+    <div class="efile"><span class="mono" title={p.file}>{p.file}{#if p.movedTo} → {p.movedTo}{/if}</span><span class="estat">{#if p.added}<span class="add">+{p.added}</span>{/if}{#if p.removed}<span class="del">−{p.removed}</span>{/if}{#if p.kind === 'write'}<span class="dim">whole file</span>{:else if p.kind === 'add'}<span class="dim">new file</span>{:else if p.kind === 'delete'}<span class="dim">deleted</span>{/if}</span></div>
     <pre class="ecode">{#each p.hunks as h, hi}{#if hi > 0}<span class="esep">⋯</span>{'\n'}{/if}{#each h.del as l}<span class="del">-{l}</span>{'\n'}{/each}{#each h.add as l}<span class="add">+{l}</span>{'\n'}{/each}{/each}</pre>
     {#if result !== null}<div class="eres small dim">{result}</div>{/if}
   </div>
@@ -257,18 +266,18 @@
             {/if}
             {#each vis.shown as k (k.seq)}
               {@const kr = results.get(k.tool_use_id)}
-              {@const ep = editPreview(k.name, k.input)}
+              {@const eps = editPreviews(k.name, k.input)}
               <div class="kid" class:err={kr && !kr.ok}>
                 <button class="thead" onclick={() => (open[k.seq] = !open[k.seq])} aria-expanded={!!open[k.seq]}>
                   <span class="caret">{open[k.seq] ? '▾' : '▸'}</span>
                   <span class="tname">{toolLabel(k.name)}</span>
                   <span class="tsum mono">{summarizeInput(k.name, k.input)}</span>
-                  {#if ep}<span class="estat">{#if ep.added}<span class="add">+{ep.added}</span>{/if}{#if ep.removed}<span class="del">−{ep.removed}</span>{/if}</span>{/if}
+                  {#if eps.length}{@const added = eps.reduce((n, x) => n + x.added, 0)}{@const removed = eps.reduce((n, x) => n + x.removed, 0)}<span class="estat">{#if added}<span class="add">+{added}</span>{/if}{#if removed}<span class="del">−{removed}</span>{/if}</span>{/if}
                   <span class="tstat">{#if !kr}<span class="spin"></span>{:else if kr.ok}✓{:else}✗{/if}</span>
                 </button>
                 {#if open[k.seq]}
                   <div class="tbody">
-                    {#if ep}{@render editDiff(ep, kr && !kr.ok ? kr.summary : null)}
+                    {#if eps.length}{@render editDiffs(eps, kr && !kr.ok ? kr.summary : null)}
                     {:else}<pre class="code">{prettyJson(k.input)}</pre><pre class="code">{kr ? kr.summary : '(running…)'}</pre>{/if}
                   </div>
                 {/if}
@@ -316,10 +325,10 @@
         <button class="bgbtn" onclick={() => backgroundTask(task.id, u.tool_use_id)} title="Move to the background (⌃B ⌃B): the agent goes on and is told when it ends">bg</button>
       {/if}
       {#if open[u.seq]}
-        {@const ep = editPreview(u.name, u.input)}
+        {@const eps = editPreviews(u.name, u.input)}
         <div class="tbody">
-          {#if ep}
-            {@render editDiff(ep, b.result && !b.result.ok ? b.result.summary : null)}
+          {#if eps.length}
+            {@render editDiffs(eps, b.result && !b.result.ok ? b.result.summary : null)}
           {:else}
             <div class="lbl">Input</div>
             <pre class="code">{prettyJson(u.input)}</pre>
@@ -399,7 +408,13 @@
         {:else if plan !== null}
           <div class="md planbody">{@html renderMarkdown(plan)}</div>
         {:else}
-          <pre class="code">{permText(e.input)}</pre>
+          {@const eps = editPreviews(e.tool, e.input)}
+          {#if eps.length}
+            {@render editDiffs(eps, null)}
+            {#if reasonOf(e.input)}<div class="small dim">{reasonOf(e.input)}</div>{/if}
+          {:else}
+            <pre class="code">{permText(e.input)}</pre>
+          {/if}
         {/if}
         {#if live && ui.whoami.scope === 'mobile'}
           <p class="pnote">Approve on a desktop client.</p>

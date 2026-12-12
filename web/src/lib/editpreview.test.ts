@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editPreview, shortPath, subDigest, visibleKids } from './editpreview';
+import { editPreview, editPreviews, parseUnifiedDiff, shortPath, subDigest, visibleKids } from './editpreview';
 import type { TranscriptEntry } from './types';
 
 type ToolUse = Extract<TranscriptEntry, { type: 'tool_use' }>;
@@ -65,5 +65,47 @@ describe('visibleKids', () => {
     expect(visibleKids(k, false)).toEqual({ shown: [4, 5, 6, 7, 8, 9], hidden: 4 });
     expect(visibleKids(k, true).hidden).toBe(0);
     expect(visibleKids([1, 2], false)).toEqual({ shown: [1, 2], hidden: 0 });
+  });
+});
+
+// Shaped like a recorded Codex fileChange item (crates/orochi-harness/tests/fixtures/codex).
+const codexInput = {
+  file_path: '/w/notes.txt',
+  changes: [
+    { path: '/w/notes.txt', kind: { type: 'add' }, diff: 'note\nmore\n' },
+    { path: '/w/a.rs', kind: { type: 'update', move_path: null }, diff: '@@ -1,3 +1,3 @@\n ctx\n-old\n+new\n ctx\n@@ -9 +9,2 @@\n-x\n+y\n+z\n' },
+    { path: '/w/gone.rs', kind: { type: 'delete' }, diff: 'bye\n' },
+    { path: '/w/b.rs', kind: { type: 'update', move_path: '/w/c.rs' }, diff: '--- a/b.rs\n+++ b/c.rs\n@@ -1 +1 @@\n-1\n+2\n' },
+  ],
+};
+
+describe('editPreviews (Codex fileChange)', () => {
+  it('makes one preview per changed file', () => {
+    const ps = editPreviews('Edit', codexInput);
+    expect(ps.map((p) => [p.file, p.kind, p.added, p.removed])).toEqual([
+      ['/w/notes.txt', 'add', 2, 0],
+      ['/w/a.rs', 'edit', 3, 2],
+      ['/w/gone.rs', 'delete', 0, 1],
+      ['/w/b.rs', 'edit', 1, 1],
+    ]);
+    expect(ps[1].hunks).toEqual([
+      { del: ['old'], add: ['new'] },
+      { del: ['x'], add: ['y', 'z'] },
+    ]);
+    expect(ps[3].movedTo).toBe('/w/c.rs');
+  });
+  it('still gives Claude edits one preview, and nothing for other tools', () => {
+    expect(editPreviews('Edit', { file_path: '/a', old_string: 'a', new_string: 'b' })).toHaveLength(1);
+    expect(editPreviews('Bash', { command: 'ls' })).toEqual([]);
+    expect(editPreviews('Edit', { changes: [null, { kind: {} }] })).toEqual([]);
+  });
+  it('parses a diff without file headers', () => {
+    expect(parseUnifiedDiff('-a\n+b\n')).toEqual([{ del: ['a'], add: ['b'] }]);
+  });
+  it('counts every changed file in a digest', () => {
+    const u = use('Edit', codexInput);
+    const d = subDigest([u], new Map([[u.tool_use_id, res(u.tool_use_id, true)]]));
+    expect(d.files.map((f) => f.path)).toEqual(['/w/notes.txt', '/w/a.rs', '/w/gone.rs', '/w/b.rs']);
+    expect(d.other).toEqual([]);
   });
 });

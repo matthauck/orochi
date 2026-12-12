@@ -13,8 +13,10 @@ export interface EditHunk {
 
 export interface EditPreview {
   file: string;
-  /** `edit` (replace), `write` (whole file). */
-  kind: 'edit' | 'write';
+  /** `edit` (replace), `write` (whole file), `add` / `delete` (a file created or removed by Codex). */
+  kind: 'edit' | 'write' | 'add' | 'delete';
+  /** Codex renamed the file to this path. */
+  movedTo?: string;
   hunks: EditHunk[];
   added: number;
   removed: number;
@@ -27,6 +29,66 @@ const FILE_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 
 /** Whether the call changes a file (Edit, MultiEdit, Write, NotebookEdit). */
 export const isFileEdit = (name: string): boolean => FILE_TOOLS.has(name);
+
+/** Hunks of a unified diff (Codex's `fileChange` diffs): `-`/`+` runs, context and headers dropped. */
+export function parseUnifiedDiff(diff: string): EditHunk[] {
+  const hunks: EditHunk[] = [];
+  let cur: EditHunk | null = null;
+  let seenHunk = false;
+  const close = () => {
+    if (cur && (cur.del.length || cur.add.length)) hunks.push(cur);
+    cur = null;
+  };
+  for (const l of diff.split('\n')) {
+    if (l.startsWith('@@')) {
+      close();
+      seenHunk = true;
+    } else if (!seenHunk && /^(diff |index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l)) {
+      continue;
+    } else if (l.startsWith('+')) {
+      cur ??= { del: [], add: [] };
+      cur.add.push(l.slice(1));
+    } else if (l.startsWith('-')) {
+      if (cur && cur.add.length) close();
+      cur ??= { del: [], add: [] };
+      cur.del.push(l.slice(1));
+    } else {
+      close(); // context, or `\ No newline at end of file`
+    }
+  }
+  close();
+  return hunks;
+}
+
+const totals = (hunks: EditHunk[]) => ({ added: hunks.reduce((n, h) => n + h.add.length, 0), removed: hunks.reduce((n, h) => n + h.del.length, 0) });
+
+/** Codex's `Edit`: `changes: [{path, kind: {type: add|delete|update, move_path?}, diff}]`, one preview per file. */
+function codexPreviews(changes: unknown[]): EditPreview[] {
+  const out: EditPreview[] = [];
+  for (const c of changes) {
+    if (!c || typeof c !== 'object') continue;
+    const o = c as Record<string, unknown>;
+    if (typeof o.path !== 'string') continue;
+    const k = o.kind && typeof o.kind === 'object' ? (o.kind as Record<string, unknown>) : {};
+    const type = k.type === 'add' || k.type === 'delete' ? k.type : 'update';
+    const diff = typeof o.diff === 'string' ? o.diff : '';
+    // Added and deleted files carry their whole content; an update a unified diff.
+    const hunks = type === 'add' ? [{ del: [], add: lines(diff) }] : type === 'delete' ? [{ del: lines(diff), add: [] }] : parseUnifiedDiff(diff);
+    const movedTo = typeof k.move_path === 'string' && k.move_path ? k.move_path : undefined;
+    out.push({ file: o.path, kind: type === 'update' ? 'edit' : type, hunks, ...totals(hunks), ...(movedTo ? { movedTo } : {}) });
+  }
+  return out;
+}
+
+/** Every file diff a file-editing call makes: one for Claude's tools, one per changed file for Codex's `Edit`. */
+export function editPreviews(name: string, input: unknown): EditPreview[] {
+  if (name === 'Edit' && input && typeof input === 'object') {
+    const ch = (input as Record<string, unknown>).changes;
+    if (Array.isArray(ch)) return codexPreviews(ch);
+  }
+  const p = editPreview(name, input);
+  return p ? [p] : [];
+}
 
 /** The diff a file-editing call makes, or null for any other call (or an input of an unexpected shape). */
 export function editPreview(name: string, input: unknown): EditPreview | null {
@@ -55,9 +117,7 @@ export function editPreview(name: string, input: unknown): EditPreview | null {
   } else {
     return null;
   }
-  const added = hunks.reduce((n, h) => n + h.add.length, 0);
-  const removed = hunks.reduce((n, h) => n + h.del.length, 0);
-  return { file, kind, hunks, added, removed };
+  return { file, kind, hunks, ...totals(hunks) };
 }
 
 /** `src/lib/foo.ts` from `/Users/me/code/x/wt/01/src/lib/foo.ts`: the path inside the common root of `all`. */
@@ -106,17 +166,19 @@ export function subDigest(kids: readonly ToolUse[], results: ReadonlyMap<string,
   const byPath = new Map<string, FileTouch>();
   const counts = new Map<string, number>();
   for (const k of kids) {
-    const p = editPreview(k.name, k.input);
-    if (p) {
+    const ps = editPreviews(k.name, k.input);
+    if (ps.length) {
       const r = results.get(k.tool_use_id);
-      const t = byPath.get(p.file) ?? { path: p.file, short: '', edits: 0, added: 0, removed: 0, failed: false };
-      t.edits++;
-      if (r && !r.ok) t.failed = true;
-      else {
-        t.added += p.added;
-        t.removed += p.removed;
+      for (const p of ps) {
+        const t = byPath.get(p.file) ?? { path: p.file, short: '', edits: 0, added: 0, removed: 0, failed: false };
+        t.edits++;
+        if (r && !r.ok) t.failed = true;
+        else {
+          t.added += p.added;
+          t.removed += p.removed;
+        }
+        byPath.set(p.file, t);
       }
-      byPath.set(p.file, t);
       continue;
     }
     const g = GROUPS.find(([re]) => re.test(k.name));
