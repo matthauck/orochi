@@ -431,6 +431,32 @@ fn candidates_for(ev: &ForgeEvent, d: &PrDetail, role: PrRole, key: &PrKey) -> O
     }
 }
 
+impl AppState {
+    /// A notification about a PR that a (not archived) task works on goes to that task and
+    /// names it: the task is where I act on it. Other candidates pass through unchanged.
+    pub(crate) async fn route_to_task(&self, mut c: Candidate) -> Candidate {
+        let Some(Link::Pr(key)) = &c.link else {
+            return c;
+        };
+        let Ok(Some(tid)) = self.store.task_for_pr(key).await else {
+            return c;
+        };
+        let Ok(task) = self.store.get_task(&tid).await else {
+            return c;
+        };
+        if task.archived_at.is_some() {
+            return c;
+        }
+        let name = format!("{}/{}#{}", key.owner, key.repo, key.number);
+        if c.title.contains(&name) {
+            c.title = c.title.replace(&name, &task.title);
+            c.body = format!("{name}: {}", c.body);
+        }
+        c.link = Some(Link::Task(task.id));
+        c
+    }
+}
+
 /// Registered repo that `owner/repo` on `forge_host` refers to.
 fn repo_for(repos: &[Repo], forge_host: Option<&str>, owner: &str, name: &str) -> Option<RepoId> {
     let want = format!("{owner}/{name}").to_ascii_lowercase();
@@ -1478,7 +1504,7 @@ impl AppState {
                     if hub.wants(NotifyKind::TeamReviewRequested) {
                         announced.insert(key.clone());
                     }
-                    hub.submit(Candidate {
+                    let c = Candidate {
                         kind: NotifyKind::TeamReviewRequested,
                         key: format!("trr:{key}"),
                         title: format!(
@@ -1487,7 +1513,8 @@ impl AppState {
                         ),
                         body: format!("{} by @{}", d.title, d.author),
                         link: Some(Link::Pr(key.clone())),
-                    });
+                    };
+                    hub.submit(self.route_to_task(c).await);
                 }
             }
             for ev in &evs {
@@ -1511,7 +1538,7 @@ impl AppState {
                     if hub.wants(c.kind) {
                         announced.insert(key.clone());
                     }
-                    hub.submit(c);
+                    hub.submit(self.route_to_task(c).await);
                 }
             }
         }
@@ -1587,13 +1614,14 @@ impl AppState {
                 InboxGroup::TeamReviewRequests => "Team review requested",
                 _ => "New in your inbox",
             };
-            hub.submit(Candidate {
+            let c = Candidate {
                 kind: NotifyKind::NewInboxPr,
                 key: format!("inbox:{key}"),
                 title: format!("{why}: {}/{}#{}", key.owner, key.repo, key.number),
                 body: format!("{} by @{}", d.title, d.author),
                 link: Some(Link::Pr(key.clone())),
-            });
+            };
+            hub.submit(self.route_to_task(c).await);
         }
         Ok(())
     }

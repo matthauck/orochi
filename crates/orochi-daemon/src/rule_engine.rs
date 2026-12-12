@@ -677,13 +677,15 @@ impl AppState {
                 let body = rules::render(body, &vars);
                 match self.notifier() {
                     Some(hub) => {
-                        hub.submit(crate::notify::Candidate {
+                        let c = crate::notify::Candidate {
                             kind: crate::notify::NotifyKind::Rule,
                             key: format!("rule:{}:{}", r.name, dedupe_key(&r.name, n)),
                             title,
                             body,
                             link: Some(crate::notify::Link::Pr(n.key.clone())),
-                        });
+                        };
+                        // To the task working on the PR, if any.
+                        hub.submit(self.route_to_task(c).await);
                         fired(None, "notification queued".into())
                     }
                     None => fired(None, "no notifier configured".into()),

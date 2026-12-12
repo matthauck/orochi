@@ -211,11 +211,17 @@ impl AppState {
         if waited_ms > 50 {
             tracing::info!(repo = %repo.name, waited_ms, "acquire-slot: waited for queue_lock");
         }
-        let leased = match owner {
-            SlotOwner::Task(t) => self.store.lease_free_slot(&repo.id, &t.id).await?,
-            SlotOwner::External(o) => self.store.lease_free_slot_external(&repo.id, o).await?,
-        };
-        if let Some(slot) = leased {
+        // A free slot whose folder was deleted from disk is forgotten; lease the next one
+        // (bounded, in case forgetting one fails and the store hands it out again).
+        for _ in 0..16 {
+            let leased = match owner {
+                SlotOwner::Task(t) => self.store.lease_free_slot(&repo.id, &t.id).await?,
+                SlotOwner::External(o) => self.store.lease_free_slot_external(&repo.id, o).await?,
+            };
+            let Some(slot) = leased else { break };
+            if self.forget_if_gone(repo, &slot).await {
+                continue;
+            }
             self.install_clone_hooks(repo, &slot.path);
             return Ok(slot);
         }

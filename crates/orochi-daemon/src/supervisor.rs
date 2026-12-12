@@ -377,6 +377,49 @@ impl AppState {
     }
 
     /// Make sure the task has a live session process, resuming it if it was reaped/stopped.
+    /// The task's worktree was deleted from disk: nothing in it can be saved, but its branch
+    /// lives in the repo. Forget the slot and start over like an unarchived task: a fresh
+    /// session (Claude cannot resume in another directory) that [`Self::ensure_session`] puts
+    /// on a new worktree of that branch with a recap. An idle process still sitting in the
+    /// deleted folder goes first; a running turn is left to finish.
+    async fn recover_gone_worktree(self: &Arc<Self>, task_id: &TaskId) -> ApiResult<()> {
+        let Some(slot) = self.store.slot_for_task(task_id).await? else {
+            return Ok(());
+        };
+        if orochi_git::is_worktree_root(&slot.path).await {
+            return Ok(());
+        }
+        let task = self.store.get_task(task_id).await?;
+        if let Some(h) = self.session_handle(task_id) {
+            if h.running() {
+                return Ok(());
+            }
+            self.shutdown_session(&h, ExitMode::Reap).await;
+        }
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        if !self.forget_if_gone(&repo, &slot).await {
+            return Ok(());
+        }
+        let harness = self.harness_name_for(&task).await;
+        let session = self.store.create_session(task_id, &harness).await?;
+        let what = match task.branch.as_deref() {
+            Some(b) => format!("setting up a new one on branch {b}"),
+            None => "continuing in the main checkout".to_string(),
+        };
+        self.system_note(
+            task_id,
+            Some(&session.id),
+            SystemLevel::Warning,
+            format!(
+                "worktree {} was deleted from disk (uncommitted changes in it are gone); {what}",
+                slot.name
+            ),
+        )
+        .await;
+        self.emit_task_updated_quiet(task_id).await;
+        Ok(())
+    }
+
     pub(crate) async fn ensure_session(
         self: &Arc<Self>,
         task_id: &TaskId,
@@ -384,6 +427,7 @@ impl AppState {
         // A task still starting up gets its first prompt from that start, not from a second
         // session spawned here; wait before taking the spawn lock (startup needs it).
         self.wait_activation(task_id).await;
+        self.recover_gone_worktree(task_id).await?;
         let _g = self.spawn_lock.lock().await;
         if let Some(h) = self.session_handle(task_id) {
             return Ok(h);
@@ -528,6 +572,17 @@ impl AppState {
         lock(&self.overage_consent).remove(task_id)
     }
 
+    /// A message was written to the agent while it may be held in a `ci_status` wait: release
+    /// the wait, and make a repeat call return at once until the agent has moved on (see
+    /// `AppState::ci_released`). No-op when it is not waiting.
+    pub(crate) fn release_ci_wait(&self, task_id: &TaskId) {
+        let Some(n) = lock(&self.ci_waits).get(task_id).cloned() else {
+            return;
+        };
+        lock(&self.ci_released).insert(task_id.clone());
+        n.notify_one();
+    }
+
     /// A message orochi sends on its own (a rule firing), not one a user typed. Like a review
     /// comment it is steered into a running turn (and releases a `ci_status` wait), so an
     /// agent hears about a new review or CI result while it is still working. While the daemon
@@ -604,8 +659,8 @@ impl AppState {
                 hold_for_drain,
             )
             .await;
-        if let (Ok(_), Some(n)) = (&out, ci_wait) {
-            n.notify_one();
+        if let (Ok(_), Some(_)) = (&out, ci_wait) {
+            self.release_ci_wait(task_id);
         }
         if out.is_ok() {
             for id in &questions {
@@ -1089,6 +1144,10 @@ impl AppState {
         } else {
             Err(ApiError::Conflict("session is shutting down".into()))
         };
+        if result.is_ok() {
+            // Written to the agent: like a steered send, it releases a `ci_status` wait.
+            self.release_ci_wait(task_id);
+        }
         if let Err(e) = result {
             // Never written: hand it back to the user rather than losing it.
             self.withdraw_entries(task_id, vec![(seq, text)], WithdrawReason::Withdraw)
@@ -2070,6 +2129,10 @@ impl Runner {
             } => {
                 // A subagent's own call is appended without closing the main stream's text.
                 if parent.is_none() {
+                    // Any other tool means the agent moved on after a released CI wait.
+                    if !name.ends_with(crate::mcp::CI_STATUS_TOOL) {
+                        lock(&self.state.ci_released).remove(self.tid());
+                    }
                     self.resume_unprompted_turn().await;
                     self.flush(true).await;
                     // More work follows: the text so far is not the final reply.
@@ -2416,6 +2479,7 @@ impl Runner {
             self.state.store.set_waiting_on(&tid, None);
             n.notify_one();
         }
+        lock(&self.state.ci_released).remove(&tid);
         // Foreground subagents cannot outlive their turn (an interrupt ends them without a
         // notification); background work keeps going.
         if self

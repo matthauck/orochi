@@ -10,7 +10,7 @@ import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, redeemLoginCode, setToken, type Api, type BranchChoice } from './api';
 import type { DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
-import { wantsArchived, applyCollapsed, buildSections, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
+import { wantsArchived, applyCollapsed, collapseSubtasks, buildSections, TASK_SORTS, TASK_SORT_LABEL, type TaskSort, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { withMockLatency } from './mocklatency';
 import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
@@ -114,10 +114,14 @@ export const ui = $state({
   snooze: { open: false, target: null as null | { kind: 'task'; id: string } | { kind: 'pr'; ref: PrRef } },
   ignoring: [] as IgnoringEntry[],
   /** PR rows order in the inbox and PRs views. */
+  /** Tasks list order; `created` keeps rows in place while agents work. */
+  taskSort: ((): TaskSort => { const v = lsGet('orochi.taskSort'); return TASK_SORTS.includes(v as TaskSort) ? (v as TaskSort) : 'created'; })(),
   prSort: ((): PrSort => { const v = lsGet('orochi.prSort'); return PR_SORTS.includes(v as PrSort) ? (v as PrSort) : 'default'; })(),
   /** PRs view: order by a table column (null = role sections + `prSort`). */
   prColSort: null as PrColSort | null,
   /** PRs view: ids of collapsed sections (remembered per browser). */
+  /** Tasks whose subtasks are folded away in the Tasks list (per device). */
+  collapsedTasks: ((): string[] => { try { const v = JSON.parse(lsGet('orochi.collapsedTasks') ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } })(),
   collapsedSecs: ((): string[] => { try { const v = JSON.parse(lsGet('orochi.prCollapsed') ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } })(),
   /** Inbox: ids of collapsed team sections (`teammates` / `others`), remembered per browser. */
   inboxCollapsed: parseCollapsed(lsGet('orochi.inboxCollapsed')),
@@ -659,7 +663,7 @@ export function saveToken(t: string) {
 // ---------- derived helpers ----------
 export function sections(mode: ListMode = ui.listMode): Section[] {
   return buildSections(mode, store.tasks, store.inbox, store.repos, ui.filter, false, {
-    prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, now: ui.now, sort: ui.prSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
+    prs: store.prs, showSnoozed: ui.showSnoozed, showArchived: ui.showArchived, ignoring: ui.ignoring, now: ui.now, sort: ui.prSort, taskSort: ui.taskSort, colSort: ui.listMode === 'prs' ? ui.prColSort : null,
     groupByRepo: isGrouped(mode),
     me: Object.fromEntries(store.forge.map((f) => [f.id, f.me])),
   });
@@ -679,7 +683,9 @@ export function toggleGroupByRepo() {
 export const collapseActive = (): boolean =>
   !ui.filter.trim() && ((ui.listMode === 'prs' && ((ui.prTable && !ui.prColSort) || ui.groupRepo.prs)) || ui.listMode === 'tasks');
 export function visibleSections(): Section[] {
-  const s = sections();
+  // Folded subtasks stay visible while filtering, so a match is never hidden.
+  const all = sections();
+  const s = ui.listMode === 'tasks' && !ui.filter.trim() ? collapseSubtasks(all, ui.collapsedTasks) : all;
   if (inboxCollapseActive()) return applyCollapsed(s, ui.inboxCollapsed.filter((x) => INBOX_COLLAPSIBLE.includes(x)));
   return collapseActive() ? applyCollapsed(s, ui.collapsedSecs) : s;
 }
@@ -698,6 +704,15 @@ export function toggleSection(id: string) {
   }
   ui.collapsedSecs = toggleCollapsed(ui.collapsedSecs, id);
   lsSet('orochi.prCollapsed', JSON.stringify(ui.collapsedSecs));
+}
+/** Is `taskId`'s row folding its subtasks away? */
+export const subtasksFolded = (taskId: string): boolean => ui.collapsedTasks.includes(taskId);
+/** Fold or unfold the subtasks under a task's row in the Tasks list. */
+export function toggleSubtasks(taskId: string) {
+  // Forget tasks that are gone, so the stored list does not grow forever.
+  const known = ui.collapsedTasks.filter((id) => store.tasks[id]);
+  ui.collapsedTasks = toggleCollapsed(known, taskId);
+  lsSet('orochi.collapsedTasks', JSON.stringify(ui.collapsedTasks));
 }
 /** Collapse or expand the section the cursor row is in. */
 export function toggleCursorSection() {
@@ -794,6 +809,12 @@ export function setPrSort(v: PrSort) {
   resetCursor();
   lsSet('orochi.prSort', v);
   toast(`PR order: ${PR_SORT_LABEL[v]}`);
+}
+export function setTaskSort(v: TaskSort) {
+  ui.taskSort = v;
+  resetCursor();
+  lsSet('orochi.taskSort', v);
+  toast(`Task order: ${TASK_SORT_LABEL[v]}`);
 }
 /** PR table header click: Updated uses the PrSort modes; other columns toggle asc / desc / off. */
 export function sortTableBy(col: PrCol | 'updated') {

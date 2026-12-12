@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleGroupByRepo, toggleShowArchived, ui, ensureArchivedTasks, archiveTask, finishing, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
+    toggleGroupByRepo, toggleShowArchived, toggleSubtasks, setTaskSort, subtasksFolded, ui, ensureArchivedTasks, archiveTask, finishing, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
     setTaskParent,
   } from '../lib/app.svelte';
   import { canDropTask } from '../lib/taskdrag';
@@ -10,7 +10,7 @@
   import { swipeRow } from '../lib/swipe';
   import { relTime } from '../lib/format';
   import { inboxEmptyState } from '../lib/inboxempty';
-  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, parseFilter, rowTitle, setTerm, TASK_IS_VALUES, trackSeenRows, emptySeenRows, wantsArchived, type ListMode } from '../lib/lists';
+  import { activeHost, draftMode, INBOX_COLLAPSIBLE, PR_SORT_LABEL, PR_SORTS, TASK_SORT_LABEL, TASK_SORTS, parseFilter, rowTitle, setTerm, TASK_IS_VALUES, trackSeenRows, emptySeenRows, wantsArchived, type ListMode } from '../lib/lists';
   import { applySuggestion, suggestData, suggestFilter, type Suggestion } from '../lib/filtersuggest';
   import { indexForKey, isOpenRow, openTarget } from '../lib/nav';
   import { isQuestionTool } from '../lib/questions';
@@ -160,7 +160,7 @@
   // never one that was re-keyed, flapped out and back, or merely hidden by a filter (lists.ts).
   let seen = emptySeenRows();
   const viewSig = $derived(
-    JSON.stringify([ui.listMode, ui.filter.trim(), ui.prSort, ui.prColSort, ui.showSnoozed, ui.showArchived, ui.groupRepo, ui.collapsedSecs, ui.inboxCollapsed]),
+    JSON.stringify([ui.listMode, ui.filter.trim(), ui.prSort, ui.taskSort, ui.prColSort, ui.showSnoozed, ui.showArchived, ui.groupRepo, ui.collapsedSecs, ui.inboxCollapsed]),
   );
   $effect(() => {
     const rows = flat;
@@ -268,7 +268,7 @@
     ui.filter = h ? `${rest} host:${h}`.trim() : rest;
   }
   const SORT_SHORT: Record<string, string> = { default: 'Smart', newest: 'Newest', oldest: 'Oldest' };
-  const menuDirty = $derived(prMode ? ui.showSnoozed || ui.prSort !== 'default' : ui.showArchived);
+  const menuDirty = $derived(prMode ? ui.showSnoozed || ui.prSort !== 'default' : ui.showArchived || ui.taskSort !== 'created');
   function moreInPalette() {
     closeMenu();
     openPalette('all', 'view:');
@@ -419,6 +419,13 @@
             <label class="mi"><input type="checkbox" checked={ui.showArchived} onchange={toggleShowArchived} /> Show archived tasks</label>
             {#if ui.listMode === 'tasks'}
               <label class="mi"><input type="checkbox" checked={ui.groupRepo.tasks} onchange={toggleGroupByRepo} /> Group by repo</label>
+              <div class="opt" role="group" aria-label="Order"><span class="olbl">Order</span>
+                <span class="seg">
+                  {#each TASK_SORTS as o}
+                    <button class="sb" class:on={ui.taskSort === o} aria-pressed={ui.taskSort === o} title={TASK_SORT_LABEL[o]} onclick={() => setTaskSort(o)}>{o === 'created' ? 'Created' : 'Activity'}</button>
+                  {/each}
+                </span>
+              </div>
             {/if}
             <label class="mi"><input type="checkbox" checked={subTree.done} onchange={() => setSubTreeDone(!subTree.done)} /> Show finished subagents</label>
           {/if}
@@ -514,6 +521,7 @@
           <span class="l1">
             {#if p?.unseen}<span class="dot" title="unseen activity"></span>{/if}
             <span class="title" class:unseen={p?.unseen} title={it.task?.title ?? it.inbox?.title ?? ''}>{rowTitle(it)}</span>
+            {#if tid && it.kids && subtasksFolded(tid)}<span class="folded" title="{it.kids} subtask{it.kids === 1 ? '' : 's'} folded away">+{it.kids}</span>{/if}
             {#if p?.draft || it.inbox?.draft}<span class="draftb" title="Draft pull request">Draft</span>{/if}
             {#if tid && finishing[tid]}<span class="age">archiving…</span>{:else}<span class="age" title={it.since ?? ''}>{ageOf(it.since)}</span>{/if}
           </span>
@@ -526,6 +534,11 @@
             {#if sess}<span class="sess {sess.tone}" title="Session on this PR: {sess.title}"><i class:live={sess.live}></i>{sess.text}</span>{/if}
           </span>
         </button>
+        {#if tid && it.kids}
+          {@const folded = subtasksFolded(tid)}
+          <button class="disc fold" class:on={!folded} aria-expanded={!folded} onclick={() => toggleSubtasks(tid)}
+            title={folded ? 'Show subtasks' : 'Hide subtasks'} aria-label={folded ? `Show subtasks of ${it.task?.title ?? ''}` : `Hide subtasks of ${it.task?.title ?? ''}`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg></button>
+        {/if}
         {#if subs}
           <button class="disc" class:on={subsOpen} aria-expanded={subsOpen} onclick={() => toggleSubTree(subs)}
             title={subsOpen ? 'Hide subagents' : 'Show subagents'} aria-label={subsOpen ? `Hide subagents of ${subs.title}` : `Show subagents of ${subs.title}`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg></button>
@@ -634,6 +647,9 @@
   .disc:hover { color: var(--accent); background: var(--ctl); }
   .disc svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--ease); }
   .disc.on svg { transform: rotate(90deg); }
+  /* Subtask fold: the first line (the subagent disclosure sits on the second). */
+  .disc.fold { top: 6px; }
+  .folded { flex: none; font-size: var(--fs-xs); color: var(--fg-faint); background: var(--ctl); border-radius: var(--r-pill); padding: 0 6px; font-variant-numeric: tabular-nums; }
   .row::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: transparent; }
   .row:hover { background: var(--ctl); }
   .row.open { background: var(--bg-sel); }

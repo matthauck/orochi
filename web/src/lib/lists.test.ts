@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCollapsed, buildSections, flatItems, parseCollapsed, sectionOfKey, teamSections, toggleCollapsed } from './lists';
+import { applyCollapsed, buildSections, collapseSubtasks, flatItems, parseCollapsed, sectionOfKey, teamSections, toggleCollapsed } from './lists';
 import type { TaskView } from './types';
 
 const task = (id: string, done: boolean) =>
@@ -19,7 +19,7 @@ describe('buildSections legacy showDone flag', () => {
 
 describe('task groups', () => {
   const kid = (id: string, parent: string | null, updated: string) =>
-    ({ ...task(id, false), parent_id: parent, updated_at: updated }) as TaskView;
+    ({ ...task(id, false), parent_id: parent, updated_at: updated, created_at: updated }) as TaskView;
   const rows = (s: ReturnType<typeof buildSections>) => flatItems(s).map((i) => `${i.taskId}:${i.depth ?? 0}`);
   it('lists children right under their parent, at any depth', () => {
     const ts = {
@@ -38,6 +38,29 @@ describe('task groups', () => {
   it('a filter that hides the parent leaves the matching child at the top', () => {
     const ts = { p: kid('p', null, '1'), cat: kid('cat', 'p', '2') };
     expect(rows(buildSections('tasks', ts, [], [], 'cat'))).toEqual(['cat:0']);
+  });
+  it('counts nested rows and folds them under a collapsed task', () => {
+    const ts = {
+      p: kid('p', null, '1'),
+      c1: kid('c1', 'p', '5'),
+      c2: kid('c2', 'p', '3'),
+      g: kid('g', 'c2', '9'),
+      x: kid('x', null, '4'),
+    };
+    const s = buildSections('tasks', ts, [], []);
+    expect(flatItems(s).map((i) => `${i.taskId}:${i.kids ?? 0}`)).toEqual(['x:0', 'p:3', 'c1:0', 'c2:1', 'g:0']);
+    expect(rows(collapseSubtasks(s, ['p']))).toEqual(['x:0', 'p:0']);
+    expect(rows(collapseSubtasks(s, ['c2']))).toEqual(['x:0', 'p:0', 'c1:1', 'c2:1']);
+    // A task without subtasks hides nothing.
+    expect(rows(collapseSubtasks(s, ['x', 'c1']))).toEqual(rows(s));
+  });
+  it('orders by creation by default, by activity on request', () => {
+    const ts = {
+      old: { ...kid('old', null, '1'), updated_at: '9' } as TaskView,
+      new: { ...kid('new', null, '5'), updated_at: '5' } as TaskView,
+    };
+    expect(rows(buildSections('tasks', ts, [], []))).toEqual(['new:0', 'old:0']);
+    expect(rows(buildSections('tasks', ts, [], [], '', false, { taskSort: 'activity' }))).toEqual(['old:0', 'new:0']);
   });
   it('lists each task of a cycle once', () => {
     const ts = { a: kid('a', 'b', '1'), b: kid('b', 'a', '2') };

@@ -23,6 +23,8 @@ export interface ListItem {
   since: string | null;
   /** Tasks list: how deep the row sits under a parent task listed above it (0 or absent = top). */
   depth?: number;
+  /** Tasks list: how many task rows are nested under this one (at any depth), when any. */
+  kids?: number;
 }
 export interface Section {
   id: string;
@@ -69,6 +71,12 @@ export function compareInbox(group: InboxGroup, a: InboxItem, b: InboxItem): num
 }
 
 const byUpdated = (a: TaskView, b: TaskView) => (a.updated_at < b.updated_at ? 1 : -1);
+const byCreated = (a: TaskView, b: TaskView) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : a.id < b.id ? 1 : -1);
+
+/** Order of the Tasks list: newest created first (rows stay put while agents work), or most recent activity first. */
+export type TaskSort = 'created' | 'activity';
+export const TASK_SORTS: TaskSort[] = ['created', 'activity'];
+export const TASK_SORT_LABEL: Record<TaskSort, string> = { created: 'newest first', activity: 'recent activity' };
 
 function taskItem(t: TaskView): ListItem {
   return { key: `t:${t.id}`, taskId: t.id, task: t, inbox: null, pr: null, prView: null, since: t.waiting_since };
@@ -86,6 +94,8 @@ export interface ListExtras {
   showArchived?: boolean;
   /** Sort of PR rows (inbox and PRs view). */
   sort?: PrSort;
+  /** Tasks list order (default `created`). */
+  taskSort?: TaskSort;
   /** PRs view only: order by a table column instead of the role sections (one flat section). */
   colSort?: PrColSort | null;
   /** Tasks and PRs lists: one section per repo instead of the default sections. */
@@ -413,7 +423,7 @@ export function buildSections(
       },
     ];
   } else {
-    const sorted = all.sort(byUpdated);
+    const sorted = all.sort(extra.taskSort === 'activity' ? byUpdated : byCreated);
     // A child task goes in its top-most listed ancestor's section, so a group stays together.
     const byId = new Map(all.map((t) => [t.id, t]));
     const rootOf = (t: TaskView) => {
@@ -488,7 +498,31 @@ export function nestTasks(rows: ListItem[]): ListItem[] {
   tops.forEach((r) => walk(r, 0));
   // A cycle (the daemon refuses them) would leave rows unplaced: list them at the top.
   for (const r of rows) if (r.taskId && !placed.has(r.taskId)) walk(r, 0);
+  // Count each row's nested rows (the ones right after it, deeper than it).
+  for (let i = 0; i < out.length; i++) {
+    const d = out[i].depth ?? 0;
+    let j = i + 1;
+    while (j < out.length && (out[j].depth ?? 0) > d) j++;
+    if (j > i + 1) out[i] = { ...out[i], kids: j - i - 1 };
+  }
   return out;
+}
+
+/** Task rows with the rows nested under a collapsed task (ids in `collapsed`) left out. */
+export function collapseSubtasks(sections: Section[], collapsed: readonly string[]): Section[] {
+  if (!collapsed.length) return sections;
+  const set = new Set(collapsed);
+  return sections.map((s) => {
+    const items: ListItem[] = [];
+    let hideBelow: number | null = null;
+    for (const it of s.items) {
+      const d = it.depth ?? 0;
+      if (hideBelow !== null && d > hideBelow) continue;
+      hideBelow = it.kids && it.taskId && set.has(it.taskId) ? d : null;
+      items.push(it);
+    }
+    return items.length === s.items.length ? s : { ...s, items };
+  });
 }
 
 /** Regroup the rows of `sections` (order kept) into one section per repo, sorted by name; tasks of unknown repos go last in "Other". */
