@@ -1,5 +1,6 @@
 //! Codex app-server messages -> [`HarnessEvent`]s. Pure: no IO, so fixtures replay in tests.
 
+use super::cmdpolicy::{asks_for_escalation, CommandPolicy, Verdict};
 use super::protect::Protected;
 use crate::types::{result_summary, HarnessEvent, PermissionReply};
 use orochi_core::{Decision, LimitWindow, PlanLimits, Usage};
@@ -102,6 +103,8 @@ pub struct Translator {
     error_in_turn: bool,
     /// Files orochi acts on: an edit touching one is refused without asking.
     protected: Protected,
+    /// Commands answered without asking (read-only, the user's `Bash` allow/deny rules).
+    commands: Option<CommandPolicy>,
     /// Approvals Codex is waiting on, by JSON-RPC request id.
     approvals: HashMap<String, PermissionReply>,
 }
@@ -110,6 +113,7 @@ impl Translator {
     pub fn new(cwd: PathBuf, auto_accept_edits: bool, turns: Arc<Mutex<TurnState>>) -> Self {
         Self {
             protected: Protected::default(),
+            commands: None,
             approvals: HashMap::new(),
             cwd,
             auto_accept_edits,
@@ -126,6 +130,13 @@ impl Translator {
     /// Refuse `fileChange` approvals for these paths (see [`Protected`]).
     pub fn with_protected(mut self, protected: Protected) -> Self {
         self.protected = protected;
+        self
+    }
+
+    /// Answer command approvals that are read-only or covered by the user's rules (see
+    /// [`CommandPolicy`]) without asking.
+    pub fn with_command_policy(mut self, policy: CommandPolicy) -> Self {
+        self.commands = Some(policy);
         self
     }
 
@@ -154,6 +165,32 @@ impl Translator {
     fn request(&mut self, id: Value, method: &str, p: &Value) -> Vec<Out> {
         match method {
             "item/commandExecution/requestApproval" => {
+                if let Some(policy) = &self.commands {
+                    // A sandbox-escalation request is always the user's call.
+                    if let (false, Some(cmd)) = (asks_for_escalation(p), p["command"].as_str()) {
+                        let cwd = p["cwd"]
+                            .as_str()
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| self.cur_cwd());
+                        match policy.evaluate(cmd, &cwd) {
+                            Verdict::Allow(why) => {
+                                tracing::debug!(%why, "auto-approved a codex command");
+                                return vec![Out::Respond {
+                                    id,
+                                    result: ApprovalKind::Command.response(Decision::Allow),
+                                }];
+                            }
+                            Verdict::Deny(rule) => {
+                                tracing::warn!(%rule, command = cmd, "declined a codex command: matches a deny rule");
+                                return vec![Out::Respond {
+                                    id,
+                                    result: ApprovalKind::Command.response(Decision::Deny),
+                                }];
+                            }
+                            Verdict::Prompt => {}
+                        }
+                    }
+                }
                 let input = json!({
                     "command": display_command(&p["command"], &p["commandActions"]),
                     "cwd": p["cwd"],

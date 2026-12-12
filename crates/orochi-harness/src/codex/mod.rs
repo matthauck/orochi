@@ -2,10 +2,12 @@
 //! See `CODEX_PROTOCOL.md`.
 
 pub mod auth;
+pub mod cmdpolicy;
 mod models;
 mod parse;
 mod perm;
 pub mod protect;
+pub mod readonly;
 
 pub use models::{list_models, CodexModel};
 pub use parse::{rate_limits, tool_result, tool_use, ApprovalKind, Out, Translator, TurnState};
@@ -118,6 +120,9 @@ pub struct CodexConfig {
     /// files, the database, the config. Enforced by the permission profile (the sandbox), so
     /// unlike claude's tool rules it also holds for shell commands.
     pub protected_paths: Vec<String>,
+    /// Claude's config dir whose `settings.json` `Bash` rules auto-approve commands (default
+    /// `$CLAUDE_CONFIG_DIR`, else `~/.claude`). Tests inject a temp dir.
+    pub claude_config_dir: Option<PathBuf>,
     /// Commands may use the network (except in an untrusted checkout).
     pub network: bool,
     /// Extra arguments after `app-server`.
@@ -139,6 +144,7 @@ impl CodexConfig {
             runtime_dir: std::env::temp_dir().join("orochi-harness"),
             protected_paths: Vec::new(),
             network: false,
+            claude_config_dir: None,
             extra_args: Vec::new(),
             shutdown_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(60),
@@ -222,6 +228,29 @@ impl CodexAdapter {
     /// With protected paths the sandbox comes from a permission profile in the thread
     /// `config` and the `sandbox` field is left out: Codex ignores profiles when it is set.
     /// An untrusted workspace is marked untrusted so Codex loads none of its own config.
+    /// The event translator for a session, with its protected paths and, in `manual` /
+    /// `acceptEdits`, the command auto-approval policy.
+    fn translator(
+        &self,
+        spec: &SessionSpec,
+        profile: &PermissionProfile,
+        turns: Arc<Mutex<TurnState>>,
+    ) -> Translator {
+        let mut tr = Translator::new(spec.cwd.clone(), profile.auto_accept_edits, turns)
+            .with_protected(self.protected(spec));
+        if profile.auto_commands {
+            tr = tr.with_command_policy(cmdpolicy::CommandPolicy {
+                user_dir: self
+                    .cfg
+                    .claude_config_dir
+                    .clone()
+                    .unwrap_or_else(|| crate::tmux::transcript::claude_config_dir(&spec.env)),
+                trusted: !spec.untrusted_workspace,
+            });
+        }
+        tr
+    }
+
     pub fn thread_params(&self, spec: &SessionSpec, profile: &PermissionProfile) -> Value {
         let mut config = match self.cfg.thread_config(spec) {
             Value::Object(m) => m,
@@ -349,8 +378,7 @@ impl CodexAdapter {
         let monitor = tokio::spawn(monitor(
             child,
             stdout,
-            Translator::new(spec.cwd.clone(), profile.auto_accept_edits, turns.clone())
-                .with_protected(self.protected(&spec)),
+            self.translator(&spec, &profile, turns.clone()),
             tx.clone(),
             wtx.clone(),
             pending.clone(),
