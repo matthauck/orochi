@@ -5523,10 +5523,15 @@ async fn interrupt_keeping_queued_messages_delivers_them_next() {
     .await;
     assert_eq!(fake.interrupts(), 1);
     assert_eq!(fake.sent()[1], "two\n\nthree");
-    let users = transcript_users(&e, &tid).await;
-    for u in &users[1..] {
+    // The harness records the text inside `send`; the daemon clears `queued` just after it
+    // returns, so wait for that rather than asserting right behind `sent()`.
+    wait_for("held messages marked delivered", || async {
+        let users = transcript_users(&e, &tid).await;
+        users.len() == 3 && users[1..].iter().all(|u| u["queued"] == false)
+    })
+    .await;
+    for u in &transcript_users(&e, &tid).await[1..] {
         assert!(u.get("withdrawn").is_none(), "{u}");
-        assert_eq!(u["queued"], false);
     }
 }
 
