@@ -40,7 +40,9 @@ cargo fmt --all
 cd web && npm run check && npm test && npm run build   # when web/ changed
 ```
 
-CI (`.github/workflows`) runs all of these on every PR; the `Service` and `Web` jobs must be green to merge. After pushing a PR branch, call the orochi `ci_status` tool and do not watch CI yourself (no `gh run watch`). If a check fails, fix it on the branch and push again, even when the failure looks unrelated, since `main` stays red for everyone until someone does. Opening and updating this repo's own PRs is the one use of GitHub the rule below allows; it still applies to every other repo.
+CI (`.github/workflows`) runs all of these on every PR; the `Service` and `Web` jobs must be green to merge. CodeQL also runs, but it is slow and does not gate merging. After pushing a PR branch, call the orochi `ci_status` tool with `expect_checks: ["Service", "Web"]` (so it does not wait for CodeQL) and do not watch CI yourself (no `gh run watch`, no `gh pr checks --watch`). If a check fails, fix it on the branch and push again, even when the failure looks unrelated, since `main` stays red for everyone until someone does.
+
+This repo's own PRs are the one use of GitHub the rule below allows: opening, updating and merging them, and reading them with `gh` (`gh pr view`, `gh pr checks`, `gh run view --log-failed` for a failing check's log, as `ci_status` suggests). The rule still applies to every other repo.
 
 ## Hard rule: live GitHub
 

@@ -2546,6 +2546,53 @@ async fn pr_pushed_under_another_branch_name_is_linked_by_its_head_commit() {
     assert_eq!(task_pr(&e, &tid).await, 8);
 }
 
+/// The agent landed one PR and opened a second from another branch in the same turn: the link
+/// (made at turn end) still names the first, but ci_status follows the branch and answers for
+/// the PR just pushed.
+#[tokio::test]
+async fn ci_status_follows_the_branch_to_a_second_pr_in_the_same_turn() {
+    let e = setup_with(FakeHarness::scripted(vec![waiting_turn(vec![])])).await;
+    let (tid, slot) = started_task(&e).await;
+    let store = &e.state.store;
+    let task = orochi_core::TaskId(tid.clone());
+    let session = store.latest_session_for_task(&task).await.unwrap().unwrap();
+    let pr = |n: u64, branch: &str, state| {
+        git(&slot, &["switch", "-q", "-c", branch]);
+        std::fs::write(slot.join(format!("{branch}.txt")), "work").unwrap();
+        git(&slot, &["add", "-A"]);
+        git(&slot, &["commit", "-q", "-m", branch]);
+        git(&slot, &["push", "-q", "origin", branch]);
+        let mut d = sample_pr(PrRef::new("origin", "proj", n), "me", Utc::now());
+        d.head_ref = branch.into();
+        d.head_sha = git(&slot, &["rev-parse", "HEAD"]);
+        d.state = state;
+        e.forge.set_pr(d);
+    };
+    pr(7, "first", orochi_forge::PrState::Merged);
+    e.poll().await;
+    store
+        .update_task(
+            &task,
+            &orochi_store::TaskPatch {
+                pr_number: Some(Some(7)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    pr(8, "second", orochi_forge::PrState::Open);
+    e.poll().await;
+    let (st, v) = e
+        .post(
+            "/internal/ci-status",
+            json!({"session_id": session.id, "wait_secs": 0}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["pr"], "origin/proj#8", "{v}");
+    assert_eq!(task_pr(&e, &tid).await, 8);
+}
+
 #[tokio::test]
 async fn ci_status_names_a_missing_forge_instead_of_waiting() {
     let e = setup().await;
