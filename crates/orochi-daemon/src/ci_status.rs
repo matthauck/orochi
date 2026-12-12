@@ -52,7 +52,17 @@ impl AppState {
         let task = self.store.get_task(&session.task_id).await?;
         let wait = wait.min(MAX_WAIT);
         let start = Instant::now();
-        let number = match task.pr_number {
+        // The agent may have moved to another branch (and PR) since the link was made at the
+        // last turn end, e.g. landing a second PR in one turn: follow the branch now so the
+        // answer is about the PR it just pushed, not the old one.
+        let mut linked = task.pr_number;
+        if linked.is_some() {
+            if let Err(e) = self.follow_branch(&task.id).await {
+                tracing::debug!(task = %task.id, error = %e, "ci_status: following the branch failed");
+            }
+            linked = self.store.get_task(&task.id).await?.pr_number;
+        }
+        let number = match linked {
             Some(n) => n,
             None => self.await_task_pr(&task.id, wait).await?.ok_or_else(|| {
                 ApiError::Conflict(
