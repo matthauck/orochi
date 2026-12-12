@@ -201,11 +201,17 @@ impl CodexAdapter {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// Paths the session may neither read nor write: its own list, else the adapter's.
+    fn deny_paths<'a>(&'a self, spec: &'a SessionSpec) -> &'a [String] {
+        spec.deny_paths
+            .as_deref()
+            .unwrap_or(&self.cfg.protected_paths)
+    }
+
     /// The files the sandbox keeps the session out of (see [`Protected`]).
     fn protected(&self, spec: &SessionSpec) -> Protected {
         Protected::new(
-            self.cfg
-                .protected_paths
+            self.deny_paths(spec)
                 .iter()
                 .chain(&spec.edit_protected_paths),
         )
@@ -228,7 +234,7 @@ impl CodexAdapter {
         if profiled {
             config.extend(permission_profile_config(&ProfileSpec {
                 read_only: &spec.edit_protected_paths,
-                deny: &self.cfg.protected_paths,
+                deny: self.deny_paths(spec),
                 readable: &spec.add_dirs,
                 writable: &spec.write_dirs,
                 network,

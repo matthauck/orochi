@@ -25,3 +25,16 @@ describe('codexauth', () => {
     expect(accountLine(status({ available: false, logged_in: false }))).toBe('Codex is not installed on the host.');
   });
 });
+
+import { codexSignedOut } from './codexauth';
+describe('codexSignedOut', () => {
+  const base = { available: true, logged_in: false, checked_at: '' };
+  it('is true only for an installed, signed-out, idle host', () => {
+    expect(codexSignedOut(base)).toBe(true);
+    expect(codexSignedOut({ ...base, available: false })).toBe(false);
+    expect(codexSignedOut({ ...base, logged_in: true })).toBe(false);
+    expect(codexSignedOut({ ...base, error: 'boom' })).toBe(false);
+    expect(codexSignedOut({ ...base, login: { id: 'x', method: 'browser', state: 'awaiting_sign_in' } as never })).toBe(false);
+    expect(codexSignedOut(null)).toBe(false);
+  });
+});

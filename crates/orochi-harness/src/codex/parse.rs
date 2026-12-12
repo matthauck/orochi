@@ -557,7 +557,26 @@ fn usage_limit(e: &Value) -> Vec<Out> {
     }
 }
 
+/// What the user sees when Codex has no login (see [`is_unauthorized`]).
+pub const SIGNED_OUT_MESSAGE: &str =
+    "Codex isn't signed in \u{2014} sign in from the Codex login dialog or run `codex login`";
+
+/// The error is a missing or rejected login: `codexErrorInfo` is `unauthorized` or carries an
+/// HTTP 401 (`{"responseStreamDisconnected": {"httpStatusCode": 401}}`, which is how a signed-out
+/// app-server fails: `thread/start` works, the first turn then gets 401 from the API).
+fn is_unauthorized(e: &Value) -> bool {
+    let info = &e["codexErrorInfo"];
+    info.as_str() == Some("unauthorized")
+        || info.as_object().is_some_and(|m| {
+            m.values()
+                .any(|v| v["httpStatusCode"].as_u64() == Some(401))
+        })
+}
+
 fn error_message(e: &Value) -> String {
+    if is_unauthorized(e) {
+        return SIGNED_OUT_MESSAGE.to_string();
+    }
     let m = e["message"].as_str().unwrap_or("codex error");
     match e["additionalDetails"].as_str() {
         Some(d) if !d.is_empty() => format!("{m}: {d}"),
@@ -753,6 +772,24 @@ mod tests {
                 _ => "other",
             })
             .collect()
+    }
+
+    #[test]
+    fn a_signed_out_failure_says_to_sign_in() {
+        let mut tr = translator(false, &[]);
+        let err = json!({"message": "Reconnecting... 5/5",
+            "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}},
+            "additionalDetails": "unexpected status 401 Unauthorized"});
+        let out = tr.handle(&json!({"method": "error",
+            "params": {"error": err, "willRetry": false, "threadId": "th", "turnId": "t1"}}));
+        assert!(
+            matches!(&out[..], [Out::Event(HarnessEvent::Error { message })]
+            if message == SIGNED_OUT_MESSAGE)
+        );
+        assert!(is_unauthorized(&json!({"codexErrorInfo": "unauthorized"})));
+        assert!(!is_unauthorized(
+            &json!({"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 500}}})
+        ));
     }
 
     #[test]

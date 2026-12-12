@@ -477,6 +477,10 @@ pub struct Model {
     pub limits: std::collections::HashMap<orochi_core::Vendor, orochi_core::PlanLimits>,
     /// `GET /api/usage` was asked for.
     pub usage_requested: bool,
+    /// `GET /api/codex/auth` was asked for.
+    pub codex_auth_requested: bool,
+    /// The host has Codex but it is not signed in (picking an OpenAI model then says so).
+    pub codex_signed_out: bool,
     pub bindings: Vec<Binding>,
     pub matcher: SequenceMatcher,
     pub pending_ticks: u32,
@@ -525,6 +529,8 @@ impl Model {
             options: None,
             limits: Default::default(),
             usage_requested: false,
+            codex_auth_requested: false,
+            codex_signed_out: false,
             matcher: SequenceMatcher::new(bindings.clone()),
             bindings,
             pending_ticks: 0,

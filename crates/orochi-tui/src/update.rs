@@ -58,6 +58,7 @@ pub enum Msg {
     Options(serde_json::Value),
     /// `GET /api/usage`.
     Usage(serde_json::Value),
+    CodexAuth(orochi_core::codex_auth::CodexAuthStatus),
     Failure(String),
     /// The daemon rejected our session token (HTTP 401). `term::run` may exit to reconnect;
     /// otherwise the accompanying `Failure` / `Conn::Down` shows the error.
@@ -198,6 +199,7 @@ pub enum Effect {
     LoadOptions,
     /// Fetch `GET /api/usage` (the plan-limit windows) once.
     LoadUsage,
+    LoadCodexAuth,
     /// Write an OSC 9 desktop notification to the terminal.
     DesktopNotify {
         title: String,
@@ -299,8 +301,12 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
             if !std::mem::replace(&mut m.usage_requested, true) {
                 fx.push(Effect::LoadUsage);
             }
+            if !std::mem::replace(&mut m.codex_auth_requested, true) {
+                fx.push(Effect::LoadCodexAuth);
+            }
         }
         Msg::Options(v) => m.options = Some(v),
+        Msg::CodexAuth(s) => m.codex_signed_out = codex_signed_out(&s),
         Msg::Usage(v) => {
             // A `plan_limits` event that arrived first is newer than this read: keep it.
             let mut put = |vendor, l: Option<&serde_json::Value>| {
@@ -780,8 +786,8 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
         | Event::TurnSnapshotted { .. }
         | Event::DrainStatus { .. }
         | Event::ClaudeAuth { .. }
-        | Event::CodexAuth { .. }
         | Event::KeyStatus { .. } => {}
+        Event::CodexAuth { status } => m.codex_signed_out = codex_signed_out(&status),
         Event::PlanLimits { limits, vendor } => {
             m.limits.insert(vendor, limits.clone());
         }
@@ -2579,6 +2585,7 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                                 true,
                             );
                         } else {
+                            codex_sign_in_hint(m, st.field, Some(&v));
                             fx.push(Effect::SetSetting {
                                 task: st.task,
                                 field: st.field,
@@ -2613,6 +2620,7 @@ fn overlay_key(m: &mut Model, k: KeyEvent, fx: &mut Vec<Effect>) {
                 Some(row) if !row.enabled => m.set_toast(&row.note, true),
                 Some(row) if row.custom => st.typing = Some(String::new()),
                 Some(row) => {
+                    codex_sign_in_hint(m, st.field, row.value.as_deref());
                     fx.push(Effect::SetSetting {
                         task: st.task,
                         field: st.field,
@@ -4083,6 +4091,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn picking_an_openai_model_while_codex_is_signed_out_says_so() {
+        use crate::settings::SettingField;
+        let mut m = sample_model();
+        codex_sign_in_hint(&mut m, SettingField::Model, Some("gpt-5"));
+        assert!(m.toast.is_none(), "signed in or unknown: no hint");
+        m.codex_signed_out = true;
+        codex_sign_in_hint(&mut m, SettingField::Model, Some("claude-x"));
+        codex_sign_in_hint(&mut m, SettingField::Effort, Some("gpt-5"));
+        assert!(m.toast.is_none());
+        codex_sign_in_hint(&mut m, SettingField::Model, Some("gpt-5"));
+        assert!(m.toast.as_ref().unwrap().text.contains("codex login"));
+        // The status event and the read both set the flag.
+        let mut st = orochi_core::codex_auth::CodexAuthStatus {
+            available: true,
+            ..Default::default()
+        };
+        update(&mut m, Msg::CodexAuth(st.clone()));
+        assert!(m.codex_signed_out);
+        st.logged_in = true;
+        update(&mut m, Msg::CodexAuth(st));
+        assert!(!m.codex_signed_out);
+    }
+
+    #[test]
     fn rename_task_with_ctrl_r_and_space_r() {
         let mut m = sample_model();
         press(&mut m, "enter");
@@ -5317,5 +5349,24 @@ mod shell_tests {
             panic!()
         };
         assert_eq!(r.output, "ok\n");
+    }
+}
+
+/// The host's Codex is installed but signed out.
+fn codex_signed_out(s: &orochi_core::codex_auth::CodexAuthStatus) -> bool {
+    s.available && !s.logged_in && s.error.is_none()
+}
+
+/// Picking an OpenAI model while the host's Codex is signed out: say so. The TUI has no login
+/// dialog, so it points at the web UI's (and `codex login` on the host).
+fn codex_sign_in_hint(m: &mut Model, field: crate::settings::SettingField, model: Option<&str>) {
+    if field == crate::settings::SettingField::Model
+        && m.codex_signed_out
+        && model.is_some_and(|v| orochi_core::models::vendor_of(v) == orochi_core::Vendor::OpenAi)
+    {
+        m.set_toast(
+            "Codex isn't signed in: sign in from the web UI's Codex login or run `codex login` on the host",
+            true,
+        );
     }
 }

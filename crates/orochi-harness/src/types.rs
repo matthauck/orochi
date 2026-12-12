@@ -67,6 +67,10 @@ pub struct SessionSpec {
     /// orochi or git act on outside the agent's permission prompts (`.orochi/`, `.bare/`, the
     /// `.git` pointer files).
     pub edit_protected_paths: Vec<String>,
+    /// Codex only: paths its sandbox denies reading and writing for this session, replacing the
+    /// adapter's `protected_paths` (which can contain a directory that holds the session's
+    /// clone). `None` = the adapter's.
+    pub deny_paths: Option<Vec<String>>,
     /// With `resume`: continue in a copy of the session under a new harness id instead of
     /// appending to it (`--fork-session`). The new id arrives in `Init`.
     pub fork_session: bool,
@@ -109,6 +113,7 @@ impl SessionSpec {
             add_dirs: Vec::new(),
             write_dirs: Vec::new(),
             edit_protected_paths: Vec::new(),
+            deny_paths: None,
             fork_session: false,
             resume_at: None,
             token_file: None,

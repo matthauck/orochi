@@ -7,6 +7,7 @@
   import TrustNote from './TrustNote.svelte';
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
+  import CodexSignedOutHint from './CodexSignedOutHint.svelte';
   import { VENDOR_LABEL, capsForModel, effortsFor, groupByVendor, modeAllowed, modelChoicesFor } from '../lib/capabilities';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
 
@@ -166,6 +167,7 @@
             </div>
           {/each}
         </div>
+        <CodexSignedOutHint {model} />
         {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
         {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orochi's approval flow.</div>{/if}
         <div class="row end">

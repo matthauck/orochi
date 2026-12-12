@@ -21,3 +21,8 @@ export function accountLine(s: CodexAuthStatus): string {
   const how = s.auth_method === 'api_key' ? ' (API key)' : s.plan ? ` (ChatGPT ${s.plan})` : '';
   return `${s.email ? `Signed in as ${s.email}` : 'Signed in'}${how}.`;
 }
+
+/** The host has Codex but is not signed in. Unlike the header chip this is for the moment someone picks an OpenAI model. */
+export function codexSignedOut(s: CodexAuthStatus | null | undefined): boolean {
+  return !!s?.available && !s.logged_in && !s.error && !loginActive(s.login);
+}
