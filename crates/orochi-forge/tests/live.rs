@@ -4,7 +4,7 @@
 //! It refuses to run unless `OROCHI_LIVE_EXCLUDE_OWNERS` is set: a comma-separated list of
 //! owners/orgs it must never touch (`-` for none). They become `exclude_owners`, which adds
 //! `-org:`/`-user:` qualifiers to every search and refuses their per-repo calls. Agents must not
-//! run it at all (see CLAUDE.md).
+//! run it at all (see AGENTS.md).
 
 use orochi_forge::*;
 
