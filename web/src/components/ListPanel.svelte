@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import {
     currentRoute, cursorIndex, items, navigate, openPalette, setPrSort, prefetchFor, sections, isCollapsed, collapseActive, toggleSection, setCursor, setCursorKey, setListMode, setPrTable, setShowSnoozed, store,
-    toggleGroupByRepo, toggleShowArchived, toggleSubtasks, setTaskSort, subtasksFolded, ui, ensureArchivedTasks, archiveTask, finishing, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
+    toggleGroupByRepo, toggleShowArchived, toggleSubtasks, setTaskSort, subtasksFolded, foldSubtasks, ui, ensureArchivedTasks, archiveTask, finishing, unarchiveTask, listedSubagents, setSubTreeDone, subTree, subTreeOpen, toggleSubTree,
     setTaskParent,
   } from '../lib/app.svelte';
   import { canDropTask } from '../lib/taskdrag';
@@ -38,7 +38,9 @@
   const hasTerms = $derived(parseFilter(ui.filter).terms.length > 0);
   const prMode = $derived(ui.listMode === 'inbox' || ui.listMode === 'prs');
   const report = $derived(ui.listMode === 'ignoring');
-  const secs = $derived(sections());
+  // Every row of each section (counts), and the rows drawn: those under a folded task are left out.
+  const allSecs = $derived(sections());
+  const secs = $derived(foldSubtasks(allSecs));
   const flat = $derived(items());
   const route = $derived(currentRoute());
   const cur = $derived(cursorIndex(flat));
@@ -486,15 +488,16 @@
         {/if}
       </div>
     {/if}
-    {#each secs as s (s.id)}
+    {#each secs as s, si (s.id)}
+      {@const total = allSecs[si]?.items.length ?? s.items.length}
       {@const unseenN = s.items.filter((i) => i.prView?.unseen).length}
       {#if teamSec(s.id)}
         {@const col = isCollapsed(s.id)}
         <button class="sec fold" aria-expanded={!col} onclick={() => toggleSection(s.id)} title={col ? 'Expand section' : 'Collapse section'}>
-          <span><span class="chev" aria-hidden="true">{col ? '▸' : '▾'}</span> {s.label}</span><span class="count">{s.items.length}</span>
+          <span><span class="chev" aria-hidden="true">{col ? '▸' : '▾'}</span> {s.label}</span><span class="count">{total}</span>
         </button>
       {:else}
-        <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{s.items.length}</span></div>
+        <div class="sec"><span>{s.label}</span><span class="count">{#if unseenN && prMode}<span class="un">{unseenN} new</span>{/if}{total}</span></div>
       {/if}
       {#each isCollapsed(s.id) ? [] : s.items as it (it.key)}
         {@const p = it.prView}
@@ -534,7 +537,7 @@
             {#if sess}<span class="sess {sess.tone}" title="Session on this PR: {sess.title}"><i class:live={sess.live}></i>{sess.text}</span>{/if}
           </span>
         </button>
-        {#if tid && it.kids}
+        {#if tid && it.kids && !filtering}
           {@const folded = subtasksFolded(tid)}
           <button class="disc fold" class:on={!folded} aria-expanded={!folded} onclick={() => toggleSubtasks(tid)}
             title={folded ? 'Show subtasks' : 'Hide subtasks'} aria-label={folded ? `Show subtasks of ${it.task?.title ?? ''}` : `Hide subtasks of ${it.task?.title ?? ''}`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg></button>

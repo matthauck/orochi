@@ -682,10 +682,12 @@ export function toggleGroupByRepo() {
 /** Collapsing applies to the PRs view with the table on (not while sorting by column), to the Tasks list (Mine / Others' PRs, or by repo) and to any list grouped by repo; never while filtering. */
 export const collapseActive = (): boolean =>
   !ui.filter.trim() && ((ui.listMode === 'prs' && ((ui.prTable && !ui.prColSort) || ui.groupRepo.prs)) || ui.listMode === 'tasks');
+/** Subtask folding applies to the Tasks list, never while filtering (a match is never hidden). */
+const subtaskFoldActive = (): boolean => ui.listMode === 'tasks' && !ui.filter.trim();
+/** `secs` with the rows under folded tasks left out: the rows the list draws (section folding is applied by the list itself). */
+export const foldSubtasks = (secs: Section[]): Section[] => (subtaskFoldActive() ? collapseSubtasks(secs, ui.collapsedTasks) : secs);
 export function visibleSections(): Section[] {
-  // Folded subtasks stay visible while filtering, so a match is never hidden.
-  const all = sections();
-  const s = ui.listMode === 'tasks' && !ui.filter.trim() ? collapseSubtasks(all, ui.collapsedTasks) : all;
+  const s = foldSubtasks(sections());
   if (inboxCollapseActive()) return applyCollapsed(s, ui.inboxCollapsed.filter((x) => INBOX_COLLAPSIBLE.includes(x)));
   return collapseActive() ? applyCollapsed(s, ui.collapsedSecs) : s;
 }
@@ -706,7 +708,7 @@ export function toggleSection(id: string) {
   lsSet('orochi.prCollapsed', JSON.stringify(ui.collapsedSecs));
 }
 /** Is `taskId`'s row folding its subtasks away? */
-export const subtasksFolded = (taskId: string): boolean => ui.collapsedTasks.includes(taskId);
+export const subtasksFolded = (taskId: string): boolean => subtaskFoldActive() && ui.collapsedTasks.includes(taskId);
 /** Fold or unfold the subtasks under a task's row in the Tasks list. */
 export function toggleSubtasks(taskId: string) {
   // Forget tasks that are gone, so the stored list does not grow forever.
