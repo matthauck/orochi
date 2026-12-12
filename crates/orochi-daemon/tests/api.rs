@@ -4361,6 +4361,76 @@ async fn repo_agent_rules_reach_new_sessions() {
     assert!(!path.exists());
 }
 
+/// A parent's agent hears when a task grouped under it stops: a parent waiting (on its
+/// subtasks) gets a turn; an idle one gets the hint in front of its next message.
+#[tokio::test]
+async fn a_parent_task_gets_a_hint_when_a_subtask_stops() {
+    let waiting = vec![
+        HarnessEvent::AssistantText {
+            delta: "Spawned it.\norochi-status: waiting \u{2014} on the subtask\n".into(),
+        },
+        HarnessEvent::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Default::default(),
+        },
+    ];
+    let e = setup_with(FakeHarness::scripted(vec![waiting]), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let parent = e.new_task(&rid, "parent").await;
+    let parent = parent["id"].as_str().unwrap().to_string();
+    e.wait_turns(&parent, 1).await;
+    assert_eq!(e.task(&parent).await["agent_status"], "waiting");
+    let child = e.new_task(&rid, "child").await;
+    let child = child["id"].as_str().unwrap().to_string();
+    e.wait_turns(&child, 1).await;
+    patch_task(&e, &child, json!({"parent_id": parent})).await;
+    let say = |tid: String, text: &'static str| {
+        let e = &e;
+        async move {
+            let (st, v) = e
+                .post(&format!("/api/tasks/{tid}/messages"), json!({"text": text}))
+                .await;
+            assert_eq!(st, 202, "{v}");
+        }
+    };
+
+    // The parent waits: the child's stop starts a parent turn with the hint.
+    say(child.clone(), "go on").await;
+    e.wait_turns(&child, 2).await;
+    e.wait_turns(&parent, 2).await;
+    let users = transcript_users(&e, &parent).await;
+    let hint = users.last().unwrap();
+    assert_eq!(hint["notice"], "subtask_stopped", "{hint}");
+    let text = hint["text"].as_str().unwrap();
+    assert!(
+        text.contains("subtask \"child\"") && text.contains(&child),
+        "{text}"
+    );
+
+    // Now the parent is idle (not waiting): the next hint is kept for its next message.
+    say(child.clone(), "once more").await;
+    e.wait_turns(&child, 3).await;
+    wait_for("hint kept", || async {
+        e.state.parent_hints_for_test(&TaskId(parent.clone())) == 1
+    })
+    .await;
+    assert_eq!(e.task(&parent).await["turn_count"], 2);
+    say(parent.clone(), "report").await;
+    e.wait_turns(&parent, 3).await;
+    let sent = e.fake.sent();
+    let last = sent.last().unwrap();
+    assert!(
+        last.starts_with("[orochi: subtask") && last.ends_with("\n\nreport"),
+        "{last}"
+    );
+    let users = transcript_users(&e, &parent).await;
+    let n = users.len();
+    assert_eq!(users[n - 2]["notice"], "subtask_stopped", "{users:?}");
+    assert_eq!(users[n - 1]["text"], "report");
+    assert_eq!(e.state.parent_hints_for_test(&TaskId(parent.clone())), 0);
+}
+
 async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {
     e.req("PATCH", &format!("/api/tasks/{id}"), Some(body))
         .await
