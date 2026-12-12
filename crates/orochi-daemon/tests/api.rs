@@ -9147,3 +9147,77 @@ async fn a_harness_with_in_turn_stop_hooks_is_not_nudged_by_the_daemon() {
     assert_eq!(codex.sent().len(), 1);
     assert_eq!(status_nudges(&e, &tid).await, 0);
 }
+
+/// Codex subagents are sub-work like claude's: a drain steers the codex turn with the codex
+/// text (wait for or close subagents; no background jobs) and keeps counting the running
+/// subagent until it ends.
+#[tokio::test]
+async fn drain_waits_for_a_running_codex_subagent() {
+    use orochi_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus};
+    let e = setup().await;
+    let codex = FakeHarness::scripted(vec![
+        vec![
+            HarnessEvent::SubWork(W::Started {
+                id: "call_sub".into(),
+                kind: SubWorkKind::Subagent,
+                label: "count_notes".into(),
+                detail: Some("gpt-5.5".into()),
+                backgrounded: true,
+            }),
+            HarnessEvent::AssistantText {
+                delta: "waiting".into(),
+            },
+        ],
+        vec![],
+    ])
+    .with_capabilities(HarnessCapabilities {
+        fork: false,
+        ..HarnessCapabilities::claude()
+    });
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "go", "model": "gpt-5.5"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let id = t["id"].as_str().unwrap().to_string();
+    wait_for("the subagent is running", || async {
+        e.state.running_subwork().await.len() == 1
+    })
+    .await;
+    wait_for("turn running", || async {
+        e.state
+            .session_handle(&TaskId(id.clone()))
+            .is_some_and(|h| h.running())
+    })
+    .await;
+
+    let (_, v) = e.post("/api/drain", json!({})).await;
+    assert_eq!(v["draining"], true);
+    assert_eq!(v["running"], 1, "{v}");
+    let sent = codex.sent();
+    let steer = sent.last().expect("a steer message");
+    assert!(steer.contains("Wait for the subagents"), "{steer}");
+    assert!(
+        !steer.contains("background") && !steer.contains("Ctrl"),
+        "{steer}"
+    );
+
+    // Still counted while it runs; gone once it ends.
+    let (_, v) = e.get("/api/drain").await;
+    assert_eq!(v["running"], 1, "{v}");
+    codex.emit(HarnessEvent::SubWork(W::Ended {
+        id: "call_sub".into(),
+        status: SubWorkStatus::Done,
+    }));
+    wait_for("the subagent ended", || async {
+        e.state.running_subwork().await.is_empty()
+    })
+    .await;
+    let (_, v) = e.get("/api/drain").await;
+    assert_eq!(v["running"], 0, "{v}");
+}
