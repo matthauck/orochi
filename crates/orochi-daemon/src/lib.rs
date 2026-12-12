@@ -388,8 +388,43 @@ pub(crate) fn clone_edit_protected_paths(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Raise the soft open-file limit toward the hard one. launchd starts processes with a soft
+/// limit of 256, which a daemon holding sockets, pipes and the database for many sessions can
+/// reach; accepts on its sockets (the API's, the ssh agent's) then fail with `EMFILE`.
+fn raise_fd_limit() {
+    const WANT: libc::rlim_t = 65536;
+    // macOS refuses a soft limit above OPEN_MAX (10240) for some processes.
+    const FALLBACK: libc::rlim_t = 10240;
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit/setrlimit only read and write the struct passed.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) != 0 {
+            return;
+        }
+        let before = rl.rlim_cur;
+        for want in [WANT, FALLBACK] {
+            let target = want.min(rl.rlim_max);
+            if target <= before {
+                return;
+            }
+            let new = libc::rlimit {
+                rlim_cur: target,
+                rlim_max: rl.rlim_max,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &new) == 0 {
+                tracing::debug!(from = before, to = target, "raised the open-file limit");
+                return;
+            }
+        }
+    }
+}
+
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
+    raise_fd_limit();
     let data_dir = config.data_dir();
     auth::ensure_private_dir(&data_dir)
         .with_context(|| format!("data dir {}", data_dir.display()))?;

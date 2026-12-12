@@ -18,7 +18,7 @@ use orochi_core::config::SshAgentConfig;
 use orochi_core::transcript::SystemLevel;
 use orochi_core::TaskId;
 use signature::Signer;
-use ssh_agent_lib::agent::{listen, Session};
+use ssh_agent_lib::agent::{listen, Agent, ListeningSocket, Session};
 use ssh_agent_lib::error::AgentError;
 use ssh_agent_lib::proto::extension::SessionBind;
 use ssh_agent_lib::proto::{Extension, Identity, PublicCredential, SignRequest};
@@ -226,6 +226,41 @@ fn fingerprint(k: &KeyData) -> String {
     k.fingerprint(HashAlg::Sha256).to_string()
 }
 
+/// A Unix listener whose `accept` never fails: `ssh-agent-lib`'s `listen` returns on the first
+/// accept error, which would leave the socket file in place with nothing serving it (every ssh
+/// then gets "connection refused" until the task's session restarts). An error (`EMFILE`, a
+/// client that hung up before the accept, ...) is logged and the accept retried after a pause
+/// that grows while errors repeat.
+#[derive(Debug)]
+struct KeepListening {
+    listener: tokio::net::UnixListener,
+    task: Option<TaskId>,
+}
+
+/// The pause after the first of consecutive accept errors; it doubles up to [`ACCEPT_PAUSE_MAX`].
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
+const ACCEPT_PAUSE_MAX: Duration = Duration::from_secs(2);
+
+#[ssh_agent_lib::async_trait]
+impl ListeningSocket for KeepListening {
+    type Stream = tokio::net::UnixStream;
+
+    async fn accept(&mut self) -> std::io::Result<Self::Stream> {
+        let mut pause = ACCEPT_PAUSE;
+        loop {
+            match self.listener.accept().await {
+                Ok((s, _)) => return Ok(s),
+                Err(e) => {
+                    tracing::warn!(task = ?self.task, error = %e,
+                        "ssh agent: accept failed; retrying");
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(ACCEPT_PAUSE_MAX);
+                }
+            }
+        }
+    }
+}
+
 /// One connection to a socket: its session binds, and which task it serves (`None`: the
 /// daemon's own git).
 #[derive(Clone)]
@@ -283,6 +318,12 @@ impl Session for TaskAgent {
             // Not an extension this agent knows.
             Ok(None) | Err(_) => Err(AgentError::Failure),
         }
+    }
+}
+
+impl Agent<KeepListening> for TaskAgent {
+    fn new_session(&mut self, _socket: &tokio::net::UnixStream) -> impl Session {
+        self.clone()
     }
 }
 
@@ -381,6 +422,10 @@ impl AppState {
             binds: Vec::new(),
         };
         let t = owner.clone();
+        let listener = KeepListening {
+            listener,
+            task: owner.clone(),
+        };
         let handle = tokio::spawn(async move {
             if let Err(e) = listen(listener, agent).await {
                 tracing::warn!(task = ?t, error = %e, "ssh agent socket stopped");
