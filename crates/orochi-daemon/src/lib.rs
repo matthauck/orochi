@@ -33,6 +33,7 @@ mod limit_resume;
 pub mod mcp;
 pub mod notify;
 pub mod octobot;
+mod parent_hint;
 mod peer;
 mod permissions;
 pub mod pr_signals;

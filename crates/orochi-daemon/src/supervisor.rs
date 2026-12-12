@@ -643,6 +643,23 @@ impl AppState {
             .await
     }
 
+    /// [`send_notice`](Self::send_notice) for a notice orochi sends on its own accord, like
+    /// [`send_message_automated`](Self::send_message_automated): steered into a running turn,
+    /// else it starts one; held while the daemon drains.
+    pub(crate) async fn send_notice_automated(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        notice: orochi_core::Notice,
+        text: String,
+    ) -> ApiResult<(bool, TranscriptEntry)> {
+        let shown = Shown {
+            notice: Some(notice),
+            ..Shown::default()
+        };
+        self.send_message_inner(task_id, text, true, &[], shown, true)
+            .await
+    }
+
     /// A message typed in a client: [`send_message_full`](Self::send_message_full) plus the
     /// spans of `text` that were pasted (kept for display; invalid spans are dropped).
     pub async fn send_user_message(
@@ -845,6 +862,33 @@ impl AppState {
             && (handle.running()
                 || (handle.has_held() && !draining)
                 || (hold_for_drain && draining));
+        // Hints kept for this task that a subtask stopped go in front of the message, shown as
+        // a notice of their own ([`crate::parent_hint`]).
+        let mut agent_text = text.clone();
+        if let Some(hints) = self.take_parent_hints(task_id) {
+            match self
+                .store
+                .append_transcript(
+                    task_id,
+                    Some(&handle.session_id),
+                    TranscriptKind::UserMessage {
+                        text: hints.clone(),
+                        queued: false,
+                        withdrawn: false,
+                        steered: false,
+                        attachments: Vec::new(),
+                        pasted: Vec::new(),
+                        notice: Some(orochi_core::Notice::SubtaskStopped),
+                        from_task: None,
+                    },
+                )
+                .await
+            {
+                Ok(entry) => self.publish(Event::TranscriptAppended { entry }),
+                Err(e) => tracing::warn!(error = %e, "recording the subtask hints failed"),
+            }
+            agent_text = format!("{hints}\n\n{text}");
+        }
         let entry = self
             .store
             .append_transcript(
@@ -866,7 +910,7 @@ impl AppState {
             entry: entry.clone(),
         });
         if queued {
-            lock(&handle.held).push((entry.seq, text));
+            lock(&handle.held).push((entry.seq, agent_text));
             // The turn may have ended between the check above and the push.
             if !handle.running() && !self.is_draining() {
                 let _ = handle.tx.send(Cmd::DeliverHeld);
@@ -887,7 +931,7 @@ impl AppState {
         if handle
             .tx
             .send(Cmd::Send {
-                text,
+                text: agent_text,
                 attachments: att_files,
                 steer: steered,
                 seq: (!steered).then_some(entry.seq),
@@ -2943,6 +2987,10 @@ impl Runner {
             }
         }
         self.state.set_agent_state(&sid, &tid, st).await;
+        {
+            let (state, tid) = (self.state.clone(), tid.clone());
+            tokio::spawn(state.hint_parent_of_stop(tid));
+        }
         if self.handle.restart_pending.swap(false, Ordering::SeqCst) {
             // Settings changed during the turn: recycle the process so the next message
             // resumes with the new flags. Off the runner task (shutdown waits for it). Messages
