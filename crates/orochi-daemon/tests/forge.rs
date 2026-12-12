@@ -2841,3 +2841,110 @@ async fn work_task_refuses_to_reset_a_diverged_local_branch() {
     }
     assert_eq!(git(&path, &["rev-parse", "refs/heads/branch-1"]), mine);
 }
+
+#[tokio::test]
+async fn a_steered_message_releases_a_ci_status_wait() {
+    // The first turn stays open (nothing scripted), like an agent held in ci_status; so does
+    // the steered message (the fake plays a script turn per message).
+    let e = setup_with(FakeHarness::scripted(vec![vec![], vec![]])).await;
+    let mut d = sample_pr(PrRef::new("origin", "proj", 11), "me", Utc::now());
+    d.checks.total = 1;
+    d.checks.pending = 1;
+    d.checks.conclusion = ChecksConclusion::Pending;
+    e.forge.set_pr(d);
+    let session = task_with_pr(&e, 11).await;
+    let tid = e
+        .state
+        .store
+        .get_session(&orochi_core::SessionId(session.clone()))
+        .await
+        .unwrap()
+        .task_id;
+    let wait = e.post(
+        "/internal/ci-status",
+        json!({"session_id": session, "wait_secs": 120}),
+    );
+    let steer = async {
+        wait_for("waiting on CI", || async {
+            e.get(&format!("/api/tasks/{tid}")).await.1["waiting_on"] == "ci"
+        })
+        .await;
+        let (st, v) = e
+            .post(
+                &format!("/api/tasks/{tid}/messages"),
+                json!({"text": "stop waiting", "steer": true}),
+            )
+            .await;
+        assert!(st < 300, "{v}");
+    };
+    let started = std::time::Instant::now();
+    let ((st, v), ()) = tokio::join!(wait, steer);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["interrupted"], true, "{v}");
+    // Claude hands the agent the message only at its next tool boundary: a repeat call made
+    // before that returns at once rather than holding the message back again.
+    let (st, v) = e
+        .post(
+            "/internal/ci-status",
+            json!({"session_id": session, "wait_secs": 120}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["interrupted"], true, "{v}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn a_notification_about_a_tasks_pr_goes_to_the_task() {
+    let e = setup().await;
+    let rec = RecordingNotifier::new();
+    e.state.set_notifier(NotifyHub::spawn(
+        Arc::new(rec.clone()),
+        HubConfig {
+            kinds: Default::default(),
+            quiet: None,
+            web_base_url: Some("http://web:7878".into()),
+            window: Duration::from_millis(150),
+            held_path: None,
+            quiet_poll: Duration::from_millis(25),
+        },
+        Arc::new(|| chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap()),
+    ));
+    let pr = PrRef::new("origin", "proj", 12);
+    let mut d = sample_pr(pr.clone(), "me", Utc::now());
+    d.checks.conclusion = ChecksConclusion::Pending;
+    e.forge.set_pr(d);
+    let session = task_with_pr(&e, 12).await;
+    let store = &e.state.store;
+    let tid = store
+        .get_session(&orochi_core::SessionId(session))
+        .await
+        .unwrap()
+        .task_id;
+    e.poll().await;
+    e.forge.update_pr(&pr, |d| {
+        d.checks.conclusion = ChecksConclusion::Failure;
+        d.checks.failed = 1;
+        d.checks.failed_names = vec!["test".into()];
+        d.head_sha = "newsha".into();
+        d.updated_at = Utc::now() + CD::seconds(3);
+    });
+    e.poll().await;
+    wait_for("CI failure push", || async {
+        rec.sent().iter().any(|p| p.kind == "ci_failed")
+    })
+    .await;
+    let p = rec
+        .sent()
+        .into_iter()
+        .find(|p| p.kind == "ci_failed")
+        .unwrap();
+    let title = store.get_task(&tid).await.unwrap().title;
+    assert_eq!(p.title, format!("CI failed: {title}"));
+    assert!(p.body.starts_with("origin/proj#12: "), "{}", p.body);
+    assert_eq!(p.route, format!("#/task/{tid}"));
+    assert_eq!(
+        p.click.as_deref(),
+        Some(format!("http://web:7878/#/task/{tid}").as_str())
+    );
+}

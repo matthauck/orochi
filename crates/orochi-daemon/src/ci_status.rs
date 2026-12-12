@@ -71,6 +71,11 @@ impl AppState {
         let forge = self.ci_forge(&repo, owner)?;
         let key = PrKey::new(&forge, owner, name, number);
 
+        // A message released an earlier wait in this turn and the agent has not moved on yet:
+        // claude hands it the message at the next tool boundary, so holding again would keep
+        // it from reading it.
+        let unread = !wait.is_zero() && crate::state::lock(&self.ci_released).contains(&task.id);
+        let wait = if unread { Duration::ZERO } else { wait };
         // While held open the task shows "waiting on CI" (cleared on any exit, even when the
         // request is dropped because the agent was stopped).
         let blocked = (!wait.is_zero()).then(|| WaitingOnCi::new(self, &task.id));
@@ -96,7 +101,15 @@ impl AppState {
                     continue;
                 }
                 if settled || out_of_time {
-                    return Ok(render(d, settled, on_sha, expect, waited));
+                    let mut v = render(d, settled, on_sha, expect, waited);
+                    if unread && !settled {
+                        v["interrupted"] = json!(true);
+                        v["message"] = json!(
+                            "Not waiting: the user sent you a message you have not answered yet \
+                             (you will read it next). Deal with it, then call ci_status again."
+                        );
+                    }
+                    return Ok(v);
                 }
             } else if waited >= wait.max(MIRROR_GRACE) {
                 let host = self

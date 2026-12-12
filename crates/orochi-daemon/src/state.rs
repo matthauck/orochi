@@ -190,6 +190,11 @@ pub struct AppState {
     /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
     /// ([`crate::ci_status`]).
     pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
+    /// Tasks whose `ci_status` wait a message released, until the agent shows it moved on (a
+    /// tool other than `ci_status`, or the turn ends). Claude hands the agent a steered message
+    /// only at a tool boundary, so it may call `ci_status` again before reading it: such a
+    /// call returns at once instead of holding the message back ([`crate::ci_status`]).
+    pub(crate) ci_released: Mutex<std::collections::HashSet<orochi_core::TaskId>>,
     /// Tasks whose user typed a message while the plan reported extra-usage credits in use:
     /// their next turn may spend them (`pause_on_overage`). Taken when that turn starts.
     pub(crate) overage_consent: Mutex<std::collections::HashSet<orochi_core::TaskId>>,
@@ -249,6 +254,7 @@ impl AppState {
             rule_pending: Mutex::new(Default::default()),
             webhook_pending: Mutex::new(Default::default()),
             ci_waits: Mutex::new(Default::default()),
+            ci_released: Mutex::new(Default::default()),
             overage_consent: Mutex::new(Default::default()),
             claude_update: Default::default(),
             claude_side_jobs: AtomicBool::new(false),

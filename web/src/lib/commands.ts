@@ -5,7 +5,7 @@ import { stepTargets } from './comments';
 import {
   api, cancelEditor, currentTask, openClaudeLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, backgroundTask, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
-  openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, setCursor, replyToComment, sendComments,
+  openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, toggleSubtasks, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, terminalAllowed, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
   openSettingsPicker, toggleDesktopNotify, testDesktopNotify, setListHidden, startRename, startNewTask, store, toast, toggleLayout, toggleTag, ui, cyclePrSort, refreshPr, setPrSeen, isWatched, setPrWatch, requestDeclineReview, requestRemoveTeamRequest, snoozeClear, snoozeNow,
 } from './app.svelte';
@@ -229,6 +229,7 @@ export const COMMANDS: Command[] = [
   { id: 'view.showSnoozed', title: 'View: show snoozed and muted', category: 'View', run: () => { setShowSnoozed(!ui.showSnoozed); toast(ui.showSnoozed ? 'Showing snoozed and muted' : 'Hiding snoozed and muted'); } },
   { id: 'prs.table', title: 'View: PR table', category: 'View', run: () => { setPrTable(!ui.prTable); toast(ui.prTable ? 'PR table on' : 'PR table off'); } },
   { id: 'inbox.toggle_group', title: 'View: collapse / expand team section', category: 'View', when: () => ui.listMode === 'inbox', run: () => toggleCursorSection() },
+  { id: 'task.toggleSubtasks', title: 'View: fold / unfold subtasks', label: 'Fold subtasks', category: 'View', when: () => ui.listMode === 'tasks' && !!cursorItem()?.kids, run: () => { const t = cursorItem()?.taskId; if (t) toggleSubtasks(t); } },
   { id: 'prs.toggleSection', title: 'View: collapse / expand section', category: 'View', run: () => { if (ui.listMode === 'prs' || ui.listMode === 'tasks') toggleCursorSection(); } },
   { id: 'view.groupByRepo', title: 'View: group by repo', category: 'View', when: () => ui.listMode === 'tasks' || ui.listMode === 'prs', run: toggleGroupByRepo },
   ...(['show', 'hide', 'only'] as const).map((m): Command => ({

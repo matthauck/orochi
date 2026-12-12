@@ -8295,3 +8295,58 @@ async fn long_foreground_calls_move_to_the_background_by_themselves() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(fake.backgrounded().len(), 1);
 }
+
+#[tokio::test]
+async fn a_worktree_deleted_from_disk_is_replaced_on_the_next_message() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    let t = e.task(&id).await;
+    let old = e.slot_path(&rid, &t).await;
+    std::fs::remove_dir_all(&old).unwrap();
+
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert!(st < 300, "{v}");
+    e.wait_turns(&id, 2).await;
+    let t = e.task(&id).await;
+    let new = e.slot_path(&rid, &t).await;
+    assert!(new.join(".git").exists(), "{new:?}");
+    assert_eq!(
+        git_out(&new, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        t["branch"].as_str().unwrap()
+    );
+    let (_, tr) = e.get(&format!("/api/tasks/{id}/transcript")).await;
+    assert!(tr.to_string().contains("was deleted from disk"), "{tr}");
+
+    // A free slot whose folder is gone is never handed out.
+    let (st, v) = e
+        .post(
+            &format!("/api/tasks/{id}/archive"),
+            json!({"branch": "keep"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let (_, slots) = e.get(&format!("/api/repos/{rid}/slots")).await;
+    let free: Vec<PathBuf> = slots
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["leased_task"].is_null())
+        .map(|s| PathBuf::from(s["path"].as_str().unwrap()))
+        .collect();
+    assert!(!free.is_empty(), "{slots}");
+    for p in &free {
+        std::fs::remove_dir_all(p).unwrap();
+    }
+    let t2 = e.new_task(&rid, "second").await;
+    let p2 = e.slot_path(&rid, &t2).await;
+    assert!(p2.join(".git").exists(), "{p2:?}");
+}
