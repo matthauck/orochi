@@ -8640,7 +8640,23 @@ async fn effort_is_validated_against_the_models_own_list() {
 #[tokio::test]
 async fn a_codex_task_takes_and_leaves_a_worktree_through_the_mcp_tools() {
     let e = setup().await;
-    let codex = FakeHarness::new();
+    // Replies carry the status line, so the daemon does not ask a codex agent for it.
+    let reply = || {
+        vec![
+            HarnessEvent::AssistantText {
+                delta: "ok\norochi-status: idle \u{2014} ok\n".into(),
+            },
+            HarnessEvent::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: orochi_core::Usage::default(),
+            },
+        ]
+    };
+    let codex =
+        FakeHarness::scripted(vec![reply(), reply()]).with_capabilities(HarnessCapabilities {
+            stop_hook: false,
+            ..HarnessCapabilities::claude()
+        });
     e.state.register_harness("codex", Arc::new(codex.clone()));
     let repo = e.add_repo().await;
     let rid = repo["repo"]["id"].as_str().unwrap().to_string();
@@ -8939,4 +8955,195 @@ async fn view_capabilities_follow_the_sessions_persisted_harness() {
     let v = e.task(&id).await;
     assert_eq!(v["harness"], "claude-tmux");
     assert_eq!(v["capabilities"]["fork"], false);
+}
+
+/// A task on a codex-registered fake whose first turns are held open (`vec![]`).
+async fn codex_status_task(turns: usize, model: &str) -> (Env, FakeHarness, String) {
+    let e = setup().await;
+    let codex = FakeHarness::scripted(vec![vec![]; turns]).with_capabilities(HarnessCapabilities {
+        stop_hook: false,
+        ..HarnessCapabilities::claude()
+    });
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "hi", "model": model}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("first turn sent", || async { !codex.sent().is_empty() }).await;
+    (e, codex, tid)
+}
+
+async fn status_nudges(e: &Env, tid: &str) -> usize {
+    transcript_users(e, tid)
+        .await
+        .iter()
+        .filter(|u| u["notice"] == "status_line_missing")
+        .count()
+}
+
+#[tokio::test]
+async fn codex_reply_without_status_line_gets_one_nudge_and_its_status_wins() {
+    let (e, codex, tid) = codex_status_task(2, "gpt-5.5").await;
+    // A reply that looks like a handoff to the classifier ("?" would be needs_input).
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "All finished.".into(),
+    });
+    codex.end_turns();
+    wait_for("nudge sent", || async { codex.sent().len() == 2 }).await;
+    assert!(codex.sent()[1].contains("orochi-status:"));
+    assert_eq!(status_nudges(&e, &tid).await, 1);
+    // The nudge is an orochi notice, not something the user typed.
+    assert_eq!(e.task(&tid).await["agent_state"], "running");
+    // The follow-up's reply has no line either: no second nudge, the turn settles.
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Done.\norochi-status: blocked \u{2014} needs a key\n".into(),
+    });
+    codex.end_turns();
+    wait_for("status applied", || async {
+        let v = e.task(&tid).await;
+        v["agent_status"] == "blocked" && v["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 2);
+    assert_eq!(status_nudges(&e, &tid).await, 1);
+}
+
+#[tokio::test]
+async fn codex_nudge_is_sent_once_per_user_turn() {
+    let (e, codex, tid) = codex_status_task(2, "gpt-5.5").await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "All finished.".into(),
+    });
+    codex.end_turns();
+    wait_for("nudge sent", || async { codex.sent().len() == 2 }).await;
+    // Still no line after the nudge: settle, never loop.
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Still finished.".into(),
+    });
+    codex.end_turns();
+    wait_for("idle", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 2);
+    assert_eq!(status_nudges(&e, &tid).await, 1);
+}
+
+#[tokio::test]
+async fn codex_reply_with_status_line_or_question_gets_no_nudge() {
+    let (e, codex, tid) = codex_status_task(1, "gpt-5.5").await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Shipped.\norochi-status: done \u{2014} all green\n".into(),
+    });
+    codex.end_turns();
+    wait_for("done", || async {
+        let v = e.task(&tid).await;
+        v["agent_status"] == "done" && v["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1);
+    assert_eq!(status_nudges(&e, &tid).await, 0);
+
+    let (e, codex, tid) = codex_status_task(1, "gpt-5.5").await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Which one do you want?".into(),
+    });
+    codex.end_turns();
+    wait_for("needs input", || async {
+        e.task(&tid).await["agent_status"] == "needs_input"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1);
+    assert_eq!(status_nudges(&e, &tid).await, 0);
+}
+
+#[tokio::test]
+async fn codex_interrupted_or_failed_turn_gets_no_nudge() {
+    let (e, codex, tid) = codex_status_task(1, "gpt-5.5").await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Working on it.".into(),
+    });
+    let (st, _) = e
+        .post(&format!("/api/tasks/{tid}/interrupt"), json!({}))
+        .await;
+    assert!(st < 300, "{st}");
+    wait_for("idle after interrupt", || async {
+        e.task(&tid).await["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1);
+    assert_eq!(status_nudges(&e, &tid).await, 0);
+
+    // A failed turn (error event, then an `error` stop) is left alone too.
+    let (e, codex, tid) = codex_status_task(1, "gpt-5.5").await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "Partial.".into(),
+    });
+    codex.emit(HarnessEvent::Error {
+        message: "boom".into(),
+    });
+    codex.emit(HarnessEvent::TurnEnd {
+        stop_reason: "error".into(),
+        usage: orochi_core::Usage::default(),
+    });
+    wait_for("errored", || async {
+        e.task(&tid).await["agent_state"] == "errored"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1);
+    assert_eq!(status_nudges(&e, &tid).await, 0);
+}
+
+#[tokio::test]
+async fn claude_reply_without_status_line_is_not_nudged_by_the_daemon() {
+    // Claude's own Stop hook does this; the daemon must not double it.
+    let fake = FakeHarness::scripted(vec![vec![]]);
+    let probe = fake.clone();
+    let (e, tid) = running_task(fake).await;
+    probe.emit(HarnessEvent::AssistantText {
+        delta: "All finished.".into(),
+    });
+    probe.end_turns();
+    wait_for("idle", || async {
+        let v = e.task(&tid).await;
+        v["turn_count"] == 1 && v["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(probe.sent().len(), 1);
+    assert_eq!(status_nudges(&e, &tid).await, 0);
+}
+
+#[tokio::test]
+async fn a_harness_with_in_turn_stop_hooks_is_not_nudged_by_the_daemon() {
+    // Delivery follows the capability, not the harness name: this "codex" has a Stop hook.
+    let e = setup().await;
+    let codex = FakeHarness::scripted(vec![vec![]]);
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (_, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "hi", "model": "gpt-5.5"}),
+        )
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    wait_for("first turn sent", || async { !codex.sent().is_empty() }).await;
+    codex.emit(HarnessEvent::AssistantText {
+        delta: "All finished.".into(),
+    });
+    codex.end_turns();
+    wait_for("idle", || async {
+        let v = e.task(&tid).await;
+        v["turn_count"] == 1 && v["agent_state"] == "idle"
+    })
+    .await;
+    assert_eq!(codex.sent().len(), 1);
+    assert_eq!(status_nudges(&e, &tid).await, 0);
 }

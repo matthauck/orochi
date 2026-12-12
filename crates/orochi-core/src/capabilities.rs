@@ -23,6 +23,10 @@ pub struct HarnessCapabilities {
     pub inline_images: bool,
     /// Permission modes the backend supports.
     pub permission_modes: Vec<String>,
+    /// Runs orochi's `Stop` hook inside the turn (it can block the stop and the same turn goes
+    /// on). Without it the daemon does the end-of-turn checks itself and sends a failing one as
+    /// one automated follow-up turn.
+    pub stop_hook: bool,
 }
 
 impl HarnessCapabilities {
@@ -40,6 +44,7 @@ impl HarnessCapabilities {
             rate_limits: false,
             inline_images: false,
             permission_modes: vec!["manual".into()],
+            stop_hook: false,
         }
     }
 
@@ -63,6 +68,7 @@ impl HarnessCapabilities {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            stop_hook: true,
         }
     }
 }

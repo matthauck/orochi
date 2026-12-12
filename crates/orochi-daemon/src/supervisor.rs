@@ -422,6 +422,12 @@ impl AppState {
             state: self.clone(),
             handle: handle.clone(),
             vendor: crate::tasks::harness_vendor(&session.harness),
+            nudge_status: self
+                .harness_for(&session.harness)
+                .map(|h| !h.capabilities().stop_hook)
+                .unwrap_or(false),
+            nudged: false,
+            send_nudge: false,
             cur: None,
             dirty: false,
             think_started: None,
@@ -1781,6 +1787,15 @@ struct Runner {
     handle: Arc<SessionHandle>,
     /// Whose plan limits this session reports and runs under (its harness's vendor).
     vendor: orochi_core::Vendor,
+    /// The harness has no in-turn Stop hook (`HarnessCapabilities::stop_hook`), so the daemon
+    /// runs the end-of-turn policy ([`crate::turn_end`]) itself: a failing reply gets one
+    /// automated follow-up turn.
+    nudge_status: bool,
+    /// The status nudge was already sent since the last real (user / held) turn began: at most
+    /// one per user turn, like the Stop hook's `stop_hook_active` guard.
+    nudged: bool,
+    /// The turn that just ended wants the nudge: the run loop sends it next.
+    send_nudge: bool,
     /// The assistant message currently streaming.
     cur: Option<TranscriptEntry>,
     dirty: bool,
@@ -1853,6 +1868,7 @@ impl Runner {
                     match cmd {
                         Cmd::Send { text, attachments, steer, seq, reply } => {
                             if !steer {
+                                self.nudged = false;
                                 self.turn_errored = false;
                                 self.limit_seen = false;
                                 self.overage_ok = self.state.take_overage_consent(self.tid());
@@ -1917,6 +1933,8 @@ impl Runner {
                             self.on_event(ev).await;
                             if std::mem::take(&mut self.deliver_held) {
                                 self.deliver_held(session.as_mut()).await;
+                            } else if std::mem::take(&mut self.send_nudge) {
+                                self.send_status_nudge(session.as_mut()).await;
                             }
                         }
                         None => break,
@@ -2392,6 +2410,7 @@ impl Runner {
             return;
         }
         self.handle.begin_turn();
+        self.nudged = false;
         self.turn_errored = false;
         self.limit_seen = false;
         self.overage_ok = false;
@@ -2585,6 +2604,7 @@ impl Runner {
         }
         let summary = summarize(&orochi_core::split_status_line(&self.last_text).1);
         self.last_text.clear();
+        let nudge = remaining == 0 && self.wants_status_nudge(&stop_reason, interrupted).await;
         if remaining == 0 {
             if self.handle.has_held()
                 && !self.handle.restart_pending.load(Ordering::SeqCst)
@@ -2596,6 +2616,11 @@ impl Runner {
                 // The queued messages start another turn: no verdict yet.
                 self.last_final = None;
                 self.line_status = None;
+                self.state.emit_task_updated_quiet(&tid).await;
+            } else if nudge {
+                // The run loop sends the follow-up next; the task stays running and the verdict
+                // comes from its reply.
+                self.send_nudge = true;
                 self.state.emit_task_updated_quiet(&tid).await;
             } else {
                 self.settle_idle().await;
@@ -2619,6 +2644,99 @@ impl Runner {
                     format!("snapshot failed: {e}"),
                 )
                 .await;
+        }
+    }
+
+    /// The Stop hook's check, for a harness without one: the turn ended normally with a final
+    /// reply that has no verdict (no `orochi-status:` line, no `set_status` call, not ending in
+    /// `?`). Never while the turn was interrupted or failed, a usage limit is pending, a
+    /// permission prompt is open, the daemon is draining or shutting the session down, a
+    /// restart or queued message is waiting, or the nudge was already sent for this user turn.
+    async fn wants_status_nudge(&self, stop_reason: &str, interrupted: bool) -> bool {
+        if !self.nudge_status
+            || self.nudged
+            || interrupted
+            || stop_reason != "end_turn"
+            || self.turn_errored
+            || self.limit_seen
+            || self.line_status.is_some()
+            || lock(&self.handle.tool_status).is_some()
+            || self.handle.has_held()
+            || self.handle.restart_pending.load(Ordering::SeqCst)
+            || lock(&self.handle.exit_mode).is_some()
+            || self.state.is_draining()
+        {
+            return false;
+        }
+        let text = match self.last_final.as_ref().map(|e| &e.kind) {
+            Some(TranscriptKind::AssistantText { text, .. }) => Some(text.as_str()),
+            _ => None,
+        };
+        // `tool_status` (the `set_status` tool) was ruled out above.
+        let verdict = crate::turn_end::check(&crate::turn_end::FinalReply {
+            text,
+            set_status_called: false,
+        });
+        let crate::turn_end::Verdict::Nudge(_) = verdict else {
+            return false;
+        };
+        // A pending permission prompt is the user's to answer, not a finished reply.
+        match self
+            .state
+            .store
+            .list_pending_permissions_for_task(self.tid())
+            .await
+        {
+            Ok(p) => p.is_empty(),
+            Err(_) => false,
+        }
+    }
+
+    /// Send the status nudge as an automated follow-up turn (a `notice` user message, shown as
+    /// one quiet line). Its reply's status line wins over the classifier on the first reply.
+    async fn send_status_nudge(&mut self, session: &mut dyn HarnessSession) {
+        let text = crate::turn_end::STATUS_NUDGE.to_string();
+        let (sid, tid) = (self.sid().clone(), self.tid().clone());
+        self.nudged = true;
+        match self
+            .state
+            .store
+            .append_transcript(
+                &tid,
+                Some(&sid),
+                TranscriptKind::UserMessage {
+                    text: text.clone(),
+                    queued: false,
+                    withdrawn: false,
+                    steered: false,
+                    attachments: Vec::new(),
+                    pasted: Vec::new(),
+                    notice: Some(orochi_core::Notice::StatusLineMissing),
+                    from_task: None,
+                },
+            )
+            .await
+        {
+            Ok(entry) => self.state.publish(Event::TranscriptAppended { entry }),
+            Err(e) => tracing::warn!(error = %e, "append status nudge failed"),
+        }
+        self.handle.begin_turn();
+        self.turn_errored = false;
+        self.limit_seen = false;
+        self.state
+            .set_agent_state(&sid, &tid, AgentState::Running)
+            .await;
+        if let Err(e) = session.send(UserMessage::text(text)).await {
+            self.handle.end_turn();
+            self.state
+                .system_note(
+                    &tid,
+                    Some(&sid),
+                    SystemLevel::Warning,
+                    format!("status reminder failed: {e}"),
+                )
+                .await;
+            self.settle_idle().await;
         }
     }
 
@@ -2835,6 +2953,7 @@ impl Runner {
             self.record_checkpoint(*first).await;
         }
         self.handle.begin_turn();
+        self.nudged = false;
         self.turn_errored = false;
         self.limit_seen = false;
         // Held messages are typed ones: a consent given with one of them carries over.

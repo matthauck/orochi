@@ -505,6 +505,8 @@ impl Harness for CodexAdapter {
                 "dontAsk",
                 "bypassPermissions",
             ]),
+            // Hooks need trust in the user's own config; the daemon does the checks instead.
+            stop_hook: false,
         }
     }
 
