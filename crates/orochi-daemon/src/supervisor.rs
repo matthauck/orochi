@@ -351,9 +351,8 @@ impl AppState {
         if let Some(repo) = &repo {
             self.install_clone_hooks(repo, cwd);
             if codex {
-                // A session resumed in a slot whose branch has no upstream yet.
-                if let (Some(b), true) = (&task.branch, in_slot) {
-                    self.preconfigure_upstream(repo, b).await;
+                if in_slot {
+                    self.configure_codex_push_defaults(repo).await;
                 }
                 spec.edit_protected_paths = crate::clone_codex_protected_paths(&repo.root_path);
                 spec.write_dirs = crate::clone_write_dirs(&repo.root_path);
@@ -2708,6 +2707,33 @@ impl Runner {
         }
         if let Err(e) = self.state.store.add_session_usage(&sid, &usage).await {
             tracing::warn!(error = %e, "add usage failed");
+        }
+        if let (Ok(session), Ok(task)) = (
+            self.state.store.get_session(&sid).await,
+            self.state.store.get_task(&tid).await,
+        ) {
+            if session.harness == "codex" {
+                if let (Some(slot_id), Ok(repo)) = (
+                    task.slot_id.as_ref(),
+                    self.state.store.get_repo(&task.repo_id).await,
+                ) {
+                    if let Ok(slot) = self.state.store.get_slot(slot_id).await {
+                        let branch = tokio::process::Command::new("git")
+                            .arg("-C")
+                            .arg(&slot.path)
+                            .args(["branch", "--show-current"])
+                            .output()
+                            .await
+                            .ok()
+                            .filter(|o| o.status.success())
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            .filter(|b| !b.is_empty());
+                        if let Some(branch) = branch {
+                            self.state.configure_pushed_branch(&repo, &branch).await;
+                        }
+                    }
+                }
+            }
         }
         if stop_reason == "aborted_streaming" {
             self.state
