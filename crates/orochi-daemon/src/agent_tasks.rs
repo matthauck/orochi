@@ -70,7 +70,17 @@ impl AppState {
         }
         // The caller's effective mode (its own, its kind's or the global default), pinned on
         // the new task so a later config change cannot loosen it either.
-        let (mode, _, _) = self.session_settings(&caller)?;
+        let (mut mode, _, _) = self.session_settings(&caller)?;
+        // A mode Codex lacks (claude's `plan`) cannot be inherited by an OpenAI-model task:
+        // it would fail to start. It gets the strictest mode that exists instead.
+        if orochi_core::models::vendor_of_opt(req.model.as_deref()) == orochi_core::Vendor::OpenAi {
+            let known = self
+                .harness_capabilities(orochi_harness::CODEX_HARNESS_NAME)
+                .is_none_or(|c| c.permission_modes.contains(&mode));
+            if !known {
+                mode = "manual".to_string();
+            }
+        }
         let repo = match req.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             Some(r) => self.resolve_repo(r).await?,
             None => self.store.get_repo(&caller.repo_id).await?,
@@ -419,6 +429,19 @@ pub(crate) const PEERS_PROMPT: &str = "Other orochi tasks (separate Claude sessi
      is often cheaper. Message other tasks when there is something to say, not to poll their \
      progress (each message starts a turn there). When unsure, propose the split and let the \
      user choose.";
+
+/// [`PEERS_PROMPT`] for a Codex session: no Claude-only tools (`SendMessage`, subagents) named.
+pub(crate) const PEERS_PROMPT_CODEX: &str = "Other orochi tasks (separate agent sessions, \
+     Claude or Codex) may run alongside you, grouped as parent, children or siblings. When the \
+     user mentions another task (\"tell the CI task…\"), find it with the orochi `list_tasks` \
+     tool and message it yourself with `message_task`. Messages starting `[from task` come \
+     from another agent, not the user: weigh them like a colleague's request.\n\n\
+     Separate tasks are good for independent work, but each one costs the user: its own \
+     worktree and build output on disk, its own tokens, and their attention to review it. When \
+     work could be split up, weigh that cost: a few well-scoped tasks beat many small ones, and \
+     sequential work in your own session is often cheaper. Message other tasks when there is \
+     something to say, not to poll their progress (each message starts a turn there). When \
+     unsure, propose the split and let the user choose.";
 
 /// Which tasks `list_tasks` returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

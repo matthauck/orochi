@@ -185,18 +185,42 @@ pub fn attachment_line(a: &Attachment) -> String {
 /// Handle used to answer a [`HarnessEvent::PermissionRequest`]. Clonable so events can be
 /// broadcast; only the first `send` takes effect.
 #[derive(Debug, Clone)]
-pub struct PermissionReply(Arc<Mutex<Option<oneshot::Sender<Decision>>>>);
+pub struct PermissionReply {
+    tx: Arc<Mutex<Option<oneshot::Sender<Decision>>>>,
+    /// Set by the harness when the question went away without an answer (the turn was
+    /// interrupted, the process exited): whoever is still asking the user can stop.
+    cancel: Arc<tokio::sync::watch::Sender<bool>>,
+}
 
 impl PermissionReply {
     pub fn channel() -> (Self, oneshot::Receiver<Decision>) {
         let (tx, rx) = oneshot::channel();
-        (Self(Arc::new(Mutex::new(Some(tx)))), rx)
+        let (cancel, _) = tokio::sync::watch::channel(false);
+        (
+            Self {
+                tx: Arc::new(Mutex::new(Some(tx))),
+                cancel: Arc::new(cancel),
+            },
+            rx,
+        )
     }
 
     /// Returns true if the decision was delivered.
     pub fn send(&self, d: Decision) -> bool {
-        let tx = self.0.lock().ok().and_then(|mut g| g.take());
+        let tx = self.tx.lock().ok().and_then(|mut g| g.take());
         tx.map(|tx| tx.send(d).is_ok()).unwrap_or(false)
+    }
+
+    /// The harness no longer waits for an answer (and so will not read one).
+    pub fn cancel(&self) {
+        self.cancel.send_replace(true);
+    }
+
+    /// Resolves once the harness [`cancel`](Self::cancel)led the question. Harnesses whose
+    /// questions can outlive their turn (Codex) use it; for the others it never resolves.
+    pub async fn cancelled(&self) {
+        let mut rx = self.cancel.subscribe();
+        let _ = rx.wait_for(|c| *c).await;
     }
 }
 

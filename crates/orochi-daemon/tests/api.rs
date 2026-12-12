@@ -8422,6 +8422,139 @@ async fn openai_model_uses_registered_codex_harness() {
 }
 
 #[tokio::test]
+async fn options_offer_openai_models_only_when_codex_is_registered() {
+    let e = setup().await;
+    let vendors = |opts: &Value| -> Vec<String> {
+        opts["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["vendor"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, opts) = e.get("/api/options").await;
+    assert!(!vendors(&opts).is_empty());
+    assert!(vendors(&opts).iter().all(|v| v == "anthropic"), "{opts}");
+    assert!(!opts["suggested_models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x.as_str().unwrap().starts_with("gpt")));
+    e.state
+        .register_harness("codex", Arc::new(FakeHarness::new()));
+    let (_, opts) = e.get("/api/options").await;
+    assert!(vendors(&opts).iter().any(|v| v == "open_ai"), "{opts}");
+    assert!(opts["suggested_models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x.as_str().unwrap().starts_with("gpt")));
+}
+
+#[tokio::test]
+async fn an_agent_hands_work_to_codex_with_spawn_task() {
+    let e = setup().await;
+    let codex = FakeHarness::new().with_capabilities(HarnessCapabilities {
+        permission_modes: vec!["manual".into(), "auto".into()],
+        ..HarnessCapabilities::claude()
+    });
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "parent", "permission_mode": "plan"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let parent = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&parent, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(parent.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    let (st, v) = e
+        .post(
+            "/internal/spawn-task",
+            json!({"session_id": session.id, "prompt": "port it", "model": "gpt-5.5"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    // Codex has no plan mode: the child gets the strictest one it has.
+    assert_eq!(v["permission_mode"], "manual", "{v}");
+    let child = v["task_id"].as_str().unwrap().to_string();
+    wait_for("codex session started", || async { codex.started() == 1 }).await;
+    let c = e.task(&child).await;
+    assert_eq!(c["harness"], "codex", "{c}");
+    // No EnterWorktree under Codex: the task has its worktree from the start.
+    wait_for("worktree leased", || async {
+        e.store
+            .slot_for_task(&TaskId(child.clone()))
+            .await
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    let spec = codex.specs().remove(0);
+    let prompt = spec.append_system_prompt.unwrap();
+    for claude_only in ["EnterWorktree", "ExitWorktree", "TodoWrite", "SendMessage"] {
+        assert!(!prompt.contains(claude_only), "{claude_only}: {prompt}");
+    }
+    assert!(prompt.contains("todo_write") && prompt.contains("message_task"));
+    // The security inputs reach the adapter.
+    assert!(spec
+        .edit_protected_paths
+        .iter()
+        .any(|p| p.ends_with("/.orochi/**")));
+    assert!(spec.token_file.is_some());
+    assert!(!spec.untrusted_workspace);
+    // The parent's (claude) prompt keeps its own wording.
+    let claude_prompt = e.fake.specs().remove(0).append_system_prompt.unwrap();
+    assert!(claude_prompt.contains("EnterWorktree") && claude_prompt.contains("TodoWrite"));
+}
+
+#[tokio::test]
+async fn a_withdrawn_codex_question_leaves_no_pending_permission() {
+    let e = setup().await;
+    let codex = FakeHarness::new();
+    e.state.register_harness("codex", Arc::new(codex.clone()));
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "hi", "model": "gpt-5.5"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let id = t["id"].as_str().unwrap().to_string();
+    wait_for("codex session started", || async { codex.started() == 1 }).await;
+    let (reply, rx) = orochi_harness::PermissionReply::channel();
+    codex.emit(HarnessEvent::PermissionRequest {
+        id: "call-1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        reply: reply.clone(),
+    });
+    wait_for("the question is pending", || async {
+        e.task(&id).await["pending_permissions"] == 1
+    })
+    .await;
+    // Codex withdraws it (an interrupt): the prompt goes away and nothing is allowed.
+    reply.cancel();
+    wait_for("the question is gone", || async {
+        e.task(&id).await["pending_permissions"] == 0
+    })
+    .await;
+    drop(rx);
+    let (_, list) = e.get("/api/permissions").await;
+    assert_eq!(list.as_array().map(Vec::len), Some(0), "{list}");
+}
+
+#[tokio::test]
 async fn vendor_is_locked_once_a_task_has_a_session() {
     let e = setup().await;
     let repo = e.add_repo().await;

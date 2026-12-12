@@ -16,6 +16,7 @@ pub fn restart_required(old: &Config, new: &Config) -> Vec<&'static str> {
     chk("bind", old.bind != new.bind);
     chk("data_dir", old.data_dir() != new.data_dir());
     chk("claude_bin", old.claude_bin != new.claude_bin);
+    chk("codex_bin", old.codex_bin != new.codex_bin);
     chk("tmux_bin", old.tmux_bin != new.tmux_bin);
     chk("tmux_socket", old.tmux_socket != new.tmux_socket);
     chk("web_dir", old.web_dir != new.web_dir);

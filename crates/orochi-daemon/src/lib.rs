@@ -71,6 +71,7 @@ pub use tasks::CreateTask;
 use anyhow::Context;
 use orochi_core::Config;
 use orochi_harness::claude::{ClaudeAdapter, ClaudeConfig};
+use orochi_harness::codex::{CodexAdapter, CodexConfig};
 use orochi_harness::tmux::{TmuxClaudeAdapter, TmuxClaudeConfig};
 use orochi_harness::Harness;
 use orochi_store::Store;
@@ -422,6 +423,79 @@ fn raise_fd_limit() {
     }
 }
 
+/// The Codex adapter's config: `None` when there is no `codex` binary (`codex_bin`, else
+/// `PATH`, else the ChatGPT app), so OpenAI-model tasks fail with "not available".
+pub(crate) fn codex_config(
+    config: &Config,
+    orochi_bin: PathBuf,
+    url: &str,
+    data_dir: &Path,
+) -> Option<CodexConfig> {
+    let Some(bin) = orochi_harness::codex::resolve_codex_bin(&config.codex_bin) else {
+        if config.codex_bin.trim().is_empty() {
+            tracing::info!(
+                "no codex binary found; OpenAI models are unavailable (set `codex_bin`)"
+            );
+        } else {
+            tracing::warn!(
+                codex_bin = %config.codex_bin,
+                "codex_bin is not an executable file; OpenAI models are unavailable"
+            );
+        }
+        return None;
+    };
+    let mut cc = CodexConfig::new(bin);
+    cc.orochi_binary = Some(orochi_bin);
+    cc.daemon_url = url.to_string();
+    cc.runtime_dir = data_dir.join("run");
+    cc.protected_paths = protected_paths(config);
+    Some(cc)
+}
+
+/// Register the Codex harness and, in the background, fetch the models it offers.
+fn register_codex(state: &Arc<AppState>, cfg: Option<CodexConfig>) {
+    let Some(cfg) = cfg else { return };
+    tracing::info!(bin = %cfg.codex_bin.display(), "codex found");
+    let bin = cfg.codex_bin.clone();
+    state.register_harness(
+        orochi_harness::CODEX_HARNESS_NAME,
+        Arc::new(CodexAdapter::new(cfg)),
+    );
+    let state = state.clone();
+    tokio::spawn(async move { refresh_codex_models(&state, &bin).await });
+}
+
+/// Fill the OpenAI part of the model catalog from `codex`'s `model/list`. Best effort: a
+/// timeout, a missing login or a codex that is too old leaves the built-in suggestions.
+async fn refresh_codex_models(state: &AppState, bin: &Path) {
+    match orochi_harness::codex::list_models(bin, Duration::from_secs(30)).await {
+        Ok(models) => {
+            let list = catalog_models(&models);
+            tracing::info!(count = list.len(), "codex models listed");
+            state.models.set_dynamic(orochi_core::Vendor::OpenAi, list);
+        }
+        Err(e) => tracing::warn!(error = %e, "listing codex models failed; keeping the built-ins"),
+    }
+}
+
+/// Codex's picker models as catalog entries: hidden ones (internal, such as the auto-review
+/// model) stay out, the default comes first.
+fn catalog_models(models: &[orochi_harness::codex::CodexModel]) -> Vec<orochi_core::ModelInfo> {
+    let mut shown: Vec<_> = models.iter().filter(|m| !m.hidden).collect();
+    shown.sort_by_key(|m| !m.is_default);
+    shown
+        .into_iter()
+        .map(|m| {
+            let label = if m.display_name.is_empty() {
+                &m.id
+            } else {
+                &m.display_name
+            };
+            orochi_core::ModelInfo::new(&m.id, label, orochi_core::Vendor::OpenAi)
+        })
+        .collect()
+}
+
 /// Run the daemon until SIGINT/SIGTERM.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     raise_fd_limit();
@@ -463,6 +537,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             legacy_agent_token.display()
         );
     }
+    let codex_orochi_bin = orochi_bin.clone();
     let mut cc = ClaudeConfig::new(orochi_bin, url.clone());
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
@@ -500,6 +575,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             Arc::new(TmuxClaudeAdapter::new(tc)),
         );
     }
+    let codex_cfg = codex_config(&state.config(), codex_orochi_bin, &url, &data_dir);
+    register_codex(&state, codex_cfg);
     // Resolve the login-shell environment in the background; the first spawn waits for it.
     state.user_env.activate(state.config().env.login_shell);
     // Before sessions resume: they get the agent socket.
@@ -601,5 +678,70 @@ mod socket_tests {
         let e = bind_unix(&path).unwrap_err().to_string();
         assert!(e.contains("too long"), "{e}");
         assert!(!path.parent().unwrap().exists());
+    }
+}
+
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+    use orochi_harness::codex::CodexModel;
+
+    fn model(id: &str, name: &str, hidden: bool, is_default: bool) -> CodexModel {
+        CodexModel {
+            id: id.into(),
+            display_name: name.into(),
+            hidden,
+            is_default,
+            efforts: vec![],
+        }
+    }
+
+    #[test]
+    fn the_catalog_skips_hidden_models_and_puts_the_default_first() {
+        let list = catalog_models(&[
+            model("a", "A", false, false),
+            model("internal", "Internal", true, false),
+            model("d", "", false, true),
+        ]);
+        let ids: Vec<_> = list.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["d", "a"]);
+        assert_eq!(list[0].label, "d");
+        assert_eq!(list[1].label, "A");
+        assert!(list.iter().all(|m| m.vendor == orochi_core::Vendor::OpenAi));
+    }
+
+    #[test]
+    fn no_binary_means_no_codex_config() {
+        let cfg = Config {
+            codex_bin: "/no/such/codex".into(),
+            ..Config::default()
+        };
+        assert!(codex_config(&cfg, "orochi".into(), "http://x", Path::new("/d")).is_none());
+    }
+
+    #[test]
+    fn the_codex_config_carries_the_mcp_wiring_and_protected_paths() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("codex");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let cfg = Config {
+            codex_bin: bin.display().to_string(),
+            data_dir: Some("/d".into()),
+            ..Config::default()
+        };
+        let c = codex_config(
+            &cfg,
+            "/bin/orochi".into(),
+            "http://127.0.0.1:1",
+            Path::new("/d"),
+        )
+        .unwrap();
+        assert_eq!(c.codex_bin, bin);
+        assert_eq!(c.orochi_binary.as_deref(), Some(Path::new("/bin/orochi")));
+        assert_eq!(c.daemon_url, "http://127.0.0.1:1");
+        assert_eq!(c.runtime_dir, Path::new("/d/run"));
+        assert!(c.protected_paths.iter().any(|p| p == "/d/run/**"));
     }
 }

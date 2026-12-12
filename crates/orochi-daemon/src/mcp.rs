@@ -108,12 +108,12 @@ pub const SPAWN_TASK_TOOL: &str = "spawn_task";
 fn spawn_task_schema() -> Value {
     json!({
         "name": SPAWN_TASK_TOOL,
-        "description": "Start a separate orochi task (its own Claude session) in this repository or another one orochi manages, with `prompt` as its first message. Not a subagent: it reports to the user, not you, and you cannot wait for it (message_task works both ways). Use only when the user asks to hand off or split work, for work yours does not depend on; for research or results you need, use a subagent. Make the prompt self-contained (goal, files, constraints, definition of done). It inherits your permission mode, is grouped under your task unless `child` is false, and needs the user's approval. Returns the new task's id, title and session name.",
+        "description": "Start a separate orochi task (its own agent session, Claude or Codex depending on `model`) in this repository or another one orochi manages, with `prompt` as its first message. Not a subagent: it reports to the user, not you, and you cannot wait for it (message_task works both ways). Use only when the user asks to hand off or split work, for work yours does not depend on; for research or results you need, use a subagent. Make the prompt self-contained (goal, files, constraints, definition of done). It inherits your permission mode, is grouped under your task unless `child` is false, and needs the user's approval. Returns the new task's id, title and session name.",
         "inputSchema": {"type": "object", "properties": {
             "prompt": {"type": "string", "description": "The new task's first message: complete instructions, since it does not see this conversation"},
             "repo": {"type": "string", "description": "The repository to start it in: `owner/name`, its short name or its orochi repo id (default: this task's repository)"},
             "title": {"type": "string", "description": "Short title for the task list (default: generated from the prompt)"},
-            "model": {"type": "string", "description": "Model for the new session, e.g. `sonnet` (default: the configured default)"},
+            "model": {"type": "string", "description": "Model for the new session: a Claude model (`sonnet`, `opus`, `claude-…`) or an OpenAI model (`gpt-…`), which runs the task under Codex (default: the configured default). Use it to hand work to the other vendor."},
             "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (default: the configured default)"},
             "child": {"type": "boolean", "description": "Group the new task under yours in the task list (default true)"}
         }, "required": ["prompt"]}

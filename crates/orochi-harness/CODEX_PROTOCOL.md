@@ -65,9 +65,17 @@ when the text starts with `/<skill name>`.
   writable roots, so `acceptEdits`'s auto-accept (cwd only, `grantRoot` null) rarely fires.
 - Allow/Deny only: `Decision` has no allow-for-session. Allow = `accept`, Deny = `decline`
   (never `cancel`, which would end the turn).
-- `add_dirs`, `edit_protected_paths`, `untrusted_workspace` and `token_file` have no effect
-  (the workspace-write sandbox already reads everywhere; per-session MCP wiring is the daemon's
-  job via `CodexConfig::thread_config` / `thread_config_fn`, which feed the thread `config`).
+- `add_dirs` become `read` entries of the permission profile (the workspace sandbox reads everywhere anyway); `token_file` selects the token the orochi MCP server reads. `edit_protected_paths`, `untrusted_workspace` and the config's `protected_paths` are described under "Security" below.
+
+## Security
+
+Verified against 0.177.1 with throwaway `CODEX_HOME`s (the app-server writes to the user's config, see below).
+
+- **Permission profiles** (`default_permissions` + `[permissions.<name>]` in the thread `config`) only apply when `thread/start` has no `sandbox` field (`activePermissionProfile` is then set; with `sandbox` it is null). The adapter defines profile `orochi` whenever a session has protected paths: `extends = ":workspace"`, `filesystem."<abs path>" = "read" | "deny"`. Absolute paths, paths that do not exist yet and `deny` globs (`/data/orochi.db*`) work; a glob with `read` is rejected, so `read` globs are expanded against the disk at launch. Checked with `codex sandbox`: writes to a `read` path, even creating a missing one, fail with "Operation not permitted"; a `deny` path cannot be read. `bypassPermissions` uses `":root" = "write"` plus `network.enabled = true` (a profile cannot extend `:danger-full-access`).
+- **Project trust**: `projects.<cwd>.trust_level` in the thread `config` (a session override; `config/read` does not show it, only a real thread does). `untrusted` stops the checkout's `.codex/config.toml` (model, `mcp_servers`, hooks) from loading even when `~/.codex/config.toml` trusts the repo; trust is keyed by the git repository, worktrees included. With no entry at all, `thread/start` with a writable sandbox or profile **writes `[projects."<repo>"] trust_level = "trusted"` into the user's `~/.codex/config.toml`**.
+- **MCP tool approval**: `mcp_servers.<id>.default_tools_approval_mode` and `tools.<tool>.approval_mode` (`auto | prompt | writes | approve`). `approve` runs without asking; `prompt` sends `mcpServer/elicitation/request` with `_meta: {codex_approval_kind: "mcp_tool_call", tool_name, tool_description, tool_params}` and `serverName`; `{action: "accept"|"decline", content: null, _meta: null}` answers it (decline fails the call with "user rejected MCP tool call").
+- A `fileChange` approval that touches a protected path is declined by the adapter without asking (an `acceptEdits` session too). Shell commands rely on the sandbox; a command Codex asks to run outside it is the user's call, as with claude's Bash.
+- `serverRequest/resolved` and `turn/completed` cancel open approvals (`PermissionReply::cancel`).
 
 ## Server requests
 
@@ -77,7 +85,7 @@ when the text starts with `/<skill name>`.
 | `item/fileChange/requestApproval` | `PermissionRequest{tool:"Edit", input:{file_path,paths,reason,grant_root}}` (paths come from the preceding `item/started`) |
 | `item/permissions/requestApproval` | `PermissionRequest{tool:"Permissions"}`; allow grants the requested profile for the turn, deny `{permissions:{}}` |
 | `item/tool/requestUserInput` | answered `{answers:{}}`, logged |
-| `mcpServer/elicitation/request` | answered `decline`, logged |
+| `mcpServer/elicitation/request` | an MCP tool approval (`codex_approval_kind: mcp_tool_call`): `PermissionRequest{tool:"mcp__<server>__<tool>", input: tool_params}`; any other elicitation is answered `decline`, logged |
 | anything else (`item/tool/call`, token refresh, legacy `applyPatchApproval`...) | JSON-RPC error -32601 |
 
 ## Notifications -> `HarnessEvent`

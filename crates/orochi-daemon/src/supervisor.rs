@@ -223,11 +223,27 @@ impl AppState {
         self.enforce_capacity().await;
         let mut spec = SessionSpec::new(cwd.to_path_buf(), session.id.clone(), task.id.clone());
         let in_slot = self.store.slot_for_task(&task.id).await?.is_some();
+        // Codex has none of claude's tools (EnterWorktree, TodoWrite, SendMessage, subagents):
+        // its prompt says nothing about them. claude's text is unchanged.
+        let codex = crate::tasks::harness_vendor(&session.harness) == orochi_core::Vendor::OpenAi;
+        let (worktree, tools, peers) = if codex {
+            (
+                crate::worktrees::worktree_prompt_codex(in_slot),
+                crate::worktrees::TOOLS_PROMPT_CODEX,
+                crate::agent_tasks::PEERS_PROMPT_CODEX,
+            )
+        } else {
+            (
+                crate::worktrees::worktree_prompt(in_slot),
+                crate::worktrees::TOOLS_PROMPT,
+                crate::agent_tasks::PEERS_PROMPT,
+            )
+        };
         spec.append_system_prompt = Some(format!(
             "{}\n\n{}\n\n{}\n\n{}",
-            crate::worktrees::worktree_prompt(in_slot),
+            worktree,
             crate::worktrees::status_prompt(),
-            crate::worktrees::TOOLS_PROMPT,
+            tools,
             crate::worktrees::DAEMON_ACCESS_PROMPT
         ));
         if task.pr_number.is_some() {
@@ -245,7 +261,7 @@ impl AppState {
             spec.name = Some(orochi_core::peer_name(&repo.name, &task.id));
             if let Some(p) = spec.append_system_prompt.as_mut() {
                 p.push_str("\n\n");
-                p.push_str(crate::agent_tasks::PEERS_PROMPT);
+                p.push_str(peers);
             }
             let rules = crate::agent_rules::read_rules(&repo).await;
             if let (Some(sec), Some(p)) = (
@@ -2240,10 +2256,15 @@ impl Runner {
                 let state = self.state.clone();
                 let sid = self.sid().clone();
                 tokio::spawn(async move {
-                    match state
-                        .request_permission(&sid, &tool, Some(&id), input)
-                        .await
-                    {
+                    // A harness can withdraw the question (Codex: the turn was interrupted,
+                    // the process went away). Dropping the request then denies it in the
+                    // store and takes the prompt off the user's screen.
+                    let asked = state.request_permission(&sid, &tool, Some(&id), input);
+                    let res = tokio::select! {
+                        res = asked => res,
+                        () = reply.cancelled() => return,
+                    };
+                    match res {
                         Ok(res) => {
                             reply.send(res.decision);
                         }

@@ -47,7 +47,7 @@ fn replay(name: &str, cwd: &str, auto_accept_edits: bool) -> Run {
                 Out::Event(e) => run.events.push(e),
                 Out::Respond { id, result } => run.responses.push((id, result)),
                 Out::Reject { id, message, .. } => run.responses.push((id, message.into())),
-                Out::Await { id, kind, rx } => run.awaits.push((id, kind, rx)),
+                Out::Await { id, kind, rx, .. } => run.awaits.push((id, kind, rx)),
             }
         }
     }

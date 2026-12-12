@@ -399,7 +399,7 @@ enum TaskCommand {
         /// (default: config; bypassPermissions needs `allow_bypass_permissions`).
         #[arg(long)]
         mode: Option<String>,
-        /// Model alias (fable, opus, sonnet, haiku) or a full model name (default: config).
+        /// Model alias (fable, opus, sonnet, haiku) or a full model name; an OpenAI `gpt-…` model runs under Codex (default: config).
         #[arg(long)]
         model: Option<String>,
         /// Effort: low | medium | high | xhigh | max (default: config / claude's).
@@ -1128,6 +1128,9 @@ async fn doctor(config: Option<PathBuf>) -> anyhow::Result<()> {
     let checks = vec![
         doctor::check_git(),
         doctor::check_claude(&cfg.claude_bin),
+        doctor::check_codex(&doctor::probe_codex(
+            orochi_harness::codex::resolve_codex_bin(&cfg.codex_bin),
+        )),
         doctor::check_tmux(&cfg.tmux_bin),
         doctor::check_github(home.as_deref()),
         doctor::check_web(orochi_daemon::resolve_web_dir(&cfg).as_deref()),

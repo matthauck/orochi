@@ -400,6 +400,20 @@ impl AppState {
         self.harness_for(name).ok().map(|h| h.capabilities())
     }
 
+    /// The catalog's models whose backend this daemon has: no `codex` registered means no
+    /// OpenAI models, so clients never offer one that would fail to start. Computed per
+    /// call, so it follows registration.
+    pub fn available_models(&self) -> Vec<orochi_core::ModelInfo> {
+        let codex = self
+            .harness_capabilities(orochi_harness::CODEX_HARNESS_NAME)
+            .is_some();
+        self.models
+            .list()
+            .into_iter()
+            .filter(|m| codex || m.vendor != orochi_core::Vendor::OpenAi)
+            .collect()
+    }
+
     /// Capabilities of every registered harness, by name (`GET /api/options`).
     pub fn all_harness_capabilities(&self) -> serde_json::Value {
         let mut m = serde_json::Map::new();

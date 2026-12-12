@@ -126,6 +126,69 @@ pub fn check_claude(bin: &str) -> Check {
     }
 }
 
+/// What `check_codex` found out about the binary (split from the process calls so the
+/// verdicts are testable).
+pub struct CodexProbe {
+    pub bin: Option<PathBuf>,
+    pub version: Option<String>,
+    /// `codex login status`: whether it exited 0, and what it said.
+    pub login: Option<(bool, String)>,
+}
+
+/// Run `codex --version` and `codex login status` (both local; no network).
+pub fn probe_codex(bin: Option<PathBuf>) -> CodexProbe {
+    let version = bin.as_deref().and_then(|b| run_version(b, "--version"));
+    let login = bin.as_deref().and_then(|b| {
+        let out = Command::new(b).args(["login", "status"]).output().ok()?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some((out.status.success(), text.trim().to_string()))
+    });
+    CodexProbe {
+        bin,
+        version,
+        login,
+    }
+}
+
+/// Codex is optional: it runs OpenAI models. Missing or logged out is a warning.
+pub fn check_codex(p: &CodexProbe) -> Check {
+    let Some(bin) = &p.bin else {
+        return Check::warn(
+            "codex",
+            "not found (optional, for OpenAI models)",
+            "install the ChatGPT desktop app or Codex CLI (`codex` on PATH), or set `codex_bin` in the config",
+        );
+    };
+    let version = p
+        .version
+        .clone()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| bin.display().to_string());
+    match &p.login {
+        Some((true, text)) => Check::ok(
+            "codex",
+            format!("{version}; {}", text.lines().next().unwrap_or("logged in")),
+        ),
+        Some((false, _)) => Check::warn(
+            "codex",
+            format!("{version}; not logged in"),
+            "run `codex login`",
+        ),
+        None => Check::warn(
+            "codex",
+            format!(
+                "found {} but `codex login status` did not run",
+                bin.display()
+            ),
+            "make sure `codex login status` works",
+        ),
+    }
+}
+
 pub fn check_tmux(bin: &str) -> Check {
     match which(bin) {
         Some(_) => Check::ok("tmux", "found (needed only for the claude-tmux harness)"),
@@ -225,6 +288,35 @@ mod tests {
         assert_eq!(parse_version("git version 2.43.0"), Some((2, 43, 0)));
         assert_eq!(parse_version("2.0"), Some((2, 0, 0)));
         assert_eq!(parse_version("nothing"), None);
+    }
+
+    #[test]
+    fn codex_is_optional_and_reports_its_login() {
+        let probe = |bin: Option<&str>, version: Option<&str>, login: Option<(bool, &str)>| {
+            check_codex(&CodexProbe {
+                bin: bin.map(PathBuf::from),
+                version: version.map(String::from),
+                login: login.map(|(ok, t)| (ok, t.to_string())),
+            })
+        };
+        let missing = probe(None, None, None);
+        assert_eq!(missing.level, Level::Warn);
+        assert!(missing.detail.contains("not found"));
+        let ok = probe(
+            Some("/c"),
+            Some("codex-cli 0.177.1"),
+            Some((true, "Logged in using ChatGPT")),
+        );
+        assert_eq!(ok.level, Level::Ok);
+        assert!(ok.detail.contains("0.177.1") && ok.detail.contains("Logged in using ChatGPT"));
+        let out = probe(
+            Some("/c"),
+            Some("codex-cli 0.177.1"),
+            Some((false, "Not logged in")),
+        );
+        assert_eq!(out.level, Level::Warn);
+        assert!(out.detail.contains("not logged in"));
+        assert_eq!(probe(Some("/c"), None, None).level, Level::Warn);
     }
 
     #[test]

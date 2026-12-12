@@ -193,7 +193,12 @@ impl AppState {
         // Review and PR tasks check out a PR head, so they need a slot of their own now; others
         // start at the clone root (no worktree until the agent enters one) unless a worktree
         // was asked for.
-        let want_slot = req.worktree || task.kind == TaskKind::Review || task.pr_number.is_some();
+        // A task on an OpenAI model (Codex) cannot enter a worktree later: it has no
+        // `EnterWorktree`, so it gets one up front.
+        let want_slot = req.worktree
+            || task.kind == TaskKind::Review
+            || task.pr_number.is_some()
+            || self.task_vendor(&task) == orochi_core::Vendor::OpenAi;
         let phase = self.initial_start_phase(&task.repo_id, want_slot).await;
         self.store.set_starting(&task.id, Some(phase));
         // The first transcript entry is the first message (`first_prompt`). A blank task starts
