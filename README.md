@@ -79,7 +79,7 @@ make check    # fmt check, clippy -D warnings, svelte-check, vitest
 make help     # list targets
 ```
 
-Set `OROCHI_DATA_DIR` and `OROCHI_CONFIG` to a temp dir for experiments so your real data is untouched. Crate layout and conventions are in [CLAUDE.md](CLAUDE.md).
+Set `OROCHI_DATA_DIR` and `OROCHI_CONFIG` to a temp dir for experiments so your real data is untouched. Crate layout and conventions are in [AGENTS.md](AGENTS.md).
 
 ## Name
 
