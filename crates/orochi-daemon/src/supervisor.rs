@@ -10,6 +10,7 @@ use orochi_core::{
     TranscriptEntry, TranscriptKind, Usage,
 };
 use orochi_harness::{HarnessEvent, HarnessSession, SessionSpec, UserMessage};
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -81,6 +82,9 @@ pub struct SessionHandle {
     /// Takes precedence over the `orochi-status:` line when the turn ends; cleared when a new
     /// turn begins or a steered message is written mid-turn.
     tool_status: Mutex<Option<(AgentStatus, String)>>,
+    /// The harness runs none of the repo's own Claude hooks (`HarnessCapabilities::stop_hook`
+    /// is false), so the daemon does ([`crate::repo_hooks`]).
+    repo_hooks: bool,
 }
 
 impl SessionHandle {
@@ -416,6 +420,10 @@ impl AppState {
             restart_pending: AtomicBool::new(false),
             held: Mutex::new(Vec::new()),
             tool_status: Mutex::new(None),
+            repo_hooks: self
+                .harness_for(&session.harness)
+                .map(|h| !h.capabilities().stop_hook)
+                .unwrap_or(false),
         });
         lock(&self.sessions).insert(task.id.clone(), handle.clone());
         let runner = Runner {
@@ -441,6 +449,8 @@ impl AppState {
             deliver_held: false,
             ordered_stream: session.harness != orochi_harness::tmux::HARNESS_NAME,
             open_tools: Vec::new(),
+            repo_calls: std::collections::HashMap::new(),
+            nudge_text: None,
             foreground: Vec::new(),
             interrupted: false,
             hid: None,
@@ -449,6 +459,21 @@ impl AppState {
         };
         // Held by the runner task, so every way the session ends (shutdown, crash, recycle,
         // kill, even a panic) unregisters the pid.
+        if handle.repo_hooks {
+            // SessionStart: the repo's hooks, for a harness that runs none. Their output is not
+            // fed to the agent.
+            let (state, tid, sid) = (self.clone(), task.id.clone(), session.id.clone());
+            let source = if resume_id.is_some() {
+                "resume"
+            } else {
+                "startup"
+            };
+            tokio::spawn(async move {
+                state
+                    .run_repo_hook(&tid, &sid, "SessionStart", json!({"source": source}))
+                    .await;
+            });
+        }
         let pid_guard = AgentPidGuard::register(self, hs.pid(), &session.id);
         tokio::spawn(async move {
             let _pid_guard = pid_guard;
@@ -788,6 +813,27 @@ impl AppState {
                 .await;
         }
         let handle = self.ensure_session(task_id).await?;
+        // The repo's UserPromptSubmit hooks (a harness that runs none itself): exit 2 refuses a
+        // message a user typed, with the hook's stderr as the reason. Rule and task messages
+        // are not prompts.
+        if handle.repo_hooks && !hold_for_drain && shown.notice.is_none() {
+            let d = self
+                .run_repo_hook(
+                    task_id,
+                    &handle.session_id,
+                    "UserPromptSubmit",
+                    json!({"prompt": text}),
+                )
+                .await;
+            if d.code == 2 {
+                let why = d.stderr.trim();
+                return Err(ApiError::BadRequest(if why.is_empty() {
+                    "blocked by the repository's UserPromptSubmit hook".into()
+                } else {
+                    format!("blocked by the repository's UserPromptSubmit hook: {why}")
+                }));
+            }
+        }
         // Messages queued during activation go first (their waiter may not have run yet).
         self.adopt_pre_held(task_id, &handle);
         // Held while a turn runs (or while earlier held messages are about to be delivered, to
@@ -1828,6 +1874,11 @@ struct Runner {
     ordered_stream: bool,
     /// Top-level `tool_use` ids of the current turn that have no `tool_result` yet.
     open_tools: Vec<String>,
+    /// Tool calls in flight `(name, input)` by id, kept for the repo's PostToolUse hooks
+    /// (only when the daemon runs them, `SessionHandle::repo_hooks`).
+    repo_calls: std::collections::HashMap<String, (String, serde_json::Value)>,
+    /// The follow-up turn `turn_end` decided on: its text (see `crate::turn_end`).
+    nudge_text: Option<String>,
     /// Top-level calls running in the foreground that can be moved to the background
     /// ([`HarnessEvent::ForegroundTask`]), until their result.
     foreground: Vec<Foreground>,
@@ -2237,6 +2288,10 @@ impl Runner {
                     self.line_status = None;
                     self.open_tools.push(id.clone());
                 }
+                if self.handle.repo_hooks {
+                    self.repo_calls
+                        .insert(id.clone(), (name.clone(), input.clone()));
+                }
                 self.append(TranscriptKind::ToolUse {
                     tool_use_id: id,
                     name,
@@ -2255,6 +2310,29 @@ impl Runner {
                     self.flush(true).await;
                     self.open_tools.retain(|t| *t != id);
                     self.foreground.retain(|f| f.id != id);
+                }
+                if let Some((name, input)) = self.repo_calls.remove(&id) {
+                    // The repo's PostToolUse hooks, off the event loop. Non-blocking: what they
+                    // print is only logged.
+                    let (state, tid, sid) =
+                        (self.state.clone(), self.tid().clone(), self.sid().clone());
+                    let event = if ok {
+                        "PostToolUse"
+                    } else {
+                        "PostToolUseFailure"
+                    };
+                    let fields = json!({
+                        "tool_name": name,
+                        "tool_input": input,
+                        "tool_use_id": id,
+                        "tool_response": {"success": ok, "output": summary},
+                    });
+                    tokio::spawn(async move {
+                        let d = state.run_repo_hook(&tid, &sid, event, fields).await;
+                        if d.code != 0 || !d.stdout.is_empty() {
+                            tracing::debug!(task = %tid, code = d.code, "repo {event} hook output not fed back");
+                        }
+                    });
                 }
                 self.append(TranscriptKind::ToolResult {
                     tool_use_id: id,
@@ -2312,7 +2390,41 @@ impl Runner {
                 self.flush(true).await;
                 let state = self.state.clone();
                 let sid = self.sid().clone();
+                let tid = self.tid().clone();
+                let repo_hooks = self.handle.repo_hooks;
                 tokio::spawn(async move {
+                    // The repo's PreToolUse hooks decide first, where the daemon runs them (it
+                    // can only pre-empt calls the harness asks about): a block declines, an
+                    // allow approves without asking the user.
+                    if repo_hooks && tool != crate::permissions::ASK_USER_QUESTION {
+                        let d = state
+                            .run_repo_hook(
+                                &tid,
+                                &sid,
+                                "PreToolUse",
+                                json!({"tool_name": tool, "tool_input": input}),
+                            )
+                            .await;
+                        match crate::repo_hooks::pre_tool_decision(&d) {
+                            Some(crate::repo_hooks::PreToolDecision::Deny(why)) => {
+                                let text = if why.is_empty() {
+                                    format!("A PreToolUse hook of the repository declined {tool}")
+                                } else {
+                                    format!("A PreToolUse hook of the repository declined {tool}: {why}")
+                                };
+                                state
+                                    .system_note(&tid, Some(&sid), SystemLevel::Warning, text)
+                                    .await;
+                                reply.send(orochi_core::Decision::Deny);
+                                return;
+                            }
+                            Some(crate::repo_hooks::PreToolDecision::Allow) => {
+                                reply.send(orochi_core::Decision::Allow);
+                                return;
+                            }
+                            None => {}
+                        }
+                    }
                     // A harness can withdraw the question (Codex: the turn was interrupted,
                     // the process went away). Dropping the request then denies it in the
                     // store and takes the prompt off the user's screen.
@@ -2647,20 +2759,19 @@ impl Runner {
         }
     }
 
-    /// The Stop hook's check, for a harness without one: the turn ended normally with a final
-    /// reply that has no verdict (no `orochi-status:` line, no `set_status` call, not ending in
-    /// `?`). Never while the turn was interrupted or failed, a usage limit is pending, a
-    /// permission prompt is open, the daemon is draining or shutting the session down, a
-    /// restart or queued message is waiting, or the nudge was already sent for this user turn.
-    async fn wants_status_nudge(&self, stop_reason: &str, interrupted: bool) -> bool {
+    /// The Stop hook's check, for a harness without one: what [`crate::turn_end`] wants of a
+    /// turn that ended normally: a verdict (no `orochi-status:` line, no `set_status` call, not
+    /// ending in `?`) and no blocking `Stop` hook in the repo's own settings. Never while the
+    /// turn was interrupted or failed, a usage limit is pending, a permission prompt is open,
+    /// the daemon is draining or shutting the session down, a restart or queued message is
+    /// waiting, or the nudge was already sent for this user turn. Sets `nudge_text`.
+    async fn wants_status_nudge(&mut self, stop_reason: &str, interrupted: bool) -> bool {
         if !self.nudge_status
             || self.nudged
             || interrupted
             || stop_reason != "end_turn"
             || self.turn_errored
             || self.limit_seen
-            || self.line_status.is_some()
-            || lock(&self.handle.tool_status).is_some()
             || self.handle.has_held()
             || self.handle.restart_pending.load(Ordering::SeqCst)
             || lock(&self.handle.exit_mode).is_some()
@@ -2668,18 +2779,6 @@ impl Runner {
         {
             return false;
         }
-        let text = match self.last_final.as_ref().map(|e| &e.kind) {
-            Some(TranscriptKind::AssistantText { text, .. }) => Some(text.as_str()),
-            _ => None,
-        };
-        // `tool_status` (the `set_status` tool) was ruled out above.
-        let verdict = crate::turn_end::check(&crate::turn_end::FinalReply {
-            text,
-            set_status_called: false,
-        });
-        let crate::turn_end::Verdict::Nudge(_) = verdict else {
-            return false;
-        };
         // A pending permission prompt is the user's to answer, not a finished reply.
         match self
             .state
@@ -2687,15 +2786,53 @@ impl Runner {
             .list_pending_permissions_for_task(self.tid())
             .await
         {
-            Ok(p) => p.is_empty(),
-            Err(_) => false,
+            Ok(p) if p.is_empty() => {}
+            _ => return false,
         }
+        let text = match self.last_final.as_ref().map(|e| &e.kind) {
+            Some(TranscriptKind::AssistantText { text, .. }) => Some(text.clone()),
+            _ => None,
+        };
+        // The repo's Stop hooks (the daemon runs them for this harness).
+        let repo_stop = if self.handle.repo_hooks {
+            let d = self
+                .state
+                .run_repo_hook(
+                    self.tid(),
+                    self.sid(),
+                    "Stop",
+                    json!({"stop_hook_active": false,
+                        "last_assistant_message": text.clone().unwrap_or_default()}),
+                )
+                .await;
+            crate::repo_hooks::stop_block_reason(&d)
+        } else {
+            None
+        };
+        let verdict = crate::turn_end::check(&crate::turn_end::FinalReply {
+            text: text.as_deref(),
+            set_status_called: self.line_status.is_some()
+                || lock(&self.handle.tool_status).is_some(),
+            repo_stop_block: repo_stop.as_deref(),
+        });
+        let crate::turn_end::Verdict::Nudge(t) = verdict else {
+            return false;
+        };
+        self.nudge_text = Some(t.into_owned());
+        true
     }
 
-    /// Send the status nudge as an automated follow-up turn (a `notice` user message, shown as
-    /// one quiet line). Its reply's status line wins over the classifier on the first reply.
+    /// Send the end-of-turn nudge as an automated follow-up turn (a `notice` user message, shown
+    /// as one quiet line). Its reply's status line wins over the classifier on the first reply.
     async fn send_status_nudge(&mut self, session: &mut dyn HarnessSession) {
-        let text = crate::turn_end::STATUS_NUDGE.to_string();
+        let Some(text) = self.nudge_text.take() else {
+            return;
+        };
+        let notice = if crate::turn_end::asks_for_status(&text) {
+            orochi_core::Notice::StatusLineMissing
+        } else {
+            orochi_core::Notice::StopHookBlocked
+        };
         let (sid, tid) = (self.sid().clone(), self.tid().clone());
         self.nudged = true;
         match self
@@ -2711,7 +2848,7 @@ impl Runner {
                     steered: false,
                     attachments: Vec::new(),
                     pasted: Vec::new(),
-                    notice: Some(orochi_core::Notice::StatusLineMissing),
+                    notice: Some(notice),
                     from_task: None,
                 },
             )

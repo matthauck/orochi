@@ -149,3 +149,17 @@ Mapping (as claude's, PROTOCOL.md "Subagents"): spawn -> `ToolUse{id: spawn id, 
 ## Hooks (checked on 0.177.1)
 
 Hooks in the thread `config` (`hooks.stop = [{hooks:[{type:"command",command:...}]}]`; the event key is lower camel case, `Stop` is ignored) show up in `hooks/list {threadId}` with `source: "sessionFlags"`, `isManaged: false`, `trustStatus: "untrusted"`: they do not run until trusted, which means writing the user's Codex config. orochi installs none. `project_doc_fallback_filenames = ["CLAUDE.md"]` in the thread `config` is honoured.
+
+### The repo's own Claude hooks (daemon side)
+
+Codex runs none of the repo's `.claude/settings.json` hooks, and orochi installs no Codex hooks, so the daemon runs them for any session whose harness has `stop_hook: false` (`orochi_daemon::repo_hooks::SessionHooks`; same matcher, stdin payload, `CLAUDE_PROJECT_DIR`, exit-2 semantics and `command`-only rule as `orochi hook-repo`). Settings come from the checkout the session is in now (a slot), or `wt/main` (the default branch) while it is at the clone root; an untrusted (PR review) checkout never runs any. The payload is claude-shaped (`session_id`, `cwd`, `hook_event_name` + event fields); tool names and inputs are the adapter's (`Bash {command}`, `Edit {file_path, ...}`, `mcp__server__tool`).
+
+| Event | When | Effect |
+|---|---|---|
+| `SessionStart` | the session starts (`source: "startup"`) or resumes (`"resume"`) | output only logged |
+| `UserPromptSubmit` | a user types a message (not rule / task / orochi notices) | exit 2 refuses the message (HTTP 400, stderr as the reason); stdout is not added to the prompt; the task's first prompt (written with the task) is not checked |
+| `PostToolUse` / `PostToolUseFailure` | on each finished tool call (`ToolResult`) | non-blocking; stdout / stderr are only logged, not fed back |
+| `Stop` | a turn ends normally (`turn_end::check`) | a block (exit 2 or `decision: "block"`) becomes the one follow-up turn per user turn, with the hook's reason (notice `stop_hook_blocked`) |
+| `PreToolUse` | **only** when Codex asks for approval (`item/*/requestApproval`, MCP elicitation) | exit 2 / `deny` declines it; `allow` approves without asking the user; anything else prompts as usual |
+
+**PreToolUse limitation:** calls Codex runs without asking (inside its sandbox: reads, in-workspace writes, allowed commands) never reach the daemon before they run, so their PreToolUse hooks cannot run and cannot block them. A guard hook only covers what the permission mode makes Codex ask about. Hooks other than these (`Notification`, `SubagentStop`, `PreCompact`, `SessionEnd`, ...) do not run for Codex.

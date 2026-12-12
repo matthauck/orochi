@@ -18,7 +18,7 @@
 //! print to stdout, the first JSON object wins (it carries the decision), else the texts are
 //! joined. Every failure is silent and allows.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -220,11 +220,23 @@ pub async fn dispatch(event: &str, payload: &str, project_dir: Option<&Path>) ->
     let Some(settings) = read_project_settings(&dir) else {
         return Dispatched::default();
     };
+    run_event(&dir, &settings, event, &v, payload).await
+}
+
+/// Run `settings`' hooks for `event` in checkout `dir`: `v` is the payload (for matchers),
+/// `payload` its text (the hooks' stdin).
+async fn run_event(
+    dir: &Path,
+    settings: &Value,
+    event: &str,
+    v: &Value,
+    payload: &str,
+) -> Dispatched {
     let mut res = Dispatched::default();
     let mut texts = Vec::new();
     let mut json_out: Option<String> = None;
-    for hook in hooks_for(&settings, event, &v) {
-        let Some(ran) = run_one(&hook, &dir, payload).await else {
+    for hook in hooks_for(settings, event, v) {
+        let Some(ran) = run_one(&hook, dir, payload).await else {
             continue;
         };
         if ran.code == 2 {
@@ -255,6 +267,145 @@ pub async fn dispatch(event: &str, payload: &str, project_dir: Option<&Path>) ->
     res
 }
 
+/// The repo's hooks for a session whose harness runs none of its own (Codex): the daemon runs
+/// them. Resolved once per event from the session's current directory.
+pub(crate) struct SessionHooks {
+    dir: PathBuf,
+    settings: Value,
+}
+
+impl SessionHooks {
+    /// The hooks that apply to a session running in `cwd` of the clone at `clone_root`: the
+    /// settings of the checkout it is in, or `wt/main`'s (the default branch) while it is at the
+    /// clone root. `None`: no settings, or an untrusted checkout (a PR head under review).
+    pub(crate) async fn resolve(cwd: &Path, clone_root: &Path) -> Option<SessionHooks> {
+        let same = |a: &Path, b: &Path| {
+            a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+        };
+        let dir = if same(cwd, clone_root) {
+            orochi_git::main_path(&clone_root.join("wt"))
+        } else {
+            let out = tokio::process::Command::new("git")
+                .args(orochi_git::SAFE_GIT_ARGS)
+                .arg("-C")
+                .arg(cwd)
+                .args(["rev-parse", "--show-toplevel"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .await
+                .ok()
+                .filter(|o| o.status.success())?;
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+        };
+        if dir.as_os_str().is_empty() || orochi_git::is_untrusted_checkout(&dir).await {
+            return None;
+        }
+        let settings = read_project_settings(&dir)?;
+        Some(SessionHooks { dir, settings })
+    }
+
+    /// Does the repo have a hook for `event` (and the payload's matcher value)?
+    pub(crate) fn has(&self, event: &str, fields: &Value) -> bool {
+        !hooks_for(&self.settings, event, fields).is_empty()
+    }
+
+    /// Run the hooks for `event` with a Claude-shaped payload: `session_id`, `cwd` and
+    /// `hook_event_name` plus `fields`. Nothing to run: the default (allow).
+    pub(crate) async fn run(
+        &self,
+        event: &str,
+        session_id: &str,
+        cwd: &Path,
+        fields: Value,
+    ) -> Dispatched {
+        if !self.has(event, &fields) {
+            return Dispatched::default();
+        }
+        let mut v = json!({
+            "session_id": session_id,
+            "transcript_path": "",
+            "cwd": cwd.display().to_string(),
+            "hook_event_name": event,
+        });
+        if let (Some(o), Some(extra)) = (v.as_object_mut(), fields.as_object()) {
+            o.extend(extra.iter().map(|(k, x)| (k.clone(), x.clone())));
+        }
+        let payload = v.to_string();
+        run_event(&self.dir, &self.settings, event, &v, &payload).await
+    }
+}
+
+impl crate::state::AppState {
+    /// Run the repo's hooks for `event` on behalf of a session whose harness has none of its own
+    /// (see [`SessionHooks`]), from the directory the session is in now. Nothing applies (no
+    /// hooks, an untrusted checkout): the default, which allows.
+    pub(crate) async fn run_repo_hook(
+        &self,
+        task_id: &orochi_core::TaskId,
+        session_id: &orochi_core::SessionId,
+        event: &str,
+        fields: Value,
+    ) -> Dispatched {
+        let Ok(task) = self.store.get_task(task_id).await else {
+            return Dispatched::default();
+        };
+        let Ok(repo) = self.store.get_repo(&task.repo_id).await else {
+            return Dispatched::default();
+        };
+        let cwd = match self.store.slot_for_task(task_id).await {
+            Ok(Some(slot)) => slot.path,
+            _ => repo.root_path.clone(),
+        };
+        let Some(hooks) = SessionHooks::resolve(&cwd, &repo.root_path).await else {
+            return Dispatched::default();
+        };
+        hooks.run(event, session_id.as_str(), &cwd, fields).await
+    }
+}
+
+/// What a `PreToolUse` hook decided about a tool call.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PreToolDecision {
+    Allow,
+    Deny(String),
+}
+
+/// A hook's verdict on a tool call: exit 2 or a `deny` / `block` decision denies, an `allow` /
+/// `approve` decision allows, anything else (including `ask`) leaves it to the user.
+pub(crate) fn pre_tool_decision(d: &Dispatched) -> Option<PreToolDecision> {
+    if d.code == 2 {
+        return Some(PreToolDecision::Deny(d.stderr.trim().to_string()));
+    }
+    let v: Value = serde_json::from_str(d.stdout.trim()).ok()?;
+    let out = &v["hookSpecificOutput"];
+    match out["permissionDecision"]
+        .as_str()
+        .or(v["decision"].as_str())?
+    {
+        "allow" | "approve" => Some(PreToolDecision::Allow),
+        "deny" | "block" => Some(PreToolDecision::Deny(
+            out["permissionDecisionReason"]
+                .as_str()
+                .or(v["reason"].as_str())
+                .unwrap_or("")
+                .to_string(),
+        )),
+        _ => None,
+    }
+}
+
+/// Why a `Stop` hook wants the agent to continue (`None`: let the turn end). Exit 2 blocks with
+/// its stderr; a JSON `decision: "block"` with its `reason`.
+pub(crate) fn stop_block_reason(d: &Dispatched) -> Option<String> {
+    if d.code == 2 {
+        return Some(d.stderr.trim().to_string());
+    }
+    let v: Value = serde_json::from_str(d.stdout.trim()).ok()?;
+    (v["decision"].as_str() == Some("block"))
+        .then(|| v["reason"].as_str().unwrap_or("").to_string())
+}
+
 /// Entry point of `orochi hook-repo <event>`; returns the process exit code.
 pub async fn hook_repo(event: &str) -> i32 {
     use std::io::{Read, Write};
@@ -276,7 +427,6 @@ pub async fn hook_repo(event: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn matchers() {
@@ -311,6 +461,44 @@ mod tests {
         let mut ev = events_in(&s);
         ev.sort();
         assert_eq!(ev, ["PostToolUse", "Stop"]);
+    }
+
+    #[test]
+    fn reads_hook_decisions() {
+        let d = |code, stdout: &str, stderr: &str| Dispatched {
+            code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        assert_eq!(
+            pre_tool_decision(&d(2, "", "no\n")),
+            Some(PreToolDecision::Deny("no".into()))
+        );
+        let allow = r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#;
+        assert_eq!(
+            pre_tool_decision(&d(0, allow, "")),
+            Some(PreToolDecision::Allow)
+        );
+        let deny = r#"{"decision":"block","reason":"nope"}"#;
+        assert_eq!(
+            pre_tool_decision(&d(0, deny, "")),
+            Some(PreToolDecision::Deny("nope".into()))
+        );
+        assert_eq!(
+            pre_tool_decision(&d(
+                0,
+                r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#,
+                ""
+            )),
+            None
+        );
+        assert_eq!(pre_tool_decision(&d(0, "plain text", "")), None);
+        assert_eq!(
+            stop_block_reason(&d(2, "", "fix it")),
+            Some("fix it".into())
+        );
+        assert_eq!(stop_block_reason(&d(0, deny, "")), Some("nope".into()));
+        assert_eq!(stop_block_reason(&d(0, "", "")), None);
     }
 
     fn git(dir: &Path, args: &[&str]) {
