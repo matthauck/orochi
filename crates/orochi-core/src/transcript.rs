@@ -81,6 +81,9 @@ pub enum Notice {
     Restarted,
     /// The daemon restarted and stopped some of the agent's subagents / background jobs.
     RestartStoppedWork,
+    /// The final reply had no `orochi-status:` line: the agent is asked for it (Codex sessions,
+    /// where the daemon does what claude's Stop hook does).
+    StatusLineMissing,
 }
 
 impl Notice {
@@ -90,6 +93,7 @@ impl Notice {
             Notice::RestartPending => "Restart pending: asked the agent to wrap up",
             Notice::RestartCancelled => "Restart cancelled: told the agent to carry on",
             Notice::Restarted => "orochi restarted: asked the agent to continue",
+            Notice::StatusLineMissing => "orochi asked the agent for its status line",
             Notice::RestartStoppedWork => {
                 "orochi restarted: told the agent which subagents / background jobs it stopped"
             }

@@ -54,6 +54,7 @@ mod task_settings;
 mod task_tree;
 mod tasks;
 mod terminal;
+pub mod turn_end;
 pub mod userenv;
 pub mod webhook;
 mod worktrees;

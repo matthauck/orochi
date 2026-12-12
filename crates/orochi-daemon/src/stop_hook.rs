@@ -15,6 +15,7 @@
 //! turn) is allowed too: there is nothing to classify. `stop_hook_active` (Claude is already
 //! continuing because of a Stop hook) always allows, so the nudge happens at most once per turn.
 
+use crate::turn_end::{self, Verdict};
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -26,14 +27,6 @@ pub const HOOK_MARKER: &str = "hook-stop-status";
 
 /// Full name of the MCP tool sessions started before the status line came back report with.
 pub const SET_STATUS_TOOL: &str = "mcp__orochi__set_status";
-
-const NUDGE: &str = "Your reply did not end with the status line. If you have not written your \
-answer to the user as reply text yet, write it now. Then end with one last line, exactly: \
-`orochi-status: <status> — <short reason>` (needs_input = you cannot continue until the \
-user answers a question or gives a go-ahead, done = work finished and ready for review, idle = \
-nothing pending: you answered or explained something, or handed work off, blocked = cannot continue without \
-something outside your control, waiting = you did your part and are waiting on something \
-external that finishes on its own, such as CI, a reviewer or a deploy).";
 
 /// Most of a transcript file we look at (its tail).
 const TAIL_BYTES: u64 = 1 << 20;
@@ -112,17 +105,18 @@ pub fn decide(
     let jsonl = v["transcript_path"]
         .as_str()
         .and_then(|p| read_transcript(Path::new(p)));
-    if jsonl.as_deref().is_some_and(turn_has_set_status) {
-        return None;
-    }
+    let set_status_called = jsonl.as_deref().is_some_and(turn_has_set_status);
     let text = match v["last_assistant_message"].as_str() {
         Some(s) if !s.trim().is_empty() => s.to_string(),
         _ => last_assistant_text(&jsonl?)?,
     };
-    if orochi_core::classify_final_text(&text).is_some() {
-        return None;
+    match turn_end::check(&turn_end::FinalReply {
+        text: Some(&text),
+        set_status_called,
+    }) {
+        Verdict::Allow => None,
+        Verdict::Nudge(reason) => Some(json!({"decision": "block", "reason": reason}).to_string()),
     }
-    Some(json!({"decision": "block", "reason": NUDGE}).to_string())
 }
 
 /// Read at most the last [`TAIL_BYTES`] of a file (starting on a line boundary).
