@@ -2,7 +2,6 @@
 //! worktree on demand; done.
 
 use crate::error::{ApiError, ApiResult};
-use crate::state::lock;
 use crate::state::AppState;
 use orochi_core::event::TaskView;
 use orochi_core::transcript::SystemLevel;
@@ -34,6 +33,15 @@ pub const HARNESSES: [&str; 2] = ["claude", orochi_harness::tmux::HARNESS_NAME];
 
 fn valid_harness(h: &str) -> Option<&'static str> {
     HARNESSES.iter().copied().find(|k| *k == h)
+}
+
+/// The vendor a harness name belongs to.
+pub fn harness_vendor(name: &str) -> orochi_core::Vendor {
+    if name == orochi_harness::CODEX_HARNESS_NAME {
+        orochi_core::Vendor::OpenAi
+    } else {
+        orochi_core::Vendor::Anthropic
+    }
 }
 
 fn derive_title(prompt: &str) -> String {
@@ -258,16 +266,11 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Cheap, synchronous harness guess for views: the model's vendor, the name the last
-    /// session start resolved to, else the task / config choice (not `repo.toml`).
+    /// Cheap, synchronous harness guess for a task that has no session yet: the model's vendor,
+    /// else the task / config choice (not `repo.toml`).
     pub(crate) fn harness_name_quick(&self, task: &Task) -> String {
         if self.task_vendor(task) == orochi_core::Vendor::OpenAi {
             return orochi_harness::CODEX_HARNESS_NAME.to_string();
-        }
-        if let Some(h) = lock(&self.task_harness).get(&task.id) {
-            if h != orochi_harness::CODEX_HARNESS_NAME {
-                return h.clone();
-            }
         }
         let cfg = self.config();
         Self::pick_harness("task", task.harness.as_deref())
@@ -281,18 +284,19 @@ impl AppState {
             .unwrap_or_else(|| "claude".to_string())
     }
 
-    /// Which harness a new session of `task` uses. The model decides the vendor: an OpenAI
-    /// model runs under `codex`. For an Anthropic model: the task's own choice, then the repo's
-    /// `.orochi/repo.toml` `default_harness`, then the config's per-kind `harnesses`, then
-    /// `default_harness`, then `claude`. Unknown names are skipped with a warning.
+    /// Which harness a new session of `task` uses. A task that has had a session keeps that
+    /// session's vendor (a later change of the config's default model must not move it to
+    /// another backend mid-task); otherwise the model decides: an OpenAI model runs under
+    /// `codex`. Within Anthropic: the task's own choice, then the repo's `.orochi/repo.toml`
+    /// `default_harness`, then the config's per-kind `harnesses`, then `default_harness`, then
+    /// `claude`. Unknown names are skipped with a warning.
     pub async fn harness_name_for(&self, task: &Task) -> String {
-        let name = self.resolve_harness_name(task).await;
-        lock(&self.task_harness).insert(task.id.clone(), name.clone());
-        name
-    }
-
-    async fn resolve_harness_name(&self, task: &Task) -> String {
-        if self.task_vendor(task) == orochi_core::Vendor::OpenAi {
+        let pinned = match self.store.latest_session_for_task(&task.id).await {
+            Ok(s) => s.map(|s| harness_vendor(&s.harness)),
+            Err(_) => None,
+        };
+        let vendor = pinned.unwrap_or_else(|| self.task_vendor(task));
+        if vendor == orochi_core::Vendor::OpenAi {
             return orochi_harness::CODEX_HARNESS_NAME.to_string();
         }
         if let Some(h) = Self::pick_harness("task", task.harness.as_deref()) {

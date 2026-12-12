@@ -61,9 +61,11 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-/// Names a task's harness and what it supports (see [`Store::set_capability_resolver`]).
+/// Names a task's harness (given the latest session's, if any) and what it supports (see [`Store::set_capability_resolver`]).
 pub type CapabilityResolver = std::sync::Arc<
-    dyn Fn(&orochi_core::Task) -> Option<(String, orochi_core::HarnessCapabilities)> + Send + Sync,
+    dyn Fn(&orochi_core::Task, Option<&str>) -> Option<(String, orochi_core::HarnessCapabilities)>
+        + Send
+        + Sync,
 >;
 
 /// Handle to the database.
@@ -139,7 +141,8 @@ impl Store {
 
     pub(crate) fn fill_capabilities(&self, view: &mut orochi_core::event::TaskView) {
         let f = self.capability_resolver.read().ok().and_then(|g| g.clone());
-        if let Some((name, caps)) = f.and_then(|f| f(&view.task)) {
+        // `view.harness` holds the latest session's harness (from SQL) while there is one.
+        if let Some((name, caps)) = f.and_then(|f| f(&view.task, view.harness.as_deref())) {
             view.harness = Some(name);
             view.capabilities = Some(Box::new(caps));
         }

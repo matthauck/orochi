@@ -95,9 +95,6 @@ pub struct AppState {
     pub(crate) extra_harnesses: Mutex<HashMap<String, Arc<dyn Harness>>>,
     /// Model suggestions (built-ins plus what a backend reported at runtime).
     pub models: orochi_core::ModelCatalog,
-    /// The harness each task's last session start resolved to (includes `repo.toml`, which the
-    /// synchronous view resolver cannot read).
-    pub(crate) task_harness: Mutex<HashMap<TaskId, String>>,
     pub info: DaemonInfo,
     pub(crate) sessions: Mutex<HashMap<TaskId, Arc<SessionHandle>>>,
     pub(crate) waiters: Mutex<HashMap<PermissionId, oneshot::Sender<Resolution>>>,
@@ -228,9 +225,12 @@ impl AppState {
         let resolver_store = store.clone();
         Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
             let w = weak.clone();
-            resolver_store.set_capability_resolver(Arc::new(move |task| {
+            resolver_store.set_capability_resolver(Arc::new(move |task, session_harness| {
                 let s = w.upgrade()?;
-                let name = s.harness_name_quick(task);
+                let name = match session_harness {
+                    Some(h) => h.to_string(),
+                    None => s.harness_name_quick(task),
+                };
                 let caps = s.harness_capabilities(&name)?;
                 Some((name, caps))
             }));
@@ -241,7 +241,6 @@ impl AppState {
                 harness,
                 extra_harnesses: Mutex::new(HashMap::new()),
                 models: Default::default(),
-                task_harness: Mutex::new(HashMap::new()),
                 agent_pids: AgentPids::default(),
                 info,
                 sessions: Mutex::new(HashMap::new()),

@@ -182,9 +182,12 @@ impl AppState {
             let task = self.store.get_task(task_id).await?;
             let mut changed = task.clone();
             changed.model = new_model.clone();
-            if self.task_vendor(&task) != self.task_vendor(&changed)
-                && self.store.latest_session_for_task(task_id).await?.is_some()
-            {
+            let pinned = self
+                .store
+                .latest_session_for_task(task_id)
+                .await?
+                .map(|s| crate::tasks::harness_vendor(&s.harness));
+            if pinned.is_some_and(|v| v != self.task_vendor(&changed)) {
                 return Err(ApiError::BadRequest(
                     "this task already ran with a model from another vendor; a task keeps its \
                      vendor, so start a new task to use that model"

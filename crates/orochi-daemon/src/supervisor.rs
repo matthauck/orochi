@@ -277,6 +277,30 @@ impl AppState {
             task.kind.untrusted_checkout() || orochi_git::is_untrusted_checkout(cwd).await;
         let (mode, model, effort) = self.session_settings(task)?;
         spec.permission_mode = mode;
+        // The session's backend was fixed by the task's first session. If the effective model
+        // now belongs to another vendor (the config's default changed), use the backend's own
+        // default model instead of handing it a model it cannot run.
+        let model = match model {
+            Some(m)
+                if orochi_core::models::vendor_of(&m)
+                    != crate::tasks::harness_vendor(&session.harness) =>
+            {
+                tracing::warn!(task = %task.id, model = %m, harness = %session.harness,
+                    "effective model is another vendor's than the task's backend; using the backend default");
+                self.system_note(
+                    &task.id,
+                    Some(&session.id),
+                    SystemLevel::Warning,
+                    format!(
+                        "model {m} belongs to another vendor than this task's backend ({}); using the backend's default model",
+                        session.harness
+                    ),
+                )
+                .await;
+                None
+            }
+            other => other,
+        };
         spec.model = model;
         spec.effort = effort;
         // The clone's WorktreeCreate hook tells orochi sessions apart from plain `claude` runs

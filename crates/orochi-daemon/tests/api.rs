@@ -8464,8 +8464,84 @@ async fn global_openai_default_model_picks_codex() {
     let s = state_with(&e, |c| c.model = Some("gpt-5.5".into()));
     let mut fresh = task.clone();
     fresh.model = None;
+    fresh.id = TaskId("01HNOSESSIONYET".into());
     assert_eq!(s.harness_name_for(&fresh).await, "codex");
     // An explicit Anthropic model on the task still wins over the global default.
     fresh.model = Some("opus".into());
     assert_eq!(s.harness_name_for(&fresh).await, "claude");
+}
+
+#[tokio::test]
+async fn task_keeps_its_backend_when_the_global_default_model_changes_vendor() {
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    // The task never named a model (the pin of the model its init reported is undone).
+    e.store
+        .update_task(
+            &TaskId(id.clone()),
+            &orochi_store::TaskPatch {
+                model: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // The global default now turns OpenAI.
+    let mut cfg = e.config.clone();
+    cfg.model = Some("gpt-5.5".into());
+    e.state.set_config(cfg);
+    let task = e.store.get_task(&TaskId(id.clone())).await.unwrap();
+    assert_eq!(e.state.harness_name_for(&task).await, "claude");
+    // Clearing to that default would move the task to another vendor: refused.
+    let (st, v) = patch_task(&e, &id, json!({"model": null})).await;
+    assert_eq!(st, 400, "{v}");
+    // A new session (idle one recycled by a settings change) keeps claude and drops the model.
+    let (st, v) = patch_task(&e, &id, json!({"effort": "high"})).await;
+    assert_eq!(st, 200, "{v}");
+    wait_for("session process gone", || async {
+        e.state.session_handle(&TaskId(id.clone())).is_none()
+    })
+    .await;
+    let (st, _) = e
+        .post(
+            &format!("/api/tasks/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(st, 202);
+    e.wait_turns(&id, 2).await;
+    assert_eq!(e.fake.started(), 1);
+    assert_eq!(e.fake.specs().last().unwrap().model, None);
+    assert!(transcript_has(&e, &id, "another vendor").await);
+}
+
+#[tokio::test]
+async fn view_capabilities_follow_the_sessions_persisted_harness() {
+    let e = setup().await;
+    e.state.register_harness(
+        "claude-tmux",
+        Arc::new(FakeHarness::new().with_capabilities(HarnessCapabilities {
+            fork: false,
+            ..HarnessCapabilities::claude()
+        })),
+    );
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let t = e.new_task(&rid, "first").await;
+    let id = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&id, 1).await;
+    assert_eq!(e.task(&id).await["harness"], "claude");
+    // A later session recorded under claude-tmux (as repo.toml would choose): the view reads
+    // it from the database, so it survives a daemon restart.
+    e.store
+        .create_session(&TaskId(id.clone()), "claude-tmux")
+        .await
+        .unwrap();
+    let v = e.task(&id).await;
+    assert_eq!(v["harness"], "claude-tmux");
+    assert_eq!(v["capabilities"]["fork"], false);
 }
