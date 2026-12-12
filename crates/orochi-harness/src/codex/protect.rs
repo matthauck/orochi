@@ -202,8 +202,12 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
     for d in spec.readable {
         fs.insert(d.display().to_string(), json!("read"));
     }
+    // Codex keeps the git dir of the cwd's linked worktree (`.bare/worktrees/<slot>`) read-only
+    // by itself, which makes `git commit` fail there; an explicit `write` entry lifts it.
     for d in spec.writable {
-        fs.insert(d.display().to_string(), json!("write"));
+        for p in expand(&d.display().to_string()) {
+            fs.insert(p.display().to_string(), json!("write"));
+        }
     }
     for pat in spec.read_only.iter().filter(|p| p.starts_with('/')) {
         for p in expand(pat) {
@@ -428,7 +432,10 @@ mod tests {
 
     #[test]
     fn the_profile_can_open_the_network_and_a_writable_dir() {
-        let wr = [PathBuf::from("/r/.bare")];
+        let wr = [
+            PathBuf::from("/r/.bare"),
+            PathBuf::from("/r/.bare/worktrees/*"),
+        ];
         let rd = pats(&["/r/.bare/config"]);
         let cfg = permission_profile_config(&ProfileSpec {
             read_only: &rd,
@@ -441,6 +448,8 @@ mod tests {
         let prof = &cfg["permissions"][PROFILE_NAME];
         assert_eq!(prof["network"]["enabled"], true);
         assert_eq!(prof["filesystem"]["/r/.bare"], "write");
+        assert_eq!(prof["filesystem"]["/r/.bare/worktrees/03"], "write");
+        assert_eq!(prof["filesystem"]["/r/.bare/worktrees/03"], "write");
         // The carve-out inside the writable dir stays read-only.
         assert_eq!(prof["filesystem"]["/r/.bare/config"], "read");
         let off = permission_profile_config(&ProfileSpec {

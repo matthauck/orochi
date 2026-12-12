@@ -347,6 +347,10 @@ impl AppState {
         if let Some(repo) = &repo {
             self.install_clone_hooks(repo, cwd);
             if codex {
+                // A session resumed in a slot whose branch has no upstream yet.
+                if let (Some(b), true) = (&task.branch, in_slot) {
+                    self.preconfigure_upstream(repo, b).await;
+                }
                 spec.edit_protected_paths = crate::clone_codex_protected_paths(&repo.root_path);
                 spec.write_dirs = crate::clone_write_dirs(&repo.root_path);
             } else {

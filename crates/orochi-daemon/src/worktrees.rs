@@ -1067,6 +1067,51 @@ impl AppState {
         })
     }
 
+    /// Configure `branch`'s upstream in the clone's `.bare/config` (`origin`,
+    /// `refs/heads/<branch>`), and `push.autoSetupRemote` / `push.default=current` if unset, so a
+    /// plain `git push` from a Codex session publishes the branch. Codex's sandbox keeps
+    /// `.bare/config` read-only, so `git push -u` cannot write it; the daemon does, outside the
+    /// sandbox. Best effort; never overrides a value already set.
+    pub(crate) async fn preconfigure_upstream(&self, repo: &Repo, branch: &str) {
+        let bare = &repo.bare_path;
+        let get = |key: String| async move {
+            tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(bare)
+                .args(["config", "--get", &key])
+                .output()
+                .await
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let set = |key: String, val: String| async move {
+            let ok = tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(bare)
+                .args(["config", &key, &val])
+                .status()
+                .await
+                .is_ok_and(|s| s.success());
+            if !ok {
+                tracing::warn!(%key, "setting a git config value failed");
+            }
+        };
+        for (key, val) in [
+            (format!("branch.{branch}.remote"), "origin".to_string()),
+            (
+                format!("branch.{branch}.merge"),
+                format!("refs/heads/{branch}"),
+            ),
+            ("push.autoSetupRemote".to_string(), "true".to_string()),
+            ("push.default".to_string(), "current".to_string()),
+        ] {
+            if get(key.clone()).await.is_none() {
+                set(key, val).await;
+            }
+        }
+    }
+
     /// The `enter_worktree` MCP tool of a Codex session: [`Self::enter_worktree`] for the
     /// session's task, answered with what the agent needs to move there. `cwd` is also read by
     /// the Codex adapter, which moves the thread to it with the next `turn/start`.
@@ -1083,6 +1128,12 @@ impl AppState {
                 ..Default::default()
             })
             .await?;
+        if let Some(branch) = &w.branch {
+            let session = self.store.get_session(session_id).await?;
+            let task = self.store.get_task(&session.task_id).await?;
+            let repo = self.store.get_repo(&task.repo_id).await?;
+            self.preconfigure_upstream(&repo, branch).await;
+        }
         Ok(serde_json::json!({
             "path": w.path,
             "cwd": w.path,
@@ -1482,8 +1533,9 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
 /// (Codex has no `EnterWorktree`).
 pub(crate) fn worktree_prompt_codex(in_slot: bool) -> String {
     if in_slot {
-        "You are in your own git worktree on your own branch; commit there as usual. The \
-         `exit_worktree` tool of the `orochi` MCP server leaves it."
+        "You are in your own git worktree on your own branch; commit there as usual. Its upstream \
+         is already configured: publish with a plain `git push` (not `-u` / `--set-upstream`). \
+         The `exit_worktree` tool of the `orochi` MCP server leaves it."
             .to_string()
     } else {
         "You start in the root of this repo's orochi clone, not a checkout: `.bare/` is the bare \
@@ -1492,7 +1544,8 @@ pub(crate) fn worktree_prompt_codex(in_slot: bool) -> String {
          Read and run read-only commands in `wt/main/`; never edit there. Before any edit, file \
          change, branch or commit, call `mcp__orochi__enter_worktree` (the user asks for a \
          worktree for every change), then use the path it returns as the workdir of every \
-         command and for every file edit. Then read `CLAUDE.md` / `AGENTS.md` at the worktree \
+         command and for every file edit. The branch's upstream is already configured: publish \
+         it with a plain `git push` (not `-u` / `--set-upstream`). Then read `CLAUDE.md` / `AGENTS.md` at the worktree \
          root (Codex finds neither from the clone root) and follow them."
             .to_string()
     }

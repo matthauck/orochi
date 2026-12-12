@@ -8704,6 +8704,19 @@ async fn a_codex_task_takes_and_leaves_a_worktree_through_the_mcp_tools() {
         .contains(w["cwd"].as_str().unwrap()));
     let v = e.task(&id).await;
     assert!(v["slot_id"].is_string(), "{v}");
+    // The upstream is configured ahead of time (the sandbox keeps `.bare/config` read-only).
+    let bare0 = PathBuf::from(repo["repo"]["bare_path"].as_str().unwrap());
+    assert_eq!(
+        git_out(&bare0, &["config", "branch.mh/codex-1.remote"]),
+        "origin"
+    );
+    assert_eq!(
+        git_out(&bare0, &["config", "branch.mh/codex-1.merge"]),
+        "refs/heads/mh/codex-1"
+    );
+    assert_eq!(git_out(&bare0, &["config", "push.autoSetupRemote"]), "true");
+    // A `push.default` the clone already has is left alone.
+    assert!(!git_out(&bare0, &["config", "push.default"]).is_empty());
     // Calling it again returns the same worktree.
     let (_, again) = e
         .post("/internal/worktree-tool/enter", json!({"session_id": sid}))

@@ -414,7 +414,12 @@ pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
 pub(crate) fn clone_write_dirs(root: &Path) -> Vec<PathBuf> {
     clone_roots(root)
         .into_iter()
-        .map(|r| PathBuf::from(r).join(".bare"))
+        .flat_map(|r| {
+            let bare = PathBuf::from(r).join(".bare");
+            // Each linked worktree's git dir (index, HEAD, logs): Codex makes it read-only
+            // otherwise. A pattern; the adapter expands it (also for slots made later).
+            [bare.join("worktrees").join("*"), bare]
+        })
         .collect()
 }
 
@@ -791,7 +796,10 @@ mod codex_tests {
         }
         assert_eq!(
             clone_write_dirs(Path::new("/r")),
-            [PathBuf::from("/r/.bare")]
+            [
+                PathBuf::from("/r/.bare/worktrees/*"),
+                PathBuf::from("/r/.bare")
+            ]
         );
         // Claude's file-tool rules keep all of `.bare/`.
         assert!(clone_edit_protected_paths(Path::new("/r")).contains(&"/r/.bare/**".to_string()));

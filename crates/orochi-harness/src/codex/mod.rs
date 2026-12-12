@@ -368,6 +368,7 @@ impl CodexAdapter {
             model: spec.model.clone(),
             effort: spec.effort.clone(),
             skills: Vec::new(),
+            permissions: None,
         };
         if let Err(e) = self.handshake(&mut session, &spec, &profile, resume).await {
             session.shutdown().await.ok();
@@ -412,6 +413,9 @@ impl CodexAdapter {
                 }
             }
         };
+        s.permissions = params["config"]["default_permissions"]
+            .as_str()
+            .map(String::from);
         let resp = s.request(method, params).await?;
         let id = resp["thread"]["id"]
             .as_str()
@@ -669,6 +673,8 @@ struct CodexSession {
     effort: Option<String>,
     /// `(name, path)` of the skills `/name` can invoke.
     skills: Vec<(String, String)>,
+    /// The named permission profile the thread runs under (set when it has protected paths).
+    permissions: Option<String>,
 }
 
 impl CodexSession {
@@ -796,6 +802,11 @@ impl HarnessSession for CodexSession {
         // After `enter_worktree` / `exit_worktree` the thread moves to the new directory.
         if let Some(cwd) = self.turns.lock().ok().and_then(|t| t.cwd.clone()) {
             params["cwd"] = json!(cwd);
+            // A new cwd rebuilds the sandbox from the thread's legacy settings unless the
+            // profile is named again: the carve-outs and the writable `.bare/` would be lost.
+            if let Some(name) = &self.permissions {
+                params["permissions"] = json!(name);
+            }
         }
         let r = self.request("turn/start", params).await?;
         if let Some(id) = r["turn"]["id"].as_str() {
