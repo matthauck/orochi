@@ -1,0 +1,750 @@
+//! OpenAI Codex adapter: drives `codex app-server` (JSON-RPC over stdio, protocol v2).
+//! See `CODEX_PROTOCOL.md`.
+
+mod parse;
+mod perm;
+
+pub use parse::{rate_limits, tool_result, tool_use, ApprovalKind, Out, Translator, TurnState};
+pub use perm::{permission_profile, PermissionProfile};
+
+use crate::types::*;
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use futures::StreamExt;
+use orochi_core::Decision;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+/// Where the ChatGPT desktop app keeps its bundled `codex` (it does not put it on `PATH`).
+pub const APP_BUNDLE_CODEX: &str =
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
+const APP_BUNDLE_SUFFIX: &str = "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
+
+/// Find `codex`: on `PATH`, else the ChatGPT app bundle (`/Applications`, then
+/// `~/Applications`).
+pub fn discover_codex_bin() -> Option<PathBuf> {
+    discover_codex_bin_in(
+        std::env::var_os("PATH"),
+        std::env::var_os("HOME").map(PathBuf::from),
+        Path::new(APP_BUNDLE_CODEX),
+    )
+}
+
+/// [`discover_codex_bin`] with its inputs explicit (for tests).
+pub fn discover_codex_bin_in(
+    path: Option<OsString>,
+    home: Option<PathBuf>,
+    system_bundle: &Path,
+) -> Option<PathBuf> {
+    let on_path = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join("codex"));
+    let user_bundle = home.map(|h| h.join(APP_BUNDLE_SUFFIX));
+    on_path
+        .chain(std::iter::once(system_bundle.to_path_buf()))
+        .chain(user_bundle)
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Per-session extra thread `config` (the `config` object of `thread/start`).
+#[derive(Clone)]
+pub struct ConfigFn(pub Arc<ThreadConfigFn>);
+
+/// Computes extra thread config for a session.
+pub type ThreadConfigFn = dyn Fn(&SessionSpec) -> Map<String, Value> + Send + Sync;
+
+impl std::fmt::Debug for ConfigFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConfigFn(..)")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CodexConfig {
+    /// Path of the `codex` binary (see [`discover_codex_bin`]).
+    pub codex_bin: PathBuf,
+    /// Extra thread `config` for every session, e.g. `mcp_servers` (top-level keys).
+    pub thread_config: Map<String, Value>,
+    /// Extra thread `config` computed per session; its keys override `thread_config`'s.
+    pub thread_config_fn: Option<ConfigFn>,
+    /// Extra arguments after `app-server`.
+    pub extra_args: Vec<String>,
+    /// How long `shutdown` waits for a clean exit before killing the process group.
+    pub shutdown_timeout: Duration,
+    /// How long a request to the app-server may take before it fails.
+    pub request_timeout: Duration,
+}
+
+impl CodexConfig {
+    pub fn new(codex_bin: impl Into<PathBuf>) -> Self {
+        Self {
+            codex_bin: codex_bin.into(),
+            thread_config: Map::new(),
+            thread_config_fn: None,
+            extra_args: Vec::new(),
+            shutdown_timeout: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(60),
+        }
+    }
+
+    /// The `config` object for a session's thread: [`Self::thread_config`] overlaid with
+    /// [`Self::thread_config_fn`]'s result (shallow, by top-level key).
+    pub fn thread_config(&self, spec: &SessionSpec) -> Value {
+        let mut m = self.thread_config.clone();
+        if let Some(f) = &self.thread_config_fn {
+            m.extend((f.0)(spec));
+        }
+        Value::Object(m)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CodexAdapter {
+    cfg: CodexConfig,
+}
+
+impl CodexAdapter {
+    pub fn new(cfg: CodexConfig) -> Self {
+        Self { cfg }
+    }
+
+    pub fn config(&self) -> &CodexConfig {
+        &self.cfg
+    }
+
+    /// `codex --version`, trimmed (`codex-cli 0.177.1`).
+    pub async fn version(&self) -> Result<String> {
+        let out = Command::new(&self.cfg.codex_bin)
+            .arg("--version")
+            .output()
+            .await
+            .map_err(|source| HarnessError::Spawn {
+                binary: self.cfg.codex_bin.display().to_string(),
+                source,
+            })?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Params shared by `thread/start`, `thread/resume` and `thread/fork`.
+    pub fn thread_params(&self, spec: &SessionSpec, profile: &PermissionProfile) -> Value {
+        let mut p = json!({
+            "cwd": spec.cwd,
+            "approvalPolicy": profile.approval_policy,
+            "sandbox": profile.sandbox,
+            "approvalsReviewer": profile.reviewer,
+            "config": self.cfg.thread_config(spec),
+        });
+        if let Some(m) = &spec.model {
+            p["model"] = json!(m);
+        }
+        if let Some(t) = &spec.append_system_prompt {
+            p["developerInstructions"] = json!(t);
+        }
+        p
+    }
+
+    async fn launch(
+        &self,
+        spec: SessionSpec,
+        resume: Option<&str>,
+    ) -> Result<Box<dyn HarnessSession>> {
+        let profile = permission_profile(&spec.permission_mode)?;
+        let mut cmd = Command::new(&self.cfg.codex_bin);
+        let remove = match &spec.base_env {
+            Some(base) => {
+                cmd.env_clear();
+                cmd.envs(base.iter().map(|(k, v)| (k, v)));
+                crate::hostenv::host_vars_to_remove(base.iter().cloned())
+            }
+            None => crate::hostenv::current_host_vars_to_remove(),
+        };
+        for k in remove {
+            cmd.env_remove(k);
+        }
+        cmd.arg("app-server")
+            .args(&self.cfg.extra_args)
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        let mut child = cmd.spawn().map_err(|source| HarnessError::Spawn {
+            binary: self.cfg.codex_bin.display().to_string(),
+            source,
+        })?;
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        tracing::info!(?pid, cwd = %spec.cwd.display(), resume = ?resume, "spawned codex app-server");
+
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        if let Some(err) = stderr {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    tracing::debug!(target: "codex_stderr", "{l}");
+                    if let Ok(mut t) = tail.lock() {
+                        if t.len() >= 20 {
+                            t.pop_front();
+                        }
+                        t.push_back(l);
+                    }
+                }
+            });
+        }
+
+        let (wtx, wrx) = mpsc::unbounded_channel();
+        if let Some(stdin) = stdin {
+            tokio::spawn(writer(stdin, wrx));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let turns = Arc::new(Mutex::new(TurnState::default()));
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let monitor = tokio::spawn(monitor(
+            child,
+            stdout,
+            Translator::new(spec.cwd.clone(), profile.auto_accept_edits, turns.clone()),
+            tx.clone(),
+            wtx.clone(),
+            pending.clone(),
+            stderr_tail,
+            shutting_down.clone(),
+        ));
+
+        let mut session = CodexSession {
+            pid,
+            thread_id: None,
+            rx: Some(rx),
+            tx,
+            wtx,
+            pending,
+            next_id: AtomicU64::new(1),
+            turns,
+            monitor: Some(monitor),
+            shutting_down,
+            shutdown_timeout: self.cfg.shutdown_timeout,
+            request_timeout: self.cfg.request_timeout,
+            model: spec.model.clone(),
+            effort: spec.effort.clone(),
+            skills: Vec::new(),
+        };
+        if let Err(e) = self.handshake(&mut session, &spec, &profile, resume).await {
+            session.shutdown().await.ok();
+            return Err(e);
+        }
+        if let Some(p) = spec.initial_prompt {
+            session.send(UserMessage::text(p)).await?;
+        }
+        Ok(Box::new(session))
+    }
+
+    async fn handshake(
+        &self,
+        s: &mut CodexSession,
+        spec: &SessionSpec,
+        profile: &PermissionProfile,
+        resume: Option<&str>,
+    ) -> Result<()> {
+        s.request(
+            "initialize",
+            json!({
+                "clientInfo": {"name": "orochi", "title": null, "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true, "requestAttestation": false},
+            }),
+        )
+        .await?;
+        s.notify("initialized")?;
+
+        let mut params = self.thread_params(spec, profile);
+        let method = match resume {
+            None => "thread/start",
+            Some(id) => {
+                params["threadId"] = json!(id);
+                params["excludeTurns"] = json!(true);
+                if spec.fork_session {
+                    if let Some(at) = &spec.resume_at {
+                        params["lastTurnId"] = json!(at);
+                    }
+                    "thread/fork"
+                } else {
+                    "thread/resume"
+                }
+            }
+        };
+        let resp = s.request(method, params).await?;
+        let id = resp["thread"]["id"]
+            .as_str()
+            .ok_or_else(|| HarnessError::Other(format!("{method}: no thread id in response")))?
+            .to_string();
+        s.thread_id = Some(id.clone());
+
+        // Skills are best effort: a failure only means no `/skill` shortcuts.
+        if let Ok(r) = s.request("skills/list", json!({"cwds": [spec.cwd]})).await {
+            s.skills = skills_of(&r);
+        }
+        let names: Vec<String> = s.skills.iter().map(|(n, _)| n.clone()).collect();
+        let _ = s.tx.send(HarnessEvent::Init {
+            harness_id: id,
+            model: resp["model"].as_str().map(String::from),
+            tools: Vec::new(),
+            slash_commands: names.clone(),
+            skills: names,
+        });
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Harness for CodexAdapter {
+    async fn start(&self, spec: SessionSpec) -> Result<Box<dyn HarnessSession>> {
+        self.launch(spec, None).await
+    }
+
+    async fn resume(&self, spec: SessionSpec, harness_id: &str) -> Result<Box<dyn HarnessSession>> {
+        self.launch(spec, Some(harness_id)).await
+    }
+}
+
+/// `(name, path)` of each enabled skill in a `skills/list` response.
+fn skills_of(r: &Value) -> Vec<(String, String)> {
+    r["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["skills"].as_array().into_iter().flatten())
+        .filter(|s| s["enabled"].as_bool().unwrap_or(true))
+        .filter_map(|s| {
+            Some((
+                s["name"].as_str()?.to_string(),
+                s["path"].as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+enum WriterMsg {
+    Line(String),
+    Close,
+}
+
+async fn writer(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<WriterMsg>) {
+    while let Some(m) = rx.recv().await {
+        match m {
+            WriterMsg::Line(mut l) => {
+                l.push('\n');
+                if stdin.write_all(l.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                    break;
+                }
+            }
+            WriterMsg::Close => break,
+        }
+    }
+    // Dropping stdin closes it: the app-server exits on EOF.
+}
+
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, String>>>>>;
+
+#[allow(clippy::too_many_arguments)]
+async fn monitor(
+    mut child: Child,
+    stdout: Option<tokio::process::ChildStdout>,
+    mut tr: Translator,
+    tx: mpsc::UnboundedSender<HarnessEvent>,
+    wtx: mpsc::UnboundedSender<WriterMsg>,
+    pending: Pending,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    shutting_down: Arc<AtomicBool>,
+) {
+    if let Some(out) = stdout {
+        let mut lines = BufReader::new(out).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                        tracing::warn!(line, "non-JSON line from codex app-server");
+                        continue;
+                    };
+                    if msg.get("method").is_none() {
+                        resolve(&pending, &msg);
+                        continue;
+                    }
+                    for o in tr.handle(&msg) {
+                        dispatch(o, &tx, &wtx);
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading codex stdout failed");
+                    break;
+                }
+            }
+        }
+    }
+    let status = child.wait().await.ok();
+    // Fail whatever request was still waiting.
+    if let Ok(mut p) = pending.lock() {
+        p.clear();
+    }
+    let code = status.and_then(|s| s.code());
+    let ok = status.is_some_and(|s| s.success());
+    if !ok && !shutting_down.load(Ordering::SeqCst) {
+        let tail = stderr_tail
+            .lock()
+            .map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default();
+        let _ = tx.send(HarnessEvent::Error {
+            message: format!("codex exited unexpectedly ({status:?}): {tail}"),
+        });
+    }
+    let _ = tx.send(HarnessEvent::Exited { code });
+}
+
+fn resolve(pending: &Pending, msg: &Value) {
+    let Some(id) = msg["id"].as_u64() else { return };
+    let tx = pending.lock().ok().and_then(|mut p| p.remove(&id));
+    if let Some(tx) = tx {
+        let r = match msg.get("error") {
+            Some(e) => Err(e["message"]
+                .as_str()
+                .unwrap_or("request failed")
+                .to_string()),
+            None => Ok(msg["result"].clone()),
+        };
+        let _ = tx.send(r);
+    }
+}
+
+fn dispatch(
+    o: Out,
+    tx: &mpsc::UnboundedSender<HarnessEvent>,
+    wtx: &mpsc::UnboundedSender<WriterMsg>,
+) {
+    let line = |v: Value| WriterMsg::Line(v.to_string());
+    match o {
+        Out::Event(e) => {
+            let _ = tx.send(e);
+        }
+        Out::Respond { id, result } => {
+            let _ = wtx.send(line(json!({"id": id, "result": result})));
+        }
+        Out::Reject { id, code, message } => {
+            let _ = wtx.send(line(
+                json!({"id": id, "error": {"code": code, "message": message}}),
+            ));
+        }
+        Out::Await { id, kind, rx } => {
+            let wtx = wtx.clone();
+            tokio::spawn(async move {
+                // A dropped reply handle counts as a refusal.
+                let d = rx.await.unwrap_or(Decision::Deny);
+                let _ = wtx.send(line(json!({"id": id, "result": kind.response(d)})));
+            });
+        }
+    }
+}
+
+struct CodexSession {
+    pid: Option<u32>,
+    thread_id: Option<String>,
+    rx: Option<mpsc::UnboundedReceiver<HarnessEvent>>,
+    tx: mpsc::UnboundedSender<HarnessEvent>,
+    wtx: mpsc::UnboundedSender<WriterMsg>,
+    pending: Pending,
+    next_id: AtomicU64,
+    turns: Arc<Mutex<TurnState>>,
+    monitor: Option<JoinHandle<()>>,
+    shutting_down: Arc<AtomicBool>,
+    shutdown_timeout: Duration,
+    request_timeout: Duration,
+    model: Option<String>,
+    effort: Option<String>,
+    /// `(name, path)` of the skills `/name` can invoke.
+    skills: Vec<(String, String)>,
+}
+
+impl CodexSession {
+    fn notify(&self, method: &str) -> Result<()> {
+        self.wtx
+            .send(WriterMsg::Line(json!({"method": method}).to_string()))
+            .map_err(|_| HarnessError::NotRunning)
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut p) = self.pending.lock() {
+            p.insert(id, tx);
+        }
+        let line = json!({"id": id, "method": method, "params": params}).to_string();
+        if self.wtx.send(WriterMsg::Line(line)).is_err() {
+            return Err(HarnessError::NotRunning);
+        }
+        match tokio::time::timeout(self.request_timeout, rx).await {
+            Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Err(e))) => Err(HarnessError::Other(format!("{method}: {e}"))),
+            Ok(Err(_)) => Err(HarnessError::NotRunning),
+            Err(_) => {
+                if let Ok(mut p) = self.pending.lock() {
+                    p.remove(&id);
+                }
+                Err(HarnessError::Other(format!("{method}: timed out")))
+            }
+        }
+    }
+
+    fn thread(&self) -> Result<&str> {
+        self.thread_id.as_deref().ok_or(HarnessError::NotRunning)
+    }
+
+    fn active_turn(&self) -> Option<String> {
+        self.turns.lock().ok().and_then(|t| t.active.clone())
+    }
+
+    /// The `input` items for a user message: text (with a leading `/skill` turned into a skill
+    /// item, other attachments as path lines) and local images.
+    fn input_items(&self, msg: &UserMessage) -> Vec<Value> {
+        let text = msg.text_with_paths_of(
+            msg.attachments
+                .iter()
+                .filter(|a| !is_inline_image(&a.media_type)),
+        );
+        let mut items = Vec::new();
+        let mut body = text.as_str();
+        if let Some(rest) = text.strip_prefix('/') {
+            let (name, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if let Some((n, path)) = self.skills.iter().find(|(n, _)| n == name) {
+                items.push(json!({"type": "skill", "name": n, "path": path}));
+                body = tail.trim_start();
+            }
+        }
+        if !body.trim().is_empty() || msg.attachments.is_empty() {
+            items.push(json!({"type": "text", "text": body, "text_elements": []}));
+        }
+        for a in msg
+            .attachments
+            .iter()
+            .filter(|a| is_inline_image(&a.media_type))
+        {
+            items.push(json!({"type": "localImage", "path": a.path}));
+        }
+        items
+    }
+
+    async fn signal_group(&self, sig: &str) {
+        if let Some(pid) = self.pid {
+            let _ = Command::new("kill")
+                .args(["-s", sig, "--", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+    }
+}
+
+#[async_trait]
+impl HarnessSession for CodexSession {
+    fn harness_id(&self) -> Option<&str> {
+        self.thread_id.as_deref()
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    async fn send(&mut self, msg: UserMessage) -> Result<()> {
+        let thread = self.thread()?.to_string();
+        let input = self.input_items(&msg);
+        if let Some(turn) = self.active_turn() {
+            let r = self
+                .request(
+                    "turn/steer",
+                    json!({"threadId": thread, "expectedTurnId": turn, "input": input}),
+                )
+                .await;
+            match r {
+                Ok(_) => return Ok(()),
+                // The turn may have ended just now: start a new one below.
+                Err(e) => tracing::info!(error = %e, "turn/steer failed; starting a turn"),
+            }
+        }
+        let mut params = json!({"threadId": thread, "input": input});
+        if let Some(m) = &self.model {
+            params["model"] = json!(m);
+        }
+        if let Some(e) = &self.effort {
+            params["effort"] = json!(e);
+        }
+        let r = self.request("turn/start", params).await?;
+        if let Some(id) = r["turn"]["id"].as_str() {
+            if let Ok(mut t) = self.turns.lock() {
+                // `turn/started` normally set it already; a turn that already finished must not
+                // come back to life.
+                if t.active.is_none() && t.last_done.as_deref() != Some(id) {
+                    t.active = Some(id.to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn interrupt(&mut self) -> Result<()> {
+        let (thread, Some(turn)) = (self.thread()?.to_string(), self.active_turn()) else {
+            return Ok(());
+        };
+        self.request(
+            "turn/interrupt",
+            json!({"threadId": thread, "turnId": turn}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    fn events(&mut self) -> BoxStream<'static, HarnessEvent> {
+        match self.rx.take() {
+            Some(rx) => {
+                futures::stream::unfold(
+                    rx,
+                    |mut rx| async move { rx.recv().await.map(|e| (e, rx)) },
+                )
+                .boxed()
+            }
+            None => futures::stream::empty().boxed(),
+        }
+    }
+
+    async fn shutdown(&mut self) -> Result<()> {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let _ = self.wtx.send(WriterMsg::Close);
+        if let Some(mut h) = self.monitor.take() {
+            if tokio::time::timeout(self.shutdown_timeout, &mut h)
+                .await
+                .is_err()
+            {
+                tracing::warn!("codex did not exit after stdin close; killing process group");
+                self.signal_group("TERM").await;
+                if tokio::time::timeout(Duration::from_secs(2), &mut h)
+                    .await
+                    .is_err()
+                {
+                    self.signal_group("KILL").await;
+                    let _ = h.await;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for CodexSession {
+    fn drop(&mut self) {
+        if self.monitor.as_ref().is_some_and(|h| !h.is_finished()) {
+            if let Some(pid) = self.pid {
+                let _ = std::process::Command::new("kill")
+                    .args(["-s", "TERM", "--", &format!("-{pid}")])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn exe(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn discovery_prefers_path_then_system_bundle_then_user_bundle() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        let sys = t.path().join("sys/codex");
+        let home = t.path().join("home");
+        let user = home.join(APP_BUNDLE_SUFFIX);
+        let find =
+            || discover_codex_bin_in(Some(bin.clone().into_os_string()), Some(home.clone()), &sys);
+        assert_eq!(find(), None);
+        exe(&user);
+        assert_eq!(find(), Some(user.clone()));
+        exe(&sys);
+        assert_eq!(find(), Some(sys.clone()));
+        exe(&bin.join("codex"));
+        assert_eq!(find(), Some(bin.join("codex")));
+        // A non-executable file is skipped.
+        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert_eq!(find(), Some(sys));
+    }
+
+    #[test]
+    fn thread_config_overlays_the_per_session_hook() {
+        let mut cfg = CodexConfig::new("codex");
+        cfg.thread_config
+            .insert("mcp_servers".into(), json!({"a": 1}));
+        cfg.thread_config.insert("x".into(), json!(1));
+        let spec = SessionSpec::new(
+            "/w",
+            orochi_core::SessionId::new(),
+            orochi_core::TaskId::new(),
+        );
+        assert_eq!(
+            cfg.thread_config(&spec),
+            json!({"mcp_servers": {"a": 1}, "x": 1})
+        );
+        cfg.thread_config_fn = Some(ConfigFn(Arc::new(|s: &SessionSpec| {
+            let mut m = Map::new();
+            m.insert("x".into(), json!(s.session_id.as_str()));
+            m
+        })));
+        let c = cfg.thread_config(&spec);
+        assert_eq!(c["x"], json!(spec.session_id.as_str()));
+        assert_eq!(c["mcp_servers"], json!({"a": 1}));
+    }
+
+    #[test]
+    fn thread_params_carry_the_permission_profile() {
+        let adapter = CodexAdapter::new(CodexConfig::new("codex"));
+        let mut spec = SessionSpec::new(
+            "/w",
+            orochi_core::SessionId::new(),
+            orochi_core::TaskId::new(),
+        );
+        spec.model = Some("m".into());
+        spec.append_system_prompt = Some("be brief".into());
+        let p = adapter.thread_params(&spec, &permission_profile("auto").unwrap());
+        assert_eq!(p["approvalsReviewer"], "auto_review");
+        assert_eq!(p["approvalPolicy"], "on-request");
+        assert_eq!(p["sandbox"], "workspace-write");
+        assert_eq!(p["developerInstructions"], "be brief");
+        assert_eq!(p["model"], "m");
+        assert_eq!(p["cwd"], "/w");
+    }
+}
