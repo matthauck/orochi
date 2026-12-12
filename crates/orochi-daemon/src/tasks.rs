@@ -213,6 +213,7 @@ impl AppState {
                 pasted: vec![],
                 notice: None,
                 from_task: None,
+                deliver_at: None,
             }
         };
         let entry = self.store.append_transcript(&task.id, None, first).await?;

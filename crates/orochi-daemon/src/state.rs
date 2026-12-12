@@ -121,6 +121,9 @@ pub struct AppState {
     /// Messages sent while their task was still activating, `(transcript seq, text)` in send
     /// order: recorded as `queued` at once and handed to the session's held queue when it exists.
     pub(crate) pre_held: Mutex<HashMap<TaskId, Vec<(u64, String)>>>,
+    /// Messages sent to go out when the usage window resets, by task: `(seq, text)` until
+    /// their time comes ([`crate::deferred`]).
+    pub(crate) deferred: Mutex<HashMap<TaskId, Vec<(u64, String)>>>,
     /// Test hook: when set, a task's start waits for a permit of this semaphore before it begins
     /// (so tests can observe the `starting` phase deterministically). Never set in production.
     pub start_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -261,6 +264,7 @@ impl AppState {
                 spawn_lock: tokio::sync::Mutex::new(()),
                 activating: Mutex::new(HashMap::new()),
                 pre_held: Mutex::new(HashMap::new()),
+                deferred: Mutex::new(HashMap::new()),
                 start_gate: Mutex::new(None),
                 clone_gate: Mutex::new(None),
                 purge_gate: Mutex::new(None),

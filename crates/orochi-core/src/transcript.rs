@@ -165,6 +165,10 @@ pub enum TranscriptKind {
         /// clients show [`FromTask::body`] under their own label instead.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_task: Option<FromTask>,
+        /// Sent to go out when the usage window resets (`at_reset`): while `queued`, orochi
+        /// holds it until this time (later if a window is still exhausted then).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deliver_at: Option<crate::Timestamp>,
     },
     /// Assistant prose. Streaming deltas are coalesced by the daemon into one
     /// entry per assistant message; `partial` is true while it is still growing

@@ -119,7 +119,7 @@ impl AppState {
     }
 
     /// The reset the stored plan limits (or the error) point at, if a window is exhausted.
-    async fn limit_reset(
+    pub(crate) async fn limit_reset(
         &self,
         task_id: &TaskId,
         hint: Option<Timestamp>,

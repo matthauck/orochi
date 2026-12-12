@@ -12,6 +12,10 @@ describe('queuedOf', () => {
     expect(queuedOf(list)).toEqual([{ seq: 2, text: 'b' }, { seq: 4, text: 'd' }]);
     expect(queuedOf(undefined)).toEqual([]);
   });
+  it('carries the usage-reset time of a scheduled message', () => {
+    const at = { ...um(6, 'later', true), deliver_at: '2026-12-13T03:00:00Z' } as TranscriptEntry;
+    expect(queuedOf([at])).toEqual([{ seq: 6, text: 'later', deliver_at: '2026-12-13T03:00:00Z' }]);
+  });
 });
 
 describe('appendRestored', () => {

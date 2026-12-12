@@ -8311,6 +8311,103 @@ async fn tagged_usage_limit_schedules_auto_resume_at_its_reset() {
     assert_eq!(at, reset + orochi_core::limits::LIMIT_GRACE, "{v}");
 }
 
+/// A message sent `at_reset` waits for the usage window to reset; it can be sent now or
+/// withdrawn meanwhile, and one whose time came (here: while the daemon was down) goes out.
+#[tokio::test]
+async fn a_message_sent_at_reset_waits_for_the_next_window() {
+    use orochi_core::{LimitWindow, PlanLimits, TranscriptKind, Vendor};
+    let e = setup().await;
+    let repo = e.add_repo().await;
+    let t = e
+        .new_task(repo["repo"]["id"].as_str().unwrap(), "hello")
+        .await;
+    let tid = t["id"].as_str().unwrap().to_string();
+    e.wait_turns(&tid, 1).await;
+    let later = |text: &str| {
+        let (e, tid, text) = (&e, tid.clone(), text.to_string());
+        async move {
+            e.post(
+                &format!("/api/tasks/{tid}/messages"),
+                json!({"text": text, "at_reset": true}),
+            )
+            .await
+        }
+    };
+    // No window known yet: refused.
+    let (st, v) = later("later").await;
+    assert_eq!(st, 409, "{v}");
+
+    let now = orochi_core::now();
+    let reset = now + chrono::Duration::minutes(10);
+    let limits = PlanLimits {
+        five_hour: Some(LimitWindow {
+            utilization: 0.9,
+            resets_at: reset,
+            status: "allowed".into(),
+            duration_mins: None,
+        }),
+        seven_day: None,
+        windows: vec![],
+        using_overage: false,
+        updated_at: now,
+    };
+    e.store
+        .set_plan_limits_for(Vendor::Anthropic, &limits)
+        .await
+        .unwrap();
+    let (st, v) = later("later").await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["queued"], true, "{v}");
+    let deliver_at: chrono::DateTime<chrono::Utc> =
+        v["entry"]["deliver_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(deliver_at, reset);
+    let seq = v["entry"]["seq"].as_u64().unwrap();
+    let sent_before = e.fake.sent().len();
+    assert_eq!(e.task(&tid).await["turn_count"], 1);
+
+    // "Send now" hands it over at once.
+    let (st, v) = e
+        .post(&format!("/api/tasks/{tid}/messages/{seq}/steer"), json!({}))
+        .await;
+    assert!(st < 300, "{v}");
+    e.wait_turns(&tid, 2).await;
+    assert_eq!(e.fake.sent().len(), sent_before + 1);
+    assert_eq!(e.fake.sent().last().unwrap(), "later");
+
+    // Withdrawn before its time: never sent.
+    let (_, v) = later("never").await;
+    let seq = v["entry"]["seq"].as_u64().unwrap();
+    let (st, v) = e
+        .req("DELETE", &format!("/api/tasks/{tid}/messages/{seq}"), None)
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["restored"][0]["text"], "never", "{v}");
+
+    // One whose time passed while the daemon was down goes out when restored.
+    e.store
+        .append_transcript(
+            &TaskId(tid.clone()),
+            None,
+            TranscriptKind::UserMessage {
+                text: "from before".into(),
+                queued: true,
+                withdrawn: false,
+                steered: false,
+                attachments: vec![],
+                pasted: vec![],
+                notice: None,
+                from_task: None,
+                deliver_at: Some(now - chrono::Duration::minutes(5)),
+            },
+        )
+        .await
+        .unwrap();
+    e.state.restore_deferred().await;
+    e.wait_turns(&tid, 3).await;
+    assert_eq!(e.fake.sent().last().unwrap(), "from before");
+    assert!(e.store.scheduled_messages().await.unwrap().is_empty());
+}
+
 /// A pending usage-limit resume survives a daemon restart: it is saved on the task and the
 /// next start schedules it again, or resumes right away when its time passed meanwhile.
 #[tokio::test]

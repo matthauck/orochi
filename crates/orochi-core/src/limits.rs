@@ -70,6 +70,23 @@ impl PlanLimits {
     }
 }
 
+impl PlanLimits {
+    /// When the next usage window opens: [`Self::blocked_until`] while a window is exhausted,
+    /// else the soonest reset still ahead (usually the five-hour window's). `None` when no
+    /// window with a future reset is known.
+    pub fn next_reset(&self, now: Timestamp) -> Option<Timestamp> {
+        self.blocked_until(now).or_else(|| {
+            [&self.five_hour, &self.seven_day]
+                .into_iter()
+                .flatten()
+                .chain(self.windows.iter())
+                .map(|w| w.resets_at)
+                .filter(|r| *r > now)
+                .min()
+        })
+    }
+}
+
 /// Longest wait before orochi looks again at a task a usage limit stopped (the reset time it
 /// knows may be stale or missing).
 pub const LIMIT_RECHECK: chrono::Duration = chrono::Duration::minutes(30);
@@ -117,6 +134,29 @@ mod tests {
             status: "allowed".into(),
             duration_mins: None,
         }
+    }
+
+    #[test]
+    fn next_reset_is_the_soonest_reset_unless_a_window_is_exhausted() {
+        let now = chrono::DateTime::from_timestamp(50, 0).unwrap();
+        let mut l = PlanLimits {
+            five_hour: Some(win(0.8, 100)),
+            seven_day: Some(win(0.2, 900)),
+            windows: vec![],
+            using_overage: false,
+            updated_at: now,
+        };
+        assert_eq!(l.next_reset(now).unwrap().timestamp(), 100);
+        l.seven_day = Some(win(1.0, 900));
+        assert_eq!(l.next_reset(now).unwrap().timestamp(), 900);
+        let none = PlanLimits {
+            five_hour: Some(win(0.1, 10)),
+            seven_day: None,
+            windows: vec![],
+            using_overage: false,
+            updated_at: now,
+        };
+        assert_eq!(none.next_reset(now), None);
     }
 
     #[test]

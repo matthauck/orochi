@@ -981,6 +981,7 @@ mod tests {
                 pasted: vec![],
                 notice: Some(orochi_core::Notice::RestartPending),
                 from_task: None,
+                deliver_at: None,
             },
         );
         let lines = transcript_lines(
@@ -1021,6 +1022,7 @@ mod tests {
                     task_id: "01X".into(),
                     title: "mid".into(),
                 }),
+                deliver_at: None,
             },
         );
         let out = text(&transcript_lines(
@@ -1061,6 +1063,7 @@ mod tests {
                     pasted: vec![],
                     notice: None,
                     from_task: None,
+                    deliver_at: None,
                 },
             ),
             e(
@@ -1193,6 +1196,7 @@ mod tests {
                     pasted: vec![],
                     notice: None,
                     from_task: None,
+                    deliver_at: None,
                 },
             ),
             e(
@@ -1276,6 +1280,7 @@ mod tests {
                     pasted: vec![],
                     notice: None,
                     from_task: None,
+                    deliver_at: None,
                 },
             ),
             e(

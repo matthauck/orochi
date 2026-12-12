@@ -10,6 +10,7 @@
   import { expandPastesWithSpans, livePastes, nextPasteId, placeholder, shouldCollapse, type Pastes } from '../lib/pastes';
   import { splitCommentRefs } from '../lib/comments';
   import { inOpenFence } from '../lib/lineedit';
+  import { clockTime } from '../lib/format';
   import SlashComplete from './SlashComplete.svelte';
   import EmojiComplete from './EmojiComplete.svelte';
   import CommentChip from './CommentChip.svelte';
@@ -237,10 +238,11 @@
   $effect(() => () => {
     alive = false;
   });
-  async function send(steer = false) {
+  /** `atReset`: hold the message until the usage window resets (alt-enter, the clock button). */
+  async function send(steer = false, atReset = false) {
     if (!canSend) return;
     // `/rewind`, `/fork`: orochi's own commands, never sent to the agent.
-    const ownCmd = shellCmd === null && pending.length === 0 ? orochiSlash(text) : null;
+    const ownCmd = shellCmd === null && pending.length === 0 && !atReset ? orochiSlash(text) : null;
     // Unsupported by this task's backend: it goes to the agent as plain text.
     const own = ownCmd && can(task, ownCmd === 'task.rewind' ? 'rewind' : 'fork', ui.options) ? ownCmd : null;
     if (own) {
@@ -258,7 +260,7 @@
     const sentPastes = { ...pastes };
     const { text: full, spans } = expandPastesWithSpans(msg, sentPastes);
     const id = task.id;
-    const shell = shellOf(full);
+    const shell = atReset ? null : shellOf(full);
     const batch = shell !== null ? [] : [...pending];
     let ok = false;
     // The box empties now, not when the daemon answers: typing on meanwhile (or switching tasks,
@@ -279,7 +281,7 @@
         p.ref = ref;
       }
       if (!failed) {
-        ok = await sendMessage(task.id, full, steer && running, batch.map((p) => p.ref as AttachmentRef), spans);
+        ok = await sendMessage(task.id, full, steer && running && !atReset, batch.map((p) => p.ref as AttachmentRef), spans, atReset);
       }
     } finally {
       sending = false;
@@ -335,6 +337,10 @@
       // ctrl-c with nothing selected interrupts (with a selection it stays a copy; cmd-c always copies)
       e.preventDefault();
       interruptOnce();
+    } else if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing && shellCmd === null) {
+      // alt-enter: send it when the usage window resets
+      e.preventDefault();
+      void send(false, true);
     } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
       // Inside an unclosed ``` block plain enter is a newline (the default); ⌘/ctrl-enter still sends.
       if (!e.metaKey && !e.ctrlKey && el && el.selectionStart === el.selectionEnd && inOpenFence(text, el.selectionStart)) return;
@@ -363,11 +369,13 @@
 <div class="dock">
   {#if queuedMsgs.length}
     <div class="queue" role="status" aria-label="Queued messages">
-      <div class="qhead">Queued — sent when the agent finishes</div>
+      <div class="qhead">Queued — sent when the agent finishes{#if queuedMsgs.some((q) => q.deliver_at)}, or at the usage reset{/if}</div>
       {#each queuedMsgs as q (q.seq)}
         <div class="qitem">
+          {#if q.deliver_at}<span class="qwhen" title="Sent when the usage window resets (later if a limit still holds then)">at {clockTime(q.deliver_at)}</span>{/if}
           <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if q.attachments?.length} <span class="qimgs">[{attachmentCountLabel(q.attachments)}]</span>{/if}</span>
-          {#if running}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Steer now: send this message to the agent immediately (it reads it at its next tool call; it can no longer be taken back)" aria-label="Steer queued message now">steer now</button>{/if}
+          {#if q.deliver_at}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Send it now instead of at the usage reset" aria-label="Send scheduled message now">send now</button>
+          {:else if running}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Steer now: send this message to the agent immediately (it reads it at its next tool call; it can no longer be taken back)" aria-label="Steer queued message now">steer now</button>{/if}
           <button class="takeback" onclick={() => void withdrawMessage(task.id, q.seq)} title="Take this message back into the message box" aria-label="Withdraw queued message">x</button>
         </div>
       {/each}
@@ -421,7 +429,7 @@
         {:else if running}
           <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>ctrl⏎</kbd> queue<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
         {:else if focused}
-          <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd>/<kbd>←</kbd> leave
+          <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line <span class="sep">·</span> <kbd>alt⏎</kbd> at usage reset{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd>/<kbd>←</kbd> leave
         {:else}
           <kbd>i</kbd> to type
         {/if}
@@ -439,6 +447,11 @@
         {/if}
         {#if running}
           <button class="steer" disabled={!canSend} onclick={() => send(false)} title="Queue (ctrl+enter): sent when the agent finishes">Queue</button>
+        {/if}
+        {#if shellCmd === null}
+          <button type="button" class="attach" disabled={!canSend} onclick={() => send(false, true)} title="Send at the usage reset (alt+enter): held until the plan's usage window resets, then sent" aria-label="Send at the usage reset">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></svg>
+          </button>
         {/if}
         <button class="send" class:ready={canSend} disabled={!canSend} onclick={() => send(true)} title={running ? 'Steer now (enter): sent to the agent immediately, it reads it at its next tool call' : 'Send (enter)'} aria-label={running ? 'Steer now' : 'Send'}>
           {#if sending}
@@ -467,6 +480,7 @@
   .qitem { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; }
   .qtext { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6em; overflow-y: auto; }
   .takeback { padding: 0 6px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 0; background: var(--ctl); color: var(--fg-dim); cursor: pointer; flex: none; }
+  .qwhen { flex: none; font-size: var(--fs-xs); color: var(--accent); font-variant-numeric: tabular-nums; }
   .steerq { padding: 0 8px; height: 18px; line-height: 1; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 0; background: var(--ctl); color: var(--fg-dim); cursor: pointer; flex: none; }
   .steerq:hover { color: var(--fg); border-color: var(--accent); }
   .takeback:hover { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--border-strong)); }
