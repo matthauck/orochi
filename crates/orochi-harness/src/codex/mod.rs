@@ -490,8 +490,8 @@ impl Harness for CodexAdapter {
             rewind: true,
             fork: true,
             slash_commands: true,
-            sub_work: false,
-            stop_task: false,
+            sub_work: true,
+            stop_task: true,
             background: false,
             plan_mode: false,
             // Codex's ReasoningEffort, limited to the levels orochi names (no `max`).
@@ -864,6 +864,25 @@ impl HarnessSession for CodexSession {
         self.request(
             "turn/interrupt",
             json!({"threadId": thread, "turnId": turn}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// `task_id` is a subagent's thread id (`SubWorkEvent::TaskRef`): interrupt the turn running
+    /// on it. The thread's `turn/completed` (`interrupted`) then ends the sub-work.
+    async fn stop_task(&mut self, task_id: &str) -> Result<()> {
+        let turn = self
+            .turns
+            .lock()
+            .ok()
+            .and_then(|t| t.child_turns.get(task_id).cloned());
+        let Some(turn) = turn else {
+            return Ok(()); // already finished
+        };
+        self.request(
+            "turn/interrupt",
+            json!({"threadId": task_id, "turnId": turn}),
         )
         .await
         .map(|_| ())

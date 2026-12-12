@@ -3,7 +3,9 @@
 use super::cmdpolicy::{asks_for_escalation, CommandPolicy, Verdict};
 use super::protect::Protected;
 use crate::types::{result_summary, HarnessEvent, PermissionReply};
-use orochi_core::{Decision, LimitWindow, PlanLimits, Usage};
+use orochi_core::{
+    Decision, LimitWindow, PlanLimits, SubWorkEvent, SubWorkKind, SubWorkStatus, Usage,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +24,8 @@ pub struct TurnState {
     /// The directory orochi's `enter_worktree` / `exit_worktree` tools moved the session to;
     /// later `turn/start`s carry it as `cwd`.
     pub cwd: Option<PathBuf>,
+    /// Running subagent threads -> the turn running on them (what `stop_task` interrupts).
+    pub child_turns: HashMap<String, String>,
 }
 
 /// What kind of approval a server request is, to build its JSON-RPC response.
@@ -88,7 +92,20 @@ pub enum Out {
     },
 }
 
+/// A subagent thread Codex spawned (`subAgentActivity`): its events share the connection with
+/// the main thread's and are told apart by `threadId`.
+#[derive(Debug)]
+struct Child {
+    /// The spawn call's item id: the `parent` of the child's tool calls and the `SubWork` id.
+    spawn: String,
+    tool_uses: u32,
+    /// The child's latest finished message (its report when the turn ends).
+    last_text: String,
+}
+
 pub struct Translator {
+    /// Subagent threads by thread id.
+    children: HashMap<String, Child>,
     cwd: PathBuf,
     auto_accept_edits: bool,
     turns: Arc<Mutex<TurnState>>,
@@ -112,6 +129,7 @@ pub struct Translator {
 impl Translator {
     pub fn new(cwd: PathBuf, auto_accept_edits: bool, turns: Arc<Mutex<TurnState>>) -> Self {
         Self {
+            children: HashMap::new(),
             protected: Protected::default(),
             commands: None,
             approvals: HashMap::new(),
@@ -307,6 +325,11 @@ impl Translator {
 
     fn notification(&mut self, method: &str, p: &Value) -> Vec<Out> {
         let ev = |e| vec![Out::Event(e)];
+        if let Some(thread) = p["threadId"].as_str() {
+            if self.children.contains_key(thread) {
+                return self.child_notification(thread.to_string(), method, p);
+            }
+        }
         match method {
             "turn/started" => {
                 self.turn_usage = Usage::default();
@@ -382,7 +405,183 @@ impl Translator {
         }
     }
 
+    /// A notification of a subagent's thread (see [`Child`]). Its tool calls become nested
+    /// calls (`parent` = the spawn call), its messages `SubagentText`; its turn ending ends the
+    /// sub-work. Deltas, usage and errors of the thread are not the session's own: ignored.
+    fn child_notification(&mut self, thread: String, method: &str, p: &Value) -> Vec<Out> {
+        let Some(child) = self.children.get_mut(&thread) else {
+            return vec![];
+        };
+        let parent = child.spawn.clone();
+        let ev = |e| Out::Event(e);
+        match method {
+            "turn/started" => {
+                if let (Ok(mut t), Some(turn)) = (self.turns.lock(), p["turn"]["id"].as_str()) {
+                    t.child_turns.insert(thread, turn.to_string());
+                }
+                vec![]
+            }
+            "item/started" => {
+                let item = &p["item"];
+                let Some((name, input)) = tool_use(item) else {
+                    return vec![];
+                };
+                child.tool_uses += 1;
+                let progress = SubWorkEvent::Progress {
+                    id: parent.clone(),
+                    tool_uses: Some(child.tool_uses),
+                    current_tool: Some(name.clone()),
+                };
+                vec![
+                    ev(HarnessEvent::ToolUse {
+                        id: str_of(item, "id"),
+                        name,
+                        input,
+                        parent: Some(parent),
+                    }),
+                    ev(HarnessEvent::SubWork(progress)),
+                ]
+            }
+            "item/completed" => {
+                let item = &p["item"];
+                match item["type"].as_str().unwrap_or("") {
+                    "agentMessage" => {
+                        let text = str_of(item, "text");
+                        if text.trim().is_empty() {
+                            return vec![];
+                        }
+                        child.last_text = text.clone();
+                        vec![ev(HarnessEvent::SubagentText {
+                            parent,
+                            text,
+                            thinking: false,
+                        })]
+                    }
+                    "reasoning" => {
+                        let text = item["summary"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if text.trim().is_empty() {
+                            return vec![];
+                        }
+                        vec![ev(HarnessEvent::SubagentText {
+                            parent,
+                            text,
+                            thinking: true,
+                        })]
+                    }
+                    _ => tool_result(item)
+                        .map(|(ok, summary)| {
+                            ev(HarnessEvent::ToolResult {
+                                id: str_of(item, "id"),
+                                ok,
+                                summary,
+                                parent: Some(parent),
+                            })
+                        })
+                        .into_iter()
+                        .collect(),
+                }
+            }
+            "turn/completed" => {
+                let turn = &p["turn"];
+                let status = turn["status"].as_str().unwrap_or("completed");
+                let (end, ok) = match status {
+                    "interrupted" => (SubWorkStatus::Stopped, false),
+                    "failed" => (SubWorkStatus::Failed, false),
+                    _ => (SubWorkStatus::Done, true),
+                };
+                // The report: the turn's last message (the summary view carries it).
+                let report = turn["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| i["type"] == "agentMessage")
+                    .filter_map(|i| i["text"].as_str())
+                    .next_back()
+                    .map(String::from)
+                    .unwrap_or_else(|| std::mem::take(&mut child.last_text));
+                let summary = match (report.trim().is_empty(), status) {
+                    (_, "interrupted") => "interrupted".to_string(),
+                    (false, _) => result_summary(&report, SUMMARY_MAX),
+                    (true, "completed") => "completed".to_string(),
+                    (true, s) => s.to_string(),
+                };
+                // A later turn of the same thread (a follow-up message) is not tracked.
+                self.children.remove(&thread);
+                if let Ok(mut t) = self.turns.lock() {
+                    t.child_turns.remove(&thread);
+                }
+                vec![
+                    ev(HarnessEvent::SubWork(SubWorkEvent::Ended {
+                        id: parent.clone(),
+                        status: end,
+                    })),
+                    ev(HarnessEvent::ToolResult {
+                        id: parent,
+                        ok,
+                        summary,
+                        parent: None,
+                    }),
+                ]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// A subagent was spawned (`subAgentActivity` `started`): the `Agent` call claude's clients
+    /// know, plus the sub-work entry and its handle (the child thread id, for `stop_task`).
+    fn spawned(&mut self, item: &Value) -> Vec<Out> {
+        let (id, thread) = (str_of(item, "id"), str_of(item, "agentThreadId"));
+        if thread.is_empty() || self.children.contains_key(&thread) {
+            return vec![];
+        }
+        let path = str_of(item, "agentPath");
+        let name = path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("agent");
+        let model = item["model"].as_str().map(String::from);
+        self.children.insert(
+            thread.clone(),
+            Child {
+                spawn: id.clone(),
+                tool_uses: 0,
+                last_text: String::new(),
+            },
+        );
+        vec![
+            Out::Event(HarnessEvent::ToolUse {
+                id: id.clone(),
+                name: "Agent".into(),
+                input: json!({"description": name, "subagent_type": model,
+                              "agent_path": path, "agent_id": thread}),
+                parent: None,
+            }),
+            // Codex subagents run on their own thread: they go on when the parent's turn ends.
+            Out::Event(HarnessEvent::SubWork(SubWorkEvent::Started {
+                id: id.clone(),
+                kind: SubWorkKind::Subagent,
+                label: name.to_string(),
+                detail: model,
+                backgrounded: true,
+            })),
+            Out::Event(HarnessEvent::SubWork(SubWorkEvent::TaskRef {
+                id,
+                task_ref: thread,
+            })),
+        ]
+    }
+
     fn item_started(&mut self, item: &Value) -> Vec<Out> {
+        if item["type"] == "subAgentActivity" {
+            return if item["kind"] == "started" {
+                self.spawned(item)
+            } else {
+                vec![]
+            };
+        }
         let id = str_of(item, "id");
         if item["type"] == "fileChange" {
             self.edits.insert(id.clone(), item["changes"].clone());
@@ -663,7 +862,7 @@ pub fn tool_use(item: &Value) -> Option<(String, Value)> {
         "dynamicToolCall" => (s("tool").to_string(), item["arguments"].clone()),
         "webSearch" => ("WebSearch".into(), json!({"query": item["query"]})),
         "imageView" => ("ImageView".into(), json!({"path": item["path"]})),
-        // Collaboration with other agents (no fixture yet, so no SubWork mapping).
+        // wait / close_agent / ... (spawning is a `subAgentActivity`, see `Translator::spawned`).
         "collabAgentToolCall" => (
             format!("collab__{}", s("tool")),
             json!({"prompt": item["prompt"], "model": item["model"],

@@ -23,15 +23,17 @@ pub const CONTINUE_AFTER_DRAIN: &str = "orochi restarted as planned. Continue wh
 pub const DRAIN_CANCELLED: &str = "The pending orochi restart was cancelled. You may start \
     subagents and background jobs again; continue where you left off.";
 
-/// [`DRAIN_STEER`] for a Codex session (it has no subagents or background jobs orochi tracks;
-/// the restart ends its running turn).
+/// [`DRAIN_STEER`] for a Codex session: its subagents die with the restart too (no background
+/// jobs, no Ctrl+B), and a running turn is ended.
 pub const DRAIN_STEER_CODEX: &str = "orochi is about to restart, which will end your running \
-    turn. Do not start long-running commands. Wrap up at a good stopping point and end your \
-    turn; you will be told to continue after the restart.";
+    turn and kill this session's subagents. Do not start new subagents or long-running \
+    commands. Wait for the subagents already running to finish (or close them if they are no \
+    longer needed), then wrap up at a good stopping point and end your turn; you will be told \
+    to continue after the restart.";
 
 /// [`DRAIN_CANCELLED`] for a Codex session.
-pub const DRAIN_CANCELLED_CODEX: &str =
-    "The pending orochi restart was cancelled. Continue where you left off.";
+pub const DRAIN_CANCELLED_CODEX: &str = "The pending orochi restart was cancelled. You may start \
+    subagents again; continue where you left off.";
 
 /// What the `PreToolUse` hook shows the model when it blocks a tool call.
 pub const DRAIN_DENY_REASON: &str = "orochi is restarting soon: don't start new subagents or \
