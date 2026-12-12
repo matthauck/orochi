@@ -630,7 +630,7 @@ export function createMockApi(): Api {
 
   // J: the agent ended its turn waiting for a go-ahead (orochi-status: needs_input)
   mkTask('T12', 'Fix flaky lease test', 'R1', 'mhauck/flaky-lease', 'me', 'waiting_input', 200, {
-    turn_count: 1, seen_turn: 0, agent_status: 'needs_input', agent_status_reason: 'wants a go-ahead',
+    parent_id: 'T9', turn_count: 1, seen_turn: 0, agent_status: 'needs_input', agent_status_reason: 'wants a go-ahead',
   });
   put('T12', { type: 'user_message', text: 'The lease test is flaky. Figure out why.', queued: false }, ago(260));
   put('T12', { type: 'assistant_text', message_id: 'm12', text: "The failure is a race between release and the next lease. I'd add a failing test first, then fix the release path.\n\nSay go and I'll start with the failing tests.", partial: false }, ago(205));
@@ -646,7 +646,7 @@ export function createMockApi(): Api {
   versions['T13'] = { '0': {}, '1': {}, live: {} };
 
   // K: the agent asks a multiple-choice question (AskUserQuestion)
-  mkTask('T11', 'Review my branch', 'R1', 'mhauck/review-branch', 'me', 'waiting_permission', 60, { pending_permissions: 1, turn_count: 0, seen_turn: 0 });
+  mkTask('T11', 'Review my branch', 'R1', 'mhauck/review-branch', 'me', 'waiting_permission', 60, { parent_id: 'T12', pending_permissions: 1, turn_count: 0, seen_turn: 0 });
   put('T11', { type: 'user_message', text: '/review-pr', queued: false }, ago(90));
   put('T11', { type: 'assistant_text', message_id: 'm11', text: "There's no PR checked out here and I couldn't tell which change you mean.", partial: false }, ago(70));
   const q11 = {
