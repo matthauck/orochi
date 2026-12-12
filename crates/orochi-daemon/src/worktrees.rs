@@ -1067,6 +1067,171 @@ impl AppState {
         })
     }
 
+    /// Configure `branch`'s upstream in the clone's `.bare/config` (`origin`,
+    /// `refs/heads/<branch>`), and `push.autoSetupRemote` / `push.default=current` if unset, so a
+    /// plain `git push` from a Codex session publishes the branch. Codex's sandbox keeps
+    /// `.bare/config` read-only, so `git push -u` cannot write it; the daemon does, outside the
+    /// sandbox. Best effort; never overrides a value already set.
+    pub(crate) async fn preconfigure_upstream(&self, repo: &Repo, branch: &str) {
+        let bare = &repo.bare_path;
+        let get = |key: String| async move {
+            tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(bare)
+                .args(["config", "--get", &key])
+                .output()
+                .await
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let set = |key: String, val: String| async move {
+            let ok = tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(bare)
+                .args(["config", &key, &val])
+                .status()
+                .await
+                .is_ok_and(|s| s.success());
+            if !ok {
+                tracing::warn!(%key, "setting a git config value failed");
+            }
+        };
+        for (key, val) in [
+            (format!("branch.{branch}.remote"), "origin".to_string()),
+            (
+                format!("branch.{branch}.merge"),
+                format!("refs/heads/{branch}"),
+            ),
+            ("push.autoSetupRemote".to_string(), "true".to_string()),
+            ("push.default".to_string(), "current".to_string()),
+        ] {
+            if get(key.clone()).await.is_none() {
+                set(key, val).await;
+            }
+        }
+    }
+
+    /// The `enter_worktree` MCP tool of a Codex session: [`Self::enter_worktree`] for the
+    /// session's task, answered with what the agent needs to move there. `cwd` is also read by
+    /// the Codex adapter, which moves the thread to it with the next `turn/start`.
+    pub async fn codex_enter_worktree(
+        self: &Arc<Self>,
+        session_id: &SessionId,
+        name: Option<String>,
+    ) -> ApiResult<serde_json::Value> {
+        self.require_codex_session(session_id).await?;
+        let w = self
+            .enter_worktree(&EnterWorktreeReq {
+                session_id: Some(session_id.clone()),
+                name,
+                ..Default::default()
+            })
+            .await?;
+        if let Some(branch) = &w.branch {
+            let session = self.store.get_session(session_id).await?;
+            let task = self.store.get_task(&session.task_id).await?;
+            let repo = self.store.get_repo(&task.repo_id).await?;
+            self.preconfigure_upstream(&repo, branch).await;
+        }
+        Ok(serde_json::json!({
+            "path": w.path,
+            "cwd": w.path,
+            "branch": w.branch,
+            "slot": w.slot_name,
+            "created": w.created,
+            "message": format!(
+                "You are in worktree {} on branch {}. Use {} as the workdir of every command and \
+                 for every file edit from now on (your shell may still start in the clone root). \
+                 Then read CLAUDE.md / AGENTS.md at its root and follow them.",
+                w.slot_name,
+                w.branch.as_deref().unwrap_or("(detached)"),
+                w.path.display()
+            ),
+        }))
+    }
+
+    /// The `exit_worktree` MCP tool of a Codex session. `action` `remove` (the default) releases
+    /// the slot like claude's `WorktreeRemove` hook does (kept, with the reason, when it holds
+    /// unsaved work); `keep` leaves the slot with the task and only moves the session back to the
+    /// clone root. `cwd` is where the session works afterwards.
+    pub async fn codex_exit_worktree(
+        self: &Arc<Self>,
+        session_id: &SessionId,
+        action: Option<&str>,
+    ) -> ApiResult<serde_json::Value> {
+        self.require_codex_session(session_id).await?;
+        let session = self.store.get_session(session_id).await?;
+        let task = self.store.get_task(&session.task_id).await?;
+        let repo = self.store.get_repo(&task.repo_id).await?;
+        let slot = self.store.slot_for_task(&task.id).await?;
+        let root = canonical(&repo.root_path);
+        let Some(slot) = slot else {
+            return Ok(serde_json::json!({
+                "released": false, "cwd": root,
+                "message": format!("You have no worktree; work from {}.", root.display()),
+            }));
+        };
+        let (released, reason) = match action {
+            None | Some("remove") => {
+                let out = self
+                    .exit_worktree(&ExitWorktreeReq {
+                        session_id: Some(session_id.clone()),
+                        path: Some(slot.path.clone()),
+                        ..Default::default()
+                    })
+                    .await?;
+                (out.released, out.kept_reason)
+            }
+            Some("keep") => (false, Some("kept as asked".to_string())),
+            Some(o) => {
+                return Err(ApiError::BadRequest(format!(
+                    "action must be `keep` or `remove`, not {o:?}"
+                )))
+            }
+        };
+        // A slot that stays leased and dirty is still where the work is: only a left (or kept
+        // on request) worktree moves the session back.
+        let cwd = if released || action == Some("keep") {
+            root.clone()
+        } else {
+            canonical(&slot.path)
+        };
+        let message = match (&reason, released) {
+            (_, true) => format!(
+                "Left worktree {} (released). Work from {}.",
+                slot.name,
+                cwd.display()
+            ),
+            (Some(r), false) if action == Some("keep") => format!(
+                "Left worktree {} ({r}); it stays yours. Work from {}.",
+                slot.name,
+                cwd.display()
+            ),
+            (Some(r), false) => format!(
+                "Worktree {} was kept: {r}. Stay in {}.",
+                slot.name,
+                cwd.display()
+            ),
+            (None, false) => String::new(),
+        };
+        Ok(serde_json::json!({
+            "released": released, "kept_reason": reason, "cwd": cwd, "message": message,
+        }))
+    }
+
+    /// The worktree tools exist for Codex only (Claude has `EnterWorktree`); refuse any other
+    /// session, even if one reaches the endpoint.
+    async fn require_codex_session(&self, session_id: &SessionId) -> ApiResult<()> {
+        let session = self.store.get_session(session_id).await?;
+        if crate::tasks::harness_vendor(&session.harness) != orochi_core::Vendor::OpenAi {
+            return Err(ApiError::Forbidden(
+                "enter_worktree / exit_worktree are for Codex sessions; use EnterWorktree".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The `hooks` block orochi owns in a clone's `.claude/settings.local.json`.
     pub(crate) fn clone_hooks(&self) -> serde_json::Value {
         let exe = std::env::current_exe()
@@ -1364,18 +1529,24 @@ pub(crate) fn worktree_prompt(in_slot: bool) -> String {
     }
 }
 
-/// [`worktree_prompt`] for a Codex session. Codex has no `EnterWorktree`: a task on an OpenAI
-/// model always gets its worktree up front (see `create_task`), so the root case only means
-/// the model was changed after the task started in the clone root.
+/// [`worktree_prompt`] for a Codex session: its worktree tool is orochi's `enter_worktree`
+/// (Codex has no `EnterWorktree`).
 pub(crate) fn worktree_prompt_codex(in_slot: bool) -> String {
     if in_slot {
-        "You are in your own git worktree on your own branch; commit there as usual.".to_string()
+        "You are in your own git worktree on your own branch; commit there as usual. Its upstream \
+         is already configured: publish with a plain `git push` (not `-u` / `--set-upstream`). \
+         The `exit_worktree` tool of the `orochi` MCP server leaves it."
+            .to_string()
     } else {
-        "You are in the root of this repo's orochi clone, not a checkout: `.bare/` is the bare \
-         repo and `wt/main/` a shared checkout of the default branch. orochi cannot give you a \
-         worktree from here, so do not edit, commit or switch branches in this clone; read \
-         what you need, and tell the user to restart the task so it starts in a worktree of \
-         its own."
+        "You start in the root of this repo's orochi clone, not a checkout: `.bare/` is the bare \
+         repo and `wt/main/` a shared checkout of the default branch (kept fast-forwarded, but \
+         it can lag origin; compare against `origin/<default branch>` when freshness matters). \
+         Read and run read-only commands in `wt/main/`; never edit there. Before any edit, file \
+         change, branch or commit, call `mcp__orochi__enter_worktree` (the user asks for a \
+         worktree for every change), then use the path it returns as the workdir of every \
+         command and for every file edit. The branch's upstream is already configured: publish \
+         it with a plain `git push` (not `-u` / `--set-upstream`). Then read `CLAUDE.md` / `AGENTS.md` at the worktree \
+         root (Codex finds neither from the clone root) and follow them."
             .to_string()
     }
 }

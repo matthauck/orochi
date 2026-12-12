@@ -18,6 +18,9 @@ pub struct TurnState {
     pub active: Option<String>,
     /// The turn that completed last (guards a late `turn/start` response).
     pub last_done: Option<String>,
+    /// The directory orochi's `enter_worktree` / `exit_worktree` tools moved the session to;
+    /// later `turn/start`s carry it as `cwd`.
+    pub cwd: Option<PathBuf>,
 }
 
 /// What kind of approval a server request is, to build its JSON-RPC response.
@@ -163,7 +166,10 @@ impl Translator {
                 let item = str_of(p, "itemId");
                 let changes = self.edits.get(&item).cloned().unwrap_or(Value::Null);
                 let paths = change_paths(&changes);
-                if let Some(hit) = paths.iter().find(|x| self.protected.matches(&self.cwd, x)) {
+                if let Some(hit) = paths
+                    .iter()
+                    .find(|x| self.protected.matches(&self.cur_cwd(), x))
+                {
                     tracing::warn!(path = %hit, "refusing an edit of a protected path");
                     return vec![Out::Respond {
                         id,
@@ -172,7 +178,7 @@ impl Translator {
                 }
                 let inside = !paths.is_empty()
                     && p["grantRoot"].is_null()
-                    && paths.iter().all(|x| inside_cwd(&self.cwd, x));
+                    && paths.iter().all(|x| inside_cwd(&self.cur_cwd(), x));
                 if self.auto_accept_edits && inside {
                     return vec![Out::Respond {
                         id,
@@ -381,6 +387,7 @@ impl Translator {
             }
             _ => {
                 self.edits.remove(&id);
+                self.note_worktree_move(item);
                 match tool_result(item) {
                     Some((ok, summary)) => vec![Out::Event(HarnessEvent::ToolResult {
                         id,
@@ -427,6 +434,46 @@ impl Translator {
                 parent: None,
             }),
         ]
+    }
+
+    /// The directory the session works in now (the launch cwd until a worktree tool moved it).
+    fn cur_cwd(&self) -> PathBuf {
+        self.turns
+            .lock()
+            .ok()
+            .and_then(|t| t.cwd.clone())
+            .unwrap_or_else(|| self.cwd.clone())
+    }
+
+    /// A finished `enter_worktree` / `exit_worktree` call of orochi's MCP server names the
+    /// directory the session works in from now on (`{"cwd": ...}` in its JSON result). Codex
+    /// has no worktree tool of its own, so the next `turn/start` moves the thread there.
+    fn note_worktree_move(&self, item: &Value) {
+        if item["type"] != "mcpToolCall"
+            || item["status"] != "completed"
+            || item["server"] != super::protect::MCP_SERVER_NAME
+            || !matches!(
+                item["tool"].as_str(),
+                Some("enter_worktree" | "exit_worktree")
+            )
+        {
+            return;
+        }
+        let cwd = item["result"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["text"].as_str())
+            .find_map(|t| serde_json::from_str::<Value>(t).ok())
+            .and_then(|v| v["cwd"].as_str().map(PathBuf::from))
+            .or_else(|| {
+                item["result"]["structuredContent"]["cwd"]
+                    .as_str()
+                    .map(PathBuf::from)
+            });
+        if let (Some(cwd), Ok(mut t)) = (cwd, self.turns.lock()) {
+            t.cwd = Some(cwd);
+        }
     }
 
     fn token_usage(&mut self, u: &Value) -> Vec<Out> {
@@ -755,6 +802,48 @@ mod tests {
             &json!({"id": 7, "method": "item/fileChange/requestApproval",
             "params": {"itemId": "i1", "threadId": "t", "turnId": "u", "grantRoot": null}}),
         )
+    }
+
+    fn worktree_call(tool: &str, server: &str, text: &str, status: &str) -> Value {
+        json!({"method": "item/completed", "params": {"item": {
+            "type": "mcpToolCall", "id": "m1", "server": server, "tool": tool, "status": status,
+            "arguments": {}, "result": {"content": [{"type": "text", "text": text}]}}}})
+    }
+
+    #[test]
+    fn a_worktree_tool_result_moves_the_session_and_protection_follows() {
+        let turns = Arc::new(Mutex::new(TurnState::default()));
+        let p = vec!["/r/wt/*/.git".to_string()];
+        let mut tr = Translator::new(PathBuf::from("/r"), false, turns.clone())
+            .with_protected(Protected::new(&p));
+        let enter = |tr: &mut Translator, t: &str, s: &str| {
+            tr.handle(&worktree_call("enter_worktree", "orochi", t, s))
+        };
+        // Not ours, not finished, or not JSON: no move.
+        tr.handle(&worktree_call(
+            "enter_worktree",
+            "other",
+            r#"{"cwd":"/x"}"#,
+            "completed",
+        ));
+        enter(&mut tr, r#"{"cwd":"/r/wt/03"}"#, "failed");
+        enter(&mut tr, "no json", "completed");
+        assert_eq!(turns.lock().unwrap().cwd, None);
+        enter(
+            &mut tr,
+            r#"{"path":"/r/wt/03","cwd":"/r/wt/03"}"#,
+            "completed",
+        );
+        assert_eq!(turns.lock().unwrap().cwd, Some(PathBuf::from("/r/wt/03")));
+        // A relative `.git` now resolves against the new directory.
+        assert!(tr.protected.matches(&tr.cur_cwd(), ".git"));
+        tr.handle(&worktree_call(
+            "exit_worktree",
+            "orochi",
+            r#"{"cwd":"/r"}"#,
+            "completed",
+        ));
+        assert_eq!(turns.lock().unwrap().cwd, Some(PathBuf::from("/r")));
     }
 
     #[test]

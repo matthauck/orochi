@@ -33,7 +33,7 @@ TERM/KILL on the process group).
 | `thread/start {cwd, model, approvalPolicy, sandbox, approvalsReviewer, developerInstructions, config}` | `start` |
 | `thread/resume {threadId, ...same, excludeTurns:true}` | `resume` |
 | `thread/fork {threadId, lastTurnId, ...same, excludeTurns:true}` | `resume` with `fork_session` (`resume_at` -> `lastTurnId`) |
-| `turn/start {threadId, input, model, effort}` | `send` with no turn running |
+| `turn/start {threadId, input, model, effort, cwd?}` | `send` with no turn running; `cwd` once orochi's `enter_worktree` / `exit_worktree` result named one (overrides the cwd for that and later turns) |
 | `turn/steer {threadId, expectedTurnId, input}` | `send` while a turn runs (falls back to `turn/start` if the steer is refused) |
 | `turn/interrupt {threadId, turnId}` | `interrupt` (the turn then completes with `status: "interrupted"`) |
 
@@ -127,3 +127,7 @@ calls (`SubWork` needs a recorded multi-agent transcript), `contextCompaction`.
 ## Account
 
 `account/read` (`{refreshToken:false}`) -> `{account: null | {type: "chatgpt", email, planType} | {type: "apiKey"} , requiresOpenaiAuth}`. `account/login/start {type: "chatgpt"}` -> `{type:"chatgpt", loginId, authUrl}` (redirect to the host's localhost); `{type: "chatgptDeviceCode"}` -> `{loginId, verificationUrl, userCode}`. The server then sends `account/login/completed {loginId, success, error}` and `account/updated`. `account/login/cancel {loginId}`. Used by `orochi_harness::codex::auth` through a throwaway app-server.
+
+## Hooks (checked on 0.177.1)
+
+Hooks in the thread `config` (`hooks.stop = [{hooks:[{type:"command",command:...}]}]`; the event key is lower camel case, `Stop` is ignored) show up in `hooks/list {threadId}` with `source: "sessionFlags"`, `isManaged: false`, `trustStatus: "untrusted"`: they do not run until trusted, which means writing the user's Codex config. orochi installs none. `project_doc_fallback_filenames = ["CLAUDE.md"]` in the thread `config` is honoured.

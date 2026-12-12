@@ -32,6 +32,9 @@ pub struct Config {
     /// up (`PATH`, then the ChatGPT desktop app's bundle); not found = no Codex support, and
     /// tasks on an OpenAI model fail to start with that message.
     pub codex_bin: String,
+    /// Network access for Codex sessions' commands (`git push`, `gh`, package fetches). Default
+    /// on, as for Claude; a PR-review checkout never gets it. A change needs a restart.
+    pub codex_network: bool,
     /// Run `claude update` when the daemon starts and when its last session ends (never while a
     /// session runs; at most every few hours).
     pub claude_auto_update: bool,
@@ -531,6 +534,7 @@ impl Default for Config {
             idle_reap_minutes: 30,
             claude_bin: "claude".into(),
             codex_bin: String::new(),
+            codex_network: true,
             claude_auto_update: true,
             auto_title: true,
             auto_title_model: "haiku".into(),

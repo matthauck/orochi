@@ -20,6 +20,10 @@ use std::path::{Component, Path, PathBuf};
 pub const PROFILE_NAME: &str = "orochi";
 
 /// Name of orochi's MCP server in Codex (tools show as `mcp__orochi__<tool>`, like in claude).
+/// The tools only a Codex session gets (`orochi mcp-approve` lists them with this flag).
+pub const WORKTREE_TOOLS: [&str; 2] = ["enter_worktree", "exit_worktree"];
+/// The `mcp-approve` flag that turns them on.
+pub const WORKTREE_TOOLS_FLAG: &str = "--worktree-tools";
 pub const MCP_SERVER_NAME: &str = "orochi";
 
 /// A call to an orochi MCP tool may take as long as the user needs (a permission, CI, an
@@ -136,9 +140,15 @@ fn canonical_prefix(p: &Path) -> Option<PathBuf> {
 fn expand(pattern: &str) -> Vec<PathBuf> {
     let base = pattern.strip_suffix("/**").unwrap_or(pattern);
     let mut cur = vec![PathBuf::from("/")];
+    let mut prev = String::new();
     for seg in segments(base) {
         let mut next = Vec::new();
         for dir in &cur {
+            if seg == "*" && matches!(prev.as_str(), "wt" | "worktrees") {
+                // A worktree slot the daemon creates later (`wt/NN`, see `next_slot_name`)
+                // is covered too: the profile is fixed at launch.
+                next.extend((0..FUTURE_SLOTS).map(|n| dir.join(format!("{n:02}"))));
+            }
             if !seg.contains('*') {
                 next.push(dir.join(&seg));
                 continue;
@@ -152,9 +162,15 @@ fn expand(pattern: &str) -> Vec<PathBuf> {
             }
         }
         cur = next;
+        prev = seg;
     }
+    cur.sort();
+    cur.dedup();
     cur
 }
+
+/// How many `wt/NN` slots a pattern with `wt/*` also lists when they do not exist yet.
+const FUTURE_SLOTS: usize = 64;
 
 /// Inputs of the permission profile.
 pub struct ProfileSpec<'a> {
@@ -164,6 +180,11 @@ pub struct ProfileSpec<'a> {
     pub deny: &'a [String],
     /// Extra directories to read (attachments).
     pub readable: &'a [PathBuf],
+    /// Directories outside the cwd the sandbox lets commands write (the read-only and deny
+    /// entries below still win inside them).
+    pub writable: &'a [PathBuf],
+    /// Commands may use the network.
+    pub network: bool,
     /// The profile stands in for `danger-full-access`: everything writable, network on.
     pub full_access: bool,
 }
@@ -181,6 +202,13 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
     for d in spec.readable {
         fs.insert(d.display().to_string(), json!("read"));
     }
+    // Codex keeps the git dir of the cwd's linked worktree (`.bare/worktrees/<slot>`) read-only
+    // by itself, which makes `git commit` fail there; an explicit `write` entry lifts it.
+    for d in spec.writable {
+        for p in expand(&d.display().to_string()) {
+            fs.insert(p.display().to_string(), json!("write"));
+        }
+    }
     for pat in spec.read_only.iter().filter(|p| p.starts_with('/')) {
         for p in expand(pat) {
             fs.insert(p.display().to_string(), json!("read"));
@@ -196,6 +224,9 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
         profile.insert("network".into(), json!({"enabled": true}));
     } else {
         profile.insert("extends".into(), json!(":workspace"));
+        if spec.network {
+            profile.insert("network".into(), json!({"enabled": true}));
+        }
     }
     profile.insert("filesystem".into(), Value::Object(fs));
     let mut cfg = Map::new();
@@ -248,7 +279,9 @@ pub fn orochi_mcp_server(
     token_file: &Path,
     spec: &SessionSpec,
 ) -> Value {
+    // The worktree tools are Codex-only (Claude has its own `EnterWorktree`) and never prompt.
     let tools: Map<String, Value> = preallowed_orochi_tools()
+        .chain(WORKTREE_TOOLS)
         .map(|t| (t.to_string(), json!({"approval_mode": "approve"})))
         .collect();
     json!({
@@ -258,6 +291,7 @@ pub fn orochi_mcp_server(
             "--session", spec.session_id.as_str(),
             "--daemon", daemon_url,
             "--token-file", token_file.display().to_string(),
+            WORKTREE_TOOLS_FLAG,
         ],
         "default_tools_approval_mode": "prompt",
         "tools": Value::Object(tools),
@@ -339,6 +373,8 @@ mod tests {
             read_only: &rd,
             deny: &deny,
             readable: &att,
+            writable: &[],
+            network: false,
             full_access: false,
         });
         assert_eq!(cfg["default_permissions"], PROFILE_NAME);
@@ -356,11 +392,108 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_created_after_launch_has_its_git_pointer_protected() {
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(r.join("wt/00")).unwrap();
+        let rd = pats(&[&format!("{}/wt/*/.git", r.display())]);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &rd,
+            deny: &[],
+            readable: &[],
+            writable: &[],
+            network: false,
+            full_access: false,
+        });
+        let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
+        // `wt/17` does not exist yet; the sandbox still keeps the agent from rewriting its `.git`.
+        assert_eq!(fs[format!("{}/wt/17/.git", r.display())], "read");
+        assert_eq!(fs[format!("{}/wt/00/.git", r.display())], "read");
+    }
+
+    #[test]
+    fn the_worktree_tools_are_codex_only_and_never_prompt() {
+        let spec = SessionSpec::new(
+            "/w",
+            orochi_core::SessionId::new(),
+            orochi_core::TaskId::new(),
+        );
+        let v = orochi_mcp_server(Path::new("/b"), "http://x", Path::new("/t"), &spec);
+        assert!(v["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == WORKTREE_TOOLS_FLAG));
+        for t in WORKTREE_TOOLS {
+            assert_eq!(v["tools"][t]["approval_mode"], "approve", "{t}");
+            assert!(!PREALLOWED_TOOLS.iter().any(|p| p.ends_with(t)));
+        }
+    }
+
+    #[test]
+    fn the_profile_can_open_the_network_and_a_writable_dir() {
+        let wr = [
+            PathBuf::from("/r/.bare"),
+            PathBuf::from("/r/.bare/worktrees/*"),
+        ];
+        let rd = pats(&["/r/.bare/config"]);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &rd,
+            deny: &[],
+            readable: &[],
+            writable: &wr,
+            network: true,
+            full_access: false,
+        });
+        let prof = &cfg["permissions"][PROFILE_NAME];
+        assert_eq!(prof["network"]["enabled"], true);
+        assert_eq!(prof["filesystem"]["/r/.bare"], "write");
+        assert_eq!(prof["filesystem"]["/r/.bare/worktrees/03"], "write");
+        assert_eq!(prof["filesystem"]["/r/.bare/worktrees/03"], "write");
+        // The carve-out inside the writable dir stays read-only.
+        assert_eq!(prof["filesystem"]["/r/.bare/config"], "read");
+        let off = permission_profile_config(&ProfileSpec {
+            read_only: &[],
+            deny: &[],
+            readable: &[],
+            writable: &[],
+            network: false,
+            full_access: false,
+        });
+        assert!(off["permissions"][PROFILE_NAME].get("network").is_none());
+    }
+
+    #[test]
+    fn worktree_config_files_of_future_slots_are_listed() {
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        let rd = pats(&[&format!(
+            "{}/.bare/worktrees/*/config.worktree",
+            r.display()
+        )]);
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &rd,
+            deny: &[],
+            readable: &[],
+            writable: &[],
+            network: false,
+            full_access: false,
+        });
+        let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
+        assert_eq!(
+            fs[format!("{}/.bare/worktrees/05/config.worktree", r.display())],
+            "read"
+        );
+    }
+
+    #[test]
     fn full_access_profile_is_everything_writable() {
         let cfg = permission_profile_config(&ProfileSpec {
             read_only: &pats(&["/r/.orochi/**"]),
             deny: &[],
             readable: &[],
+            writable: &[],
+            network: false,
             full_access: true,
         });
         let prof = &cfg["permissions"][PROFILE_NAME];

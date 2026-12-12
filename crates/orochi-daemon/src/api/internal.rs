@@ -375,6 +375,42 @@ pub async fn exit_worktree(
     Ok(Json(json!(out)))
 }
 
+#[derive(Deserialize)]
+struct WorktreeToolReq {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+}
+
+/// `POST /internal/worktree-tool/enter` (`enter_worktree` MCP tool of a Codex session). `403`
+/// for a session of another harness.
+pub async fn tool_enter_worktree(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let req: WorktreeToolReq = parse_body(&body)?;
+    let session = acting_session(&caller, Some(&req.session_id))?;
+    Ok(Json(s.codex_enter_worktree(&session, req.name).await?))
+}
+
+/// `POST /internal/worktree-tool/exit` (`exit_worktree` MCP tool of a Codex session).
+pub async fn tool_exit_worktree(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let req: WorktreeToolReq = parse_body(&body)?;
+    let session = acting_session(&caller, Some(&req.session_id))?;
+    Ok(Json(
+        s.codex_exit_worktree(&session, req.action.as_deref())
+            .await?,
+    ))
+}
+
 /// `GET /internal/drain` (agent token): whether the daemon is draining, for the
 /// `PreToolUse` hook. Cheap: no sub-work count.
 pub async fn drain(State(s): State<Arc<AppState>>) -> Json<Value> {

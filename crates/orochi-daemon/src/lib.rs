@@ -390,6 +390,53 @@ pub(crate) fn clone_edit_protected_paths(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// [`clone_edit_protected_paths`] for a Codex session. Codex's shell can commit, so `.bare/` is
+/// writable (see [`clone_write_dirs`]) except the files that run code or redirect git: its
+/// `config` (hooksPath, sshCommand, aliases, filters), `hooks/`, `info/attributes` and each
+/// worktree's `config.worktree`. Unlike claude's file-tool rules, these also bind commands.
+pub(crate) fn clone_codex_protected_paths(root: &Path) -> Vec<String> {
+    clone_edit_protected_paths(root)
+        .into_iter()
+        .filter(|p| !p.ends_with("/.bare/**"))
+        .chain(clone_roots(root).into_iter().flat_map(|r| {
+            [
+                format!("{r}/.bare/config"),
+                format!("{r}/.bare/hooks/**"),
+                format!("{r}/.bare/info/attributes"),
+                format!("{r}/.bare/worktrees/*/config.worktree"),
+            ]
+        }))
+        .collect()
+}
+
+/// What a Codex session's commands may write beyond its cwd: the clone's `.bare/` (objects,
+/// refs, logs, each worktree's index), so `git add` / `git commit` need no approval.
+pub(crate) fn clone_write_dirs(root: &Path) -> Vec<PathBuf> {
+    clone_roots(root)
+        .into_iter()
+        .flat_map(|r| {
+            let bare = PathBuf::from(r).join(".bare");
+            // Each linked worktree's git dir (index, HEAD, logs): Codex makes it read-only
+            // otherwise. A pattern; the adapter expands it (also for slots made later).
+            [bare.join("worktrees").join("*"), bare]
+        })
+        .collect()
+}
+
+/// The clone root as given and canonical, without a trailing slash.
+fn clone_roots(root: &Path) -> Vec<String> {
+    let mut roots = vec![std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())];
+    if let Ok(c) = std::fs::canonicalize(root) {
+        if !roots.contains(&c) {
+            roots.push(c);
+        }
+    }
+    roots
+        .iter()
+        .map(|r| r.display().to_string().trim_end_matches('/').to_string())
+        .collect()
+}
+
 /// Raise the soft open-file limit toward the hard one. launchd starts processes with a soft
 /// limit of 256, which a daemon holding sockets, pipes and the database for many sessions can
 /// reach; accepts on its sockets (the API's, the ssh agent's) then fail with `EMFILE`.
@@ -450,6 +497,7 @@ pub(crate) fn codex_config(
     cc.daemon_url = url.to_string();
     cc.runtime_dir = data_dir.join("run");
     cc.protected_paths = protected_paths(config);
+    cc.network = config.codex_network;
     Some(cc)
 }
 
@@ -730,6 +778,31 @@ mod codex_tests {
             ..Config::default()
         };
         assert!(codex_config(&cfg, "orochi".into(), "http://x", Path::new("/d")).is_none());
+    }
+
+    #[test]
+    fn a_codex_clone_may_commit_but_not_redirect_git() {
+        let p = clone_codex_protected_paths(Path::new("/r"));
+        assert!(!p.iter().any(|x| x == "/r/.bare/**"));
+        for want in [
+            "/r/.bare/config",
+            "/r/.bare/hooks/**",
+            "/r/.bare/info/attributes",
+            "/r/.bare/worktrees/*/config.worktree",
+            "/r/.orochi/**",
+            "/r/wt/*/.git",
+        ] {
+            assert!(p.iter().any(|x| x == want), "{want}");
+        }
+        assert_eq!(
+            clone_write_dirs(Path::new("/r")),
+            [
+                PathBuf::from("/r/.bare/worktrees/*"),
+                PathBuf::from("/r/.bare")
+            ]
+        );
+        // Claude's file-tool rules keep all of `.bare/`.
+        assert!(clone_edit_protected_paths(Path::new("/r")).contains(&"/r/.bare/**".to_string()));
     }
 
     #[test]
