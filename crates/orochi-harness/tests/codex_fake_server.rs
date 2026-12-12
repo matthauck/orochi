@@ -217,6 +217,23 @@ async fn steer_then_interrupt() {
 }
 
 #[tokio::test]
+async fn compact_is_a_thread_request_not_a_turn() {
+    let r = rig("simple_ls", "auto");
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let mut events = s.events();
+    let ev = until(&mut events, |e| matches!(e, HarnessEvent::Init { .. })).await;
+    let Some(HarnessEvent::Init { slash_commands, .. }) = ev.last() else {
+        panic!()
+    };
+    assert!(slash_commands.iter().any(|c| c == "compact"));
+    s.send(UserMessage::text("/compact")).await.unwrap();
+    let c = r.request("thread/compact/start");
+    assert!(c["params"]["threadId"].is_string());
+    assert!(!r.requests().iter().any(|m| m["method"] == "turn/start"));
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn resume_and_fork_pick_the_right_methods() {
     let r = rig("fork_resume", "acceptEdits");
     let s = r.adapter.resume(r.spec.clone(), "thr-old").await;

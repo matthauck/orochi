@@ -131,6 +131,8 @@ describe('summarizeInput for built-in tools', () => {
     expect(summarizeInput('TaskList', {})).toBe('');
     expect(summarizeInput('Skill', { skill: 'pdf', args: 'extract tables' })).toBe('pdf extract tables');
     expect(summarizeInput('ExitPlanMode', { plan: '# Fix the race\n\n1. ...' })).toBe('Fix the race');
+    expect(summarizeInput('Edit', { file_path: '/a', changes: [{ path: '/a' }, { path: '/b' }, { path: '/c' }] })).toBe('/a +2 more files');
+    expect(summarizeInput('Edit', { file_path: '/a', changes: [{ path: '/a' }] })).toBe('/a');
     expect(summarizeInput('NotebookEdit', { notebook_path: '/n.ipynb', new_source: 'x' })).toBe('/n.ipynb');
     expect(summarizeInput('LSP', { operation: 'goToDefinition', filePath: '/a/b.rs', line: 3 })).toBe('goToDefinition b.rs :3');
     expect(summarizeInput('Bash', { command: 'ls\npwd' })).toBe('ls');

@@ -5,6 +5,7 @@ pub mod api;
 pub mod caps;
 pub mod commands;
 pub mod diff;
+pub mod editdiff;
 pub mod fuzzy;
 pub mod keymap;
 pub mod layout;

@@ -65,7 +65,9 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
     let v = match name {
         "Bash" => s("command"),
-        "Read" | "Edit" | "Write" | "MultiEdit" => s("file_path"),
+        "Edit" => crate::editdiff::summary(&crate::editdiff::file_edits(name, input))
+            .or_else(|| s("file_path")),
+        "Read" | "Write" | "MultiEdit" => s("file_path"),
         "NotebookEdit" => s("notebook_path").or_else(|| s("file_path")),
         "Grep" | "Glob" => s("pattern"),
         "WebFetch" => s("url"),
@@ -134,6 +136,29 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
 }
 
 /// `Task`/`Agent` calls are subagents.
+/// A file edit as diff rows (`-` red, `+` green), `indent`ed and capped at `max` rows.
+fn diff_lines(
+    edits: &[crate::editdiff::FileEdit],
+    width: usize,
+    max: usize,
+    indent: &str,
+) -> Vec<Line<'static>> {
+    let th = theme::theme();
+    let room = width.saturating_sub(indent.chars().count() + 2).max(10);
+    crate::editdiff::rows(edits, max)
+        .into_iter()
+        .map(|(sign, t)| {
+            let (prefix, style) = match sign {
+                '+' => ("+", th.ok),
+                '-' => ("-", th.err),
+                '@' => ("", th.text.add_modifier(Modifier::BOLD)),
+                _ => ("", th.faint),
+            };
+            Line::styled(format!("{indent}{prefix}{}", truncate(&t, room)), style)
+        })
+        .collect()
+}
+
 fn is_subagent_tool(name: &str) -> bool {
     matches!(name, "Task" | "Agent")
 }
@@ -642,13 +667,18 @@ pub fn transcript_lines_with(
                 }
                 out.push(Line::from(spans));
                 if expand {
-                    let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
-                    for l in pretty
-                        .lines()
-                        .take(12)
-                        .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
-                    {
-                        out.push(Line::styled(format!("    {l}"), faint));
+                    let edits = crate::editdiff::file_edits(name, input);
+                    if edits.is_empty() {
+                        let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
+                        for l in pretty
+                            .lines()
+                            .take(12)
+                            .flat_map(|l| wrap(l, body_w.saturating_sub(4)))
+                        {
+                            out.push(Line::styled(format!("    {l}"), faint));
+                        }
+                    } else {
+                        out.extend(diff_lines(&edits, body_w, 40, "    "));
                     }
                     if let Some((_, r)) = res {
                         for l in r
@@ -734,6 +764,10 @@ pub fn transcript_lines_with(
                     ),
                     Span::styled(format!("  {state}"), style),
                 ]));
+                if decision.is_none() {
+                    let edits = crate::editdiff::file_edits(tool, input);
+                    out.extend(diff_lines(&edits, body_w, 24, "  "));
+                }
                 last_blank = false;
             }
             TranscriptKind::ShellRun(run) => {
@@ -1386,6 +1420,44 @@ mod tests {
             .to_string();
         assert!(idle.contains("1 background running"), "{idle}");
         assert!(activity_line(&entries, false, t0, &none()).is_none());
+    }
+
+    #[test]
+    fn codex_file_changes_render_as_diffs() {
+        let input = json!({"file_path": "/w/a.rs", "changes": [
+            {"path": "/w/a.rs", "kind": {"type": "update", "move_path": null},
+             "diff": "@@ -1 +1 @@\n-old\n+new\n"},
+            {"path": "/w/n.txt", "kind": {"type": "add"}, "diff": "hi\n"}]});
+        let entries = vec![
+            e(
+                1,
+                TranscriptKind::ToolUse {
+                    tool_use_id: "t1".into(),
+                    name: "Edit".into(),
+                    input: input.clone(),
+                    parent_tool_use_id: None,
+                },
+            ),
+            e(
+                2,
+                TranscriptKind::PermissionPrompt {
+                    permission_id: "p".into(),
+                    tool: "Edit".into(),
+                    input,
+                    decision: None,
+                },
+            ),
+        ];
+        let now = orochi_core::now();
+        let c = text(&transcript_lines(&entries, 80, false, &none(), now));
+        assert!(c.contains("Edit  /w/a.rs +1 more file"), "{c}");
+        assert!(
+            c.contains("-old") && c.contains("+new") && c.contains("+hi"),
+            "prompt shows the diff: {c}"
+        );
+        assert!(c.contains("/w/n.txt (new file)  +1 −0"), "{c}");
+        let x = text(&transcript_lines(&entries, 80, true, &none(), now));
+        assert!(x.contains("-old") && !x.contains("\"changes\""), "{x}");
     }
 
     #[test]

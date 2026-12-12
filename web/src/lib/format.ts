@@ -38,6 +38,12 @@ export const toolLabel = (name: string) => (name.startsWith('mcp__orochi__') ? n
 /** Summaries for Claude Code's built-in tools whose input has no single obvious field. */
 function toolSummary(name: string, o: Record<string, unknown>, str: (k: string) => string | undefined): string | undefined {
   switch (name) {
+    case 'Edit': {
+      // Codex's fileChange: every changed file, not just the first.
+      if (!Array.isArray(o.changes) || o.changes.length < 2) return undefined;
+      const first = str('file_path') ?? '';
+      return `${first} +${o.changes.length - 1} more file${o.changes.length === 2 ? '' : 's'}`;
+    }
     case 'mcp__orochi__todo_write':
     case 'TodoWrite': {
       const todos = Array.isArray(o.todos) ? (o.todos as Array<Record<string, unknown>>) : [];

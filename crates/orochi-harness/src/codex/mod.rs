@@ -401,11 +401,13 @@ impl CodexAdapter {
             s.skills = skills_of(&r);
         }
         let names: Vec<String> = s.skills.iter().map(|(n, _)| n.clone()).collect();
+        let mut slash_commands = vec!["compact".to_string()];
+        slash_commands.extend(names.iter().filter(|n| *n != "compact").cloned());
         let _ = s.tx.send(HarnessEvent::Init {
             harness_id: id,
             model: resp["model"].as_str().map(String::from),
             tools: Vec::new(),
-            slash_commands: names.clone(),
+            slash_commands,
             skills: names,
         });
         Ok(())
@@ -720,6 +722,12 @@ impl HarnessSession for CodexSession {
 
     async fn send(&mut self, msg: UserMessage) -> Result<()> {
         let thread = self.thread()?.to_string();
+        // `/compact` is Codex's own request, not text for the model.
+        if msg.text.trim() == "/compact" && msg.attachments.is_empty() {
+            self.request("thread/compact/start", json!({"threadId": thread}))
+                .await?;
+            return Ok(());
+        }
         let input = self.input_items(&msg);
         if let Some(turn) = self.active_turn() {
             let r = self

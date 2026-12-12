@@ -90,8 +90,10 @@ pub struct Translator {
     turns: Arc<Mutex<TurnState>>,
     /// Items whose text arrived as deltas (so `item/completed` must not repeat it).
     streamed: HashSet<String>,
-    /// fileChange item id -> the paths it touches.
-    edits: HashMap<String, Vec<String>>,
+    /// fileChange item id -> its `changes` (path, kind, diff), for the approval prompt.
+    edits: HashMap<String, Value>,
+    /// Plan updates seen, to number the synthetic `todo_write` calls.
+    plans: u64,
     turn_usage: Usage,
     context_window: Option<u64>,
     error_in_turn: bool,
@@ -111,6 +113,7 @@ impl Translator {
             turns,
             streamed: HashSet::new(),
             edits: HashMap::new(),
+            plans: 0,
             turn_usage: Usage::default(),
             context_window: None,
             error_in_turn: false,
@@ -158,7 +161,8 @@ impl Translator {
             }
             "item/fileChange/requestApproval" => {
                 let item = str_of(p, "itemId");
-                let paths = self.edits.get(&item).cloned().unwrap_or_default();
+                let changes = self.edits.get(&item).cloned().unwrap_or(Value::Null);
+                let paths = change_paths(&changes);
                 if let Some(hit) = paths.iter().find(|x| self.protected.matches(&self.cwd, x)) {
                     tracing::warn!(path = %hit, "refusing an edit of a protected path");
                     return vec![Out::Respond {
@@ -178,6 +182,7 @@ impl Translator {
                 let input = json!({
                     "file_path": paths.first(),
                     "paths": paths,
+                    "changes": changes,
                     "reason": p["reason"],
                     "grant_root": p["grantRoot"],
                 });
@@ -282,6 +287,7 @@ impl Translator {
                     delta: str_of(p, "delta"),
                 })
             }
+            "turn/plan/updated" => self.plan_updated(p),
             "thread/tokenUsage/updated" => self.token_usage(&p["tokenUsage"]),
             "account/rateLimits/updated" => rate_limits(&p["rateLimits"])
                 .map(|l| Out::Event(HarnessEvent::RateLimits(l)))
@@ -314,7 +320,6 @@ impl Translator {
             | "thread/status/changed"
             | "thread/settings/updated"
             | "skills/changed"
-            | "turn/plan/updated"
             | "turn/diff/updated"
             | "item/autoApprovalReview/started"
             | "item/autoApprovalReview/completed"
@@ -335,14 +340,7 @@ impl Translator {
     fn item_started(&mut self, item: &Value) -> Vec<Out> {
         let id = str_of(item, "id");
         if item["type"] == "fileChange" {
-            let paths = item["changes"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|c| c["path"].as_str()))
-                .into_iter()
-                .flatten()
-                .map(String::from)
-                .collect();
-            self.edits.insert(id.clone(), paths);
+            self.edits.insert(id.clone(), item["changes"].clone());
         }
         match tool_use(item) {
             Some((name, input)) => vec![Out::Event(HarnessEvent::ToolUse {
@@ -392,6 +390,41 @@ impl Translator {
                 }
             }
         }
+    }
+
+    /// Codex's own plan, as the `todo_write` call the clients already turn into the task's
+    /// list (`pending` / `inProgress` / `completed` -> `pending` / `in_progress` / `completed`).
+    fn plan_updated(&mut self, p: &Value) -> Vec<Out> {
+        let todos: Vec<Value> = p["plan"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                let step = s["step"].as_str()?.trim();
+                let status = match s["status"].as_str().unwrap_or("pending") {
+                    "completed" => "completed",
+                    "inProgress" | "in_progress" => "in_progress",
+                    _ => "pending",
+                };
+                (!step.is_empty()).then(|| json!({"content": step, "status": status}))
+            })
+            .collect();
+        self.plans += 1;
+        let id = format!("plan-{}-{}", str_of(p, "turnId"), self.plans);
+        vec![
+            Out::Event(HarnessEvent::ToolUse {
+                id: id.clone(),
+                name: "mcp__orochi__todo_write".into(),
+                input: json!({"todos": todos}),
+                parent: None,
+            }),
+            Out::Event(HarnessEvent::ToolResult {
+                id,
+                ok: true,
+                summary: "plan updated".into(),
+                parent: None,
+            }),
+        ]
     }
 
     fn token_usage(&mut self, u: &Value) -> Vec<Out> {
@@ -445,6 +478,15 @@ impl Translator {
 
 fn str_of(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
+}
+
+fn change_paths(changes: &Value) -> Vec<String> {
+    changes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["path"].as_str().map(String::from))
+        .collect()
 }
 
 fn approval_item_id(p: &Value) -> String {
@@ -684,6 +726,51 @@ mod tests {
         let out = file_change(&mut tr, &["/r/.orochi/AGENTS.md"]);
         assert!(matches!(out.as_slice(), [Out::Respond { result, .. }]
             if result == &json!({"decision": "decline"})));
+    }
+
+    #[test]
+    fn a_file_change_approval_carries_the_diffs() {
+        let mut tr = translator(false, &[]);
+        let changes = json!([{"path": "/r/wt/01/a.rs", "kind": {"type": "update", "move_path": null},
+            "diff": "@@ -1 +1 @@\n-a\n+b\n"}]);
+        tr.handle(&json!({"method": "item/started", "params": {
+            "item": {"type": "fileChange", "id": "i1", "changes": changes, "status": "inProgress"}}}));
+        let out = tr.handle(
+            &json!({"id": 7, "method": "item/fileChange/requestApproval",
+            "params": {"itemId": "i1", "threadId": "t", "turnId": "u", "grantRoot": null}}),
+        );
+        let Some(Out::Event(HarnessEvent::PermissionRequest { tool, input, .. })) =
+            out.into_iter().next()
+        else {
+            panic!()
+        };
+        assert_eq!(tool, "Edit");
+        assert_eq!(input["file_path"], "/r/wt/01/a.rs");
+        assert_eq!(input["changes"], changes);
+    }
+
+    #[test]
+    fn codex_plan_becomes_a_todo_write_call() {
+        let mut tr = translator(false, &[]);
+        let out = tr.handle(&json!({"method": "turn/plan/updated", "params": {
+            "threadId": "t", "turnId": "u", "explanation": null,
+            "plan": [{"step": "Read code", "status": "completed"},
+                     {"step": "Edit it", "status": "inProgress"},
+                     {"step": "Test", "status": "pending"}]}}));
+        let [Out::Event(HarnessEvent::ToolUse { name, input, .. }), Out::Event(HarnessEvent::ToolResult { ok, .. })] =
+            out.as_slice()
+        else {
+            panic!("expected a tool call and its result");
+        };
+        assert_eq!(name, "mcp__orochi__todo_write");
+        assert!(ok);
+        assert_eq!(
+            input,
+            &json!({"todos": [
+                {"content": "Read code", "status": "completed"},
+                {"content": "Edit it", "status": "in_progress"},
+                {"content": "Test", "status": "pending"}]})
+        );
     }
 
     fn elicitation(tr: &mut Translator) -> Vec<Out> {
