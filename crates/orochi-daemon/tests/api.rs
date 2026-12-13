@@ -9578,8 +9578,13 @@ async fn codex_runs_the_repos_session_start_and_post_tool_use_hooks() {
         false,
     )
     .await;
+    // The hook's `>` creates each file before writing it: wait for the contents, not the file.
+    let written = |name: &str| {
+        std::fs::read_to_string(marks.join(name))
+            .is_ok_and(|t| t.ends_with('\n') || t.ends_with('}'))
+    };
     wait_for("SessionStart ran", || async {
-        marks.join("projdir").exists()
+        written("projdir") && written("start.json")
     })
     .await;
     let start = read_json(&marks.join("start.json"));
@@ -9604,10 +9609,7 @@ async fn codex_runs_the_repos_session_start_and_post_tool_use_hooks() {
         summary: "total 0".into(),
         parent: None,
     });
-    wait_for("PostToolUse ran", || async {
-        marks.join("post.json").exists()
-    })
-    .await;
+    wait_for("PostToolUse ran", || async { written("post.json") }).await;
     let post = read_json(&marks.join("post.json"));
     assert_eq!(post["hook_event_name"], "PostToolUse");
     assert_eq!(post["tool_name"], "Bash");
