@@ -865,7 +865,7 @@ impl AppState {
         // Hints kept for this task that a subtask stopped go in front of the message, shown as
         // a notice of their own ([`crate::parent_hint`]).
         let mut agent_text = text.clone();
-        if let Some(hints) = self.take_parent_hints(task_id) {
+        if let Some(hints) = self.take_parent_hints(task_id).await {
             match self
                 .store
                 .append_transcript(

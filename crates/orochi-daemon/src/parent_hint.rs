@@ -5,11 +5,12 @@
 //! * the parent's agent is at work: steered in (it reads it at its next tool call);
 //! * the parent's last verdict is `waiting` (likely on its subtasks): it starts a turn;
 //! * otherwise (idle, done, asking the user): it is kept and goes in front of the parent's
-//!   next message, so an idle parent spends no turn on it. Kept in memory only.
+//!   next message, so an idle parent spends no turn on it. Kept in the store, so a daemon
+//!   restart does not lose it.
 //!
 //! Nothing is sent to a parent that is done or archived, or that never had a session.
 
-use crate::state::{lock, AppState};
+use crate::state::AppState;
 use orochi_core::{AgentState, AgentStatus, Notice, TaskId};
 use std::future::Future;
 use std::pin::Pin;
@@ -66,14 +67,20 @@ impl AppState {
             {
                 tracing::debug!(parent = %pid, error = %e, "hinting the parent task failed");
             }
-        } else {
-            lock(&self.parent_hints).entry(pid).or_default().push(text);
+        } else if let Err(e) = self.store.add_parent_hint(&pid, &text).await {
+            tracing::warn!(parent = %pid, error = %e, "keeping the hint for the parent task failed");
         }
     }
 
     /// The kept hints for `task`, joined, to go in front of the next message its agent gets.
-    pub(crate) fn take_parent_hints(&self, task: &TaskId) -> Option<String> {
-        let hints = lock(&self.parent_hints).remove(task)?;
-        Some(hints.join("\n"))
+    pub(crate) async fn take_parent_hints(&self, task: &TaskId) -> Option<String> {
+        let hints = match self.store.take_parent_hints(task).await {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(%task, error = %e, "reading the kept subtask hints failed");
+                return None;
+            }
+        };
+        (!hints.is_empty()).then(|| hints.join("\n"))
     }
 }

@@ -194,9 +194,6 @@ pub struct AppState {
     pub keys: crate::keyring::Keyring,
     /// Per-task ssh agent sockets (`[ssh_agent]`), see [`crate::ssh_agent`].
     pub(crate) ssh_agent: crate::ssh_agent::AgentSockets,
-    /// Hints for idle parent tasks that a subtask stopped, prepended to the parent's next
-    /// message ([`crate::parent_hint`]). In memory only.
-    pub(crate) parent_hints: Mutex<HashMap<orochi_core::TaskId, Vec<String>>>,
     /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
     /// ([`crate::ci_status`]).
     pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
@@ -278,7 +275,6 @@ impl AppState {
                 rule_pending: Mutex::new(Default::default()),
                 webhook_pending: Mutex::new(Default::default()),
                 ci_waits: Mutex::new(Default::default()),
-                parent_hints: Mutex::new(Default::default()),
                 ci_released: Mutex::new(Default::default()),
                 overage_consent: Mutex::new(Default::default()),
                 claude_update: Default::default(),
@@ -336,8 +332,8 @@ impl AppState {
     /// Test hook: how many hints that a subtask stopped are kept for `task`
     /// ([`crate::parent_hint`]).
     #[doc(hidden)]
-    pub fn parent_hints_for_test(&self, task: &orochi_core::TaskId) -> usize {
-        lock(&self.parent_hints).get(task).map_or(0, Vec::len)
+    pub async fn parent_hints_for_test(&self, task: &orochi_core::TaskId) -> usize {
+        self.store.count_parent_hints(task).await.unwrap_or(0) as usize
     }
 
     /// Test hook: the agent token of `session`'s current launch (read from its token file), or
