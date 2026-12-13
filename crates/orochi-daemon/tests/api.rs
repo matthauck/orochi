@@ -8429,6 +8429,10 @@ async fn a_message_sent_at_reset_waits_for_the_next_window() {
         .post(&format!("/api/tasks/{tid}/messages/{seq}/steer"), json!({}))
         .await;
     assert!(st < 300, "{v}");
+    assert!(
+        v["entry"]["deliver_at"].is_null(),
+        "no longer scheduled: {v}"
+    );
     e.wait_turns(&tid, 2).await;
     assert_eq!(e.fake.sent().len(), sent_before + 1);
     assert_eq!(e.fake.sent().last().unwrap(), "later");

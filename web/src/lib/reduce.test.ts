@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addEntryIfAbsent, applyEvent, emptyState, mergeFetched, prKey, upsertEntry } from './reduce';
+import { addEntryIfAbsent, applyEvent, emptyState, mergeFetched, prKey, upsertEntry, upsertReplyEntry } from './reduce';
 import type { TaskView, TranscriptEntry, TurnRecord } from './types';
 
 const task = (over: Partial<TaskView> = {}): TaskView => ({
@@ -265,5 +265,24 @@ describe('applyEvent rules', () => {
     expect(s.firings[0].outcome).toBe('failed');
     for (let i = 10; i < 200; i++) applyEvent(s, { type: 'rule_fired', firing: firing(i) });
     expect(s.firings).toHaveLength(100);
+  });
+});
+
+describe('upsertReplyEntry', () => {
+  const msg = (queued: boolean, text = 'later'): TranscriptEntry => ({
+    seq: 5, task_id: 'T1', session_id: 'S', ts: '', type: 'user_message', text, queued,
+  } as TranscriptEntry);
+  it('keeps a delivered message delivered when a late reply still says queued', () => {
+    const list = [msg(false)];
+    upsertReplyEntry(list, msg(true));
+    expect(list).toEqual([msg(false)]);
+  });
+  it('applies other replies like upsertEntry', () => {
+    const list = [msg(true)];
+    upsertReplyEntry(list, msg(false, 'sent'));
+    expect(list).toEqual([msg(false, 'sent')]);
+    const empty: TranscriptEntry[] = [];
+    upsertReplyEntry(empty, msg(true));
+    expect(empty).toEqual([msg(true)]);
   });
 });

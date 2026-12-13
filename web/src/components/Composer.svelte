@@ -369,7 +369,7 @@
 <div class="dock">
   {#if queuedMsgs.length}
     <div class="queue" role="status" aria-label="Queued messages">
-      <div class="qhead">Queued — sent when the agent finishes{#if queuedMsgs.some((q) => q.deliver_at)}, or at the usage reset{/if}</div>
+      <div class="qhead">{#if queuedMsgs.every((q) => q.deliver_at)}Scheduled — sent when the usage window resets{:else}Queued — sent when the agent finishes{#if queuedMsgs.some((q) => q.deliver_at)}, or at the usage reset{/if}{/if}</div>
       {#each queuedMsgs as q (q.seq)}
         <div class="qitem">
           {#if q.deliver_at}<span class="qwhen" title="Sent when the usage window resets (later if a limit still holds then)">at {clockTime(q.deliver_at)}</span>{/if}

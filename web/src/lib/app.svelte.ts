@@ -16,7 +16,7 @@ import { fetchAllEntries } from './paginate';
 import { createSwr, debounceByKey, Lru } from './swr';
 import { notDoneReason } from './archive';
 import { lastNotifyText, notifyTag, readEnabled, safeRoute, skipReason, support, writeEnabled, type LastNotify, type Permission, type Support } from './desktopNotify';
-import { applyEvent, emptyState, prKey, upsertEntry, addEntryIfAbsent, mergeFetched, type State } from './reduce';
+import { applyEvent, emptyState, prKey, upsertEntry, upsertReplyEntry, addEntryIfAbsent, mergeFetched, type State } from './reduce';
 import { hashFor, indexForRoute, resolveCursor, routeEquals, stepCursor } from './nav';
 import { parseHash, type Route } from './router';
 import { snoozePresets } from './snooze';
@@ -1556,8 +1556,7 @@ export async function stopBackground(taskId: string) {
 export async function steerQueuedMessage(taskId: string, seq: number): Promise<boolean> {
   try {
     const r = await api.steerQueuedMessage(taskId, seq);
-    store.transcripts[taskId] ??= [];
-    upsertEntry(store.transcripts[taskId], r.entry);
+    upsertReplyEntry((store.transcripts[taskId] ??= []), r.entry);
     return true;
   } catch (e) {
     const late = e instanceof ApiError && e.status === 409;
