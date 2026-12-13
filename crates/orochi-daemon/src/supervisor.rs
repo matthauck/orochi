@@ -880,6 +880,7 @@ impl AppState {
                         pasted: Vec::new(),
                         notice: Some(orochi_core::Notice::SubtaskStopped),
                         from_task: None,
+                        deliver_at: None,
                     },
                 )
                 .await
@@ -903,6 +904,7 @@ impl AppState {
                     pasted: shown.pasted,
                     notice: shown.notice,
                     from_task: shown.from_task.clone(),
+                    deliver_at: None,
                 },
             )
             .await?;
@@ -997,6 +999,7 @@ impl AppState {
                     pasted: shown.pasted,
                     notice: shown.notice,
                     from_task: shown.from_task.clone(),
+                    deliver_at: None,
                 },
             )
             .await?;
@@ -1016,7 +1019,7 @@ impl AppState {
 
     /// Wait for the task's activation, then move its pre-held messages into the session's held
     /// queue (delivering them now if the session is idle). Boxed: it reaches `ensure_session`.
-    fn deliver_pre_held(
+    pub(crate) fn deliver_pre_held(
         self: Arc<Self>,
         task_id: TaskId,
     ) -> futures::future::BoxFuture<'static, ()> {
@@ -1253,8 +1256,10 @@ impl AppState {
             let i = held.iter().position(|(s, _)| *s == seq)?;
             Some(held.remove(i))
         };
-        // Sent while the task was starting and not handed to its session yet?
-        let taken = lock(&self.pre_held).get_mut(task_id).and_then(take);
+        // Waiting for a usage-window reset, or sent while the task was starting and not
+        // handed to its session yet?
+        let taken = self.take_deferred(task_id, seq);
+        let taken = taken.or_else(|| lock(&self.pre_held).get_mut(task_id).and_then(take));
         let taken = taken.or_else(|| {
             self.session_handle(task_id)
                 .and_then(|h| take(&mut lock(&h.held)))
@@ -1283,6 +1288,19 @@ impl AppState {
         seq: u64,
     ) -> ApiResult<TranscriptEntry> {
         self.store.get_task(task_id).await?;
+        // Scheduled for a usage-window reset: "send now" hands it over at once instead.
+        if let Some(item) = self.take_deferred(task_id, seq) {
+            lock(&self.pre_held)
+                .entry(task_id.clone())
+                .or_default()
+                .push(item);
+            self.clone().deliver_pre_held(task_id.clone()).await;
+            return self
+                .store
+                .get_transcript_entry(task_id, seq)
+                .await?
+                .ok_or_else(|| ApiError::NotFound("no such message".into()));
+        }
         let not_held =
             || ApiError::Conflict("message is not queued (already delivered or withdrawn)".into());
         let handle = self.session_handle(task_id).ok_or_else(not_held)?;
@@ -1661,6 +1679,8 @@ impl AppState {
         }
         // Usage-limit waits that were pending when the daemon stopped.
         self.restore_limit_resumes().await;
+        // Messages waiting for a usage window to reset.
+        self.restore_deferred().await;
         Ok(())
     }
 
@@ -1672,10 +1692,12 @@ impl AppState {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|e| match e.kind {
+                // Scheduled for a usage-window reset: rescheduled by `restore_deferred`.
                 TranscriptKind::UserMessage {
                     text,
                     queued: true,
                     withdrawn: false,
+                    deliver_at: None,
                     ..
                 } => Some((e.seq, text)),
                 _ => None,
@@ -2920,6 +2942,7 @@ impl Runner {
                     pasted: Vec::new(),
                     notice: Some(notice),
                     from_task: None,
+                    deliver_at: None,
                 },
             )
             .await

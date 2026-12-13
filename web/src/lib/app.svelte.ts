@@ -1411,10 +1411,11 @@ export async function sendMessage(
   steer = false,
   attachments: AttachmentRef[] = [],
   pasted: TextSpan[] = [],
+  atReset = false,
 ): Promise<boolean> {
   const { text: t, spans } = trimWithSpans(text, pasted);
   if (!t && !attachments.length) return false;
-  const r = await guard(api.sendMessage(taskId, t, steer, attachments.map((a) => a.id), spans));
+  const r = await guard(api.sendMessage(taskId, t, steer, attachments.map((a) => a.id), spans, atReset));
   if (r) {
     store.transcripts[taskId] ??= [];
     addEntryIfAbsent(store.transcripts[taskId], r.entry);
@@ -1564,7 +1565,8 @@ export async function steerQueuedMessage(taskId: string, seq: number): Promise<b
 
 /** Steer every queued message of the task, in order. */
 export async function steerAllQueued(taskId: string) {
-  for (const q of queuedOf(store.transcripts[taskId])) {
+  // Messages scheduled for the usage reset stay scheduled; each has its own "send now".
+  for (const q of queuedOf(store.transcripts[taskId]).filter((q) => !q.deliver_at)) {
     if (!(await steerQueuedMessage(taskId, q.seq))) break;
   }
 }

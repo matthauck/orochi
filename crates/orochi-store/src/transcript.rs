@@ -64,6 +64,19 @@ impl Store {
     }
 
     /// Entries with `seq > after`, ascending, at most `limit` (None = all).
+    /// User messages still waiting for their `deliver_at` (queued, not withdrawn), every task,
+    /// oldest first.
+    pub async fn scheduled_messages(&self) -> Result<Vec<TranscriptEntry>> {
+        let rows = sqlx::query(
+            "SELECT * FROM transcript WHERE json_extract(kind, '$.type') = 'user_message' \
+             AND json_extract(kind, '$.queued') = 1 \
+             AND json_extract(kind, '$.deliver_at') IS NOT NULL ORDER BY ts, seq",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(entry_from_row).collect()
+    }
+
     pub async fn list_transcript(
         &self,
         task_id: &TaskId,

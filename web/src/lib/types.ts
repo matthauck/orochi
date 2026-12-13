@@ -183,6 +183,8 @@ export type TranscriptEntry = EntryBase &
         notice?: Notice;
         /** Set when another task's agent sent it (`message_task`); `text` starts with a header for the agent. */
         from_task?: { task_id: string; title: string };
+        /** Sent `at_reset`: while queued, held until this time (the usage window's reset). */
+        deliver_at?: string;
       }
     | { type: 'assistant_text'; message_id: string; text: string; partial: boolean }
     | { type: 'thinking'; text: string; partial: boolean; duration_ms?: number }

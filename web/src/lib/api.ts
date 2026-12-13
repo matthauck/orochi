@@ -254,6 +254,8 @@ export interface Api {
     steer?: boolean,
     attachments?: string[],
     pasted?: Array<{ start: number; len: number }>,
+    /** Hold it until the usage window resets (`409` when no reset is known). */
+    atReset?: boolean,
   ): Promise<{ queued: boolean; entry: TranscriptEntry }>;
   /** Upload one file (raw bytes, `Content-Type` = the blob's type, `name` as a query param); the id goes into `sendMessage`. */
   uploadAttachment(id: string, file: Blob, name?: string): Promise<AttachmentRef>;
@@ -564,12 +566,13 @@ export function createHttpApi(): Api {
     updateTaskSettings: (id, body) => req('PATCH', `/api/tasks/${id}`, body),
     listBaseBranches: (id) => req('GET', `/api/repos/${encodeURIComponent(id)}/branches`),
     options: () => req('GET', '/api/options'),
-    sendMessage: (id, text, steer, attachments, pasted) =>
+    sendMessage: (id, text, steer, attachments, pasted, atReset) =>
       req('POST', `/api/tasks/${id}/messages`, {
         text,
         ...(steer ? { steer: true } : {}),
         ...(attachments?.length ? { attachments } : {}),
         ...(pasted?.length ? { pasted } : {}),
+        ...(atReset ? { at_reset: true } : {}),
       }),
     uploadAttachment: (id, file, name) =>
       reqRaw<AttachmentRef>('POST', `/api/tasks/${id}/attachments${name ? `?name=${encodeURIComponent(name)}` : ''}`, file).then((r) => r.json()),

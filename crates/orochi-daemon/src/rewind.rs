@@ -669,6 +669,7 @@ mod tests {
             pasted: vec![],
             notice: None,
             from_task: None,
+            deliver_at: None,
         }
     }
 

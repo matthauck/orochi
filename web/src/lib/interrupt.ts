@@ -5,13 +5,15 @@ export interface Restored {
   seq: number;
   text: string;
   attachments?: AttachmentRef[];
+  /** Waiting for the usage window to reset (sent `at_reset`), not for the turn to end. */
+  deliver_at?: string;
 }
 
 /** Messages sent while a turn runs that the daemon still holds (not delivered, not withdrawn), oldest first. */
 export function queuedOf(entries: readonly TranscriptEntry[] | undefined): Restored[] {
   const out: Restored[] = [];
   for (const e of entries ?? []) {
-    if (e.type === 'user_message' && e.queued && !e.withdrawn) out.push({ seq: e.seq, text: e.text, ...(e.attachments?.length ? { attachments: e.attachments } : {}) });
+    if (e.type === 'user_message' && e.queued && !e.withdrawn) out.push({ seq: e.seq, text: e.text, ...(e.attachments?.length ? { attachments: e.attachments } : {}), ...(e.deliver_at ? { deliver_at: e.deliver_at } : {}) });
   }
   return out;
 }
