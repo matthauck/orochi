@@ -1288,8 +1288,18 @@ impl AppState {
         seq: u64,
     ) -> ApiResult<TranscriptEntry> {
         self.store.get_task(task_id).await?;
-        // Scheduled for a usage-window reset: "send now" hands it over at once instead.
+        // Scheduled for a usage-window reset: "send now" hands it over at once instead. It is
+        // no longer scheduled: an ordinary queued message until it is delivered.
         if let Some(item) = self.take_deferred(task_id, seq) {
+            if let Ok(Some(mut e)) = self.store.get_transcript_entry(task_id, seq).await {
+                if let TranscriptKind::UserMessage { deliver_at, .. } = &mut e.kind {
+                    *deliver_at = None;
+                }
+                match self.store.upsert_transcript(&e).await {
+                    Ok(()) => self.publish(Event::TranscriptAppended { entry: e }),
+                    Err(err) => tracing::warn!(error = %err, "unscheduling a message failed"),
+                }
+            }
             lock(&self.pre_held)
                 .entry(task_id.clone())
                 .or_default()

@@ -94,6 +94,16 @@ export function emptyState(): State {
   };
 }
 
+/**
+ * [`upsertEntry`] for a request's reply, which may arrive after the events that followed it:
+ * a reply never turns a message the daemon already delivered back into a queued one.
+ */
+export function upsertReplyEntry(list: TranscriptEntry[], e: TranscriptEntry): void {
+  const queued = e.type === 'user_message' && e.queued;
+  if (queued && list.some((x) => x.seq === e.seq && x.type === 'user_message' && !x.queued)) return;
+  upsertEntry(list, e);
+}
+
 /** Insert or replace by `seq`, keeping ascending order. */
 export function upsertEntry(list: TranscriptEntry[], e: TranscriptEntry): void {
   const last = list[list.length - 1];
