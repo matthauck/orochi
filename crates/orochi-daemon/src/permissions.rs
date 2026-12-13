@@ -95,6 +95,13 @@ impl AppState {
             .store
             .create_permission(&task_id, session_id, tool, tool_use_id, &input)
             .await?;
+        // Armed from the moment the row exists: the caller may drop this future at any await
+        // below (a harness withdrawing the question), and the row must not stay pending.
+        let mut guard = DisconnectGuard {
+            state: self.clone(),
+            id: perm.id.clone(),
+            armed: true,
+        };
         let entry = self
             .store
             .append_transcript(
@@ -110,11 +117,6 @@ impl AppState {
             .await?;
         let (tx, rx) = oneshot::channel();
         lock(&self.waiters).insert(perm.id.clone(), tx);
-        let mut guard = DisconnectGuard {
-            state: self.clone(),
-            id: perm.id.clone(),
-            armed: true,
-        };
         self.publish(Event::TranscriptAppended { entry });
         self.set_agent_state(session_id, &task_id, AgentState::WaitingPermission)
             .await;
