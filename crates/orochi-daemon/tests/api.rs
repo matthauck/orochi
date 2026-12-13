@@ -4475,7 +4475,7 @@ async fn a_parent_task_gets_a_hint_when_a_subtask_stops() {
     say(child.clone(), "once more").await;
     e.wait_turns(&child, 3).await;
     wait_for("hint kept", || async {
-        e.state.parent_hints_for_test(&TaskId(parent.clone())) == 1
+        e.state.parent_hints_for_test(&TaskId(parent.clone())).await == 1
     })
     .await;
     assert_eq!(e.task(&parent).await["turn_count"], 2);
@@ -4491,7 +4491,10 @@ async fn a_parent_task_gets_a_hint_when_a_subtask_stops() {
     let n = users.len();
     assert_eq!(users[n - 2]["notice"], "subtask_stopped", "{users:?}");
     assert_eq!(users[n - 1]["text"], "report");
-    assert_eq!(e.state.parent_hints_for_test(&TaskId(parent.clone())), 0);
+    assert_eq!(
+        e.state.parent_hints_for_test(&TaskId(parent.clone())).await,
+        0
+    );
 }
 
 async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {

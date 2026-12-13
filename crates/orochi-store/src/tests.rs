@@ -2090,3 +2090,28 @@ async fn migration_0031_drops_remembered_allow_rules() {
         .unwrap();
     assert_eq!(n, 0, "every remembered rule is gone with the table");
 }
+
+#[tokio::test]
+async fn parent_hints_survive_a_reopen_and_go_with_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orochi.db");
+    let s = Store::open(&path).await.unwrap();
+    let repo = mk_repo(&s, "a", "git@x:o/a.git").await;
+    let parent = mk_task(&s, &repo, "parent").await;
+    let other = mk_task(&s, &repo, "other").await;
+    s.add_parent_hint(&parent.id, "first").await.unwrap();
+    s.add_parent_hint(&parent.id, "second").await.unwrap();
+    s.add_parent_hint(&other.id, "elsewhere").await.unwrap();
+    drop(s);
+
+    let s = Store::open(&path).await.unwrap();
+    assert_eq!(s.count_parent_hints(&parent.id).await.unwrap(), 2);
+    assert_eq!(
+        s.take_parent_hints(&parent.id).await.unwrap(),
+        vec!["first".to_string(), "second".to_string()]
+    );
+    assert!(s.take_parent_hints(&parent.id).await.unwrap().is_empty());
+    assert_eq!(s.count_parent_hints(&other.id).await.unwrap(), 1);
+    s.delete_task_rows(&other.id).await.unwrap();
+    assert_eq!(s.count_parent_hints(&other.id).await.unwrap(), 0);
+}

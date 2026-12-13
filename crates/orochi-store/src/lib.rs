@@ -11,6 +11,7 @@ mod audit;
 mod branches;
 mod comments;
 mod inbox;
+mod parent_hints;
 mod permissions;
 mod pr;
 mod repos;
