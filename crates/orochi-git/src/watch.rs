@@ -48,30 +48,52 @@ fn ignored(slot: &Path, path: &Path, excludes: &[String]) -> bool {
     })
 }
 
-/// `root` (when it is a real directory) and every directory below it, without following
-/// symlinks or entering `.git` or `excludes`.
+/// Visit `root` (when it is a real directory) and every directory below it, without following
+/// symlinks or entering `.git` or `excludes`. `visit` runs on each directory before its entries
+/// are read (the watcher adds its watch there, see [`watch_tree`]); `false` stops the walk.
+/// True when any visited directory had entries.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-fn watch_dirs(slot: &Path, root: &Path, excludes: &[String]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+fn walk_dirs(
+    slot: &Path,
+    root: &Path,
+    excludes: &[String],
+    mut visit: impl FnMut(&Path) -> bool,
+) -> bool {
     let is_dir = std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir());
     if !is_dir || ignored(slot, root, excludes) {
-        return out;
+        return false;
     }
+    let mut populated = false;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for entry in rd.flatten() {
-                // `file_type` does not follow symlinks.
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    let p = entry.path();
-                    if !ignored(slot, &p, excludes) {
-                        stack.push(p);
-                    }
+        if !visit(&dir) {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            populated = true;
+            // `file_type` does not follow symlinks.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let p = entry.path();
+                if !ignored(slot, &p, excludes) {
+                    stack.push(p);
                 }
             }
         }
-        out.push(dir);
     }
+    populated
+}
+
+/// The directories [`walk_dirs`] visits.
+#[cfg(test)]
+fn watch_dirs(slot: &Path, root: &Path, excludes: &[String]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    walk_dirs(slot, root, excludes, |d| {
+        out.push(d.to_path_buf());
+        true
+    });
     out
 }
 
@@ -174,11 +196,7 @@ fn start(
     let mut full = false;
     {
         let mut w = shared.lock().unwrap_or_else(|e| e.into_inner());
-        for dir in watch_dirs(slot, slot, excludes) {
-            if !add(&mut w, &dir, &mut full) {
-                break;
-            }
-        }
+        watch_tree(&mut w, slot, slot, excludes, &mut full);
     }
 
     // Holds a weak handle: dropping the `SlotWatcher` drops the watcher and its callback (the
@@ -195,20 +213,32 @@ fn start(
                 }
                 let Some(shared) = weak.upgrade() else { return };
                 let mut w = shared.lock().unwrap_or_else(|e| e.into_inner());
-                let mut populated = false;
-                for dir in watch_dirs(&slot, &p, &excludes) {
-                    if !add(&mut w, &dir, &mut full) {
-                        break;
-                    }
-                    // Entries made before this watch existed raised no event: report them.
-                    populated |= std::fs::read_dir(&dir).is_ok_and(|mut rd| rd.next().is_some());
-                }
-                if populated {
+                // Entries made before this watch existed raised no event: report them.
+                if watch_tree(&mut w, &slot, &p, &excludes, &mut full) {
                     tick();
                 }
             }
         })?;
     Ok(shared)
+}
+
+/// Watch `root` and every directory below it, each directory's watch added before its entries
+/// are read: a subdirectory made after the read raises an event on the new watch, one made
+/// before is found by the read, so none is missed (listing first and watching after left a
+/// window where one was neither). True when a watched directory already had entries (made
+/// before its watch, so no event reported them).
+#[cfg(target_os = "linux")]
+fn watch_tree(
+    w: &mut RecommendedWatcher,
+    slot: &Path,
+    root: &Path,
+    excludes: &[String],
+    full: &mut bool,
+) -> bool {
+    if *full {
+        return false;
+    }
+    walk_dirs(slot, root, excludes, |dir| add(w, dir, full))
 }
 
 /// Watch one directory; `false` once the inotify watch limit is reached (then `full` is set
