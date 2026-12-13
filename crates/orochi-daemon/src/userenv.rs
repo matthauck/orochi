@@ -242,6 +242,17 @@ impl UserEnv {
         g.failed_at = None;
     }
 
+    /// Test hook: use `vars` as the base environment of every spawn (as if resolved now), so a
+    /// test's shells do not read the user's real home and profile.
+    #[doc(hidden)]
+    pub fn set_env_for_test(&self, vars: Vec<(String, String)>) {
+        let mut g = self.lock();
+        g.active = true;
+        g.enabled = true;
+        g.cached = Some((Instant::now(), Arc::new(vars)));
+        g.failed_at = None;
+    }
+
     /// Start using the login-shell environment (`login_shell` from the config) and resolve it
     /// in the background.
     pub fn activate(self: &Arc<Self>, login_shell: bool) {

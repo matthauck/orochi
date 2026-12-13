@@ -68,6 +68,19 @@ async fn setup(f: impl FnOnce(&mut Config)) -> Env {
         TOKEN.to_string(),
         info,
     );
+    // A login shell reads ~/.profile: give it an empty home, so the user's prompt (which may
+    // run commands of its own after every command) cannot make an idle terminal look busy.
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut vars: Vec<(String, String)> = ["PATH", "USER", "LOGNAME", "TMPDIR", "LANG"]
+        .iter()
+        .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
+        .collect();
+    vars.push(("HOME".into(), home.display().to_string()));
+    vars.push(("ZDOTDIR".into(), home.display().to_string()));
+    vars.push(("SHELL".into(), "/bin/sh".into()));
+    state.user_env.set_shell("/bin/sh");
+    state.user_env.set_env_for_test(vars);
     tokio::spawn(orochi_daemon::serve_tcp(state.clone(), listener));
     Env {
         _tmp: tmp,
