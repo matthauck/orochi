@@ -921,6 +921,13 @@ export interface TaskDeleteSummary {
   audit_kept: boolean;
 }
 
+/** `POST /api/worktrees/prune[?dry_run=true]` response (docs/api.md). */
+export interface WorktreePrune {
+  dry_run: boolean;
+  bytes: number;
+  repos: Array<{ repo_id: string; name: string; slots: string[]; trash: number; bytes: number }>;
+}
+
 /** `GET /api/tasks/:id/completions`: what can follow a `/` at the start of a message. */
 export interface CompletionItem {
   name: string;

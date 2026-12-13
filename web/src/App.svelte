@@ -17,6 +17,7 @@
   import ConfirmArchiveGroup from './components/ConfirmArchiveGroup.svelte';
   import ConfirmBranch from './components/ConfirmBranch.svelte';
   import ConfirmDelete from './components/ConfirmDelete.svelte';
+  import ConfirmPrune from './components/ConfirmPrune.svelte';
   import ImageViewer from './components/ImageViewer.svelte';
   import ConfirmReviewRemoval from './components/ConfirmReviewRemoval.svelte';
   import SnoozePicker from './components/SnoozePicker.svelte';
@@ -322,6 +323,7 @@
 {#if ui.archiveGroup}<ConfirmArchiveGroup />{/if}
 {#if ui.branchPrompt}<ConfirmBranch />{/if}
 {#if ui.confirmDelete}<ConfirmDelete />{/if}
+{#if ui.confirmPrune}<ConfirmPrune />{/if}
 {#if ui.confirmReviewRemoval}<ConfirmReviewRemoval />{/if}
 {#if ui.snooze.open}<SnoozePicker />{/if}
 {#if ui.claudeLogin}<ClaudeLogin />{/if}

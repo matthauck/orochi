@@ -43,6 +43,7 @@ import type {
   SendCommentsResult,
   Slot,
   TaskDeleteSummary,
+  WorktreePrune,
   TaskKind,
   TaskView,
   TranscriptEntry,
@@ -228,6 +229,7 @@ export interface Api {
    * where `repos_layout` puts it. `dry_run` only reports the target. */
   moveRepo(id: string, opts?: { path?: string; dry_run?: boolean; force?: boolean }): Promise<RepoMove>;
   discoverRepos(path?: string): Promise<{ imported: Repo[]; already_known: number }>;
+  pruneWorktrees(dryRun: boolean): Promise<WorktreePrune>;
   listSlots(repoId: string): Promise<Slot[]>;
   /** `revision` changes with the text; a put naming an older one is refused (409). */
   getAgentRules(repoId: string): Promise<AgentRules>;
@@ -555,6 +557,7 @@ export function createHttpApi(): Api {
       req('DELETE', `/api/repos/${id}${qs({ force: opts?.force ? 'true' : undefined, delete_files: opts?.delete_files ? 'true' : undefined })}`),
     moveRepo: (id, opts = {}) => req('POST', `/api/repos/${id}/move`, opts),
     discoverRepos: (path) => req('POST', '/api/repos/discover', path ? { path } : {}),
+    pruneWorktrees: (dryRun) => req('POST', `/api/worktrees/prune${qs({ dry_run: dryRun || undefined })}`, {}),
     listSlots: (id) => req('GET', `/api/repos/${id}/slots`),
     getAgentRules: (id) => req('GET', `/api/repos/${encodeURIComponent(id)}/agent-rules`),
     putAgentRules: (id, text, revision) =>
