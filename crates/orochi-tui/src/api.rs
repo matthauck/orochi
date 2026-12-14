@@ -275,7 +275,7 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 .send("POST", &format!("/api/tasks/{task}/messages"), Some(body))
                 .await?;
             note(if v["entry"]["steered"].as_bool().unwrap_or(false) {
-                "sent mid-turn; the agent reads it at its next tool call"
+                "sent mid-turn"
             } else if v["queued"].as_bool().unwrap_or(false) {
                 "queued; sent when the agent finishes"
             } else {
@@ -390,7 +390,7 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
                 }
             }
             note(if done == seqs.len() && done > 0 {
-                "queued messages sent mid-turn; the agent reads them at its next tool call"
+                "queued messages sent mid-turn"
             } else {
                 "too late: some queued messages were no longer queued"
             })

@@ -85,7 +85,7 @@
       </section>
       <section>
         <h4>Text fields</h4>
-        <div class="r"><span>Send message (while the agent runs: steer now, it reads it at its next tool call; empty box: steer all queued)</span><span class="ks"><kbd>enter</kbd></span></div>
+        <div class="r"><span>Send message (while the agent runs: steer it; empty box: send the queue now)</span><span class="ks"><kbd>enter</kbd></span></div>
         <div class="r"><span>Queue: hold the message until the agent's turn ends</span><span class="ks"><kbd>⌘enter</kbd><kbd>⌃enter</kbd></span></div>
         <div class="r"><span>Skills and commands: type <code>/</code>, then move, insert, close</span><span class="ks"><kbd>↑</kbd><kbd>↓</kbd><kbd>tab</kbd><kbd>esc</kbd></span></div>
         <div class="r"><span>Newline</span><span class="ks"><kbd>shift enter</kbd></span></div>

@@ -369,13 +369,13 @@
 <div class="dock">
   {#if queuedMsgs.length}
     <div class="queue" role="status" aria-label="Queued messages">
-      <div class="qhead">{#if queuedMsgs.every((q) => q.deliver_at)}Scheduled — sent when the usage window resets{:else}Queued — sent when the agent finishes{#if queuedMsgs.some((q) => q.deliver_at)}, or at the usage reset{/if}{/if}</div>
+      <div class="qhead">{#if queuedMsgs.every((q) => q.deliver_at)}Scheduled for the usage reset{:else}Queued until the agent finishes{/if}</div>
       {#each queuedMsgs as q (q.seq)}
         <div class="qitem">
           {#if q.deliver_at}<span class="qwhen" title="Sent when the usage window resets (later if a limit still holds then)">at {clockTime(q.deliver_at)}</span>{/if}
           <span class="qtext">{#each splitCommentRefs(q.text) as part}{#if 'ref' in part}<CommentChip taskId={task.id} id={part.ref} />{:else}{part.text}{/if}{/each}{#if q.attachments?.length} <span class="qimgs">[{attachmentCountLabel(q.attachments)}]</span>{/if}</span>
-          {#if q.deliver_at}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Send it now instead of at the usage reset" aria-label="Send scheduled message now">send now</button>
-          {:else if running}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Steer now: send this message to the agent immediately (it reads it at its next tool call; it can no longer be taken back)" aria-label="Steer queued message now">steer now</button>{/if}
+          {#if q.deliver_at}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Send now" aria-label="Send scheduled message now">send now</button>
+          {:else if running}<button class="steerq" onclick={() => void steerQueuedMessage(task.id, q.seq)} title="Send to the agent now" aria-label="Steer queued message now">steer now</button>{/if}
           <button class="takeback" onclick={() => void withdrawMessage(task.id, q.seq)} title="Take this message back into the message box" aria-label="Withdraw queued message">x</button>
         </div>
       {/each}
@@ -418,7 +418,7 @@
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
       aria-label={shellCmd !== null ? 'Shell command to run in the worktree' : running ? 'Steer the agent' : 'Message the agent'}
-      placeholder={running ? 'Steer the agent (it reads this at its next tool call)…' : 'Message the agent…'}
+      placeholder={running ? 'Steer the agent…' : 'Message the agent…'}
       spellcheck="true"
       enterkeyhint={shellCmd !== null ? 'go' : 'send'}
     ></textarea>
@@ -427,9 +427,9 @@
         {#if shellCmd !== null}
           <span class="shellTag">! shell</span> <kbd>⏎</kbd> run in the worktree<span class="sep">·</span>the agent does not see it
         {:else if running}
-          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> steer now{#if queuedCount && !text.trim()} (all queued){/if}<span class="sep">·</span><kbd>ctrl⏎</kbd> queue<span class="sep">·</span><kbd>esc</kbd> interrupt<span class="sep">·</span><kbd>ctrl-[</kbd>/<kbd>←</kbd> leave{#if queuedCount}<span class="sep">·</span><kbd>↑</kbd> take back{/if}
+          <span class="live" aria-hidden="true"></span> <kbd>⏎</kbd> steer<span class="sep">·</span><kbd>ctrl⏎</kbd> queue<span class="sep">·</span><kbd>esc</kbd> interrupt
         {:else if focused}
-          <kbd>⏎</kbd> send <span class="sep">·</span> <kbd>⇧⏎</kbd> new line <span class="sep">·</span> <kbd>alt⏎</kbd> at usage reset{#if !text && lastSent[task.id]}<span class="sep">·</span><kbd>↑</kbd> last message{/if} <span class="sep">·</span> <kbd>esc</kbd>/<kbd>←</kbd> leave
+          <kbd>⏎</kbd> send<span class="sep">·</span><kbd>⇧⏎</kbd> new line<span class="sep">·</span><kbd>alt⏎</kbd> at usage reset
         {:else}
           <kbd>i</kbd> to type
         {/if}
@@ -440,20 +440,20 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 7.5 8.3 12.7a3.2 3.2 0 0 1-4.5-4.5l5.6-5.6a2.1 2.1 0 0 1 3 3L6.8 11.2a1.1 1.1 0 0 1-1.5-1.5L10.4 4.6" /></svg>
         </button>
         {#if running}
-          <button class="stop" onclick={() => interrupt(task.id, { keepQueued: true })} title="Interrupt and send your queued messages now. (esc or ctrl-c in the message box, esc esc outside it, interrupts and puts queued messages back into the box instead.)">
+          <button class="stop" onclick={() => interrupt(task.id, { keepQueued: true })} title="Interrupt and send the queued messages now">
             <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg>
             Interrupt
           </button>
         {/if}
         {#if running}
-          <button class="steer" disabled={!canSend} onclick={() => send(false)} title="Queue (ctrl+enter): sent when the agent finishes">Queue</button>
+          <button class="steer" disabled={!canSend} onclick={() => send(false)} title="Queue (ctrl+enter): send when the agent finishes">Queue</button>
         {/if}
         {#if shellCmd === null}
-          <button type="button" class="attach" disabled={!canSend} onclick={() => send(false, true)} title="Send at the usage reset (alt+enter): held until the plan's usage window resets, then sent" aria-label="Send at the usage reset">
+          <button type="button" class="attach" disabled={!canSend} onclick={() => send(false, true)} title="Send at the usage reset (alt+enter)" aria-label="Send at the usage reset">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></svg>
           </button>
         {/if}
-        <button class="send" class:ready={canSend} disabled={!canSend} onclick={() => send(true)} title={running ? 'Steer now (enter): sent to the agent immediately, it reads it at its next tool call' : 'Send (enter)'} aria-label={running ? 'Steer now' : 'Send'}>
+        <button class="send" class:ready={canSend} disabled={!canSend} onclick={() => send(true)} title={running ? 'Steer (enter)' : 'Send (enter)'} aria-label={running ? 'Steer now' : 'Send'}>
           {#if sending}
             <span class="spin" aria-hidden="true"></span>
           {:else}
