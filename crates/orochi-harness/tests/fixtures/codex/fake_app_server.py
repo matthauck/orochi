@@ -3,13 +3,15 @@
 
 env FAKE_CODEX_FIXTURE  JSONL of {"dir": "in"|"out", "msg": {...}} (in = server -> client)
 env FAKE_CODEX_LOG      every line the client sends is appended here
+env FAKE_CODEX_ROOT     replaces `@ROOT@` in the fixture (a test's temp dir)
 Each client request is matched to the next recorded request; the recorded server messages that
 followed it are replayed (ids of responses rewritten to the client's), pausing at a server
 request until the client answers it. Requests with no recorded counterpart get an empty reply.
 """
 import json, os, sys
 
-fixture = [json.loads(l) for l in open(os.environ["FAKE_CODEX_FIXTURE"])]
+root = os.environ.get("FAKE_CODEX_ROOT", "")
+fixture = [json.loads(l.replace("@ROOT@", root)) for l in open(os.environ["FAKE_CODEX_FIXTURE"])]
 log = open(os.environ["FAKE_CODEX_LOG"], "a", buffering=1)
 pos = 0
 

@@ -135,16 +135,19 @@ fn canonical_prefix(p: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The existing paths a pattern names: `/**` and nothing else is a directory, `*` segments
-/// are expanded against the disk (Codex accepts a glob only as `deny`, not as `read`).
-fn expand(pattern: &str) -> Vec<PathBuf> {
+/// The paths a pattern names: `/**` and nothing else is a directory, `*` segments are
+/// expanded against the disk (Codex accepts a glob only as `deny`, not as `read`). Without
+/// `existing_only`, a `wt/*` or `worktrees/*` segment also names the slots the daemon may
+/// create later, and a path without `*` is kept whether it exists or not; with it, only
+/// paths on disk are returned.
+fn expand(pattern: &str, existing_only: bool) -> Vec<PathBuf> {
     let base = pattern.strip_suffix("/**").unwrap_or(pattern);
     let mut cur = vec![PathBuf::from("/")];
     let mut prev = String::new();
     for seg in segments(base) {
         let mut next = Vec::new();
         for dir in &cur {
-            if seg == "*" && matches!(prev.as_str(), "wt" | "worktrees") {
+            if !existing_only && seg == "*" && matches!(prev.as_str(), "wt" | "worktrees") {
                 // A worktree slot the daemon creates later (`wt/NN`, see `next_slot_name`)
                 // is covered too: the profile is fixed at launch.
                 next.extend((0..FUTURE_SLOTS).map(|n| dir.join(format!("{n:02}"))));
@@ -163,6 +166,9 @@ fn expand(pattern: &str) -> Vec<PathBuf> {
         }
         cur = next;
         prev = seg;
+    }
+    if existing_only {
+        cur.retain(|p| p.symlink_metadata().is_ok());
     }
     cur.sort();
     cur.dedup();
@@ -187,37 +193,48 @@ pub struct ProfileSpec<'a> {
     pub network: bool,
     /// The profile stands in for `danger-full-access`: everything writable, network on.
     pub full_access: bool,
+    /// List only paths that exist (Linux): Codex's bubblewrap sandbox masks a missing
+    /// read-only path by mounting an empty file at its first missing component, which fails
+    /// for paths under a slot that does not exist yet (`.bare/worktrees/41/gitdir`) and stops
+    /// every command, `AGENTS.md` loading included. A slot made later is covered when the
+    /// session moves into it: the adapter then restarts the thread with a fresh profile.
+    pub existing_only: bool,
 }
 
 /// `{default_permissions, permissions}` for [`PROFILE_NAME`]: the `:workspace` profile (writes
 /// inside the cwd and the temp dirs, reads anywhere, no network) or, with
 /// [`ProfileSpec::full_access`], write access everywhere with the network on; either way
-/// with the protected paths carved out. Paths that do not exist are listed too: the sandbox
-/// then stops the agent creating them (a missing `.orochi/`).
+/// with the protected paths carved out. Paths that do not exist are listed too unless
+/// [`ProfileSpec::existing_only`]: the sandbox then stops the agent creating them (a missing
+/// `.orochi/`).
 pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
     let mut fs = Map::new();
     if spec.full_access {
         fs.insert(":root".into(), json!("write"));
     }
-    for d in spec.readable {
+    let keep = |p: &Path| !spec.existing_only || p.symlink_metadata().is_ok();
+    for d in spec.readable.iter().filter(|d| keep(d)) {
         fs.insert(d.display().to_string(), json!("read"));
     }
     // Codex keeps the git dir of the cwd's linked worktree (`.bare/worktrees/<slot>`) read-only
     // by itself, which makes `git commit` fail there; an explicit `write` entry lifts it.
     for d in spec.writable {
-        for p in expand(&d.display().to_string()) {
+        for p in expand(&d.display().to_string(), spec.existing_only) {
             fs.insert(p.display().to_string(), json!("write"));
         }
     }
     for pat in spec.read_only.iter().filter(|p| p.starts_with('/')) {
-        for p in expand(pat) {
+        for p in expand(pat, spec.existing_only) {
             fs.insert(p.display().to_string(), json!("read"));
         }
     }
     // Deny wins over a read of the same path, so it goes last.
     for pat in spec.deny.iter().filter(|p| p.starts_with('/')) {
         let base = pat.strip_suffix("/**").unwrap_or(pat);
-        fs.insert(base.to_string(), json!("deny"));
+        // A glob stays: Codex expands deny globs against the disk itself, on every platform.
+        if base.contains('*') || keep(Path::new(base)) {
+            fs.insert(base.to_string(), json!("deny"));
+        }
     }
     let mut profile = Map::new();
     if spec.full_access {
@@ -376,6 +393,7 @@ mod tests {
             writable: &[],
             network: false,
             full_access: false,
+            existing_only: false,
         });
         assert_eq!(cfg["default_permissions"], PROFILE_NAME);
         let prof = &cfg["permissions"][PROFILE_NAME];
@@ -404,6 +422,7 @@ mod tests {
             writable: &[],
             network: false,
             full_access: false,
+            existing_only: false,
         });
         let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
         // `wt/17` does not exist yet; the sandbox still keeps the agent from rewriting its `.git`.
@@ -444,6 +463,7 @@ mod tests {
             writable: &wr,
             network: true,
             full_access: false,
+            existing_only: false,
         });
         let prof = &cfg["permissions"][PROFILE_NAME];
         assert_eq!(prof["network"]["enabled"], true);
@@ -459,6 +479,7 @@ mod tests {
             writable: &[],
             network: false,
             full_access: false,
+            existing_only: false,
         });
         assert!(off["permissions"][PROFILE_NAME].get("network").is_none());
     }
@@ -478,12 +499,49 @@ mod tests {
             writable: &[],
             network: false,
             full_access: false,
+            existing_only: false,
         });
         let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
         assert_eq!(
             fs[format!("{}/.bare/worktrees/05/config.worktree", r.display())],
             "read"
         );
+    }
+
+    #[test]
+    fn existing_only_drops_missing_paths_but_keeps_deny_globs() {
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(r.join(".bare/worktrees/00")).unwrap();
+        std::fs::write(r.join("present.token"), "").unwrap();
+        let p = |s: &str| format!("{}/{s}", r.display());
+        let rd = vec![p(".bare/worktrees/*/gitdir"), p(".bare/worktrees/00")];
+        let deny = vec![p("present.token"), p("gone.token"), p("db/orochi.db*")];
+        let wr = [r.join(".bare/worktrees/*"), r.join("attach")];
+        let cfg = permission_profile_config(&ProfileSpec {
+            read_only: &rd,
+            deny: &deny,
+            readable: &[r.join("missing-attachments")],
+            writable: &wr,
+            network: false,
+            full_access: false,
+            existing_only: true,
+        });
+        let fs = cfg["permissions"][PROFILE_NAME]["filesystem"]
+            .as_object()
+            .unwrap();
+        let keys: Vec<&str> = fs.keys().map(String::as_str).collect();
+        let mut want = vec![
+            p(".bare/worktrees/00"),
+            p("present.token"),
+            p("db/orochi.db*"),
+        ];
+        want.sort();
+        let mut got: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        got.sort();
+        assert_eq!(got, want);
+        // The existing slot is read-only here: read entries come after write ones.
+        assert_eq!(fs[&p(".bare/worktrees/00")], "read");
     }
 
     #[test]
@@ -495,6 +553,7 @@ mod tests {
             writable: &[],
             network: false,
             full_access: true,
+            existing_only: false,
         });
         let prof = &cfg["permissions"][PROFILE_NAME];
         assert!(prof.get("extends").is_none());

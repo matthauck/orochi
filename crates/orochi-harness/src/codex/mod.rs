@@ -131,6 +131,10 @@ pub struct CodexConfig {
     pub shutdown_timeout: Duration,
     /// How long a request to the app-server may take before it fails.
     pub request_timeout: Duration,
+    /// The permission profile lists only paths that exist (see
+    /// [`ProfileSpec::existing_only`]). On by default on Linux, where Codex's bubblewrap
+    /// sandbox fails to start over a missing protected path.
+    pub existing_paths_only: bool,
 }
 
 impl CodexConfig {
@@ -148,6 +152,7 @@ impl CodexConfig {
             extra_args: Vec::new(),
             shutdown_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(60),
+            existing_paths_only: cfg!(target_os = "linux"),
         }
     }
 
@@ -268,6 +273,7 @@ impl CodexAdapter {
                 writable: &spec.write_dirs,
                 network,
                 full_access: profile.sandbox == "danger-full-access",
+                existing_only: self.cfg.existing_paths_only,
             }));
         } else if network && profile.sandbox == "workspace-write" {
             merge_into(
@@ -319,6 +325,55 @@ impl CodexAdapter {
         resume: Option<&str>,
     ) -> Result<Box<dyn HarnessSession>> {
         let profile = permission_profile(&spec.permission_mode)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let turns = Arc::new(Mutex::new(TurnState::default()));
+        let p = self.spawn(&spec, &profile, turns.clone(), tx.clone())?;
+        let mut session = CodexSession {
+            pid: p.pid,
+            thread_id: None,
+            rx: Some(rx),
+            tx,
+            wtx: p.wtx,
+            pending: p.pending,
+            next_id: AtomicU64::new(1),
+            turns,
+            monitor: Some(p.monitor),
+            shutting_down: p.shutting_down,
+            replaced: p.replaced,
+            shutdown_timeout: self.cfg.shutdown_timeout,
+            request_timeout: self.cfg.request_timeout,
+            model: spec.model.clone(),
+            effort: spec.effort.clone(),
+            skills: Vec::new(),
+            permissions: None,
+            write_paths: Vec::new(),
+            relaunch: Relaunch {
+                adapter: self.clone(),
+                spec: spec.clone(),
+                profile,
+            },
+        };
+        if let Err(e) = self
+            .handshake(&mut session, &spec, &profile, resume, true)
+            .await
+        {
+            session.shutdown().await.ok();
+            return Err(e);
+        }
+        if let Some(p) = spec.initial_prompt {
+            session.send(UserMessage::text(p)).await?;
+        }
+        Ok(Box::new(session))
+    }
+
+    /// Start one `codex app-server` process for `spec`, its events going to `tx`.
+    fn spawn(
+        &self,
+        spec: &SessionSpec,
+        profile: &PermissionProfile,
+        turns: Arc<Mutex<TurnState>>,
+        tx: mpsc::UnboundedSender<HarnessEvent>,
+    ) -> Result<Proc> {
         let mut cmd = Command::new(&self.cfg.codex_bin);
         let remove = match &spec.base_env {
             Some(base) => {
@@ -348,7 +403,7 @@ impl CodexAdapter {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        tracing::info!(?pid, cwd = %spec.cwd.display(), resume = ?resume, "spawned codex app-server");
+        tracing::info!(?pid, cwd = %spec.cwd.display(), "spawned codex app-server");
 
         let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
         if let Some(err) = stderr {
@@ -371,47 +426,28 @@ impl CodexAdapter {
         if let Some(stdin) = stdin {
             tokio::spawn(writer(stdin, wrx));
         }
-        let (tx, rx) = mpsc::unbounded_channel();
         let pending = Arc::new(Mutex::new(HashMap::new()));
-        let turns = Arc::new(Mutex::new(TurnState::default()));
         let shutting_down = Arc::new(AtomicBool::new(false));
+        let replaced = Arc::new(AtomicBool::new(false));
         let monitor = tokio::spawn(monitor(
             child,
             stdout,
-            self.translator(&spec, &profile, turns.clone()),
-            tx.clone(),
+            self.translator(spec, profile, turns),
+            tx,
             wtx.clone(),
             pending.clone(),
             stderr_tail,
             shutting_down.clone(),
+            replaced.clone(),
         ));
-
-        let mut session = CodexSession {
+        Ok(Proc {
             pid,
-            thread_id: None,
-            rx: Some(rx),
-            tx,
             wtx,
             pending,
-            next_id: AtomicU64::new(1),
-            turns,
-            monitor: Some(monitor),
+            monitor,
             shutting_down,
-            shutdown_timeout: self.cfg.shutdown_timeout,
-            request_timeout: self.cfg.request_timeout,
-            model: spec.model.clone(),
-            effort: spec.effort.clone(),
-            skills: Vec::new(),
-            permissions: None,
-        };
-        if let Err(e) = self.handshake(&mut session, &spec, &profile, resume).await {
-            session.shutdown().await.ok();
-            return Err(e);
-        }
-        if let Some(p) = spec.initial_prompt {
-            session.send(UserMessage::text(p)).await?;
-        }
-        Ok(Box::new(session))
+            replaced,
+        })
     }
 
     async fn handshake(
@@ -420,6 +456,7 @@ impl CodexAdapter {
         spec: &SessionSpec,
         profile: &PermissionProfile,
         resume: Option<&str>,
+        announce: bool,
     ) -> Result<()> {
         s.request(
             "initialize",
@@ -450,6 +487,17 @@ impl CodexAdapter {
         s.permissions = params["config"]["default_permissions"]
             .as_str()
             .map(String::from);
+        s.write_paths = s
+            .permissions
+            .as_deref()
+            .and_then(|n| params["config"]["permissions"][n]["filesystem"].as_object())
+            .map(|fs| {
+                fs.iter()
+                    .filter(|(_, v)| *v == "write")
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         let resp = s.request(method, params).await?;
         let id = resp["thread"]["id"]
             .as_str()
@@ -460,6 +508,11 @@ impl CodexAdapter {
         // Skills are best effort: a failure only means no `/skill` shortcuts.
         if let Ok(r) = s.request("skills/list", json!({"cwds": [spec.cwd]})).await {
             s.skills = skills_of(&r);
+        }
+        // A relaunch (see `CodexSession::relaunch`) continues the same session: no second
+        // "session started".
+        if !announce {
+            return Ok(());
         }
         let names: Vec<String> = s.skills.iter().map(|(n, _)| n.clone()).collect();
         let mut slash_commands = vec!["compact".to_string()];
@@ -590,6 +643,7 @@ async fn monitor(
     pending: Pending,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     shutting_down: Arc<AtomicBool>,
+    replaced: Arc<AtomicBool>,
 ) {
     if let Some(out) = stdout {
         let mut lines = BufReader::new(out).lines();
@@ -622,6 +676,10 @@ async fn monitor(
     // Fail whatever request was still waiting.
     if let Ok(mut p) = pending.lock() {
         p.clear();
+    }
+    // A process the session replaced with a new one (a relaunch): the session goes on.
+    if replaced.load(Ordering::SeqCst) {
+        return;
     }
     let code = status.and_then(|s| s.code());
     let ok = status.is_some_and(|s| s.success());
@@ -703,6 +761,8 @@ struct CodexSession {
     turns: Arc<Mutex<TurnState>>,
     monitor: Option<JoinHandle<()>>,
     shutting_down: Arc<AtomicBool>,
+    /// Set before the process is stopped for a relaunch: its exit is not the session's.
+    replaced: Arc<AtomicBool>,
     shutdown_timeout: Duration,
     request_timeout: Duration,
     model: Option<String>,
@@ -711,6 +771,35 @@ struct CodexSession {
     skills: Vec<(String, String)>,
     /// The named permission profile the thread runs under (set when it has protected paths).
     permissions: Option<String>,
+    /// The paths that profile makes writable (`:root` for full access).
+    write_paths: Vec<String>,
+    /// What a relaunch needs to start the thread again.
+    relaunch: Relaunch,
+}
+
+/// One `codex app-server` process of a session (see [`CodexAdapter::spawn`]).
+struct Proc {
+    pid: Option<u32>,
+    wtx: mpsc::UnboundedSender<WriterMsg>,
+    pending: Pending,
+    monitor: JoinHandle<()>,
+    shutting_down: Arc<AtomicBool>,
+    replaced: Arc<AtomicBool>,
+}
+
+/// The adapter and spec a session was launched with, for [`CodexSession::relaunch`].
+struct Relaunch {
+    adapter: CodexAdapter,
+    spec: SessionSpec,
+    profile: PermissionProfile,
+}
+
+/// The git dir of the linked worktree at `dir` (`.bare/worktrees/<id>`), from its `.git`
+/// file; `None` for a directory that is not a linked worktree's root.
+fn worktree_git_dir(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join(".git")).ok()?;
+    let gitdir = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    (!gitdir.is_empty()).then(|| dir.join(gitdir))
 }
 
 impl CodexSession {
@@ -781,6 +870,90 @@ impl CodexSession {
         items
     }
 
+    /// Whether moving to `cwd` needs a new permission profile: Codex keeps the git dir of the
+    /// cwd's worktree read-only unless the profile lists it as writable, and a profile cannot
+    /// change on a running thread. Slots that existed at launch are listed (on macOS also
+    /// those the daemon may make later, see `protect::expand`); a newer one is not.
+    fn needs_relaunch(&self, cwd: &Path) -> bool {
+        if self.permissions.is_none() || self.write_paths.iter().any(|p| p == ":root") {
+            return false;
+        }
+        let Some(git_dir) = worktree_git_dir(cwd) else {
+            return false;
+        };
+        let mut names = vec![git_dir.clone()];
+        if let Ok(real) = std::fs::canonicalize(&git_dir) {
+            names.push(real);
+        }
+        !names
+            .iter()
+            .any(|n| self.write_paths.iter().any(|w| Path::new(w) == n))
+    }
+
+    /// Restart the app-server in `cwd` and resume the thread there, with a permission profile
+    /// built for it. Only between turns: `send` calls it before a `turn/start`.
+    async fn relaunch(&mut self, cwd: PathBuf) -> Result<()> {
+        let thread = self.thread()?.to_string();
+        tracing::info!(cwd = %cwd.display(), "restarting codex for the new worktree's sandbox");
+        self.replaced.store(true, Ordering::SeqCst);
+        self.stop_process().await;
+        let mut spec = self.relaunch.spec.clone();
+        spec.cwd = cwd;
+        spec.initial_prompt = None;
+        spec.fork_session = false;
+        spec.resume_at = None;
+        let adapter = self.relaunch.adapter.clone();
+        let profile = self.relaunch.profile;
+        let p = match adapter.spawn(&spec, &profile, self.turns.clone(), self.tx.clone()) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = self.tx.send(HarnessEvent::Exited { code: None });
+                return Err(e);
+            }
+        };
+        self.pid = p.pid;
+        self.wtx = p.wtx;
+        self.pending = p.pending;
+        self.monitor = Some(p.monitor);
+        self.shutting_down = p.shutting_down;
+        self.replaced = p.replaced;
+        if let Err(e) = adapter
+            .handshake(self, &spec, &profile, Some(&thread), false)
+            .await
+        {
+            let _ = self.tx.send(HarnessEvent::Error {
+                message: format!("restarting codex in the new worktree failed: {e}"),
+            });
+            // The new process's monitor reports the exit.
+            self.shutdown().await.ok();
+            return Err(e);
+        }
+        self.relaunch.spec = spec;
+        Ok(())
+    }
+
+    /// Close the app-server's stdin and wait for it to exit, killing its process group when
+    /// it does not in time.
+    async fn stop_process(&mut self) {
+        let _ = self.wtx.send(WriterMsg::Close);
+        if let Some(mut h) = self.monitor.take() {
+            if tokio::time::timeout(self.shutdown_timeout, &mut h)
+                .await
+                .is_err()
+            {
+                tracing::warn!("codex did not exit after stdin close; killing process group");
+                self.signal_group("TERM").await;
+                if tokio::time::timeout(Duration::from_secs(2), &mut h)
+                    .await
+                    .is_err()
+                {
+                    self.signal_group("KILL").await;
+                    let _ = h.await;
+                }
+            }
+        }
+    }
+
     async fn signal_group(&self, sig: &str) {
         if let Some(pid) = self.pid {
             let _ = Command::new("kill")
@@ -823,6 +996,13 @@ impl HarnessSession for CodexSession {
                 Ok(_) => return Ok(()),
                 // The turn may have ended just now: start a new one below.
                 Err(e) => tracing::info!(error = %e, "turn/steer failed; starting a turn"),
+            }
+        }
+        // A worktree made after launch needs a profile that lets git write its git dir.
+        let moved = self.turns.lock().ok().and_then(|t| t.cwd.clone());
+        if let Some(cwd) = moved.filter(|c| *c != self.relaunch.spec.cwd) {
+            if self.needs_relaunch(&cwd) {
+                self.relaunch(cwd).await?;
             }
         }
         let mut params = json!({"threadId": thread, "input": input});
@@ -903,23 +1083,7 @@ impl HarnessSession for CodexSession {
 
     async fn shutdown(&mut self) -> Result<()> {
         self.shutting_down.store(true, Ordering::SeqCst);
-        let _ = self.wtx.send(WriterMsg::Close);
-        if let Some(mut h) = self.monitor.take() {
-            if tokio::time::timeout(self.shutdown_timeout, &mut h)
-                .await
-                .is_err()
-            {
-                tracing::warn!("codex did not exit after stdin close; killing process group");
-                self.signal_group("TERM").await;
-                if tokio::time::timeout(Duration::from_secs(2), &mut h)
-                    .await
-                    .is_err()
-                {
-                    self.signal_group("KILL").await;
-                    let _ = h.await;
-                }
-            }
-        }
+        self.stop_process().await;
         Ok(())
     }
 }
@@ -1060,6 +1224,8 @@ mod tests {
     fn protected_paths_move_the_sandbox_into_a_profile() {
         let mut cfg = CodexConfig::new("codex");
         cfg.protected_paths = vec!["/data/run/**".into()];
+        // Paths that do not exist (macOS); Linux lists only existing ones.
+        cfg.existing_paths_only = false;
         let adapter = CodexAdapter::new(cfg);
         let spec = spec_with(|s| {
             s.edit_protected_paths = vec!["/r/.orochi/**".into(), "/r/.bare/**".into()];

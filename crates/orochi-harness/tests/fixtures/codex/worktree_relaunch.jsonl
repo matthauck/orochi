@@ -1,0 +1,16 @@
+{"dir":"out","msg":{"id":1,"method":"initialize","params":{}}}
+{"dir":"in","msg":{"id":1,"result":{}}}
+{"dir":"out","msg":{"method":"initialized"}}
+{"dir":"out","msg":{"id":2,"method":"thread/start","params":{}}}
+{"dir":"in","msg":{"id":2,"result":{"thread":{"id":"thr-1"},"model":"gpt-test"}}}
+{"dir":"out","msg":{"id":3,"method":"turn/start","params":{}}}
+{"dir":"in","msg":{"id":3,"result":{"turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}}
+{"dir":"in","msg":{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-1","items":[],"status":"inProgress","error":null}}}}
+{"dir":"in","msg":{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"mcpToolCall","id":"m1","server":"orochi","tool":"enter_worktree","status":"completed","arguments":{},"result":{"content":[{"type":"text","text":"{\"path\": \"@ROOT@/wt/05\", \"cwd\": \"@ROOT@/wt/05\"}"}]}}}}}
+{"dir":"in","msg":{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","items":[],"status":"completed","error":null}}}}
+{"dir":"out","msg":{"id":2,"method":"thread/resume","params":{}}}
+{"dir":"in","msg":{"id":2,"result":{"thread":{"id":"thr-1"},"model":"gpt-test"}}}
+{"dir":"out","msg":{"id":3,"method":"turn/start","params":{}}}
+{"dir":"in","msg":{"id":3,"result":{"turn":{"id":"turn-2","items":[],"status":"inProgress","error":null}}}}
+{"dir":"in","msg":{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-2","items":[],"status":"inProgress","error":null}}}}
+{"dir":"in","msg":{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-2","items":[],"status":"completed","error":null}}}}

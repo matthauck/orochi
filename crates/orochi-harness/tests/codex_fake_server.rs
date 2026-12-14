@@ -336,3 +336,143 @@ async fn stop_task_interrupts_the_subagent_thread() {
     s.stop_task("no-such-thread").await.unwrap();
     s.shutdown().await.unwrap();
 }
+
+/// A clone in `rig`'s temp dir: `.bare/` with the slots of `slots` as linked worktrees
+/// (`wt/<n>/.git` -> `.bare/worktrees/<n>`). Returns the canonical root.
+fn clone_with_slots(r: &Rig, slots: &[&str]) -> PathBuf {
+    let root = std::fs::canonicalize(&r.spec.cwd).unwrap();
+    std::fs::create_dir_all(root.join(".orochi")).unwrap();
+    for s in slots {
+        add_slot(&root, s);
+    }
+    root
+}
+
+fn add_slot(root: &std::path::Path, slot: &str) {
+    let admin = root.join(".bare/worktrees").join(slot);
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(admin.join("gitdir"), "x").unwrap();
+    let wt = root.join("wt").join(slot);
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+}
+
+/// A Codex rig whose session has the clone's protected paths, so its sandbox is a permission
+/// profile, listing only paths that exist (as on Linux).
+fn worktree_rig(slots: &[&str]) -> (Rig, PathBuf) {
+    let mut r = rig("worktree_relaunch", "acceptEdits");
+    let root = clone_with_slots(&r, slots);
+    r.spec.cwd = root.clone();
+    r.spec.edit_protected_paths = vec![
+        format!("{}/.orochi/**", root.display()),
+        format!("{}/wt/*/.git", root.display()),
+        format!("{}/.bare/worktrees/*/gitdir", root.display()),
+    ];
+    r.spec.write_dirs = vec![root.join(".bare/worktrees/*"), root.join(".bare")];
+    r.spec
+        .env
+        .push(("FAKE_CODEX_ROOT".into(), root.display().to_string()));
+    let mut cfg = r.adapter.config().clone();
+    cfg.existing_paths_only = true;
+    r.adapter = CodexAdapter::new(cfg);
+    (r, root)
+}
+
+fn filesystem(req: &Value) -> serde_json::Map<String, Value> {
+    req["params"]["config"]["permissions"]["orochi"]["filesystem"]
+        .as_object()
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn existing_only_profiles_list_no_missing_paths() {
+    let (r, root) = worktree_rig(&["00"]);
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let fs = filesystem(&r.request("thread/start"));
+    let has = |p: &str| fs.contains_key(&format!("{}/{p}", root.display()));
+    assert!(has(".bare/worktrees/00"));
+    assert!(has(".bare/worktrees/00/gitdir"));
+    assert!(has("wt/00/.git"));
+    assert!(has(".orochi"));
+    // No slot that does not exist: bubblewrap cannot mount over a missing path.
+    assert!(!has(".bare/worktrees/01"));
+    assert!(!has(".bare/worktrees/01/gitdir"));
+    assert!(!has("wt/01/.git"));
+    s.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn entering_a_slot_made_after_launch_restarts_codex_with_it_writable() {
+    let (r, root) = worktree_rig(&["00"]);
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let mut events = s.events();
+    assert!(matches!(next(&mut events).await, HarnessEvent::Init { .. }));
+    let first_pid = s.pid();
+
+    // The agent enters a slot the daemon creates now.
+    add_slot(&root, "05");
+    s.send(UserMessage::text("enter a worktree")).await.unwrap();
+    until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+
+    s.send(UserMessage::text("commit")).await.unwrap();
+    let ev = until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+    // The same session goes on: no second Init, no exit of the replaced process.
+    assert!(!ev.iter().any(|e| matches!(
+        e,
+        HarnessEvent::Init { .. } | HarnessEvent::Exited { .. } | HarnessEvent::Error { .. }
+    )));
+    assert_ne!(s.pid(), first_pid);
+    assert_eq!(s.harness_id(), Some("thr-1"));
+
+    let wt = root.join("wt/05").display().to_string();
+    let resume = r.request("thread/resume");
+    assert_eq!(resume["params"]["threadId"], "thr-1");
+    assert_eq!(resume["params"]["cwd"], wt);
+    let fs = filesystem(&resume);
+    let slot = root.join(".bare/worktrees/05").display().to_string();
+    assert_eq!(fs[&slot], "write");
+    assert_eq!(fs[&format!("{slot}/gitdir")], "read");
+    assert!(!filesystem(&r.request("thread/start")).contains_key(&slot));
+    let turns: Vec<Value> = r
+        .requests()
+        .into_iter()
+        .filter(|q| q["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["params"]["cwd"], wt);
+    assert_eq!(turns[1]["params"]["permissions"], "orochi");
+
+    s.shutdown().await.unwrap();
+    assert!(matches!(
+        until(&mut events, |e| matches!(e, HarnessEvent::Exited { .. }))
+            .await
+            .last(),
+        Some(HarnessEvent::Exited { .. })
+    ));
+}
+
+#[tokio::test]
+async fn entering_a_slot_the_profile_covers_keeps_the_process() {
+    let (r, root) = worktree_rig(&["00", "05"]);
+    let mut s = r.adapter.start(r.spec.clone()).await.unwrap();
+    let mut events = s.events();
+    assert!(matches!(next(&mut events).await, HarnessEvent::Init { .. }));
+    let pid = s.pid();
+    s.send(UserMessage::text("enter a worktree")).await.unwrap();
+    until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+    s.send(UserMessage::text("commit")).await.unwrap();
+    until(&mut events, |e| matches!(e, HarnessEvent::TurnEnd { .. })).await;
+    assert_eq!(s.pid(), pid);
+    assert!(!r.requests().iter().any(|q| q["method"] == "thread/resume"));
+    let last = r
+        .requests()
+        .into_iter()
+        .rfind(|q| q["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(
+        last["params"]["cwd"],
+        root.join("wt/05").display().to_string()
+    );
+    s.shutdown().await.unwrap();
+}
