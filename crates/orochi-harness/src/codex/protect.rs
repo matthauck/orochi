@@ -146,11 +146,20 @@ fn expand(pattern: &str, existing_only: bool) -> Vec<PathBuf> {
     let mut prev = String::new();
     for seg in segments(base) {
         let mut next = Vec::new();
+        // A worktree slot (`wt/NN`, `.bare/worktrees/NN`) is a directory. Anything else
+        // there is not a slot: bubblewrap leaves an empty file at a path it failed to mount
+        // over, and listing that as a slot breaks the sandbox again.
+        let slot = matches!(prev.as_str(), "wt" | "worktrees");
+        let not_a_slot = |p: &Path| slot && p.symlink_metadata().is_ok() && !p.is_dir();
         for dir in &cur {
-            if !existing_only && seg == "*" && matches!(prev.as_str(), "wt" | "worktrees") {
+            if !existing_only && seg == "*" && slot {
                 // A worktree slot the daemon creates later (`wt/NN`, see `next_slot_name`)
                 // is covered too: the profile is fixed at launch.
-                next.extend((0..FUTURE_SLOTS).map(|n| dir.join(format!("{n:02}"))));
+                next.extend(
+                    (0..FUTURE_SLOTS)
+                        .map(|n| dir.join(format!("{n:02}")))
+                        .filter(|p| !not_a_slot(p)),
+                );
             }
             if !seg.contains('*') {
                 next.push(dir.join(&seg));
@@ -160,7 +169,8 @@ fn expand(pattern: &str, existing_only: bool) -> Vec<PathBuf> {
                 next.extend(
                     rd.filter_map(|e| e.ok())
                         .filter(|e| seg_match(&seg, &e.file_name().to_string_lossy()))
-                        .map(|e| e.path()),
+                        .map(|e| e.path())
+                        .filter(|p| !not_a_slot(p)),
                 );
             }
         }
@@ -219,7 +229,11 @@ pub fn permission_profile_config(spec: &ProfileSpec<'_>) -> Map<String, Value> {
     // Codex keeps the git dir of the cwd's linked worktree (`.bare/worktrees/<slot>`) read-only
     // by itself, which makes `git commit` fail there; an explicit `write` entry lifts it.
     for d in spec.writable {
-        for p in expand(&d.display().to_string(), spec.existing_only) {
+        // Only directories: Codex treats a writable path as a root and mounts inside it.
+        for p in expand(&d.display().to_string(), spec.existing_only)
+            .into_iter()
+            .filter(|p| p.symlink_metadata().is_err() || p.is_dir())
+        {
             fs.insert(p.display().to_string(), json!("write"));
         }
     }
@@ -542,6 +556,42 @@ mod tests {
         assert_eq!(got, want);
         // The existing slot is read-only here: read entries come after write ones.
         assert_eq!(fs[&p(".bare/worktrees/00")], "read");
+    }
+
+    #[test]
+    fn a_file_where_a_slot_would_be_is_not_a_slot() {
+        // What a failed bubblewrap mount leaves behind: an empty file named like a slot.
+        let t = tempfile::tempdir().unwrap();
+        let r = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir_all(r.join(".bare/worktrees/00")).unwrap();
+        std::fs::create_dir_all(r.join("wt/00")).unwrap();
+        std::fs::write(r.join("wt/00/.git"), "gitdir: x").unwrap();
+        std::fs::write(r.join(".bare/worktrees/41"), "").unwrap();
+        std::fs::write(r.join("wt/41"), "").unwrap();
+        let p = |s: &str| format!("{}/{s}", r.display());
+        let rd = vec![p(".bare/worktrees/*/gitdir"), p("wt/*/.git")];
+        let wr = [r.join(".bare/worktrees/*")];
+        for existing_only in [true, false] {
+            let cfg = permission_profile_config(&ProfileSpec {
+                read_only: &rd,
+                deny: &[],
+                readable: &[],
+                writable: &wr,
+                network: false,
+                full_access: false,
+                existing_only,
+            });
+            let fs = &cfg["permissions"][PROFILE_NAME]["filesystem"];
+            assert_eq!(fs[p(".bare/worktrees/00")], "write", "{existing_only}");
+            assert_eq!(fs[p("wt/00/.git")], "read", "{existing_only}");
+            for k in [
+                ".bare/worktrees/41",
+                ".bare/worktrees/41/gitdir",
+                "wt/41/.git",
+            ] {
+                assert!(fs.get(p(k)).is_none(), "{k} listed ({existing_only})");
+            }
+        }
     }
 
     #[test]
