@@ -350,7 +350,7 @@ Typing a prefix narrows the source: `>` commands, `#` PRs, `@` people, `/` files
 | `space e` · `g f` | diff / PR files: toggle the file tree (remembered) · focus it (opening it first if hidden): `j` `k` move, `enter` jumps to the file, `esc` returns |
 | `ctrl-f` / `cmd-f` | in-app find bar in every open pane (web; works from text fields too with `cmd`, real `ctrl-f` stays "forward char" there): diff / PR files search the changes, the transcript, PR overview, Rules and Repos search the page text (smart-case, `.*` / `alt-r` regex; `enter` / `shift-enter`, then `n` `N` step; `/` refocuses; `esc` closes; leaving the view closes it). Text inside collapsed tool blocks is not searched. The TUI has no find yet |
 | `v` then `c` | select lines, comment (from the line cursor) |
-| `f` | freeze / unfreeze live diff updates (also automatic while a comment editor is open) |
+| `f` · `F` | freeze / unfreeze live diff updates: freezing pins the view to the latest turn's snapshot ("Frozen at turn N"; before the first turn, or in the commits view, it holds the live diff on screen instead), so a rebase or new edits don't move it. The freeze lasts across tab switches, not task switches. Also automatic while a comment editor is open · unfreeze to everything since the frozen turn (`turn:N → live`) |
 | `ctrl-enter` | send pending comments as steering |
 | `o` · `w` | open in Helix · open in web |
 | `space s` · `u` | snooze · toggle seen / unread |

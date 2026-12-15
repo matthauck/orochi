@@ -189,8 +189,8 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             }
             Ok(vec![Msg::Transcript { task, entries: all }])
         }
-        Effect::LoadDiff { task, mode } => {
-            let (from, to) = mode.refs();
+        Effect::LoadDiff { task, mode, pin } => {
+            let (from, to) = mode.refs_pinned(pin);
             let r: Result<DiffData, String> = match env
                 .client
                 .request(
@@ -234,6 +234,7 @@ async fn run(env: &Env, fx: Effect) -> anyhow::Result<Vec<Msg>> {
             Ok(vec![Msg::Diff {
                 task,
                 mode,
+                pin,
                 result: r,
             }])
         }

@@ -6,10 +6,10 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { api, closeFind, commentsFor, diffCacheKey, diffCache, diffCtl, diffNav, diffSel, errMsg, loadDiff, setDiffTree, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
+  import { api, closeFind, commentsFor, diffCacheKey, diffCache, diffCtl, diffFreeze, diffNav, diffSel, errMsg, loadDiff, setDiffTree, store, toast, toggleLayout, toggleShowResolved, ui } from '../lib/app.svelte';
   import { commentsByLine, displayEnd, type ViewSnapshot } from '../lib/comments';
   import {
-    anchorKey, cursorRows, fileSig, fileTree, groupBySince, headerAnchor, heldVersion, isHeaderAnchor, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed,
+    anchorKey, cursorRows, fileSig, fileTree, groupBySince, headerAnchor, heldVersion, isHeaderAnchor, isImmutable, isLive, isStale, navItems, parseAnchorKey, parseViewed, pinnedTurn, pinRefs,
     pickCommit, pickTurn, rangeKeys, rangeOf, reachHead, refsFor, sameLine, snapToRows, stepCursor, stepFile, stepFileBy, stepHead, sumStats, turnsShown, unviewedPlan, viewedFileAt, viewedKey,
     type LineAnchor, type ViewedMark,
   } from '../lib/diffmodel';
@@ -31,7 +31,7 @@
   let { task }: { task: TaskView } = $props();
   // Hidden unchanged lines come from the new side of the current view.
   const expand = (path: string, start: number, end: number) =>
-    api.fileLines(task.id, { path, rev: refsFor(ui.diff).to, start, end });
+    api.fileLines(task.id, { path, rev: refs.to, start, end });
 
   // Seed from the cache so a revisit renders on the first frame (the effect below revalidates).
   const seed = ((): DiffResponse | null => {
@@ -98,8 +98,8 @@
     const files = u.whole.files.filter((f) => !u.hidden.has(f.path)).map((f) => (!showFull[f.path] && u.inc.get(f.path)) || f);
     return { ...u.whole, files, stats: sumStats(files) };
   }
-  async function loadUnviewed(id: string, fresh: boolean, signal: AbortSignal): Promise<Uv> {
-    const whole = await loadDiff(id, 'base', 'live', fresh, signal);
+  async function loadUnviewed(id: string, to: string, fresh: boolean, signal: AbortSignal): Promise<Uv> {
+    const whole = await loadDiff(id, 'base', to, fresh, signal);
     const m = untrack(() => ({ ...marks }));
     const plan = unviewedPlan(whole.files, m);
     const since = new Map<string, number>();
@@ -108,7 +108,7 @@
       [...groupBySince(plan.changed)].map(async ([t, paths]) => {
         if (t === null) return;
         try {
-          const r = await api.diff(id, { from: `turn:${t}`, to: 'live', paths }, signal);
+          const r = await api.diff(id, { from: `turn:${t}`, to, paths }, signal);
           for (const f of r.files) if (paths.includes(f.path)) { inc.set(f.path, f); since.set(f.path, t); }
         } catch { /* snapshot gone: show those files in full */ }
       }),
@@ -125,26 +125,41 @@
   let commits = $state.raw<CommitsResponse | null>(null);
 
   // ---- fetching ----
-  const refs = $derived(refsFor(ui.diff));
+  /** The view picked (mode, turns); `refs` is what is fetched, which a freeze pins to a turn. */
+  const viewRefs = $derived(refsFor(ui.diff));
   const live = $derived(isLive(ui.diff));
   const liveVersion = $derived(live ? (store.diffVersion[task.id] ?? 0) : 0);
-  // Freeze: manual toggle, plus automatically while a comment editor is open so the commented lines can't move.
-  let frozen = $state(false);
+  // A new base branch (or the base commit it gives, e.g. after the agent rebases) changes every diff from `base`.
+  const liveBaseKey = $derived(`${task.base_branch ?? ''}|${task.base_commit ?? ''}`);
+  // Freeze (`f`): pins the view to the latest turn snapshot, so nothing moves until you unfreeze. A view that can't
+  // be pinned to a turn (no snapshot yet, commits) holds the live diff it loaded instead.
+  const pin = $derived(live && diffFreeze.pin?.task === task.id ? diffFreeze.pin : null);
+  const frozenTurn = $derived(pin ? pinnedTurn(viewRefs, pin.turn) : null);
+  const refs = $derived(pinRefs(viewRefs, frozenTurn));
+  // A comment editor also holds the live diff, so the commented lines can't move.
   const editing = $derived(!!diffSel.editor);
-  const hold = $derived(live && (frozen || editing));
+  const hold = $derived(live && editing && !pin);
   let heldAt = $state<number | null>(null);
+  let heldBase = $state<string | null>(null);
   $effect.pre(() => {
     heldAt = heldVersion(untrack(() => heldAt), hold, liveVersion);
+    heldBase = heldVersion(untrack(() => heldBase), hold, liveBaseKey);
   });
-  // The version the fetch effect follows: pinned while held, so version bumps neither refetch nor replace `data`.
-  const version = $derived(heldAt ?? liveVersion);
-  const stale = $derived(hold && isStale(heldAt, liveVersion));
-  $effect(() => {
-    task.id;
-    untrack(() => (frozen = false));
-  });
+  // The version and base the fetch effect follows: pinned while frozen or held, so a change neither refetches nor replaces `data`.
+  const version = $derived(pin?.version ?? heldAt ?? liveVersion);
+  const baseKey = $derived(pin?.base ?? heldBase ?? liveBaseKey);
+  const stale = $derived(
+    pin ? pin.version !== liveVersion || pin.base !== liveBaseKey : hold && (isStale(heldAt, liveVersion) || isStale(heldBase, liveBaseKey)),
+  );
   const toggleFreeze = () => {
-    if (live) frozen = !frozen;
+    if (!live) return;
+    diffFreeze.pin = pin ? null : { task: task.id, turn: task.turn_count || null, version: liveVersion, base: liveBaseKey };
+  };
+  /** Unfreeze to everything since the turn the freeze was pinned to: what the agent did while you read. */
+  const sinceFrozen = () => {
+    if (frozenTurn === null) return;
+    ui.diff = { ...ui.diff, mode: 'range', rangeFrom: frozenTurn, rangeTo: 0 };
+    diffFreeze.pin = null;
   };
   let reqSeq = 0;
   let wholeLoaded = false;
@@ -182,8 +197,6 @@
     version; // refetch on DiffChanged / turn_snapshotted while live
     retries;
     const id = task.id;
-    // A new base branch (or the base commit it gives) changes every diff from `base`.
-    const baseKey = `${task.base_branch ?? ''}|${task.base_commit ?? ''}`;
     const baseMoved = prevBase !== null && prevBase !== baseKey;
     prevBase = baseKey;
     // Dedupe: a re-run with the same request (e.g. ui.diff and the live version changing together) is a no-op.
@@ -219,7 +232,7 @@
     const changed = (prevVersion !== -1 && prevVersion !== version) || baseMoved;
     prevVersion = version;
     const load: Promise<DiffResponse> = unviewed
-      ? loadUnviewed(id, changed, ctl.signal).then((u) => {
+      ? loadUnviewed(id, to, changed, ctl.signal).then((u) => {
           if (my === reqSeq) uv = u;
           return compose(u);
         })
@@ -308,7 +321,8 @@
   }
 
   // Restore the saved position once per task + view, as soon as that view's diff is rendered.
-  const posKey = $derived(`${task.id}|${refs.from}|${refs.to}|${ui.diff.mode === 'unviewed'}`);
+  // The picked view, not the fetched refs: freezing keeps the scroll position.
+  const posKey = $derived(`${task.id}|${viewRefs.from}|${viewRefs.to}|${ui.diff.mode === 'unviewed'}`);
   let restoredKey = '';
   $effect(() => {
     const key = posKey;
@@ -668,6 +682,7 @@
     diffCtl.viewOf = () => view;
     diffCtl.unviewFile = unviewFile;
     diffCtl.freeze = toggleFreeze;
+    diffCtl.sinceFrozen = sinceFrozen;
     diffCtl.nextFile = () => fileStep(1);
     diffCtl.prevFile = () => fileStep(-1);
     diffCtl.nextHunk = () => hunkStep(1);
@@ -835,13 +850,15 @@
       <span class="loading late" role="status"><i class="spin"></i>Loading <button class="sm ghost" onclick={cancelLoad} title="Stop computing this diff">Cancel</button></span>
     {/if}
     {#if stale}
-      <span class="stale" role="status">Agent changed files ·
-        {#if editing}<span class="dim">refresh after commenting</span>{:else}<button class="link" onclick={() => (frozen = false)}>Refresh</button>{/if}</span>
+      <span class="stale" role="status">Agent changed files{frozenTurn !== null ? ` since turn ${frozenTurn}` : ''} ·
+        {#if editing}<span class="dim">refresh after commenting</span>{:else}{#if frozenTurn !== null}<button class="link" onclick={sinceFrozen} title="Unfreeze and show what changed since turn {frozenTurn} ({keyHint('diff.sinceFrozen')})">Show changes since turn {frozenTurn}</button> · {/if}<button class="link" onclick={toggleFreeze}>{pin ? 'Unfreeze' : 'Refresh'}</button>{/if}</span>
     {/if}
     {#if live && !task.done_at}
-      <button class="ghost" class:on={frozen || editing} aria-pressed={frozen || editing} disabled={editing} onclick={toggleFreeze} title={editing ? 'Frozen while a comment is open' : 'Freeze / unfreeze live updates (f)'}>{frozen || editing ? 'Frozen' : 'Freeze'} <kbd>f</kbd></button>
+      <button class="ghost" class:on={!!pin || editing} aria-pressed={!!pin || editing} disabled={editing} onclick={toggleFreeze}
+        title={editing ? 'Frozen while a comment is open' : frozenTurn !== null ? `Showing the snapshot of turn ${frozenTurn}: unfreeze for the live working tree (f)` : pin ? 'Unfreeze live updates (f)' : 'Freeze at the latest turn (f)'}
+        >{frozenTurn !== null ? `Frozen at turn ${frozenTurn}` : pin || editing ? 'Frozen' : 'Freeze'} <kbd>f</kbd></button>
     {/if}
-    {#if live && !task.done_at}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
+    {#if live && !task.done_at && !pin}<span class="livebadge" title="Updates on DiffChanged events"><i></i>live</span>{/if}
     {#if data}<span class="stats dim">{progress} <span class="a">+{data.stats.additions}</span> <span class="d">−{data.stats.deletions}</span></span>{/if}
     <button class="ghost" class:on={treeOn} onclick={toggleTree} title="Toggle file tree">Files <kbd class="hide-sm">{keyHint('diff.tree')}</kbd></button>
     <button class="ghost hide-sm" onclick={toggleLayout} title="Side-by-side / unified">{ui.layout === 'split' ? 'Split' : 'Unified'}</button>

@@ -119,6 +119,7 @@ pub fn default_bindings() -> Vec<Binding> {
         bs("v", "diff.select", Diff),
         bs("c", "diff.comment", Diff),
         bs("f", "diff.freeze", Diff),
+        bs("F", "diff.sinceFrozen", Diff),
         bs("esc", "diff.cancel", Select),
         bs("s", "comment.send", Comment),
         bs("e", "comment.edit", Comment),

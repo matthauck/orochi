@@ -248,9 +248,30 @@ export const sumStats = (files: DiffFile[]) => ({
  * Freeze: the live version a frozen diff holds. While `hold` (manual freeze or an open comment editor) the version
  * seen at freeze time sticks (`held ?? current`); once released it is `null` and the view follows the live version.
  */
-export const heldVersion = (held: number | null, hold: boolean, current: number): number | null => (hold ? (held ?? current) : null);
-/** Frozen view whose live version has moved on (the agent changed files since the freeze). */
-export const isStale = (held: number | null, current: number): boolean => held !== null && held !== current;
+export const heldVersion = <T>(held: T | null, hold: boolean, current: T): T | null => (hold ? (held ?? current) : null);
+/**
+ * Freeze pins a live view to the snapshot of turn `turn` (the latest one when `f` was pressed): `live` becomes
+ * `turn:<turn>`, so what is on screen is exactly that turn. Returns the turn the refs are pinned to, or null when
+ * they can't be: no snapshot yet, a view from HEAD (commits), or a range that starts at or after that turn.
+ * Unpinnable frozen views hold the live diff they loaded instead.
+ */
+export function pinnedTurn(r: { from: string; to: string }, turn: number | null): number | null {
+  if (turn === null || turn < 1 || r.to !== 'live' || r.from === 'head' || r.from.startsWith('commit:')) return null;
+  const from = r.from.startsWith('turn:') ? Number(r.from.slice(5)) : -1;
+  return from < turn ? turn : null;
+}
+export const pinRefs = (r: { from: string; to: string }, turn: number | null) => (turn === null ? r : { from: r.from, to: `turn:${turn}` });
+/** What a freeze holds, kept outside the diff view so it lasts across tab switches (cleared on leaving the task). */
+export interface DiffPin {
+  task: string;
+  /** Latest snapshotted turn when frozen; null = none yet. */
+  turn: number | null;
+  /** The live diff version and base when frozen: a change from either means the agent moved on. */
+  version: number;
+  base: string;
+}
+/** Frozen view whose live value has moved on (the agent changed files, or the base moved, since the freeze). */
+export const isStale = <T>(held: T | null, current: T): boolean => held !== null && held !== current;
 
 // ---------- M2: line cursor + range selection (pure) ----------
 

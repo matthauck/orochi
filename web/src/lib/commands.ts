@@ -3,7 +3,7 @@
 import { touchOnly } from './touch';
 import { stepTargets } from './comments';
 import {
-  api, cancelEditor, currentTask, openClaudeLogin, openCodexLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffNav, diffSel, discoverRepos, requestPruneWorktrees, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
+  api, cancelEditor, currentTask, openClaudeLogin, openCodexLogin, openKeyUnlock, openRules, openRepos, openForge, toggleGroupByRepo, reloadRules, reloadConfig, decide, deleteComment, diffCtl, diffFreeze, diffNav, diffSel, discoverRepos, requestPruneWorktrees, paneFindCtl, prFilesCtl, closeFind, openFind, editComment,
   findComment, commentsFor, jumpToComment, focusedAuthor, focusedCommentId, focusedPermissionId, interrupt, items, stopBackground, backgroundTask, openAgent, closeAgent, listedSubagents, setSubTreeAuto, setSubTreeDone, subTree, subTreeOpen, toggleSubTree, steerAllQueued, openPalette, openPr,
   openSnoozePicker, openTask, pendingComments, pollNow, prFor, prForTask, navigate, closePane, paneOpen, cursorItem, moveCursor, toggleSubtasks, setCursor, replyToComment, sendComments,
   sendPending, sendShellToComposer, killShell, archiveTask, requestDelete, targetTask, terminalAllowed, toggleShowArchived, toggleShowResolved, unarchiveTask, setCommentStatus, setListMode, setPrTable, toggleCursorSection, setShowSnoozed, setTab, snoozeTarget, startPrTask, openOrStartPrTask, workOnPr,
@@ -18,7 +18,7 @@ import { queuedOf } from './interrupt';
 import { foregroundCalls, runningBackgroundWork, subKindOf } from './subwork';
 import { lastFinishedRun, runningRuns } from './shell';
 import { reviewRequestActions } from './reviewrequest';
-import { isLive } from './diffmodel';
+import { isLive, pinnedTurn, refsFor } from './diffmodel';
 import { setTheme, toggleTheme } from './themestate.svelte';
 import { DEFAULT_BINDINGS, formatKeys, type Binding, type Scope } from './keymap';
 import { setTerm, type ListMode } from './lists';
@@ -80,6 +80,11 @@ function addRepoHere() {
 const inPrView = () => !!ui.prRef || (!!ui.taskId && ui.tab === 'pr');
 /** The work session of the PR open in the pane (what its WORK row links to). */
 const openPrWork = () => (ui.prRef ? workSessionOf(tasksForPr(prFor(ui.prRef), store.tasks)) : null);
+/** The turn the open task's diff is frozen at, or null (not frozen, or a view that can't pin to a turn). */
+const frozenTurnOf = () => {
+  const p = diffFreeze.pin;
+  return p && p.task === ui.taskId && isLive(ui.diff) ? pinnedTurn(refsFor(ui.diff), p.turn) : null;
+};
 const inDiff = () => !!ui.taskId && ui.tab === 'diff';
 /** A PR's Files changed tab is mounted (standalone PR page or a task's PR tab). */
 const inPrFiles = () => inPrView() && ui.prTab === 'files' && !!prFilesCtl.nextFile;
@@ -428,6 +433,7 @@ export const COMMANDS: Command[] = [
   { id: 'diff.unviewed', title: 'Diff: unviewed changes', category: 'Diff', when: hasTask, run: diffMode('unviewed') },
   { id: 'diff.commits', title: 'Diff: commits and uncommitted changes', category: 'Diff', when: hasTask, run: diffMode('commits') },
   { id: 'diff.freeze', title: 'Diff: freeze / unfreeze live updates', category: 'Diff', when: () => inDiff() && isLive(ui.diff) && !!diffCtl.freeze, run: () => diffCtl.freeze?.() },
+  { id: 'diff.sinceFrozen', title: 'Diff: unfreeze to the changes since the frozen turn', category: 'Diff', when: () => inDiff() && !!diffCtl.sinceFrozen && frozenTurnOf() !== null, run: () => diffCtl.sinceFrozen?.() },
   { id: 'diff.layout', title: 'Diff: toggle side-by-side / unified', category: 'Diff', run: toggleLayout },
   { id: 'diff.markSeen', title: 'Diff: mark as seen', category: 'Diff', when: hasTask, run: () => void api.markSeen(ui.taskId!).then(() => toast('Marked as seen')) },
 

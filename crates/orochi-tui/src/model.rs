@@ -116,6 +116,8 @@ pub enum DiffMode {
     Whole,
     Seen,
     Turn(u32),
+    /// Everything since turn `n`'s snapshot (`F` leaves a freeze at `n` for this).
+    Since(u32),
 }
 
 impl DiffMode {
@@ -124,6 +126,15 @@ impl DiffMode {
             DiffMode::Whole => ("base".into(), "live".into()),
             DiffMode::Seen => ("seen".into(), "live".into()),
             DiffMode::Turn(n) => (format!("turn:{}", n.saturating_sub(1)), format!("turn:{n}")),
+            DiffMode::Since(n) => (format!("turn:{n}"), "live".into()),
+        }
+    }
+    /// The refs to fetch: `live` becomes turn `pin`'s snapshot while a freeze pins the view (see [`DiffPane::pin`]).
+    pub fn refs_pinned(self, pin: Option<u32>) -> (String, String) {
+        let (from, to) = self.refs();
+        match pin {
+            Some(n) if to == "live" => (from, format!("turn:{n}")),
+            _ => (from, to),
         }
     }
     pub fn label(self) -> String {
@@ -131,6 +142,7 @@ impl DiffMode {
             DiffMode::Whole => "base → live".into(),
             DiffMode::Seen => "since I looked".into(),
             DiffMode::Turn(n) => format!("turn {n}"),
+            DiffMode::Since(n) => format!("since turn {n}"),
         }
     }
 }
@@ -158,6 +170,9 @@ pub struct DiffPane {
     pub jump: Option<String>,
     /// Freeze (`f`): live `DiffChanged` refreshes are held back so the lines don't move under the reader.
     pub frozen: bool,
+    /// The turn a freeze pinned the view to (the latest snapshot when frozen; `None` = none yet, so the
+    /// loaded live diff is held instead).
+    pub frozen_at: Option<u32>,
     /// A refresh was held back (frozen, or a line comment was being written).
     pub pending: bool,
 }
@@ -165,7 +180,20 @@ pub struct DiffPane {
 impl DiffPane {
     /// Live views (the only ones that change under the reader).
     pub fn is_live(&self) -> bool {
-        matches!(self.mode, DiffMode::Whole | DiffMode::Seen)
+        matches!(
+            self.mode,
+            DiffMode::Whole | DiffMode::Seen | DiffMode::Since(_)
+        )
+    }
+
+    /// The turn a frozen live view is pinned to: its snapshot stands in for `live`. `None` when not frozen, with
+    /// no snapshot yet, or for a since-turn view that starts at or after that turn (it would be empty).
+    pub fn pin(&self) -> Option<u32> {
+        let n = self.frozen_at.filter(|_| self.frozen && self.is_live())?;
+        match self.mode {
+            DiffMode::Since(from) if from >= n => None,
+            _ => Some(n),
+        }
     }
 
     /// The render on screen: `delta` for plain viewing, the built-in one (cursor, comments) otherwise.
@@ -223,6 +251,7 @@ impl TaskPane {
                 select: None,
                 jump: None,
                 frozen: false,
+                frozen_at: None,
                 pending: false,
             },
         }

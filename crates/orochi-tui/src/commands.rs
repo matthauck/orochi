@@ -201,6 +201,11 @@ pub static COMMANDS: &[Command] = &[
         "Diff",
     ),
     c(
+        "diff.sinceFrozen",
+        "Diff: unfreeze to the changes since the frozen turn",
+        "Diff",
+    ),
+    c(
         "diff.select",
         "Diff: select lines (j/k extends, then c)",
         "Comments",
@@ -352,6 +357,9 @@ pub fn enabled(m: &Model, id: &str) -> bool {
         "diff.freeze" => m
             .task_pane()
             .is_some_and(|p| p.tab == Tab::Diff && p.diff.is_live()),
+        "diff.sinceFrozen" => m
+            .task_pane()
+            .is_some_and(|p| p.tab == Tab::Diff && p.diff.pin().is_some()),
         "diff.select" | "diff.comment" | "comment.prev" | "comment.next" => diff_ready(m),
         "diff.cancel" => m.task_pane().is_some_and(|p| p.diff.cursor.is_some()),
         "comment.send" | "comment.edit" | "comment.delete" => m

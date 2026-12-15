@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  anchorKey, expandGap, fileTree, gapAt, gapLines, heldVersion, hiddenBefore, isStale, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
+  anchorKey, expandGap, fileTree, gapAt, gapLines, heldVersion, hiddenBefore, isStale, pinnedTurn, pinRefs, navItems, parseAnchorKey, rangeKeys, rangeOf, reachHead, refsFor, splitRows,
   cursorRows, headerAnchor, isHeaderAnchor, snapToRows, stepFile, stepCursor, stepHead, fileSig, groupBySince, isImmutable, isLive, parseViewed, pickCommit, pickTurn, sumStats, turnsShown, unviewedPlan, viewedFileAt, viewedKey,
 } from './diffmodel';
 import type { DiffFile } from './types';
@@ -115,6 +115,24 @@ describe('freeze helpers', () => {
     expect(isStale(null, 7)).toBe(false);
     expect(isStale(4, 4)).toBe(false);
     expect(isStale(4, 7)).toBe(true);
+  });
+  it('pins the base too, so a rebase during a freeze neither reloads nor goes unnoticed', () => {
+    expect(heldVersion(null, true, 'main|abc')).toBe('main|abc');
+    expect(heldVersion('main|abc', true, 'main|def')).toBe('main|abc');
+    expect(isStale('main|abc', 'main|def')).toBe(true);
+  });
+  it('pins live views to the turn frozen at', () => {
+    const whole = { from: 'base', to: 'live' };
+    expect(pinnedTurn(whole, 3)).toBe(3);
+    expect(pinRefs(whole, 3)).toEqual({ from: 'base', to: 'turn:3' });
+    expect(pinnedTurn({ from: 'turn:1', to: 'live' }, 3)).toBe(3);
+    expect(pinRefs(whole, null)).toBe(whole);
+  });
+  it('does not pin what a turn snapshot cannot stand in for', () => {
+    expect(pinnedTurn({ from: 'base', to: 'live' }, null)).toBeNull(); // no snapshot yet
+    expect(pinnedTurn({ from: 'head', to: 'live' }, 3)).toBeNull(); // uncommitted changes
+    expect(pinnedTurn({ from: 'turn:3', to: 'live' }, 3)).toBeNull(); // would be empty
+    expect(pinnedTurn({ from: 'turn:1', to: 'turn:2' }, 3)).toBeNull(); // not live
   });
 });
 

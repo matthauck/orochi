@@ -42,6 +42,8 @@ pub enum Msg {
     Diff {
         task: String,
         mode: DiffMode,
+        /// The turn a freeze pinned this fetch to ([`crate::model::DiffPane::pin`]).
+        pin: Option<u32>,
         result: Result<DiffData, String>,
     },
     DiffRendered {
@@ -114,6 +116,8 @@ pub enum Effect {
     LoadDiff {
         task: String,
         mode: DiffMode,
+        /// Fetch turn `pin`'s snapshot in place of `live` (a frozen view).
+        pin: Option<u32>,
     },
     RenderDelta {
         task: String,
@@ -328,12 +332,17 @@ pub fn update(m: &mut Model, msg: Msg) -> Vec<Effect> {
             let list = m.transcripts.entry(task).or_default();
             merge_entries(list, entries);
         }
-        Msg::Diff { task, mode, result } => {
+        Msg::Diff {
+            task,
+            mode,
+            pin,
+            result,
+        } => {
             let tc = m.tasks.get(&task).map_or(0, |t| t.turn_count);
             let (width, delta) = (m.detail_width(), m.opts.delta);
             let comments = m.comments.get(&task).map(Vec::as_slice).unwrap_or(&[]);
             if let Screen::Task(p) = &mut m.screen {
-                if p.id == task && p.diff.mode == mode {
+                if p.id == task && p.diff.mode == mode && p.diff.pin() == pin {
                     match result {
                         Ok(data) => {
                             let render = make_render(&data, comments, tc, width);
@@ -715,6 +724,7 @@ fn server_event(m: &mut Model, ev: Event, fx: &mut Vec<Effect>) {
                         fx.push(Effect::LoadDiff {
                             task: p.id.clone(),
                             mode: p.diff.mode,
+                            pin: p.diff.pin(),
                         });
                     }
                 }
@@ -1111,12 +1121,18 @@ fn load_diff(m: &mut Model, fx: &mut Vec<Effect>) {
         fx.push(Effect::LoadDiff {
             task: p.id.clone(),
             mode: p.diff.mode,
+            pin: p.diff.pin(),
         });
     }
 }
 
-/// `f`: freeze / unfreeze live updates. Unfreezing (or pressing `f` on a diff with held-back changes) loads them.
+/// `f`: freeze / unfreeze live updates. Freezing pins the view to the latest turn's snapshot (or, before the first
+/// one, holds the live diff on screen). Unfreezing (or pressing `f` on a diff with held-back changes) loads the latest.
 fn diff_freeze(m: &mut Model, fx: &mut Vec<Effect>) {
+    let turns = m
+        .task_pane()
+        .and_then(|p| m.tasks.get(&p.id))
+        .map_or(0, |t| t.turn_count);
     let Screen::Task(p) = &mut m.screen else {
         return;
     };
@@ -1125,21 +1141,38 @@ fn diff_freeze(m: &mut Model, fx: &mut Vec<Effect>) {
         return;
     }
     let refresh = if p.diff.frozen {
+        let pinned = p.diff.pin().is_some();
         p.diff.frozen = false;
-        p.diff.pending
+        p.diff.frozen_at = None;
+        p.diff.pending || pinned
     } else if p.diff.pending {
         true
     } else {
         p.diff.frozen = true;
-        false
+        p.diff.frozen_at = (turns > 0).then_some(turns);
+        p.diff.pin().is_some()
     };
     if refresh {
         p.diff.pending = false;
         fx.push(Effect::LoadDiff {
             task: p.id.clone(),
             mode: p.diff.mode,
+            pin: p.diff.pin(),
         });
     }
+}
+
+/// `F`: leave a freeze for everything since the turn it was pinned to (what the agent did while you read).
+fn diff_since_frozen(m: &mut Model, fx: &mut Vec<Effect>) {
+    let Some(n) = m.task_pane().and_then(|p| p.diff.pin()) else {
+        m.set_toast("not frozen at a turn", false);
+        return;
+    };
+    if let Screen::Task(p) = &mut m.screen {
+        p.diff.frozen = false;
+        p.diff.frozen_at = None;
+    }
+    set_diff_mode(m, DiffMode::Since(n), fx);
 }
 
 fn set_diff_mode(m: &mut Model, mode: DiffMode, fx: &mut Vec<Effect>) {
@@ -1914,6 +1947,7 @@ pub fn run_command(m: &mut Model, id: &str, fx: &mut Vec<Effect>) {
         "diff.prevHunk" => diff_jump(m, false, false),
         "diff.nextHunk" => diff_jump(m, false, true),
         "diff.freeze" => diff_freeze(m, fx),
+        "diff.sinceFrozen" => diff_since_frozen(m, fx),
         "diff.markSeen" => {
             if let Some(t) = task_id {
                 fx.push(Effect::MarkSeen(t));
@@ -4400,6 +4434,7 @@ pub(crate) mod tests {
             Msg::Diff {
                 task: "T1".into(),
                 mode: DiffMode::Whole,
+                pin: None,
                 result: Ok(data),
             },
         );
@@ -4460,6 +4495,7 @@ pub(crate) mod tests {
             Msg::Diff {
                 task: "T1".into(),
                 mode: DiffMode::Whole,
+                pin: None,
                 result: Ok(crate::diff::tests::sample()),
             },
         );
@@ -4532,17 +4568,80 @@ pub(crate) mod tests {
     fn frozen_diff_holds_refreshes_until_unfrozen() {
         let mut m = diff_model();
         assert!(reloads(&diff_changed(&mut m)));
-        press(&mut m, "f");
-        assert!(m.task_pane().unwrap().diff.frozen);
+        // Freezing pins the view to the latest turn's snapshot (the sample task has 2 turns).
+        let fx = press(&mut m, "f");
+        assert!(
+            matches!(
+                &fx[..],
+                [Effect::LoadDiff {
+                    mode: DiffMode::Whole,
+                    pin: Some(2),
+                    ..
+                }]
+            ),
+            "{fx:?}"
+        );
+        assert_eq!(
+            DiffMode::Whole.refs_pinned(Some(2)),
+            ("base".into(), "turn:2".into())
+        );
+        let d = &m.task_pane().unwrap().diff;
+        assert!(d.frozen && d.pin() == Some(2));
         assert!(!reloads(&diff_changed(&mut m)));
         assert!(m.task_pane().unwrap().diff.pending);
-        // Unfreezing loads the held-back change.
+        // A live answer that was in flight when freezing is dropped: only the pinned one lands.
+        let late = |pin| Msg::Diff {
+            task: "T1".into(),
+            mode: DiffMode::Whole,
+            pin,
+            result: Ok(crate::diff::tests::sample()),
+        };
+        update(&mut m, late(None));
+        assert!(m.task_pane().unwrap().diff.pending);
+        // Unfreezing loads the live diff.
         let fx = press(&mut m, "f");
-        assert!(reloads(&fx));
+        assert!(
+            matches!(&fx[..], [Effect::LoadDiff { pin: None, .. }]),
+            "{fx:?}"
+        );
         let d = &m.task_pane().unwrap().diff;
-        assert!(!d.frozen && !d.pending);
-        // Freezing with nothing pending does not load.
+        assert!(!d.frozen && !d.pending && d.pin().is_none());
+    }
+
+    #[test]
+    fn freeze_before_the_first_turn_holds_the_live_diff() {
+        let mut m = diff_model();
+        m.tasks.get_mut("T1").unwrap().turn_count = 0;
         assert!(!reloads(&press(&mut m, "f")));
+        let d = &m.task_pane().unwrap().diff;
+        assert!(d.frozen && d.pin().is_none());
+        assert!(!reloads(&diff_changed(&mut m)));
+        assert!(reloads(&press(&mut m, "f")));
+    }
+
+    #[test]
+    fn since_frozen_unfreezes_to_the_changes_after_the_pinned_turn() {
+        let mut m = diff_model();
+        press(&mut m, "f");
+        diff_changed(&mut m);
+        let fx = press(&mut m, "F");
+        assert!(
+            matches!(
+                &fx[..],
+                [Effect::LoadDiff {
+                    mode: DiffMode::Since(2),
+                    pin: None,
+                    ..
+                }]
+            ),
+            "{fx:?}"
+        );
+        assert_eq!(DiffMode::Since(2).refs(), ("turn:2".into(), "live".into()));
+        let d = &m.task_pane().unwrap().diff;
+        assert!(!d.frozen && d.is_live());
+        // Freezing there pins its live end to the latest turn, unless that would leave nothing.
+        press(&mut m, "f");
+        assert_eq!(m.task_pane().unwrap().diff.pin(), None);
     }
 
     #[test]
@@ -4786,6 +4885,7 @@ pub(crate) mod tests {
             Msg::Diff {
                 task: "T1".into(),
                 mode: DiffMode::Turn(1),
+                pin: None,
                 result: Ok(d),
             },
         );
@@ -5008,6 +5108,7 @@ pub(crate) mod tests {
             Msg::Diff {
                 task: "T1".into(),
                 mode: DiffMode::Whole,
+                pin: None,
                 result: Ok(crate::diff::tests::sample()),
             },
         );
