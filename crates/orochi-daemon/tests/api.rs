@@ -4395,6 +4395,85 @@ async fn a_parent_task_gets_a_hint_when_a_subtask_stops() {
     );
 }
 
+/// A subtask whose turn ends with a background job still running has not stopped: the job wakes
+/// it again, and only the end of that later turn hints the parent.
+#[tokio::test]
+async fn no_subtask_hint_while_its_background_job_runs() {
+    use orochi_core::{SubWorkEvent as W, SubWorkKind, SubWorkStatus, Usage};
+    let end = || HarnessEvent::TurnEnd {
+        stop_reason: "end_turn".into(),
+        usage: Usage::default(),
+    };
+    let plain = || vec![HarnessEvent::AssistantText { delta: "ok".into() }, end()];
+    let bg = vec![
+        HarnessEvent::ToolUse {
+            id: "toolu_bg".into(),
+            name: "Bash".into(),
+            input: json!({"command": "make", "run_in_background": true}),
+            parent: None,
+        },
+        HarnessEvent::SubWork(W::Started {
+            id: "toolu_bg".into(),
+            kind: SubWorkKind::Background,
+            label: "make".into(),
+            detail: Some("make".into()),
+            backgrounded: true,
+        }),
+        HarnessEvent::ToolResult {
+            id: "toolu_bg".into(),
+            ok: true,
+            summary: "Command running in background".into(),
+            parent: None,
+        },
+        end(),
+    ];
+    // Parent's first turn, child's first turn, then the child's turn that leaves a job running.
+    let e = setup_with(FakeHarness::scripted(vec![plain(), plain(), bg]), 2).await;
+    let repo = e.add_repo().await;
+    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
+    let parent = e.new_task(&rid, "parent").await;
+    let parent = parent["id"].as_str().unwrap().to_string();
+    e.wait_turns(&parent, 1).await;
+    let child = e.new_task(&rid, "child").await;
+    let child = child["id"].as_str().unwrap().to_string();
+    e.wait_turns(&child, 1).await;
+    patch_task(&e, &child, json!({"parent_id": parent})).await;
+    let say = |text: &'static str| {
+        let (e, child) = (&e, child.clone());
+        async move {
+            let (st, v) = e
+                .post(
+                    &format!("/api/tasks/{child}/messages"),
+                    json!({"text": text}),
+                )
+                .await;
+            assert_eq!(st, 202, "{v}");
+        }
+    };
+
+    say("start the build").await;
+    e.wait_turns(&child, 2).await;
+    // The job ends and wakes the child: that turn's end is the one the parent hears about.
+    e.fake.emit(HarnessEvent::SubWork(W::Ended {
+        id: "toolu_bg".into(),
+        status: SubWorkStatus::Done,
+    }));
+    wait_for("the job to end", || async {
+        e.task(&child).await["activity"]["background"][0]["status"] == "done"
+    })
+    .await;
+    say("the build finished").await;
+    e.wait_turns(&child, 3).await;
+    wait_for("hint kept", || async {
+        e.state.parent_hints_for_test(&TaskId(parent.clone())).await >= 1
+    })
+    .await;
+    assert_eq!(
+        e.state.parent_hints_for_test(&TaskId(parent.clone())).await,
+        1
+    );
+}
+
 async fn patch_task(e: &Env, id: &str, body: Value) -> (u16, Value) {
     e.req("PATCH", &format!("/api/tasks/{id}"), Some(body))
         .await
