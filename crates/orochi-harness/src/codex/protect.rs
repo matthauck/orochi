@@ -302,7 +302,7 @@ pub fn preallowed_orochi_tools() -> impl Iterator<Item = &'static str> {
 
 /// The `mcp_servers.orochi` entry: `orochi mcp-approve` for this session. The tools of
 /// [`PREALLOWED_TOOLS`] never prompt; every other tool asks (`spawn_task`, `message_task`,
-/// `set_repo_rules`), which reaches the daemon as a permission request like claude's. The
+/// `archive_task`, `set_repo_rules`), which reaches the daemon as a permission request like claude's. The
 /// `approve` tool is claude's permission hook and means nothing here.
 pub fn orochi_mcp_server(
     orochi_binary: &Path,
@@ -653,7 +653,12 @@ mod tests {
             let name = t.strip_prefix("mcp__orochi__").unwrap();
             assert_eq!(v["tools"][name]["approval_mode"], "approve", "{name}");
         }
-        for asks in ["spawn_task", "message_task", "set_repo_rules"] {
+        for asks in [
+            "spawn_task",
+            "message_task",
+            "archive_task",
+            "set_repo_rules",
+        ] {
             assert!(v["tools"].get(asks).is_none(), "{asks} must prompt");
         }
         assert_eq!(v["disabled_tools"], json!(["approve"]));

@@ -274,17 +274,17 @@ fn spawn_task_model_descriptions(models: Option<&Value>) -> (String, String, Vec
     (model, effort, efforts)
 }
 
-/// MCP tool name for archiving another task (pre-allowed in Claude: the daemon asks the user
-/// itself, in every permission mode, unless the task's PR is merged).
+/// MCP tool name for archiving another task (not pre-allowed: the permission mode decides; with
+/// `force` the daemon asks the user itself too).
 pub const ARCHIVE_TASK_TOOL: &str = "archive_task";
 
 fn archive_task_schema() -> Value {
     json!({
         "name": ARCHIVE_TASK_TOOL,
-        "description": "Archive another orochi task of this repository: stops its agent, frees its worktree and hides it (the user can unarchive). Only for a task you started with spawn_task whose work is merged or no longer needed, or when the user asks; never your own. The user approves each archive, except of a task whose PR is merged (nothing is lost then). Refused when its worktree has uncommitted or unpushed work; `force: true` discards that work for good, so use it only when the user said the work can go. `children: true` archives the tasks grouped under it too (all or nothing).",
+        "description": "Archive another orochi task of this repository: stops its agent, frees its worktree and hides it (the user can unarchive). Only for a task you started with spawn_task whose work is merged or no longer needed, or when the user asks; never your own. Nothing is lost: the branch is kept and the user can unarchive. Refused when its worktree has uncommitted or unpushed work; `force: true` discards that work for good, so use it only when the user said the work can go. `children: true` archives the tasks grouped under it too (all or nothing).",
         "inputSchema": {"type": "object", "properties": {
             "task_id": {"type": "string", "description": "The task's id (as spawn_task returned it)"},
-            "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (asks the user; default false)"},
+            "force": {"type": "boolean", "description": "Discard unsaved work in its worktree (always asks the user; default false)"},
             "children": {"type": "boolean", "description": "Archive the tasks grouped under it too (default false)"}
         }, "required": ["task_id"]}
     })
@@ -1868,11 +1868,10 @@ mod tests {
         assert!(allowed.contains(&"mcp__orochi__comment_reply"));
         // `approve` itself must never be on the allowlist.
         assert!(!allowed.contains(&"mcp__orochi__approve"));
-        // Starting a task goes through Claude's permission flow; archiving is asked by the
-        // daemon under names the pre-allow does not cover.
+        // Starting and archiving tasks go through the permission mode; a forced archive is
+        // asked by the daemon under a name the pre-allow does not cover.
         assert!(!allowed.contains(&"mcp__orochi__spawn_task"));
-        assert!(allowed.contains(&"mcp__orochi__archive_task"));
-        assert!(!allowed.contains(&crate::agent_tasks::ARCHIVE_PERMISSION));
+        assert!(!allowed.contains(&"mcp__orochi__archive_task"));
         assert!(!allowed.contains(&crate::agent_tasks::FORCE_ARCHIVE_PERMISSION));
     }
 

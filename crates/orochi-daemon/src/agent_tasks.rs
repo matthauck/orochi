@@ -5,13 +5,12 @@
 //! more permissive than itself; the tool is not pre-allowed, so each call asks the user.
 //!
 //! `archive_task` (MCP tool, `POST /internal/archive-task`): an agent archives another task of
-//! its repo (for instance one it spawned and is finished with). The daemon asks the user before
-//! the archive ([`ARCHIVE_PERMISSION`]), so no permission mode (not even `auto`'s classifier)
-//! can skip it; the MCP tool is pre-allowed in Claude so that this is the only prompt. A task
-//! (and every task under it, with `children`) whose PR is merged is archived without asking:
-//! nothing is lost, and the user can unarchive it. A plain
-//! archive refuses a task with unsaved work up front; `force` discards that work and asks under
-//! a name of its own ([`FORCE_ARCHIVE_PERMISSION`]).
+//! its repo (for instance one it spawned and is finished with). The MCP tool is not
+//! pre-allowed, so the session's permission mode decides a plain archive like any other tool
+//! call (`auto`'s classifier, else a prompt): a plain archive loses nothing (unsaved work is
+//! refused up front, the branch is kept, and the user can unarchive). `force` discards unsaved
+//! work, so the daemon then asks the user itself, whatever the mode, under a name of its own
+//! ([`FORCE_ARCHIVE_PERMISSION`]).
 //!
 //! `list_tasks` (MCP tool, `POST /internal/list-tasks`) and `message_task` (`POST
 //! /internal/message-task`) let agents find and talk to each other without the user relaying:
@@ -27,7 +26,7 @@ use crate::state::AppState;
 use crate::tasks::CreateTask;
 use crate::TaskSettingsInput;
 use orochi_core::transcript::SystemLevel;
-use orochi_core::{Decision, Repo, SessionId, Task, TaskId, TaskKind, TaskStatus};
+use orochi_core::{Decision, Repo, SessionId, Task, TaskId, TaskKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -196,13 +195,8 @@ fn repo_label(r: &Repo) -> String {
     r.full_name.clone().unwrap_or_else(|| r.name.clone())
 }
 
-/// The tool name the daemon asks permission under for an `archive_task` call. It differs from
-/// the MCP tool's own (pre-allowed) name `mcp__orochi__archive_task`, so the pre-allow never
-/// answers it.
-pub const ARCHIVE_PERMISSION: &str = "archive_task";
-
-/// The same for a forced archive: a name of its own, so the prompt (and the
-/// audit entry) says it discards work, unlike a plain archive.
+/// The tool name the daemon asks permission under for a forced `archive_task` call: a name of
+/// its own, so the prompt says it discards work, and no classifier or pre-allow answers it.
 pub const FORCE_ARCHIVE_PERMISSION: &str = "archive_task (force: discard unsaved work)";
 
 #[derive(Debug, Deserialize)]
@@ -283,36 +277,25 @@ impl AppState {
                 )),
                 e => e,
             })?;
-        // The user's call, whatever the permission mode (the MCP tool is pre-allowed in Claude
-        // so that this is the one prompt, and `auto`'s classifier cannot skip it). Except when
-        // every task in it has its PR merged: nothing is lost then (unsaved work was refused
-        // above, and an unarchive brings it all back), so there is nothing to ask.
-        let merged = !req.force && self.all_merged(&all).await?;
-        let (tool, what) = if req.force {
-            (
-                FORCE_ARCHIVE_PERMISSION,
-                "discarding the task's unsaved work",
-            )
-        } else {
-            (ARCHIVE_PERMISSION, "archiving the task")
-        };
-        if !merged {
+        // Discarding work is the user's call, whatever the permission mode (`auto`'s classifier
+        // only judged the tool call). A plain archive was already decided by that mode.
+        if req.force {
             let res = self
                 .request_permission(
                     &session_id,
-                    tool,
+                    FORCE_ARCHIVE_PERMISSION,
                     None,
                     json!({
                         "task_id": id,
                         "title": target.title,
-                        "force": req.force,
+                        "force": true,
                         "children": kids.iter().map(|t| &t.title).collect::<Vec<_>>(),
                     }),
                 )
                 .await?;
             if res.decision != Decision::Allow {
                 return Err(ApiError::Forbidden(format!(
-                    "the user did not allow {what}{}",
+                    "the user did not allow discarding the task's unsaved work{}",
                     res.message.map(|m| format!(": {m}")).unwrap_or_default()
                 )));
             }
@@ -346,7 +329,7 @@ impl AppState {
         self.audit(
             "task_archived_by_agent",
             Some(id.as_str()),
-            json!({"by_task": caller.id, "force": req.force, "children": kids.len(), "asked": !merged}),
+            json!({"by_task": caller.id, "force": req.force, "children": kids.len(), "asked": req.force}),
         )
         .await;
         let and_kids = match kids.len() {
@@ -361,25 +344,6 @@ impl AppState {
             "children_archived": kids.iter().map(|t| &t.id).collect::<Vec<_>>(),
             "message": format!("Archived task {:?}{and_kids}. The user can unarchive them.", target.title),
         }))
-    }
-}
-
-impl AppState {
-    /// Whether every one of `tasks` has its PR merged and nothing going on (status `merged`, or
-    /// `done` with a merged PR): archiving those loses nothing, so an agent's `archive_task`
-    /// does not ask.
-    async fn all_merged(&self, tasks: &[&Task]) -> ApiResult<bool> {
-        for t in tasks {
-            let ok = match self.store.get_task_view(&t.id).await?.status {
-                TaskStatus::Merged => true,
-                TaskStatus::Done => self.task_pr_merged(t).await,
-                _ => false,
-            };
-            if !ok {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
 }
 
