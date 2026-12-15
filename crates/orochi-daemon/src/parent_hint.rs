@@ -8,7 +8,9 @@
 //!   next message, so an idle parent spends no turn on it. Kept in the store, so a daemon
 //!   restart does not lose it.
 //!
-//! Nothing is sent to a parent that is done or archived, or that never had a session.
+//! Nothing is sent to a parent that is done or archived, or that never had a session, nor while
+//! the subtask still runs a subagent or background job: its turn ended, but the job wakes it
+//! again when it finishes, and the hint goes at the end of that turn.
 
 use crate::state::AppState;
 use orochi_core::{AgentState, AgentStatus, Notice, TaskId};
@@ -35,6 +37,10 @@ impl AppState {
         let Some(pid) = view.task.parent_id.clone() else {
             return;
         };
+        // Still at work in the background: not stopped yet.
+        if self.store.with_subwork(child, |t| t.any_running()) {
+            return;
+        }
         let Ok(parent) = self.store.get_task_view(&pid).await else {
             return;
         };
