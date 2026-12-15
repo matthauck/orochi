@@ -650,13 +650,10 @@
   .disc:hover { color: var(--accent); background: var(--ctl); }
   .disc svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--ease); }
   .disc.on svg { transform: rotate(90deg); }
-  /* Subtask fold: a chevron in a rounded square on the title line, in a wider gutter (the
-     subagent disclosure lines up under it); accented while the subtasks are folded away. */
-  .rw:has(> .disc.fold) .row { padding-left: 26px; }
-  .rw.child:has(> .disc.fold) .row { padding-left: calc(26px + var(--depth) * 14px); }
-  .rw:has(> .disc.fold) .disc { left: 4px; width: 18px; border-radius: var(--r-sm); }
-  .rw.child:has(> .disc.fold) .disc { left: calc(4px + var(--depth) * 14px); }
-  .disc.fold { top: 8px; height: 18px; color: var(--fg-dim); }
+  /* Subtask fold: a chevron in a rounded square on the title line, in the row's own gutter
+     (the subagent disclosure lines up under it), so a parent's title stays in line with its
+     siblings' rather than indented like a subtask's; accented while the subtasks are folded away. */
+  .disc.fold { top: 8px; height: 18px; border-radius: var(--r-sm); color: var(--fg-dim); }
   .disc.fold svg { width: 14px; height: 14px; stroke-width: 2; transform: rotate(-90deg); }
   .disc.fold.on svg { transform: none; }
   .disc.fold:not(.on) { color: var(--accent); background: var(--accent-soft); }
