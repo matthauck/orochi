@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   effortsFor,
-  FULL_CAPS, can, capsForModel, capsOf, chipModels, groupByVendor, modelTitle, modelVendor, resolveModel, harnessFor, modeAllowed, modelChoicesFor, modelSuggestions, nextMode, pickerModels, vendorLock, vendorOf,
+  FULL_CAPS, can, capsForModel, capsOf, chipModels, groupByVendor, modelTitle, modelVendor, resolveModel, vendorDefaultModel, harnessFor, modeAllowed, modelChoicesFor, modelSuggestions, nextMode, pickerModels, vendorLock, vendorOf,
 } from './capabilities';
 import { FALLBACK_OPTIONS, type Options } from './taskSettings';
 import { CLAUDE_CAPS, CODEX_CAPS, MOCK_OPTIONS } from './mocksettings';
@@ -91,7 +91,7 @@ describe('family aliases', () => {
       { id: 'haiku', label: 'Haiku', vendor: 'anthropic' },
       { id: 'gpt-6-luna', label: 'GPT-6-Luna', vendor: 'open_ai', description: 'Fast.' },
       { id: 'gpt-5.6-luna', label: 'GPT-5.6-Luna', vendor: 'open_ai' },
-      { id: 'gpt-6', label: 'GPT-6', vendor: 'open_ai' },
+      { id: 'gpt-6', label: 'GPT-6', vendor: 'open_ai', is_default: true },
       { id: 'luna', label: 'Luna', vendor: 'open_ai', alias_of: 'gpt-6-luna', description: 'Fast.' },
     ],
   };
@@ -105,6 +105,12 @@ describe('family aliases', () => {
   it('chips show one vendor: aliases first, versioned family members left out', () => {
     expect(chipModels(luna, 'open_ai').map((c) => c.value)).toEqual(['luna', 'gpt-6']);
     expect(chipModels(luna, 'anthropic').map((c) => c.value)).toEqual(['opus', 'haiku']);
+  });
+  it("switching vendor picks the backend's default, by its alias when one names it", () => {
+    expect(vendorDefaultModel(luna, 'open_ai')).toBe('gpt-6');
+    const lunaDefault: Options = { ...luna, models: luna.models!.map((m) => ({ ...m, is_default: m.id === 'gpt-6-luna' })) };
+    expect(vendorDefaultModel(lunaDefault, 'open_ai')).toBe('luna');
+    expect(vendorDefaultModel(luna, 'anthropic')).toBeNull();
   });
   it('titles say what a model is for and what an alias stands for', () => {
     expect(modelTitle(luna, 'luna')).toBe('luna → gpt-6-luna: Fast.');

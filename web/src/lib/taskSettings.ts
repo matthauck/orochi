@@ -31,6 +31,10 @@ export interface ModelInfo {
   description?: string;
   /** On a family alias (`luna`): the model it stands for now, the family's newest. */
   alias_of?: string;
+  /** The backend's own default model for its vendor (codex reports one). */
+  is_default?: boolean;
+  /** The effort the backend uses for this model when none is set (codex reports one). */
+  default_effort?: string;
 }
 export interface HarnessCapabilities {
   rewind: boolean;
@@ -93,18 +97,31 @@ export function defaultsFor(opts: Options, kind: string): EffectiveSettings | nu
   return opts.defaults[kind] ?? opts.defaults['work'] ?? null;
 }
 
+/** The backend a setting applies to, so "no value" can name its own default: its vendor and the model it runs. */
+export interface Backend {
+  vendor: Vendor;
+  model?: string | null;
+}
+
+/** What "no value" means on `b` ("Claude Code default" when unknown): Codex's own default, with the model's effort when it says. */
+export function backendDefault(f: SettingField, opts: Options, b?: Backend | null): string {
+  if (b?.vendor !== 'open_ai') return 'Claude Code default';
+  const ml = (b.model ?? '').trim().toLowerCase();
+  const effort = f === 'effort' && ml ? opts.models?.find((m) => m.id.toLowerCase() === ml)?.default_effort : undefined;
+  return effort ? `${effort}, Codex default` : 'Codex default';
+}
+
 /** Display text of a raw value. */
-export function valueLabel(f: SettingField, value: string | null, opts: Options): string {
-  if (value == null) return "Claude Code default";
+export function valueLabel(f: SettingField, value: string | null, opts: Options, b?: Backend | null): string {
+  if (value == null) return backendDefault(f, opts, b);
   if (f === 'permission_mode') return opts.permission_modes.find((m) => m.id === value)?.label ?? value;
   return value;
 }
 
 /** "Default (sonnet)" / "Default (Claude Code default)" for the option that clears the override. */
-export function defaultLabel(f: SettingField, opts: Options, kind: string): string {
+export function defaultLabel(f: SettingField, opts: Options, kind: string, b?: Backend | null): string {
   const d = defaultsFor(opts, kind)?.[f];
-  if (!d) return "Default (Claude Code default)";
-  return `Default (${valueLabel(f, d.value, opts)})`;
+  return `Default (${valueLabel(f, d?.value ?? null, opts, b)})`;
 }
 
 export function modeRisk(id: string | null | undefined, opts: Options): ModeRisk {
@@ -134,8 +151,12 @@ export function chipText(f: SettingField, r: Resolved, opts: Options): string {
   return v.toLowerCase();
 }
 
-export function chipTitle(f: SettingField, r: Resolved): string {
-  return `${FIELD_NAME[f]}: ${r.value ?? "Claude Code default"} (${SOURCE_LABEL[r.source]}) — click to change`;
+export function chipTitle(f: SettingField, r: Resolved, opts?: Options, b?: Backend | null): string {
+  const v = r.value ?? (opts ? backendDefault(f, opts, b) : 'Claude Code default');
+  const src = r.source === 'default' && b?.vendor === 'open_ai'
+    ? 'not set in orochi; Codex uses its own default (your ~/.codex config or the model\'s)'
+    : SOURCE_LABEL[r.source];
+  return `${FIELD_NAME[f]}: ${v} (${src}) — click to change`;
 }
 
 /** Models matching what is typed: suggestions first, then free text as its own entry. */
@@ -170,10 +191,10 @@ export function patchBody(f: SettingField, value: string | null): Record<string,
 }
 
 /** Choices for a picker: the "Default (...)" entry first, then the allowed values. */
-export function choicesFor(f: Exclude<SettingField, 'model'>, opts: Options, kind: string): Array<{
+export function choicesFor(f: Exclude<SettingField, 'model'>, opts: Options, kind: string, b?: Backend | null): Array<{
   value: string | null; label: string; hint: string; risk: ModeRisk; enabled: boolean;
 }> {
-  const def = { value: null, label: defaultLabel(f, opts, kind), hint: 'use the configured default', risk: 'normal' as ModeRisk, enabled: true };
+  const def = { value: null, label: defaultLabel(f, opts, kind, b), hint: 'use the configured default', risk: 'normal' as ModeRisk, enabled: true };
   if (f === 'effort') {
     return [def, ...opts.efforts.map((e) => ({ value: e, label: e, hint: '', risk: 'normal' as ModeRisk, enabled: true }))];
   }

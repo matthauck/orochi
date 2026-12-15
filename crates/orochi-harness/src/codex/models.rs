@@ -21,6 +21,8 @@ pub struct CodexModel {
     pub is_default: bool,
     /// Reasoning efforts the model supports, lowest first.
     pub efforts: Vec<String>,
+    /// The effort Codex uses when none is set (`defaultReasoningEffort`; may be empty).
+    pub default_effort: String,
 }
 
 /// The models Codex offers, from a throwaway app-server (`initialize`, `model/list`, exit).
@@ -145,6 +147,10 @@ fn model_of(m: &Value) -> Option<CodexModel> {
             .flatten()
             .filter_map(|e| e["reasoningEffort"].as_str().map(String::from))
             .collect(),
+        default_effort: m["defaultReasoningEffort"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
     })
 }
 
@@ -156,7 +162,7 @@ mod tests {
     fn model_of_reads_a_list_entry() {
         let m = model_of(&json!({
             "id": "a", "model": "gpt-x", "displayName": "GPT-X", "hidden": true,
-            "description": "Fast model.",
+            "description": "Fast model.", "defaultReasoningEffort": "high",
             "isDefault": false,
             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}],
         }))
@@ -166,6 +172,7 @@ mod tests {
         assert_eq!(m.description, "Fast model.");
         assert!(m.hidden && !m.is_default);
         assert_eq!(m.efforts, ["low", "high"]);
+        assert_eq!(m.default_effort, "high");
         assert!(model_of(&json!({"displayName": "no id"})).is_none());
     }
 }

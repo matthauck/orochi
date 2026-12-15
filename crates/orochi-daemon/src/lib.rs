@@ -607,7 +607,9 @@ fn catalog_models(models: &[orochi_harness::codex::CodexModel]) -> Vec<orochi_co
                 &m.display_name
             };
             let info = orochi_core::ModelInfo::new(&m.id, label, orochi_core::Vendor::OpenAi)
-                .with_description(&m.description);
+                .with_description(&m.description)
+                .with_default(m.is_default)
+                .with_default_effort(&m.default_effort);
             if m.efforts.is_empty() {
                 info
             } else {
@@ -815,6 +817,11 @@ mod codex_tests {
             hidden,
             is_default,
             efforts: vec![],
+            default_effort: if is_default {
+                "medium".into()
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -830,6 +837,9 @@ mod codex_tests {
         assert_eq!(list[0].label, "d");
         assert_eq!(list[1].label, "A");
         assert_eq!(list[1].description.as_deref(), Some("A model"));
+        assert!(list[0].is_default && !list[1].is_default);
+        assert_eq!(list[0].default_effort.as_deref(), Some("medium"));
+        assert!(list[1].default_effort.is_none());
         assert!(list.iter().all(|m| m.vendor == orochi_core::Vendor::OpenAi));
     }
 

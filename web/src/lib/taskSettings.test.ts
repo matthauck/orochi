@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AUTO_NOTE, FALLBACK_OPTIONS, chipText, choicesFor, createFields, defaultLabel, effectiveOf, modeRisk, modelChoices, patchBody,
+  AUTO_NOTE, FALLBACK_OPTIONS, backendDefault, chipText, chipTitle, choicesFor, createFields, defaultLabel, effectiveOf, modeRisk, modelChoices, patchBody,
   type Options,
 } from './taskSettings';
 
@@ -30,6 +30,34 @@ describe('default labels', () => {
   it('falls back to work defaults, and to claude when nothing is known', () => {
     expect(defaultLabel('model', opts, 'scratch')).toBe('Default (sonnet)');
     expect(defaultLabel('model', FALLBACK_OPTIONS, 'work')).toBe("Default (Claude Code default)");
+  });
+});
+
+describe('backend defaults', () => {
+  const withAstra: Options = {
+    ...opts,
+    models: [
+      { id: 'gpt-6-astra', label: 'GPT-6-Astra', vendor: 'open_ai', default_effort: 'high' },
+      { id: 'astra', label: 'Astra', vendor: 'open_ai', alias_of: 'gpt-6-astra', default_effort: 'high' },
+      { id: 'gpt-6', label: 'GPT-6', vendor: 'open_ai' },
+    ],
+  };
+  const codex = (model: string | null) => ({ vendor: 'open_ai' as const, model });
+  it("a Codex task's unset effort is the model's own default, not Claude Code's", () => {
+    expect(defaultLabel('effort', withAstra, 'work', codex('gpt-6-astra'))).toBe('Default (high, Codex default)');
+    expect(defaultLabel('effort', withAstra, 'work', codex('Astra'))).toBe('Default (high, Codex default)');
+    expect(defaultLabel('effort', withAstra, 'work', codex('gpt-6'))).toBe('Default (Codex default)');
+    expect(backendDefault('model', withAstra, codex(null))).toBe('Codex default');
+    expect(choicesFor('effort', withAstra, 'work', codex('gpt-6-astra'))[0].label).toBe('Default (high, Codex default)');
+  });
+  it('a configured default still wins, and claude stays the fallback', () => {
+    expect(defaultLabel('effort', opts, 'review', codex('gpt-6-astra'))).toBe('Default (low)');
+    expect(defaultLabel('effort', withAstra, 'work', { vendor: 'anthropic', model: 'opus' })).toBe('Default (Claude Code default)');
+  });
+  it('the chip title names the backend that picks', () => {
+    const r = { value: null, source: 'default' as const };
+    expect(chipTitle('effort', r, withAstra, codex('gpt-6-astra'))).toContain('high, Codex default (not set in orochi; Codex uses');
+    expect(chipTitle('effort', r)).toContain('Claude Code default (not set in orochi; claude uses');
   });
 });
 

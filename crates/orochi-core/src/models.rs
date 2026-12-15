@@ -30,6 +30,13 @@ pub struct ModelInfo {
     /// Set on a family alias (`luna`): the model it stands for now, the family's newest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_of: Option<String>,
+    /// The backend's own default model for its vendor (codex: `model/list`'s `isDefault`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
+    /// The effort the backend uses for this model when none is set, when it says (codex:
+    /// `defaultReasoningEffort`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
 }
 
 impl ModelInfo {
@@ -41,7 +48,20 @@ impl ModelInfo {
             efforts: None,
             description: None,
             alias_of: None,
+            is_default: false,
+            default_effort: None,
         }
+    }
+
+    pub fn with_default_effort(mut self, effort: &str) -> Self {
+        let e = effort.trim();
+        self.default_effort = (!e.is_empty()).then(|| e.to_string());
+        self
+    }
+
+    pub fn with_default(mut self, is_default: bool) -> Self {
+        self.is_default = is_default;
+        self
     }
 
     pub fn with_description(mut self, description: &str) -> Self {
@@ -133,6 +153,8 @@ fn family_aliases(models: &[ModelInfo]) -> Vec<ModelInfo> {
                 efforts: m.efforts.clone(),
                 description: m.description.clone(),
                 alias_of: Some(m.id.clone()),
+                is_default: false,
+                default_effort: m.default_effort.clone(),
             }
         })
         .collect()
@@ -269,6 +291,7 @@ mod tests {
         let m = |id: &str, d: &str| {
             ModelInfo::new(id, &id.to_uppercase(), Vendor::OpenAi)
                 .with_efforts(&["low", "high"])
+                .with_default_effort("high")
                 .with_description(d)
         };
         c.set_dynamic(
@@ -291,6 +314,7 @@ mod tests {
         assert_eq!(luna.description.as_deref(), Some("fast"));
         assert_eq!(luna.label, "Luna");
         assert_eq!(c.efforts_for("luna").unwrap(), ["low", "high"]);
+        assert_eq!(luna.default_effort.as_deref(), Some("high"));
         assert!(list.iter().all(|m| m.id != "gpt"));
         // Claude models carry their own descriptions.
         assert!(list

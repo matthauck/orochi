@@ -2,8 +2,8 @@
   import { onMount } from 'svelte';
   import CodexSignedOutHint from './CodexSignedOutHint.svelte';
   import { setTaskSetting, store, ui } from '../lib/app.svelte';
-  import { choicesFor, effectiveOf, fieldName, defaultLabel, AUTO_NOTE } from '../lib/taskSettings';
-  import { LOCK_HINT, VENDOR_LABEL, capsOf, effortsFor, modeAllowed, modelChoicesFor, vendorLock } from '../lib/capabilities';
+  import { backendDefault, choicesFor, effectiveOf, fieldName, defaultLabel, AUTO_NOTE, type Backend } from '../lib/taskSettings';
+  import { LOCK_HINT, VENDOR_LABEL, capsOf, effortsFor, modeAllowed, modelChoicesFor, modelVendor, vendorLock } from '../lib/capabilities';
 
   const field = ui.picker.field;
   const task = store.tasks[ui.picker.taskId ?? ''];
@@ -12,6 +12,9 @@
   const own = $derived(task?.[field] ?? null);
   const lock = $derived(vendorLock(task));
   const caps = $derived(capsOf(task, ui.options));
+  // The model the task runs and its backend, so "Default" names that backend's own default (Codex's on a Codex task).
+  const runModel = $derived(task ? (effectiveOf(task, ui.options).model.value ?? task.model ?? null) : null);
+  const backend = $derived<Backend>({ vendor: lock ?? modelVendor(ui.options, runModel), model: runModel });
 
   let query = $state(field === 'model' ? (task?.model ?? '') : '');
   let sel = $state(0);
@@ -22,13 +25,13 @@
   const rows = $derived.by((): Row[] => {
     if (field === 'permission_mode') {
       // Keep the current mode visible even when the backend does not support it, but never offer others.
-      return choicesFor(field, ui.options, kind).filter((r) => r.value === null || modeAllowed(caps, r.value) || r.value === current?.value);
+      return choicesFor(field, ui.options, kind, backend).filter((r) => r.value === null || modeAllowed(caps, r.value) || r.value === current?.value);
     }
     if (field === 'effort') {
-      const allowed = effortsFor(ui.options, caps, task ? (effectiveOf(task, ui.options).model.value ?? task.model) : null);
-      return choicesFor(field, { ...ui.options, efforts: [...new Set([...ui.options.efforts, ...allowed])] }, kind).filter((r) => r.value === null || allowed.includes(r.value));
+      const allowed = effortsFor(ui.options, caps, runModel);
+      return choicesFor(field, { ...ui.options, efforts: [...new Set([...ui.options.efforts, ...allowed])] }, kind, backend).filter((r) => r.value === null || allowed.includes(r.value));
     }
-    const def: Row = { value: null, label: defaultLabel('model', ui.options, kind), hint: 'use the configured default', risk: 'normal', enabled: true };
+    const def: Row = { value: null, label: defaultLabel('model', ui.options, kind, backend), hint: 'use the configured default', risk: 'normal', enabled: true };
     const rest = modelChoicesFor(ui.options, query, lock).map((c): Row => ({
       value: c.value, label: c.free ? `Use "${c.value}"` : c.label, hint: c.free ? 'full model name' : c.label !== c.value ? c.value : 'alias',
       group: VENDOR_LABEL[c.vendor], risk: 'normal', enabled: true,
@@ -64,7 +67,7 @@
 <div class="overlay" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="modal narrow" role="dialog" aria-label="Set {fieldName(field)}" tabindex="-1" bind:this={box} {onkeydown}>
     <div class="hd"><h3>{fieldName(field)}</h3><button class="ghost close-x" onclick={close} aria-label="Close">✕</button></div>
-    <p class="dim t">{task?.title} · now {current?.value ?? "Claude Code default"} ({current?.source ?? '?'})</p>
+    <p class="dim t">{task?.title} · now {current?.value ?? backendDefault(field, ui.options, backend)} ({current?.source ?? '?'})</p>
     {#if field === 'model'}
       <input bind:this={input} bind:value={query} placeholder="alias or full model name" spellcheck="false" autocomplete="off" />
     {/if}
