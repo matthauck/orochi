@@ -218,7 +218,8 @@ SELECT t.*, r.name AS repo_name, s.name AS slot_name,
     (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id ORDER BY x.started_at DESC, x.id DESC LIMIT 1),
     (SELECT x.context_window FROM sessions x WHERE x.task_id=t.id AND x.context_window IS NOT NULL ORDER BY x.started_at DESC, x.id DESC LIMIT 1)
   ) AS ctx_window,
-  (SELECT x.context_window FROM sessions x JOIN tasks y ON y.id = x.task_id
+  -- CROSS JOIN keeps sessions outer: walk `sessions_window` newest first, stop at the first match.
+  (SELECT x.context_window FROM sessions x CROSS JOIN tasks y ON y.id = x.task_id
      WHERE t.model IS NOT NULL AND y.model = t.model AND x.context_window IS NOT NULL
      ORDER BY x.started_at DESC, x.id DESC LIMIT 1) AS ctx_window_model,
   (SELECT p.review_state FROM prs p

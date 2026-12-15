@@ -5,6 +5,7 @@ use orochi_core::{
     author_rank, matching_teams, now, snooze_active, InboxGroup, InboxId, InboxItem, InboxKind,
     PermissionId, PrKey, PrState, TaskId, TaskStatus, Timestamp, Turn,
 };
+use sqlx::Row;
 use std::collections::HashSet;
 
 /// A live task linked to a PR: `tasks.pr_number` + the task's repo (`owner/name`).
@@ -70,22 +71,27 @@ impl Store {
     }
 
     /// Live (not done, not archived) tasks that have a PR number, most recently updated first.
+    /// Plain columns only: the full task view is far costlier, and this runs per PR on every
+    /// forge poll.
     async fn pr_task_links(&self) -> Result<Vec<PrTaskLink>> {
-        let repos = self.list_repos().await?;
-        let rows = self.view_rows(&TaskFilter::default()).await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| {
-                let t = r.view.task;
-                let repo = repos.iter().find(|x| x.id == t.repo_id)?;
-                Some(PrTaskLink {
-                    full_name: repo.full_name.as_ref()?.to_ascii_lowercase(),
-                    forge_id: repo.forge_id.clone(),
-                    number: t.pr_number?,
-                    task: t.id,
+        let rows = sqlx::query(
+            "SELECT t.id, t.pr_number, r.full_name, r.forge_id FROM tasks t JOIN repos r ON r.id = t.repo_id
+             WHERE t.done_at IS NULL AND t.archived_at IS NULL
+               AND t.pr_number IS NOT NULL AND r.full_name IS NOT NULL
+             ORDER BY t.updated_at DESC, t.id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(PrTaskLink {
+                    full_name: r.try_get::<String, _>("full_name")?.to_ascii_lowercase(),
+                    forge_id: r.try_get("forge_id")?,
+                    number: r.try_get::<i64, _>("pr_number")? as u64,
+                    task: TaskId(r.try_get("id")?),
                 })
             })
-            .collect())
+            .collect()
     }
 
     /// The PRs currently in the inbox (as [`Store::inbox`] lists them, before the task dedupe)
