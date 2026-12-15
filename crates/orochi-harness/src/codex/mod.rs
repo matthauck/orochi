@@ -6,6 +6,7 @@ pub mod cmdpolicy;
 mod models;
 mod parse;
 mod perm;
+pub mod pricing;
 pub mod protect;
 pub mod readonly;
 
@@ -504,6 +505,9 @@ impl CodexAdapter {
             .ok_or_else(|| HarnessError::Other(format!("{method}: no thread id in response")))?
             .to_string();
         s.thread_id = Some(id.clone());
+        if let Ok(mut t) = s.turns.lock() {
+            t.model = resp["model"].as_str().map(String::from).or(t.model.take());
+        }
 
         // Skills are best effort: a failure only means no `/skill` shortcuts.
         if let Ok(r) = s.request("skills/list", json!({"cwds": [spec.cwd]})).await {

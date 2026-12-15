@@ -101,7 +101,7 @@ Verified against 0.177.1 with throwaway `CODEX_HOME`s (the app-server writes to 
 | `item/reasoning/textDelta`, `.../summaryTextDelta` | `Thinking` |
 | `item/started` commandExecution / fileChange / mcpToolCall / dynamicToolCall / webSearch / imageView / collabAgentToolCall | `ToolUse` named `Bash` / `Edit` / `mcp__<server>__<tool>` / `<tool>` / `WebSearch` / `ImageView` / `collab__<tool>` |
 | `item/completed` of those | `ToolResult` (`ok` from status/exit code; summary = output, 500 chars) |
-| `thread/tokenUsage/updated` | `Context{tokens: last.inputTokens, window}`; `last` is summed per turn for `Usage` (`input` excludes cached; `cost_usd` is 0) |
+| `thread/tokenUsage/updated` | `Context{tokens: last.inputTokens, window}`; `last` is summed per turn for `Usage` (`input` excludes cached; `cost_usd` is each request's tokens at API list prices for the thread's model, `result.model` of `thread/start`, from `codex/pricing.rs`, or 0 for a model it does not list) |
 | `account/rateLimits/updated` (and `account/rateLimits/read`, asked once after `Init`) | `RateLimits`: every `primary`/`secondary` window as `PlanLimits.windows[]` with its `windowDurationMins` (`duration_mins`), `resetsAt`, `usedPercent` (shortest first; `rejected` when `rateLimitReachedType` is set or 100% used). Codex mixes 5-hour, weekly and 30-day (the recorded free plan has one 30-day window) windows, so nothing is squeezed into claude's two slots |
 | `turn/completed` completed | `Checkpoint{uuid: turn id}`, `TurnEnd{end_turn}` |
 | `turn/completed` interrupted | `TurnEnd{aborted_streaming}` (what the daemon treats as an interrupt) |
