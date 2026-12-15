@@ -1,6 +1,7 @@
 //! Codex app-server messages -> [`HarnessEvent`]s. Pure: no IO, so fixtures replay in tests.
 
 use super::cmdpolicy::{asks_for_escalation, CommandPolicy, Verdict};
+use super::pricing;
 use super::protect::Protected;
 use crate::types::{result_summary, HarnessEvent, PermissionReply};
 use orochi_core::{
@@ -26,6 +27,8 @@ pub struct TurnState {
     pub cwd: Option<PathBuf>,
     /// Running subagent threads -> the turn running on them (what `stop_task` interrupts).
     pub child_turns: HashMap<String, String>,
+    /// The model the thread runs (`thread/start`'s `result.model`), to price its tokens.
+    pub model: Option<String>,
 }
 
 /// What kind of approval a server request is, to build its JSON-RPC response.
@@ -716,12 +719,18 @@ impl Translator {
         let last = &u["last"];
         let n = |k: &str| last[k].as_u64().unwrap_or(0);
         let cached = n("cachedInputTokens");
+        let input = n("inputTokens").saturating_sub(cached);
+        let model = self.turns.lock().ok().and_then(|t| t.model.clone());
+        // An API list-price estimate; 0 for a model the price table does not know.
+        let cost_usd = model
+            .and_then(|m| pricing::cost_usd(&m, input, cached, n("outputTokens")))
+            .unwrap_or(0.0);
         self.turn_usage.add(&Usage {
-            input_tokens: n("inputTokens").saturating_sub(cached),
+            input_tokens: input,
             output_tokens: n("outputTokens"),
             cache_read_tokens: cached,
             cache_creation_tokens: n("cacheWriteInputTokens"),
-            cost_usd: 0.0,
+            cost_usd,
         });
         self.context_window = u["modelContextWindow"].as_u64().or(self.context_window);
         vec![Out::Event(HarnessEvent::Context {
@@ -1087,6 +1096,43 @@ mod tests {
         json!({"method": "item/completed", "params": {"item": {
             "type": "mcpToolCall", "id": "m1", "server": server, "tool": tool, "status": status,
             "arguments": {}, "result": {"content": [{"type": "text", "text": text}]}}}})
+    }
+
+    #[test]
+    fn token_usage_is_priced_by_the_threads_model() {
+        let usage = |input: u64, cached: u64, output: u64| {
+            json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "t", "turnId": "u",
+                "tokenUsage": {"modelContextWindow": 400_000, "last": {
+                    "inputTokens": input, "cachedInputTokens": cached, "outputTokens": output}}}})
+        };
+        let done = json!({"method": "turn/completed", "params": {"threadId": "t",
+            "turn": {"id": "u", "status": "completed"}}});
+        let cost = |out: Vec<Out>| {
+            out.into_iter()
+                .find_map(|o| match o {
+                    Out::Event(HarnessEvent::TurnEnd { usage, .. }) => Some(usage),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let turns = Arc::new(Mutex::new(TurnState::default()));
+        let mut tr = Translator::new(PathBuf::from("/r"), false, turns.clone());
+
+        // gpt-5.6-terra: $2 fresh input, $0.20 cached, $12 output per 1M; two requests.
+        turns.lock().unwrap().model = Some("gpt-5.6-terra".into());
+        tr.handle(&usage(150_000, 50_000, 10_000));
+        tr.handle(&usage(1_000_000, 0, 0));
+        let u = cost(tr.handle(&done));
+        assert_eq!(u.input_tokens, 1_100_000);
+        assert_eq!(u.cache_read_tokens, 50_000);
+        // 0.2 + 0.01 + 0.12, then 1M input over 272k at the long-context $4.
+        assert!((u.cost_usd - (0.33 + 4.0)).abs() < 1e-9, "{}", u.cost_usd);
+
+        // A model the price table does not know: tokens, no dollars.
+        turns.lock().unwrap().model = Some("gpt-reserve".into());
+        tr.handle(&usage(1000, 0, 100));
+        let u = cost(tr.handle(&done));
+        assert_eq!((u.input_tokens, u.cost_usd), (1000, 0.0));
     }
 
     #[test]
