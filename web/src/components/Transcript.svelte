@@ -26,7 +26,8 @@
   import CommentChip from './CommentChip.svelte';
   import { startingLabel } from '../lib/prtasks';
   import { isCommentReplyTool, splitCommentRefs } from '../lib/comments';
-  import { agentMessageBody, isLongAgentMessage, isMessageTaskTool, messageTaskInput, messageTaskTarget } from '../lib/agentmsg';
+  import { agentMessageBody, isMessageTaskTool, messageTaskInput, messageTaskTarget } from '../lib/agentmsg';
+  import { chatterRuns, firstLine, fitsOneLine, runNames, runSummary, stoppedLabel, stoppedSubtasks, type ChatterKind, type ChatterRun } from '../lib/chatter';
   import { isSetStatusTool, statusCall, statusChip, type StatusChip } from '../lib/agentstatus';
   import { buildBlocks, resultsById, type Block } from '../lib/transcriptblocks';
   import { subagentEntries } from '../lib/subagents';
@@ -58,6 +59,28 @@
   const rewinds = $derived(rewindsOf(entries));
   const caps = $derived(capsOf(task, ui.options));
   let rewindOpen = $state<Record<number, boolean>>({});
+
+  const seqOf = (b: Block) => (b.kind === 'tool' ? b.use.seq : b.e.seq);
+  const tsOf = (b: Block) => (b.kind === 'tool' ? b.use.ts : b.e.ts);
+  /** The tasks a chatter block is from / to / about, for its run's summary. */
+  function chatterNames(b: Block, k: ChatterKind): string[] {
+    if (k === 'stopped') return b.kind === 'entry' && b.e.type === 'user_message' ? stoppedSubtasks(b.e.text).map((s) => s.title) : [];
+    if (k === 'in') return b.kind === 'entry' && b.e.type === 'user_message' && b.e.from_task ? [store.tasks[b.e.from_task.task_id]?.title ?? b.e.from_task.title] : [];
+    if (b.kind !== 'tool') return [];
+    const m = messageTaskInput(b.use.input);
+    const id = (b.result?.ok ? messageTaskTarget(b.result.summary) : null) ?? m.to;
+    return [store.tasks[id]?.title ?? m.to];
+  }
+  // Bursts of agent messages and subtask-stopped notices fold into one line until opened.
+  const runs = $derived(chatterRuns(blocks, chatterNames, (i, j) => isRewound(seqOf(blocks[i]), rewinds) === isRewound(seqOf(blocks[j]), rewinds)));
+  /** The run each folded block belongs to, by block index. */
+  const runOf = $derived.by(() => {
+    const m = new Map<number, ChatterRun>();
+    for (const r of runs.values()) for (let i = r.start; i <= r.end; i++) m.set(i, r);
+    return m;
+  });
+  /** Runs the user opened, by their first block's seq. */
+  let runOpen = $state<Record<number, boolean>>({});
   /** "Rewind / fork from before this message" for a message the conversation can go back to. */
   function pointMenu(seq: number): MenuItem[] {
     const canFork = can(task, 'fork', ui.options);
@@ -127,6 +150,8 @@
   /** User messages longer than this many lines are clamped until expanded (by seq). */
   const LONG_USER_LINES = 24;
   let expanded = $state<Record<number, boolean>>({});
+  /** Agent messages the user opened (one line by default), by seq. */
+  let amOpen = $state<Record<number, boolean>>({});
   /** orochi's own messages to the agent the user opened (one line by default), by seq. */
   let noticeOpen = $state<Record<number, boolean>>({});
   /** Pasted blocks opened by the user, by `seq:index`. */
@@ -192,18 +217,32 @@
 {/snippet}
 
 {#snippet agentMsg(key: number, dir: 'in' | 'out', id: string | null, fallback: string, body: string, ts: string, failed: string | null, pending: boolean)}
-  {@const long = isLongAgentMessage(body)}
-  {@const clamp = long && !expanded[key]}
-  <div class="amsg {dir}" class:err={failed !== null} class:run={pending} class:clamped={clamp}>
+  <!-- One line by default (who, and the message's first line); opened, the whole message. -->
+  {@const whole = fitsOneLine(body)}
+  {@const shut = !whole && !amOpen[key]}
+  <div class="amsg {dir}" class:err={failed !== null} class:run={pending} class:shut={shut || whole}>
     <div class="amhead">
+      {#if whole}<span class="amfold" aria-hidden="true"></span>{:else}<button type="button" class="amfold" aria-expanded={!shut} onclick={() => (amOpen[key] = !amOpen[key])} title={shut ? 'Show the whole message' : 'Fold the message'}>{shut ? '▸' : '▾'}</button>{/if}
       <span class="amdir" aria-hidden="true">{dir === 'in' ? '↘' : '↗'}</span>
-      <span>{dir === 'in' ? 'Message from' : 'Message to'}</span> {@render taskLink(id, fallback)}
+      <span>{dir === 'in' ? 'From' : 'To'}</span> {@render taskLink(id, fallback)}
       {#if failed !== null}<span class="rtag bad" title={failed}>not sent</span>{:else if pending}<span class="dim">sending…</span>{/if}
+      {#if shut}<button type="button" class="ampre" onclick={() => (amOpen[key] = true)} title="Show the whole message">{firstLine(body)}</button>{:else if whole}<span class="ampre md amline">{@html renderMarkdown(body.trim())}</span>{:else}<span class="amgap"></span>{/if}
       <time>{clockTime(ts)}</time>
     </div>
-    <div class="md ambody">{@html renderMarkdown(body)}</div>
-    {#if long}<button type="button" class="more" aria-expanded={!clamp} onclick={() => (expanded[key] = !expanded[key])}>{clamp ? 'Show the whole message' : 'Show less'}</button>{/if}
+    {#if !shut && !whole}<div class="md ambody">{@html renderMarkdown(body)}</div>{/if}
   </div>
+{/snippet}
+
+{#snippet runHead(r: ChatterRun, opened: boolean)}
+  {@const k = seqOf(blocks[r.start])}
+  {@const t0 = clockTime(tsOf(blocks[r.start]))}
+  {@const t1 = clockTime(tsOf(blocks[r.end]))}
+  <button type="button" class="chatter" class:opened aria-expanded={opened} onclick={() => (runOpen[k] = !runOpen[k])} title={opened ? 'Fold these into one line' : 'Show each one'}>
+    <span class="caret" aria-hidden="true">{opened ? '▾' : '▸'}</span>
+    <span class="csum">{runSummary(r)}</span>
+    {#if r.names.length}<span class="cnames">{runNames(r.names)}</span>{/if}
+    <time>{t0 === t1 ? t0 : `${t0}–${t1}`}</time>
+  </button>
 {/snippet}
 
 {#snippet statusLine(s: StatusChip, failed: string | null)}
@@ -342,7 +381,7 @@
     {@const e = b.e}
     {#if e.type === 'user_message' && e.notice && !e.withdrawn}
       <div class="notice">
-        <button type="button" class="nhead" aria-expanded={!!noticeOpen[e.seq]} onclick={() => (noticeOpen[e.seq] = !noticeOpen[e.seq])} title={noticeOpen[e.seq] ? 'Hide the message' : 'Show the message orochi sent the agent'}><span class="caret" aria-hidden="true">{noticeOpen[e.seq] ? '▾' : '▸'}</span> ↻ {noticeLabel(e.notice)} · <time>{clockTime(e.ts)}</time></button>
+        <button type="button" class="nhead" aria-expanded={!!noticeOpen[e.seq]} onclick={() => (noticeOpen[e.seq] = !noticeOpen[e.seq])} title={noticeOpen[e.seq] ? 'Hide the message' : 'Show the message orochi sent the agent'}><span class="caret" aria-hidden="true">{noticeOpen[e.seq] ? '▾' : '▸'}</span> ↻ {e.notice === 'subtask_stopped' ? stoppedLabel(e.text, noticeLabel(e.notice)) : noticeLabel(e.notice)} · <time>{clockTime(e.ts)}</time></button>
         {#if noticeOpen[e.seq]}<div class="ntext">{e.text}</div>{/if}
       </div>
     {:else if e.type === 'user_message' && e.from_task && !e.withdrawn}
@@ -475,6 +514,10 @@
       </div>
     {/if}
   {/if}
+  {@render turnEnd(bi)}
+{/snippet}
+
+{#snippet turnEnd(bi: number)}
   {#if turnEndsAt.get(bi)?.length}
     <!-- Several turns ending at the same place (snapshots taken with no transcript between them) share one wrapped row. -->
     <div class="turnend">
@@ -494,8 +537,17 @@
       {#if entries.length === 0}<div class="empty">{agent ? 'Nothing recorded for this subagent yet.' : "No messages yet. The agent's first reply will appear here."}</div>{/if}
       {#each blocks as b, bi (b.kind === 'tool' ? 'u' + b.use.seq : 'e' + b.e.seq)}
         {@const bseq = b.kind === 'tool' ? b.use.seq : b.e.seq}
+        {@const run = runOf.get(bi)}
         {#if shownWithRewinds(bseq, rewinds, rewindOpen)}
-          {#if isRewound(bseq, rewinds)}<div class="rwd">{@render blockView(b, bi)}</div>{:else}{@render blockView(b, bi)}{/if}
+          {#if run && !runOpen[seqOf(blocks[run.start])]}
+            {#if run.start === bi}
+              {#if isRewound(bseq, rewinds)}<div class="rwd">{@render runHead(run, false)}</div>{:else}{@render runHead(run, false)}{/if}
+              {#each { length: run.end - run.start + 1 } as _, i (i)}{@render turnEnd(run.start + i)}{/each}
+            {/if}
+          {:else}
+            {#if run?.start === bi}{@render runHead(run, true)}{/if}
+            {#if isRewound(bseq, rewinds)}<div class="rwd">{@render blockView(b, bi)}</div>{:else}{@render blockView(b, bi)}{/if}
+          {/if}
         {/if}
       {/each}
       {#if agent}
@@ -544,15 +596,31 @@
   .amsg.run { opacity: 0.75; }
   .amsg.err { border-left-color: var(--err); }
   .amhead { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; color: var(--fg-dim); font-size: var(--fs-xs); }
-  .amhead time { margin-left: auto; color: var(--fg-faint); }
+  .amhead time { margin-left: auto; flex: none; color: var(--fg-faint); }
   .amdir { color: var(--accent); font-weight: 700; }
   .tasklink { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
   .tasklink:hover { color: var(--fg-title); }
   .ambody { margin-top: 2px; }
   .amsg { position: relative; }
   /* Long messages show their first few lines until expanded. */
-  .amsg.clamped .ambody { max-height: 7.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
-  .amsg .more { display: block; margin-top: var(--sp-1, 4px); padding: 2px 8px; font-size: var(--fs-xs); border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg-dim); cursor: pointer; }
+  .amsg.shut { padding-top: 3px; padding-bottom: 3px; }
+  .amsg.shut .amhead { flex-wrap: nowrap; white-space: nowrap; }
+  .amfold { flex: none; width: 1em; background: none; border: 0; padding: 0; font: inherit; color: var(--fg-faint); cursor: pointer; }
+  .amfold:hover { color: var(--fg); }
+  .ampre { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; background: none; border: 0; padding: 0 0 0 4px; font: inherit; font-size: var(--fs-sm); color: var(--fg); cursor: pointer; }
+  .amgap { flex: 1 1 auto; }
+  .amline { cursor: text; overflow-wrap: anywhere; white-space: normal; font-family: var(--sans); }
+  .amline :global(*) { display: inline; margin: 0; padding: 0; font-size: inherit; }
+  .amline :global(code) { padding: 0 3px; }
+  .amsg.shut .tasklink { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+  /* A burst of agent messages / subtask-stopped notices, folded into one line. */
+  .chatter { display: flex; align-items: baseline; gap: 6px; width: 100%; margin: 2px 0; padding: 3px var(--sp-3); border: 1px dashed var(--border); border-left: 3px solid var(--accent-2, var(--accent)); border-radius: 0 var(--r) var(--r) 0; background: none; font: inherit; font-size: var(--fs-xs); color: var(--fg-dim); text-align: left; cursor: pointer; white-space: nowrap; }
+  .chatter:hover { background: var(--bg-elev); color: var(--fg); }
+  .chatter.opened { border-style: none none none solid; padding-top: 0; padding-bottom: 0; }
+  .chatter .caret { color: var(--fg-faint); }
+  .chatter .csum { font-weight: 600; flex: none; }
+  .chatter .cnames { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-faint); }
+  .chatter time { margin-left: auto; flex: none; color: var(--fg-faint); }
   .amsg .rtag { padding: 0 6px; border-radius: 9px; }
   .amsg .rtag.bad { background: var(--err-soft); color: var(--err); }
   .creply.err { border-left-color: var(--err); }

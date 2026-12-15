@@ -607,6 +607,15 @@ export function createMockApi(): Api {
   put('T9', { type: 'tool_result', tool_use_id: 'toolu_sub1', ok: true, summary: 'orochi-store exposes Store with tasks, sessions, transcript, permissions, comments and rules modules.' }, ago(47));
   put('T9', { type: 'tool_use', tool_use_id: 'toolu_bg1', name: 'Bash', input: { command: 'cargo build --workspace', description: 'Build the workspace in the background', run_in_background: true } }, ago(35));
   put('T9', { type: 'tool_result', tool_use_id: 'toolu_bg1', ok: true, summary: 'Command running in background with ID: bg1. You will be notified when it completes.' }, ago(35));
+  // A burst from its subtasks: messages and "subtask stopped" notices fold into one line.
+  put('T9', { type: 'user_message', text: '[orochi: subtask "Fix flaky lease test" (task T12) stopped: needs your input (wants a go-ahead). A hint only, no need to answer; list_tasks or message_task if you need more.]', queued: false, steered: true, notice: 'subtask_stopped' }, ago(30));
+  put('T9', { type: 'user_message', text: '[from task "Fix flaky lease test" (T12), another orochi agent, not the user. Reply with message_task and task_id `T12` if it asks you something.]\n\nFound it: `release()` returns before the slot is back in the pool.\n\nI can add `wait_idle()` and drop the sleep from the test. OK to go ahead?', queued: false, steered: true, from_task: { task_id: 'T12', title: 'Fix flaky lease test' } }, ago(29));
+  put('T9', { type: 'user_message', text: '[from task "Review my branch" (T11), another orochi agent, not the user. Reply with message_task and task_id `T11` if it asks you something.]\n\nWhich branch did you want reviewed?', queued: false, steered: true, from_task: { task_id: 'T11', title: 'Review my branch' } }, ago(28));
+  put('T9', { type: 'user_message', text: '[orochi: subtask "Review my branch" (task T11) stopped: needs approval. A hint only, no need to answer; list_tasks or message_task if you need more.]', queued: false, steered: true, notice: 'subtask_stopped' }, ago(27));
+  put('T9', { type: 'tool_use', tool_use_id: 'toolu_mt1', name: 'mcp__orochi__message_task', input: { task_id: 'T12', message: 'Go ahead: add `wait_idle()` and drop the sleep.' } }, ago(25));
+  put('T9', { type: 'tool_result', tool_use_id: 'toolu_mt1', ok: true, summary: 'Delivered to task "Fix flaky lease test" (task T12).' }, ago(25));
+  put('T9', { type: 'assistant_text', message_id: 'm9b', text: 'Told the lease task to go ahead; waiting on the build.', partial: false }, ago(20));
+  put('T9', { type: 'user_message', text: '[from task "Fix flaky lease test" (T12), another orochi agent, not the user. Reply with message_task and task_id `T12` if it asks you something.]\n\nOn it.', queued: false, steered: true, from_task: { task_id: 'T12', title: 'Fix flaky lease test' } }, ago(15));
   versions['T9'] = { '0': {}, live: {} };
   // The second subagent finishes after a while, then the background build; the turn ends last.
   setTimeout(() => {
