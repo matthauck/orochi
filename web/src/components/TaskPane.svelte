@@ -235,7 +235,7 @@
               {#each chipFields as f}
                 {@const risk = f === 'permission_mode' ? modeRisk(eff[f].value, ui.options) : 'normal'}
                 <button class="chip" class:auto={risk === 'auto'} class:danger={risk === 'dangerous'} class:own={eff[f].source === 'task'}
-                  disabled={!!task.done_at} title={chipTitle(f, eff[f])} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
+                  disabled={!!task.done_at} title={chipTitle(f, eff[f], ui.options, taskVendor ? { vendor: taskVendor, model: eff.model.value ?? task.model } : null)} onclick={() => openSettingsPicker(f, task.id)}>{chipText(f, eff[f], ui.options)}</button>
               {/each}
               {#if vendor}<span class="vendor" title="Runs on {VENDOR_LABEL[vendor]}'s agent backend. Switching vendor means a new task.">{VENDOR_LABEL[vendor]}</span>{/if}
               {#if onPlan}

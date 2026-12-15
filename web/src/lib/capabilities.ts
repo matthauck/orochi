@@ -139,6 +139,17 @@ export function chipModels(opts: Options, vendor: Vendor): ModelChoice[] {
   return [...list.filter((m) => m.alias_of).map(chip), ...list.filter((m) => !m.alias_of && !covered(m.id)).map(chip)];
 }
 
+/**
+ * The backend's own default model for `vendor` (Codex's), as the alias that names it now when there is one, so its
+ * chip shows as picked. `null` when the catalog marks none.
+ */
+export function vendorDefaultModel(opts: Options, vendor: Vendor): string | null {
+  const list = pickerModels(opts, vendor);
+  const def = list.find((m) => m.is_default && !m.alias_of);
+  if (!def) return null;
+  return list.find((m) => m.alias_of === def.id)?.id ?? def.id;
+}
+
 /** Hover text for a model: what it is for, and what an alias stands for now. */
 export function modelTitle(opts: Options, id: string): string {
   const m = opts.models?.find((x) => x.id === id);

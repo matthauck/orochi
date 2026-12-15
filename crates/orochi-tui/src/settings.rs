@@ -233,6 +233,15 @@ pub fn choices_for_task(field: SettingField, t: &TaskView, options: Option<&Valu
         _ => options,
     };
     let mut rows = choices(field, &kind, options);
+    // Nothing configured on a Codex task: the default is Codex's own, not Claude Code's.
+    if caps::vendor_lock(t) == Some(orochi_core::Vendor::OpenAi) {
+        if let Some(first) = rows
+            .first_mut()
+            .filter(|r| r.value.is_none() && r.label == "Default (Claude Code default)")
+        {
+            first.label = format!("Default ({})", codex_default(field, t, options));
+        }
+    }
     let c = caps::caps_of(t, options);
     let current = field.resolved(t).and_then(|r| r.value.clone());
     match field {
@@ -258,6 +267,31 @@ pub fn choices_for_task(field: SettingField, t: &TaskView, options: Option<&Valu
         }
     }
     rows
+}
+
+/// What an unset setting means on a Codex task: Codex's default, with the model's own effort
+/// when the catalog has it (`models[].default_effort`).
+fn codex_default(field: SettingField, t: &TaskView, options: Option<&Value>) -> String {
+    let effort = (field == SettingField::Effort)
+        .then(|| {
+            let model = SettingField::Model
+                .resolved(t)
+                .and_then(|r| r.value.clone())
+                .or_else(|| t.task.model.clone())?;
+            options?
+                .get("models")?
+                .as_array()?
+                .iter()
+                .find(|m| m["id"] == model.as_str())?
+                .get("default_effort")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .flatten();
+    match effort {
+        Some(e) => format!("{e}, Codex default"),
+        None => "Codex default".into(),
+    }
 }
 
 /// The efforts the task's model accepts, when the catalog lists them (`GET /api/options`
@@ -415,6 +449,27 @@ mod tests {
             .filter_map(|c| c.value)
             .collect();
         assert!(!vals.contains(&"ultra".to_string()), "{vals:?}");
+    }
+
+    #[test]
+    fn a_codex_task_names_codexs_own_default() {
+        let mut o = opts();
+        o["defaults"]["work"]["effort"] = json!({"value": null, "source": "default"});
+        o["defaults"]["work"]["model"] = json!({"value": null, "source": "default"});
+        o["models"] = json!([
+            {"id": "gpt-6-astra", "label": "Astra", "vendor": "open_ai",
+             "efforts": ["low", "high"], "default_effort": "high"},
+        ]);
+        let mut t = task_with("codex", orochi_core::HarnessCapabilities::none());
+        t.task.model = Some("gpt-6-astra".into());
+        let label = |f| choices_for_task(f, &t, Some(&o))[0].label.clone();
+        assert_eq!(label(SettingField::Effort), "Default (high, Codex default)");
+        assert_eq!(label(SettingField::Model), "Default (Codex default)");
+        let claude = task_with("claude", orochi_core::HarnessCapabilities::none());
+        assert_eq!(
+            choices_for_task(SettingField::Effort, &claude, Some(&o))[0].label,
+            "Default (Claude Code default)"
+        );
     }
 
     #[test]

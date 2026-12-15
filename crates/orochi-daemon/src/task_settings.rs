@@ -371,11 +371,17 @@ fn describe_effective(v: &TaskView) -> String {
     let Some(e) = &v.effective else {
         return "defaults".into();
     };
+    // Unset model / effort: the backend's own default (Codex's on a Codex task).
+    let fallback = if v.harness.as_deref() == Some(orochi_harness::CODEX_HARNESS_NAME) {
+        "codex default"
+    } else {
+        "claude default"
+    };
     format!(
         "mode {}, model {}, effort {}",
         e.permission_mode.value.as_deref().unwrap_or("manual"),
-        e.model.value.as_deref().unwrap_or("claude default"),
-        e.effort.value.as_deref().unwrap_or("claude default"),
+        e.model.value.as_deref().unwrap_or(fallback),
+        e.effort.value.as_deref().unwrap_or(fallback),
     )
 }
 

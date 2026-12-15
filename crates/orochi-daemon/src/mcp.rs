@@ -156,7 +156,7 @@ fn set_base_branch_schema() -> Value {
 pub const SPAWN_TASK_TOOL: &str = "spawn_task";
 
 fn spawn_task_schema(models: Option<&Value>) -> Value {
-    let (model_desc, effort_desc) = spawn_task_model_descriptions(models);
+    let (model_desc, effort_desc, efforts) = spawn_task_model_descriptions(models);
     json!({
         "name": SPAWN_TASK_TOOL,
         "description": "Start a separate orochi task (its own agent session, Claude or Codex depending on `model`) in this repository or another one orochi manages, with `prompt` as its first message. Not a subagent: it reports to the user, not you, and you cannot wait for it (message_task works both ways). Use only when the user asks to hand off or split work, for work yours does not depend on; for research or results you need, use a subagent. Make the prompt self-contained (goal, files, constraints, definition of done). It inherits your permission mode, is grouped under your task unless `child` is false, and needs the user's approval. Returns the new task's id, title and session name.",
@@ -165,15 +165,16 @@ fn spawn_task_schema(models: Option<&Value>) -> Value {
             "repo": {"type": "string", "description": "The repository to start it in: `owner/name`, its short name or its orochi repo id (default: this task's repository)"},
             "title": {"type": "string", "description": "Short title for the task list (default: generated from the prompt)"},
             "model": {"type": "string", "description": model_desc},
-            "effort": {"type": "string", "enum": orochi_core::settings::EFFORTS, "description": effort_desc},
+            "effort": {"type": "string", "enum": efforts, "description": effort_desc},
             "child": {"type": "boolean", "description": "Group the new task under yours in the task list (default true)"}
         }, "required": ["prompt"]}
     })
 }
 
 /// `spawn_task`'s `model` and `effort` descriptions, naming the models the daemon offers
-/// (`models` = `POST /internal/models`) when it could be asked.
-fn spawn_task_model_descriptions(models: Option<&Value>) -> (String, String) {
+/// (`models` = `POST /internal/models`) when it could be asked, and the efforts to allow:
+/// claude's, plus any a codex model lists (`ultra`).
+fn spawn_task_model_descriptions(models: Option<&Value>) -> (String, String, Vec<String>) {
     let str_of = |k: &str| {
         models
             .and_then(|m| m.get(k))
@@ -197,19 +198,20 @@ fn spawn_task_model_descriptions(models: Option<&Value>) -> (String, String) {
                 if let Some(target) = &m.alias_of {
                     about.push(format!("now `{target}`"));
                 }
+                if m.is_default {
+                    about.push("Codex's default".into());
+                }
                 if let Some(desc) = &m.description {
                     about.push(desc.trim_end_matches('.').to_string());
                 }
                 // Claude models take every effort; name the efforts only where they differ.
-                let efforts: Vec<&str> = m
-                    .efforts
-                    .iter()
-                    .flatten()
-                    .map(String::as_str)
-                    .filter(|e| orochi_core::settings::EFFORTS.contains(e))
-                    .collect();
+                let efforts: Vec<&str> = m.efforts.iter().flatten().map(String::as_str).collect();
                 if vendor == orochi_core::Vendor::OpenAi && !efforts.is_empty() {
-                    about.push(format!("efforts: {}", efforts.join(", ")));
+                    let mut e = format!("efforts: {}", efforts.join(", "));
+                    if let Some(d) = &m.default_effort {
+                        e.push_str(&format!(", default {d}"));
+                    }
+                    about.push(e);
                 }
                 if !about.is_empty() {
                     d.push_str(&format!(" ({})", about.join("; ")));
@@ -255,11 +257,21 @@ fn spawn_task_model_descriptions(models: Option<&Value>) -> (String, String) {
         format!("Reasoning effort (default: {default_effort})")
     } else {
         format!(
-            "Reasoning effort (default: {default_effort}). An OpenAI model takes only the \
-             efforts listed with it"
+            "Reasoning effort (default: {default_effort}; for an OpenAI model with none \
+             configured, the model's own default listed with it). An OpenAI model takes only \
+             the efforts listed with it, a Claude model only low to max"
         )
     };
-    (model, effort)
+    let mut efforts: Vec<String> = orochi_core::settings::EFFORTS
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    for e in list.iter().flat_map(|m| m.efforts.iter().flatten()) {
+        if !efforts.contains(e) {
+            efforts.push(e.clone());
+        }
+    }
+    (model, effort, efforts)
 }
 
 /// MCP tool name for archiving another task (pre-allowed in Claude: the daemon asks the user
@@ -1650,7 +1662,9 @@ mod tests {
                     "GPT-6-Luna",
                     orochi_core::Vendor::OpenAi,
                 )
-                .with_efforts(&["minimal", "low", "high"])
+                .with_default(true)
+                .with_efforts(&["minimal", "low", "high", "ultra"])
+                .with_default_effort("low")
                 .with_description("Fast and affordable model for easier tasks."),
                 orochi_core::ModelInfo::new(
                     "gpt-5.6-luna",
@@ -1669,7 +1683,7 @@ mod tests {
         assert!(model.contains("`haiku` (Claude's fastest"), "{model}");
         assert!(
             model.contains(
-                "`gpt-6-luna` (Fast and affordable model for easier tasks; efforts: low, high)"
+                "`gpt-6-luna` (Codex's default; Fast and affordable model for easier tasks; efforts: minimal, low, high, ultra, default low)"
             ),
             "{model}"
         );
@@ -1677,12 +1691,12 @@ mod tests {
         assert!(model.contains("such as `luna` always means"), "{model}");
         let effort = props["effort"]["description"].as_str().unwrap();
         assert!(
-            effort.starts_with("Reasoning effort (default: the configured default)"),
+            effort.starts_with("Reasoning effort (default: the configured default;"),
             "{effort}"
         );
         assert_eq!(
             props["effort"]["enum"],
-            json!(orochi_core::settings::EFFORTS)
+            json!(["low", "medium", "high", "xhigh", "max", "minimal", "ultra"])
         );
 
         // Without the daemon's list: the generic text, no claim about what exists.

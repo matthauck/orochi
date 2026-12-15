@@ -8,7 +8,7 @@
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
   import CodexSignedOutHint from './CodexSignedOutHint.svelte';
-  import { VENDOR_LABEL, capsForModel, chipModels, effortsFor, modeAllowed, modelSuggestions, modelTitle, modelVendor } from '../lib/capabilities';
+  import { VENDOR_LABEL, capsForModel, chipModels, effortsFor, modeAllowed, modelSuggestions, modelTitle, modelVendor, vendorDefaultModel } from '../lib/capabilities';
   import { AUTO_NOTE, choicesFor, createFields, defaultLabel, defaultsFor, modeRisk, type Vendor } from '../lib/taskSettings';
 
   let step = $state<'repo' | 'prompt'>(ui.newTask.repoId ? 'prompt' : 'repo');
@@ -32,11 +32,14 @@
   let pickedVendor = $state<Vendor | null>(null);
   const chipVendor = $derived(model.trim() ? modelVendor(opts, model) : (pickedVendor ?? defaultVendor));
   const chips = $derived(chipModels(opts, chipVendor));
-  /** Show `v`'s models and pick its default: the configured one when it is `v`'s, else its first chip. */
+  // The model the new task will run (typed, else the configured default), so "Default" names its backend's own.
+  const runModel = $derived(model.trim() || defaultsFor(opts, 'work')?.model.value || null);
+  const backend = $derived({ vendor: chipVendor, model: runModel });
+  /** Show `v`'s models and pick its default: the configured one when it is `v`'s, else the backend's own (Codex's), else its first chip. */
   function showVendor(v: Vendor) {
     if (v === chipVendor) return;
     pickedVendor = v;
-    model = v === defaultVendor ? '' : (chipModels(opts, v)[0]?.value ?? '');
+    model = v === defaultVendor ? '' : (vendorDefaultModel(opts, v) ?? chipModels(opts, v)[0]?.value ?? '');
     modelAcOff = true;
   }
   function switchVendor() {
@@ -184,12 +187,12 @@
         <div class="opts">
           <label>Mode
             <select bind:value={mode} class:auto={risk === 'auto'} class:danger={risk === 'dangerous'}>
-              <option value="">{defaultLabel('permission_mode', opts, 'work')}</option>
+              <option value="">{defaultLabel('permission_mode', opts, 'work', backend)}</option>
               {#each modeChoices as c}<option value={c.value} disabled={!c.enabled}>{c.label}{c.risk === 'dangerous' ? ' (dangerous)' : ''}</option>{/each}
             </select>
           </label>
           <label class="mlabel">Model
-            <input bind:value={model} placeholder={defaultLabel('model', opts, 'work')} spellcheck="false" autocomplete="off"
+            <input bind:value={model} placeholder={defaultLabel('model', opts, 'work', backend)} spellcheck="false" autocomplete="off"
               role="combobox" aria-expanded={modelAc.length > 0} aria-controls="model-ac" aria-autocomplete="list"
               aria-activedescendant={modelAc.length ? `model-ac-${modelSel}` : undefined}
               oninput={() => (modelAcOff = false)} onkeydown={modelKey}
@@ -208,7 +211,7 @@
           {#if effortChoices.length}
             <label>Effort
               <select bind:value={effort}>
-                <option value="">{defaultLabel('effort', opts, 'work')}</option>
+                <option value="">{defaultLabel('effort', opts, 'work', backend)}</option>
                 {#each effortChoices as e}<option value={e}>{e}</option>{/each}
               </select>
             </label>
