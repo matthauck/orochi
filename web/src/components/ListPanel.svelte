@@ -540,7 +540,7 @@
         {#if tid && it.kids && !filtering}
           {@const folded = subtasksFolded(tid)}
           <button class="disc fold" class:on={!folded} aria-expanded={!folded} onclick={() => toggleSubtasks(tid)}
-            title={folded ? 'Show subtasks' : 'Hide subtasks'} aria-label={folded ? `Show subtasks of ${it.task?.title ?? ''}` : `Hide subtasks of ${it.task?.title ?? ''}`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg></button>
+            title={folded ? `Show ${it.kids} subtask${it.kids === 1 ? '' : 's'}` : `Hide ${it.kids} subtask${it.kids === 1 ? '' : 's'}`} aria-label={folded ? `Show subtasks of ${it.task?.title ?? ''}` : `Hide subtasks of ${it.task?.title ?? ''}`}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6.5l3 3 3-3" /></svg></button>
         {/if}
         {#if subs}
           <button class="disc" class:on={subsOpen} aria-expanded={subsOpen} onclick={() => toggleSubTree(subs)}
@@ -650,9 +650,17 @@
   .disc:hover { color: var(--accent); background: var(--ctl); }
   .disc svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--ease); }
   .disc.on svg { transform: rotate(90deg); }
-  /* Subtask fold: the first line (the subagent disclosure sits on the second). */
-  .disc.fold { top: 6px; }
-  .folded { flex: none; font-size: var(--fs-xs); color: var(--fg-faint); background: var(--ctl); border-radius: var(--r-pill); padding: 0 6px; font-variant-numeric: tabular-nums; }
+  /* Subtask fold: a chevron in a rounded square on the title line, in a wider gutter (the
+     subagent disclosure lines up under it); accented while the subtasks are folded away. */
+  .rw:has(> .disc.fold) .row { padding-left: 26px; }
+  .rw.child:has(> .disc.fold) .row { padding-left: calc(26px + var(--depth) * 14px); }
+  .rw:has(> .disc.fold) .disc { left: 4px; width: 18px; border-radius: var(--r-sm); }
+  .rw.child:has(> .disc.fold) .disc { left: calc(4px + var(--depth) * 14px); }
+  .disc.fold { top: 8px; height: 18px; color: var(--fg-dim); }
+  .disc.fold svg { width: 14px; height: 14px; stroke-width: 2; transform: rotate(-90deg); }
+  .disc.fold.on svg { transform: none; }
+  .disc.fold:not(.on) { color: var(--accent); background: var(--accent-soft); }
+  .folded { flex: none; font-size: var(--fs-xs); color: var(--accent); background: var(--accent-soft); border-radius: var(--r-pill); padding: 0 6px; font-variant-numeric: tabular-nums; }
   .row::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: transparent; }
   .row:hover { background: var(--ctl); }
   .row.open { background: var(--bg-sel); }

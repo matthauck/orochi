@@ -14,12 +14,6 @@ export function agentMessageBody(text: string): string {
   return i < 0 ? text : text.slice(i + 3);
 }
 
-/** Agent messages can be long: past this many lines (or characters), only the start shows until expanded. */
-export const AGENT_MESSAGE_LINES = 5;
-const AGENT_MESSAGE_CHARS = 500;
-export const isLongAgentMessage = (body: string) =>
-  body.trim().split('\n').length > AGENT_MESSAGE_LINES || body.length > AGENT_MESSAGE_CHARS;
-
 /** The `message_task` call's input: the task named (an id, `parent` or a session name) and the message. */
 export function messageTaskInput(input: unknown): { to: string; message: string } {
   const o = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};

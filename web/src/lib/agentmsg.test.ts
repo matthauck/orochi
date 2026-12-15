@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentMessageBody, isLongAgentMessage, isMessageTaskTool, messageTaskInput, messageTaskTarget } from './agentmsg';
+import { agentMessageBody, isMessageTaskTool, messageTaskInput, messageTaskTarget } from './agentmsg';
 
 describe('agent messages', () => {
   it('drops the header orochi wrote for the agent', () => {
@@ -7,11 +7,6 @@ describe('agent messages', () => {
     expect(agentMessageBody(text)).toBe('the API is ready\n\nsee [docs]');
     expect(agentMessageBody('no header')).toBe('no header');
     expect(agentMessageBody('[unterminated')).toBe('[unterminated');
-  });
-  it('collapses long messages', () => {
-    expect(isLongAgentMessage('short\nnote')).toBe(false);
-    expect(isLongAgentMessage('a\nb\nc\nd\ne\nf')).toBe(true);
-    expect(isLongAgentMessage('x'.repeat(501))).toBe(true);
   });
   it('reads the call and the task it reached', () => {
     expect(isMessageTaskTool('mcp__orochi__message_task')).toBe(true);
