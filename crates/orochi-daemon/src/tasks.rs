@@ -246,7 +246,8 @@ impl AppState {
             task.model.as_deref(),
             task.effort.as_deref(),
         );
-        orochi_core::models::vendor_of_opt(e.model.value.as_deref())
+        let model = e.model.value.map(|m| self.models.resolve(&m));
+        orochi_core::models::vendor_of_opt(model.as_deref())
     }
 
     fn pick_harness(src: &str, name: Option<&str>) -> Option<String> {

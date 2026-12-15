@@ -39,8 +39,11 @@ impl AppState {
         Ok(m)
     }
 
-    fn clean_model(m: &str) -> ApiResult<String> {
-        normalize_model(m).map_err(ApiError::BadRequest)
+    /// Validate a model; a family alias (`luna`) becomes the model it stands for now, so the
+    /// task keeps that model (and its vendor) whatever codex lists later.
+    fn clean_model(&self, m: &str) -> ApiResult<String> {
+        let m = normalize_model(m).map_err(ApiError::BadRequest)?;
+        Ok(self.models.resolve(&m))
     }
 
     /// Validate an effort for `model` (the task's effective model, `None` = default): the model's
@@ -69,18 +72,23 @@ impl AppState {
         &self,
         s: &TaskSettingsInput,
     ) -> ApiResult<TaskSettingsInput> {
+        let model = s
+            .model
+            .as_deref()
+            .map(|m| self.clean_model(m))
+            .transpose()?;
         Ok(TaskSettingsInput {
             permission_mode: s
                 .permission_mode
                 .as_deref()
                 .map(|m| self.clean_mode(m))
                 .transpose()?,
-            model: s.model.as_deref().map(Self::clean_model).transpose()?,
             effort: s
                 .effort
                 .as_deref()
-                .map(|e| self.clean_effort(e, s.model.as_deref()))
+                .map(|e| self.clean_effort(e, model.as_deref()))
                 .transpose()?,
+            model,
         })
     }
 
@@ -99,7 +107,9 @@ impl AppState {
         );
         let mode = e.permission_mode.value.unwrap_or_else(|| "manual".into());
         check_mode_allowed(&mode, &self.config()).map_err(ApiError::Conflict)?;
-        Ok((mode, e.model.value, e.effort.value))
+        // A family alias in the config (`model = "luna"`) means that family's newest model.
+        let model = e.model.value.map(|m| self.models.resolve(&m));
+        Ok((mode, model, e.effort.value))
     }
 
     /// A task left on claude's default model is pinned to the model its first session reported
@@ -187,7 +197,7 @@ impl AppState {
             patch.permission_mode = Some(m.as_deref().map(|m| self.clean_mode(m)).transpose()?);
         }
         if let Some(m) = &change.model {
-            patch.model = Some(m.as_deref().map(Self::clean_model).transpose()?);
+            patch.model = Some(m.as_deref().map(|m| self.clean_model(m)).transpose()?);
         }
         if has_settings {
             // Effort is checked against the model the task will have: the new one, else its own.

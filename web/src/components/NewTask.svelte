@@ -8,8 +8,8 @@
   import { fuzzyFilter } from '../lib/fuzzy';
   import { isPageKey, pageRows } from '../lib/paging';
   import CodexSignedOutHint from './CodexSignedOutHint.svelte';
-  import { VENDOR_LABEL, capsForModel, effortsFor, groupByVendor, modeAllowed, modelChoicesFor, modelSuggestions } from '../lib/capabilities';
-  import { AUTO_NOTE, choicesFor, createFields, defaultLabel, modeRisk } from '../lib/taskSettings';
+  import { VENDOR_LABEL, capsForModel, chipModels, effortsFor, modeAllowed, modelSuggestions, modelTitle, modelVendor } from '../lib/capabilities';
+  import { AUTO_NOTE, choicesFor, createFields, defaultLabel, defaultsFor, modeRisk, type Vendor } from '../lib/taskSettings';
 
   let step = $state<'repo' | 'prompt'>(ui.newTask.repoId ? 'prompt' : 'repo');
   let repoId = $state<string | null>(ui.newTask.repoId);
@@ -26,7 +26,22 @@
   const caps = $derived(capsForModel(model, opts));
   const modeChoices = $derived(choicesFor('permission_mode', opts, 'work').filter((c) => c.value !== null && modeAllowed(caps, c.value)));
   const effortChoices = $derived(effortsFor(opts, caps, model.trim()));
-  const modelGroups = $derived(groupByVendor(modelChoicesFor(opts, '', null)));
+  // Quick-pick chips show one vendor at a time (aliases only, so it stays short); ⌥V switches.
+  const vendors = $derived((['anthropic', 'open_ai'] as Vendor[]).filter((v) => chipModels(opts, v).length));
+  const defaultVendor = $derived(modelVendor(opts, defaultsFor(opts, 'work')?.model.value));
+  let pickedVendor = $state<Vendor | null>(null);
+  const chipVendor = $derived(model.trim() ? modelVendor(opts, model) : (pickedVendor ?? defaultVendor));
+  const chips = $derived(chipModels(opts, chipVendor));
+  /** Show `v`'s models and pick its default: the configured one when it is `v`'s, else its first chip. */
+  function showVendor(v: Vendor) {
+    if (v === chipVendor) return;
+    pickedVendor = v;
+    model = v === defaultVendor ? '' : (chipModels(opts, v)[0]?.value ?? '');
+    modelAcOff = true;
+  }
+  function switchVendor() {
+    if (vendors.length > 1) showVendor(vendors[(vendors.indexOf(chipVendor) + 1) % vendors.length]);
+  }
   // A choice the new backend cannot do is dropped, so it is never sent.
   $effect(() => {
     if (mode && !modeAllowed(caps, mode)) mode = '';
@@ -120,6 +135,10 @@
     } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       void submit();
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyV') {
+      // `code`, not `key`: ⌥V types `√` on a Mac.
+      e.preventDefault();
+      switchVendor();
     }
   }
 </script>
@@ -196,18 +215,21 @@
             </label>
           {/if}
         </div>
-        <div class="models" role="group" aria-label="Models">
-          {#each modelGroups as g}
-            <div class="mgrp"><span class="mv">{g.label}</span>
-              {#each g.items as m}<button type="button" class="mchip" class:on={model.trim() === m.value} aria-pressed={model.trim() === m.value} title={m.value} onclick={() => (model = model.trim() === m.value ? '' : m.value)}>{m.label}</button>{/each}
-            </div>
-          {/each}
-        </div>
+        {#if chips.length}
+          <div class="models" role="group" aria-label="Models">
+            {#if vendors.length > 1}
+              <div class="vtabs" role="tablist" aria-label="Vendor">
+                {#each vendors as v}<button type="button" role="tab" class="vtab" class:on={v === chipVendor} aria-selected={v === chipVendor} title="Switch vendor (⌥V)" onclick={() => showVendor(v)}>{VENDOR_LABEL[v]}</button>{/each}
+              </div>
+            {/if}
+            {#each chips as m}<button type="button" class="mchip" class:on={model.trim() === m.value} aria-pressed={model.trim() === m.value} title={modelTitle(opts, m.value)} onclick={() => (model = model.trim() === m.value ? '' : m.value)}>{m.label}</button>{/each}
+          </div>
+        {/if}
         <CodexSignedOutHint {model} />
         {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
         {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orochi's approval flow.</div>{/if}
         <div class="row end">
-          <span class="hint"><kbd>esc</kbd> back · <kbd>⌃enter</kbd> create</span>
+          <span class="hint"><kbd>esc</kbd> back{#if vendors.length > 1} · <kbd>⌥V</kbd> vendor{/if} · <kbd>⌃enter</kbd> create</span>
           <button onclick={close}>Cancel</button>
           <button class="primary" disabled={!prompt.trim() || busy} onclick={submit}>{busy ? 'Creating…' : 'Create task'}</button>
         </div>
@@ -223,12 +245,13 @@
   .mac li[aria-selected='true'] { background: var(--bg-sel); }
   .mac .mid { color: var(--fg-faint); font-family: var(--mono, monospace); font-size: var(--fs-xs); }
   .mac .mven { margin-left: auto; color: var(--fg-faint); font-size: var(--fs-xs); }
-  .models { display: flex; flex-direction: column; gap: 4px; }
-  .mgrp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-  .mv { font-size: var(--fs-xs); color: var(--fg-faint); text-transform: uppercase; letter-spacing: 0.06em; min-width: 72px; }
+  .models { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .vtabs { display: inline-flex; margin-right: 6px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .vtab { font-size: var(--fs-xs); padding: 1px 8px; border: 0; border-radius: 0; background: transparent; color: var(--fg-faint); text-transform: uppercase; letter-spacing: 0.06em; }
+  .vtab.on { background: var(--accent-soft); color: var(--fg); }
   .mchip { font-size: var(--fs-sm); padding: 1px 8px; border-radius: 10px; background: transparent; color: var(--fg-dim); }
   .mchip.on { border-color: var(--accent); color: var(--fg); }
-  @media (max-width: 800px) { .mchip { min-height: 36px; padding: 0 12px; } .mv { flex: 1 0 100%; } }
+  @media (max-width: 800px) { .mchip { min-height: 36px; padding: 0 12px; } .vtabs { flex: 1 0 100%; margin: 0 0 4px; } .vtab { flex: 1; min-height: 36px; } }
   .top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   .scope { font-size: var(--fs-xs); color: var(--accent); border: 0; background: var(--accent-soft); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
   .top input { flex: 1; border: 0; box-shadow: none !important; background: transparent; font-size: var(--fs-base); }

@@ -13,6 +13,16 @@ export function vendorOf(model: string | null | undefined): Vendor {
   return 'anthropic';
 }
 
+/** The model `model` names: a catalog family alias (`luna`, any case) becomes the model it stands for now. */
+export function resolveModel(opts: Options, model: string): string {
+  const m = model.trim();
+  const ml = m.toLowerCase();
+  return opts.models?.find((x) => x.alias_of && x.id.toLowerCase() === ml)?.alias_of ?? m;
+}
+
+/** The vendor of `model`, family aliases included (`luna` is OpenAI's). */
+export const modelVendor = (opts: Options, model: string | null | undefined): Vendor => vendorOf(resolveModel(opts, model ?? ''));
+
 export const VENDOR_LABEL: Record<Vendor, string> = { anthropic: 'Anthropic', open_ai: 'OpenAI' };
 
 /** The harness a vendor's tasks run under (a claude-tmux task is Anthropic's too). */
@@ -38,7 +48,7 @@ export function capsOf(task: TaskCaps | null | undefined, opts: Options): Harnes
 /** Capabilities a new task will have, from the model it will run (blank = the configured default). */
 export function capsForModel(model: string, opts: Options): HarnessCapabilities {
   const m = model.trim() || defaultsFor(opts, 'work')?.model.value || '';
-  return opts.harness_capabilities?.[harnessFor(vendorOf(m))] ?? FULL_CAPS;
+  return opts.harness_capabilities?.[harnessFor(modelVendor(opts, m))] ?? FULL_CAPS;
 }
 
 export function can(task: TaskCaps | null | undefined, f: Feature, opts: Options): boolean {
@@ -115,6 +125,26 @@ export function modelSuggestions(opts: Options, typed: string, lock: Vendor | nu
   const starts = (c: ModelChoice) => c.value.toLowerCase().startsWith(q) || c.label.toLowerCase().startsWith(q);
   const hits = modelChoicesFor(opts, typed, lock).filter((c) => !c.free);
   return [...hits.filter(starts), ...hits.filter((c) => !starts(c))].slice(0, max);
+}
+
+/**
+ * The quick-pick chips for `vendor`: family aliases first (`opus`, `luna`), then the models no alias covers. A
+ * versioned model of an aliased family (`gpt-5.6-luna`) stays out: typing its name still finds it.
+ */
+export function chipModels(opts: Options, vendor: Vendor): ModelChoice[] {
+  const list = pickerModels(opts, vendor);
+  const families = list.filter((m) => m.alias_of).map((m) => m.id.toLowerCase());
+  const covered = (id: string) => families.some((f) => new RegExp(`^gpt-[\\d.]+-${f}$`).test(id.toLowerCase()));
+  const chip = (m: ModelInfo): ModelChoice => ({ value: m.id, label: m.label, vendor: m.vendor, free: false });
+  return [...list.filter((m) => m.alias_of).map(chip), ...list.filter((m) => !m.alias_of && !covered(m.id)).map(chip)];
+}
+
+/** Hover text for a model: what it is for, and what an alias stands for now. */
+export function modelTitle(opts: Options, id: string): string {
+  const m = opts.models?.find((x) => x.id === id);
+  if (!m) return id;
+  const head = m.alias_of ? `${m.id} → ${m.alias_of}` : m.id;
+  return m.description ? `${head}: ${m.description}` : head;
 }
 
 /** Group choices by vendor, Anthropic first; empty groups are dropped. */

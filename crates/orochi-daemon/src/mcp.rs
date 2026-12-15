@@ -47,6 +47,11 @@ pub trait Approver: Send + Sync {
     async fn spawn_task(&self, _args: Value) -> Result<Value, String> {
         Err("spawn_task is not available here".into())
     }
+    /// The models a spawned task can use (`{models, default_model, default_effort}`), for
+    /// `spawn_task`'s schema. `None` when unknown: the schema then names none.
+    async fn models(&self) -> Option<Value> {
+        None
+    }
     /// Archive another task of the session's repo: `args` = `{task_id, force?, children?}`.
     async fn archive_task(&self, _args: Value) -> Result<Value, String> {
         Err("archive_task is not available here".into())
@@ -150,7 +155,8 @@ fn set_base_branch_schema() -> Value {
 /// MCP tool name for starting another task (asks permission).
 pub const SPAWN_TASK_TOOL: &str = "spawn_task";
 
-fn spawn_task_schema() -> Value {
+fn spawn_task_schema(models: Option<&Value>) -> Value {
+    let (model_desc, effort_desc) = spawn_task_model_descriptions(models);
     json!({
         "name": SPAWN_TASK_TOOL,
         "description": "Start a separate orochi task (its own agent session, Claude or Codex depending on `model`) in this repository or another one orochi manages, with `prompt` as its first message. Not a subagent: it reports to the user, not you, and you cannot wait for it (message_task works both ways). Use only when the user asks to hand off or split work, for work yours does not depend on; for research or results you need, use a subagent. Make the prompt self-contained (goal, files, constraints, definition of done). It inherits your permission mode, is grouped under your task unless `child` is false, and needs the user's approval. Returns the new task's id, title and session name.",
@@ -158,11 +164,102 @@ fn spawn_task_schema() -> Value {
             "prompt": {"type": "string", "description": "The new task's first message: complete instructions, since it does not see this conversation"},
             "repo": {"type": "string", "description": "The repository to start it in: `owner/name`, its short name or its orochi repo id (default: this task's repository)"},
             "title": {"type": "string", "description": "Short title for the task list (default: generated from the prompt)"},
-            "model": {"type": "string", "description": "Model for the new session: a Claude model (`sonnet`, `opus`, `claude-…`) or an OpenAI model (`gpt-…`), which runs the task under Codex (default: the configured default). Use it to hand work to the other vendor."},
-            "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (default: the configured default)"},
+            "model": {"type": "string", "description": model_desc},
+            "effort": {"type": "string", "enum": orochi_core::settings::EFFORTS, "description": effort_desc},
             "child": {"type": "boolean", "description": "Group the new task under yours in the task list (default true)"}
         }, "required": ["prompt"]}
     })
+}
+
+/// `spawn_task`'s `model` and `effort` descriptions, naming the models the daemon offers
+/// (`models` = `POST /internal/models`) when it could be asked.
+fn spawn_task_model_descriptions(models: Option<&Value>) -> (String, String) {
+    let str_of = |k: &str| {
+        models
+            .and_then(|m| m.get(k))
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(|v| format!("`{v}`"))
+    };
+    let default_model = str_of("default_model").unwrap_or_else(|| "the configured default".into());
+    let default_effort =
+        str_of("default_effort").unwrap_or_else(|| "the configured default".into());
+    let list: Vec<orochi_core::ModelInfo> = models
+        .and_then(|m| m.get("models"))
+        .and_then(|l| serde_json::from_value(l.clone()).ok())
+        .unwrap_or_default();
+    let describe = |vendor: orochi_core::Vendor| {
+        list.iter()
+            .filter(|m| m.vendor == vendor)
+            .map(|m| {
+                let mut d = format!("`{}`", m.id);
+                let mut about: Vec<String> = Vec::new();
+                if let Some(target) = &m.alias_of {
+                    about.push(format!("now `{target}`"));
+                }
+                if let Some(desc) = &m.description {
+                    about.push(desc.trim_end_matches('.').to_string());
+                }
+                // Claude models take every effort; name the efforts only where they differ.
+                let efforts: Vec<&str> = m
+                    .efforts
+                    .iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter(|e| orochi_core::settings::EFFORTS.contains(e))
+                    .collect();
+                if vendor == orochi_core::Vendor::OpenAi && !efforts.is_empty() {
+                    about.push(format!("efforts: {}", efforts.join(", ")));
+                }
+                if !about.is_empty() {
+                    d.push_str(&format!(" ({})", about.join("; ")));
+                }
+                d
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let claude = describe(orochi_core::Vendor::Anthropic);
+    let openai = describe(orochi_core::Vendor::OpenAi);
+    let model =
+        if list.is_empty() {
+            format!(
+                "Model for the new session: a Claude model (`sonnet`, `opus`, `claude-…`) or an \
+             OpenAI model (`gpt-…`), which runs the task under Codex (default: {default_model}). \
+             Use it to hand work to the other vendor."
+            )
+        } else {
+            let mut d =
+                format!(
+            "Model for the new session (default: {default_model}). Claude models: {}. A full \
+             `claude-…` id works too.",
+            if claude.is_empty() { "none".into() } else { claude }
+        );
+            if openai.is_empty() {
+                d.push_str(" No OpenAI models: Codex is not set up.");
+            } else {
+                d.push_str(&format!(
+                " OpenAI models, which run the task under Codex: {openai}. Use them to hand work \
+                 to the other vendor."
+            ));
+                if let Some(alias) = list.iter().find(|m| m.alias_of.is_some()) {
+                    d.push_str(&format!(
+                        " A family name such as `{}` always means that family's newest model.",
+                        alias.id
+                    ));
+                }
+            }
+            d
+        };
+    let effort = if openai.is_empty() {
+        format!("Reasoning effort (default: {default_effort})")
+    } else {
+        format!(
+            "Reasoning effort (default: {default_effort}). An OpenAI model takes only the \
+             efforts listed with it"
+        )
+    };
+    (model, effort)
 }
 
 /// MCP tool name for archiving another task (pre-allowed in Claude: the daemon asks the user
@@ -373,7 +470,7 @@ pub async fn handle_message(msg: &Value, approver: &dyn Approver) -> Option<Valu
             tools.push(set_base_branch_schema());
             tools.push(get_repo_rules_schema());
             tools.push(set_repo_rules_schema());
-            tools.push(spawn_task_schema());
+            tools.push(spawn_task_schema(approver.models().await.as_ref()));
             tools.push(archive_task_schema());
             tools.push(set_parent_schema());
             tools.push(list_tasks_schema());
@@ -826,6 +923,22 @@ impl Approver for HttpApprover {
         body.insert("session_id".into(), json!(self.session_id));
         self.post_internal("/internal/spawn-task", Value::Object(body))
             .await
+    }
+
+    async fn models(&self) -> Option<Value> {
+        // Asked at every `tools/list`, so the schema follows codex's list; short timeout,
+        // since the session waits for its tools.
+        let body = json!({"session_id": self.session_id});
+        match self
+            .post_internal_for("/internal/models", body, std::time::Duration::from_secs(5))
+            .await
+        {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::warn!(error = %e, "listing models for spawn_task failed");
+                None
+            }
+        }
     }
 
     async fn archive_task(&self, args: Value) -> Result<Value, String> {
@@ -1524,6 +1637,69 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("/r/wt/00"));
+    }
+
+    #[test]
+    fn spawn_task_schema_names_the_models_and_defaults() {
+        let catalog = orochi_core::ModelCatalog::default();
+        catalog.set_dynamic(
+            orochi_core::Vendor::OpenAi,
+            vec![
+                orochi_core::ModelInfo::new(
+                    "gpt-6-luna",
+                    "GPT-6-Luna",
+                    orochi_core::Vendor::OpenAi,
+                )
+                .with_efforts(&["minimal", "low", "high"])
+                .with_description("Fast and affordable model for easier tasks."),
+                orochi_core::ModelInfo::new(
+                    "gpt-5.6-luna",
+                    "GPT-5.6-Luna",
+                    orochi_core::Vendor::OpenAi,
+                ),
+            ],
+        );
+        let models = json!({"models": catalog.list(), "default_model": "opus",
+            "default_effort": null});
+        let s = spawn_task_schema(Some(&models));
+        let props = &s["inputSchema"]["properties"];
+        let model = props["model"]["description"].as_str().unwrap();
+        assert!(model.contains("(default: `opus`)"), "{model}");
+        // Claude models say what they are for, so a Codex agent can pick one.
+        assert!(model.contains("`haiku` (Claude's fastest"), "{model}");
+        assert!(
+            model.contains(
+                "`gpt-6-luna` (Fast and affordable model for easier tasks; efforts: low, high)"
+            ),
+            "{model}"
+        );
+        assert!(model.contains("`luna` (now `gpt-6-luna`; Fast"), "{model}");
+        assert!(model.contains("such as `luna` always means"), "{model}");
+        let effort = props["effort"]["description"].as_str().unwrap();
+        assert!(
+            effort.starts_with("Reasoning effort (default: the configured default)"),
+            "{effort}"
+        );
+        assert_eq!(
+            props["effort"]["enum"],
+            json!(orochi_core::settings::EFFORTS)
+        );
+
+        // Without the daemon's list: the generic text, no claim about what exists.
+        let s = spawn_task_schema(None);
+        let model = s["inputSchema"]["properties"]["model"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(model.contains("a Claude model (`sonnet`"), "{model}");
+        // Codex not set up: the list says so.
+        let only_claude = json!({"models": orochi_core::models::builtin_models()
+            .into_iter().filter(|m| m.vendor == orochi_core::Vendor::Anthropic)
+            .collect::<Vec<_>>()});
+        let s = spawn_task_schema(Some(&only_claude));
+        let model = s["inputSchema"]["properties"]["model"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(model.contains("No OpenAI models"), "{model}");
     }
 
     #[tokio::test]
