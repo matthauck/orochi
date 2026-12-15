@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { editProfiles, hostApp, openProfile, parseHost, parseTerminal, profileCommands, terminalFont } from './host';
+import { editConfig, editProfiles, hostApp, openProfile, parseHost, parseTerminal, profileCommands, terminalFont } from './host';
 
 const good = { app: 'macos', profile: 'devbox', profiles: [{ name: 'local', kind: 'local' }, { name: 'devbox', kind: 'ssh' }, { name: 'ci', kind: 'url' }] };
 
@@ -51,6 +51,12 @@ describe('profileCommands', () => {
     expect(cmds.every((c) => c.category === 'Profile')).toBe(true);
     expect(profileCommands(parseHost({ ...good, profile: 'local' }))[0].title).toBe('Switch to profile: devbox (ssh)');
   });
+  it('offers to edit the config only in the Mac app on the local profile', () => {
+    const ids = (h: unknown) => profileCommands(parseHost(h)).map((c) => c.id);
+    expect(ids({ ...good, profile: 'local' })).toContain('config.edit');
+    expect(ids(good)).not.toContain('config.edit');
+    expect(ids({ ...good, app: 'ios', profile: 'local' })).not.toContain('config.edit');
+  });
 });
 
 describe('postMessage', () => {
@@ -60,7 +66,8 @@ describe('postMessage', () => {
     vi.stubGlobal('window', { webkit: { messageHandlers: { orochiHost: { postMessage } } } });
     openProfile('devbox');
     editProfiles();
-    expect(postMessage.mock.calls).toEqual([[{ type: 'openProfile', name: 'devbox' }], [{ type: 'editProfiles' }]]);
+    editConfig();
+    expect(postMessage.mock.calls).toEqual([[{ type: 'openProfile', name: 'devbox' }], [{ type: 'editProfiles' }], [{ type: 'editConfig' }]]);
   });
   it('is a no-op without the bridge or when it throws', () => {
     vi.stubGlobal('window', {});

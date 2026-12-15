@@ -20,6 +20,7 @@ orochi task archive <task> [--force] [--branch delete|keep] [--kill-terminal]   
 orochi task unarchive <task>
 orochi task rm <task> [--yes]             # delete a done/archived task for good: shows what goes, asks first
 orochi config reload                      # re-read config.toml in the running daemon (see configuration.md)
+orochi config path                        # print the path of config.toml (writes the starter config if missing)
 orochi stop [--now] [--force] [--timeout <secs>]   # gracefully stop the daemon (also `make stop`, `orochi daemon --stop`); first waits up to 10 min for running subagents / background jobs, --now skips that
                                           # a launchd/systemd service (`orochi service install`) is stopped through launchd/systemd so it is not restarted
                                           # --timeout: wait this long for the exit before escalating (default 20s); --force: skip the wait, SIGTERM, then SIGKILL after the timeout (default 5s)

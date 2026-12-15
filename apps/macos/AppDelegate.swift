@@ -146,19 +146,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         rebuildWindowMenu()
     }
 
-    /// Open the profiles file (from `orochi profile path`) in the default editor.
+    /// Open the profiles file (from `orochi profile path`) in an editor (see `editFile`).
     func editProfiles() {
+        editFileFromCLI(["profile", "path"], what: "the profiles file")
+    }
+
+    /// Open this machine's config.toml (from `orochi config path`) in an editor (see
+    /// `editFile`); once a terminal editor exits, the local daemon reloads it.
+    func editConfig() {
+        editFileFromCLI(["config", "path"], what: "the config file", reload: true)
+    }
+
+    /// Ask the CLI for a file's path (`args`), then open it with `editFile`.
+    private func editFileFromCLI(_ args: [String], what: String, reload: Bool = false) {
         DispatchQueue.global().async {
-            let r = CLI.run(["profile", "path"])
-            DispatchQueue.main.async {
-                if let r = r, r.status == 0, r.out.hasPrefix("/") {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: r.out))
-                    return
+            let r = CLI.run(args)
+            guard let r = r, r.status == 0, r.out.hasPrefix("/") else {
+                DispatchQueue.main.async {
+                    let a = NSAlert()
+                    a.messageText = "Could not find \(what)"
+                    a.informativeText = (r?.err.isEmpty == false ? r?.err : nil)
+                        ?? "`orochi \(args.joined(separator: " "))` failed. Is the orochi CLI up to date?"
+                    a.runModal()
                 }
-                let a = NSAlert()
-                a.messageText = "Could not find the profiles file"
-                a.informativeText = (r?.err.isEmpty == false ? r?.err : nil) ?? "`orochi profile path` failed. Is the orochi CLI up to date?"
-                a.runModal()
+                return
+            }
+            let after = reload ? CLI.find().map { "\(shellQuote($0)) --profile local config reload" } : nil
+            self.editFile(r.out, after: after)
+        }
+    }
+
+    /// Open `path` in `$EDITOR` (as the user's login shell sets it) in a new terminal window:
+    /// Ghostty when installed, else Terminal. `after`, a shell command, runs once the editor
+    /// exits; the window stays open when it fails or prints more than one line. Without
+    /// `$EDITOR`, the file opens in its default app. Blocks: call it off the main thread.
+    func editFile(_ path: String, after: String? = nil) {
+        let env = CLI.shellEnv(["EDITOR", "PATH"])
+        guard let editor = env["EDITOR"] else {
+            DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+            return
+        }
+        let pause = "printf '\\nPress return to close. '; read -r _"
+        var lines = [
+            "#!/bin/sh",
+            "rm -f -- \"$0\"",
+            env["PATH"].map { "export PATH=\(shellQuote($0))" } ?? "",
+            // $EDITOR is a command line of its own (`code -w`, `nvim -p`): not quoted.
+            "\(editor) \(shellQuote(path)) || { \(pause); exit 1; }",
+        ]
+        if let after = after {
+            lines += [
+                "out=$(\(after) 2>&1); st=$?",
+                "printf '%s\\n' \"$out\"",
+                "if [ $st -ne 0 ] || [ $(printf '%s\\n' \"$out\" | wc -l) -gt 1 ]; then \(pause); fi",
+            ]
+        }
+        let script = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("orochi-edit-\(UUID().uuidString).command")
+        do {
+            try (lines.joined(separator: "\n") + "\n").write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        } catch {
+            DispatchQueue.main.async { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+            return
+        }
+        DispatchQueue.main.async {
+            let ws = NSWorkspace.shared
+            let cfg = NSWorkspace.OpenConfiguration()
+            if let ghostty = ws.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") {
+                // A new instance that runs the script in its one window and quits with it.
+                cfg.createsNewApplicationInstance = true
+                cfg.arguments = ["--quit-after-last-window-closed=true", "-e", script.path]
+                ws.openApplication(at: ghostty, configuration: cfg)
+            } else if let terminal = ws.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
+                ws.open([script], withApplicationAt: terminal, configuration: cfg)
+            } else {
+                ws.open(URL(fileURLWithPath: path))
             }
         }
     }
@@ -201,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc func goForward() { keyWindow()?.webView.goForward() }
     @objc func hideWindow() { NSApp.keyWindow?.orderOut(nil) }
     @objc func editProfilesAction() { editProfiles() }
+    @objc func editConfigAction() { editConfig() }
 
     @objc func openProfileItem(_ sender: NSMenuItem) {
         if let n = sender.representedObject as? String { openProfile(n) }
@@ -266,6 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             item("About Orochi", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
             item("Edit Profiles…", #selector(editProfilesAction), ","),
+            item("Edit Config…", #selector(editConfigAction), ""),
             .separator(),
             item("Hide Orochi", #selector(NSApplication.hide(_:)), "h"),
             .separator(),
@@ -296,4 +361,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         rebuildWindowMenu()
         NSApp.mainMenu = main
     }
+}
+
+/// `s` as one single-quoted POSIX shell word.
+func shellQuote(_ s: String) -> String {
+    "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }

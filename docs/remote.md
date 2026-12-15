@@ -163,7 +163,7 @@ step it has to take (none when the tunnel is already up), then the result (exit 
 
 One window per profile. On launch it reopens the window of the profile you used last (kept in the app's defaults), or the default profile's when that profile no longer exists. Window menu: one item
 per profile (⌘1..⌘9 in `profile list` order) that focuses or opens its window, and "Edit
-Profiles…" (opens `orochi profile path` in the default editor). Until its page loads, a window shows a status page: a
+Profiles…" (opens `orochi profile path` in `$EDITOR` (as your login shell sets it) in a new Ghostty window, or Terminal without Ghostty; without `$EDITOR`, in the file's default app). Until its page loads, a window shows a status page: a
 progress bar fed by the `progress` lines, or the `error` with Try Again, Edit Profiles… and Show
 Log (retrying by itself every 30s for remote profiles, every 4s for `local`). The app runs `orochi`
 with the `SSH_AUTH_SOCK` of your interactive login shell (apps started from the Dock otherwise get
@@ -201,7 +201,9 @@ list). It keeps its own host list; details in `docs/ios.md` (to be written).
 
 When `window.__orochiHost` is present, the command palette gets, per profile other than the
 current one, a command `profile.open:<name>` titled "Switch to profile: <name>" (category
-"Profile"), plus `profile.edit` "Edit profiles…". The top bar shows the current profile name next
+"Profile"), plus `profile.edit` "Edit profiles…". In the Mac app, on the `local` profile, it
+also gets `config.edit` "Edit config…" (category "Config"): the app opens `orochi config path`
+the same way and, once a terminal editor exits, runs `orochi --profile local config reload`. The top bar shows the current profile name next
 to the app name when it is not `local`. In a plain browser there are no profile commands.
 
 The TUI mirrors the ids: `profile.open:<name>` ends the TUI and the CLI re-runs it with
