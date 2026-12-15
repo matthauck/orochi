@@ -26,7 +26,7 @@
   const caps = $derived(capsForModel(model, opts));
   const modeChoices = $derived(choicesFor('permission_mode', opts, 'work').filter((c) => c.value !== null && modeAllowed(caps, c.value)));
   const effortChoices = $derived(effortsFor(opts, caps, model.trim()));
-  // Quick-pick chips show one vendor at a time (aliases only, so it stays short); ⌥V switches.
+  // Quick-pick chips show one vendor at a time (aliases only, so it stays short); ⌃. / ⌘. switches.
   const vendors = $derived((['anthropic', 'open_ai'] as Vendor[]).filter((v) => chipModels(opts, v).length));
   const defaultVendor = $derived(modelVendor(opts, defaultsFor(opts, 'work')?.model.value));
   let pickedVendor = $state<Vendor | null>(null);
@@ -135,8 +135,7 @@
     } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       void submit();
-    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyV') {
-      // `code`, not `key`: ⌥V types `√` on a Mac.
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === '.') {
       e.preventDefault();
       switchVendor();
     }
@@ -219,7 +218,7 @@
           <div class="models" role="group" aria-label="Models">
             {#if vendors.length > 1}
               <div class="vtabs" role="tablist" aria-label="Vendor">
-                {#each vendors as v}<button type="button" role="tab" class="vtab" class:on={v === chipVendor} aria-selected={v === chipVendor} title="Switch vendor (⌥V)" onclick={() => showVendor(v)}>{VENDOR_LABEL[v]}</button>{/each}
+                {#each vendors as v}<button type="button" role="tab" class="vtab" class:on={v === chipVendor} aria-selected={v === chipVendor} title="Switch vendor (⌃. / ⌘.)" onclick={() => showVendor(v)}>{VENDOR_LABEL[v]}</button>{/each}
               </div>
             {/if}
             {#each chips as m}<button type="button" class="mchip" class:on={model.trim() === m.value} aria-pressed={model.trim() === m.value} title={modelTitle(opts, m.value)} onclick={() => (model = model.trim() === m.value ? '' : m.value)}>{m.label}</button>{/each}
@@ -229,7 +228,7 @@
         {#if risk === 'auto'}<div class="note auto">{AUTO_NOTE()}</div>{/if}
         {#if risk === 'dangerous'}<div class="note danger">Bypass permissions turns every permission check off, including orochi's approval flow.</div>{/if}
         <div class="row end">
-          <span class="hint"><kbd>esc</kbd> back{#if vendors.length > 1} · <kbd>⌥V</kbd> vendor{/if} · <kbd>⌃enter</kbd> create</span>
+          <span class="hint"><kbd>esc</kbd> back{#if vendors.length > 1} · <kbd>⌃.</kbd> vendor{/if} · <kbd>⌃enter</kbd> create</span>
           <button onclick={close}>Cancel</button>
           <button class="primary" disabled={!prompt.trim() || busy} onclick={submit}>{busy ? 'Creating…' : 'Create task'}</button>
         </div>
