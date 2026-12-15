@@ -135,6 +135,7 @@ export const DEFAULT_BINDINGS: Binding[] = [
   { keys: 'v', command: 'diff.select', scope: 'diff' },
   { keys: 'c', command: 'diff.comment', scope: 'diff' },
   { keys: 'f', command: 'diff.freeze', scope: 'diff' },
+  { keys: 'F', command: 'diff.sinceFrozen', scope: 'diff' },
   { keys: 'esc', command: 'diff.cancel', scope: 'select' },
   { keys: 's', command: 'comment.send', scope: 'comment' },
   { keys: 'e', command: 'comment.edit', scope: 'comment' },

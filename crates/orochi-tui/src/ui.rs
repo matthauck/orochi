@@ -678,11 +678,19 @@ fn tab_labels(p: &TaskPane, data_totals: Option<(u32, u32)>) -> [(Tab, String); 
     let _ = data_totals;
     let mut diff = format!("Diff · {}", p.diff.mode.label());
     if p.diff.frozen {
-        diff.push_str(if p.diff.pending {
-            " · ❄ frozen · changes pending"
-        } else {
-            " · ❄ frozen"
-        });
+        match p.diff.pin() {
+            Some(n) => {
+                diff.push_str(&format!(" · ❄ frozen at turn {n}"));
+                if p.diff.pending {
+                    diff.push_str(&format!(" · changes pending (F: since turn {n})"));
+                }
+            }
+            None => diff.push_str(if p.diff.pending {
+                " · ❄ frozen · changes pending"
+            } else {
+                " · ❄ frozen"
+            }),
+        }
     } else if p.diff.pending {
         diff.push_str(" · changes pending (f)");
     }
@@ -1447,6 +1455,7 @@ mod tests {
             Msg::Diff {
                 task: "T1".into(),
                 mode: DiffMode::Whole,
+                pin: None,
                 result: Ok(crate::diff::tests::sample()),
             },
         );
@@ -1467,6 +1476,7 @@ mod tests {
             Msg::Diff {
                 task: "T1".into(),
                 mode: DiffMode::Whole,
+                pin: None,
                 result: Err("task is queued".into()),
             },
         );
@@ -1529,6 +1539,7 @@ mod tests {
             Msg::Diff {
                 task: "T1".into(),
                 mode: DiffMode::Whole,
+                pin: None,
                 result: Ok(crate::diff::tests::sample()),
             },
         );

@@ -8,7 +8,7 @@ import { createInflight } from './inflight';
 import { checkWebBuild } from './webbuild';
 import { cleanTitle } from './rename';
 import { ApiError, authHooks, createHttpApi, initFromUrl, isMock, redeemLoginCode, setToken, type Api, type BranchChoice } from './api';
-import type { DiffView, LineAnchor } from './diffmodel';
+import type { DiffPin, DiffView, LineAnchor } from './diffmodel';
 import { composeMessage, displayRange, type ViewSnapshot } from './comments';
 import { wantsArchived, applyCollapsed, collapseSubtasks, buildSections, TASK_SORTS, TASK_SORT_LABEL, type TaskSort, flatItems, INBOX_COLLAPSIBLE, parseCollapsed, sectionOfKey, toggleCollapsed, UNCOLLAPSIBLE, PR_SORTS, PR_SORT_LABEL, type ListItem, type ListMode, type PrCol, type PrColSort, type PrSort, type Section } from './lists';
 import { withMockLatency } from './mocklatency';
@@ -370,6 +370,8 @@ export const diffCtl: FileCtl & {
   edge?: (end: boolean) => void;
   /** Freeze / unfreeze live updates of the diff (the `f` key). */
   freeze?: () => void;
+  /** Leave a freeze for the changes since the turn it was pinned to (`F`). */
+  sinceFrozen?: () => void;
   /** M2: move the line cursor (extends the range in select mode). */
   move?: (delta: number) => void;
   /** M2: enter/leave line-select mode at the cursor (or hovered / first visible line). */
@@ -381,6 +383,9 @@ export const diffCtl: FileCtl & {
   /** Unmark a file as viewed (no-op if it is not), so its comments are on screen. */
   unviewFile?: (path: string) => void;
 } = {};
+
+/** The diff freeze (`f`), outside DiffView so a tab switch keeps it. */
+export const diffFreeze = $state({ pin: null as DiffPin | null });
 
 /** M2: diff line cursor, selection and the inline comment editor. Lives outside DiffView so commands can drive it. */
 export interface CommentEditor {
@@ -964,6 +969,7 @@ export function navigate(r: Route, opts: NavOpts = {}) {
         diffSel.cursor = null;
         diffSel.select = null;
         diffSel.editor = null;
+        diffFreeze.pin = null;
       }
       ui.tab = r.tab ?? (prev.kind === 'task' && prev.id === r.id ? ui.tab : 'transcript');
       ui.taskId = r.id;
