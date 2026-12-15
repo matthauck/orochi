@@ -3257,7 +3257,7 @@ async fn tasks_group_under_a_parent_and_archive_together() {
 }
 
 #[tokio::test]
-async fn an_agent_archives_a_task_of_its_repo_and_forcing_asks_me() {
+async fn an_agent_archives_a_task_of_its_repo_and_only_forcing_asks_me() {
     let e = setup().await;
     let repo = e.add_repo().await;
     let rid = repo["repo"]["id"].as_str().unwrap().to_string();
@@ -3295,33 +3295,16 @@ async fn an_agent_archives_a_task_of_its_repo_and_forcing_asks_me() {
     let (st, _) = archive(json!({"session_id": session.id, "task_id": "nope"})).await;
     assert_eq!(st, 404);
 
-    // Even a clean task is archived only once I allow it; a denial leaves it alone.
+    // A plain archive is the permission mode's call (made before the tool runs): the daemon
+    // does not ask me again.
     let clean = e.new_task(&rid, "clean").await;
     let clean = clean["id"].as_str().unwrap().to_string();
     e.wait_turns(&clean, 1).await;
-    let plain = json!({"session_id": session.id, "task_id": clean});
-    let pending = tokio::spawn(archive(plain.clone()));
-    let pid = wait_permission(&e).await;
-    let (_, perms) = e.get("/api/permissions").await;
-    assert_eq!(perms[0]["tool"], "archive_task", "{perms}");
-    e.post(
-        &format!("/api/permissions/{pid}"),
-        json!({"decision": "deny"}),
-    )
-    .await;
-    let (st, _) = pending.await.unwrap();
-    assert_eq!(st, 403);
-    assert!(e.task(&clean).await["archived_at"].is_null());
-    let pending = tokio::spawn(archive(plain));
-    let pid = wait_permission(&e).await;
-    e.post(
-        &format!("/api/permissions/{pid}"),
-        json!({"decision": "allow"}),
-    )
-    .await;
-    let (st, v) = pending.await.unwrap();
+    let (st, v) = archive(json!({"session_id": session.id, "task_id": clean})).await;
     assert_eq!(st, 200, "{v}");
     assert!(e.task(&clean).await["archived_at"].is_string());
+    let (_, perms) = e.get("/api/permissions").await;
+    assert_eq!(perms.as_array().unwrap().len(), 0, "{perms}");
 
     // Unsaved work refuses a plain archive before asking me.
     let dirty = e.new_task(&rid, "dirty").await;
@@ -3370,91 +3353,6 @@ async fn an_agent_archives_a_task_of_its_repo_and_forcing_asks_me() {
         .await
         .unwrap();
     assert_eq!(audit.len(), 2);
-}
-
-/// A task whose PR is merged loses nothing by being archived, so an agent archives it without
-/// asking me (forcing still asks).
-#[tokio::test]
-async fn an_agent_archives_a_merged_task_without_asking() {
-    let e = setup().await;
-    let repo = e.add_repo().await;
-    let rid = repo["repo"]["id"].as_str().unwrap().to_string();
-    let full = repo["repo"]["full_name"].as_str().unwrap().to_string();
-    let (owner, name) = full.split_once('/').unwrap();
-    let caller = e.new_task(&rid, "orchestrator").await;
-    let caller = caller["id"].as_str().unwrap().to_string();
-    e.wait_turns(&caller, 1).await;
-    let session = e
-        .store
-        .latest_session_for_task(&TaskId(caller.clone()))
-        .await
-        .unwrap()
-        .unwrap();
-    let merged = e.new_task(&rid, "merged").await;
-    let merged = merged["id"].as_str().unwrap().to_string();
-    e.wait_turns(&merged, 1).await;
-    e.store
-        .update_task(
-            &TaskId(merged.clone()),
-            &orochi_store::TaskPatch {
-                pr_number: Some(Some(12)),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let row = orochi_store::PrRow {
-        pr: orochi_core::PullRequest {
-            forge: "github".into(),
-            owner: owner.to_string(),
-            repo: name.to_string(),
-            number: 12,
-            title: "PR 12".into(),
-            author: "me".into(),
-            my_role: orochi_core::PrRole::Author,
-            state: orochi_core::PrState::Merged,
-            draft: false,
-            review_state: orochi_core::ReviewDecision::None,
-            ci_state: orochi_core::CiState::None,
-            review_requested: false,
-            requested_teams: vec![],
-            html_url: format!("https://example.test/{full}/pull/12"),
-            head_sha: "abc".into(),
-            head_ref: "x".into(),
-            base_ref: "main".into(),
-            last_activity: orochi_core::now(),
-            attention_since: None,
-            last_seen: None,
-            snoozed_until: None,
-            snooze_until_activity: false,
-            watch_until: None,
-            watch_reason: None,
-        },
-        detail: json!({}),
-    };
-    e.store.upsert_pr_from_poll(&row, false).await.unwrap();
-    assert_eq!(e.task(&merged).await["status"], "merged");
-
-    let r = e
-        .http
-        .post(format!("{}/internal/archive-task", e.base))
-        .bearer_auth(e.state.session_token_for_test(&session.id))
-        .json(&json!({"session_id": session.id, "task_id": merged}))
-        .send()
-        .await
-        .unwrap();
-    let st = r.status().as_u16();
-    let v: Value = r.json().await.unwrap();
-    assert_eq!(st, 200, "{v}");
-    assert!(e.task(&merged).await["archived_at"].is_string());
-    let (_, perms) = e.get("/api/permissions").await;
-    assert_eq!(perms.as_array().unwrap().len(), 0, "{perms}");
-    let audit = e
-        .store
-        .list_audit(Some("task_archived_by_agent"), 10)
-        .await
-        .unwrap();
-    assert_eq!(audit.len(), 1);
 }
 
 /// The id of the first pending permission, once there is one.
