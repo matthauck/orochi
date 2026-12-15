@@ -27,6 +27,10 @@ export interface ModelInfo {
   vendor: Vendor;
   /** Efforts this model accepts, when known (codex lists them per model); else the harness's list. */
   efforts?: string[];
+  /** What the model is for, in one sentence. */
+  description?: string;
+  /** On a family alias (`luna`): the model it stands for now, the family's newest. */
+  alias_of?: string;
 }
 export interface HarnessCapabilities {
   rewind: boolean;

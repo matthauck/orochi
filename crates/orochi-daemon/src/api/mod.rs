@@ -415,6 +415,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/internal/base-branch", post(internal::base_branch))
         .route("/internal/repo-rules", post(internal::repo_rules))
         .route("/internal/spawn-task", post(internal::spawn_task))
+        .route("/internal/models", post(internal::models))
         .route("/internal/archive-task", post(internal::archive_task))
         .route("/internal/set-parent", post(internal::set_parent))
         .route("/internal/list-tasks", post(internal::list_tasks))

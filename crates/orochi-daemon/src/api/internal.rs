@@ -263,6 +263,23 @@ pub async fn spawn_task(
     Ok((StatusCode::CREATED, Json(s.spawn_task(req).await?)))
 }
 
+/// `POST /internal/models` (read by the `orochi` MCP server for `spawn_task`'s schema): the
+/// models a spawned task can use and the model and effort it gets when the call names none.
+pub async fn models(
+    State(s): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<Json<Value>> {
+    acting_session(&caller, None)?;
+    let defaults = s
+        .config()
+        .effective_settings(orochi_core::TaskKind::Work, None, None, None);
+    Ok(Json(json!({
+        "models": s.available_models(),
+        "default_model": defaults.model.value,
+        "default_effort": defaults.effort.value,
+    })))
+}
+
 /// `POST /internal/archive-task` (`archive_task` MCP tool): archive another task of the
 /// session's repo. With `force` the request is held until the user decides (`403` if denied).
 pub async fn archive_task(

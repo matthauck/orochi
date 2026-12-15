@@ -73,9 +73,11 @@ impl AppState {
         // The caller's effective mode (its own, its kind's or the global default), pinned on
         // the new task so a later config change cannot loosen it either.
         let (mut mode, _, _) = self.session_settings(&caller)?;
+        // `luna` names an OpenAI model: resolve family aliases before asking the vendor.
+        let model = req.model.as_deref().map(|m| self.models.resolve(m));
         // A mode Codex lacks (claude's `plan`) cannot be inherited by an OpenAI-model task:
         // it would fail to start. It gets the strictest mode that exists instead.
-        if orochi_core::models::vendor_of_opt(req.model.as_deref()) == orochi_core::Vendor::OpenAi {
+        if orochi_core::models::vendor_of_opt(model.as_deref()) == orochi_core::Vendor::OpenAi {
             let known = self
                 .harness_capabilities(orochi_harness::CODEX_HARNESS_NAME)
                 .is_none_or(|c| c.permission_modes.contains(&mode));
@@ -89,7 +91,7 @@ impl AppState {
         };
         let settings = TaskSettingsInput {
             permission_mode: Some(mode.clone()),
-            model: req.model,
+            model,
             effort: req.effort,
         };
         let view = self

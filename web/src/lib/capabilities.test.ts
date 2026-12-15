@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   effortsFor,
-  FULL_CAPS, can, capsForModel, capsOf, groupByVendor, harnessFor, modeAllowed, modelChoicesFor, modelSuggestions, nextMode, pickerModels, vendorLock, vendorOf,
+  FULL_CAPS, can, capsForModel, capsOf, chipModels, groupByVendor, modelTitle, modelVendor, resolveModel, harnessFor, modeAllowed, modelChoicesFor, modelSuggestions, nextMode, pickerModels, vendorLock, vendorOf,
 } from './capabilities';
 import { FALLBACK_OPTIONS, type Options } from './taskSettings';
 import { CLAUDE_CAPS, CODEX_CAPS, MOCK_OPTIONS } from './mocksettings';
@@ -80,6 +80,37 @@ describe('model picker', () => {
     expect(modelChoicesFor(opts, 'codex', null).map((c) => c.value)).toEqual(['gpt-5-codex', 'codex']);
     const old: Options = { ...FALLBACK_OPTIONS };
     expect(modelChoicesFor(old, '', null).map((c) => c.value)).toEqual(['fable', 'opus', 'sonnet', 'haiku']);
+  });
+});
+
+describe('family aliases', () => {
+  const luna: Options = {
+    ...opts,
+    models: [
+      { id: 'opus', label: 'Opus', vendor: 'anthropic', description: 'Frontier Claude.' },
+      { id: 'haiku', label: 'Haiku', vendor: 'anthropic' },
+      { id: 'gpt-6-luna', label: 'GPT-6-Luna', vendor: 'open_ai', description: 'Fast.' },
+      { id: 'gpt-5.6-luna', label: 'GPT-5.6-Luna', vendor: 'open_ai' },
+      { id: 'gpt-6', label: 'GPT-6', vendor: 'open_ai' },
+      { id: 'luna', label: 'Luna', vendor: 'open_ai', alias_of: 'gpt-6-luna', description: 'Fast.' },
+    ],
+  };
+  it('resolve to the newest model and its vendor', () => {
+    expect(resolveModel(luna, ' Luna ')).toBe('gpt-6-luna');
+    expect(resolveModel(luna, 'opus')).toBe('opus');
+    expect(modelVendor(luna, 'luna')).toBe('open_ai');
+    expect(modelVendor(luna, 'sonnet')).toBe('anthropic');
+    expect(capsForModel('luna', { ...luna, harness_capabilities: { codex: CODEX_CAPS } })).toBe(CODEX_CAPS);
+  });
+  it('chips show one vendor: aliases first, versioned family members left out', () => {
+    expect(chipModels(luna, 'open_ai').map((c) => c.value)).toEqual(['luna', 'gpt-6']);
+    expect(chipModels(luna, 'anthropic').map((c) => c.value)).toEqual(['opus', 'haiku']);
+  });
+  it('titles say what a model is for and what an alias stands for', () => {
+    expect(modelTitle(luna, 'luna')).toBe('luna → gpt-6-luna: Fast.');
+    expect(modelTitle(luna, 'opus')).toBe('opus: Frontier Claude.');
+    expect(modelTitle(luna, 'haiku')).toBe('haiku');
+    expect(modelTitle(luna, 'nope')).toBe('nope');
   });
 });
 

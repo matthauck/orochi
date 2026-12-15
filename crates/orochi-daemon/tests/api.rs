@@ -8910,6 +8910,115 @@ async fn codex_usage_limit_and_windows_are_kept_apart_from_claudes() {
         .is_none());
 }
 
+/// `luna` (an OpenAI family name) stands for the family's newest model: `/internal/models`
+/// lists it with what it stands for, and a task or a spawned task given it keeps that model,
+/// under Codex.
+#[tokio::test]
+async fn a_family_alias_names_the_newest_model() {
+    let e = setup().await;
+    e.state
+        .register_harness("codex", Arc::new(FakeHarness::new()));
+    e.state.models.set_dynamic(
+        orochi_core::Vendor::OpenAi,
+        vec![
+            orochi_core::ModelInfo::new("gpt-6-luna", "GPT-6-Luna", orochi_core::Vendor::OpenAi)
+                .with_efforts(&["low", "high"])
+                .with_description("Fast and affordable model for easier tasks."),
+            orochi_core::ModelInfo::new(
+                "gpt-5.6-luna",
+                "GPT-5.6-Luna",
+                orochi_core::Vendor::OpenAi,
+            )
+            .with_efforts(&["low", "medium"]),
+        ],
+    );
+    let rid = e.add_repo().await["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The alias takes the newest model's efforts: `medium` is only gpt-5.6-luna's.
+    let (st, b) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "model": "luna", "effort": "medium"}),
+        )
+        .await;
+    assert_eq!(st, 400, "{b}");
+    let (st, t) = e
+        .post(
+            "/api/tasks",
+            json!({"repo_id": rid, "prompt": "x", "model": "Luna", "effort": "high"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{t}");
+    let tid = t["id"].as_str().unwrap().to_string();
+    assert_eq!(e.task(&tid).await["model"], "gpt-6-luna");
+    e.wait_turns(&tid, 1).await;
+    let session = e
+        .store
+        .latest_session_for_task(&TaskId(tid.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.harness, "codex");
+
+    let token = e.state.session_token_for_test(&session.id);
+    let post = |path: &str, body: Value| {
+        e.http
+            .post(format!("{}{path}", e.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    let r = post("/internal/models", json!({})).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    let luna = v["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "luna")
+        .unwrap();
+    assert_eq!(luna["alias_of"], "gpt-6-luna", "{v}");
+    assert_eq!(luna["vendor"], "open_ai", "{v}");
+    assert!(
+        luna["description"].as_str().unwrap().starts_with("Fast"),
+        "{v}"
+    );
+    assert!(
+        v["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == "opus" && m["description"].is_string()),
+        "{v}"
+    );
+    assert!(
+        v.get("default_model").is_some() && v.get("default_effort").is_some(),
+        "{v}"
+    );
+    // Without an agent token there is no list.
+    let r = e
+        .http
+        .post(format!("{}/internal/models", e.base))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_client_error(), "{}", r.status());
+
+    let r = post(
+        "/internal/spawn-task",
+        json!({"prompt": "other", "model": "luna"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status(), 201);
+    let v: Value = r.json().await.unwrap();
+    let child = v["task_id"].as_str().unwrap().to_string();
+    assert_eq!(e.task(&child).await["model"], "gpt-6-luna");
+}
+
 /// A model that lists its efforts (codex's `model/list`) takes only those: a PATCH with another
 /// is a 400, `ultra` is fine where listed, and switching to a model that lacks the task's
 /// effort clears it.

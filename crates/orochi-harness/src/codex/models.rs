@@ -14,6 +14,8 @@ pub struct CodexModel {
     /// What `thread/start`'s `model` takes.
     pub id: String,
     pub display_name: String,
+    /// What the model is for, in one sentence (may be empty).
+    pub description: String,
     /// Left out of Codex's own picker (internal models such as the auto-review one).
     pub hidden: bool,
     pub is_default: bool,
@@ -134,6 +136,7 @@ fn model_of(m: &Value) -> Option<CodexModel> {
             .or_else(|| m["id"].as_str())?
             .to_string(),
         display_name: m["displayName"].as_str().unwrap_or_default().to_string(),
+        description: m["description"].as_str().unwrap_or_default().to_string(),
         hidden: m["hidden"].as_bool().unwrap_or(false),
         is_default: m["isDefault"].as_bool().unwrap_or(false),
         efforts: m["supportedReasoningEfforts"]
@@ -153,12 +156,14 @@ mod tests {
     fn model_of_reads_a_list_entry() {
         let m = model_of(&json!({
             "id": "a", "model": "gpt-x", "displayName": "GPT-X", "hidden": true,
+            "description": "Fast model.",
             "isDefault": false,
             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}],
         }))
         .unwrap();
         assert_eq!(m.id, "gpt-x");
         assert_eq!(m.display_name, "GPT-X");
+        assert_eq!(m.description, "Fast model.");
         assert!(m.hidden && !m.is_default);
         assert_eq!(m.efforts, ["low", "high"]);
         assert!(model_of(&json!({"displayName": "no id"})).is_none());

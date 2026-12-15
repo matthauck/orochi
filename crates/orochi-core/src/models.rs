@@ -23,6 +23,13 @@ pub struct ModelInfo {
     /// harness's own list applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
+    /// What the model is for, in one sentence (codex: `model/list`'s own; claude: built in).
+    /// Agents read it in `spawn_task`, so they can pick a model of the other vendor too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Set on a family alias (`luna`): the model it stands for now, the family's newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
 }
 
 impl ModelInfo {
@@ -32,7 +39,15 @@ impl ModelInfo {
             label: label.into(),
             vendor,
             efforts: None,
+            description: None,
+            alias_of: None,
         }
+    }
+
+    pub fn with_description(mut self, description: &str) -> Self {
+        let d = description.trim();
+        self.description = (!d.is_empty()).then(|| d.to_string());
+        self
     }
 
     pub fn with_efforts<S: AsRef<str>>(mut self, efforts: &[S]) -> Self {
@@ -43,15 +58,84 @@ impl ModelInfo {
 
 /// Suggested Anthropic models (aliases claude accepts).
 pub fn builtin_models() -> Vec<ModelInfo> {
+    let claude = |id: &str, label: &str, description: &str| {
+        ModelInfo::new(id, label, Vendor::Anthropic)
+            .with_efforts(&crate::settings::EFFORTS)
+            .with_description(description)
+    };
     vec![
-        ModelInfo::new("fable", "Fable", Vendor::Anthropic).with_efforts(&crate::settings::EFFORTS),
-        ModelInfo::new("opus", "Opus", Vendor::Anthropic).with_efforts(&crate::settings::EFFORTS),
-        ModelInfo::new("sonnet", "Sonnet", Vendor::Anthropic)
-            .with_efforts(&crate::settings::EFFORTS),
-        ModelInfo::new("haiku", "Haiku", Vendor::Anthropic).with_efforts(&crate::settings::EFFORTS),
+        claude(
+            "fable",
+            "Fable",
+            "Anthropic's largest Claude model, always its newest version: the most capable, for \
+             the hardest and longest work, and the most expensive.",
+        ),
+        claude(
+            "opus",
+            "Opus",
+            "Anthropic's frontier Claude model, always its newest version: complex coding and \
+             long agentic work.",
+        ),
+        claude(
+            "sonnet",
+            "Sonnet",
+            "Claude's balanced model, always its newest version: fast and capable, for everyday \
+             coding.",
+        ),
+        claude(
+            "haiku",
+            "Haiku",
+            "Claude's fastest and cheapest model, always its newest version: small, well-defined \
+             tasks.",
+        ),
         ModelInfo::new("gpt-5.5", "GPT-5.5", Vendor::OpenAi),
         ModelInfo::new("gpt-5.5-codex", "GPT-5.5 Codex", Vendor::OpenAi),
     ]
+}
+
+/// `gpt-<version>-<family>` (`gpt-6-luna`) -> `(family, version)`; `None` for other names.
+fn family_of(id: &str) -> Option<(String, Vec<u32>)> {
+    let rest = id.strip_prefix("gpt-")?;
+    let (version, family) = rest.split_once('-')?;
+    let version = version
+        .split('.')
+        .map(|p| p.parse::<u32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!family.is_empty() && family.chars().all(|c| c.is_ascii_lowercase()))
+        .then(|| (family.to_string(), version))
+}
+
+/// One alias per OpenAI model family (`luna` -> `gpt-6-luna`), standing for its newest
+/// version, as claude's `opus` does. A family name that is a model id itself gets none.
+fn family_aliases(models: &[ModelInfo]) -> Vec<ModelInfo> {
+    let mut newest: Vec<(String, Vec<u32>, &ModelInfo)> = Vec::new();
+    for m in models.iter().filter(|m| m.vendor == Vendor::OpenAi) {
+        let Some((family, version)) = family_of(&m.id) else {
+            continue;
+        };
+        match newest.iter_mut().find(|(f, _, _)| *f == family) {
+            Some(slot) if slot.1 < version => *slot = (family, version, m),
+            Some(_) => {}
+            None => newest.push((family, version, m)),
+        }
+    }
+    newest
+        .into_iter()
+        .filter(|(family, _, _)| !models.iter().any(|m| m.id == *family))
+        .map(|(family, _, m)| {
+            let mut label: Vec<char> = family.chars().collect();
+            label[0] = label[0].to_ascii_uppercase();
+            let label: String = label.into_iter().collect();
+            ModelInfo {
+                id: family,
+                label,
+                vendor: Vendor::OpenAi,
+                efforts: m.efforts.clone(),
+                description: m.description.clone(),
+                alias_of: Some(m.id.clone()),
+            }
+        })
+        .collect()
 }
 
 /// The vendor a model name belongs to: `gpt-*`, `o<digit>*` and `codex-*` are OpenAI's,
@@ -107,7 +191,20 @@ impl ModelCatalog {
             .filter(|b| !dynamic.iter().any(|d| d.vendor == b.vendor))
             .collect();
         out.extend(dynamic);
+        let aliases = family_aliases(&out);
+        out.extend(aliases);
         out
+    }
+
+    /// The model `id` names: a family alias (`luna`, any case) becomes the family's newest
+    /// model; anything else is returned as given.
+    pub fn resolve(&self, id: &str) -> String {
+        let t = id.trim();
+        self.list()
+            .into_iter()
+            .find(|m| m.alias_of.is_some() && m.id.eq_ignore_ascii_case(t))
+            .and_then(|m| m.alias_of)
+            .unwrap_or_else(|| t.to_string())
     }
 
     /// The efforts the catalog model `id` accepts, when it is listed with them.
@@ -164,5 +261,41 @@ mod tests {
         assert!(ids.contains(&"gpt-6".to_string()));
         assert!(!ids.contains(&"gpt-5.5".to_string()));
         assert!(ids.contains(&"haiku".to_string()));
+    }
+
+    #[test]
+    fn family_aliases_name_the_newest() {
+        let c = ModelCatalog::default();
+        let m = |id: &str, d: &str| {
+            ModelInfo::new(id, &id.to_uppercase(), Vendor::OpenAi)
+                .with_efforts(&["low", "high"])
+                .with_description(d)
+        };
+        c.set_dynamic(
+            Vendor::OpenAi,
+            vec![
+                m("gpt-5.6-luna", "old"),
+                m("gpt-6-luna", "fast"),
+                m("gpt-5.10-astra", "big"),
+                m("gpt-5.9-astra", "older big"),
+                m("gpt-6", "plain"),
+            ],
+        );
+        assert_eq!(c.resolve("luna"), "gpt-6-luna");
+        assert_eq!(c.resolve(" Astra "), "gpt-5.10-astra");
+        assert_eq!(c.resolve("gpt-5.6-luna"), "gpt-5.6-luna");
+        assert_eq!(c.resolve("opus"), "opus");
+        let list = c.list();
+        let luna = list.iter().find(|m| m.id == "luna").unwrap();
+        assert_eq!(luna.alias_of.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(luna.description.as_deref(), Some("fast"));
+        assert_eq!(luna.label, "Luna");
+        assert_eq!(c.efforts_for("luna").unwrap(), ["low", "high"]);
+        assert!(list.iter().all(|m| m.id != "gpt"));
+        // Claude models carry their own descriptions.
+        assert!(list
+            .iter()
+            .filter(|m| m.vendor == Vendor::Anthropic)
+            .all(|m| m.description.is_some()));
     }
 }
