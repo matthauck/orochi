@@ -66,7 +66,7 @@ export const hostTerminal = (): HostTerminal | null => host?.terminal ?? null;
 /** All profiles the host knows (empty without the bridge). */
 export const hostProfiles = (): HostProfile[] => host?.profiles ?? [];
 
-function post(msg: { type: 'openProfile'; name: string } | { type: 'editProfiles' }) {
+function post(msg: { type: 'openProfile'; name: string } | { type: 'editProfiles' } | { type: 'editConfig' }) {
   try {
     const w = window as unknown as { webkit?: { messageHandlers?: { orochiHost?: { postMessage?: (m: unknown) => void } } } };
     w.webkit?.messageHandlers?.orochiHost?.postMessage?.(msg);
@@ -76,8 +76,11 @@ function post(msg: { type: 'openProfile'; name: string } | { type: 'editProfiles
 }
 export const openProfile = (name: string) => post({ type: 'openProfile', name });
 export const editProfiles = () => post({ type: 'editProfiles' });
+/** Open this machine's config.toml in an editor (the Mac app; it reloads the config afterwards). */
+export const editConfig = () => post({ type: 'editConfig' });
 
-/** Palette commands for a host (none without one): switch to each other profile, plus edit. */
+/** Palette commands for a host (none without one): switch to each other profile, plus edit. The
+ *  Mac app can also edit config.toml, when this window's daemon is the local one. */
 export function profileCommands(h: Host | null = host) {
   if (!h) return [];
   return [
@@ -88,5 +91,8 @@ export function profileCommands(h: Host | null = host) {
       run: () => openProfile(p.name),
     })),
     { id: 'profile.edit', title: 'Edit profiles…', category: 'Profile', run: () => editProfiles() },
+    ...(h.app === 'macos' && h.profiles.some((p) => p.name === h.profile && p.kind === 'local')
+      ? [{ id: 'config.edit', title: 'Edit config…', category: 'Config', run: () => editConfig() }]
+      : []),
   ];
 }

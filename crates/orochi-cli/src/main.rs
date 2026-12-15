@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use orochi_core::Config;
 use orochi_daemon::client::DaemonClient;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ struct Cli {
 enum ConfigCommand {
     /// Re-read config.toml in the running daemon (no restart).
     Reload,
+    /// Print the path of config.toml (writes the starter config if it is missing).
+    Path,
 }
 
 #[derive(Subcommand)]
@@ -894,6 +896,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Config {
+            command: ConfigCommand::Path,
+        } => {
+            let path = cli.config.unwrap_or_else(Config::default_path);
+            write_starter_config(&path)?;
+            println!("{}", path.display());
+            Ok(())
+        }
         Command::Open { print_url } => {
             let ctx = Ctx::load(cli.config)?;
             if !daemon_running(&ctx).await {
@@ -1096,26 +1106,33 @@ async fn open_ui(ctx: &Ctx) -> anyhow::Result<()> {
 
 /// `orochi init`: write the starter config unless a file already exists.
 fn init(config: Option<PathBuf>) -> anyhow::Result<()> {
-    use std::io::Write;
     let path = config.unwrap_or_else(Config::default_path);
+    if write_starter_config(&path)? {
+        println!("wrote {}", path.display());
+        println!("everything in it is commented out; edit it to enable the PR inbox etc.");
+    } else {
+        println!("{} already exists; left untouched", path.display());
+    }
+    Ok(())
+}
+
+/// Write the starter config to `path` unless a file is already there; true when written.
+fn write_starter_config(path: &Path) -> anyhow::Result<bool> {
+    use std::io::Write;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&path)
+        .open(path)
     {
         Ok(mut f) => {
-            f.write_all(orochi_core::config::STARTER_CONFIG.as_bytes())?;
-            println!("wrote {}", path.display());
-            println!("everything in it is commented out; edit it to enable the PR inbox etc.");
-            Ok(())
+            f.write_all(orochi_core::config::STARTER_CONFIG.as_bytes())
+                .with_context(|| format!("writing {}", path.display()))?;
+            Ok(true)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            println!("{} already exists; left untouched", path.display());
-            Ok(())
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(e).with_context(|| format!("writing {}", path.display())),
     }
 }

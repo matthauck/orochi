@@ -89,31 +89,44 @@ enum CLI {
         lock.lock()
         if let cached = shellAgent { lock.unlock(); return cached }
         lock.unlock()
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let marker = "__OROCHI_SSH_AUTH_SOCK__="
         var found: String?
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: shell)
-        p.arguments = ["-ilc", "printf '\\n\(marker)%s\\n' \"$SSH_AUTH_SOCK\""]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
-        if (try? p.run()) != nil {
-            // An interactive shell can hang on a prompt: give it a few seconds.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if p.isRunning { p.terminate() } }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            let text = String(data: data, encoding: .utf8) ?? ""
-            if let line = text.split(separator: "\n").last(where: { $0.hasPrefix(marker) }) {
-                let sock = String(line.dropFirst(marker.count))
-                if !sock.isEmpty, FileManager.default.fileExists(atPath: sock) { found = sock }
-            }
-        }
+        if let sock = shellEnv(["SSH_AUTH_SOCK"])["SSH_AUTH_SOCK"],
+           !sock.isEmpty, FileManager.default.fileExists(atPath: sock) { found = sock }
         lock.lock()
         shellAgent = .some(found)
         lock.unlock()
         return found
+    }
+
+    /// Variables as the user's interactive login shell sets them (an app started from the Dock
+    /// has launchd's environment, without what shell profiles export). Not cached; blocks for up
+    /// to 5 seconds. A variable the shell leaves unset or empty is absent.
+    static func shellEnv(_ names: [String]) -> [String: String] {
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let marker = "__OROCHI_ENV__"
+        // One line per variable, between markers, so whatever rc files print is ignored.
+        let script = names.map { "printf '\\n\(marker)\($0)=%s\\n' \"$\($0)\"" }.joined(separator: "; ")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: shell)
+        p.arguments = ["-ilc", script]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        var env: [String: String] = [:]
+        guard (try? p.run()) != nil else { return env }
+        // An interactive shell can hang on a prompt: give it a few seconds.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if p.isRunning { p.terminate() } }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        for line in text.split(separator: "\n") where line.hasPrefix(marker) {
+            let kv = line.dropFirst(marker.count)
+            guard let eq = kv.firstIndex(of: "=") else { continue }
+            let k = String(kv[..<eq]), v = String(kv[kv.index(after: eq)...])
+            if names.contains(k), !v.isEmpty { env[k] = v }
+        }
+        return env
     }
 
     /// Environment for `orochi` processes: ours, with the shell's ssh agent.
@@ -761,6 +774,8 @@ final class ProfileWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                 if let n = d["name"] as? String { app?.openProfile(n) }
             case "editProfiles":
                 app?.editProfiles()
+            case "editConfig":
+                app?.editConfig()
             default: break
             }
             return
