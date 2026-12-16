@@ -15,6 +15,7 @@ mod bg_output;
 mod branch_cleanup;
 mod branches;
 pub mod bus;
+pub mod cgroups;
 mod ci_status;
 pub mod claude_auth;
 mod claude_update;
@@ -691,6 +692,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
     let state = AppState::new(config, store, harness, info);
     state.enable_claude_side_jobs();
+    state.init_session_scopes().await;
     state.enable_bazel_pool();
     state.maybe_update_claude("daemon start");
     {

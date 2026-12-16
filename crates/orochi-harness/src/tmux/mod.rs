@@ -344,6 +344,7 @@ impl TmuxClaudeAdapter {
         };
         let cmd = prefix
             .into_iter()
+            .chain(spec.launch_prefix.iter().cloned())
             .chain(std::iter::once(
                 self.cfg.claude.binary.display().to_string(),
             ))

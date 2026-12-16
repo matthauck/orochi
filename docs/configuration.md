@@ -266,6 +266,19 @@ enabled = false
 
 `tokens` applies on `orochi config reload`; `enabled` applies to sessions started after it. Notes: macOS's `/usr/bin/make` (3.81) ignores the jobserver and runs serially as without it; an `sccache` server first started inside such a build can hang, so start it beforehand (`sccache --start-server`).
 
+## Per-session limits (`[limits]`)
+
+On Linux with a systemd user manager (any desktop session, or the daemon installed with `orochi service install`), every agent session, `!` command and task terminal starts in a transient scope of its own under `orochi-sessions.slice`, through `systemd-run --user --scope`. Equal CPU and I/O weights give a session alone the whole machine and split it among sessions under contention. `session_memory_high` makes a session past it slow down and swap instead of starving the others, and `sessions_memory_max` caps all sessions together so the kernel's OOM killer acts inside the slice, never on the daemon or your other programs. The shared Bazel executor gets a scope there too (no per-session memory limit), so pooled build actions are not counted against the daemon. Design and measurements: `docs/build-resources.md`, part 3.
+
+```toml
+[limits]
+cgroups = true                  # false: sessions start as before
+session_memory_high = "25%"     # MemoryHigh per session: % of RAM or a size ("8G"); "" for none
+sessions_memory_max = "80%"     # MemoryMax of orochi-sessions.slice; "" for none
+```
+
+The daemon checks at start that `systemd-run` works (and that it passes arguments through unchanged: newer systemd expands `$VAR` unless given `--expand-environment=no`, older ones without that flag must not expand), and otherwise logs why and starts sessions as before. `MemoryHigh` relies on swap: with none, a session over its limit stalls instead, so the daemon warns once and `orochi doctor` suggests zram. Sessions are no longer in the daemon's own cgroup, so the daemon stops their scopes when it shuts down, except claude-tmux sessions', which outlive it as before. `orochi config reload` applies changes to sessions started afterwards. Inspect with `systemctl --user status orochi-sessions.slice` or `systemd-cgtop`. On macOS this section has no effect.
+
 ## Environment of agent sessions
 
 Agent sessions and `!` commands start from your login-shell environment, as if launched from your terminal, even when the daemon runs under launchd/systemd or was started from a non-login shell: `PATH` additions, version-manager shims and variables exported in your rc files all apply. The daemon runs `$SHELL -l -i -c` (or `/bin/sh`) once at startup in the background, with no terminal, stdin closed and a 10 s limit, and captures its `env -0` output between unique markers, so anything your rc files print is ignored. Terminal- and session-specific variables are dropped (`PWD`, `OLDPWD`, `SHLVL`, `_`, `TERM`, `TERM_SESSION_ID`, `TERM_PROGRAM*`, `COLORTERM`, `TMUX`, `PS1`, `ITERM_*`, `VSCODE_*`, ...). orochi's own variables (`OROCHI_TASK_ID`, `OROCHI_SESSION_ID`, ...) are layered on top. The task terminal gets the same environment minus the session variables; to keep rc files from overriding what orochi set (such as `[ssh_agent]`'s `SSH_AUTH_SOCK`), skip that part when `OROCHI_TASK_ID` is set. The result is cached: it is resolved again on config reload, and when older than 10 minutes, in the background at the next spawn (that spawn uses the cached value). Only the first spawn after startup waits for it, at most 10 s. If resolving fails (timeout, the shell does not print its environment) the daemon logs a warning and uses its own environment, retrying after 10 minutes. `claude-tmux` sessions get the variables via `tmux new-session -e` on top of the tmux server's environment.

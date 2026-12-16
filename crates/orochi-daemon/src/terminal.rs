@@ -274,8 +274,10 @@ fn spawn_shell(
     slave: &OwnedFd,
     base_env: Option<&[(String, String)]>,
     env: &[(String, String)],
+    prefix: &[String],
 ) -> std::io::Result<tokio::process::Child> {
-    let mut cmd = tokio::process::Command::new(shell);
+    // Under `prefix` (its cgroup scope, [`crate::cgroups`]), which execs the shell in place.
+    let mut cmd = orochi_harness::prefixed_command(prefix, Path::new(shell));
     if let Some(base) = base_env {
         cmd.env_clear().envs(base.iter().map(|(k, v)| (k, v)));
     }
@@ -379,8 +381,16 @@ impl AppState {
         let internal =
             |e: std::io::Error| ApiError::Internal(format!("could not start {shell}: {e}"));
         let (master, slave, tty) = open_pty(cols, rows).map_err(internal)?;
-        let mut child = spawn_shell(&shell, &cwd, &slave, base.as_deref().map(|v| &v[..]), &env)
-            .map_err(internal)?;
+        let prefix = self.scope_prefix(crate::cgroups::ScopeKind::Terminal, task_id.as_str());
+        let mut child = spawn_shell(
+            &shell,
+            &cwd,
+            &slave,
+            base.as_deref().map(|v| &v[..]),
+            &env,
+            &prefix,
+        )
+        .map_err(internal)?;
         drop(slave);
         let pid = child.id().map_or(0, |p| p as i32);
         // SAFETY: the OwnedFd is a valid fd that only this AsyncFd uses and closes.

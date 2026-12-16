@@ -241,6 +241,7 @@ impl Config {
             }
         }
         self.bazel.validate()?;
+        self.limits.validate()?;
         if let Some(a) = &self.ssh_agent {
             a.validate()?;
         }

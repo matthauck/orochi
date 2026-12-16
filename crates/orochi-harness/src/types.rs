@@ -89,6 +89,21 @@ pub struct SessionSpec {
     /// never the checkout's `.claude/settings*.json` hooks/permissions/env or its `.mcp.json`
     /// servers, and the workspace is not pre-trusted. Set on every launch of such a task.
     pub untrusted_workspace: bool,
+    /// argv to run the agent under, before its own command: e.g. `systemd-run --user --scope
+    /// ... --`, which puts it in a cgroup of its own and then execs it (same pid). Empty = none.
+    pub launch_prefix: Vec<String>,
+}
+
+/// A `Command` for `program`, run through `prefix` (see [`SessionSpec::launch_prefix`]).
+pub fn prefixed_command(prefix: &[String], program: &std::path::Path) -> tokio::process::Command {
+    match prefix.split_first() {
+        Some((first, rest)) => {
+            let mut c = tokio::process::Command::new(first);
+            c.args(rest).arg(program);
+            c
+        }
+        None => tokio::process::Command::new(program),
+    }
 }
 
 /// Flags that keep a checkout's project config out of a session (see
@@ -119,6 +134,7 @@ impl SessionSpec {
             token_file: None,
             name: None,
             untrusted_workspace: false,
+            launch_prefix: Vec::new(),
         }
     }
 }

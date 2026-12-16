@@ -65,6 +65,9 @@ impl AppState {
         if old.ssh_agent != self.config().ssh_agent {
             self.start_ssh_agent().await;
         }
+        if old.limits != self.config().limits {
+            self.limits_config_changed().await;
+        }
         if old.jobserver != self.config().jobserver {
             self.jobserver_config_changed();
         }

@@ -62,11 +62,13 @@ fn spawn_shell(
     cwd: &Path,
     base_env: Option<&[(String, String)]>,
     env: &[(String, String)],
+    prefix: &[String],
 ) -> std::io::Result<(tokio::process::Child, tokio::net::unix::pipe::Receiver)> {
     let (tx, rx) = tokio::net::unix::pipe::pipe()?;
     let out = tx.into_blocking_fd()?;
     let err = out.try_clone()?;
-    let mut cmd = tokio::process::Command::new(shell);
+    // Under `prefix` (its cgroup scope, [`crate::cgroups`]), which execs the shell in place.
+    let mut cmd = orochi_harness::prefixed_command(prefix, Path::new(shell));
     if let Some(base) = base_env {
         cmd.env_clear().envs(base.iter().map(|(k, v)| (k, v)));
     }
@@ -234,12 +236,14 @@ impl AppState {
                 base.as_deref().map(|v| &v[..]),
             )
             .await;
+        let prefix = self.scope_prefix(crate::cgroups::ScopeKind::Shell, live.run.run_id.as_str());
         let spawned = spawn_shell(
             &shell,
             &live.run.command,
             &cwd,
             base.as_deref().map(|v| &v[..]),
             &env,
+            &prefix,
         );
         let (mut child, mut rd) = match spawned {
             Ok(x) => x,
