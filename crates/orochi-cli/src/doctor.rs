@@ -253,6 +253,53 @@ pub fn check_bazel_pool(
     }
 }
 
+/// `[limits] cgroups` (Linux only): `systemd-run` for per-session scopes, and swap for
+/// `MemoryHigh` to push into. `swap_kb` is `SwapTotal` from /proc/meminfo.
+pub fn check_session_scopes(
+    cfg: &orochi_core::LimitsConfig,
+    linux: bool,
+    systemd_run: Option<&Path>,
+    swap_kb: Option<u64>,
+) -> Check {
+    const NAME: &str = "session cgroups";
+    if !linux {
+        return Check::ok(NAME, "not on this OS (Linux only)");
+    }
+    if !cfg.cgroups {
+        return Check::ok(NAME, "off ([limits] cgroups = false)");
+    }
+    if systemd_run.is_none() {
+        return Check::warn(
+            NAME,
+            "systemd-run not found: sessions share the daemon's cgroup",
+            "install systemd, or set `[limits] cgroups = false` (docs/build-resources.md)",
+        );
+    }
+    if swap_kb == Some(0) {
+        return Check::warn(
+            NAME,
+            "no swap: a session over its memory limit stalls instead of swapping",
+            "enable zram (e.g. the zram-generator or zram-tools package) or a swap file",
+        );
+    }
+    Check::ok(
+        NAME,
+        format!(
+            "per-session scopes in orochi-sessions.slice (MemoryHigh {}, slice MemoryMax {})",
+            or_none(&cfg.session_memory_high),
+            or_none(&cfg.sessions_memory_max)
+        ),
+    )
+}
+
+fn or_none(v: &str) -> &str {
+    if v.trim().is_empty() {
+        "none"
+    } else {
+        v
+    }
+}
+
 pub fn check_web(dir: Option<&Path>) -> Check {
     match dir {
         Some(d) if d.join("index.html").is_file() => {
@@ -306,6 +353,35 @@ pub fn report(checks: &[Check]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn session_scopes_need_systemd_run_and_swap() {
+        use super::*;
+        let cfg = orochi_core::LimitsConfig::default();
+        let sr = Path::new("/usr/bin/systemd-run");
+        assert!(matches!(
+            check_session_scopes(&cfg, false, None, None).level,
+            Level::Ok
+        ));
+        assert!(matches!(
+            check_session_scopes(&cfg, true, None, Some(1)).level,
+            Level::Warn
+        ));
+        assert!(matches!(
+            check_session_scopes(&cfg, true, Some(sr), Some(0)).level,
+            Level::Warn
+        ));
+        let ok = check_session_scopes(&cfg, true, Some(sr), Some(1024));
+        assert!(matches!(ok.level, Level::Ok), "{}", ok.detail);
+        let off = orochi_core::LimitsConfig {
+            cgroups: false,
+            ..cfg
+        };
+        assert!(matches!(
+            check_session_scopes(&off, true, None, Some(0)).level,
+            Level::Ok
+        ));
+    }
     use super::*;
 
     #[test]

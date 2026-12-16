@@ -32,6 +32,7 @@ struct Env {
     base: String,
     http: reqwest::Client,
     remote: PathBuf,
+    fake: FakeHarness,
 }
 
 async fn setup(f: impl FnOnce(&mut Config)) -> Env {
@@ -59,10 +60,11 @@ async fn setup(f: impl FnOnce(&mut Config)) -> Env {
         url: base.clone(),
         web_dir: None,
     };
+    let fake = FakeHarness::new();
     let state = AppState::with_session(
         config,
         store,
-        Arc::new(FakeHarness::new()),
+        Arc::new(fake.clone()),
         TOKEN.to_string(),
         info,
     );
@@ -73,6 +75,7 @@ async fn setup(f: impl FnOnce(&mut Config)) -> Env {
         base,
         http: reqwest::Client::new(),
         remote,
+        fake,
     }
 }
 
@@ -826,4 +829,71 @@ async fn jobserver_shares_tokens_and_writes_off_those_of_dead_builds() {
         .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
         .await;
     assert_eq!(done["output"], "flags=unset\n", "{done}");
+}
+
+#[tokio::test]
+async fn sessions_and_commands_run_in_their_own_scopes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("systemd-run.log");
+    // Logs its arguments and runs the command after `--`, as `systemd-run --scope` does.
+    let fake_run = fake_shell(
+        tmp.path(),
+        "systemd-run",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+            log.display()
+        ),
+    );
+    let e = setup(|c| c.limits.session_memory_high = "2G".into()).await;
+    e.state
+        .use_session_scopes(Some(orochi_daemon::cgroups::ScopeSupport {
+            systemd_run: fake_run.clone(),
+            bus_env: Vec::new(),
+            no_expand_flag: true,
+        }));
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+
+    // The agent session is launched under its scope.
+    let start = Instant::now();
+    while e.fake.specs().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no session started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let spec = e.fake.specs().last().cloned().unwrap();
+    let p = &spec.launch_prefix;
+    assert_eq!(p.first(), Some(&fake_run), "{p:?}");
+    assert_eq!(p.last().map(String::as_str), Some("--"), "{p:?}");
+    let unit = format!("--unit=orochi-session-{}-", spec.session_id.as_str());
+    assert!(p.iter().any(|a| a.starts_with(&unit)), "{p:?}");
+    for want in [
+        "--expand-environment=no",
+        "--slice=orochi-sessions.slice",
+        "MemoryHigh=2G",
+        "CPUWeight=100",
+    ] {
+        assert!(p.iter().any(|a| a == want), "{want} missing: {p:?}");
+    }
+
+    // So is a `!` command, which runs as before.
+    let r = e.run(&tid, "echo ran").await;
+    let run_id = r["run_id"].as_str().unwrap().to_string();
+    let done = e.finished(&tid, &run_id, Duration::from_secs(10)).await;
+    assert_eq!(done["output"], "ran\n", "{done}");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains(&format!("--unit=orochi-shell-{run_id}-"))
+            && logged.contains("--slice=orochi-sessions.slice"),
+        "{logged}"
+    );
+
+    // Without scope support nothing changes.
+    e.state.use_session_scopes(None);
+    let r = e.run(&tid, "echo again").await;
+    e.finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), logged);
 }

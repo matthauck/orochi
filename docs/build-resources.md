@@ -150,18 +150,24 @@ A client killed mid-build never returns the tokens it holds, and agents interrup
 
 ## Part 3: Per-session cgroups (Linux)
 
-When the daemon runs under systemd (`orochi service install`), each session (agent, `!` commands, terminal) starts inside its own transient scope:
+When a systemd user manager is available (`systemd-run --user` works; `orochi service install` runs the daemon under it), each session (agent, `!` command, terminal) starts inside its own transient scope (`crates/orochi-daemon/src/cgroups.rs`):
 
 ```
-systemd-run --user --scope --slice=orochi-sessions.slice -p CPUWeight=100 -p IOWeight=100 -p MemoryHigh=<session_memory_high> …
+systemd-run --user --scope --quiet --collect --expand-environment=no --slice=orochi-sessions.slice \
+  --unit=orochi-<kind>-<id>-<random>.scope -p CPUWeight=100 -p IOWeight=100 -p MemoryHigh=<session_memory_high> -- <command>
 ```
+
+`systemd-run --scope` registers the scope and then execs the command: same pid, process group and stdio, so nothing else about starting, signalling or reading a session changes (checked).
 
 - **CPU and I/O:** equal weights give each session a fair share under contention and the whole machine when it is alone (measured above).
-- **Memory:** `MemoryHigh` per session makes a session that exceeds it slow down and swap instead of starving the others. One cap on `orochi-sessions.slice` (`sessions_memory_max`, default 80 % of RAM) keeps all sessions together from taking the host down; when it is hit, the kernel kills inside that slice only, never the daemon or the user's other programs.
-- **Swap:** `MemoryHigh` relies on swap for anonymous memory (JVM heaps, compiler state). Without swap, a session over its limit stalls instead. The daemon warns once at startup when there is no swap and suggests zram.
+- **Memory:** `MemoryHigh` per session makes a session that exceeds it slow down and swap instead of starving the others. One cap on `orochi-sessions.slice` (`sessions_memory_max`, default 80 % of RAM, set with `systemctl --user set-property --runtime`) keeps all sessions together from taking the host down; when it is hit, the kernel kills inside that slice only, never the daemon or the user's other programs.
+- **Arguments:** recent systemd expands `$VAR` and `$$` in the command line it is given, which would mangle agents' arguments and `!` commands; `--expand-environment=no` (systemd 254+) turns that off. At start the daemon runs `printf %s '$$'` through it, with the flag and then without, and uses scopes only if the argument comes back unchanged.
+- **Swap:** `MemoryHigh` relies on swap for anonymous memory (JVM heaps, compiler state). Without swap, a session over its limit stalls instead. The daemon warns once at startup when there is no swap, and `orochi doctor` suggests zram.
 - **Process trees:** a Bazel server detaches from its client but stays in the scope it was started in, so it is counted against its session.
-- **Without systemd:** when `systemd-run --user` is not available, sessions start as today and the daemon logs a warning once.
-- **Shutdown:** sessions are no longer in the daemon's own cgroup, so the daemon's shutdown must stop each session's scope explicitly.
+- **The Bazel executor** runs in a scope of its own in the slice (no `MemoryHigh`; the slice cap covers it), so pooled actions are not counted against the daemon, the reason the daemon was being OOM-killed.
+- **Unit names** carry a random suffix: a session relaunched under the same id while its old scope lingers (with a Bazel server in it, say) would otherwise fail to start.
+- **Without systemd:** when the probe fails (macOS, no user manager, `[limits] cgroups = false`), sessions start as before and the daemon logs why once.
+- **Shutdown:** sessions are no longer in the daemon's own cgroup, so the daemon's shutdown stops their scopes explicitly (`systemctl --user stop` on every `orochi-*.scope` but `orochi-tmux-*`: claude-tmux sessions outlive the daemon by design).
 
 ## Part 4: Memory gate and pause (macOS and Linux)
 

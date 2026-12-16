@@ -1205,6 +1205,16 @@ async fn doctor(config: Option<PathBuf>) -> anyhow::Result<()> {
             &cfg.data_dir(),
             std::env::var("PATH").ok().as_deref(),
         ),
+        doctor::check_session_scopes(
+            &cfg.limits,
+            cfg!(target_os = "linux"),
+            doctor::which("systemd-run").as_deref(),
+            std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| {
+                m.lines()
+                    .find_map(|l| l.strip_prefix("SwapTotal:"))
+                    .and_then(|v| v.split_whitespace().next()?.parse().ok())
+            }),
+        ),
         doctor::check_daemon(&ctx.url(), running),
     ];
     if doctor::report(&checks) {

@@ -378,6 +378,13 @@ impl AppState {
             self.task_env(&task.id, repo.as_ref(), base.as_deref().map(|v| &v[..]))
                 .await,
         );
+        // Its own cgroup scope on Linux ([`crate::cgroups`]); a tmux session's outlives us.
+        let kind = if session.harness == orochi_harness::tmux::HARNESS_NAME {
+            crate::cgroups::ScopeKind::Tmux
+        } else {
+            crate::cgroups::ScopeKind::Session
+        };
+        spec.launch_prefix = self.scope_prefix(kind, session.id.as_str());
         let harness = self.harness_for(&session.harness)?;
         // This launch's own agent token, revoked (and its file removed) when the session ends,
         // including when this function fails before the runner starts.
@@ -1484,6 +1491,7 @@ impl AppState {
             w.abort();
         }
         self.stop_bazel_pool().await;
+        self.stop_session_scopes().await;
     }
 
     /// `<data_dir>/clean-shutdown`: present iff the previous daemon stopped via

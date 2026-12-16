@@ -312,7 +312,7 @@ impl ClaudeAdapter {
         }
 
         let args = self.build_args(&spec, resume, &mcp_path);
-        let mut cmd = Command::new(&self.cfg.binary);
+        let mut cmd = crate::types::prefixed_command(&spec.launch_prefix, &self.cfg.binary);
         // Start from the user's login-shell environment when the daemon resolved one.
         let remove = match &spec.base_env {
             Some(base) => {

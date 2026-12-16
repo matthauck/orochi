@@ -126,6 +126,8 @@ pub struct Config {
     pub bazel: crate::bazel_pool::BazelConfig,
     /// The jobserver shared by all tasks' builds (`[jobserver]`).
     pub jobserver: crate::jobserver::JobserverConfig,
+    /// Per-session resource limits (`[limits]`).
+    pub limits: crate::resource_limits::LimitsConfig,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
@@ -575,6 +577,7 @@ impl Default for Config {
             ssh_agent: None,
             bazel: crate::bazel_pool::BazelConfig::default(),
             jobserver: crate::jobserver::JobserverConfig::default(),
+            limits: crate::resource_limits::LimitsConfig::default(),
             source_dir: None,
             source_path: None,
         }
@@ -713,6 +716,17 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # [jobserver]
 # enabled = true
 # tokens = 0              # jobs at once across tasks; 0 = the number of cores
+
+## ---- Per-session limits (docs/build-resources.md) ----
+## Linux with a systemd user manager: every agent session, `!` command and terminal runs in its
+## own scope under orochi-sessions.slice, sharing CPU and I/O equally. Above
+## session_memory_high a session is slowed and swapped rather than starving the others; past
+## sessions_memory_max (all sessions together) the kernel kills inside the slice, never the
+## daemon. No effect elsewhere.
+# [limits]
+# cgroups = true
+# session_memory_high = "25%"     # of RAM, or a size like "8G"; "" for none
+# sessions_memory_max = "80%"
 
 ## ---- orochi's ssh agent for agent sessions (off until you uncomment this) ----
 ## Agents get their own SSH_AUTH_SOCK, served by the daemon with this key, so `git push` works

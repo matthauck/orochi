@@ -375,7 +375,7 @@ impl CodexAdapter {
         turns: Arc<Mutex<TurnState>>,
         tx: mpsc::UnboundedSender<HarnessEvent>,
     ) -> Result<Proc> {
-        let mut cmd = Command::new(&self.cfg.codex_bin);
+        let mut cmd = crate::types::prefixed_command(&spec.launch_prefix, &self.cfg.codex_bin);
         let remove = match &spec.base_env {
             Some(base) => {
                 cmd.env_clear();

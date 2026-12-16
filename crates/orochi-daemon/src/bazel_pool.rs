@@ -640,7 +640,9 @@ impl AppState {
             self.set_pool_state(BazelPoolState::Starting, None);
             self.publish_bazel_pool().await;
             let base = self.user_env.get().await;
-            let mut cmd = tokio::process::Command::new(&exe);
+            // In a cgroup scope of its own on Linux, so pooled actions are not the daemon's.
+            let prefix = self.scope_prefix(crate::cgroups::ScopeKind::BazelPool, "executor");
+            let mut cmd = orochi_harness::prefixed_command(&prefix, &exe);
             cmd.arg(&config_path)
                 .current_dir(&dir)
                 .stdin(std::process::Stdio::null())
