@@ -1133,6 +1133,7 @@ impl AppState {
             return Ok(kept(reason));
         }
         self.stop_watcher(&task.id);
+        self.bazel_slot_released(&repo, &slot.path).await;
         self.store.release_slot(&slot.id, true).await?;
         self.store
             .update_task(

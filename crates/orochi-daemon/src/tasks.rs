@@ -665,6 +665,8 @@ impl AppState {
         if let Some(slot) = &slot {
             match orochi_git::release_slot(&slot.path, &repo.default_branch, &cfg, force).await {
                 Ok(orochi_git::ReleaseOutcome::Released) => {
+                    // Before the slot is free, so no next task's Bazel races the removal.
+                    self.bazel_slot_released(&repo, &slot.path).await;
                     self.store.release_slot(&slot.id, true).await?;
                 }
                 Ok(orochi_git::ReleaseOutcome::NeedsConfirmation { status }) => {

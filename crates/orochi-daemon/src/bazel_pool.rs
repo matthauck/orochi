@@ -73,9 +73,16 @@ pub(crate) fn rc_path(data_dir: &Path) -> PathBuf {
     pool_dir(data_dir).join("orochi.bazelrc")
 }
 
-/// The shim: run the next `bazel` on `PATH` (skipping this directory) with orochi's rc.
+/// The shim: run the next `bazel` on `PATH` (skipping this directory) with orochi's rc plus
+/// this build's share of the host for whatever runs locally.
+///
+/// Each run writes `<rc dir>/run/<pid>.rc`: the rc's lines, then `--local_resources` set to
+/// 1/n of the host's CPUs and of Bazel's default memory, where n counts the runs whose file is
+/// there and whose shim is alive (itself included). With the pool serving, that only bounds
+/// the actions that run locally; without it (off, not installed, down) it keeps parallel
+/// builds from each planning for the whole machine. The file goes when the run ends.
 pub(crate) fn shim_script() -> String {
-    r#"#!/bin/sh
+    r##"#!/bin/sh
 # Written by orochi (shared Bazel pool): runs the next `bazel` on PATH with orochi's rc.
 self_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)
 real=
@@ -96,25 +103,57 @@ fi
 case "$1" in
   --version|-h|--help) exec "$real" "$@" ;;
 esac
-if [ -n "$OROCHI_BAZELRC" ] && [ -r "$OROCHI_BAZELRC" ]; then
+if [ -z "$OROCHI_BAZELRC" ] || [ ! -r "$OROCHI_BAZELRC" ]; then
+  exec "$real" "$@"
+fi
+run_dir="$(dirname "$OROCHI_BAZELRC")/run"
+mine="$run_dir/$$.rc"
+if ! mkdir -p "$run_dir" 2>/dev/null || ! cat "$OROCHI_BAZELRC" > "$mine" 2>/dev/null; then
   exec "$real" --bazelrc="$OROCHI_BAZELRC" "$@"
 fi
-exec "$real" "$@"
-"#
+trap 'rm -f "$mine"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+n=0
+for f in "$run_dir"/*.rc; do
+  [ -e "$f" ] || continue
+  pid=${f##*/}
+  pid=${pid%.rc}
+  if kill -0 "$pid" 2>/dev/null; then
+    n=$((n + 1))
+  else
+    rm -f "$f"
+  fi
+done
+[ "$n" -ge 1 ] || n=1
+cpu=$(awk "BEGIN { printf \"%.3f\", 1 / $n }")
+mem=$(awk "BEGIN { printf \"%.3f\", 0.67 / $n }")
+{
+  echo "# this run's share: 1 of $n Bazel builds running through orochi"
+  echo "build --local_resources=cpu=HOST_CPUS*$cpu"
+  echo "build --local_resources=memory=HOST_RAM*$mem"
+} >> "$mine"
+"$real" --bazelrc="$mine" "$@"
+"##
     .to_string()
 }
 
-/// The rc for `endpoint` under `cfg`.
-pub(crate) fn rc_contents(endpoint: &str, cfg: &BazelConfig) -> String {
+/// The rc: the pool's flags when `endpoint` serves, and the Bazel server's limits either way.
+pub(crate) fn rc_contents(endpoint: Option<&str>, cfg: &BazelConfig) -> String {
     let mut s = String::from(
         "# Written by orochi for the shared Bazel pool (docs/build-resources.md); rewritten as\n\
          # needed, do not edit. Flags on the command line still override these.\n",
     );
-    s.push_str(&format!("build --remote_executor={endpoint}\n"));
-    s.push_str("build --remote_download_minimal\n");
-    // The pool limits concurrency, not each client.
-    s.push_str(&format!("build --jobs={}\n", 4 * cfg.effective_slots()));
-    s.push_str("build --remote_local_fallback\n");
+    match endpoint {
+        Some(endpoint) => {
+            s.push_str(&format!("build --remote_executor={endpoint}\n"));
+            s.push_str("build --remote_download_minimal\n");
+            // The pool limits concurrency, not each client.
+            s.push_str(&format!("build --jobs={}\n", 4 * cfg.effective_slots()));
+            s.push_str("build --remote_local_fallback\n");
+        }
+        None => s.push_str("# The pool is not serving: builds run locally, sized by the shim.\n"),
+    }
     s.push_str(&format!(
         "startup --max_idle_secs={}\n",
         cfg.server_idle_secs
@@ -124,6 +163,134 @@ pub(crate) fn rc_contents(endpoint: &str, cfg: &BazelConfig) -> String {
         s.push_str(&format!("startup --host_jvm_args=-Xmx{heap}\n"));
     }
     s
+}
+
+/// Bazel's output user roots for `user`, where output bases live unless an rc moves them:
+/// `~/Library/Caches/bazel` (Bazel 8+) and `/private/var/tmp` on macOS, the XDG cache on Linux.
+pub(crate) fn output_user_roots(home: &Path, user: &str, xdg_cache: Option<&Path>) -> Vec<PathBuf> {
+    let name = format!("_bazel_{user}");
+    if cfg!(target_os = "macos") {
+        vec![
+            home.join("Library/Caches/bazel").join(&name),
+            PathBuf::from("/private/var/tmp").join(&name),
+        ]
+    } else {
+        let cache = xdg_cache
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home.join(".cache"));
+        vec![cache.join("bazel").join(&name)]
+    }
+}
+
+/// The output bases under `roots` that belong to the workspace at `worktree`: those whose
+/// `DO_NOT_BUILD_HERE` (which Bazel writes there) names it.
+pub(crate) fn output_bases_for(roots: &[PathBuf], worktree: &Path) -> Vec<PathBuf> {
+    let Ok(want) = std::fs::canonicalize(worktree) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let hashed = name
+                .to_str()
+                .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+            if !hashed || !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Ok(ws) = std::fs::read_to_string(e.path().join("DO_NOT_BUILD_HERE")) else {
+                continue;
+            };
+            if std::fs::canonicalize(ws.trim()).is_ok_and(|p| p == want) {
+                found.push(e.path());
+            }
+        }
+    }
+    found
+}
+
+/// The pid of the Bazel server of `output_base`, if one runs: the pid it wrote, checked against
+/// the process's command line (`--output_base=<it>`), so a reused pid is never taken for it.
+fn output_base_server(output_base: &Path) -> Option<i32> {
+    let pid: i32 = std::fs::read_to_string(output_base.join("server/server.pid.txt"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if pid <= 0 {
+        return None;
+    }
+    let want = format!("--output_base={}", output_base.display());
+    #[cfg(target_os = "linux")]
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))?;
+    #[cfg(not(target_os = "linux"))]
+    let cmdline = std::process::Command::new("ps")
+        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())?;
+    cmdline
+        .split_whitespace()
+        .any(|arg| arg == want)
+        .then_some(pid)
+}
+
+/// Stop the Bazel server of `output_base`, if one runs, and delete the output base. Blocking.
+pub(crate) fn remove_output_base(output_base: &Path) -> std::io::Result<()> {
+    if let Some(pid) = output_base_server(output_base) {
+        // SAFETY: kill with signal 0 only checks the process exists.
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
+        for (sig, wait) in [(libc::SIGTERM, 15), (libc::SIGKILL, 5)] {
+            // SAFETY: kill only sends a signal, to this output base's own server.
+            unsafe {
+                libc::kill(pid, sig);
+            }
+            let deadline = Instant::now() + Duration::from_secs(wait);
+            while alive() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if !alive() {
+                break;
+            }
+        }
+        if alive() {
+            return Err(std::io::Error::other(format!(
+                "its Bazel server (pid {pid}) did not exit"
+            )));
+        }
+    }
+    make_writable(output_base);
+    std::fs::remove_dir_all(output_base)
+}
+
+/// Bazel leaves read-only directories in output bases; let their owner delete inside them.
+/// Symlinks (into the workspace, among others) are not followed.
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                make_writable(&e.path());
+            }
+        }
+    }
 }
 
 /// NativeLink's config: CAS + action cache + scheduler + one local worker, all on 127.0.0.1.
@@ -364,13 +531,15 @@ impl AppState {
                 status: self.pool_status_with(path_var.as_deref()),
             });
         }
-        let Some(endpoint) = endpoint else {
-            return Vec::new();
-        };
+        // Without an endpoint the shim still runs, so builds get their share of the host.
         let data_dir = &self.info.data_dir;
         let shim = shim_dir(data_dir).join(SHIM);
         let written = write_if_changed(&shim, &shim_script(), 0o755).and_then(|_| {
-            write_if_changed(&rc_path(data_dir), &rc_contents(&endpoint, &cfg), 0o644)
+            write_if_changed(
+                &rc_path(data_dir),
+                &rc_contents(endpoint.as_deref(), &cfg),
+                0o644,
+            )
         });
         if let Err(e) = written {
             tracing::warn!(error = %e, "bazel pool: writing the shim or rc failed");
@@ -548,7 +717,7 @@ impl AppState {
                             let endpoint = format!("grpc://127.0.0.1:{}", p.0);
                             let _ = write_if_changed(
                                 &rc_path(&self.info.data_dir),
-                                &rc_contents(&endpoint, &cfg),
+                                &rc_contents(Some(&endpoint), &cfg),
                                 0o644,
                             );
                         }
@@ -585,9 +754,67 @@ impl AppState {
         }
     }
 
+    /// A slot of `repo` is being released (its task is done): stop the Bazel server of its
+    /// worktree and delete the output base, before the next task can lease the slot. Only for
+    /// repos in the pool, whose output bases hold little but the server's state.
+    pub(crate) async fn bazel_slot_released(&self, repo: &orochi_core::Repo, worktree: &Path) {
+        let enabled = orochi_git::RepoConfig::load(&repo.root_path)
+            .map(|c| c.bazel.pool)
+            .unwrap_or(false);
+        if !enabled {
+            return;
+        }
+        let base = self.user_env.get().await;
+        let var = |k: &str| match base.as_deref() {
+            Some(vars) => vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()),
+            None => std::env::var(k).ok(),
+        };
+        let (Some(home), Some(user)) = (var("HOME"), var("USER")) else {
+            return;
+        };
+        let roots = output_user_roots(
+            Path::new(&home),
+            &user,
+            var("XDG_CACHE_HOME").as_deref().map(Path::new),
+        );
+        let worktree = worktree.to_path_buf();
+        let res = tokio::task::spawn_blocking(move || {
+            output_bases_for(&roots, &worktree)
+                .into_iter()
+                .map(|ob| {
+                    let r = remove_output_base(&ob);
+                    (ob, r)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (ob, r) in res {
+            match r {
+                Ok(()) => {
+                    tracing::info!(output_base = %ob.display(), "bazel: removed the output base of a released slot")
+                }
+                Err(e) => {
+                    tracing::warn!(output_base = %ob.display(), error = %e, "bazel: removing the output base of a released slot")
+                }
+            }
+        }
+    }
+
     /// `[bazel]` changed on reload: restart the executor with the new settings.
     pub(crate) async fn bazel_config_changed(self: &Arc<Self>) {
         self.stop_bazel_pool().await;
+        // Sessions that have the shim keep reading the rc: point it at what serves now (the
+        // local executor's new port is written when a task next starts it).
+        let cfg = self.config().bazel.clone();
+        let endpoint = match cfg.mode() {
+            PoolMode::Remote(url) => Some(url),
+            PoolMode::Off | PoolMode::Local => None,
+        };
+        let rc = rc_path(&self.info.data_dir);
+        if rc.exists() {
+            let _ = write_if_changed(&rc, &rc_contents(endpoint.as_deref(), &cfg), 0o644);
+        }
         self.publish_bazel_pool().await;
     }
 
@@ -669,7 +896,7 @@ mod tests {
             slots: 3,
             ..BazelConfig::default()
         };
-        let rc = rc_contents("grpc://127.0.0.1:4000", &cfg);
+        let rc = rc_contents(Some("grpc://127.0.0.1:4000"), &cfg);
         for line in [
             "build --remote_executor=grpc://127.0.0.1:4000",
             "build --remote_download_minimal",
@@ -681,7 +908,14 @@ mod tests {
             assert!(rc.lines().any(|l| l == line), "{line} missing in\n{rc}");
         }
         cfg.server_heap = String::new();
-        assert!(!rc_contents("grpc://x:1", &cfg).contains("host_jvm_args"));
+        assert!(!rc_contents(Some("grpc://x:1"), &cfg).contains("host_jvm_args"));
+        // Not serving: only the server's limits.
+        let local = rc_contents(None, &BazelConfig::default());
+        assert!(
+            !local.contains("remote_executor") && !local.contains("--jobs"),
+            "{local}"
+        );
+        assert!(local.contains("startup --max_idle_secs=300"), "{local}");
     }
 
     #[test]
@@ -766,10 +1000,12 @@ mod tests {
             assert!(out.status.success(), "{out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
-        assert_eq!(
-            run(&["build", "//:x"], Some(&rc)),
-            format!("real --bazelrc={} build //:x", rc.display())
-        );
+        // This run's own rc next to the pool's (see `shim_adds_this_runs_share_and_cleans_up`).
+        let out = run(&["build", "//:x"], Some(&rc));
+        let run_rc = out
+            .strip_prefix(&format!("real --bazelrc={}/run/", dir.path().display()))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(run_rc.ends_with(".rc build //:x"), "{out}");
         assert_eq!(run(&["--version"], Some(&rc)), "real --version");
         assert_eq!(run(&["build"], None), "real build");
         // No real bazel: a clear error, not a loop.
@@ -778,5 +1014,129 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(127));
+    }
+
+    #[test]
+    fn output_bases_are_matched_by_their_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("wt");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let root = dir.path().join("_bazel_me");
+        let mk = |name: &str, target: &Path| {
+            let ob = root.join(name);
+            std::fs::create_dir_all(&ob).unwrap();
+            std::fs::write(ob.join("DO_NOT_BUILD_HERE"), target.display().to_string()).unwrap();
+            ob
+        };
+        let mine = mk("0123456789abcdef0123456789abcdef", &ws);
+        mk("fedcba9876543210fedcba9876543210", &other);
+        // Not an output base name: left alone even if it names the workspace.
+        mk("install", &ws);
+        let found = output_bases_for(&[root.clone(), dir.path().join("missing")], &ws);
+        assert_eq!(found, vec![mine.clone()]);
+
+        // Read-only directories inside, and a symlink out to the workspace, which must survive.
+        use std::os::unix::fs::PermissionsExt;
+        let ro = mine.join("execroot/_main");
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::write(ws.join("BUILD"), "x").unwrap();
+        std::os::unix::fs::symlink(ws.join("BUILD"), ro.join("BUILD")).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::write(mine.join("lock"), "").unwrap();
+        remove_output_base(&mine).unwrap();
+        assert!(!mine.exists());
+        assert_eq!(std::fs::read_to_string(ws.join("BUILD")).unwrap(), "x");
+    }
+
+    #[test]
+    fn the_output_bases_server_is_stopped_and_no_other_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let ob = dir.path().join("0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(ob.join("server")).unwrap();
+        let spawn = |arg: String| {
+            std::process::Command::new("python3")
+                .args(["-I", "-c", "import time\ntime.sleep(60)"])
+                .arg(arg)
+                .spawn()
+                .unwrap()
+        };
+        // An unrelated process under the recorded pid (a reused pid) is left alone.
+        let mut other = spawn("--output_base=/elsewhere".into());
+        std::fs::write(ob.join("server/server.pid.txt"), other.id().to_string()).unwrap();
+        assert_eq!(output_base_server(&ob), None);
+        // The stand-in server names this output base, like Bazel's.
+        let server = spawn(format!("--output_base={}", ob.display()));
+        std::fs::write(ob.join("server/server.pid.txt"), server.id().to_string()).unwrap();
+        let start = Instant::now();
+        while output_base_server(&ob).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "server not seen");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(output_base_server(&ob), Some(server.id() as i32));
+        // Reap it as soon as it exits: a real Bazel server is not our child, and a zombie
+        // still counts as alive.
+        let mut server = server;
+        let reaper = std::thread::spawn(move || server.wait().unwrap());
+        remove_output_base(&ob).unwrap();
+        assert!(!ob.exists());
+        assert!(!reaper.join().unwrap().success());
+        assert!(
+            other.try_wait().unwrap().is_none(),
+            "the other process was hit"
+        );
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shim_adds_this_runs_share_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let shim_d = dir.path().join("shim");
+        let real_d = dir.path().join("real");
+        std::fs::create_dir_all(&shim_d).unwrap();
+        std::fs::create_dir_all(&real_d).unwrap();
+        let shim = shim_d.join("bazel");
+        std::fs::write(&shim, shim_script()).unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The real bazel prints the rc it was given.
+        let real = real_d.join("bazel");
+        std::fs::write(&real, "#!/bin/sh\ncat \"${1#--bazelrc=}\"\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rc = dir.path().join("o.bazelrc");
+        std::fs::write(&rc, "startup --max_idle_secs=9\n").unwrap();
+        // Another build already running (this test process), and a stale entry.
+        let run = dir.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join(format!("{}.rc", std::process::id())), "").unwrap();
+        std::fs::write(run.join("999999.rc"), "").unwrap();
+        let out = std::process::Command::new(&shim)
+            .arg("build")
+            .env(
+                "PATH",
+                format!("{}:{}:/usr/bin:/bin", shim_d.display(), real_d.display()),
+            )
+            .env("OROCHI_BAZELRC", &rc)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let got = String::from_utf8(out.stdout).unwrap();
+        assert!(got.starts_with("startup --max_idle_secs=9\n"), "{got}");
+        assert!(
+            got.contains("build --local_resources=cpu=HOST_CPUS*0.500\n"),
+            "{got}"
+        );
+        assert!(
+            got.contains("build --local_resources=memory=HOST_RAM*0.335\n"),
+            "{got}"
+        );
+        let left: Vec<_> = std::fs::read_dir(&run)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, vec![format!("{}.rc", std::process::id())]);
     }
 }

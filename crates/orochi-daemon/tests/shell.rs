@@ -665,14 +665,20 @@ async fn bazel_pool_reports_a_missing_or_crashing_executor() {
     enable_pool(&e, &repo).await;
     let (tid, _) = e.task(&repo).await;
 
-    // Not installed: the status says so and tasks build without the pool.
+    // Not installed: the status says so and tasks build without the pool, though still through
+    // the shim, which sizes each build to its share of the host.
     let s = pool_state(&e, "not_installed", Duration::from_secs(5)).await;
     assert_eq!(s["install_version"], "1.10.0");
-    let r = e.run(&tid, "echo rc=${OROCHI_BAZELRC:-unset}").await;
+    let r = e
+        .run(
+            &tid,
+            "grep -c remote_executor \"$OROCHI_BAZELRC\"; grep max_idle \"$OROCHI_BAZELRC\"",
+        )
+        .await;
     let done = e
         .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
         .await;
-    assert_eq!(done["output"], "rc=unset\n", "{done}");
+    assert_eq!(done["output"], "0\nstartup --max_idle_secs=300\n", "{done}");
 
     // An executor that dies at once: failed, with the end of its log, and retried.
     std::fs::write(&missing, "#!/bin/sh\necho 'boom: bad config' >&2\nexit 3\n").unwrap();
@@ -734,6 +740,34 @@ async fn bazel_pool_starts_the_real_nativelink() {
             out.contains("remote") && out.contains("Build completed successfully"),
             "{out}"
         );
+
+        // Build in the task's own worktree and leave its server running: finishing the task
+        // stops that server and removes the output base.
+        let r = e
+            .run(
+                &tid,
+                &format!(
+                    "tar -C '{ws}' --exclude './bazel-*' -cf - . | tar -xf - && bazel build //... >/dev/null 2>&1; bazel info output_base 2>/dev/null"
+                ),
+            )
+            .await;
+        let done = e
+            .finished(
+                &tid,
+                r["run_id"].as_str().unwrap(),
+                Duration::from_secs(600),
+            )
+            .await;
+        let ob = PathBuf::from(done["output"].as_str().unwrap().trim());
+        assert!(ob.join("lock").exists(), "{done}");
+        let (st, v) = e
+            .post(
+                &format!("/api/tasks/{tid}/done"),
+                json!({"force": true, "branch": "delete"}),
+            )
+            .await;
+        assert_eq!(st, 200, "{v}");
+        assert!(!ob.exists(), "{} still there", ob.display());
     }
     e.state.shutdown_all().await;
 }
