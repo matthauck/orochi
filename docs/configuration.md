@@ -207,6 +207,42 @@ Create the key on the machine the daemon runs on (`ssh-keygen -t ed25519 -f ~/.s
 
 Changing `[ssh_agent]` applies on `orochi config reload`; tasks already running keep their socket path, which serves the new key.
 
+## Bazel pool (`[bazel]`)
+
+Parallel tasks that each run Bazel overload the host: every worktree's Bazel server plans for the whole machine. The shared Bazel pool runs one local executor (NativeLink) per host, and tasks in repos that enable it build through it with Bazel's remote execution. A build that runs alone gets the whole pool; several builds share it; outputs stay in one shared store instead of each worktree's output base. Design and measurements: `docs/build-resources.md`.
+
+**Install the executor** on the daemon's host (orochi does not ship it; NativeLink is under the Functional Source License, which becomes Apache 2.0 after two years):
+
+```sh
+orochi install                  # prebuilt release binary, checked against a pinned SHA-256, into <data_dir>/bin
+orochi install --from-source    # or build the same version with `cargo install` (Intel Macs; needs Rust 1.97.1+)
+```
+
+The web UI shows a "Bazel pool: install" chip, and the palette an "install executor" command, when a repo enables the pool and no executor is installed; `orochi doctor` reports it too. Until it is installed, Bazel in those repos runs as it would without orochi.
+
+**Enable it per repo** in `<repo>/.orochi/repo.toml`:
+
+```toml
+[bazel]
+pool = true
+```
+
+Tasks of that repo then get a `bazel` shim first on `PATH` (agent sessions, `!` commands, the terminal). It runs the next `bazel` on `PATH` (bazelisk or Bazel) with `--bazelrc=<data_dir>/bazel-pool/orochi.bazelrc`, read after the repo's own rc files, which sets `--remote_executor`, `--remote_download_minimal`, `--remote_local_fallback` (builds go local if the pool is down), `--jobs`, and the Bazel server's idle timeout and heap cap. The repo's `.bazelrc` is not touched, and flags on the command line still win. Actions run in the executor's worker with only their declared inputs, but without Bazel's own sandbox; tests that need the network or local services need `no-remote` / `local` tags.
+
+The executor starts when a task of such a repo first needs it, listens on 127.0.0.1 only, keeps its store and log in `<data_dir>/bazel-pool/`, is restarted with backoff if it exits, and stops with the daemon.
+
+```toml
+[bazel]
+pool = "local"            # "off" | "local" | a remote executor URL (grpc:// or grpcs://): orochi then only injects the flags
+executor = "nativelink"   # binary name or path; a name is looked up in <data_dir>/bin, then on PATH
+slots = 0                 # actions the executor runs at once; 0 = the number of cores
+store_max_gb = 20         # cap on the shared store (least recently used entries go)
+server_idle_secs = 300    # Bazel servers exit after this long idle (startup --max_idle_secs)
+server_heap = "4g"        # heap cap per Bazel server (startup --host_jvm_args=-Xmx...); "" keeps Bazel's default
+```
+
+Changing `[bazel]` applies on `orochi config reload`: the executor restarts with the new settings when a task next needs it.
+
 ## Environment of agent sessions
 
 Agent sessions and `!` commands start from your login-shell environment, as if launched from your terminal, even when the daemon runs under launchd/systemd or was started from a non-login shell: `PATH` additions, version-manager shims and variables exported in your rc files all apply. The daemon runs `$SHELL -l -i -c` (or `/bin/sh`) once at startup in the background, with no terminal, stdin closed and a 10 s limit, and captures its `env -0` output between unique markers, so anything your rc files print is ignored. Terminal- and session-specific variables are dropped (`PWD`, `OLDPWD`, `SHLVL`, `_`, `TERM`, `TERM_SESSION_ID`, `TERM_PROGRAM*`, `COLORTERM`, `TMUX`, `PS1`, `ITERM_*`, `VSCODE_*`, ...). orochi's own variables (`OROCHI_TASK_ID`, `OROCHI_SESSION_ID`, ...) are layered on top. The task terminal gets the same environment minus the session variables; to keep rc files from overriding what orochi set (such as `[ssh_agent]`'s `SSH_AUTH_SOCK`), skip that part when `OROCHI_TASK_ID` is set. The result is cached: it is resolved again on config reload, and when older than 10 minutes, in the background at the next spawn (that spawn uses the cached value). Only the first spawn after startup waits for it, at most 10 s. If resolving fails (timeout, the shell does not print its environment) the daemon logs a warning and uses its own environment, retrying after 10 minutes. `claude-tmux` sessions get the variables via `tmux new-session -e` on top of the tmux server's environment.

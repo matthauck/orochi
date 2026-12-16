@@ -122,6 +122,8 @@ pub struct Config {
     pub env: EnvConfig,
     /// orochi's own ssh agent for agent sessions (`[ssh_agent]`); off when absent.
     pub ssh_agent: Option<SshAgentConfig>,
+    /// The shared Bazel pool (`[bazel]`).
+    pub bazel: crate::bazel_pool::BazelConfig,
     /// Directory the config file was loaded from (not part of the file). Prompt templates
     /// referenced by rules are resolved relative to it.
     #[serde(skip)]
@@ -569,6 +571,7 @@ impl Default for Config {
             shell: ShellConfig::default(),
             env: EnvConfig::default(),
             ssh_agent: None,
+            bazel: crate::bazel_pool::BazelConfig::default(),
             source_dir: None,
             source_path: None,
         }
@@ -689,6 +692,16 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 ## Set login_shell = false to use the daemon's own environment instead.
 # [env]
 # login_shell = true
+
+## ---- Shared Bazel pool (docs/build-resources.md) ----
+## Repos with `[bazel] pool = true` in .orochi/repo.toml build through one local executor
+## (NativeLink; install it with `orochi install`), so parallel tasks share the machine.
+# [bazel]
+# pool = "local"          # "off", "local" or a remote executor URL (grpc:// or grpcs://)
+# slots = 0               # actions at once; 0 = the number of cores
+# store_max_gb = 20
+# server_idle_secs = 300
+# server_heap = "4g"
 
 ## ---- orochi's ssh agent for agent sessions (off until you uncomment this) ----
 ## Agents get their own SSH_AUTH_SOCK, served by the daemon with this key, so `git push` works

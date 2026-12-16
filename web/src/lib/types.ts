@@ -541,6 +541,22 @@ export interface CodexAuthStatus {
   login?: CodexLoginFlow | null;
 }
 
+/** The shared Bazel pool (`GET /api/bazel-pool`, `bazel_pool` event; docs/build-resources.md). */
+export interface BazelPoolStatus {
+  mode: 'off' | 'local' | 'remote';
+  state: 'off' | 'not_installed' | 'idle' | 'starting' | 'running' | 'failed' | 'installing';
+  /** The executor binary in use (local mode, when found). */
+  executor?: string | null;
+  /** What Bazel connects to. */
+  endpoint?: string | null;
+  slots: number;
+  /** Repos whose `.orochi/repo.toml` enables the pool, by id. */
+  repos: string[];
+  message?: string | null;
+  /** The executor version `orochi install` fetches. */
+  install_version: string;
+}
+
 /** An ssh key the daemon holds (`GET /api/keys`, `key_status` event). */
 export interface KeyStatus {
   /** The path as configured; the id for `POST /api/keys/unlock`. */
@@ -887,6 +903,7 @@ export type OrochiEvent =
   | { type: 'drain_status'; status: DrainStatus }
   | { type: 'claude_auth'; status: ClaudeAuthStatus }
   | { type: 'codex_auth'; status: CodexAuthStatus }
+  | { type: 'bazel_pool'; status: BazelPoolStatus }
   | { type: 'key_status'; key: KeyStatus }
   | { type: 'plan_limits'; limits: PlanLimits; vendor?: import('./taskSettings').Vendor }
   | { type: 'repo_updated'; repo: Repo }

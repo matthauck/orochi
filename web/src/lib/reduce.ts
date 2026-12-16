@@ -5,6 +5,7 @@ import type {
   DrainStatus,
   ClaudeAuthStatus,
   CodexAuthStatus,
+  BazelPoolStatus,
   KeyStatus,
   ForgeStatus,
   InboxItem,
@@ -50,6 +51,7 @@ export interface State {
   /** The daemon host's Claude login; `null` until loaded (or an older daemon). */
   claudeAuth: ClaudeAuthStatus | null;
   codexAuth: CodexAuthStatus | null;
+  bazelPool: BazelPoolStatus | null;
   /** ssh keys the daemon holds (`GET /api/keys`). */
   keys: KeyStatus[];
   /** Usage report (subscription limits + cost); `null` until loaded. */
@@ -85,6 +87,7 @@ export function emptyState(): State {
     drain: null,
     claudeAuth: null,
     codexAuth: null,
+    bazelPool: null,
     keys: [],
     usage: null,
     people: [],
@@ -278,6 +281,9 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
     }
     case 'drain_status':
       s.drain = ev.status;
+      return {};
+    case 'bazel_pool':
+      s.bazelPool = ev.status;
       return {};
     case 'codex_auth':
       s.codexAuth = ev.status;

@@ -1,6 +1,7 @@
 //! `orochi` command-line entry point. Thin: logic lives in `orochi-daemon` / `orochi-core`.
 
 mod doctor;
+mod install;
 mod open;
 mod service;
 mod session;
@@ -110,8 +111,21 @@ enum Command {
     },
     /// Write a commented starter config (never overwrites an existing file).
     Init,
-    /// Check git, claude, tmux, GitHub auth, web assets, config and the daemon.
+    /// Check git, claude, tmux, GitHub auth, web assets, config, the Bazel pool and the daemon.
     Doctor,
+    /// Install the external tools orochi manages on this host: the shared Bazel pool's
+    /// executor (NativeLink), into `<data_dir>/bin` (docs/build-resources.md).
+    Install {
+        /// Build it with `cargo install` instead of downloading the prebuilt release binary.
+        #[arg(long)]
+        from_source: bool,
+        /// Release to install (default: the version orochi is tested with).
+        #[arg(long)]
+        version: Option<String>,
+        /// Do not ask before installing a Rust toolchain for `--from-source`.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Client sessions: per-client, revocable tokens for remote machines and phones.
     Session {
         #[command(subcommand)]
@@ -633,6 +647,7 @@ fn uses_profile(c: &Command) -> bool {
             | Command::HookRepo { .. }
             | Command::Init
             | Command::Doctor
+            | Command::Install { .. }
             | Command::Service { .. }
             | Command::Profile { .. }
     )
@@ -920,6 +935,34 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Init => init(cli.config),
         Command::Doctor => doctor(cli.config).await,
+        Command::Install {
+            from_source,
+            version,
+            yes,
+        } => {
+            let ctx = Ctx::load(cli.config)?;
+            install::run(
+                &ctx.config.data_dir(),
+                install::Opts {
+                    from_source,
+                    version,
+                    yes,
+                },
+            )
+            .await?;
+            // Let a running daemon (and its clients) see the executor at once.
+            if let Ok(client) = ctx.client() {
+                let _ = client
+                    .request(
+                        "GET",
+                        "/api/bazel-pool?refresh=true",
+                        None,
+                        Some(Duration::from_secs(3)),
+                    )
+                    .await;
+            }
+            Ok(())
+        }
         Command::Session { command } => {
             let client = Ctx::load(cli.config)?.client()?;
             match command {
@@ -1157,6 +1200,11 @@ async fn doctor(config: Option<PathBuf>) -> anyhow::Result<()> {
         doctor::check_github(home.as_deref()),
         doctor::check_web(orochi_daemon::resolve_web_dir(&cfg).as_deref()),
         doctor::check_config(&path, parse),
+        doctor::check_bazel_pool(
+            &cfg.bazel,
+            &cfg.data_dir(),
+            std::env::var("PATH").ok().as_deref(),
+        ),
         doctor::check_daemon(&ctx.url(), running),
     ];
     if doctor::report(&checks) {

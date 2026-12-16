@@ -18,6 +18,7 @@ import type {
   DrainStatus,
   ClaudeAuthStatus,
   CodexAuthStatus,
+  BazelPoolStatus,
   KeyStatus,
   ForgeStatus,
   IgnoringEntry,
@@ -368,6 +369,8 @@ export interface Api {
   claudeLoginCancel(): Promise<ClaudeAuthStatus>;
   /** The daemon host's Codex login; `refresh` skips the daemon's one-minute cache. */
   codexAuth(refresh?: boolean): Promise<CodexAuthStatus>;
+  bazelPool(): Promise<BazelPoolStatus>;
+  bazelPoolInstall(): Promise<BazelPoolStatus>;
   /** Start a ChatGPT sign-in on the host (a code to enter at a URL, or `browser` on the host); resolves once Codex has the URL. */
   codexLoginStart(method?: 'device_code' | 'browser'): Promise<CodexAuthStatus>;
   codexLoginCancel(): Promise<CodexAuthStatus>;
@@ -647,6 +650,8 @@ export function createHttpApi(): Api {
     claudeLoginCode: (code, id) => req('POST', '/api/claude/auth/login/code', { code, id }),
     claudeLoginCancel: () => req('DELETE', '/api/claude/auth/login'),
     codexAuth: (refresh) => req('GET', refresh ? '/api/codex/auth?refresh=true' : '/api/codex/auth'),
+    bazelPool: () => req('GET', '/api/bazel-pool'),
+    bazelPoolInstall: () => req('POST', '/api/bazel-pool/install'),
     codexLoginStart: (method) => req('POST', '/api/codex/auth/login', { method: method ?? 'device_code' }),
     codexLoginCancel: () => req('DELETE', '/api/codex/auth/login'),
     forgeStatus: () => req('GET', '/api/forge/status'),

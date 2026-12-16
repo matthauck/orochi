@@ -194,6 +194,8 @@ pub struct AppState {
     pub keys: crate::keyring::Keyring,
     /// Per-task ssh agent sockets (`[ssh_agent]`), see [`crate::ssh_agent`].
     pub(crate) ssh_agent: crate::ssh_agent::AgentSockets,
+    /// The shared Bazel pool's executor and status ([`crate::bazel_pool`]).
+    pub(crate) bazel_pool: crate::bazel_pool::PoolState,
     /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
     /// ([`crate::ci_status`]).
     pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
@@ -292,6 +294,7 @@ impl AppState {
                 codex_auth: Default::default(),
                 keys: Default::default(),
                 ssh_agent: Default::default(),
+                bazel_pool: Default::default(),
                 shutting_down: AtomicBool::new(false),
                 shutdown: watch::channel(false).0,
                 stop_requested: tokio::sync::Notify::new(),

@@ -1483,6 +1483,7 @@ impl AppState {
         for (_, w) in lock(&self.watchers).drain() {
             w.abort();
         }
+        self.stop_bazel_pool().await;
     }
 
     /// `<data_dir>/clean-shutdown`: present iff the previous daemon stopped via
@@ -3346,6 +3347,9 @@ impl AppState {
         if !inherited {
             env.push((ARTIFACT_ENV.into(), "1".into()));
         }
+        // The shared Bazel pool: its shim first on `PATH` and the rc it passes, in repos that
+        // enable it ([`crate::bazel_pool`]).
+        env.extend(self.bazel_env(repo, base).await);
         env
     }
 }

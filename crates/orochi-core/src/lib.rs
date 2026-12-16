@@ -3,6 +3,7 @@
 //! Everything here is pure (no IO except config file parsing helpers) so every other
 //! crate and the web client contract (docs/api.md) can depend on it.
 
+pub mod bazel_pool;
 pub mod capabilities;
 pub mod claude_auth;
 pub mod codex_auth;
@@ -26,6 +27,7 @@ pub mod subwork;
 pub mod task_status;
 pub mod transcript;
 
+pub use bazel_pool::{BazelConfig, BazelPoolState, BazelPoolStatus};
 pub use capabilities::HarnessCapabilities;
 pub use claude_auth::{ClaudeAuthStatus, ClaudeLoginFlow, ClaudeLoginState};
 pub use codex_auth::{CodexAuthStatus, CodexLoginFlow, CodexLoginState};

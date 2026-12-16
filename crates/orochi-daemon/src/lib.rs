@@ -9,6 +9,8 @@ mod attachments;
 pub mod auth;
 mod auto_title;
 mod base_branch;
+pub mod bazel_install;
+mod bazel_pool;
 mod bg_output;
 mod branch_cleanup;
 mod branches;
@@ -688,6 +690,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
     let state = AppState::new(config, store, harness, info);
     state.enable_claude_side_jobs();
+    state.enable_bazel_pool();
     state.maybe_update_claude("daemon start");
     {
         let mut tc = TmuxClaudeConfig::new(claude_cfg);

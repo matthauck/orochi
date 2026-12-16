@@ -66,7 +66,7 @@ The daemon starts and supervises one executor process per host while any repo ha
 - **Workers:** one local worker; in-flight actions capped at `slots` (default: the number of cores).
 - **Store:** under the data dir (`<data_dir>/bazel-pool/`), with an eviction cap (`store_max_gb`). Action cache and CAS are filesystem stores; the worker hardlinks inputs from the CAS.
 - **Listening:** 127.0.0.1 on a port orochi picks and records (NativeLink has no Unix-socket listener). It is unauthenticated: any local process of the same user can submit actions, which is no more than that user can already run.
-- **Lifecycle:** started on daemon start (or when a repo first enables the pool), restarted on crash with backoff, stopped on daemon stop. Health and queue depth are shown in the UI. On Linux it runs in its own systemd scope (part 3), outside the daemon's cgroup.
+- **Lifecycle:** started when a task of a repo that enables the pool first needs it, restarted on crash with backoff, stopped on daemon stop. Its state is shown in the UI (and queue depth later, from the executor's metrics). On Linux it runs in its own systemd scope (part 3), outside the daemon's cgroup.
 
 ### Executor choice
 
@@ -219,7 +219,7 @@ enabled = false           # opt a repo out of the jobserver
 
 ## Phases
 
-1. **Bazel pool:** supervise the executor, `orochi install` and a `doctor` check, the `bazel` shim and generated rc, per-repo opt-in, executor health and queue depth in the UI.
+1. **Bazel pool:** supervise the executor, `orochi install` and a `doctor` check, the `bazel` shim and generated rc, per-repo opt-in, executor state in the UI.
 2. **Jobserver:** the broker, per-session pipes and `MAKEFLAGS` for cargo, make and ninja.
 3. **Bazel hygiene:** shut down idle Bazel servers, delete output bases on slot release, enforce the store cap, fallback sizing when the pool is off or down.
 4. **Per-session cgroups (Linux).**
