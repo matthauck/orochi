@@ -92,7 +92,7 @@ How users find out:
 
 orochi must not edit the repo's `.bazelrc`. Instead:
 
-- A `bazel` shim goes first on each agent session's `PATH` (and on `!` commands' and the task terminal's). It runs the next `bazel` on `PATH` (bazelisk or Bazel) with an extra startup option `--bazelrc=<data_dir>/bazel-pool/task.bazelrc`. The repo's own rc files still apply; Bazel reads a `--bazelrc` file after them, so the few flags orochi sets take precedence, and flags on the command line override everything.
+- A `bazel` shim goes first on each agent session's `PATH` (and on `!` commands' and the task terminal's). It runs the next `bazel` on `PATH` (bazelisk or Bazel) with an extra startup option `--bazelrc=<data_dir>/bazel-pool/orochi.bazelrc`. The repo's own rc files still apply; Bazel reads a `--bazelrc` file after them, so the few flags orochi sets take precedence, and flags on the command line override everything.
 - The generated rc holds:
 
   ```
@@ -104,15 +104,14 @@ orochi must not edit the repo's `.bazelrc`. Instead:
   startup --host_jvm_args=-Xmx<server_heap>
   ```
 
-- **Fallback sizing.** With the pool disabled, not installed or down, the shim instead passes `--jobs` and `--local_resources=cpu=…,memory=…` set to this build's share of the host (host capacity ÷ builds currently running, counted by the daemon). This is the measured "each `--jobs=2`" row: it avoids the overload without the pool's other benefits.
+- **Fallback sizing.** With the pool off, not installed or down, a repo that enables it still gets the shim, and the rc keeps only the server limits. For every run the shim writes `<data_dir>/bazel-pool/run/<pid>.rc`: the rc's lines plus `build --local_resources=cpu=HOST_CPUS*1/n` and `memory=HOST_RAM*0.67/n`, where n counts the runs whose file is there and whose shim is still alive, itself included (stale files are removed). It passes that file as the one `--bazelrc` (several `--bazelrc` flags need a recent Bazel; a new path each time does not restart the server, checked) and deletes it when the build ends. This is the measured "each `--jobs=2`" row: it avoids the overload without the pool's other benefits. With the pool serving, the same share bounds only what runs locally: `no-remote` actions, and the local fallback if the pool goes down mid-build (checked: with the executor's port closed, all 49 actions of the sample ran locally and the build succeeded).
 
 ### Bazel servers and disk
 
 The pool does not shrink the Bazel servers themselves, one JVM per worktree. orochi therefore:
 
-- sets a short idle timeout (`server_idle_secs`, default 300) and a heap cap (`server_heap`) through the generated rc. A short timeout trades memory for a slower first build after the server exits;
-- runs `bazel shutdown` in a worktree when its task goes idle past the timeout or is archived;
-- deletes the worktree's output base when the slot is released (task archived or slot reset). With `--remote_download_minimal` it is small anyway.
+- sets a short idle timeout (`server_idle_secs`, default 300) and a heap cap (`server_heap`) through the generated rc, so the server of a worktree whose task went idle exits on its own. A short timeout trades memory for a slower first build after the server exits;
+- when a slot of a repo in the pool is released (task done or archived, or the agent leaves the worktree), stops that worktree's Bazel server and deletes its output base before the slot can be leased again. The output base is found under Bazel's output user root (`~/Library/Caches/bazel` or `/private/var/tmp` on macOS, the XDG cache on Linux) by its `DO_NOT_BUILD_HERE`, which names the workspace. The server's pid comes from `server/server.pid.txt` and is signalled only if that process's command line names the output base (`--output_base=`), so a reused pid is never hit. An idle server holds no lock on the output base, so the pid file is the way to find it. With `--remote_download_minimal` the output base is small anyway; an rc that moves it elsewhere (`--output_user_root`, `--output_base`) means it is not found and is left alone.
 
 The executor's store is shared and bounded by `store_max_gb`, evicting the least recently used entries.
 

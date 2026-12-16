@@ -231,6 +231,8 @@ Tasks of that repo then get a `bazel` shim first on `PATH` (agent sessions, `!` 
 
 The executor starts when a task of such a repo first needs it, listens on 127.0.0.1 only, keeps its store and log in `<data_dir>/bazel-pool/`, is restarted with backoff if it exits, and stops with the daemon.
 
+Whether or not the pool serves, the shim sizes each build to its share of the host for what runs locally: `--local_resources` of 1/n of the CPUs and of Bazel's default memory, n being the Bazel builds running through orochi at that moment. So without the executor (pool off, not installed, down), parallel builds in such repos still split the machine rather than each planning for all of it. When such a task's worktree is released (task done or archived), orochi stops its Bazel server and deletes its output base before the slot is reused.
+
 ```toml
 [bazel]
 pool = "local"            # "off" | "local" | a remote executor URL (grpc:// or grpcs://): orochi then only injects the flags
