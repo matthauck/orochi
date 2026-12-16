@@ -6,6 +6,7 @@ import type {
   ClaudeAuthStatus,
   CodexAuthStatus,
   BazelPoolStatus,
+  BuildsStatus,
   KeyStatus,
   ForgeStatus,
   InboxItem,
@@ -52,6 +53,8 @@ export interface State {
   claudeAuth: ClaudeAuthStatus | null;
   codexAuth: CodexAuthStatus | null;
   bazelPool: BazelPoolStatus | null;
+  /** The memory gate's builds (`GET /api/builds`, `builds` event). */
+  builds: BuildsStatus | null;
   /** ssh keys the daemon holds (`GET /api/keys`). */
   keys: KeyStatus[];
   /** Usage report (subscription limits + cost); `null` until loaded. */
@@ -88,6 +91,7 @@ export function emptyState(): State {
     claudeAuth: null,
     codexAuth: null,
     bazelPool: null,
+    builds: null,
     keys: [],
     usage: null,
     people: [],
@@ -284,6 +288,9 @@ export function applyEvent(s: State, ev: OrochiEvent): Effects {
       return {};
     case 'bazel_pool':
       s.bazelPool = ev.status;
+      return {};
+    case 'builds':
+      s.builds = ev.status;
       return {};
     case 'codex_auth':
       s.codexAuth = ev.status;

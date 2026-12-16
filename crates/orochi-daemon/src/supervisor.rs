@@ -1490,6 +1490,7 @@ impl AppState {
         for (_, w) in lock(&self.watchers).drain() {
             w.abort();
         }
+        self.release_paused_builds();
         self.stop_bazel_pool().await;
         self.stop_session_scopes().await;
     }
@@ -3360,6 +3361,8 @@ impl AppState {
         env.extend(self.bazel_env(repo, base).await);
         // The shared jobserver: `MAKEFLAGS` naming the task's pipe ([`crate::jobserver`]).
         env.extend(self.jobserver_env(task, repo, base));
+        // The memory gate: its build tool shims on `PATH` ([`crate::build_gate`]).
+        self.gate_env(base, &mut env);
         env
     }
 }

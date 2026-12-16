@@ -1,10 +1,11 @@
-//! `/api/bazel-pool*`: the shared Bazel pool (see [`crate::bazel_pool`]).
+//! `/api/bazel-pool*`: the shared Bazel pool (see [`crate::bazel_pool`]); `/api/builds`: the
+//! memory gate ([`crate::build_gate`]).
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::extract::{Query, State};
 use axum::Json;
-use orochi_core::BazelPoolStatus;
+use orochi_core::{BazelPoolStatus, BuildsStatus};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -33,4 +34,9 @@ pub async fn install(State(s): State<Arc<AppState>>) -> ApiResult<Json<BazelPool
         .await
         .map(Json)
         .map_err(|e| ApiError::Internal(format!("{e:#}")))
+}
+
+/// `GET /api/builds`: the memory gate's builds (queued, running, paused) and host memory.
+pub async fn builds(State(s): State<Arc<AppState>>) -> Json<BuildsStatus> {
+    Json(s.builds_status())
 }

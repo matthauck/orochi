@@ -14,6 +14,7 @@ mod bazel_pool;
 mod bg_output;
 mod branch_cleanup;
 mod branches;
+pub mod build_gate;
 pub mod bus;
 pub mod cgroups;
 mod ci_status;
@@ -36,6 +37,7 @@ mod jobserver;
 pub mod keyring;
 mod limit_resume;
 pub mod mcp;
+pub mod memory;
 pub mod notify;
 pub mod octobot;
 mod parent_hint;
@@ -665,6 +667,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         );
     }
     let codex_orochi_bin = orochi_bin.clone();
+    let gate_orochi_bin = orochi_bin.clone();
     let mut cc = ClaudeConfig::new(orochi_bin, url.clone());
     cc.binary = config.claude_bin.clone().into();
     cc.runtime_dir = data_dir.join("run");
@@ -694,6 +697,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     state.enable_claude_side_jobs();
     state.init_session_scopes().await;
     state.enable_bazel_pool();
+    if let Err(e) = state.start_build_gate(gate_orochi_bin).await {
+        tracing::warn!(error = %e, "memory gate unavailable: builds start without it");
+    }
     state.maybe_update_claude("daemon start");
     {
         let mut tc = TmuxClaudeConfig::new(claude_cfg);

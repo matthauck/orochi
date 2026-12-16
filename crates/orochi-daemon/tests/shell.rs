@@ -897,3 +897,94 @@ async fn sessions_and_commands_run_in_their_own_scopes() {
         .await;
     assert_eq!(std::fs::read_to_string(&log).unwrap(), logged);
 }
+
+async fn builds(e: &Env) -> Value {
+    let (st, v) = e.get("/api/builds").await;
+    assert_eq!(st, 200, "{v}");
+    v
+}
+
+async fn wait_builds(e: &Env, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let v = builds(e).await;
+        if f(&v) {
+            return v;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "never {what}: {v}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn memory_gate_queues_builds_until_memory_allows() {
+    use orochi_daemon::build_gate::run_client;
+    use orochi_daemon::memory::MemSnapshot;
+    const GB: u64 = 1 << 30;
+    let e = setup(|c| c.limits.gate_free_memory = "1G".into()).await;
+    e.state
+        .start_build_gate(PathBuf::from("/usr/bin/false"))
+        .await
+        .unwrap();
+    // 1.5 GB free: one build of unknown size (1 GB assumed) plus the 1 GB margin does not fit
+    // next to another.
+    e.state.set_gate_memory(Some(MemSnapshot {
+        total: 16 * GB,
+        available: 3 * GB / 2,
+        pressure: orochi_core::MemoryPressure::Normal,
+    }));
+    assert_eq!(builds(&e).await["enabled"], true);
+    let sock = Some(e._tmp.path().join("data/gate.sock"));
+    let marker = e._tmp.path().join("second-ran");
+    // A lone build starts at once whatever the memory.
+    let first = tokio::spawn(run_client(
+        sock.clone(),
+        "cargo".into(),
+        vec!["sh".into(), "-c".into(), "sleep 1; exit 3".into()],
+    ));
+    wait_builds(&e, "running", |v| v["builds"][0]["state"] == "running").await;
+    let second = tokio::spawn(run_client(
+        sock.clone(),
+        "make".into(),
+        vec![
+            "sh".into(),
+            "-c".into(),
+            format!("touch '{}'", marker.display()).into(),
+        ],
+    ));
+    let v = wait_builds(&e, "queued", |v| {
+        v["builds"].as_array().is_some_and(|b| b.len() == 2)
+    })
+    .await;
+    assert_eq!(v["builds"][1]["state"], "queued", "{v}");
+    assert_eq!(v["builds"][1]["tool"], "make");
+    assert!(!marker.exists());
+    // The first ends with its own status; the second then starts.
+    assert_eq!(first.await.unwrap(), 3);
+    assert_eq!(second.await.unwrap(), 0);
+    assert!(marker.exists());
+    wait_builds(&e, "empty", |v| v["builds"] == json!([])).await;
+
+    // Task processes get the shims and the socket.
+    let repo = e.repo().await;
+    let (tid, _) = e.task(&repo).await;
+    let r = e
+        .run(&tid, "echo \"$OROCHI_GATE_SOCKET\"; command -v cargo")
+        .await;
+    let done = e
+        .finished(&tid, r["run_id"].as_str().unwrap(), Duration::from_secs(10))
+        .await;
+    let out = done["output"].as_str().unwrap().to_string();
+    let data = e._tmp.path().join("data");
+    assert_eq!(
+        out,
+        format!(
+            "{}\n{}\n",
+            data.join("gate.sock").display(),
+            data.join("build-gate/bin/cargo").display()
+        )
+    );
+}

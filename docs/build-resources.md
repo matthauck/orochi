@@ -171,11 +171,12 @@ systemd-run --user --scope --quiet --collect --expand-environment=no --slice=oro
 
 ## Part 4: Memory gate and pause (macOS and Linux)
 
-macOS has no cgroups and no public API to cap the memory of a process tree, so the daemon enforces memory limits itself. These also back up part 3 on Linux.
+macOS has no cgroups and no public API to cap the memory of a process tree, so the daemon enforces memory limits itself. These also back up part 3 on Linux. Code: `crates/orochi-daemon/src/build_gate.rs` and `memory.rs`.
 
-- **Memory gate.** The `bazel` shim, and `cargo` / `make` / `ninja` shims added the same way, ask the daemon before starting. The daemon admits the command when free memory is above a margin (`gate_free_memory`, default 15 % of RAM), and otherwise queues it. The shim prints `waiting for memory (2 builds ahead)` so the agent sees why. Free memory comes from `MemAvailable` and the memory-pressure stats (PSI) on Linux, and from the kernel memory-pressure level and VM page counts on macOS.
-- **Learned estimates.** The daemon records each command's peak memory (the scope's peak on Linux, summed `proc_pid_rusage` footprints of the process group on macOS) per repo and command, and later admits a command only when its learned peak fits.
-- **Pause under pressure.** When memory pressure turns critical, the daemon sends `SIGSTOP` to the process group of the most recently started build, and `SIGCONT` once pressure falls. A slow build beats a killed one. Tests with timeouts can fail while paused, so a paused build is shown in the task view.
+- **Shims.** Task sessions get `cargo`, `make`, `ninja` and `bazel` shims in `<data_dir>/build-gate/bin`, first on `PATH` but after the Bazel pool's shim, which then reaches this `bazel` as "the next one on `PATH`". Each finds the next real tool, skipping directories marked as orochi's (`.orochi-shims`). For builds it runs `orochi gate --tool <tool> -- <real tool> <args>`; light commands (`cargo fmt`, `metadata`, `--version`, `bazel info`, `ninja -t`, …) go straight to the tool. `orochi gate` sets `OROCHI_GATED` for the build, so tools it starts (make from a build script) are not gated again and cannot deadlock behind their own parent. Without the daemon the shims and `orochi gate` just run the tool.
+- **Memory gate.** `orochi gate` asks the daemon over `<data_dir>/gate.sock` (mode 0600) and waits. Builds start first-come. The one at the head starts when `available - reserved ≥ estimate + gate_free_memory` (default 15 % of RAM) and pressure is not critical. `reserved` is what running builds are still expected to grow by (their estimate minus their memory now). A build with nothing else running always starts: waiting would not free anything. Meanwhile the client prints `orochi: waiting for memory (2 builds ahead; …)` so the agent sees why. It then runs the build as its child, tells the daemon the pid, and exits with the build's status. The build ends for the daemon when the client's connection closes, so a killed client cannot hold a place. Free memory comes from `MemAvailable` and the memory-pressure stats (PSI) on Linux, and on macOS from the kernel's memory-status level (`kern.memorystatus_level`, the "free percentage" `memory_pressure` prints) and pressure level (`kern.memorystatus_vm_pressure_level`).
+- **Learned estimates.** The daemon samples each running build's process tree every second and keeps its peak. That is the resident set on Linux; on macOS it is the physical footprint from `proc_pid_rusage`, which counts compressed memory. The last five peaks per repo, tool and subcommand are kept in `<data_dir>/build-gate/estimates.json`, and the largest is the next run's estimate. An unknown command is assumed to need 1 GB. A Bazel build's server (a daemon of its own) is not in the client's tree, so its estimate covers only the client; with the pool, actions run in the executor anyway.
+- **Pause under pressure.** When memory pressure turns critical and two or more builds are running, the daemon sends `SIGSTOP` to the most recently started build's process tree, parents first so none starts new children. It sends `SIGCONT` once pressure is back to normal and the gate margin is free, one step every 5 s, or at once when no other build is left running. A slow build beats a killed one. The client prints that its build is paused. A paused build whose client gets a signal is continued so it can act on it, and one whose client ends is continued too. The daemon continues every paused build when it shuts down. Paused and waiting builds show in the web header (`GET /api/builds`, `builds` event).
 - **Agent timeouts.** Time spent queued or paused counts against the harness's command timeout (Claude Code's Bash tool stops after 10 minutes at most). Long builds should run as background jobs, which orochi already tracks.
 
 ## Configuration
@@ -196,8 +197,10 @@ enabled = true
 tokens = 0                # 0 = number of cores
 
 [limits]                  # parts 3 and 4
+cgroups = true                # per-session scopes, Linux
 session_memory_high = "25%"   # per session, Linux
 sessions_memory_max = "80%"   # all sessions together, Linux
+gate = true                   # the memory gate's shims
 gate_free_memory = "15%"      # admit heavy commands above this much free memory
 pause_on_pressure = true
 ```
@@ -230,3 +233,5 @@ enabled = false           # opt a repo out of the jobserver
 4. **Per-session cgroups (Linux).**
 5. **Memory gate and pause under pressure**, with learned per-command estimates.
 6. **Priorities:** per-task `--remote_execution_priority` if first-come proves unfair in practice.
+
+Phases 1 to 5 are implemented. Phase 6 waits until first-come proves unfair in practice.

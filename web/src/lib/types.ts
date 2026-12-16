@@ -557,6 +557,32 @@ export interface BazelPoolStatus {
   install_version: string;
 }
 
+/** A build that asked the memory gate before starting (docs/build-resources.md, part 4). */
+export interface BuildInfo {
+  id: number;
+  task_id?: string | null;
+  /** `cargo`, `make`, `ninja` or `bazel`. */
+  tool: string;
+  /** The command line, shortened. */
+  command: string;
+  state: 'queued' | 'running' | 'paused';
+  /** Memory of its process tree now. */
+  memory_bytes: number;
+  /** Expected peak, learned from earlier runs. */
+  estimate_bytes?: number | null;
+  queued_at: string;
+  started_at?: string | null;
+}
+
+/** The memory gate (`GET /api/builds`, `builds` event). */
+export interface BuildsStatus {
+  enabled: boolean;
+  builds: BuildInfo[];
+  total_memory_bytes: number;
+  available_memory_bytes: number;
+  pressure: 'normal' | 'warn' | 'critical';
+}
+
 /** An ssh key the daemon holds (`GET /api/keys`, `key_status` event). */
 export interface KeyStatus {
   /** The path as configured; the id for `POST /api/keys/unlock`. */
@@ -904,6 +930,7 @@ export type OrochiEvent =
   | { type: 'claude_auth'; status: ClaudeAuthStatus }
   | { type: 'codex_auth'; status: CodexAuthStatus }
   | { type: 'bazel_pool'; status: BazelPoolStatus }
+  | { type: 'builds'; status: BuildsStatus }
   | { type: 'key_status'; key: KeyStatus }
   | { type: 'plan_limits'; limits: PlanLimits; vendor?: import('./taskSettings').Vendor }
   | { type: 'repo_updated'; repo: Repo }

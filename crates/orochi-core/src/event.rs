@@ -147,6 +147,11 @@ pub enum Event {
     BazelPool {
         status: crate::bazel_pool::BazelPoolStatus,
     },
+    /// A gated build was queued, started, paused, resumed or ended (`/api/builds`); same body
+    /// as `GET /api/builds`.
+    Builds {
+        status: crate::build_gate::BuildsStatus,
+    },
     /// A key the daemon holds changed state (`/api/keys`): loaded, locked, unlocked, unusable.
     KeyStatus {
         key: crate::keys::KeyStatus,
