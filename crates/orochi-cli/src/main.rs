@@ -126,6 +126,18 @@ enum Command {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Run a build through the daemon's memory gate (what orochi's cargo, make, ninja and bazel
+    /// shims in task sessions call): wait while memory is short, then run it and exit with its
+    /// status. Without a reachable daemon it just runs the command.
+    #[command(hide = true)]
+    Gate {
+        /// The tool, for the daemon's estimates and messages.
+        #[arg(long)]
+        tool: String,
+        /// The command and its arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        cmd: Vec<std::ffi::OsString>,
+    },
     /// Client sessions: per-client, revocable tokens for remote machines and phones.
     Session {
         #[command(subcommand)]
@@ -584,6 +596,7 @@ fn main() -> ExitCode {
             | Command::HookStopStatus
             | Command::HookRepo { .. }
             | Command::Tui { .. }
+            | Command::Gate { .. }
     );
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new(if matches!(cli.command, Command::Tui { .. }) {
@@ -618,6 +631,11 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if let Command::Gate { tool, cmd } = cli.command {
+        let socket = std::env::var_os("OROCHI_GATE_SOCKET").map(PathBuf::from);
+        let code = rt.block_on(orochi_daemon::build_gate::run_client(socket, tool, cmd));
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     match rt.block_on(run(cli)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.is::<Cancelled>() => {
@@ -648,6 +666,7 @@ fn uses_profile(c: &Command) -> bool {
             | Command::Init
             | Command::Doctor
             | Command::Install { .. }
+            | Command::Gate { .. }
             | Command::Service { .. }
             | Command::Profile { .. }
     )
@@ -935,6 +954,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Init => init(cli.config),
         Command::Doctor => doctor(cli.config).await,
+        // Handled in `main`, which needs its exit code.
+        Command::Gate { .. } => Ok(()),
         Command::Install {
             from_source,
             version,

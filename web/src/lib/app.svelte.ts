@@ -214,6 +214,14 @@ export async function refetchBazelPool() {
 }
 
 /** Install the shared Bazel pool's executor on the host (as `orochi install`). */
+export async function refetchBuilds() {
+  try {
+    store.builds = await api.builds();
+  } catch {
+    // Older daemons have no memory gate.
+  }
+}
+
 export async function installBazelPool() {
   if (ui.whoami.scope === 'mobile') return toast('Installing software on the host is not allowed from a mobile client: run `orochi install` there', 'error');
   try {
@@ -222,6 +230,7 @@ export async function installBazelPool() {
   } catch (e) {
     toast(`Installing the Bazel pool executor failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
     void refetchBazelPool();
+    void refetchBuilds();
   }
 }
 

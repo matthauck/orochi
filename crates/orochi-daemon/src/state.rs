@@ -200,6 +200,8 @@ pub struct AppState {
     pub(crate) jobserver: crate::jobserver::JobserverState,
     /// Per-session cgroup scopes on Linux ([`crate::cgroups`]).
     pub(crate) scopes: crate::cgroups::ScopeState,
+    /// The memory gate for builds ([`crate::build_gate`]).
+    pub(crate) gate: crate::build_gate::GateState,
     /// Tasks whose agent is held in a `ci_status` wait; a user message releases the wait
     /// ([`crate::ci_status`]).
     pub(crate) ci_waits: Mutex<HashMap<orochi_core::TaskId, Arc<tokio::sync::Notify>>>,
@@ -301,6 +303,7 @@ impl AppState {
                 bazel_pool: Default::default(),
                 jobserver: Default::default(),
                 scopes: Default::default(),
+                gate: Default::default(),
                 shutting_down: AtomicBool::new(false),
                 shutdown: watch::channel(false).0,
                 stop_requested: tokio::sync::Notify::new(),

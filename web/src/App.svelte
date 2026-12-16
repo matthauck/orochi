@@ -25,6 +25,7 @@
   import ClaudeAuthChip from './components/ClaudeAuthChip.svelte';
   import CodexAuthChip from './components/CodexAuthChip.svelte';
   import BazelPoolChip from './components/BazelPoolChip.svelte';
+  import BuildsChip from './components/BuildsChip.svelte';
   import CodexLogin from './components/CodexLogin.svelte';
   import ClaudeLogin from './components/ClaudeLogin.svelte';
   import KeyChip from './components/KeyChip.svelte';
@@ -284,6 +285,7 @@
     <ClaudeAuthChip />
     <CodexAuthChip />
     <BazelPoolChip />
+    <BuildsChip />
     <KeyChip />
     <DrainChip />
     <ForgeChip />

@@ -277,7 +277,23 @@ session_memory_high = "25%"     # MemoryHigh per session: % of RAM or a size ("8
 sessions_memory_max = "80%"     # MemoryMax of orochi-sessions.slice; "" for none
 ```
 
-The daemon checks at start that `systemd-run` works (and that it passes arguments through unchanged: newer systemd expands `$VAR` unless given `--expand-environment=no`, older ones without that flag must not expand), and otherwise logs why and starts sessions as before. `MemoryHigh` relies on swap: with none, a session over its limit stalls instead, so the daemon warns once and `orochi doctor` suggests zram. Sessions are no longer in the daemon's own cgroup, so the daemon stops their scopes when it shuts down, except claude-tmux sessions', which outlive it as before. `orochi config reload` applies changes to sessions started afterwards. Inspect with `systemctl --user status orochi-sessions.slice` or `systemd-cgtop`. On macOS this section has no effect.
+The daemon checks at start that `systemd-run` works (and that it passes arguments through unchanged: newer systemd expands `$VAR` unless given `--expand-environment=no`, older ones without that flag must not expand), and otherwise logs why and starts sessions as before. `MemoryHigh` relies on swap: with none, a session over its limit stalls instead, so the daemon warns once and `orochi doctor` suggests zram. Sessions are no longer in the daemon's own cgroup, so the daemon stops their scopes when it shuts down, except claude-tmux sessions', which outlive it as before. `orochi config reload` applies changes to sessions started afterwards. Inspect with `systemctl --user status orochi-sessions.slice` or `systemd-cgtop`. On macOS the cgroup settings have no effect.
+
+**Memory gate** (macOS and Linux). Task sessions also get `cargo`, `make`, `ninja` and `bazel` shims first on `PATH`. For builds (`cargo build`/`check`/`test`/`clippy`/…, any `make` or `ninja` run, `bazel build`/`test`/`run`/`coverage`) they ask the daemon before starting. Light commands (`cargo fmt`, `--version`, `bazel info`, …) and tools started by a gated build (make run by a build script) pass straight through.
+
+- Builds start first-come. The next one starts when, after its expected peak memory and what the running builds are still expected to grow by, at least `gate_free_memory` stays free. A build with nothing else running always starts. A waiting build prints `orochi: waiting for memory (1 build ahead; 2.1 GB free, this needs about 5.4 GB)`.
+- Expected peaks are learned: the daemon samples each build's process tree every second (resident memory on Linux, physical footprint on macOS) and keeps the last five peaks per repo, tool and subcommand in `<data_dir>/build-gate/estimates.json`. A command never seen before is assumed to need 1 GB.
+- With `pause_on_pressure`, under critical memory pressure (Linux: under 5 % available or PSI `full avg10` ≥ 10; macOS: the kernel's critical level) and with two or more builds running, the most recently started one is stopped (`SIGSTOP`). It is continued (`SIGCONT`) once pressure is back to normal, one step every 5 s. The build prints that it is paused. A paused build's time counts against the agent's command timeout, so long builds are best run as background jobs.
+- The web header shows how many builds wait or are paused (`GET /api/builds`).
+
+```toml
+[limits]
+gate = true                     # false: no shims, builds start as before
+gate_free_memory = "15%"        # % of RAM or a size ("4G"): kept free after a build's expected peak
+pause_on_pressure = true
+```
+
+Without the daemon (stopped, or an older one), the shims run the tool directly.
 
 ## Environment of agent sessions
 

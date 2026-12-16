@@ -727,6 +727,11 @@ pub const STARTER_CONFIG: &str = r##"## orochi config. Everything is optional; d
 # cgroups = true
 # session_memory_high = "25%"     # of RAM, or a size like "8G"; "" for none
 # sessions_memory_max = "80%"
+## Memory gate (macOS and Linux): cargo, make, ninja and Bazel builds in task sessions wait while
+## memory is short (learned per command), and under critical pressure the newest build pauses.
+# gate = true
+# gate_free_memory = "15%"
+# pause_on_pressure = true
 
 ## ---- orochi's ssh agent for agent sessions (off until you uncomment this) ----
 ## Agents get their own SSH_AUTH_SOCK, served by the daemon with this key, so `git push` works

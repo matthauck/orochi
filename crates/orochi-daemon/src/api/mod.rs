@@ -373,6 +373,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/keys", get(keys::list))
         .route("/api/keys/unlock", post(keys::unlock))
         .route("/api/bazel-pool", get(bazel::status))
+        .route("/api/builds", get(bazel::builds))
         .route("/api/bazel-pool/install", post(bazel::install))
         .route("/api/claude/auth", get(claude::status))
         .route(

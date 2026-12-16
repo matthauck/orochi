@@ -18,6 +18,7 @@ import type {
   ClaudeAuthStatus,
   CodexAuthStatus,
   BazelPoolStatus,
+  BuildsStatus,
   Completions,
   AgentState,
   AttachmentRef,
@@ -853,6 +854,9 @@ export function createMockApi(): Api {
     },
     async bazelPool() {
       return { ...bazelPool };
+    },
+    async builds(): Promise<BuildsStatus> {
+      return { enabled: true, builds: [], total_memory_bytes: 16 * 2 ** 30, available_memory_bytes: 9 * 2 ** 30, pressure: 'normal' };
     },
     async bazelPoolInstall() {
       bazelPool = { ...bazelPool, state: 'idle', executor: '~/.local/share/orochi/bin/nativelink', message: null };

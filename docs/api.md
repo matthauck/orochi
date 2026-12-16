@@ -369,6 +369,13 @@ The shared Bazel pool (`docs/build-resources.md`): one local REAPI executor per 
 - Event: `{ "type": "bazel_pool", "status": BazelPoolStatus }` when the state changes, an install starts or ends, or a repo is first seen to enable the pool.
 - An older daemon answers `404`.
 
+### `GET /api/builds`  (the memory gate)
+Builds that asked the daemon's memory gate before starting (`docs/build-resources.md`, part 4; configuration.md, "Per-session limits"). Task sessions' `cargo`, `make`, `ninja` and `bazel` shims run builds through `orochi gate`, which talks to the daemon over `<data_dir>/gate.sock` (a line protocol internal to orochi, not part of this API).
+- `GET /api/builds` -> `BuildsStatus`: `{ "enabled": bool, "builds": BuildInfo[], "total_memory_bytes": int, "available_memory_bytes": int, "pressure": "normal"|"warn"|"critical" }`. `enabled` is whether the gate is on (`[limits] gate`) and serving. Memory is the host's now (Linux: `MemAvailable` and PSI; macOS: the kernel's memory-status level).
+- `BuildInfo`: `{ "id": int, "task_id"?: id, "tool": "cargo"|"make"|"ninja"|"bazel", "command": string (shortened), "state": "queued"|"running"|"paused", "memory_bytes": int (its process tree's memory now), "estimate_bytes"?: int (expected peak, learned from earlier runs of the same command in the repo), "queued_at": ts, "started_at"?: ts }`. `queued`: waiting for memory; `paused`: stopped under critical memory pressure until it eases. A build leaves the list when it ends.
+- Event: `{ "type": "builds", "status": BuildsStatus }` when a build is queued, starts, is paused or continued, or ends.
+- An older daemon answers `404`.
+
 ## Repos
 
 ### `GET /api/repos`

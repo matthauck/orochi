@@ -354,7 +354,7 @@ fn free_ports() -> std::io::Result<(u16, u16)> {
 }
 
 /// `PATH` with `dir` first and any other copy of it removed.
-fn prepend_path(dir: &Path, path: Option<&str>) -> String {
+pub(crate) fn prepend_path(dir: &Path, path: Option<&str>) -> String {
     let dir_s = dir.display().to_string();
     let mut parts = vec![dir_s.clone()];
     parts.extend(
@@ -431,7 +431,7 @@ impl AppState {
         self.bazel_pool.enabled.store(true, Ordering::SeqCst);
     }
 
-    fn base_path_var(base: Option<&[(String, String)]>) -> Option<String> {
+    pub(crate) fn base_path_var(base: Option<&[(String, String)]>) -> Option<String> {
         match base {
             Some(vars) => vars
                 .iter()
@@ -534,6 +534,12 @@ impl AppState {
         // Without an endpoint the shim still runs, so builds get their share of the host.
         let data_dir = &self.info.data_dir;
         let shim = shim_dir(data_dir).join(SHIM);
+        // Marked as orochi's, so the memory gate's shims skip it when they look for the tool.
+        let _ = write_if_changed(
+            &shim_dir(data_dir).join(crate::build_gate::SHIM_MARKER),
+            "",
+            0o644,
+        );
         let written = write_if_changed(&shim, &shim_script(), 0o755).and_then(|_| {
             write_if_changed(
                 &rc_path(data_dir),
